@@ -1,0 +1,85 @@
+use std::os::linux;
+
+const STREAM: u32 = 1;
+const NONBLOCK: u32 = 2048;
+const CLOEXEC: u32 = 524288;
+const IPV4: u32 = 2;
+
+pub struct Socket {
+    fd: u32,
+}
+
+#[total]
+fn transfer(n: isize, capacity: usize) -> Option<usize>
+    ensures { elim result [ Some k ↦ k ≤ capacity | None ↦ ⊤ ] }
+{
+    if n == -11 || n == -4 {
+        Some(0)
+    } else if n <= 0 || n as usize > capacity {
+        None
+    } else {
+        Some(n as usize)
+    }
+}
+
+impl Socket {
+    #[unconfined]
+    pub fn listen(port: u16) -> Option<Self> {
+        let fd = linux::socket(IPV4, STREAM | NONBLOCK | CLOEXEC, 0);
+        if fd < 0 { return None; }
+        let socket = Self { fd: fd as u32 };
+        let p = port.to_be_bytes();
+        let address = [2u8, 0, p[0], p[1], 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        if linux::bind(socket.fd, Some(&address), 16) != 0 || linux::listen(socket.fd, 64) != 0 {
+            socket.close();
+            return None;
+        }
+        Some(socket)
+    }
+
+    #[unconfined]
+    pub fn accept(&self) -> Result<Option<Self>, ()> {
+        let n = linux::accept4_no_address(self.fd, 0, 0, NONBLOCK | CLOEXEC);
+        if n >= 0 {
+            Ok(Some(Self { fd: n as u32 }))
+        } else if n == -11 || n == -4 || n == -103 {
+            Ok(None)
+        } else {
+            Err(())
+        }
+    }
+
+    #[unconfined]
+    pub fn read(&self, buf: &mut [u8]) -> Option<usize>
+        ensures { elim result [ Some k ↦ k ≤ length buf.old | None ↦ ⊤ ] }
+    {
+        let size = buf.len();
+        transfer(linux::read(self.fd, buf), size)
+    }
+
+    #[unconfined]
+    pub fn write(&self, buf: &[u8]) -> Option<usize>
+        ensures { elim result [ Some k ↦ k ≤ length buf.now | None ↦ ⊤ ] }
+    {
+        transfer(linux::write(self.fd, buf), buf.len())
+    }
+
+    #[unconfined]
+    pub fn close(self) {
+        let Self { fd } = self;
+        unsafe { linux::close(fd) };
+    }
+}
+
+#[unconfined]
+pub fn now() -> u64 {
+    let mut stamp = [0u8; 16];
+    if linux::clock_gettime(0, &mut stamp) != 0 { return 0; }
+    u64::from_le_bytes([stamp[0],stamp[1],stamp[2],stamp[3],stamp[4],stamp[5],stamp[6],stamp[7]])
+}
+
+#[unconfined]
+pub fn rest() {
+    let mut timer = [0u8; 8];
+    linux::poll(&mut timer, 1, 1);
+}

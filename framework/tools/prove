@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sdk=${RATTLE_SDK:?}
+out=${RUN_RESULTS_DIR:?}
+root=$PWD
+bin=bazel-out/k8-fastbuild/bin
+echo "1a4905df3398b8d45be753b3dc6a8dca33905c5ad09e8c05b09c300a0d1ee9ec  $sdk/release.json
+f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  $sdk/rattle" | sha256sum -c -
+cd "$(mktemp -d)"
+ln -s "$sdk/external" external
+mkdir -p "$bin"
+lib=$bin/external/rattle+/library
+mkdir -p "$lib"
+ln -s "$sdk/$bin/external/rattle+/bazel" "$bin/external/rattle+/bazel"
+for k in core os access global alloc heap std; do
+    mkdir "$lib/$k"
+    ln -s "$sdk/$lib/$k/"* "$lib/$k/"
+    ln -s "${RATTLE_LAYOUTS:?}/$k.contracts.layouts" "$lib/$k/"
+done
+mapfile -t imports < <(jq -r '.actions[0][7:11][]' "$sdk/release.json")
+mapfile -t args < <(jq -r '.actions[1][7:-4][]' "$sdk/release.json")
+mapfile -t logic < <(jq -r '(.actions[1][7:93]+.actions[1][97:111])[]' "$sdk/release.json")
+check() {
+    local name=$1 path=$2
+    shift 2
+    local base="$bin/$name/$name"
+    mkdir -p "$bin/$name"
+    ln -s "$path" "$name"
+    local -a flags=(--crate-name "$name" --threads 2) specs=() proofs=()
+    local src="$name/src/lib.rt"
+    for file in "$name"/specs/*.antt; do specs+=(--spec "${file##*/}=$file"); done
+    for file in "$name"/proofs/*.antt; do proofs+=(--antt "${file##*/}=$file"); done
+    "$sdk/rattle" interface "${flags[@]}" --output "$base.rti" "${imports[@]}" "$src"
+    "$sdk/rattle" theorem "${flags[@]}" --output "$base.theorem" "${args[@]}" "${specs[@]}" "${proofs[@]}" "$@" "$src"
+    "$sdk/rattle" typing "${flags[@]}" --output "$base.typing" "${logic[@]}" "$base.theorem"
+    sha256sum "$base".{rti,theorem,typing} | tee "$out/$name.digests"
+}
+check law "$root/framework/law"
+if [[ -n ${EVOLVE_CELL:-} ]]; then
+    cp -R "$EVOLVE_CELL" cell
+    (cd cell && sha256sum --quiet -c "$root/framework/selection/cell.sha256")
+    base="$bin/cell/cell"
+    mkdir -p "$bin/cell"
+    flags=(--crate-name cell --threads 2)
+    specs=()
+    for file in cell/specs/*.antt; do specs+=(--antt "${file##*/}=$file"); done
+    "$sdk/rattle" interface "${flags[@]}" --output "$base.rti" "${imports[@]}" cell/src/lib.rt
+    "$sdk/rattle" contracts "${flags[@]}" --output "$base.contracts" "${args[@]}" "${specs[@]}" cell/src/lib.rt
+    "$sdk/rattle" theorem "${flags[@]}" --output "$base.theorem" "${args[@]}" --contracts "$base.contracts" --antt Lib.antt=cell/proofs/Lib.antt cell/src/lib.rt
+    "$sdk/rattle" typing "${flags[@]}" --output "$base.typing" "${logic[@]}" "$base.theorem"
+    sha256sum "$base".{rti,contracts,theorem,typing} | tee "$out/cell.digests"
+    imports+=(--interface "$base.rti")
+    args+=(--interface "$base.rti" --contracts "$base.contracts")
+    logic+=(--contracts "$base.contracts")
+    check selection "$root/framework/selection"
+fi

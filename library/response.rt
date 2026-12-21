@@ -1,0 +1,168 @@
+fn push_u64(out: &mut Vec<u8>, mut value: u64) {
+    if value == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut len = 0usize;
+    while value > 0 && len < 20 {
+        let digit = (value % 10) as u8;
+        buf[len] = b'0' + digit;
+        len += 1;
+        value /= 10;
+    }
+    while len > 0 && len <= buf.len() {
+        len -= 1;
+        out.push(buf[len]);
+    }
+}
+
+fn hex_digit(n: u8) -> u8 {
+    if n < 10 {
+        b'0' + n
+    } else {
+        b'a' + ((n & 15).saturating_sub(10))
+    }
+}
+
+fn push_json_escaped(out: &mut Vec<u8>, bytes: &[u8], start: usize, end: usize) {
+    let limit = if end <= bytes.len() { end } else { bytes.len() };
+    let mut i = start;
+    while i < limit {
+        let b = bytes[i];
+        match b {
+            b'"' => out.extend_from_bytes(b"\\\""),
+            b'\\' => out.extend_from_bytes(b"\\\\"),
+            0x08 => out.extend_from_bytes(b"\\b"),
+            0x0C => out.extend_from_bytes(b"\\f"),
+            b'\n' => out.extend_from_bytes(b"\\n"),
+            b'\r' => out.extend_from_bytes(b"\\r"),
+            b'\t' => out.extend_from_bytes(b"\\t"),
+            0x00..=0x1F => {
+                out.extend_from_bytes(b"\\u00");
+                out.push(hex_digit((b >> 4) & 0x0F));
+                out.push(hex_digit(b & 0x0F));
+            }
+            _ => out.push(b),
+        }
+        i += 1;
+    }
+}
+
+fn utf8_char_width(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if (first & 0xE0) == 0xC0 {
+        2
+    } else if (first & 0xF0) == 0xE0 {
+        3
+    } else if (first & 0xF8) == 0xF0 {
+        4
+    } else {
+        1
+    }
+}
+
+fn json_response(status_line: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_bytes(status_line);
+    out.extend_from_bytes(b"Content-Type: application/json\r\n");
+    out.extend_from_bytes(b"Cache-Control: no-cache\r\n");
+    out.extend_from_bytes(b"Connection: close\r\n");
+    out.extend_from_bytes(b"Content-Length: ");
+    push_u64(&mut out, body.len() as u64);
+    out.extend_from_bytes(b"\r\n\r\n");
+    out.extend_from_bytes(body);
+    out
+}
+
+fn push_chunk_prefix(out: &mut Vec<u8>, id: u64, created: u64) {
+    out.extend_from_bytes(b"data: {\"id\":\"chatcmpl-");
+    push_u64(out, id);
+    out.extend_from_bytes(b"\",\"object\":\"chat.completion.chunk\",\"created\":");
+    push_u64(out, created);
+    out.extend_from_bytes(b",\"model\":\"Qwen/Qwen3-0.6B\",\"choices\":[{\"index\":0,\"delta\":");
+}
+
+pub fn error(status: u16) -> Vec<u8> {
+    let (status_line, body): (&[u8], &[u8]) = match status {
+        400 => (
+            b"HTTP/1.1 400 Bad Request\r\n",
+            b"{\"error\":{\"message\":\"bad request\",\"type\":\"invalid_request_error\"}}",
+        ),
+        429 => (
+            b"HTTP/1.1 429 Too Many Requests\r\n",
+            b"{\"error\":{\"message\":\"too many requests\",\"type\":\"rate_limit_error\"}}",
+        ),
+        _ => (
+            b"HTTP/1.1 500 Internal Server Error\r\n",
+            b"{\"error\":{\"message\":\"internal server error\",\"type\":\"server_error\"}}",
+        ),
+    };
+    json_response(status_line, body)
+}
+
+pub fn success(
+    id: u64,
+    created: u64,
+    stream: bool,
+    text: &[u8],
+    prompt: usize,
+    sampled: usize,
+    stopped: bool,
+) -> Vec<u8> {
+    let finish_reason: &[u8] = if stopped { b"stop" } else { b"length" };
+
+    if !stream {
+        let mut body = Vec::new();
+        body.extend_from_bytes(b"{\"id\":\"chatcmpl-");
+        push_u64(&mut body, id);
+        body.extend_from_bytes(b"\",\"object\":\"chat.completion\",\"created\":");
+        push_u64(&mut body, created);
+        body.extend_from_bytes(
+            b",\"model\":\"Qwen/Qwen3-0.6B\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"",
+        );
+        push_json_escaped(&mut body, text, 0, text.len());
+        body.extend_from_bytes(b"\"},\"finish_reason\":\"");
+        body.extend_from_bytes(finish_reason);
+        body.extend_from_bytes(b"\"}],\"usage\":{\"prompt_tokens\":");
+        push_u64(&mut body, prompt as u64);
+        body.extend_from_bytes(b",\"completion_tokens\":");
+        push_u64(&mut body, sampled as u64);
+        body.extend_from_bytes(b",\"total_tokens\":");
+        push_u64(&mut body, (prompt as u64).saturating_add(sampled as u64));
+        body.extend_from_bytes(b"}}");
+        return json_response(b"HTTP/1.1 200 OK\r\n", &body);
+    }
+
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"HTTP/1.1 200 OK\r\n");
+    out.extend_from_bytes(b"Content-Type: text/event-stream\r\n");
+    out.extend_from_bytes(b"Cache-Control: no-cache\r\n");
+    out.extend_from_bytes(b"Connection: close\r\n\r\n");
+
+    push_chunk_prefix(&mut out, id, created);
+    out.extend_from_bytes(b"{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n");
+
+    let mut i = 0usize;
+    while i < text.len() {
+        let width = utf8_char_width(text[i]);
+        let mut end = i.saturating_add(width);
+        if end > text.len() {
+            end = text.len();
+        }
+        push_chunk_prefix(&mut out, id, created);
+        out.extend_from_bytes(b"{\"content\":\"");
+        push_json_escaped(&mut out, text, i, end);
+        out.extend_from_bytes(b"\"},\"finish_reason\":null}]}\n\n");
+        i = end;
+    }
+
+    push_chunk_prefix(&mut out, id, created);
+    out.extend_from_bytes(b"{},\"finish_reason\":\"");
+    out.extend_from_bytes(finish_reason);
+    out.extend_from_bytes(b"\"}]}\n\n");
+
+    out.extend_from_bytes(b"data: [DONE]\n\n");
+    out
+}

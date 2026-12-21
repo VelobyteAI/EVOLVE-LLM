@@ -1,0 +1,84 @@
+from Rattle.law.specs.Callable use Bytes, ℕ, suc, [], ◌≡◌, ◌≤◌, ◌<◌, Use, Ticket, Action, Move
+from Rattle.law.specs.Callable.Use use free, pending
+from Rattle.law.specs.Callable.Action use settle, submit
+from Rattle.law.specs.Chat use Contract, resolve
+from std.Bool use Bool, true, false, cond
+from native.List use length, take, drop
+from Prim.Native.Nat use ◌+◌
+from native.Bool use eqb
+
+pub data Input : Type 0 where
+  arrive : Bytes → Input
+  quiet : Input
+  lost : Input
+
+pub data Phase : Type 0 where
+  fresh : Phase
+  serving : Bytes → Phase
+  completed : Phase
+  cancelled : Phase
+
+abbrev pub Terminal : Phase → Type 0
+Terminal completed = Unit
+Terminal cancelled = Unit
+Terminal _ = ⊥
+
+abbrev pub Put : Bytes → Bytes → Phase → Type 0
+Put rest sent p =
+    (length sent ≤ length rest) × (sent ≡ take (length sent) rest) ×
+    (p ≡ cond (eqb (length sent) (length rest)) completed (serving (drop (length sent) rest)))
+
+abbrev pub Law : Contract → ℕ → (ℕ → Bool) → Bool → Phase → Input → Bytes → Phase → Type 0
+Law c i fault room fresh (arrive raw) sent p =
+    (wire : Bytes) × c.render i raw (resolve c fault room (c.parse raw)) wire ×
+    (0 < length wire) × (sent ≡ []) × (p ≡ serving wire)
+Law c i fault room (serving rest) quiet sent p = Put rest sent p
+Law c i fault room completed lost sent p = (sent ≡ []) × (p ≡ completed)
+Law c i fault room before lost sent p = (sent ≡ []) × (p ≡ cancelled)
+Law c i fault room before quiet sent p = (sent ≡ []) × (p ≡ before)
+Law c i fault room _ _ _ _ = ⊥
+
+abbrev pub Interaction : Type 0
+Interaction = ℕ → ℕ → Input
+
+pub record History : Type 0 where
+  pub phase : ℕ → ℕ → Phase
+  pub sent : ℕ → ℕ → Bytes
+  pub owner : ℕ → ℕ → Use
+  pub effect : ℕ → ℕ → Action
+  pub physical : ℕ → Bytes
+
+pub record Deployment : Type 1 where
+  pub supported : Interaction → Type 0
+  pub fair : Interaction → Type 0
+  pub serial : (i : Interaction) → supported i → (n j k : ℕ) (x y : Bytes) →
+      i n j ≡ arrive x → i n k ≡ arrive y → j ≡ k
+  pub room : (ℕ → Use) → Bool
+  pub positive : room (λ _. free) ≡ true
+  pub fault : History → ℕ → ℕ → Bool
+  pub authorized : Interaction → History → ℕ → Type 0
+
+pub record Serve (c : Contract) (d : Deployment) (i : Interaction) (h : History) : Type 0 where
+  pub initial : (j : ℕ) → (h.phase 0 j ≡ fresh) × (h.owner 0 j ≡ free)
+  pub clients : (n j : ℕ) → Law c j (d.fault h j) (d.room (h.owner n))
+      (h.phase n j) (i n j) (h.sent n j) (h.phase (suc n) j)
+  pub resources : (n r : ℕ) → Move (h.owner n r) (h.effect n r) (h.owner (suc n) r)
+  pub unique : (m n r : ℕ) (t : Ticket) → h.effect m r ≡ submit t → h.effect n r ≡ submit t → m ≡ n
+  pub joint : (n : ℕ) → d.authorized i h n
+  pub progress : d.fair i → (n j : ℕ) (raw : Bytes) → i n j ≡ arrive raw →
+      (m : ℕ) × n < m × Terminal (h.phase m j)
+  pub drain : d.fair i → (n r : ℕ) (t : Ticket) → h.owner n r ≡ pending t →
+      (m : ℕ) × n ≤ m × (h.effect m r ≡ settle t)
+
+abbrev pub Prefix : ℕ → History → History → Type 0
+Prefix n h k = (m : ℕ) → m < n →
+    (h.sent m ≡ k.sent m) × (h.owner m ≡ k.owner m) ×
+    (h.effect m ≡ k.effect m) × (h.physical m ≡ k.physical m)
+
+pub record Fulfills (c : Contract) (d : Deployment) (runs : Interaction → History → Type 0) : Type 0 where
+  pub inhabited : (i : Interaction) × d.supported i
+  pub exists : (i : Interaction) → d.supported i → (h : History) × runs i h
+  pub receptive : (i j : Interaction) (h : History) (n : ℕ) →
+      d.supported i → runs i h → d.supported j → ((m : ℕ) → m < n → i m ≡ j m) →
+      (k : History) × runs j k × Prefix n h k
+  pub correct : (i : Interaction) (h : History) → d.supported i → runs i h → Serve c d i h

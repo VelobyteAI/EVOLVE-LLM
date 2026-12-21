@@ -1,0 +1,80 @@
+use crate::chat::find;
+
+fn number(value: &[u8], max: usize) -> Option<usize> {
+    if value.is_empty() { return None; }
+    let mut n = 0usize;
+    for &b in value {
+        if b < b'0' || b > b'9' { return None; }
+        n = n.checked_mul(10)?.checked_add((b - b'0') as usize)?;
+        if n > max { return None; }
+    }
+    Some(n)
+}
+
+fn host(value: &[u8]) -> bool {
+    let name = match find(value, b":") {
+        None => value,
+        Some(n) => {
+            if number(&value[n+1..], 65535).is_none() { return false; }
+            &value[..n]
+        }
+    };
+    if name.is_empty() || name.len() > 253 { return false; }
+    for label in name.split(|&b| b == b'.') {
+        if label.is_empty() || label.len() > 63 { return false; }
+        if label[0] == b'-' || label[label.len() - 1] == b'-' { return false; }
+        for &b in label {
+            if !b.is_ascii_alphanumeric() && b != b'-' { return false; }
+        }
+    }
+    true
+}
+
+fn headers(mut lines: &[u8]) -> Option<usize> {
+    let start: &[u8] = b"POST /v1/chat/completions HTTP/1.1\r\n";
+    if lines.len() < start.len() || &lines[..start.len()] != start { return None; }
+    lines = &lines[start.len()..];
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    let mut length = None;
+    let mut present = false;
+    while !lines.is_empty() {
+        let end = find(lines, b"\r\n")?;
+        let line = &lines[..end];
+        lines = &lines[end + 2..];
+        let colon = find(line, b":")?;
+        if colon == 0 { return None; }
+        let mut name = Vec::new();
+        for &b in &line[..colon] {
+            if !b.is_ascii_alphanumeric() && !b"!#$%&'*+-.^_`|~".contains(&b) {
+                return None;
+            }
+            name.push(b.to_ascii_lowercase());
+        }
+        let value = &line[colon + 1..];
+        for &b in value {
+            if b != 9 && (b < 32 || b > 126) { return None; }
+        }
+        let value = value.trim_ascii();
+        for seen in &names {
+            if seen.as_slice() == name.as_slice() { return None; }
+        }
+        match name.as_slice() {
+            b"host" => present = host(value),
+            b"content-length" => length = Some(number(value, 8192)?),
+            b"transfer-encoding" | b"expect" | b"content-encoding" | b"upgrade" => return None,
+            _ => {}
+        }
+        names.push(name);
+    }
+    if present { length } else { None }
+}
+
+pub fn body(bytes: &[u8]) -> Result<Option<&[u8]>, ()> {
+    let Some(mark) = find(bytes, b"\r\n\r\n") else {
+        return if bytes.len() >= 8192 { Err(()) } else { Ok(None) };
+    };
+    let start = mark + 4;
+    if start > 8192 { return Err(()); }
+    let Some(size) = headers(&bytes[..mark + 2]) else { return Err(()); };
+    Ok(bytes[start..].get(..size))
+}

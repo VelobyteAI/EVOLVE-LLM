@@ -1,0 +1,46 @@
+use crate::chat::{Decoder, prompt};
+use crate::json::Request;
+use crate::qwen::{Model, State};
+use crate::tables::Tables;
+use crate::response;
+
+#[derive(Drop)]
+pub struct Job {
+    tokens: Vec<u32>,
+    cursor: usize,
+    prompt_len: usize,
+    request: Request,
+    ghost causal: { cursor < length tokens × prompt_len ≤ length tokens },
+    decoder: Decoder,
+}
+
+impl Job {
+    pub fn prepare(t: &Tables, request: Request) -> Option<Self> {
+        let tokens = prompt(t, &request.content)?;
+        let prompt_len = tokens.len();
+        if prompt_len == 0 || prompt_len > 256 || request.budget > 256 - prompt_len {
+            return None;
+        }
+        Some(Self { tokens, cursor: 0, prompt_len, request, decoder: Decoder::new() })
+    }
+
+    pub fn advance(&mut self, model: &Model, state: &mut State, t: &Tables, id: u64, created: u64)
+        -> Option<Vec<u8>>
+    {
+        let prefill = self.cursor + 1 < self.prompt_len;
+        let Some(token) = model.advance(state, self.tokens[self.cursor], self.cursor, !prefill) else {
+            return Some(response::error(500));
+        };
+        self.cursor += 1;
+        if prefill { return None; }
+        self.tokens.push(token);
+        let count = self.tokens.len() - self.prompt_len;
+        let last = count == self.request.budget;
+        let Some(stopped) = self.decoder.step(t, token, &self.request.stop, last) else {
+            return Some(response::error(500));
+        };
+        if !last && !stopped { return None; }
+        Some(response::success(id, created, self.request.stream, &self.decoder.text,
+            self.prompt_len, count, stopped))
+    }
+}

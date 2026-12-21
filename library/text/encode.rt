@@ -1,0 +1,241 @@
+use crate::tables::Tables;
+
+fn is_newline(cp: u32) -> bool {
+    cp == 0x0A || cp == 0x0D
+}
+
+fn nfc(t: &Tables, cps: &[u32]) -> Option<Vec<u32>> {
+    let mut nfd: Vec<u32> = Vec::new();
+    for i in 0..cps.len() {
+        t.decompose(cps[i], &mut nfd)?;
+    }
+
+    let mut i: usize = 1;
+    while i < nfd.len() {
+        let c = nfd[i];
+        let cc = t.ccc(c);
+        if cc != 0 {
+            let mut j = i;
+            while j > 0 && j < nfd.len() {
+                let prev = nfd[j - 1];
+                if t.ccc(prev) > cc {
+                    nfd[j] = prev;
+                    nfd[j - 1] = c;
+                    j = j - 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        i = i + 1;
+    }
+
+    let mut out: Vec<u32> = Vec::new();
+    let mut has_starter = false;
+    let mut starter_idx: usize = 0;
+    let mut last_cc: u8 = 0;
+
+    for k in 0..nfd.len() {
+        let c = nfd[k];
+        let cc = t.ccc(c);
+        let mut composed = false;
+        if has_starter && starter_idx < out.len() && (last_cc == 0 || last_cc < cc) {
+            match t.compose(out[starter_idx], c) {
+                Some(comp) => {
+                    out[starter_idx] = comp;
+                    composed = true;
+                }
+                None => {}
+            }
+        }
+        if !composed {
+            if cc == 0 {
+                starter_idx = out.len();
+                has_starter = true;
+                last_cc = 0;
+            } else if has_starter {
+                last_cc = cc;
+            }
+            out.push(c);
+        }
+    }
+
+    Some(out)
+}
+
+fn match_contraction(cps: &[u32], pos: usize) -> usize
+    requires { pos < length cps.now }
+{
+    let len = cps.len();
+    if pos + 1 >= len || cps[pos] != 0x27 {
+        return pos;
+    }
+    let c1 = cps[pos + 1];
+    if c1 == 0x73
+        || c1 == 0x53
+        || c1 == 0x017F
+        || c1 == 0x74
+        || c1 == 0x54
+        || c1 == 0x6D
+        || c1 == 0x4D
+        || c1 == 0x64
+        || c1 == 0x44
+    {
+        return pos + 2;
+    }
+    if pos + 2 < len {
+        let c2 = cps[pos + 2];
+        if ((c1 == 0x72 || c1 == 0x52) || (c1 == 0x76 || c1 == 0x56))
+            && (c2 == 0x65 || c2 == 0x45)
+        {
+            return pos + 3;
+        }
+        if (c1 == 0x6C || c1 == 0x4C) && (c2 == 0x6C || c2 == 0x4C) {
+            return pos + 3;
+        }
+    }
+    pos
+}
+
+fn next_piece_end(t: &Tables, cps: &[u32], pos: usize) -> usize
+    requires { pos < length cps.now }
+{
+    let len = cps.len();
+
+    let c_end = match_contraction(cps, pos);
+    if c_end > pos {
+        return c_end;
+    }
+
+    let c0 = cps[pos];
+    let cls0 = t.class(c0);
+
+    if cls0 == 1 {
+        let mut p = pos + 1;
+        while p < len && t.class(cps[p]) == 1 {
+            p = p + 1;
+        }
+        return p;
+    }
+
+    if !is_newline(c0) && cls0 != 2 && pos + 1 < len && t.class(cps[pos + 1]) == 1 {
+        let mut p = pos + 2;
+        while p < len && t.class(cps[p]) == 1 {
+            p = p + 1;
+        }
+        return p;
+    }
+
+    if cls0 == 2 {
+        return pos + 1;
+    }
+
+    let mut p4 = pos;
+    if c0 == 0x20 {
+        p4 = pos + 1;
+    }
+    if p4 < len && t.class(cps[p4]) == 0 {
+        p4 = p4 + 1;
+        while p4 < len && t.class(cps[p4]) == 0 {
+            p4 = p4 + 1;
+        }
+        while p4 < len && is_newline(cps[p4]) {
+            p4 = p4 + 1;
+        }
+        return p4;
+    }
+
+    let mut ws_end = pos;
+    let mut has_nl = false;
+    let mut last_nl = pos;
+    while ws_end < len && t.class(cps[ws_end]) == 3 {
+        if is_newline(cps[ws_end]) {
+            has_nl = true;
+            last_nl = ws_end + 1;
+        }
+        ws_end = ws_end + 1;
+    }
+
+    if has_nl {
+        return last_nl;
+    }
+
+    if ws_end == len {
+        return ws_end;
+    }
+
+    if ws_end > pos + 1 {
+        return ws_end - 1;
+    }
+
+    if ws_end > pos {
+        return ws_end;
+    }
+
+    pos + 1
+}
+
+fn encode_piece(t: &Tables, piece: &[u32], out: &mut Vec<u32>) -> Option<()> {
+    let mut ids: Vec<u32> = Vec::new();
+    for i in 0..piece.len() {
+        let c = char::from_u32(piece[i])?;
+        for &byte in c.encode_utf8(&mut [0; 4]).as_bytes() {
+            ids.push(t.byte(byte));
+        }
+    }
+    while ids.len() >= 2 {
+        let mut found = false;
+        let mut best_rank: u32 = 0;
+        let mut best_idx: usize = 0;
+        let mut best_id: u32 = 0;
+        let mut i: usize = 0;
+        while i < ids.len() && ids.len() - i >= 2 {
+            match t.merge(ids[i], ids[i + 1]) {
+                Some(pair) => {
+                    let rank = pair.0;
+                    let merged = pair.1;
+                    if !found || rank < best_rank {
+                        found = true;
+                        best_rank = rank;
+                        best_idx = i;
+                        best_id = merged;
+                    }
+                }
+                None => {}
+            }
+            i = i + 1;
+        }
+        if !found {
+            break;
+        }
+        if best_idx >= ids.len() || ids.len() - best_idx < 2 { return None; }
+        ids[best_idx] = best_id;
+        ids.remove(best_idx + 1);
+    }
+    out.extend_from_copies(&ids);
+    Some(())
+}
+
+pub fn encode(t: &Tables, input: &[u8]) -> Option<Vec<u32>> {
+    let mut raw: Vec<u32> = Vec::new();
+    match core::str::from_utf8(input) {
+        Ok(s) => {
+            for c in s.chars() {
+                raw.push(c as u32);
+            }
+        }
+        Err(_) => {
+            return None;
+        }
+    }
+    let cps = nfc(t, &raw)?;
+    let mut out: Vec<u32> = Vec::new();
+    let mut pos: usize = 0;
+    while pos < cps.len() {
+        let end = next_piece_end(t, &cps[0..cps.len()], pos);
+        if end <= pos { return None; }
+        encode_piece(t, cps.get(pos..end)?, &mut out)?;
+        pos = end;
+    }
+    Some(out)
+}
