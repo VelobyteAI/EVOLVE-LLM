@@ -1,0 +1,59 @@
+from Rattle.registry.specs use
+    Key, Store, Entry, Evidence, Admit, Bind, Bool, Has, List, [], ◌∷◌, Option, none, some, query_entries,
+    query_entries-spec, ℕ, inl, inr, subst, sym, refl, ◌≡◌
+from Rattle.registry.specs.Wire use
+    Record, Request, ValidEntry, ValidRecords, ValidRequest, records_store, records_evidence,
+    encode_request, encode_entries, bool_byte, encode_query_items, encode_bind_result,
+    Response, Processed, processed-output-unique
+from Rattle.registry.specs.Wire.Record use rec_entry, rec_evidence
+from Rattle.registry.specs.Wire.Request use req_admit, req_query, req_bind
+from Rattle.registry.specs.Wire.Processed use processed_ok
+from Rattle.dispatch.specs.Search use Greedy, bound, refused
+
+abbrev pub Reply : Request → Key → Type 0
+Reply req expected = (out : Key) (code : ℕ) → Processed (encode_request req) out code →
+    (out ≡ expected) × (code ≡ 0)
+
+reply : (req : Request) (expected : Key) → ValidRequest req → Response req expected → Reply req expected
+reply req expected valid answer out code actual =
+    let input = encode_request req in
+    let exact = processed_ok input req expected valid refl answer in
+    let same = processed-output-unique input out expected code 0 actual exact in
+    (same.0, same.1.1 refl)
+
+pub admission : (offer : Entry) (approval : Option Entry) (xs : List Record) (next : Store) (ok : Bool) →
+    ValidRequest (req_admit offer approval xs) → Admit (records_store xs) offer approval next ok →
+    Reply (req_admit offer approval xs) (bool_byte ok ∷ encode_entries next)
+admission offer approval xs next ok valid step =
+    reply (req_admit offer approval xs) _ valid (next, ok, step, refl)
+
+mod _ (law : Key) (xs : List Record) where
+    abbrev s : Store
+    s = records_store xs
+    abbrev facts : List Evidence
+    facts = records_evidence xs
+
+    pub query : ValidRequest (req_query law xs) →
+        Reply (req_query law xs) (encode_query_items (query_entries s law facts))
+    query valid = reply (req_query law xs) _ valid
+        (query_entries s law facts, query_entries-spec s law facts, refl)
+
+    pub bind : (e : Entry) (pin : Option Key) → ValidRequest (req_bind law e xs) →
+        Bind s law e facts pin → Reply (req_bind law e xs) (encode_bind_result pin)
+    bind e pin valid checked = reply (req_bind law e xs) _ valid (pin, checked, refl)
+
+    pub success : (e : Entry) (image : Key) → ValidRequest (req_query law xs) →
+        Greedy s law facts (some (e, image)) → Reply (req_bind law e xs) (1 ∷ image)
+    success e image valid first =
+        let checked = bound s law facts e image first in
+        bind e (some image) (valid.0, (member xs valid.1 checked.0, valid.1)) checked
+      where
+        member : (records : List Record) → ValidRecords records → Has e (records_store records) → ValidEntry e
+        member [] _ h = absurd h
+        member (rec_entry _ ∷ _) ok (inl eq) = subst ValidEntry (sym eq) ok.0
+        member (rec_entry _ ∷ rest) ok (inr h) = member rest ok.1 h
+        member (rec_evidence _ ∷ rest) ok h = member rest ok.1 h
+
+    pub failure : (e : Entry) → ValidRequest (req_bind law e xs) → Greedy s law facts none →
+        Reply (req_bind law e xs) [ 0 ]
+    failure e valid first = bind e none valid (refused s law facts e first)
