@@ -78,16 +78,18 @@ impl Engine {
     }
 
     fn tick(&mut self, mut peer: Peer, chunk: usize) -> (Peer, bool)
-        ensures route {
-            (result.0.socket ≡ peer.socket) × (result.0.id ≡ peer.id) ×
-            (result.0.created ≡ peer.created)
-        }
+        requires { 0 < chunk }
+        ensures route { specs.Route peer result.0 }
         ensures ownership {
             length self.new.available + specs.slots result.0.phase ≡
             length self.old.available + specs.slots peer.phase
         }
         always io { specs.Own specs.Permitted io.log }
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
+        ensures io {
+            specs.Visited peer.socket.fd io.old io.new ×
+            specs.Transition peer (length self.old.available) chunk io.old io.new result.0 result.1
+        }
     {
         let mut block = [0u8; 4096];
         let Some(n) = peer.socket.read(&mut block) else { return (peer, false); };
@@ -122,12 +124,35 @@ impl Engine {
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
         ensures { length self.new.available ≡ length self.old.available + specs.slots peer.phase }
         always io { specs.Own specs.Permitted io.log }
+        ensures io { specs.Closed peer.socket.fd io.old io.new }
     {
         let Peer { socket, phase, .. } = peer;
+        socket.shutdown();
         socket.close();
         match phase {
             Phase::Running(Active { state, .. }) | Phase::Writing(_, Some(state)) => self.available.push(state),
             Phase::Reading(_) | Phase::Writing(_, None) => {}
+        }
+    }
+
+    fn turn(&mut self, peers: &mut Vec<Peer>, chunk: usize)
+        requires { (0 < length peers.old) × (0 < chunk) }
+        ensures count { length peers.new ≤ length peers.old }
+        ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
+        ensures capacity {
+            length self.new.available + specs.queued peers.new ≡
+            length self.old.available + specs.queued peers.old
+        }
+        always io { specs.Own specs.Permitted io.log }
+        ensures io {
+            specs.Tracked peers.old peers.new (length self.old.available) chunk io.old io.new
+        }
+    {
+        let (peer, keep) = self.tick(peers.remove(0), chunk);
+        if keep {
+            peers.push(peer);
+        } else {
+            self.finish(peer);
         }
     }
 
@@ -152,14 +177,7 @@ impl Engine {
                     Err(()) => ok = false,
                 }
             }
-            if !peers.is_empty() {
-                let (peer, keep) = self.tick(peers.remove(0), chunk);
-                if keep {
-                    peers.push(peer);
-                } else {
-                    self.finish(peer);
-                }
-            }
+            if !peers.is_empty() { self.turn(&mut peers, chunk); }
             rest();
         }
         peers.destroy_empty();
