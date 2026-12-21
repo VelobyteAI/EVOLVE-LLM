@@ -1,0 +1,136 @@
+from Rattle.offline.specs.Decode use Bytes
+from Rattle.offline.specs.Table use Data
+from Rattle.offline.specs.Lookup use Sorted, pairs, x, y, value, size, Hit
+from Rattle.offline.specs.Unicode use expansions, compositions, offset
+from Rattle.offline.specs.Tokens use Readable, word
+from Rattle.offline.specs.Piece use symbol
+from Rattle.core.specs.Text.Utf8 use IsScalar
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌<◌, ◌≤◌, ◌+◌, ◌*◌
+from native.List use length, lengths, get_or
+from std.List use [], ◌∷◌
+from std.Path use ◌≡◌, refl, subst
+from std.Logic use ◌⊎◌, inl, inr, ◌↔◌
+
+abbrev boundaries : Bytes
+boundaries = [ 36, 1060, 2229284, 2375368, 2587080, 2780872, 5203064, 5809744, 6786053 ]
+
+abbrev boundary : Bytes → ℕ → Type 0
+boundary table i = word table (i * 4) ≡ get_or boundaries i 0
+
+abbrev pub WellFormed : Bytes → Type 0
+WellFormed table = (length table ≡ 6786053) × ((i : ℕ) → i < 9 → boundary table i) × Data table
+
+abbrev pub Before : Bytes → ℕ → ℕ → Type 0
+Before rows i j = (x rows i < x rows j) ⊎ ((x rows i ≡ x rows j) × (y rows i < y rows j))
+
+abbrev pub Adjacent : Bytes → ℕ → Type 0
+Adjacent rows i = (i < size rows) → 0 < i → Before rows (i - 1) i
+
+abbrev pub Entry : Bytes → ℕ → Type 0
+Entry table i =
+    (i < 256 → symbol table i < 151936) ×
+    Readable table i ×
+    (offset i < 2375368 → IsScalar (word table (offset i))) ×
+    (i < size (pairs table) → (value (pairs table) i).1 < 151936) ×
+    (i < size (expansions table) → y (expansions table) i ≡ 0 →
+        offset (value (expansions table) i).0 + 4 * (value (expansions table) i).1 ≤ 2375368) ×
+    (i < size (compositions table) → IsScalar (value (compositions table) i).0) ×
+    Adjacent (pairs table) i × Adjacent (expansions table) i × Adjacent (compositions table) i ×
+    (i < 9 → boundary table i)
+
+abbrev pub Entries : Bytes → ℕ → Type 0
+Entries table n = (i : ℕ) → i < n → Entry table i
+
+sorted : (rows : Bytes) → ((i : ℕ) → i < size rows → Adjacent rows i) → Sorted rows
+sorted rows prev i zero lt _ = absurd omega
+sorted rows prev i (suc j) lt bound =
+    let last : Before rows j (suc j) =
+        let eq : suc j - 1 ≡ j = omega in subst (λ k. Before rows k (suc j)) eq (prev (suc j) bound bound omega) in
+    let cases : (i ≡ j) ⊎ (i < j) = omega only lt in
+    elim cases [
+      | inl eq ↦ rw eq last
+      | inr less ↦ grind only (sorted rows prev i j less (omega only bound), last)
+    ]
+
+ordered : (rows : Bytes) → Sorted rows → (i : ℕ) → Adjacent rows i
+ordered rows ok i lt pos = ok (i - 1) i omega lt
+
+merges_ok : (table : Bytes) → size (pairs table) ≡ 151387 → Entries table 151669 →
+    (a b r id : ℕ) → Hit (pairs table) a b r id → id < 151936
+merges_ok table pairs_size entries a b r id (i, key, val) =
+  let in_bounds = key.0 in
+  subst (λ p. p.1 < 151936) val ((entries i (omega only (in_bounds, pairs_size))).3 in_bounds)
+
+readable_ok : (table : Bytes) → Entries table 151669 → (id : ℕ) → id < 151936 → Readable table id
+readable_ok table entries id _ = let cases : (id < 151669) ⊎ (151669 ≤ id) = omega in elim cases [
+  | inl lt ↦ (entries id lt).1
+  | inr ge ↦ inl ge
+]
+
+not_malformed : (table : Bytes) → size (expansions table) ≡ 13232 → Entries table 151669 →
+    (cp start count : ℕ) × Hit (expansions table) cp 0 start count ×
+        (2375368 < offset start + 4 * count) → ⊥
+not_malformed table exp_size entries (cp, start, count, (i, key, val), bad) =
+  let in_bounds = key.0 in
+  let ok = (entries i (omega only (in_bounds, exp_size))).4 in_bounds key.2 in
+  let bound : offset start + 4 * count ≤ 2375368 =
+    subst (λ p. offset p.0 + 4 * p.1 ≤ 2375368) val ok in
+  omega only (bad, bound)
+
+exp_ok : (table : Bytes) → Data table → (i : ℕ) →
+    i < size (expansions table) → y (expansions table) i ≡ 0 →
+    offset (value (expansions table) i).0 + 4 * (value (expansions table) i).1 ≤ 2375368
+exp_ok table d i in_bounds zero_y =
+  let start = (value (expansions table) i).0 in
+  let count = (value (expansions table) i).1 in
+  let cases : (2375368 < offset start + 4 * count) ⊎ (offset start + 4 * count ≤ 2375368) = omega in elim cases [
+    | inl bad ↦ absurd (d.normalization.0 (x (expansions table) i, start, count, (i, (in_bounds, refl, zero_y), refl), bad))
+    | inr ok ↦ ok
+  ]
+
+forward : (table : Bytes) → length table ≡ 6786053 → Entries table 151669 → Data table
+forward table shape entries =
+  let pairs_size : size (pairs table) ≡ 151387 = grind only (lengths, shape) in
+  let exp_size : size (expansions table) ≡ 13232 = grind only (lengths, shape) in
+  let comp_size : size (compositions table) ≡ 12112 = grind only (lengths, shape) in
+  record {
+    symbols = λ b lt. (entries b (omega only lt)).0 lt;
+    merges = merges_ok table pairs_size entries;
+    readable = readable_ok table entries;
+    normalization = (
+      not_malformed table exp_size entries,
+      λ i lt. (entries i (omega only lt)).2 lt,
+      λ i lt. (entries i (omega only (lt, comp_size))).5 lt
+    );
+    sorted_pairs = sorted (pairs table) (λ i lt. (entries i (omega only (lt, pairs_size))).6);
+    sorted_expansions = sorted (expansions table) (λ i lt. (entries i (omega only (lt, exp_size))).7);
+    sorted_compositions = sorted (compositions table) (λ i lt. (entries i (omega only (lt, comp_size))).8)
+  }
+
+backward : (table : Bytes) → WellFormed table → Entries table 151669
+backward table (_, header, d) i lt = (
+  d.symbols i,
+  d.readable i (omega only lt),
+  d.normalization.1 i,
+  λ in_bounds. d.merges (x (pairs table) i) (y (pairs table) i)
+    (value (pairs table) i).0 (value (pairs table) i).1
+    (i, (in_bounds, refl, refl), refl),
+  exp_ok table d i,
+  d.normalization.2 i,
+  ordered (pairs table) d.sorted_pairs i,
+  ordered (expansions table) d.sorted_expansions i,
+  ordered (compositions table) d.sorted_compositions i,
+  header i
+)
+
+pub checked : (table : Bytes) → length table ≡ 6786053 → Entries table 151669 ↔ WellFormed table
+checked table shape =
+    (λ entries. (shape, λ i lt. (entries i (omega only lt)).9 lt, forward table shape entries), backward table)
+
+pub extend : {table : Bytes} {n : ℕ} → Entries table n → Entry table n → Entries table (n + 1)
+extend {table} {n} prior next i bound =
+    let split : (i < n) ⊎ (i ≡ n) = omega only bound in
+    elim split [
+      | inl lt ↦ prior i lt
+      | inr eq ↦ rw eq next
+    ]
