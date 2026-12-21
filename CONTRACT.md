@@ -40,7 +40,17 @@ Host consists of ASCII letters, digits and interior hyphens in dot-separated lab
 
 ## Greedy selection
 
-Fix the request, library and environment. A candidate names one complete realization. A successful bind must return the exact artifact that realizes it. The [generic consumer](framework/selection/src/lib.rt) keeps the query result, its completion bit and the binding result distinct. A restored selection must match its original request and environment and bind against the current snapshot. A partial answer gives no evidence of absence.
+Fix the requested law, snapshot and destination context before choosing. Each entry identifies one complete realization, its proof, artifact and joint premise. The [selector](framework/dispatch/src/lib.rt) queries EVOLVE once and attempts to bind each matching entry in order, against that same snapshot and the same current facts. [First](framework/dispatch/specs/Search.antt) requires every earlier entry to have failed. Refusal requires every entry on the complete page to have failed.
+
+EVOLVE's `History` starts empty. Each addition requires a reviewed offer and successful admission against its predecessor. `Exact` means that evidence for each listed entry holds if and only if the premise, current grant and exact loaded image all hold. Given these two conditions, [complete](framework/dispatch/specs/Resolution.antt) proves that selection succeeds if and only if some entry is legal. The selected image agrees with EVOLVE's own choice for that entry.
+
+A saved selection has no authority. [Rebinding](framework/dispatch/specs/Restore.antt) requires equality of every entry in the ordered snapshot, the independent entry lock, the context and the loaded image key. The caller must authenticate those inputs, include all parameters, target, dependencies, permissions and asset locks in their interpretation, and retain an immutable lease through the last dependent effect. A changed snapshot requires fresh selection. Even an unchanged snapshot requires fresh evidence.
+
+EVOLVE's finite invocation theorem concerns an input, schedule and report. [Package](framework/dispatch/specs/Serving.antt) separately requires the reviewed proof to establish the original interactive law for the artifact under its joint premise. Fix the contract, deployment for each context and actual run relation for each image and context independently of the choice. The serving theorem transfers that proof to the selected image. It does not establish those host or package premises. Selection never activates an image.
+
+### Cell and lookup
+
+The [generic consumer](framework/selection/src/lib.rt) keeps the query result, its completion bit and the binding result distinct. A restored selection must match its original request and environment and bind against the current snapshot. A partial answer gives no evidence of absence.
 
 For the pinned lookup provider, a mount is a member and parameter declared in the environment. EVOLVE encodes a candidate using that pair, the current snapshot and the entire original request. [Choice](framework/lookup/specs/Search.antt) first tries the descriptor's preferred candidate. If no candidate is returned or its binding fails, it tries the mounts in order up to the first success. Only EVOLVE's bound computation can produce a result. A valid negative lookup is a result.
 
