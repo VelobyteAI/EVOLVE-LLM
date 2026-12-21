@@ -1,6 +1,6 @@
 from Prim.Native.Nat use ℕ, suc, ◌<◌, ◌≤◌, ◌+◌, ◌*◌, ◌/◌, ◌%◌, min
 from Rattle.offline.types use server-Peer as Peer, server-Phase as Phase
-from Rattle.offline.specs.Load use Loaded
+from Rattle.offline.specs.Load use Loaded, table_path, weights_path, case_path
 from Rattle.offline.specs.Service use Tracked
 from Rattle.offline.specs.Ownership use queued
 from Rattle.offline.specs.Transfer use Read
@@ -8,11 +8,11 @@ from native.List use replicate
 from std.Option use some
 from Rattle.std.specs.System.Linux use Appends, request
 from RattleDenotation.Platform use Exchange
-from RattleIntegers.Integer use pos, ◌<ℤ◌
+from RattleIntegers.Integer use ℤ, pos, negsuc, ◌<ℤ◌
 from native.List use length, get_or, take, drop
 from std.List use List, [], ◌∷◌, ◌++◌
-from std.Path use ◌≡◌
-from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌⊎◌, inl, inr
 from std.Bool use Bool, true, false
 from Rattle.offline.specs.Fair use Close
 
@@ -25,19 +25,34 @@ pair b i = get_or b i 0 + 256 * get_or b (suc i) 0
 abbrev pub Startup : List ℕ → List ℕ → ℕ → ℕ → ℕ → Calls → Type 0
 Startup weights table port limit chunk after =
     (first second : Calls) × (profile : List ℕ) ×
-    Loaded [ 116, 111, 107, 101, 110, 115, 46, 98, 105, 110, 0 ] table [] first ×
-    Loaded [ 109, 111, 100, 101, 108, 46, 115, 97, 102, 101, 116, 101, 110, 115, 111, 114, 115, 0 ]
-        weights first second ×
-    Loaded [ 99, 97, 115, 101, 0 ] profile second after ×
+    Loaded table_path table [] first ×
+    Loaded weights_path weights first second ×
+    Loaded case_path profile second after ×
     (length profile ≡ 6) × (port ≡ pair profile 0) × (limit ≡ pair profile 2) × (chunk ≡ pair profile 4)
+
+abbrev pub Socket : Calls → Calls → Type 0
+Socket = Appends (request "socket" [ 2, 526337, 0 ] [])
+
+abbrev pub Bind : ℕ → ℕ → Calls → Calls → Type 0
+Bind port fd = Appends (request "bind" [ fd, 1, 16 ] [
+    [ 2, 0, port / 256, port % 256, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 ] ])
+
+abbrev pub Listen : ℕ → Calls → Calls → Type 0
+Listen fd = Appends (request "listen" [ fd, 64 ] [])
 
 abbrev pub Listening : ℕ → ℕ → Calls → Calls → Type 0
 Listening port fd before after = (created bound : Calls) ×
-    (x : Appends (request "socket" [ 2, 526337, 0 ] []) before created) × (x.call.result ≡ pos fd) ×
-    (y : Appends (request "bind" [ fd, 1, 16 ] [
-        [ 2, 0, port / 256, port % 256, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 ] ]) created bound) ×
-    (y.call.result ≡ pos 0) ×
-    (z : Appends (request "listen" [ fd, 64 ] []) bound after) × (z.call.result ≡ pos 0)
+    (x : Socket before created) × (x.call.result ≡ pos fd) ×
+    (y : Bind port fd created bound) × (y.call.result ≡ pos 0) ×
+    (z : Listen fd bound after) × (z.call.result ≡ pos 0)
+
+pub data Unavailable (port : ℕ) (before after : Calls) : Type 0 where
+  socket : (x : Socket before after) → x.call.result <ℤ pos 0 → Unavailable port before after
+  bind : {fd : ℕ} {a b : Calls} → (x : Socket before a) → x.call.result ≡ pos fd →
+      (y : Bind port fd a b) → ¬ (y.call.result ≡ pos 0) → Close fd b after → Unavailable port before after
+  listen : {fd : ℕ} {a b c : Calls} → (x : Socket before a) → x.call.result ≡ pos fd →
+      (y : Bind port fd a b) → y.call.result ≡ pos 0 → (z : Listen fd b c) → ¬ (z.call.result ≡ pos 0) →
+      Close fd c after → Unavailable port before after
 
 abbrev pub Accept : ℕ → Calls → Calls → Type 0
 Accept fd = Appends (request "accept4_no_address" [ fd, 0, 0, 526336 ] [])
@@ -48,41 +63,70 @@ Stamp = Appends (request "clock_gettime" [ 0 ] [])
 abbrev pub Pause : Calls → Calls → Type 0
 Pause = Appends (request "poll" [ 1, 1 ] [ [ 255, 255, 255, 255, 0, 0, 0, 0 ] ])
 
-pub data Arrival (fd limit count : ℕ) (peers : List Peer) (before : Calls) : ℕ → List Peer → Calls → Type 0 where
-  skip : Arrival fd limit count peers before count peers before
-  empty : {after : Calls} → (x : Accept fd before after) → x.call.result <ℤ pos 0 →
-      Arrival fd limit count peers before count peers after
+abbrev pub Retry : ℤ → Type 0
+Retry x = (x ≡ negsuc 10) ⊎ (x ≡ negsuc 3) ⊎ (x ≡ negsuc 102)
+
+abbrev pub Failed : ℤ → Bool → Type 0
+Failed x true = Retry x
+Failed x false = (x <ℤ pos 0) × ¬ (Retry x)
+
+pub data Arrival (fd limit count : ℕ) (peers : List Peer) (before : Calls) :
+    Bool → ℕ → List Peer → Calls → Bool → Type 0 where
+  skip : {ok : Bool} → ((ok ≡ false) ⊎ (limit ≤ count) ⊎ (16 ≤ length peers)) →
+      Arrival fd limit count peers before ok count peers before ok
+  empty : {after : Calls} {ok : Bool} → (x : Accept fd before after) → Failed x.call.result ok →
+      count < limit → length peers < 16 → Arrival fd limit count peers before true count peers after ok
   enter : {mid after : Calls} {p : Peer} →
       (x : Accept fd before mid) → x.call.result ≡ pos p.socket.fd → Stamp mid after →
       count < limit → p.id ≡ count + 1 → p.phase ≡ Phase.Reading [] →
-      Arrival fd limit count peers before (count + 1) (peers ++ [ p ]) after
+      Arrival fd limit count peers before true (count + 1) (peers ++ [ p ]) after true
+
+pub attempted : {fd limit count next : ℕ} {peers queue : List Peer} {before after : Calls} {ok : Bool} →
+    Arrival fd limit count peers before true next queue after ok → count < limit → length peers < 16 →
+    (mid : Calls) × (x : Accept fd before mid) ×
+    (((mid ≡ after) × Failed x.call.result ok × (next ≡ count) × (queue ≡ peers)) ⊎
+     ((p : Peer) × (x.call.result ≡ pos p.socket.fd) × Stamp mid after ×
+       (ok ≡ true) × (next ≡ count + 1) × (queue ≡ peers ++ [ p ]) ×
+       (p.id ≡ next) × (p.phase ≡ Phase.Reading [])))
+attempted (skip reason) under space = absurd (grind only (reason, under, space))
+attempted (empty x fail _ _) _ _ = (_, x, inl (refl, fail, refl, refl))
+attempted (enter {p = p} x positive stamp _ id phase) _ _ =
+    (_, x, inr (p, positive, stamp, refl, refl, refl, id, phase))
 
 abbrev pub Dispatch : List ℕ → ℕ → List Peer → Calls → List Peer → Calls → Type 0
 Dispatch table chunk peers before next after =
     ((peers ≡ []) × (next ≡ []) × (after ≡ before)) ⊎
     ((room : ℕ) × 0 < length peers × (room + queued peers ≡ 2) × Tracked table peers next room chunk before after)
 
-pub data History (table : List ℕ) (fd limit chunk : ℕ) : ℕ → List Peer → Calls → Type 0 where
+pub data History (table : List ℕ) (fd limit chunk : ℕ) : ℕ → List Peer → Calls → Bool → Type 0 where
   ready : {weights : List ℕ} {port : ℕ} {loaded after : Calls} →
       Startup weights table port limit chunk loaded → Listening port fd loaded after →
-      0 < port → 0 < limit → 0 < chunk → History table fd limit chunk 0 [] after
-  round : {n m : ℕ} {old peers next : List Peer} {before joined served after : Calls} →
-      History table fd limit chunk n old before → Arrival fd limit n old before m peers joined →
+      0 < port → 0 < limit → 0 < chunk → History table fd limit chunk 0 [] after true
+  round : {a b : Bool} {n m : ℕ} {old peers next : List Peer} {before joined served after : Calls} →
+      History table fd limit chunk n old before a → Arrival fd limit n old before a m peers joined b →
       length peers ≤ 16 → Dispatch table chunk peers joined next served → Pause served after →
-      History table fd limit chunk m next after
+      History table fd limit chunk m next after b
+
+abbrev pub Accepting : ℕ → Calls → Type 0
+Accepting fd before = (table : List ℕ) × (limit chunk count : ℕ) × (peers : List Peer) ×
+    History table fd limit chunk count peers before true × (count < limit) × (length peers < 16)
+
+abbrev pub Joined : List ℕ → ℕ → ℕ → ℕ → ℕ → List Peer → Calls → Bool → Type 0
+Joined table fd limit chunk m peers joined ok =
+    (n : ℕ) × (old : List Peer) × (before : Calls) × (a : Bool) × History table fd limit chunk n old before a ×
+    Arrival fd limit n old before a m peers joined ok × (length peers ≤ 16)
 
 abbrev pub Waiting : List ℕ → ℕ → ℕ → ℕ → ℕ → List Peer → Calls → Type 0
-Waiting table fd limit chunk m peers joined =
-    (n : ℕ) × (old : List Peer) × (before : Calls) ×
-    History table fd limit chunk n old before × Arrival fd limit n old before m peers joined × (length peers ≤ 16)
+Waiting table fd limit chunk m peers joined = (ok : Bool) × Joined table fd limit chunk m peers joined ok
 
 abbrev pub Served : List ℕ → ℕ → ℕ → ℕ → ℕ → List Peer → Calls → Type 0
 Served table fd limit chunk m next served = (peers : List Peer) × (joined : Calls) ×
     Waiting table fd limit chunk m peers joined × Dispatch table chunk peers joined next served
 
-pub again : {table : List ℕ} {fd limit chunk m : ℕ} {ps : List Peer} {before after : Calls} →
-    Served table fd limit chunk m ps before → Pause before after → History table fd limit chunk m ps after
-again (_, _, (_, _, _, prev, arrived, bound), turn) rest = round prev arrived bound turn rest
+pub again : {table : List ℕ} {fd limit chunk m : ℕ} {ps qs : List Peer} {a b c : Calls} {ok : Bool} →
+    Joined table fd limit chunk m ps a ok → Dispatch table chunk ps a qs b →
+    Pause b c → History table fd limit chunk m qs c ok
+again (_, _, _, _, prev, arrived, bound) turn rest = round prev arrived bound turn rest
 
 abbrev pub Pending : List Peer → ℕ → Calls → Type 0
 Pending peers chunk before = (fd limit count : ℕ) × (table : List ℕ) × Waiting table fd limit chunk count peers before
@@ -110,5 +154,10 @@ Resting before = (table : List ℕ) × (fd limit chunk count : ℕ) × (peers : 
 
 abbrev pub Retired : List ℕ → ℕ → ℕ → Bool → Calls → Type 0
 Retired table limit chunk ok after =
-    (fd count : ℕ) × (prior : Calls) × History table fd limit chunk count [] prior ×
+    (fd count : ℕ) × (prior : Calls) × History table fd limit chunk count [] prior ok ×
     Close fd prior after × count ≤ limit × (ok ≡ true → count ≡ limit)
+
+abbrev pub Stopped : List ℕ → ℕ → ℕ → ℕ → Bool → Calls → Calls → Type 0
+Stopped table port limit chunk ok before after = Retired table limit chunk ok after ⊎
+    ((ok ≡ false) × ((((port ≡ 0) ⊎ (limit ≡ 0) ⊎ (chunk ≡ 0)) × (before ≡ after)) ⊎
+        Unavailable port before after))
