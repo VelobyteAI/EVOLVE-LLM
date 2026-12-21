@@ -6,7 +6,7 @@ from Rattle.offline.specs.Delivery use Accepted
 from Rattle.offline.specs.Delivery.Accepted use read, write
 from Rattle.offline.specs.Fair use Closed
 from Rattle.std.specs.System.Linux use Appends, request
-from Rattle.std.specs.System.Io use bytes_written, output_of, bytes_out
+from Rattle.std.specs.System.Io use bytes_read, bytes_written, input_of, output_of, bytes_in, bytes_out
 from RattleIntegers.Integer use pos
 from std.Option use Option, some, none
 from std.Bool use Bool, false, true, cond
@@ -16,16 +16,22 @@ from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
 from std.Logic use ◌⊎◌, inl, inr
 
-pub data Open (n : ℕ) : Option ℕ → Calls → List ℕ → Type 0 where
-  listener : {port : ℕ} {a b : Calls} → Listening port n a b → Open n none b []
-  socket : {fd id : ℕ} {a b : Calls} → (x : Accept fd a b) → x.call.result ≡ pos n → Open n (some id) b []
-  live : {tag : Option ℕ} {q : SystemRequest} {a b : Calls} {sent : List ℕ} → Open n tag a sent → (x : Appends q a b) →
+pub data Open (n : ℕ) : Option ℕ → Calls → List ℕ → List ℕ → Type 0 where
+  listener : {port : ℕ} {a b : Calls} → Listening port n a b → Open n none b [] []
+  socket : {fd id : ℕ} {a b : Calls} → (x : Accept fd a b) → x.call.result ≡ pos n → Open n (some id) b [] []
+  live : {tag : Option ℕ} {q : SystemRequest} {a b : Calls} {input sent : List ℕ} →
+      Open n tag a input sent → (x : Appends q a b) →
       ((is_named "close" q.name ≡ false) ⊎ (q.arguments ≡ [ n ] → ⊥)) →
-      Open n tag b (sent ++ output_of n x.call)
+      Open n tag b (input ++ input_of n x.call) (sent ++ output_of n x.call)
+
+cast : {n : ℕ} {tag : Option ℕ} {h : Calls} {i1 i2 s1 s2 : List ℕ} →
+    i1 ≡ i2 → s1 ≡ s2 → Open n tag h i1 s1 → Open n tag h i2 s2
+cast {n} {tag} {h} {i2 = i2} {s1 = s1} pi ps x =
+    subst (Open n tag h i2) ps (subst (λ i. Open n tag h i s1) pi x)
 
 abbrev pub Fresh : Calls → Type 0
 Fresh calls = (fd n : ℕ) (a b rest : Calls) → (x : Accept fd a b) → x.call.result ≡ pos n →
-    calls ≡ b ++ rest → (tag : Option ℕ) (sent : List ℕ) → Open n tag a sent → ⊥
+    calls ≡ b ++ rest → (tag : Option ℕ) (input sent : List ℕ) → Open n tag a input sent → ⊥
 
 pub earlier : {q : SystemRequest} {a b : Calls} → Appends q a b → Fresh b → Fresh a
 earlier it good fd n h j tail x ok split =
@@ -33,22 +39,45 @@ earlier it good fd n h j tail x ok split =
         (sym it.is_next ∙ ap (λ r. r ++ [ it.call ]) split ∙ append_assoc j tail [ it.call ])
 
 abbrev pub Silent : SystemRequest → Type 0
-Silent q = (is_named "write" q.name ≡ false) × (is_named "writev" q.name ≡ false)
+Silent q = (is_named "read" q.name ≡ false) × (is_named "readv" q.name ≡ false) ×
+    (is_named "write" q.name ≡ false) × (is_named "writev" q.name ≡ false)
+
+no_input : (n : ℕ) (x : Exchange) → Silent x.request → input_of n x ≡ []
+no_input n x quiet = rw (quiet.0, quiet.1) refl
 
 nothing : (n : ℕ) (x : Exchange) → Silent x.request → output_of n x ≡ []
-nothing n x quiet = rw (quiet.0, quiet.1) refl
+nothing n x quiet = rw (quiet.2, quiet.3) refl
 
 abbrev pub Stayed : Calls → Calls → Type 0
-Stayed a b = (Fresh b → Fresh a) × ((n : ℕ) (tag : Option ℕ) (sent : List ℕ) → Open n tag a sent → Open n tag b sent)
+Stayed a b = (Fresh b → Fresh a) ×
+    ((n : ℕ) (tag : Option ℕ) (input sent : List ℕ) → Open n tag a input sent → Open n tag b input sent)
 
 pub keeps : {q : SystemRequest} {a b : Calls} → (x : Appends q a b) →
     is_named "close" q.name ≡ false → Silent q → Stayed a b
-keeps x other quiet = (earlier x, λ n tag sent h. subst (Open n tag _)
-    (ap (sent ++◌) (nothing n x.call (rw x.is_call.0 quiet)) ∙ append-nil sent) (live h x (inl other)))
+keeps x other quiet = (earlier x, λ n tag input sent h.
+    let silent : Silent x.call.request = rw x.is_call.0 quiet in
+    cast (ap (input ++◌) (no_input n x.call silent) ∙ append-nil input)
+        (ap (sent ++◌) (nothing n x.call silent) ∙ append-nil sent)
+        (live h x (inl other)))
 
 empty_if : (b : Bool) → (let nil : List ℕ = [] in cond b nil nil ≡ nil)
 empty_if true = refl
 empty_if false = refl
+
+read_in : (fd n : ℕ) (x : Exchange) →
+    x.request ≡ request "read" [ fd, 4096 ] [] →
+    input_of n x ≡ cond (eqb fd n) (bytes_read x) []
+read_in _ _ _ eq = rw eq refl
+
+read_out : (fd n : ℕ) (x : Exchange) →
+    x.request ≡ request "read" [ fd, 4096 ] [] →
+    output_of n x ≡ []
+read_out _ _ _ eq = rw eq refl
+
+write_in : (fd n : ℕ) (bytes : List ℕ) (x : Exchange) →
+    x.request ≡ request "write" [ fd, length bytes ] [ bytes ] →
+    input_of n x ≡ []
+write_in _ _ _ _ eq = rw eq refl
 
 written : (fd n : ℕ) (bytes : List ℕ) (x : Exchange) →
     x.request ≡ request "write" [ fd, length bytes ] [ bytes ] →
@@ -58,33 +87,57 @@ written fd n [] x eq =
     rw (empty, eq) (sym (empty_if _))
 written fd n (_ ∷ _) x eq = rw eq refl
 
-abbrev pub Moved : ℕ → Calls → Calls → List ℕ → Type 0
-Moved fd a b part = (Fresh b → Fresh a) ×
-    ((n : ℕ) (tag : Option ℕ) (sent : List ℕ) → Open n tag a sent → Open n tag b (sent ++ cond (eqb fd n) part []))
+abbrev pub Moved : ℕ → Calls → Calls → List ℕ → List ℕ → Type 0
+Moved fd a b input part = (Fresh b → Fresh a) ×
+    ((n : ℕ) (tag : Option ℕ) (got sent : List ℕ) → Open n tag a got sent →
+        Open n tag b (got ++ cond (eqb fd n) input []) (sent ++ cond (eqb fd n) part []))
 
-pub during : {fd : ℕ} {a b : Calls} {part : List ℕ} → Accepted fd a b part → Moved fd a b part
-during {fd} (read r) = (earlier r, λ n tag sent h. rw (empty_if (eqb fd n), append-nil sent)
-    ((keeps r refl (refl, refl)).1 n tag sent h))
-during {fd} (write {bytes = bytes} r w) = (λ f. earlier r (earlier w f), λ n tag sent h.
-    subst (Open n tag _) (ap (sent ++◌) (written fd n bytes w.call w.is_call.0))
-        (live ((keeps r refl (refl, refl)).1 n tag sent h) w (inl refl)))
+pub during : {fd : ℕ} {a b : Calls} {input part : List ℕ} → Accepted fd a b input part → Moved fd a b input part
+during {fd} (read r) = (earlier r, λ n tag got sent h.
+    cast (ap (got ++◌) (read_in fd n r.call r.is_call.0))
+        (ap (sent ++◌) (read_out fd n r.call r.is_call.0 ∙ sym (empty_if (eqb fd n))))
+        (live h r (inl refl)))
+during {fd} (write {bytes = bytes} r w) = (λ f. earlier r (earlier w f), λ n tag got sent h.
+    let after_r = cast (ap (got ++◌) (read_in fd n r.call r.is_call.0))
+        (ap (sent ++◌) (read_out fd n r.call r.is_call.0) ∙ append-nil sent)
+        (live h r (inl refl)) in
+    cast (ap ((got ++ cond (eqb fd n) (bytes_read r.call) []) ++◌) (write_in fd n bytes w.call w.is_call.0)
+            ∙ append-nil (got ++ cond (eqb fd n) (bytes_read r.call) []))
+        (ap (sent ++◌) (written fd n bytes w.call w.is_call.0))
+        (live after_r w (inl refl)))
 
 pub beside : {n : ℕ} {a b : Calls} → Closed n a b →
-    (Fresh b → Fresh a) × ((m : ℕ) → (n ≡ m → ⊥) → (tag : Option ℕ) (sent : List ℕ) → Open m tag a sent → Open m tag b sent)
+    (Fresh b → Fresh a) × ((m : ℕ) → (n ≡ m → ⊥) → (tag : Option ℕ) (input sent : List ℕ) →
+        Open m tag a input sent → Open m tag b input sent)
 beside (_, un, end) = (λ f. earlier un (earlier end f),
-    λ m other tag sent h. subst (Open m tag _)
-        (ap (sent ++◌) (nothing m end.call (rw end.is_call.0 (refl, refl))) ∙ append-nil sent)
-        (live ((keeps un refl (refl, refl)).1 m tag sent h) end (inr (λ eq. other (grind only eq)))))
+    λ m other tag input sent h.
+        let silent : Silent end.call.request = rw end.is_call.0 (refl, refl, refl, refl) in
+        cast (ap (input ++◌) (no_input m end.call silent) ∙ append-nil input)
+            (ap (sent ++◌) (nothing m end.call silent) ∙ append-nil sent)
+            (live ((keeps un refl (refl, refl, refl, refl)).1 m tag input sent h) end (inr (λ eq. other (grind only eq)))))
 
-mod _ {fd : ℕ} {a b : Calls} {part : List ℕ} (moved : Moved fd a b part) where
-  pub other : (n : ℕ) → (fd ≡ n → ⊥) → (tag : Option ℕ) (sent : List ℕ) → Open n tag a sent → Open n tag b sent
-  other n diff tag sent h = subst (Open n tag b)
-      (ap (λ c. sent ++ cond c part []) ((eqb-eq-false_iff fd n).1 diff) ∙ append-nil sent)
-      (moved.1 n tag sent h)
+mod _ {fd : ℕ} {a b : Calls} {input part : List ℕ} (moved : Moved fd a b input part) where
+  pub other : (n : ℕ) → (fd ≡ n → ⊥) → (tag : Option ℕ) (got sent : List ℕ) →
+      Open n tag a got sent → Open n tag b got sent
+  other n diff tag got sent h =
+      let neq = (eqb-eq-false_iff fd n).1 diff in
+      cast (ap (λ c. got ++ cond c input []) neq ∙ append-nil got)
+          (ap (λ c. sent ++ cond c part []) neq ∙ append-nil sent)
+          (moved.1 n tag got sent h)
 
-  pub recipient : {tag : Option ℕ} {sent : List ℕ} → Open fd tag a sent → Open fd tag b (sent ++ part)
-  recipient {tag} {sent} h = subst (Open fd tag b)
-      (ap (λ c. sent ++ cond c part []) ((eqb-eq-true_iff fd fd).1 refl)) (moved.1 fd tag sent h)
+  pub recipient : {tag : Option ℕ} {got sent : List ℕ} →
+      Open fd tag a got sent → Open fd tag b (got ++ input) (sent ++ part)
+  recipient {tag} {got} {sent} h =
+      let eq = (eqb-eq-true_iff fd fd).1 refl in
+      cast (ap (λ c. got ++ cond c input []) eq)
+          (ap (λ c. sent ++ cond c part []) eq)
+          (moved.1 fd tag got sent h)
+
+one_more_in : (fd : ℕ) (h : Calls) (x : Exchange) →
+    bytes_in fd (h ++ [ x ]) ≡ bytes_in fd h ++ input_of fd x
+one_more_in fd [] x = append-nil _
+one_more_in fd (y ∷ ys) x = ap (input_of fd y ++◌) (one_more_in fd ys x)
+    ∙ sym (append_assoc (input_of fd y) (bytes_in fd ys) (input_of fd x))
 
 one_more : (fd : ℕ) (h : Calls) (x : Exchange) →
     bytes_out fd (h ++ [ x ]) ≡ bytes_out fd h ++ output_of fd x
@@ -92,17 +145,22 @@ one_more fd [] x = append-nil _
 one_more fd (y ∷ ys) x = ap (output_of fd y ++◌) (one_more fd ys x)
     ∙ sym (append_assoc (output_of fd y) (bytes_out fd ys) (output_of fd x))
 
-abbrev pub Accounted : ℕ → Calls → List ℕ → Type 0
-Accounted n h sent = (fd : ℕ) × (before start more : Calls) ×
+abbrev pub Accounted : ℕ → Calls → List ℕ → List ℕ → Type 0
+Accounted n h input sent = (fd : ℕ) × (before start more : Calls) ×
     (x : Accept fd before start) × (x.call.result ≡ pos n) × (h ≡ start ++ more) ×
+    (bytes_in n h ≡ bytes_in n start ++ input) ×
     (bytes_out n h ≡ bytes_out n start ++ sent)
 
-pub accounted : {n id : ℕ} {h : Calls} {sent : List ℕ} → Open n (some id) h sent → Accounted n h sent
+pub accounted : {n id : ℕ} {h : Calls} {input sent : List ℕ} →
+    Open n (some id) h input sent → Accounted n h input sent
 accounted {n} {h = h} (socket x eq) =
-    (_, _, _, [], x, eq, sym (append-nil h), sym (append-nil (bytes_out n h)))
-accounted {n} (live {a = a} {sent = sent} started x _) =
+    (_, _, _, [], x, eq, sym (append-nil h),
+        sym (append-nil (bytes_in n h)), sym (append-nil (bytes_out n h)))
+accounted {n} (live {a = a} {input = input} {sent = sent} started x _) =
     let seen = accounted started in
     (seen.0, seen.1, seen.2, seen.3 ++ [ x.call ], seen.4, seen.5,
         sym x.is_next ∙ ap (λ r. r ++ [ x.call ]) seen.6 ∙ append_assoc seen.2 seen.3 [ x.call ],
+        ap (bytes_in n) (sym x.is_next) ∙ one_more_in n a x.call
+          ∙ ap (◌++ input_of n x.call) seen.7 ∙ append_assoc (bytes_in n seen.2) input (input_of n x.call),
         ap (bytes_out n) (sym x.is_next) ∙ one_more n a x.call
-          ∙ ap (◌++ output_of n x.call) seen.7 ∙ append_assoc (bytes_out n seen.2) sent (output_of n x.call))
+          ∙ ap (◌++ output_of n x.call) seen.8 ∙ append_assoc (bytes_out n seen.2) sent (output_of n x.call))

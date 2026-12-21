@@ -1,96 +1,113 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
 from Rattle.offline.types use generate-Job as Job, qwen-State as State, server-Peer as Peer, server-Phase as Phase
 from Rattle.offline.specs.Decode use Bytes
+from Rattle.offline.specs.Delivery use committed, wire
+from Rattle.offline.specs.Settlement use Final
 from Rattle.offline.specs.Admission use Accepted, Rejected
-from Rattle.offline.specs.Isolation use All, extend
 from Rattle.offline.specs.Generation use More, Finish
-from Rattle.offline.specs.Service use Move, Transition, Route
-from Rattle.offline.specs.Loop use Calls, Arrival, Dispatch, History, Waiting, Writing
-from Rattle.offline.specs.Loop.Arrival use skip, empty, enter
-from Rattle.offline.specs.Loop.History use ready, round
+from Rattle.offline.specs.Service use Move
+from Rattle.offline.specs.Loop use Calls, Writing
+from Rattle.offline.specs.Transfer use Read
+from Rattle.offline.specs.Load use copied
 from Rattle.offline.specs.Wire use Error
-from Rattle.offline.specs.Ownership use queued
-from std.List use List, [], ◌∷◌
+from Rattle.offline.specs.Moment use Site, At, Past
+from Rattle.offline.specs.Moment.At use decide
+from Rattle.std.specs.System.Io use bytes_read
+from native.List use take, replicate
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Option use Option, some, none
-from std.Bool use true, true≢false
-from std.Logic use inl, inr
-from std.Path use ◌≡◌, refl, sym, subst
+from std.Bool use true, false, true≢false
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
 
-pub data Generated (table : Bytes) : Job → Type 0 where
-  start : {job : Job} {raw : Bytes} → Accepted table raw job → Generated table job
-  advance : {a b : Job} {state : State} → Generated table a → More table a state b → Generated table b
+pub data Generated (table raw : Bytes) : Job → Type 0 where
+  start : {job : Job} → Accepted table raw job → Generated table raw job
+  advance : {a b : Job} {state : State} → Generated table raw a →
+      More table a state b → Generated table raw b
 
-pub data Rendered (table : Bytes) (id created : ℕ) (wire : Bytes) : Type 0 where
-  rejected : {raw : Bytes} → Rejected table raw → Error 400 wire → Rendered table id created wire
-  full : {ps : List Peer} {job : Job} {raw : Bytes} → queued ps ≡ 2 → Accepted table raw job → Error 429 wire → Rendered table id created wire
-  computed : {job : Job} {state : State} →
-      Generated table job → Finish table id created job state wire → Rendered table id created wire
+pub data Rendered (table raw : Bytes) (id created room : ℕ) (wire : Bytes) : Type 0 where
+  rejected : Rejected table raw → Error 400 wire → Rendered table raw id created room wire
+  full : {job : Job} → room ≡ 0 → Accepted table raw job →
+      Error 429 wire → Rendered table raw id created room wire
+  computed : {job : Job} {state : State} → 0 < room →
+      Generated table raw job → Finish table id created job state wire → Rendered table raw id created room wire
 
-mod _ (table : Bytes) where
-  abbrev pub Valid : ℕ → ℕ → Phase → Type 0
-  Valid _ _ (Phase.Reading _) = Unit {0}
-  Valid _ _ (Phase.Running active) = Generated table active.job
-  Valid id created (Phase.Writing reply _) = Rendered table id created reply.wire
+abbrev pub Initial : Bytes → Calls → ℕ → ℕ → ℕ → Bytes → (Bytes → ℕ → Type 0) → Type 0
+Initial table world id created fd input P = (raw rest : Bytes) × (input ≡ raw ++ rest) ×
+    (room : ℕ) × At table world id created fd raw room × P raw room
 
-  abbrev pub Legal : Peer → Type 0
-  Legal p = Valid p.id p.created p.phase
+pub keep : {table : Bytes} {world : Calls} {id created fd : ℕ} {P : Bytes → ℕ → Type 0} {input part : Bytes} →
+    Initial table world id created fd input P → Initial table world id created fd (input ++ part) P
+keep {part = part} (raw, rest, eq, room, at, p) =
+    (raw, rest ++ part, ap (◌++ part) eq ∙ append_assoc raw rest part, room, at, p)
 
-  mod _ (id created fd room chunk : ℕ) (block : Bytes) (mid after : Calls) (ps : List Peer)
-      (capacity : room + queued ps ≡ 2) where
-    preserve : (n : Option ℕ) (a b : Phase) →
-        Move table id created fd room chunk block n a b mid after true → Valid id created a → Valid id created b
-    preserve none _ _ m _ = absurd (true≢false m.2)
-    preserve (some _) (Phase.Reading _) (Phase.Reading _) _ _ = tt
-    preserve (some _) (Phase.Reading _) (Phase.Running _) m _ = start m.2.1
-    preserve (some _) (Phase.Reading _) (Phase.Writing _ none) m _ =
-        elim m.2.1 [
-          | inl bad ↦ rejected bad.0 bad.1
-          | inr limit ↦ full {ps = ps} (omega only (capacity, limit.0)) limit.2 limit.3
-        ]
-    preserve (some _) (Phase.Reading _) (Phase.Writing _ (some _)) m _ = absurd m.2
-    preserve (some _) (Phase.Running _) (Phase.Reading _) m _ = absurd m.2
-    preserve (some _) (Phase.Running _) (Phase.Running b) m prev = advance {state = b.state} prev m.2
-    preserve (some _) (Phase.Running _) (Phase.Writing _ none) m _ = absurd m.2
-    preserve (some _) (Phase.Running a) (Phase.Writing _ (some st)) m prev =
-        computed {job = a.job} {state = st} prev m.2.1
-    preserve (some _) (Phase.Writing _ _) (Phase.Reading _) m _ = absurd m
-    preserve (some _) (Phase.Writing _ _) (Phase.Running _) m _ = absurd m
-    preserve (some _) (Phase.Writing _ _) (Phase.Writing _ _) m prev = rw m.1 prev
+taken : {fd n : ℕ} {old block : Bytes} {a b : Calls} →
+    (r : Read fd old block a b (some n)) → bytes_read r.0.call ≡ take n block
+taken {n = n} {old} {block} (x, gave, (_, inr (_, ok))) =
+    sym (copied x.call block old n (rw (sym ok) gave) x.is_call.1)
+taken (x, _, (_, inl (nil, inl e))) = rw (nil, e) refl
+taken (x, _, (_, inl (nil, inr e))) = rw (nil, e) refl
 
-  arrive : {fd limit count next : ℕ} {ps qs : List Peer} {a b : Calls} →
-      Arrival fd limit count ps a next qs b → All Legal ps → All Legal qs
-  arrive skip prior = prior
-  arrive (empty _ _) prior = prior
-  arrive {ps = ps} (enter {p = p} _ _ _ _ _ reading) prior =
-      extend {P = Legal} {p = p} ps prior (rw reading tt)
+mod _ (table : Bytes) (world : Calls) (id created fd : ℕ) where
+  abbrev pub Valid : Bytes → Phase → Type 0
+  Valid input (Phase.Reading seen) = input ≡ seen
+  Valid input (Phase.Running active) = Initial table world id created fd input (λ raw room. 0 < room × Generated table raw active.job)
+  Valid input (Phase.Writing reply _) = Initial table world id created fd input (λ raw room. Rendered table raw id created room reply.wire)
 
-  serve : {chunk : ℕ} {ps qs : List Peer} {a b : Calls} →
-      Dispatch table chunk ps a qs b → All Legal ps → All Legal qs
-  serve (inl (_, nil, _)) prior = rw nil tt
-  serve {ps = []} (inr (_, positive, _, _)) _ = absurd omega
-  serve {chunk} {ps = p ∷ ps} {b = b} (inr (room, _, cap, tracked)) (prior, tail) =
-      let step = tracked p ps refl in
-      let q = step.0 in
-      elim step.2 [
-        | inl kept ↦
-            let run = kept.0 in
-            let valid = preserve p.id p.created p.socket.fd room chunk run.1 run.0 b (p ∷ ps) cap
-                run.2 p.phase q.phase run.4 prior in
-            rw kept.1 (extend {P = Legal} {p = q} ps tail (rw (step.1.1, step.1.2) valid))
-        | inr end ↦ rw end.3 tail
-      ]
+  pub identifies : (input : Bytes) (p : Phase) (wire : Bytes) (k : ℕ) →
+      Valid input p → Writing p wire k → Initial table world id created fd input (λ raw room. Rendered table raw id created room wire)
+  identifies _ (Phase.Reading _) _ _ _ wrong = absurd wrong
+  identifies _ (Phase.Running _) _ _ _ wrong = absurd wrong
+  identifies _ (Phase.Writing _ _) _ _ origin step = rw (sym step.0) origin
 
-  pub legal : {fd limit chunk count : ℕ} {ps : List Peer} {h : Calls} →
-      History table fd limit chunk count ps h → All Legal ps
-  legal (ready _ _ _ _ _) = tt
-  legal (round prev joined _ turn _) = serve turn (arrive joined (legal prev))
+  mod _ (room chunk : ℕ) (block : Bytes) (before mid after : Calls) (past : Past after world) (input : Bytes) where
+    pub preserve : (n : Option ℕ) (a b : Phase) → Site table id created fd room before a →
+        (r : Read fd (replicate 4096 0) block before mid n) →
+        Move table id created fd room chunk block n a b mid after true →
+        Valid input a → Valid (input ++ bytes_read r.0.call) b
+    preserve none _ _ _ _ m _ = absurd (true≢false m.2)
+    preserve (some _) (Phase.Reading _) (Phase.Reading _) _ r m same = rw (same, taken r) (sym m.2.0)
+    preserve (some n) (Phase.Reading seen) (Phase.Running _) site r m same =
+        let positive : 0 < n = grind only m.3 in
+        rw (same, taken r) (seen ++ take n block, [], sym (append-nil _), room,
+            decide site positive r (rw m.0 past), (m.2.0, start m.2.1))
+    preserve (some n) (Phase.Reading seen) (Phase.Writing _ none) site r m same =
+        let positive : 0 < n = grind only m.3 in
+        rw (same, taken r) (seen ++ take n block, [], sym (append-nil _), room,
+            decide site positive r (rw m.0 past), elim m.2.1 [
+              | inl bad ↦ rejected bad.0 bad.1
+              | inr limit ↦ full limit.0 limit.2 limit.3
+            ])
+    preserve (some _) (Phase.Reading _) (Phase.Writing _ (some _)) _ _ m _ = absurd m.2
+    preserve (some _) (Phase.Running _) (Phase.Reading _) _ _ m _ = absurd m.2
+    preserve (some _) (Phase.Running _) (Phase.Running b) _ _ m (raw, rest, eq, slots, at, (ok, prev)) =
+        keep (raw, rest, eq, slots, at, (ok, advance {state = b.state} prev m.2))
+    preserve (some _) (Phase.Running _) (Phase.Writing _ none) _ _ m _ = absurd m.2
+    preserve (some _) (Phase.Running a) (Phase.Writing _ (some st)) _ _ m (raw, rest, eq, slots, at, (ok, prev)) =
+        keep (raw, rest, eq, slots, at, computed {job = a.job} {state = st} ok prev m.2.1)
+    preserve (some _) (Phase.Writing _ _) (Phase.Reading _) _ _ m _ = absurd m
+    preserve (some _) (Phase.Writing _ _) (Phase.Running _) _ _ m _ = absurd m
+    preserve (some _) (Phase.Writing _ _) (Phase.Writing _ _) _ _ m prev = rw m.1 (keep prev)
 
-  pub pending : {fd limit chunk count : ℕ} {ps : List Peer} {h : Calls} →
-      Waiting table fd limit chunk count ps h → All Legal ps
-  pending (_, _, _, past, joined, _) = arrive joined (legal past)
+  abbrev pub Sent : Bytes → Phase → Type 0
+  Sent input p = Initial table world id created fd input (λ raw room. Rendered table raw id created room (wire p))
 
-  pub identifies : (id created : ℕ) (p : Phase) (wire : Bytes) (k : ℕ) →
-      Valid id created p → Writing p wire k → Rendered table id created wire
-  identifies _ _ (Phase.Reading _) _ _ _ wrong = absurd wrong
-  identifies _ _ (Phase.Running _) _ _ _ wrong = absurd wrong
-  identifies _ _ (Phase.Writing _ _) _ _ origin step = rw (sym step.0) origin
+  abbrev pub End : Bytes → Phase → Type 0
+  End input p = Sent input p ⊎ ((committed p ≡ []) × ¬ (Final p))
+
+  lost : (input part : Bytes) (p : Phase) → Valid input p → End (input ++ part) p
+  lost _ _ (Phase.Reading _) _ = inr (refl, λ fail. fail)
+  lost _ _ (Phase.Running _) _ = inr (refl, λ fail. fail)
+  lost _ _ (Phase.Writing _ _) prev = inl (keep prev)
+
+  mod _ (room chunk : ℕ) (block : Bytes) (mid after : Calls) (input part : Bytes) where
+    pub ended : (n : Option ℕ) (a b : Phase) →
+        Move table id created fd room chunk block n a b mid after false → Valid input a →
+        End (input ++ part) b
+    ended none a _ m prev = rw m.1 (lost input part a prev)
+    ended (some _) (Phase.Reading _) _ m _ = absurd (true≢false (sym m.1))
+    ended (some _) (Phase.Running _) _ m _ = absurd (true≢false (sym m.1))
+    ended (some _) (Phase.Writing _ _) (Phase.Reading _) m _ = absurd m
+    ended (some _) (Phase.Writing _ _) (Phase.Running _) m _ = absurd m
+    ended (some _) (Phase.Writing _ _) (Phase.Writing _ _) m prev =
+        inl (rw m.1 (keep prev))
