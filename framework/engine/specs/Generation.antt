@@ -1,0 +1,59 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.offline.types use generate-Job as Job, qwen-State as State
+from Rattle.offline.specs.Output use Step
+from Rattle.offline.specs.Tokens use Readable
+from Rattle.offline.specs.Decode use Bytes, IsUtf8
+from Rattle.offline.specs.Render use completion, failure
+from Rattle.offline.specs.Wire use Status
+from native.List use length, take
+from native.Bool use eqb, leb
+from std.Path use ◌≡◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false
+from std.Option use some
+from std.Logic use ◌⊎◌
+
+abbrev pub count : Job → ℕ
+count job = length job.tokens + 1 - job.prompt_len
+
+abbrev pub Prepared : Job → Type 0
+Prepared job = (job.cursor ≡ 0) × (job.prompt_len ≡ length job.tokens) ×
+    (job.decoder.pending ≡ []) × (job.decoder.text ≡ []) × (0 < job.prompt_len) ×
+    (0 < job.request.budget) × (job.request.budget ≤ 64) × (job.prompt_len + job.request.budget ≤ 256)
+
+abbrev pub Called : Job → State → Type 0
+Called job state =
+    (state.sample.1 ≡ leb job.prompt_len (job.cursor + 1)) ×
+    ((state.outcome.1 ≡ 4294967295) ⊎ ((state.outcome.1 < 151936) ×
+        (state.width.1 ≡ job.cursor + 1) × (state.seen.1 ≡ job.tokens)))
+
+abbrev pub More : Bytes → Job → State → Job → Type 0
+More table old state next =
+    (next.cursor ≡ old.cursor + 1) × (next.cursor ≤ 256) ×
+    (next.request ≡ old.request) × (next.prompt_len ≡ old.prompt_len) ×
+    (take next.cursor next.tokens ≡ take next.cursor old.tokens) × Called old state ×
+    (state.outcome.1 < 151936) ×
+    (((next.cursor < old.prompt_len) × (next.tokens ≡ old.tokens) × (next.decoder ≡ old.decoder)) ⊎
+     (old.prompt_len ≤ next.cursor × (next.tokens ≡ old.tokens ++ [ state.outcome.1 ]) ×
+      count old < old.request.budget ×
+      Step table state.outcome.1 old.request.stop false old.decoder.pending old.decoder.text
+          next.decoder.pending next.decoder.text (some false)))
+
+abbrev pub Answer : Bytes → ℕ → ℕ → Job → State → Bytes → Type 0
+Answer table id created job state wire =
+    let total = count job in
+    (job.prompt_len ≤ job.cursor + 1) × (state.outcome.1 < 151936) ×
+    (0 < total) × (total ≤ job.request.budget) ×
+    (pending text : Bytes) × (stopped : Bool) × IsUtf8 text ×
+    Step table state.outcome.1 job.request.stop (eqb total job.request.budget)
+        job.decoder.pending job.decoder.text pending text (some stopped) ×
+    ((stopped ≡ true) ⊎ (total ≡ job.request.budget)) ×
+    (wire ≡ completion id created job.request.stream text job.prompt_len total stopped)
+
+abbrev pub Finish : Bytes → ℕ → ℕ → Job → State → Bytes → Type 0
+Finish table id created job state wire =
+    Called job state ×
+    ((Status 200 wire × Answer table id created job state wire) ⊎
+      (Status 500 wire × (wire ≡ failure 500) ×
+        ((state.outcome.1 ≡ 4294967295) ⊎
+          ((job.prompt_len ≤ job.cursor + 1) × ¬ (Readable table state.outcome.1)))))

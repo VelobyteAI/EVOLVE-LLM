@@ -2,7 +2,8 @@ from Rattle.offline.specs.Fair use Closed, Visited, Turn, whole
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌
 from Rattle.offline.types use server-Phase as Phase, server-Peer as Peer
 from Rattle.offline.specs.Transfer use Read, Flush
-from Rattle.offline.specs.Wire use Status
+from Rattle.offline.specs.Wire use Error
+from Rattle.offline.specs.Generation use Prepared, More, Finish
 from RattleDenotation.Platform use Exchange
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, some, none
@@ -13,54 +14,51 @@ from native.List use take, length, replicate, take_left
 
 abbrev Input : List ℕ → ℕ → ℕ → Phase → Type 0
 Input seen _ n (Phase.Reading input) = (input ≡ seen) × (0 < n → length input < 16384)
-Input _ room _ (Phase.Running work) = (0 < room) × (work.job.cursor ≡ 0)
+Input _ room _ (Phase.Running work) = (0 < room) × Prepared work.job
 Input _ room _ (Phase.Writing reply none) =
-    (reply.sent ≡ 0) × (Status 400 reply.wire ⊎ ((room ≡ 0) × Status 429 reply.wire))
+    (reply.sent ≡ 0) × (Error 400 reply.wire ⊎ ((room ≡ 0) × Error 429 reply.wire))
 Input _ _ _ _ = ⊥
 
-abbrev Run : Phase → Phase → Type 0
-Run (Phase.Running old) (Phase.Running next) =
-    (next.job.cursor ≡ old.job.cursor + 1) × (next.job.cursor ≤ 256) × (next.job.request ≡ old.job.request) ×
-    (next.job.prompt_len ≡ old.job.prompt_len) ×
-    (take next.job.cursor next.job.tokens ≡ take next.job.cursor old.job.tokens)
-Run (Phase.Running _) (Phase.Writing reply (some _)) =
-    (reply.sent ≡ 0) × (Status 200 reply.wire ⊎ Status 500 reply.wire)
-Run _ _ = ⊥
+abbrev Run : List ℕ → ℕ → ℕ → Phase → Phase → Type 0
+Run table _ _ (Phase.Running old) (Phase.Running next) = More table old.job next.state next.job
+Run table id created (Phase.Running old) (Phase.Writing reply (some state)) =
+    (reply.sent ≡ 0) × Finish table id created old.job state reply.wire
+Run _ _ _ _ _ = ⊥
 
-abbrev pub Move : ℕ → ℕ → ℕ → List ℕ → Option ℕ → Phase → Phase →
+abbrev pub Move : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → Option ℕ → Phase → Phase →
     List Exchange → List Exchange → Bool → Type 0
-Move _ _ _ _ none old next mid after keep = (mid ≡ after) × (next ≡ old) × (keep ≡ false)
-Move _ room _ block (some n) (Phase.Reading bytes) next mid after keep =
+Move _ _ _ _ _ _ _ none old next mid after keep = (mid ≡ after) × (next ≡ old) × (keep ≡ false)
+Move _ _ _ _ room _ block (some n) (Phase.Reading bytes) next mid after keep =
     (mid ≡ after) × (keep ≡ true) × Input (bytes ++ take n block) room n next ×
     (n ≡ 0 → next ≡ Phase.Reading bytes)
-Move _ _ _ _ (some _) (Phase.Running job) next mid after keep =
-    (mid ≡ after) × (keep ≡ true) × Run (Phase.Running job) next
-Move fd _ chunk _ (some _) (Phase.Writing old lease) (Phase.Writing next state) mid after keep =
+Move table id created _ _ _ _ (some _) (Phase.Running job) next mid after keep =
+    (mid ≡ after) × (keep ≡ true) × Run table id created (Phase.Running job) next
+Move _ _ _ fd _ chunk _ (some _) (Phase.Writing old lease) (Phase.Writing next state) mid after keep =
     (state ≡ lease) × (next.wire ≡ old.wire) × Flush fd old.wire old.sent chunk mid after next.sent keep ×
     (next.sent ≤ length old.wire)
-Move _ _ _ _ _ _ _ _ _ _ = ⊥
+Move _ _ _ _ _ _ _ _ _ _ _ _ _ = ⊥
 
-abbrev pub Transition : Peer → ℕ → ℕ → List Exchange → List Exchange → Peer → Bool → Type 0
-Transition peer room chunk before after next keep =
+abbrev pub Transition : List ℕ → Peer → ℕ → ℕ → List Exchange → List Exchange → Peer → Bool → Type 0
+Transition table peer room chunk before after next keep =
     (mid : List Exchange) × (block : List ℕ) × (n : Option ℕ) ×
     Read peer.socket.fd (replicate 4096 0) block before mid n ×
-    Move peer.socket.fd room chunk block n peer.phase next.phase mid after keep
+    Move table peer.id peer.created peer.socket.fd room chunk block n peer.phase next.phase mid after keep
 
 abbrev pub Route : Peer → Peer → Type 0
 Route p q = (q.socket ≡ p.socket) × (q.id ≡ p.id) × (q.created ≡ p.created)
 
-abbrev pub Tracked : List Peer → List Peer → ℕ → ℕ → List Exchange → List Exchange → Type 0
-Tracked old next room chunk before after =
+abbrev pub Tracked : List ℕ → List Peer → List Peer → ℕ → ℕ → List Exchange → List Exchange → Type 0
+Tracked table old next room chunk before after =
     (p : Peer) (rest : List Peer) → old ≡ p ∷ rest →
     (q : Peer) × Route p q ×
-    ((Transition p room chunk before after q true × (next ≡ rest ++ [ q ])) ⊎
-     ((mid : List Exchange) × Transition p room chunk before mid q false ×
+    ((Transition table p room chunk before after q true × (next ≡ rest ++ [ q ])) ⊎
+     ((mid : List Exchange) × Transition table p room chunk before mid q false ×
          Closed q.socket.fd mid after × (next ≡ rest))) ×
     Visited p.socket.fd before after × (0 < chunk)
 
-pub ordered : (old next : List Peer) (room chunk : ℕ) (before after : List Exchange) →
-    Tracked old next room chunk before after → Turn old next before after
-ordered old next room chunk before after steps p rest eq =
+pub ordered : (table : List ℕ) (old next : List Peer) (room chunk : ℕ) (before after : List Exchange) →
+    Tracked table old next room chunk before after → Turn old next before after
+ordered table old next room chunk before after steps p rest eq =
     let step = steps p rest eq in
     (step.3, elim step.2 [
       | inl kept ↦ ap (take (length rest)) kept.1 ∙ take_left rest [ step.0 ]
