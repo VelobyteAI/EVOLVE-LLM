@@ -1,0 +1,121 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.List use length, take
+from std.Bool use Bool, true, false, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+from Rattle.law.specs.Chat use Request
+from Rattle.offline.specs.Decode use Bytes, decode, reads
+from Rattle.offline.specs.Output use Eos, Step, Cut, fragment, visible
+from Rattle.offline.specs.Output.Cut use keep, trim
+from Rattle.offline.specs.Match use find, searched
+
+pub data Display (table : Bytes) (q : Request) : Bytes → Bytes → Bytes → Type 0 where
+  empty : Display table q [] [] []
+  add : {ys prior pending rest text : Bytes} {y : ℕ} →
+      Display table q ys pending prior → length (ys ++ [ y ]) < q.budget →
+      Step table y q.stop false pending prior rest text (some false) →
+      Display table q (ys ++ [ y ]) rest text
+
+abbrev pub Check : Request → Bytes → Bool → Bytes → Option Bytes → Bytes → Type 0
+Check _ _ true text cut _ = cut ≡ some text
+Check q zs false text cut final = (cut ≡ none) × (length zs ≡ q.budget → final ≡ text)
+
+abbrev State : Type 0
+State = (Bool → Bytes × Bytes) × Bool
+
+init : State
+init = (λ _. ([], []), false)
+
+step : Bytes → State → ℕ → State
+step table s y =
+    (λ last. decode ((s.0 false).0 ++ fragment table y) (s.0 false).1 (last || Eos y), Eos y)
+
+fold : Bytes → State → Bytes → State
+fold _ acc [] = acc
+fold table acc (y ∷ ys) = fold table (step table acc y) ys
+
+choose : Option ℕ → Bytes → Bool → Option Bytes
+choose (some i) text _ = some (take i text)
+choose none text true = some text
+choose none _ false = none
+
+pub cut : Bytes → Request → Bytes → Option Bytes
+cut table q zs =
+    let s = fold table init zs in
+    let text = (s.0 (eqb (length zs) q.budget)).1 in
+    choose (find text q.stop) text s.1
+
+pub final_text : Bytes → Bytes → Bytes
+final_text table zs = ((fold table init zs).0 true).1
+
+eqb_true : {a b : ℕ} → a ≡ b → eqb a b ≡ true
+eqb_true h = grind
+
+cut_continue : {raw stop : Bytes} {eos : Bool} {shown : Bytes} →
+    Cut raw stop eos shown false → raw ≡ shown
+cut_continue (keep _) = refl
+
+step_eval : {table : Bytes} {s : State} {pending prior part rest raw : Bytes} {y : ℕ} {last : Bool} →
+    s.0 false ≡ (pending, prior) →
+    fragment table y ≡ part →
+    decode (pending ++ part) prior (last || Eos y) ≡ (rest, raw) →
+    (step table s y).0 last ≡ (rest, raw)
+unfolding step
+step_eval hs hv hd = rw hs (rw hv hd)
+
+fold_snoc : (table : Bytes) (acc : State) (ys : Bytes) (y : ℕ) →
+    fold table acc (ys ++ [ y ]) ≡ step table (fold table acc ys) y
+unfolding fold
+fold_snoc table acc [] y = refl
+fold_snoc table acc (x ∷ xs) y = fold_snoc table (step table acc x) xs y
+
+display_sound : {table : Bytes} {q : Request} {ys pending prior : Bytes} →
+    Display table q ys pending prior → (fold table init ys).0 false ≡ (pending, prior)
+unfolding fold init
+display_sound empty = refl
+display_sound {table} (add {ys} {prior} {pending} {rest} {y} prev _ (part, vis, raw, dec, cut_pf)) =
+    ap (λ s. s.0 false) (fold_snoc table init ys y)
+    ∙ step_eval {s = fold table init ys} (display_sound prev)
+        (visible table y part vis) (reads (pending ++ part) prior (false || Eos y) rest raw dec)
+    ∙ ap (λ t. (rest, t)) (cut_continue cut_pf)
+
+cut_eval : (table : Bytes) (q : Request) (zs raw : Bytes) (eos : Bool) →
+    ((fold table init zs).0 (eqb (length zs) q.budget)).1 ≡ raw →
+    (fold table init zs).1 ≡ eos →
+    cut table q zs ≡ choose (find raw q.stop) raw eos
+unfolding cut
+cut_eval table q zs raw eos hr he = rw hr (rw he refl)
+
+check_cut : (q : Request) (zs raw text : Bytes) (eos done : Bool) (c : Option Bytes) (f : Bytes) →
+    c ≡ choose (find raw q.stop) raw eos →
+    (length zs ≡ q.budget → f ≡ raw) →
+    Cut raw q.stop eos text done →
+    Check q zs done text c f
+unfolding choose
+check_cut q zs raw _ false _ c f hc hf (keep first) =
+    (hc ∙ ap (λ r. choose r raw false) (searched raw q.stop none first), hf)
+check_cut q zs raw _ true _ c _ hc _ (keep first) =
+    hc ∙ ap (λ r. choose r raw true) (searched raw q.stop none first)
+check_cut q zs raw _ eos _ c _ hc _ (trim {i} first) =
+    hc ∙ ap (λ r. choose r raw eos) (searched raw q.stop (some i) first)
+
+pub decoded : (table : Bytes) (q : Request) (ys pending prior : Bytes) (y : ℕ) (rest text : Bytes) (done : Bool) →
+    let zs = ys ++ [ y ] in
+    Display table q ys pending prior → length zs ≤ q.budget →
+    Step table y q.stop (eqb (length zs) q.budget) pending prior rest text (some done) →
+    Check q zs done text (cut table q zs) (final_text table zs)
+unfolding final_text step
+decoded table q ys pending prior y rest text done disp _ (part, vis, raw, dec, cut_pf) =
+    let zs = ys ++ [ y ] in
+    let b = eqb (length zs) q.budget in
+    let snoc = fold_snoc table init ys y in
+    let next = step_eval {s = fold table init ys} (display_sound disp)
+            (visible table y part vis) (reads (pending ++ part) prior (b || Eos y) rest raw dec) in
+    let raw_eq = ap (λ p. p.1) (ap (λ s. s.0 b) snoc ∙ next) in
+    let eos_eq : (fold table init zs).1 ≡ Eos y = ap (λ s. s.1) snoc in
+    check_cut q zs raw text (Eos y) done (cut table q zs) (final_text table zs)
+        (cut_eval table q zs raw (Eos y) raw_eq eos_eq)
+        (λ h. ap (λ f. ((fold table init zs).0 f).1) (sym (eqb_true h)) ∙ raw_eq)
+        cut_pf
