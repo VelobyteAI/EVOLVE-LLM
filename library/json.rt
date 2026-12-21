@@ -12,6 +12,7 @@ struct Cursor<'a> {
     pos: usize,
 }
 
+#[total]
 pub fn parse(body: &[u8]) -> Option<Request> {
     if body.len() > 8192 || core::str::from_utf8(body).is_err() {
         return None;
@@ -21,10 +22,12 @@ pub fn parse(body: &[u8]) -> Option<Request> {
 }
 
 impl<'a> Cursor<'a> {
+    #[total]
     fn peek(&self) -> Option<u8> {
         if self.pos < self.bytes.len() { Some(self.bytes[self.pos]) } else { None }
     }
 
+    #[total]
     fn next(&mut self) -> Option<u8> {
         if self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
@@ -35,28 +38,28 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    #[total]
     fn expect_byte(&mut self, expected: u8) -> Option<()> {
         if self.next()? == expected { Some(()) } else { None }
     }
 
+    #[total]
     fn expect_bytes(&mut self, expected: &[u8]) -> Option<()> {
-        let mut i = 0;
-        while i < expected.len() {
-            if self.next()? != expected[i] { return None; }
-            i += 1;
+        for &b in expected {
+            if self.next()? != b { return None; }
         }
         Some(())
     }
 
+    #[total]
     fn skip_ws(&mut self) {
-        loop {
-            match self.peek() {
-                Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r') => { let _ = self.next(); }
-                _ => break,
-            }
+        for &b in &self.bytes[self.pos.min(self.bytes.len())..] {
+            if !matches!(b, b' ' | b'\t' | b'\n' | b'\r') { break; }
+            self.pos = self.pos.saturating_add(1);
         }
     }
 
+    #[total]
     fn parse_root(&mut self) -> Option<Request> {
         self.skip_ws();
         self.expect_byte(b'{')?;
@@ -66,33 +69,33 @@ impl<'a> Cursor<'a> {
         let mut budget: usize = 16;
         let mut stream = false;
         let mut stop = Vec::new();
-        loop {
+        for _ in 0..6 {
             let key = self.parse_string()?;
             self.skip_ws();
             self.expect_byte(b':')?;
             self.skip_ws();
-            if (key.as_slice() == b"model") {
+            if key.as_slice() == b"model" {
                 if (seen & 1) != 0 { return None; }
                 seen |= 1;
                 let m = self.parse_string()?;
-                if !(m.as_slice() == b"Qwen/Qwen3-0.6B") { return None; }
-            } else if (key.as_slice() == b"messages") {
+                if m.as_slice() != b"Qwen/Qwen3-0.6B" { return None; }
+            } else if key.as_slice() == b"messages" {
                 if (seen & 2) != 0 { return None; }
                 seen |= 2;
                 content = Some(self.parse_messages()?);
-            } else if (key.as_slice() == b"stream") {
+            } else if key.as_slice() == b"stream" {
                 if (seen & 4) != 0 { return None; }
                 seen |= 4;
                 stream = self.parse_bool()?;
-            } else if (key.as_slice() == b"temperature") {
+            } else if key.as_slice() == b"temperature" {
                 if (seen & 8) != 0 { return None; }
                 seen |= 8;
                 self.parse_zero()?;
-            } else if (key.as_slice() == b"max_tokens") {
+            } else if key.as_slice() == b"max_tokens" {
                 if (seen & 16) != 0 { return None; }
                 seen |= 16;
                 budget = self.parse_budget()?;
-            } else if (key.as_slice() == b"stop") {
+            } else if key.as_slice() == b"stop" {
                 if (seen & 32) != 0 { return None; }
                 seen |= 32;
                 let s = self.parse_string()?;
@@ -104,16 +107,18 @@ impl<'a> Cursor<'a> {
             self.skip_ws();
             match self.next()? {
                 b',' => self.skip_ws(),
-                b'}' => break,
+                b'}' => {
+                    self.skip_ws();
+                    if self.pos != self.bytes.len() || (seen & 1) == 0 { return None; }
+                    return Some(Request { content: content?, budget, stream, stop });
+                }
                 _ => return None,
             }
         }
-        self.skip_ws();
-        if self.pos != self.bytes.len() || (seen & 1) == 0 { return None; }
-        let content = content?;
-        Some(Request { content, budget, stream, stop })
+        None
     }
 
+    #[total]
     fn parse_messages(&mut self) -> Option<Vec<u8>> {
         self.expect_byte(b'[')?;
         self.skip_ws();
@@ -123,22 +128,23 @@ impl<'a> Cursor<'a> {
         Some(content)
     }
 
+    #[total]
     fn parse_message(&mut self) -> Option<Vec<u8>> {
         self.expect_byte(b'{')?;
         self.skip_ws();
         let mut seen_role = false;
         let mut content: Option<Vec<u8>> = None;
-        loop {
+        for _ in 0..2 {
             let key = self.parse_string()?;
             self.skip_ws();
             self.expect_byte(b':')?;
             self.skip_ws();
-            if (key.as_slice() == b"role") {
+            if key.as_slice() == b"role" {
                 if seen_role { return None; }
                 seen_role = true;
                 let role = self.parse_string()?;
-                if !(role.as_slice() == b"user") { return None; }
-            } else if (key.as_slice() == b"content") {
+                if role.as_slice() != b"user" { return None; }
+            } else if key.as_slice() == b"content" {
                 if content.is_some() { return None; }
                 content = Some(self.parse_string()?);
             } else {
@@ -147,18 +153,18 @@ impl<'a> Cursor<'a> {
             self.skip_ws();
             match self.next()? {
                 b',' => self.skip_ws(),
-                b'}' => break,
+                b'}' if seen_role => return content,
                 _ => return None,
             }
         }
-        if !seen_role { return None; }
-        content
+        None
     }
 
+    #[total]
     fn parse_string(&mut self) -> Option<Vec<u8>> {
         self.expect_byte(b'"')?;
         let mut out = Vec::new();
-        loop {
+        for _ in 0..self.bytes.len().saturating_sub(self.pos) {
             let b = self.next()?;
             if b == b'"' { return Some(out); }
             if b < 0x20 { return None; }
@@ -179,8 +185,10 @@ impl<'a> Cursor<'a> {
                 out.push(b);
             }
         }
+        None
     }
 
+    #[total]
     fn parse_unicode(&mut self, out: &mut Vec<u8>) -> Option<()> {
         let u1 = self.parse_hex4()?;
         if u1 >= 0xDC00 && u1 <= 0xDFFF { return None; }
@@ -197,10 +205,10 @@ impl<'a> Cursor<'a> {
         Some(())
     }
 
+    #[total]
     fn parse_hex4(&mut self) -> Option<u16> {
         let mut val: u16 = 0;
-        let mut i = 0;
-        while i < 4 {
+        for _ in 0..4 {
             let d = match self.next()? {
                 b @ b'0'..=b'9' => b - b'0',
                 b @ b'a'..=b'f' => b - b'a' + 10,
@@ -208,11 +216,11 @@ impl<'a> Cursor<'a> {
                 _ => return None,
             };
             val = (val << 4) | (d as u16);
-            i += 1;
         }
         Some(val)
     }
 
+    #[total]
     fn parse_bool(&mut self) -> Option<bool> {
         match self.peek()? {
             b't' => { self.expect_bytes(b"true")?; Some(true) }
@@ -221,6 +229,7 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    #[total]
     fn parse_zero(&mut self) -> Option<()> {
         self.expect_byte(b'0')?;
         match self.peek() {
@@ -230,6 +239,7 @@ impl<'a> Cursor<'a> {
         Some(())
     }
 
+    #[total]
     fn parse_budget(&mut self) -> Option<usize> {
         let first = self.next()?;
         if first < b'1' || first > b'9' { return None; }
