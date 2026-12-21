@@ -13,9 +13,16 @@ struct Reply {
 }
 
 #[derive(Drop)]
+struct Active {
+    job: Job,
+    state: State,
+    ghost aligned: { specs.Aligned state job.tokens job.cursor },
+}
+
+#[derive(Drop)]
 enum Phase {
     Reading(Vec<u8>),
-    Running(Job, State),
+    Running(Active),
     Writing(Reply, Option<State>),
 }
 
@@ -43,7 +50,12 @@ pub struct Engine {
 impl Engine {
     #[total]
     pub fn initialize(weights: Vec<u8>, tokens: Vec<u8>) -> Option<Self>
-        ensures { elim result [ Some e ↦ length e.available ≡ 2 | None ↦ ⊤ ] }
+        ensures {
+            elim result [
+                | Some e ↦ (length e.available ≡ 2) × (e.tables.bytes ≡ tokens) × (e.model.weights ≡ weights)
+                | None ↦ ⊤
+            ]
+        }
     {
         let tables = Tables::load(tokens)?;
         let model = Model::new(weights)?;
@@ -55,12 +67,14 @@ impl Engine {
 
     #[total]
     fn admit(&mut self, job: Option<Job>) -> Phase
+        requires { elim job [ Some j ↦ j.cursor ≡ 0 | None ↦ ⊤ ] }
         ensures choice { specs.Decision job (length self.old.available) result }
+        ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
         ensures ownership { length self.new.available + specs.slots result ≡ length self.old.available }
     {
         let Some(work) = job else { return writing(response::error(400), None); };
         let Some(state) = self.available.pop() else { return writing(response::error(429), None); };
-        Phase::Running(work, state)
+        Phase::Running(Active { job: work, state })
     }
 
     fn tick(&mut self, mut peer: Peer, chunk: usize) -> (Peer, bool)
@@ -73,6 +87,7 @@ impl Engine {
             length self.old.available + specs.slots peer.phase
         }
         always io { specs.Own specs.Permitted io.log }
+        ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
     {
         let mut block = [0u8; 4096];
         let Some(n) = peer.socket.read(&mut block) else { return (peer, false); };
@@ -89,10 +104,10 @@ impl Engine {
                     }
                 }
             }
-            Phase::Running(job, mut state) => {
+            Phase::Running(Active { job, mut state }) => {
                 match job.advance(&self.model, &mut state, &self.tables, peer.id, peer.created) {
                     Break(wire) => writing(wire, Some(state)),
-                    Continue(next) => Phase::Running(next, state),
+                    Continue(next) => Phase::Running(Active { job: next, state }),
                 }
             }
             Phase::Writing(mut reply, state) => {
@@ -104,13 +119,14 @@ impl Engine {
     }
 
     fn finish(&mut self, peer: Peer)
+        ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
         ensures { length self.new.available ≡ length self.old.available + specs.slots peer.phase }
         always io { specs.Own specs.Permitted io.log }
     {
         let Peer { socket, phase, .. } = peer;
         socket.close();
         match phase {
-            Phase::Running(_, state) | Phase::Writing(_, Some(state)) => self.available.push(state),
+            Phase::Running(Active { state, .. }) | Phase::Writing(_, Some(state)) => self.available.push(state),
             Phase::Reading(_) | Phase::Writing(_, None) => {}
         }
     }
