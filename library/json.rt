@@ -8,180 +8,271 @@ pub struct Request {
 }
 
 #[derive(Drop)]
+struct Settings {
+    model: Option<()>,
+    content: Option<String>,
+    stream: Option<bool>,
+    temperature: Option<()>,
+    budget: Option<usize>,
+    stop: Option<String>,
+    ghost valid: {
+        (elim budget [ Some n ↦ (0 < n) × (n ≤ 64) | None ↦ ⊤ ]) ×
+        (elim stop [ Some s ↦ length s ≤ 64 | None ↦ ⊤ ])
+    },
+}
+
+impl Settings {
+    #[total]
+    fn empty() -> Self
+        ensures { result ≡ specs.blank }
+    {
+        Self { model: None, content: None, stream: None, temperature: None, budget: None, stop: None }
+    }
+
+    #[total]
+    fn finish(self) -> Option<Request>
+        ensures { result ≡ specs.finish_request self }
+    {
+        self.model?;
+        let content = self.content?;
+        let budget = self.budget.unwrap_or(16);
+        let stream = self.stream.unwrap_or(false);
+        let stop = self.stop.unwrap_or(String::new());
+        Some(Request { content, budget, stream, stop })
+    }
+}
+
+#[derive(Drop)]
 struct Cursor<'a> {
-    bytes: &'a [u8],
-    pos: usize,
+    rest: &'a [u8],
 }
 
 #[total]
-pub fn parse(body: &[u8]) -> Option<Request> {
+pub fn parse(body: &[u8]) -> Option<Request>
+    ensures { specs.Json body.now result }
+{
     if body.len() > 8192 {
         return None;
     }
-    let mut cur = Cursor { bytes: body, pos: 0 };
+    let mut cur = Cursor { rest: body };
     cur.parse_root()
+}
+
+#[total]
+fn decode_hex_nibble(b: u8) -> Option<u32>
+    ensures { result ≡ specs.hex_nibble b }
+    ensures size { elim result [ Some d ↦ d < 16 | None ↦ ⊤ ] }
+{
+    if b >= b'0' && b <= b'9' {
+        Some((b - b'0') as u32)
+    } else if b >= b'a' && b <= b'f' {
+        Some((b - b'a' + 10) as u32)
+    } else if b >= b'A' && b <= b'F' {
+        Some((b - b'A' + 10) as u32)
+    } else {
+        None
+    }
+}
+
+#[total]
+fn decode_simple_escape(b: u8) -> Option<char>
+    ensures { result ≡ specs.simple_escape b }
+{
+    match b {
+        b'"' => Some('"'),
+        b'\\' => Some('\\'),
+        b'/' => Some('/'),
+        b'b' => Some('\x08'),
+        b'f' => Some('\x0C'),
+        b'n' => Some('\n'),
+        b'r' => Some('\r'),
+        b't' => Some('\t'),
+        _ => None,
+    }
+}
+
+#[total]
+fn to_scalar(cp: u32) -> Option<char>
+    requires { specs.IsScalar cp }
+    ensures { result ≡ Some cp }
+{
+    char::from_u32(cp)
 }
 
 impl<'a> Cursor<'a> {
     #[total]
-    fn peek(&self) -> Option<u8> {
-        if self.pos < self.bytes.len() { Some(self.bytes[self.pos]) } else { None }
+    fn peek(&self) -> Option<u8>
+        ensures { elim result [ Some b ↦ self.now.rest.now ≡ b ∷ drop 1 self.now.rest.now | None ↦ self.now.rest.now ≡ [] ] }
+    {
+        if self.rest.is_empty() { None } else { Some(self.rest[0]) }
     }
 
     #[total]
-    fn next(&mut self) -> Option<u8> {
-        if self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            self.pos += 1;
-            Some(b)
-        } else {
-            None
-        }
+    fn next(&mut self) -> Option<u8>
+        ensures { elim result [ Some b ↦ self.old.rest.now ≡ b ∷ self.new.rest.now | None ↦ self.old.rest.now ≡ [] ] }
+    {
+        if self.rest.is_empty() { return None; }
+        let b = self.rest[0];
+        self.rest = &self.rest[1..];
+        Some(b)
     }
 
     #[total]
-    fn expect_byte(&mut self, expected: u8) -> Option<()> {
-        if self.next()? == expected { Some(()) } else { None }
+    fn expect_byte(&mut self, b: u8) -> Option<()>
+        ensures { specs.Parsed (specs.expected b self.old.rest.now) self.new.rest.now result }
+    {
+        if self.next()? == b { Some(()) } else { None }
     }
 
     #[total]
-    fn expect_bytes(&mut self, expected: &[u8]) -> Option<()> {
-        for &b in expected {
-            if self.next()? != b { return None; }
-        }
+    fn expect_bytes(&mut self, word: &[u8]) -> Option<()>
+        ensures { specs.Parsed (specs.literal word.now self.old.rest.now) self.new.rest.now result }
+        ensures size { elim result [ Some _ ↦ length self.new.rest.now ≤ length self.old.rest.now | None ↦ ⊤ ] }
+    {
+        if !self.rest.starts_with(word) { return None; }
+        self.rest = &self.rest[word.len()..];
         Some(())
     }
 
     #[total]
-    fn skip_ws(&mut self) {
-        for &b in &self.bytes[self.pos.min(self.bytes.len())..] {
-            if !matches!(b, b' ' | b'\t' | b'\n' | b'\r') { break; }
-            self.pos = self.pos.saturating_add(1);
+    fn skip_ws(&mut self)
+        ensures { self.new.rest.now ≡ specs.skip self.old.rest.now }
+    {
+        while !self.rest.is_empty() {
+            if !matches!(self.rest[0], b' ' | b'\t' | b'\n' | b'\r') { break; }
+            self.rest = &self.rest[1..];
         }
     }
 
     #[total]
-    fn parse_root(&mut self) -> Option<Request> {
-        self.skip_ws();
-        self.expect_byte(b'{')?;
-        self.skip_ws();
-        let mut seen: u8 = 0;
-        let mut content: Option<String> = None;
-        let mut budget: usize = 16;
-        let mut stream = false;
-        let mut stop = String::new();
-        for _ in 0..6 {
-            let key = self.parse_string()?;
-            self.skip_ws();
-            self.expect_byte(b':')?;
-            self.skip_ws();
-            if key.as_bytes() == b"model" {
-                if (seen & 1) != 0 { return None; }
-                seen |= 1;
-                let m = self.parse_string()?;
-                if m.as_bytes() != b"Qwen/Qwen3-0.6B" { return None; }
-            } else if key.as_bytes() == b"messages" {
-                if (seen & 2) != 0 { return None; }
-                seen |= 2;
-                content = Some(self.parse_messages()?);
-            } else if key.as_bytes() == b"stream" {
-                if (seen & 4) != 0 { return None; }
-                seen |= 4;
-                stream = self.parse_bool()?;
-            } else if key.as_bytes() == b"temperature" {
-                if (seen & 8) != 0 { return None; }
-                seen |= 8;
-                self.parse_zero()?;
-            } else if key.as_bytes() == b"max_tokens" {
-                if (seen & 16) != 0 { return None; }
-                seen |= 16;
-                budget = self.parse_budget()?;
-            } else if key.as_bytes() == b"stop" {
-                if (seen & 32) != 0 { return None; }
-                seen |= 32;
-                let s = self.parse_string()?;
-                if s.is_empty() || s.len() > 64 { return None; }
-                stop = s;
-            } else {
-                return None;
-            }
-            self.skip_ws();
-            match self.next()? {
-                b',' => self.skip_ws(),
-                b'}' => {
-                    self.skip_ws();
-                    if self.pos != self.bytes.len() || (seen & 1) == 0 { return None; }
-                    return Some(Request { content: content?, budget, stream, stop });
-                }
-                _ => return None,
-            }
+    fn parse_root(&mut self) -> Option<Request>
+        ensures { specs.Root self.old.rest.now result }
+    {
+        self.symbol(b'{')?;
+        let mut fields = Settings::empty();
+        let mut count = 0usize;
+        while count < 6 {
+            fields = self.property(fields)?;
+            if self.separator()? { return fields.finish(); }
+            count += 1;
         }
         None
     }
 
     #[total]
-    fn parse_messages(&mut self) -> Option<String> {
-        self.expect_byte(b'[')?;
+    fn separator(&mut self) -> Option<bool>
+        ensures { specs.Separator self.old.rest.now self.new.rest.now result }
+    {
         self.skip_ws();
+        let b = self.next()?;
+        self.skip_ws();
+        if b == b',' { return Some(false); }
+        if b == b'}' && self.rest.is_empty() { return Some(true); }
+        None
+    }
+
+    #[total]
+    fn property(&mut self, fields: Settings) -> Option<Settings>
+        ensures { specs.Property fields self.old.rest.now self.new.rest.now result }
+    {
+        let name = self.key()?;
+        self.setting(fields, name.as_bytes())
+    }
+
+    #[total]
+    fn setting(&mut self, mut fields: Settings, key: &[u8]) -> Option<Settings>
+        ensures { specs.Setting fields key.now self.old.rest.now self.new.rest.now result }
+    {
+        if key == b"model" {
+            if fields.model.is_some() { return None; }
+            if self.parse_string()?.as_bytes() != b"Qwen/Qwen3-0.6B" { return None; }
+            fields.model = Some(());
+        } else if key == b"messages" {
+            if fields.content.is_some() { return None; }
+            fields.content = Some(self.parse_messages()?);
+        } else if key == b"stream" {
+            if fields.stream.is_some() { return None; }
+            fields.stream = Some(self.parse_bool()?);
+        } else if key == b"temperature" {
+            if fields.temperature.is_some() { return None; }
+            fields.temperature = Some(self.parse_zero()?);
+        } else if key == b"max_tokens" {
+            if fields.budget.is_some() { return None; }
+            fields.budget = Some(self.parse_budget()?);
+        } else if key == b"stop" {
+            if fields.stop.is_some() { return None; }
+            let s = self.parse_string()?;
+            if s.is_empty() || s.len() > 64 { return None; }
+            fields.stop = Some(s);
+        } else {
+            return None;
+        }
+        Some(fields)
+    }
+
+    #[total]
+    fn symbol(&mut self, b: u8) -> Option<()>
+        ensures { specs.Parsed (specs.delimiter b self.old.rest.now) self.new.rest.now result }
+    {
+        self.skip_ws();
+        self.expect_byte(b)?;
+        self.skip_ws();
+        Some(())
+    }
+
+    #[total]
+    fn key(&mut self) -> Option<String>
+        ensures { specs.Key self.old.rest.now self.new.rest.now result }
+    {
+        let key = self.parse_string()?;
+        self.symbol(b':')?;
+        Some(key)
+    }
+
+    #[total]
+    fn attribute(&mut self) -> Option<(String, String)>
+        ensures { specs.Attribute self.old.rest.now self.new.rest.now result }
+    {
+        let name = self.key()?;
+        let value = self.parse_string()?;
+        Some((name, value))
+    }
+
+    #[total]
+    fn parse_messages(&mut self) -> Option<String>
+        ensures { specs.Messages self.old.rest.now self.new.rest.now result }
+    {
+        self.symbol(b'[')?;
+        self.symbol(b'{')?;
         let content = self.parse_message()?;
-        self.skip_ws();
-        self.expect_byte(b']')?;
+        self.symbol(b'}')?;
+        self.symbol(b']')?;
         Some(content)
     }
 
     #[total]
-    fn parse_message(&mut self) -> Option<String> {
-        self.expect_byte(b'{')?;
-        self.skip_ws();
-        let mut seen_role = false;
-        let mut content: Option<String> = None;
-        for _ in 0..2 {
-            let key = self.parse_string()?;
-            self.skip_ws();
-            self.expect_byte(b':')?;
-            self.skip_ws();
-            if key.as_bytes() == b"role" {
-                if seen_role { return None; }
-                seen_role = true;
-                let role = self.parse_string()?;
-                if role.as_bytes() != b"user" { return None; }
-            } else if key.as_bytes() == b"content" {
-                if content.is_some() { return None; }
-                content = Some(self.parse_string()?);
-            } else {
-                return None;
-            }
-            self.skip_ws();
-            match self.next()? {
-                b',' => self.skip_ws(),
-                b'}' if seen_role => return content,
-                _ => return None,
-            }
-        }
-        None
+    fn parse_message(&mut self) -> Option<String>
+        ensures { specs.Attributes self.old.rest.now self.new.rest.now result }
+    {
+        let first = self.attribute()?;
+        self.symbol(b',')?;
+        let second = self.attribute()?;
+        user(first, second)
     }
 
     #[total]
-    fn parse_string(&mut self) -> Option<String> {
+    fn parse_string(&mut self) -> Option<String>
+        ensures exact { specs.StringToken self.old.rest.now self.new.rest.now result }
+    {
         self.expect_byte(b'"')?;
         let mut out = Vec::new();
-        for _ in 0..self.bytes.len().saturating_sub(self.pos) {
+        while !self.rest.is_empty() {
             let b = self.next()?;
             if b == b'"' { return String::from_utf8(out).ok(); }
             if b < 0x20 { return None; }
             if b == b'\\' {
-                match self.next()? {
-                    b'"' => out.push(b'"'),
-                    b'\\' => out.push(b'\\'),
-                    b'/' => out.push(b'/'),
-                    b'b' => out.push(0x08),
-                    b'f' => out.push(0x0C),
-                    b'n' => out.push(b'\n'),
-                    b'r' => out.push(b'\r'),
-                    b't' => out.push(b'\t'),
-                    b'u' => self.parse_unicode(&mut out)?,
-                    _ => return None,
-                }
+                let c = self.parse_escape()?;
+                out.extend_from_bytes(c.encode_utf8(&mut [0; 4]).as_bytes());
             } else {
                 out.push(b);
             }
@@ -190,39 +281,66 @@ impl<'a> Cursor<'a> {
     }
 
     #[total]
-    fn parse_unicode(&mut self, out: &mut Vec<u8>) -> Option<()> {
+    fn parse_hex_nibble(&mut self) -> Option<u32>
+        ensures { specs.Parsed (specs.nibble self.old.rest.now) self.new.rest.now result }
+        ensures bound { elim result [ Some d ↦ d < 16 | None ↦ ⊤ ] }
+        ensures size { elim result [ Some _ ↦ length self.new.rest.now < length self.old.rest.now | None ↦ ⊤ ] }
+    {
+        let b = self.next()?;
+        decode_hex_nibble(b)
+    }
+
+    #[total]
+    fn parse_hex4(&mut self) -> Option<u32>
+        ensures { specs.Parsed (specs.hex4 self.old.rest.now) self.new.rest.now result }
+        ensures bound { elim result [ Some d ↦ d < 65536 | None ↦ ⊤ ] }
+        ensures size { elim result [ Some _ ↦ length self.new.rest.now < length self.old.rest.now | None ↦ ⊤ ] }
+    {
+        let d0 = self.parse_hex_nibble()?;
+        let d1 = self.parse_hex_nibble()?;
+        let d2 = self.parse_hex_nibble()?;
+        let d3 = self.parse_hex_nibble()?;
+        Some(d0 * 4096 + d1 * 256 + d2 * 16 + d3)
+    }
+
+    #[total]
+    fn parse_unicode(&mut self) -> Option<char>
+        ensures { specs.Parsed (specs.unicode self.old.rest.now) self.new.rest.now result }
+        ensures size { elim result [ Some _ ↦ length self.new.rest.now < length self.old.rest.now | None ↦ ⊤ ] }
+    {
         let u1 = self.parse_hex4()?;
-        if u1 >= 0xDC00 && u1 <= 0xDFFF { return None; }
-        let cp = if u1 >= 0xD800 && u1 <= 0xDBFF {
-            self.expect_byte(b'\\')?;
-            self.expect_byte(b'u')?;
-            let u2 = self.parse_hex4()?;
-            if u2 < 0xDC00 || u2 > 0xDFFF { return None; }
-            0x10000 + (((u1 as u32) - 0xD800) << 10) + ((u2 as u32) - 0xDC00)
-        } else {
-            u1 as u32
-        };
-        out.extend_from_bytes(char::from_u32(cp)?.encode_utf8(&mut [0; 4]).as_bytes());
-        Some(())
-    }
-
-    #[total]
-    fn parse_hex4(&mut self) -> Option<u16> {
-        let mut val: u16 = 0;
-        for _ in 0..4 {
-            let d = match self.next()? {
-                b @ b'0'..=b'9' => b - b'0',
-                b @ b'a'..=b'f' => b - b'a' + 10,
-                b @ b'A'..=b'F' => b - b'A' + 10,
-                _ => return None,
-            };
-            val = (val << 4) | (d as u16);
+        if u1 >= 0xDC00 && u1 <= 0xDFFF {
+            return None;
         }
-        Some(val)
+        if u1 >= 0xD800 && u1 <= 0xDBFF {
+            self.expect_bytes(b"\\u")?;
+            let u2 = self.parse_hex4()?;
+            if u2 < 0xDC00 || u2 > 0xDFFF {
+                return None;
+            }
+            to_scalar(0x10000 + (u1 - 0xD800) * 1024 + (u2 - 0xDC00))
+        } else {
+            to_scalar(u1)
+        }
     }
 
     #[total]
-    fn parse_bool(&mut self) -> Option<bool> {
+    fn parse_escape(&mut self) -> Option<char>
+        ensures { specs.Parsed (specs.escape self.old.rest.now) self.new.rest.now result }
+        ensures size { elim result [ Some _ ↦ length self.new.rest.now < length self.old.rest.now | None ↦ ⊤ ] }
+    {
+        let b = self.next()?;
+        if b == b'u' {
+            self.parse_unicode()
+        } else {
+            decode_simple_escape(b)
+        }
+    }
+
+    #[total]
+    fn parse_bool(&mut self) -> Option<bool>
+        ensures exact { specs.Parsed (specs.boolean self.old.rest.now) self.new.rest.now result }
+    {
         match self.peek()? {
             b't' => { self.expect_bytes(b"true")?; Some(true) }
             b'f' => { self.expect_bytes(b"false")?; Some(false) }
@@ -231,7 +349,9 @@ impl<'a> Cursor<'a> {
     }
 
     #[total]
-    fn parse_zero(&mut self) -> Option<()> {
+    fn parse_zero(&mut self) -> Option<()>
+        ensures exact { specs.Parsed (specs.temperature self.old.rest.now) self.new.rest.now result }
+    {
         self.expect_byte(b'0')?;
         match self.peek() {
             Some(b'.') => { self.next()?; self.expect_byte(b'0')?; }
@@ -242,6 +362,7 @@ impl<'a> Cursor<'a> {
 
     #[total]
     fn parse_budget(&mut self) -> Option<usize>
+        ensures exact { specs.Parsed (specs.budget self.old.rest.now) self.new.rest.now result }
         ensures { elim result [ Some n ↦ (0 < n) × (n ≤ 64) | None ↦ ⊤ ] }
     {
         let first = self.next()?;
@@ -255,5 +376,18 @@ impl<'a> Cursor<'a> {
             return Some(value);
         }
         Some(tens)
+    }
+}
+
+#[total]
+fn user(a: (String, String), b: (String, String)) -> Option<String>
+    ensures { specs.User a b result }
+{
+    if a.0.as_bytes() == b"role" && a.1.as_bytes() == b"user" && b.0.as_bytes() == b"content" {
+        Some(b.1)
+    } else if b.0.as_bytes() == b"role" && b.1.as_bytes() == b"user" && a.0.as_bytes() == b"content" {
+        Some(a.1)
+    } else {
+        None
     }
 }

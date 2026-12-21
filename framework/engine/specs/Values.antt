@@ -1,0 +1,61 @@
+from Prim.Native.Nat use ℕ, ◌-◌, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from Rattle.core.specs.Text.Char use is_ascii_digit, is_within
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.offline.specs.Decode use Bytes, IsUtf8
+from Rattle.offline.specs.Escape use expected, literal, seq, escape
+from native.Bool use eqb, leb
+from std.Bool use true, false, cond, Bool
+from std.Option use Option, some, none
+from std.List use [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, sym
+from std.Logic use ◌⊎◌, inl, inr
+from text.TextBytes use bytes
+
+abbrev pub boolean : Bytes → Option (Bool × Bytes)
+boolean [] = none
+boolean (b ∷ xs) =
+    cond (eqb b 116) (seq (literal (bytes "true") (b ∷ xs)) (λ _ r. some (true, r)))
+    (cond (eqb b 102) (seq (literal (bytes "false") (b ∷ xs)) (λ _ r. some (false, r))) none)
+
+abbrev pub decimal : Bytes → Option (Unit {0} × Bytes)
+decimal [] = some (tt, [])
+decimal (b ∷ xs) = cond (eqb b 46) (expected 48 xs) (some (tt, b ∷ xs))
+
+abbrev pub temperature : Bytes → Option (Unit {0} × Bytes)
+temperature xs = seq (expected 48 xs) (λ _. decimal)
+
+abbrev pub second : ℕ → Bytes → Option (ℕ × Bytes)
+second tens [] = some (tens, [])
+second tens (b ∷ xs) =
+    let amount = tens * 10 + (b - 48) in
+    cond (is_ascii_digit b) (cond (leb amount 64) (some (amount, xs)) none) (some (tens, b ∷ xs))
+
+abbrev pub budget : Bytes → Option (ℕ × Bytes)
+budget [] = none
+budget (b ∷ xs) = cond (is_within 49 57 b) (second (b - 48) xs) none
+
+pub data StringPrefix (input : Bytes) : Bytes → Bytes → Type 0 where
+  opened : {rest : Bytes} → expected 34 input ≡ some (tt, rest) → StringPrefix input rest []
+  raw : {b : ℕ} {xs out : Bytes} → StringPrefix input (b ∷ xs) out →
+      32 ≤ b → ¬ (b ≡ 34) → ¬ (b ≡ 92) → StringPrefix input xs (out ++ [ b ])
+  escaped : {c : ℕ} {xs rest out : Bytes} → StringPrefix input (92 ∷ xs) out →
+      escape xs ≡ some (c, rest) → StringPrefix input rest (out ++ encode c)
+
+abbrev pub Bad : Bytes → Bytes → Type 0
+Bad [] _ = Unit {0}
+Bad (b ∷ xs) out =
+    (b < 32) ⊎ (((b ≡ 92) × (escape xs ≡ none)) ⊎ ((b ≡ 34) × ¬ (IsUtf8 out)))
+
+abbrev pub StringToken : Bytes → Bytes → Option Bytes → Type 0
+StringToken input rest (some text) = StringPrefix input (34 ∷ rest) text × IsUtf8 text
+StringToken input _ none = (expected 34 input ≡ none) ⊎
+    ((xs text : Bytes) × StringPrefix input xs text × Bad xs text)
+
+pub consume : {input prior out rest text : Bytes} (b : ℕ) (xs : Bytes) →
+    StringPrefix input prior out → prior ≡ b ∷ xs → 32 ≤ b → ¬ (b ≡ 34) →
+    (((b ≡ 92) × (cp : ℕ) × (escape xs ≡ some (cp, rest)) × (text ≡ out ++ encode cp)) ⊎
+      (¬ (b ≡ 92) × (rest ≡ xs) × (text ≡ out ++ [ b ]))) → StringPrefix input rest text
+consume b xs prev head _ _ (inl (slash, cp, pair, same)) =
+    rw same (escaped {c = cp} {xs = xs} (grind only (head, prev, slash)) pair)
+consume b xs prev head literal quote (inr (ordinary, rest, same)) =
+    rw (rest, same) (raw (rw (sym head) prev) literal quote ordinary)
