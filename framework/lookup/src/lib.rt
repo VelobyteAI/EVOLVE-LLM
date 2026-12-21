@@ -1,0 +1,80 @@
+use cell::{Cell, Origin};
+use cell::bootstrap::{Greedy, GreedyPage, GreedyStore};
+use cell::cell_impl::LibraryCell;
+use cell::environment::decode_env;
+use cell::fact::eq_bytes;
+use cell::membership::ParsedSeal;
+use cell::picking::{encode_selection_point, select_from_descriptor};
+use cell::running::run_selection;
+use cell::selection::decode_selection;
+
+ghost { from RattleDescriptions.Mode use IsWithin, allocations };
+ghost { from std.Logic use ◌↔◌ };
+ghost { from Rattle.cell.specs.Rules use Valid };
+
+pub fn original(bytes: &[u8], request: &[u8], env: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ specs.Aligned bytes.now request.now env.now }
+    ensures saved { result ≡ true → specs.Saved specs.greedy_law specs.greedy_codec specs.greedy_view request.now bytes.now env.now }
+    spec { λ run. total (λ _ _ _ _. IsWithin allocations) requires run ensures }
+{
+    let Some(s) = decode_selection(bytes) else { return false; };
+    eq_bytes(s.request.as_slice(), request) && eq_bytes(s.query_env_bytes.as_slice(), env)
+}
+
+fn scan(l: &GreedyStore, request: &[u8], env: &[u8], input: &[u8], mounts: &[ParsedSeal])
+    -> Option<(Vec<u8>, Vec<u8>)>
+    requires valid { Valid specs.greedy_law l.now.members }
+    ensures { specs.First l.now.members request.now env.now input.now mounts.now result }
+    spec { λ run. total (λ _ _ _ _ _ _. IsWithin allocations) requires run ensures }
+{
+    let mut i = 0usize;
+    while i < mounts.len() {
+        let item = &mounts[i];
+        let tag = item.member.as_slice();
+        let param = item.param.as_slice();
+        let choice = encode_selection_point(l.members.as_slice(), tag, param, tag, param, request);
+        if let Some(output) = run_selection(l, choice.as_slice(), env, input) {
+            return Some((choice, output));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn choose(l: &GreedyStore, page: &[u8], request: &[u8], env: &[u8], input: &[u8])
+    -> Option<(Vec<u8>, Vec<u8>)>
+    requires valid { Valid specs.greedy_law l.now.members }
+    ensures { specs.Choice l.now.members page.now request.now env.now input.now result }
+    spec { λ run. total (λ _ _ _ _ _ _. IsWithin allocations) requires run ensures }
+{
+    let snapshot = Greedy::freeze(l);
+    if let Some(choice) = select_from_descriptor(page, snapshot.bytes.as_slice(), request, false) {
+        if let Some(output) = run_selection(l, choice.as_slice(), env, input) {
+            return Some((choice, output));
+        }
+    }
+    let available = decode_env(env)?;
+    scan(l, request, env, input, available.seals.as_slice())
+}
+
+pub fn greedy(l: &GreedyStore, request: &[u8], env: &[u8], input: &[u8])
+    -> (GreedyPage, bool, Option<(Vec<u8>, Vec<u8>)>)
+    requires valid { Valid specs.greedy_law l.now.members }
+    ensures query { specs.Query l.now.members request.now result.0.bytes result.1 }
+    ensures decision {
+        elim result.1 [
+            | true ↦ specs.Choice l.now.members result.0.bytes request.now env.now input.now result.2
+            | false ↦ result.2 ≡ None
+        ]
+    }
+    ensures coverage { result.1 ≡ true → specs.Outcome l.now.members request.now env.now input.now result.2 }
+    spec { λ run. total (λ _ _ _ _ _. IsWithin allocations) requires run ensures }
+{
+    let (page, complete) = <LibraryCell as Cell<Greedy>>::query(l, request);
+    let result = if complete {
+        choose(l, Greedy::descriptor(&page), request, env, input)
+    } else {
+        None
+    };
+    (page, complete, result)
+}

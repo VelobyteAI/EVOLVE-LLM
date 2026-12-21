@@ -38,6 +38,14 @@ The transport envelope permits up to 16 concurrently accepted connections. Furth
 
 Host consists of ASCII letters, digits and interior hyphens in dot-separated labels of 1 to 63 bytes, up to 253 bytes overall, with an optional decimal port from 0 through 65535. Numeric labels use the same rules. Headers are ASCII, end in CRLF and include the final empty line in the size cap. Content-Encoding, Upgrade and Expect are unsupported. Content-Type is optional and does not change parsing. The temperature spellings are 0 and 0.0. The budget is an unsigned decimal integer without leading zeroes. The message has exactly role and content. The server sends a JSON error object with message and type. It renders the response before committing its first byte, including the stop decision on UTF-8 replacement at the end of input. SSE uses one Unicode scalar per content event. New connections, including retries, have independent identities.
 
+## Greedy selection
+
+Fix the request, library and environment. A candidate names one complete realization. A successful bind must return the exact artifact that realizes it. The [generic consumer](framework/selection/src/lib.rt) keeps the query result, its completion bit and the binding result distinct. A restored selection must match its original request and environment and bind against the current snapshot. A partial answer gives no evidence of absence.
+
+For the pinned lookup provider, a mount is a member and parameter declared in the environment. EVOLVE encodes a candidate using that pair, the current snapshot and the entire original request. [Choice](framework/lookup/specs/Search.antt) first tries the descriptor's preferred candidate. If no candidate is returned or its binding fails, it tries the mounts in order up to the first success. Only EVOLVE's bound computation can produce a result. A valid negative lookup is a result.
+
+[Outcome](framework/lookup/specs/Coverage.antt) states the consequence for every complete query. Success returns a candidate packet, a binding witness in the proof and precisely the selected computation's output on the input. On refusal, each mount of the decoded environment would fail to bind its candidate packet. With a malformed environment the latter statement is vacuous. An incomplete query returns the actual page and no selection. These statements concern lookup. To serve chat, a binding must also support the request observations, effects and progress obligations above through [Presentation](framework/selection/specs/Serving.antt).
+
 ## What the engine proof establishes
 
 The [checked main guarantee](framework/engine/proofs/Guarantee.antt) has a clause for every running prefix and a separate clause for return. Neither promises that a peer will send its next byte. The following implications use the actual call history of the bounded driver.

@@ -1,0 +1,88 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from native.List use length, get_elem?
+from std.Bool use false
+from std.List use List, [], ◌∷◌, map
+from std.Option use Option, some, none, some_inj, some-ne-none
+from std.Path use ◌≡◌, refl, sym, ◌∙◌, ap, subst
+from Rattle.cell.specs.Model use Key, Library, Octets, Has, Seal
+from Rattle.cell.specs.Interface use Bind
+from Rattle.cell.specs.Rules use Valid
+from Rattle.cell.specs.Provider use
+    EnvData, RawSeal, greedy_law, greedy_codec, dec_env, bind_eval, eval_matcher,
+    enc_selection_point, enc_archive, dec_archive-enc_archive, valid-all-octets,
+    has-get_elem?, has-map, enc_varint
+from Rattle.cell.specs.PickingBody use select_from_descriptor_spec, select_from_descriptor_spec-sound
+from Rattle.cell.specs.RunningBody use run_selection_spec
+from Rattle.cell.specs.Pinning use bind_of_bind_eval
+from Rattle.cell.types use membership-ParsedSeal as Entry
+from Rattle.lookup.specs.Search use Choice, Remaining, Available, packet
+
+abbrev entry : RawSeal → Entry
+entry s = record { member = s.member; param = s.param }
+
+index : (xs : List Entry) (i : ℕ) (x : Entry) → get_elem? xs i ≡ some x → i < length xs
+index [] _ _ h = absurd (some-ne-none _ (sym h))
+index (_ ∷ _) zero _ _ = omega
+index (_ ∷ xs) (suc i) x h = omega only (index xs i x h)
+
+mod _ (l : Library) (raw env input : Key) where
+    abbrev pub Outcome : Option (Key × Key) → Type 0
+    Outcome none = (e : EnvData) → dec_env env ≡ some e →
+        (s : RawSeal) → Has s e.seals →
+        Bind greedy_law l (greedy_codec.select (packet l raw s.member s.param)) env none
+    Outcome (some pair) = (member param : Key) × (pair.0 ≡ packet l raw member param) ×
+        (a : Seal) × Bind greedy_law l (greedy_codec.select pair.0) env (some a) ×
+        (pair.1 ≡ eval_matcher a.choice input)
+
+    mod _ (valid : Valid greedy_law l) (octets : Octets env) where
+        bound : (pair : Key × Key) (tag param : Key) → pair.0 ≡ packet l raw tag param →
+            run_selection_spec l pair.0 env input ≡ some pair.1 → Outcome (some pair)
+        bound pair tag param issued executed =
+            elim (bind_eval l pair.0 env) as (λ r. bind_eval l pair.0 env ≡ r → Outcome (some pair)) [
+                | none ↦ λ bad. absurd (some-ne-none _ (sym executed ∙ grind only bad))
+                | some a ↦ λ found.
+                    (tag, param, issued, a, bind_of_bind_eval l valid pair.0 env (some a) octets found,
+                     some_inj.0 (sym executed ∙ grind only found))
+            ] refl
+
+        scanned : (page : Key) (result : Option (Key × Key)) → Remaining l page raw env input result → Outcome result
+        scanned page none h = λ e loaded s present.
+            let mounts = map entry e.seals in
+            let rejected = subst (Available l page raw env input none) loaded h in
+            let i = has-get_elem? mounts (entry s) (has-map entry e.seals s present) in
+            let failed = rejected i.0 (index mounts i.0 (entry s) i.1) (entry s) i.1 in
+            let bytes = packet l raw s.member s.param in
+            let off : bind_eval l bytes env ≡ none = elim (bind_eval l bytes env) as
+                (λ r. bind_eval l bytes env ≡ r → r ≡ none) [
+                    | none ↦ λ _. refl
+                    | some a ↦ λ ok. absurd (some-ne-none (eval_matcher a.choice input) (grind only (ok, failed)))
+                ] refl in
+            bind_of_bind_eval l valid bytes env none octets off
+        scanned page (some pair) h =
+            elim (dec_env env) as (λ e. dec_env env ≡ e → Outcome (some pair)) [
+                | none ↦ λ bad. absurd (some-ne-none pair (subst (Available l page raw env input (some pair)) bad h))
+                | some e ↦ λ good.
+                    let r = subst (Available l page raw env input (some pair)) good h in
+                    bound pair r.1.member r.1.param r.4 r.5
+            ] refl
+
+        pub resolved : (page : Key) (result : Option (Key × Key)) →
+            Choice l page raw env input result → Outcome result
+        resolved page result h =
+            let picked = select_from_descriptor_spec page (enc_archive l) raw false in
+            elim picked as (λ o. picked ≡ o → Outcome result) [
+                | none ↦ λ absent. scanned page result (rw absent at h)
+                | some bytes ↦ λ yes_pick.
+                    elim (run_selection_spec l bytes env input) as (λ r.
+                        run_selection_spec l bytes env input ≡ r → Outcome result) [
+                        | none ↦ λ refused. scanned page result (rw (yes_pick, refused) at h)
+                        | some out ↦ λ ran.
+                            let p = select_from_descriptor_spec-sound page (enc_archive l) raw false bytes yes_pick in
+                            let same = some_inj.0 (sym p.6 ∙ dec_archive-enc_archive l (valid-all-octets l valid)) in
+                            let k = p.8.tag in
+                            let v = enc_varint p.9 in
+                            let encoded = p.12 ∙ ap (λ xs. enc_selection_point xs k v k v raw) same in
+                            let done : result ≡ some (bytes, out) = rw (yes_pick, ran) at h in
+                            rw done (bound (bytes, out) k v encoded ran)
+                    ] refl
+            ] refl
