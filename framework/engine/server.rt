@@ -93,6 +93,29 @@ impl Engine {
         Phase::Running(Active { job: work, state })
     }
 
+    #[total]
+    fn interpret(&self, body: &[u8]) -> Option<Job>
+        ensures { specs.Interpreted self.now.tables.bytes body.now result }
+    {
+        Job::prepare(&self.tables, json::parse(body)?)
+    }
+
+    #[total]
+    fn ingest(&mut self, bytes: Vec<u8>) -> Phase
+        ensures { (n : ℕ) → specs.Input self.old.tables.bytes bytes (length self.old.available) n result }
+        ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
+        ensures ownership { length self.new.available + specs.slots result ≡ length self.old.available }
+    {
+        match http::body(&bytes) {
+            Ok(None) => Phase::Reading(bytes),
+            Err(()) => writing(response::error(400), None),
+            Ok(Some(body)) => {
+                let job = self.interpret(body);
+                self.admit(job)
+            }
+        }
+    }
+
     fn tick(&mut self, mut peer: Peer, chunk: usize) -> (Peer, bool)
         requires { 0 < chunk }
         ensures route { specs.Route peer result.0 }
@@ -117,14 +140,7 @@ impl Engine {
                     Phase::Reading(bytes)
                 } else {
                     bytes.extend_from_bytes(&block[..n]);
-                    match http::body(&bytes) {
-                        Ok(None) => Phase::Reading(bytes),
-                        Err(()) => writing(response::error(400), None),
-                        Ok(Some(body)) => {
-                            let job = json::parse(body).and_then(|r| Job::prepare(&self.tables, r));
-                            self.admit(job)
-                        }
-                    }
+                    self.ingest(bytes)
                 }
             }
             Phase::Running(Active { job, mut state }) => {
