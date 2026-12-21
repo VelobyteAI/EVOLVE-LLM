@@ -1,73 +1,113 @@
 use crate::tables::Tables;
 
 #[total]
-fn is_newline(cp: u32) -> bool {
+fn is_newline(cp: u32) -> bool
+    ensures { result ≡ specs.newline cp }
+{
     cp == 0x0A || cp == 0x0D
 }
 
 #[total]
-fn nfc(t: &Tables, cps: &[u32]) -> Option<Vec<u32>> {
-    let mut nfd: Vec<u32> = Vec::new();
-    for i in 0..cps.len() {
-        t.decompose(cps[i], &mut nfd)?;
+fn decompose(t: &Tables, mut cps: &[u32]) -> Option<Vec<u32>>
+    ensures {
+        elim result [
+            | Some out ↦ specs.Decomposed t.now.bytes cps.now [] out
+            | None ↦ specs.Malformed t.now.bytes
+        ]
     }
-
-    let mut i: usize = 1;
-    while i < nfd.len() {
-        let c = nfd[i];
-        let cc = t.ccc(c);
-        if cc != 0 {
-            let mut j = i;
-            while j > 0 && j < nfd.len() {
-                let prev = nfd[j - 1];
-                if t.ccc(prev) > cc {
-                    nfd[j] = prev;
-                    nfd[j - 1] = c;
-                    j = j - 1;
-                } else {
-                    break;
-                }
-            }
-        }
-        i = i + 1;
+{
+    let mut out = Vec::new();
+    while !cps.is_empty() {
+        t.decompose(cps[0], &mut out)?;
+        cps = &cps[1..];
     }
-
-    let mut out: Vec<u32> = Vec::new();
-    let mut has_starter = false;
-    let mut starter_idx: usize = 0;
-    let mut last_cc: u8 = 0;
-
-    for k in 0..nfd.len() {
-        let c = nfd[k];
-        let cc = t.ccc(c);
-        let mut composed = false;
-        if has_starter && starter_idx < out.len() && (last_cc == 0 || last_cc < cc) {
-            match t.compose(out[starter_idx], c) {
-                Some(comp) => {
-                    out[starter_idx] = comp;
-                    composed = true;
-                }
-                None => {}
-            }
-        }
-        if !composed {
-            if cc == 0 {
-                starter_idx = out.len();
-                has_starter = true;
-                last_cc = 0;
-            } else if has_starter {
-                last_cc = cc;
-            }
-            out.push(c);
-        }
-    }
-
     Some(out)
+}
+
+#[total]
+fn place(t: &Tables, out: &mut Vec<u32>, cp: u32)
+    ensures { specs.Inserted t.now.bytes out.old cp out.new }
+{
+    let cls = t.ccc(cp);
+    let mut i = out.len();
+    while cls > 0 && i > 0 && t.ccc(out[i - 1]) > cls {
+        i -= 1;
+    }
+    out.insert(i, cp);
+}
+
+#[total]
+fn reorder(t: &Tables, mut cps: &[u32]) -> Vec<u32>
+    ensures { specs.Ordered t.now.bytes cps.now [] result }
+{
+    let mut out = Vec::new();
+    while !cps.is_empty() {
+        place(t, &mut out, cps[0]);
+        cps = &cps[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Sequence {
+    scalars: Vec<u32>,
+    starter: Option<usize>,
+    last: u8,
+    ghost valid: { elim starter [ Some i ↦ i < length scalars | None ↦ ⊤ ] },
+}
+
+impl Sequence {
+    #[total]
+    fn add(&mut self, t: &Tables, c: u32)
+        ensures { specs.Combine t.now.bytes self.old c self.new }
+    {
+        let cls = t.ccc(c);
+        if let Some(i) = self.starter {
+            if self.last == 0 || self.last < cls {
+                if let Some(cp) = t.compose(self.scalars[i], c) {
+                    self.scalars[i] = cp;
+                    return;
+                }
+            }
+        }
+        if cls == 0 {
+            self.starter = Some(self.scalars.len());
+        }
+        self.last = cls;
+        self.scalars.push(c);
+    }
+}
+
+#[total]
+fn compose(t: &Tables, mut ordered: &[u32]) -> Vec<u32>
+    ensures { specs.Composed t.now.bytes ordered.now result }
+{
+    let mut out = Sequence { scalars: Vec::new(), starter: None, last: 0 };
+    while !ordered.is_empty() {
+        out.add(t, ordered[0]);
+        ordered = &ordered[1..];
+    }
+    out.scalars
+}
+
+#[total]
+fn nfc(t: &Tables, cps: &[u32]) -> Option<Vec<u32>>
+    ensures {
+        elim result [
+            | Some normalized ↦ specs.Normalized t.now.bytes cps.now normalized
+            | None ↦ specs.Malformed t.now.bytes
+        ]
+    }
+{
+    let flat = decompose(t, cps)?;
+    let ordered = reorder(t, &flat);
+    Some(compose(t, &ordered))
 }
 
 #[total]
 fn match_contraction(cps: &[u32], pos: usize) -> usize
     requires { pos < length cps.now }
+    ensures { (pos ≤ result) × (result ≤ length cps.now) × (result ≡ specs.contraction cps.now pos) }
 {
     let len = cps.len();
     if pos + 1 >= len || cps[pos] != 0x27 {
@@ -101,81 +141,50 @@ fn match_contraction(cps: &[u32], pos: usize) -> usize
 }
 
 #[total]
+fn span(t: &Tables, cps: &[u32], mut i: usize, tag: u8) -> (usize, usize)
+    requires { i ≤ length cps.now }
+    ensures { (i ≤ result.1) × (result.1 ≤ result.0) × (result.0 ≤ length cps.now) }
+    ensures exact { result ≡ specs.span t.now.bytes cps.now i tag }
+{
+    let mut last = i;
+    while i < cps.len() {
+        let cp = cps[i];
+        let line = is_newline(cp);
+        if tag == 4 {
+            if !line { break; }
+        } else if t.class(cp) != tag {
+            break;
+        }
+        i += 1;
+        if line { last = i; }
+    }
+    (i, last)
+}
+
+#[total]
 fn next_piece_end(t: &Tables, cps: &[u32], pos: usize) -> usize
     requires { pos < length cps.now }
+    ensures { (pos < result) × (result ≤ length cps.now) }
+    ensures exact { result ≡ specs.boundary t.now.bytes cps.now pos }
 {
-    let len = cps.len();
-
-    let c_end = match_contraction(cps, pos);
-    if c_end > pos {
-        return c_end;
+    let end = match_contraction(cps, pos);
+    if end > pos { return end; }
+    let cp = cps[pos];
+    let kind = t.class(cp);
+    if kind == 1 { return span(t, cps, pos + 1, 1).0; }
+    if !is_newline(cp) && kind != 2 && pos + 1 < cps.len() && t.class(cps[pos + 1]) == 1 {
+        return span(t, cps, pos + 2, 1).0;
     }
-
-    let c0 = cps[pos];
-    let cls0 = t.class(c0);
-
-    if cls0 == 1 {
-        let mut p = pos + 1;
-        while p < len && t.class(cps[p]) == 1 {
-            p = p + 1;
-        }
-        return p;
+    if kind == 2 { return pos + 1; }
+    let start = if cp == 32 { pos + 1 } else { pos };
+    if start < cps.len() && t.class(cps[start]) == 0 {
+        let end = span(t, cps, start + 1, 0).0;
+        return span(t, cps, end, 4).0;
     }
-
-    if !is_newline(c0) && cls0 != 2 && pos + 1 < len && t.class(cps[pos + 1]) == 1 {
-        let mut p = pos + 2;
-        while p < len && t.class(cps[p]) == 1 {
-            p = p + 1;
-        }
-        return p;
-    }
-
-    if cls0 == 2 {
-        return pos + 1;
-    }
-
-    let mut p4 = pos;
-    if c0 == 0x20 {
-        p4 = pos + 1;
-    }
-    if p4 < len && t.class(cps[p4]) == 0 {
-        p4 = p4 + 1;
-        while p4 < len && t.class(cps[p4]) == 0 {
-            p4 = p4 + 1;
-        }
-        while p4 < len && is_newline(cps[p4]) {
-            p4 = p4 + 1;
-        }
-        return p4;
-    }
-
-    let mut ws_end = pos;
-    let mut has_nl = false;
-    let mut last_nl = pos;
-    while ws_end < len && t.class(cps[ws_end]) == 3 {
-        if is_newline(cps[ws_end]) {
-            has_nl = true;
-            last_nl = ws_end + 1;
-        }
-        ws_end = ws_end + 1;
-    }
-
-    if has_nl {
-        return last_nl;
-    }
-
-    if ws_end == len {
-        return ws_end;
-    }
-
-    if ws_end > pos + 1 {
-        return ws_end - 1;
-    }
-
-    if ws_end > pos {
-        return ws_end;
-    }
-
+    let (end, last) = span(t, cps, pos, 3);
+    if last > pos { return last; }
+    if end == cps.len() { return end; }
+    if end > pos + 1 { return end - 1; }
     pos + 1
 }
 
@@ -237,27 +246,53 @@ fn encode_piece(t: &Tables, mut piece: &[u32]) -> Option<Vec<u32>>
 }
 
 #[total]
-pub fn encode(t: &Tables, input: &[u8]) -> Option<Vec<u32>> {
-    let mut raw: Vec<u32> = Vec::new();
-    match core::str::from_utf8(input) {
-        Ok(s) => {
-            for c in s.chars() {
-                raw.push(c as u32);
-            }
-        }
-        Err(_) => {
-            return None;
-        }
+fn split(t: &Tables, cps: &[u32]) -> Option<Vec<u32>>
+    ensures {
+        elim result [
+            | Some ids ↦ specs.Pieces t.now.bytes cps.now (length cps.now) ids
+            | None ↦ ¬ (specs.AreScalars cps.now)
+        ]
     }
-    let cps = nfc(t, &raw)?;
+{
     let mut out: Vec<u32> = Vec::new();
     let mut pos: usize = 0;
     while pos < cps.len() {
-        let end = next_piece_end(t, &cps[0..cps.len()], pos);
-        if end <= pos { return None; }
-        let piece = encode_piece(t, cps.get(pos..end)?)?;
+        let end = next_piece_end(t, cps, pos);
+        let piece = encode_piece(t, &cps[pos..end])?;
         out.extend_from_copies(&piece);
         pos = end;
     }
     Some(out)
+}
+
+#[total]
+fn characters(input: &[u8]) -> Option<Vec<u32>>
+    ensures {
+        elim result [
+            | Some chars ↦ specs.Encodes chars input.now
+            | None ↦ ¬ (specs.IsUtf8 input.now)
+        ]
+    }
+{
+    let Ok(text) = core::str::from_utf8(input) else { return None; };
+    let mut raw = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        raw.push(c as u32);
+    }
+    Some(raw)
+}
+
+#[total]
+pub fn encode(t: &Tables, input: &[u8]) -> Option<Vec<u32>>
+    ensures {
+        elim result [
+            | Some ids ↦ specs.Tokenized t.now.bytes input.now ids
+            | None ↦ specs.Invalid t.now.bytes input.now
+        ]
+    }
+{
+    let raw = characters(input)?;
+    let cps = nfc(t, &raw)?;
+    split(t, &cps)
 }
