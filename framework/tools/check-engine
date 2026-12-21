@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+driver=$(realpath "${OFFLINE_DRIVER:?}")
+model=$(realpath "${QWEN_SNAPSHOT:?}")
+source framework/tools/sdk
+ln -s "$sdk/$bin/external" "$bin/external"
+mkdir "$bin/offline"
+cp "$driver" main.rt
+echo '1c084440a1ed57efe4b2dedd41caf7aa36b9caa72217af4a8916dcdc09c40f21  main.rt' | sha256sum -c -
+cp "$root"/framework/engine/{server,transport}.rt "$root"/framework/vendor/qwen.rt .
+cp "$root"/library/{json,http,generate,response}.rt "$root"/library/text/{encode,chat,tables}.rt .
+python3 "$root/framework/tools/assets.py" "$model" "$PWD"
+echo '54b20bbbdb1d6c1b10eb96d597c93f90c344503467d20f4378034940ffa64d19  offsets.h
+2a711cb025c11952af87e70c6c874e0aa3daeaa08db11e080df188e40e66fae7  tokens.bin' | sha256sum -c -
+gcc -c -O3 -std=c11 -fno-math-errno -fstack-usage -march=x86-64-v3 -ffp-contract=off -Wall -Werror \
+    -I. -o model.o "$root/framework/vendor/qwen.c"
+base=$bin/offline/offline
+flags=(--crate-name offline --threads 3)
+proofs=()
+for file in "$root"/framework/engine/proofs/*.antt; do proofs+=(--antt "${file##*/}=$file"); done
+for file in "$root"/framework/engine/specs/*.antt; do proofs+=(--spec "${file##*/}=$file"); done
+"$sdk/rattle" theorem "${flags[@]}" --output "$base.theorem" "${args[@]}" "${proofs[@]}" main.rt 2>&1 | tee "$out/theorem.log"
+mapfile -t interfaces < <(jq -r '.actions[0][7:15][]' "$sdk/release.json")
+"$sdk/rattle" bodies "${flags[@]}" --output "$base.rtb" "${interfaces[@]}" main.rt
+exports=()
+objects=()
+for k in "${crates[@]}" offline; do
+    path=$lib/$k/$k
+    if [[ $k == offline ]]; then path=$base; fi
+    "$sdk/rattle" object --crate-name "$k" --threads 3 --output "$k.rts" "$path.rtb" "${exports[@]}"
+    "$sdk/rattle" export --crate-name "$k" --output "$k.rtg" "$path.rtb"
+    exports+=("$k.rtg")
+    objects+=("$k.rts")
+done
+"$sdk/rattle" imports "${flags[@]}" --output imports.o "${objects[@]}"
+gcc -Wl,-z,now -o image imports.o model.o -lm -pthread
+mapfile -t linux < <(jq -r '.actions[2][7:95][]' "$sdk/release.json")
+bodies=()
+theorems=()
+for k in "${crates[@]}"; do
+    bodies+=(--bodies "$lib/$k/$k.rtb")
+    theorems+=("$lib/$k/$k.theorem")
+done
+"$sdk/rattle" verdict "${flags[@]}" --output "$base.verdict" --image image \
+    --axiom offline::qwen::qwen_init --axiom offline::qwen::qwen_step "${linux[@]}" \
+    "${bodies[@]}" --bodies "$base.rtb" "${theorems[@]}" "$base.theorem" 2>&1 | tee "$out/verdict.log"
+echo "8588629847595d03efcea8f681085d5927bb50cbe9d26b5f661d9b849b74a5c8  $base.verdict.axioms" | sha256sum -c -
+sha256sum *.rt "$root"/framework/engine/{proofs,specs}/*.antt "$root/framework/vendor/qwen.c" \
+    offsets.h model.o image imports.o "$base".{theorem,rtb,verdict,verdict.axioms} tokens.bin > "$out/identities"
+gcc --version > "$out/gcc-version"
+readelf -d image > "$out/dependencies"
+cp "$base.verdict" "$base.verdict.axioms" tokens.bin model.su "$out/"
+sha256sum "$out/offline.verdict" | tee "$out/executable.sha256"

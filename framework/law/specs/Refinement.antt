@@ -1,0 +1,83 @@
+from Rattle.law.specs.Callable use Bytes, ℕ, ◌≡◌, ◌<◌, ◌≤◌, ◌++◌, [], ◌∷◌, Option,
+    some, none, suc, subst, sym, refl, Device, Supply, Ticket, ◌⊎◌, inl, inr
+from Rattle.law.specs.Callable.Use use free
+from Rattle.law.specs.Chat use Contract, Request, Result, Reason, answer
+from Rattle.law.specs.Chat.Result use reply
+from Rattle.law.specs.Chat.Reason use limit, stop
+from Rattle.law.specs.Serve use History, Deployment, Serve, Interaction, Takes, Terminal, Phase, Law, Input, Put
+from Rattle.law.specs.Serve.Phase use fresh, serving, completed, cancelled
+from Rattle.law.specs.Serve.Input use arrive, quiet, lost
+from Prim.Native.Nat use zero
+from std.Bool use Bool, true, false
+from std.Path use ap, ◌∙◌
+from std.List use append_assoc
+from native.List use length, take, drop, take-append-drop
+from native.Nat use le_refl, le_trans, not-suc-le-zero, le_of_suc-le-suc
+
+pub conserve : (remaining accepted : Bytes) (p : Phase) → Put remaining accepted p →
+    accepted ++ drop (length accepted) remaining ≡ remaining
+conserve remaining accepted p put = ap (λ left. left ++ drop (length accepted) remaining) put.1
+    ∙ take-append-drop (length accepted) remaining
+
+pub final : (c : Contract) (j : ℕ) (fault : ℕ → Bool) (room : Bool)
+    (p : Phase) (input : Input) (sent : Bytes) (q : Phase) →
+    Terminal p → Law c j fault room p input sent q → (sent ≡ []) × (q ≡ p)
+final c j f b fresh _ _ _ impossible _ = absurd impossible
+final c j f b (serving _) _ _ _ impossible _ = absurd impossible
+final c j f b completed quiet _ _ _ law = law
+final c j f b completed lost _ _ _ law = law
+final c j f b completed (arrive _) _ _ _ impossible = absurd impossible
+final c j f b cancelled quiet _ _ _ law = law
+final c j f b cancelled lost _ _ _ law = law
+final c j f b cancelled (arrive _) _ _ _ impossible = absurd impossible
+
+pub must_accept : (c : Contract) (d : Deployment) (i : Interaction) (h : History) → Serve c d i h →
+    (n j : ℕ) (raw : Bytes) (q : Request) → i n j ≡ arrive raw → c.parse raw ≡ some q →
+    (r : ℕ) → r < d.capacity → h.owner n r ≡ free → (slot : ℕ) × Takes d h n j slot
+must_accept c d i h law n j raw q arrived parsed r in_range available =
+    (law.admission n j).0 (raw, q, arrived, parsed, (d.vacant (h.owner n)).1 (r, in_range, available))
+
+pub success : (c : Contract) (q : Request) (ys : Bytes) (fuel : ℕ) →
+    (text : Bytes) × (n : ℕ) × (why : Reason) ×
+      (answer c q (λ _. false) ys fuel ≡ reply text n why)
+success c q ys zero = (c.final_text ys, length ys, limit, refl)
+success c q ys (suc fuel) = cases (c.cut q.stop zs) refl (success c q zs fuel)
+  where
+    zs : Bytes
+    zs = ys ++ [ c.model.next (q.prompt ++ ys) ]
+    cases : (cut : Option Bytes) → c.cut q.stop zs ≡ cut →
+        ((text : Bytes) × (n : ℕ) × (why : Reason) ×
+          (answer c q (λ _. false) zs fuel ≡ reply text n why)) →
+        (text : Bytes) × (n : ℕ) × (why : Reason) ×
+          (answer c q (λ _. false) ys (suc fuel) ≡ reply text n why)
+    cases none eq later = (later.0, later.1, later.2, rw eq later.3)
+    cases (some t) eq later = (t, length zs, stop, rw eq refl)
+
+mod _ (c : Contract) (d : Device) (v : Supply c.model d) where
+  pub concatenate : (a b z w : d.State) (h x y : Bytes) (r s t : ℕ) →
+      d.ready a h → c.model.legal h x → c.model.legal (h ++ x) y → c.model.legal h (x ++ y) →
+      d.step a x b (some r) → d.step b y z (some s) → d.step a (x ++ y) w (some t) →
+      (s ≡ t) × d.ready z (h ++ (x ++ y)) × d.ready w (h ++ (x ++ y))
+  concatenate a b z w h x y r s t initial left right both first second together =
+      let mid = v.call a b h x (some r) initial left first in
+      let end = v.call b z (h ++ x) y (some s) mid.0 right second in
+      let fused = v.call a w h (x ++ y) (some t) initial both together in
+      let merge = append_assoc h x y in
+      (end.1 ∙ ap c.model.next merge ∙ sym fused.1, subst (d.ready z) merge end.0, fused.0)
+
+mod _ (done : ℕ → Type 0) (remaining : ℕ → ℕ)
+    (local : (n : ℕ) → done n ⊎ ((m : ℕ) × n < m × remaining m < remaining n)) where
+  bounded : (budget n : ℕ) → remaining n ≤ budget → (m : ℕ) × n ≤ m × done m
+  bounded zero n bound = elim (local n) [
+    | inl ok ↦ (n, le_refl n, ok)
+    | inr work ↦ absurd (not-suc-le-zero (le_trans work.2 bound))
+  ]
+  bounded (suc fuel) n bound = elim (local n) [
+    | inl ok ↦ (n, le_refl n, ok)
+    | inr work ↦
+        let rest = bounded fuel work.0 (le_of_suc-le-suc (le_trans work.2 bound)) in
+        (rest.0, omega only (work.1, rest.1), rest.2)
+  ]
+
+  pub progress : (n : ℕ) → (m : ℕ) × n ≤ m × done m
+  progress n = bounded (remaining n) n (le_refl _)

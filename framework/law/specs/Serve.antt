@@ -1,7 +1,9 @@
-from Rattle.law.specs.Callable use Bytes, ℕ, suc, [], ◌≡◌, ◌≤◌, ◌<◌, Use, Ticket, Action, Move
-from Rattle.law.specs.Callable.Use use free, pending
-from Rattle.law.specs.Callable.Action use settle, submit
-from Rattle.law.specs.Chat use Contract, resolve
+from Rattle.law.specs.Callable use Bytes, ℕ, suc, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌, ◌<◌, Use, Ticket, Action, Move, Option, some, none, ◌⊎◌
+from Rattle.law.specs.Callable.Use use free, held, pending
+from Rattle.law.specs.Callable.Action use settle, submit, acquire, release
+from Rattle.law.specs.Chat use Contract, Request, resolve
+from Rattle.law.specs.Startup use Host, Startup
+from std.Logic use ◌↔◌
 from std.Bool use Bool, true, false, cond
 from native.List use length, take, drop
 from Prim.Native.Nat use ◌+◌
@@ -46,24 +48,88 @@ pub record History : Type 0 where
   pub sent : ℕ → ℕ → Bytes
   pub owner : ℕ → ℕ → Use
   pub effect : ℕ → ℕ → Action
+  pub listening : ℕ → Bool
+  pub generation : ℕ → ℕ
   pub physical : ℕ → Bytes
 
 pub record Deployment : Type 1 where
+  pub host : Host
   pub supported : Interaction → Type 0
   pub fair : Interaction → Type 0
   pub serial : (i : Interaction) → supported i → (n j k : ℕ) (x y : Bytes) →
       i n j ≡ arrive x → i n k ≡ arrive y → j ≡ k
   pub room : (ℕ → Use) → Bool
-  pub positive : room (λ _. free) ≡ true
+  pub capacity : ℕ
+  pub positive : 0 < capacity
+  pub vacant : (slots : ℕ → Use) → (room slots ≡ true) ↔
+      ((r : ℕ) × r < capacity × (slots r ≡ free))
   pub fault : History → ℕ → ℕ → Bool
+  pub observed : History → ℕ → Ticket → Bytes → Bytes → Bytes → Type 0
   pub authorized : Interaction → History → ℕ → Type 0
 
+abbrev pub Admitted : Contract → Deployment → Interaction → History → ℕ → ℕ → Type 0
+Admitted c d i h n j = (raw : Bytes) × (q : Request) ×
+    (i n j ≡ arrive raw) × (c.parse raw ≡ some q) × (d.room (h.owner n) ≡ true)
+
+abbrev pub Takes : Deployment → History → ℕ → ℕ → ℕ → Type 0
+Takes d h n j r = r < d.capacity × (t : Ticket) ×
+    (h.effect n r ≡ acquire t) × (t.client ≡ j) × (t.generation ≡ h.generation n)
+
+abbrev pub Status : Phase → Phase
+Status (serving _) = serving []
+Status p = p
+
+pub data Generated (c : Contract) (q : Request) : Bytes → Type 0 where
+  begin : Generated c q []
+  more : {ys : Bytes} → Generated c q ys →
+      c.cut q.stop (ys ++ [ c.model.next (q.prompt ++ ys) ]) ≡ none →
+      Generated c q (ys ++ [ c.model.next (q.prompt ++ ys) ])
+
+pub record Failure (c : Contract) (d : Deployment) (i : Interaction) (h : History) (j k : ℕ) : Type 0 where
+  pub at : ℕ
+  pub raw : Bytes
+  pub request : Request
+  pub arrived : i at j ≡ arrive raw
+  pub parsed : c.parse raw ≡ some request
+  pub accepted : d.room (h.owner at) ≡ true
+  pub prior : Bytes
+  pub generated : Generated c request prior
+  pub position : length prior ≡ k
+  pub within : k < request.budget
+  pub hd : Bytes
+  pub input : Bytes
+  pub causal : (hd ++ input) ≡ (request.prompt ++ prior)
+  pub legal : c.model.legal hd input
+  pub code : Bytes
+  pub ticket : Ticket
+  pub owner : ticket.client ≡ j
+  pub active : ticket.generation ≡ h.generation at
+  pub time : ℕ
+  pub later : at < time
+  pub before_commit : (m : ℕ) → m ≤ time → h.sent m j ≡ []
+  pub seen : d.observed h time ticket hd input code
+  pub fault : c.model.fault hd input code
+
 pub record Serve (c : Contract) (d : Deployment) (i : Interaction) (h : History) : Type 0 where
+  pub startup : Startup d.host h.physical h.listening
+  pub open_for : (n j : ℕ) (raw : Bytes) → i n j ≡ arrive raw → h.listening n ≡ true
+  pub failed : (j k : ℕ) → d.fault h j k ≡ true → Failure c d i h j k
   pub initial : (j : ℕ) → (h.phase 0 j ≡ fresh) × (h.owner 0 j ≡ free)
   pub clients : (n j : ℕ) → Law c j (d.fault h j) (d.room (h.owner n))
       (h.phase n j) (i n j) (h.sent n j) (h.phase (suc n) j)
   pub resources : (n r : ℕ) → Move (h.owner n r) (h.effect n r) (h.owner (suc n) r)
-  pub unique : (m n r : ℕ) (t : Ticket) → h.effect m r ≡ submit t → h.effect n r ≡ submit t → m ≡ n
+  pub admission : (n j : ℕ) → Admitted c d i h n j ↔ ((r : ℕ) × Takes d h n j r)
+  pub reserved : (n r : ℕ) (t : Ticket) → r < d.capacity → h.effect n r ≡ acquire t →
+      Admitted c d i h n t.client × (t.generation ≡ h.generation n)
+  pub once : (n j r s : ℕ) → Takes d h n j r → Takes d h n j s → r ≡ s
+  pub unique : (m n r s : ℕ) (t : Ticket) → h.effect m r ≡ submit t → h.effect n s ≡ submit t →
+      (m ≡ n) × (r ≡ s)
+  pub fresh_lease : (m n r s : ℕ) (t : Ticket) → h.effect m r ≡ acquire t → h.effect n s ≡ acquire t →
+      (m ≡ n) × (r ≡ s)
+  pub retain : (n r : ℕ) (t : Ticket) → r < d.capacity → h.effect n r ≡ release t →
+      Terminal (h.phase (suc n) t.client)
+  pub release_all : d.fair i → (n r : ℕ) (t : Ticket) → h.owner n r ≡ held t →
+      (m : ℕ) × n ≤ m × (h.effect m r ≡ release t)
   pub joint : (n : ℕ) → d.authorized i h n
   pub progress : d.fair i → (n j : ℕ) (raw : Bytes) → i n j ≡ arrive raw →
       (m : ℕ) × n < m × Terminal (h.phase m j)
@@ -71,9 +137,12 @@ pub record Serve (c : Contract) (d : Deployment) (i : Interaction) (h : History)
       (m : ℕ) × n ≤ m × (h.effect m r ≡ settle t)
 
 abbrev pub Prefix : ℕ → History → History → Type 0
-Prefix n h k = (m : ℕ) → m < n →
-    (h.sent m ≡ k.sent m) × (h.owner m ≡ k.owner m) ×
-    (h.effect m ≡ k.effect m) × (h.physical m ≡ k.physical m)
+Prefix n h k =
+    ((m : ℕ) → m ≤ n →
+        ((j : ℕ) → Status (h.phase m j) ≡ Status (k.phase m j)) ×
+        (h.owner m ≡ k.owner m) × (h.listening m ≡ k.listening m) ×
+        (h.generation m ≡ k.generation m) × (h.physical m ≡ k.physical m)) ×
+    ((m : ℕ) → m < n → (h.sent m ≡ k.sent m) × (h.effect m ≡ k.effect m))
 
 pub record Fulfills (c : Contract) (d : Deployment) (runs : Interaction → History → Type 0) : Type 0 where
   pub inhabited : (i : Interaction) × d.supported i
