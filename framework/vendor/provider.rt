@@ -1,26 +1,31 @@
 use std::cell::Seen;
+use crate::binding;
 
 unsafe extern "C" {
-    safe fn qwen_init(weights: &[u8], state: &mut [u8]) -> u32
+    safe fn llm_init(weights: &[u8], state: &mut [u8]) -> u32
         spec {
             λ run. total (λ _ _ _. no_effects) (λ _ _ _. ⊤) run
-                (λ _ _ _ result. (result ≡ 0) ⊎ (result ≡ 4294967295))
+                (λ _ _ _ _. ⊤)
         };
 
-    safe fn qwen_step(weights: &[u8], state: &mut [u8], token: u32, pos: u32, logits: u32) -> u32
+    safe fn llm_step(weights: &[u8], state: &mut [u8], token: u32, pos: u32, logits: u32) -> u32
         spec {
             λ run. total (λ _ _ _ _ _ _. no_effects) (λ _ _ _ _ _ _. ⊤) run
-                (λ _ _ _ _ _ _ result. (result < 151936) ⊎ (result ≡ 4294967295))
+                (λ _ _ _ _ _ _ _. ⊤)
+        };
+
+    safe fn llm_retire(state: &mut [u8]) -> u32
+        spec {
+            λ run. total (λ _ _. no_effects) (λ _ _. ⊤) run (λ _ _ _. ⊤)
         };
 }
 
 #[derive(Drop)]
 pub struct Model {
     weights: Vec<u8>,
-    ghost extent: { length weights ≡ 1503300328 },
+    ghost extent: { length weights ≡ specs.payload_size },
 }
 
-#[derive(Drop)]
 pub struct State {
     storage: Vec<u8>,
     slot: Seen<bool>,
@@ -28,15 +33,22 @@ pub struct State {
     width: Seen<usize>,
     outcome: Seen<u32>,
     sample: Seen<bool>,
-    ghost extent: { length storage ≡ 67108864 },
+    ghost extent: { length storage ≡ specs.state_size },
+}
+
+impl Drop for State {
+    #[total]
+    fn drop(&mut self) {
+        let _ = llm_retire(&mut self.storage);
+    }
 }
 
 impl Model {
     #[total]
     pub fn new(weights: Vec<u8>) -> Option<Self>
-        ensures { elim result [ Some m ↦ m.weights ≡ weights | None ↦ ¬ (length weights ≡ 1503300328) ] }
+        ensures { elim result [ Some m ↦ m.weights ≡ weights | None ↦ ¬ (length weights ≡ specs.payload_size) ] }
     {
-        if weights.len() != 1503300328 {
+        if weights.len() != binding::PAYLOAD_SIZE {
             return None;
         }
         Some(Self { weights })
@@ -46,8 +58,8 @@ impl Model {
     pub fn initialize(&self, slot: bool) -> Option<State>
         ensures { elim result [ Some s ↦ s.slot.1 ≡ slot | None ↦ ⊤ ] }
     {
-        let mut storage = Vec::zeroed(67108864);
-        if qwen_init(&self.weights, &mut storage) != 0 {
+        let mut storage = Vec::zeroed(binding::STATE_SIZE);
+        if llm_init(&self.weights, &mut storage) != 0 {
             return None;
         }
         Some(State { storage, slot: Seen::of(&slot), seen: Seen::of(&Vec::new()), width: Seen::of(&0usize),
@@ -58,29 +70,34 @@ impl Model {
     pub fn advance(&self, state: &mut State, tokens: &Vec<u32>, pos: usize, logits: bool)
         -> Option<u32>
         requires {
-            (pos < 256) × (pos < length tokens.now) × specs.Aligned state.old tokens.now pos
+            (pos < specs.context_limit) × (pos < length tokens.now) × specs.Aligned state.old tokens.now pos
         }
         ensures ownership { state.new.slot ≡ state.old.slot }
         ensures {
             (state.new.sample.1 ≡ logits) ×
-            (specs.input_token tokens.now pos < 151936 →
+            (specs.input_token tokens.now pos < specs.vocabulary →
                 (state.new.width.1 ≡ pos + 1) × (state.new.seen.1 ≡ tokens.now)) ×
             elim result [
-                | Some y ↦ (state.new.outcome.1 ≡ y) × (y < 151936) × (state.new.width.1 ≡ pos + 1) × (state.new.seen.1 ≡ tokens.now)
+                | Some y ↦ (state.new.outcome.1 ≡ y) × (y < specs.vocabulary) × (state.new.width.1 ≡ pos + 1) × (state.new.seen.1 ≡ tokens.now)
                 | None ↦ state.new.outcome.1 ≡ 4294967295
             ]
         }
     {
         state.sample = Seen::of(&logits);
         let token = tokens[pos];
-        if token >= 151936 {
+        if token >= binding::VOCABULARY {
             state.outcome = Seen::of(&u32::MAX);
             return None;
         }
-        let y = qwen_step(&self.weights, &mut state.storage, token, pos as u32, logits as u32);
-        state.outcome = Seen::of(&y);
+        let y = llm_step(&self.weights, &mut state.storage, token, pos as u32, logits as u32);
         state.seen = Seen::of(tokens);
         state.width = Seen::of(&(pos + 1));
-        if y < 151936 { Some(y) } else { None }
+        if y < binding::VOCABULARY {
+            state.outcome = Seen::of(&y);
+            Some(y)
+        } else {
+            state.outcome = Seen::of(&u32::MAX);
+            None
+        }
     }
 }

@@ -1,0 +1,159 @@
+import base64
+import hashlib
+import json
+import sys
+import unicodedata
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from assets import rows, unicode_tables, words
+
+
+def load(path, source):
+    trusted = Path(__file__).resolve().parents[1] / "vendor" / path.name
+    raw = path.read_bytes()
+    if path.suffix != ".json" or raw != trusted.read_bytes():
+        raise ValueError("unrecognized profile")
+    profile = json.loads(raw)
+    files = {}
+    for name, digest in profile["inputs"].items():
+        data = (source / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(name)
+        files[name] = json.loads(data) if name.endswith(".json") else data
+    return profile, files
+
+
+def numbered(ranks):
+    if sorted(ranks.values()) != list(range(len(ranks))) or b"" in ranks:
+        raise ValueError("ordinary token range")
+    return sorted(ranks, key=ranks.get)
+
+
+def reachable(ranks, token):
+    parts = [bytes([b]) for b in token]
+    while len(parts) > 1:
+        rank, i = min((ranks.get(a + b, len(ranks)), i)
+                      for i, (a, b) in enumerate(zip(parts, parts[1:])))
+        if rank == len(ranks):
+            return False
+        parts[i:i + 2] = [parts[i] + parts[i + 1]]
+    return True
+
+
+def direct(ranks):
+    exceptions = {x: i for x, i in ranks.items() if not reachable(ranks, x)}
+    nodes = {b"": 0}
+    for x in sorted(exceptions):
+        for end in range(1, len(x) + 1):
+            nodes.setdefault(x[:end], len(nodes))
+    return rows((nodes[x[:-1]], ranks[x[-1:]], node, exceptions.get(x, 0xffffffff))
+                for x, node in nodes.items() if node)
+
+
+def tiktoken(files):
+    ranks = {}
+    for line in files["tiktoken.model"].splitlines():
+        encoded, rank = line.split()
+        token = base64.b64decode(encoded, validate=True)
+        if token in ranks:
+            raise ValueError("duplicate token")
+        ranks[token] = int(rank)
+    tokens = numbered(ranks)
+    merges = rows((ranks[x[:i]], ranks[x[i:]], rank, rank)
+                  for x, rank in ranks.items() for i in range(1, len(x))
+                  if x[:i] in ranks and x[i:] in ranks)
+    added = files["tokenizer_config.json"]["added_tokens_decoder"]
+    return tokens, merges, direct(ranks), sorted((int(i), t) for i, t in added.items())
+
+
+def byte_level(files):
+    config = files["tokenizer.json"]
+    model = config["model"]
+    if model["type"] != "BPE" or config["normalizer"] != {"type": "NFC"}:
+        raise ValueError("expected NFC byte-level BPE")
+    printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
+    other = sorted(set(range(256)) - set(printable))
+    reverse = {chr(b): b for b in printable}
+    reverse.update({chr(256 + i): b for i, b in enumerate(other)})
+    vocab = model["vocab"]
+    tokens = numbered({bytes(reverse[c] for c in word): i for word, i in vocab.items()})
+    pairs = (line.split(" ") for line in model["merges"])
+    merges = rows((vocab[a], vocab[b], rank, vocab[a + b]) for rank, (a, b) in enumerate(pairs))
+    return tokens, merges, b"", [(x["id"], x) for x in config["added_tokens"]]
+
+
+def build(profile, files):
+    config = files["config.json"]
+    vocab = config.get("text_config", config)["vocab_size"]
+    eos = files["generation_config.json"]["eos_token_id"]
+    eos = [eos] if isinstance(eos, int) else eos
+    nfc = "tokenizer.json" in files
+    tokens, merges, trie, added = byte_level(files) if nfc else tiktoken(files)
+    ordinary = len(tokens)
+    symbols = {x[0]: i for i, x in enumerate(tokens) if len(x) == 1}
+    initial = words([symbols[b] for b in range(256)])
+    skip = []
+    for i, token in added:
+        if i != len(tokens) or not token["content"]:
+            raise ValueError("added token range")
+        tokens.append(token["content"].encode())
+        if token["special"]:
+            if not skip or skip[-1][1] != i:
+                skip.append([i, i])
+            skip[-1][1] += 1
+    prefix, suffix = profile["prefix"], profile["suffix"]
+    if not prefix or not suffix or not eos or len(tokens) > vocab:
+        raise ValueError("incomplete profile")
+    if any(type(i) is not int or not 0 <= i < len(tokens) for i in prefix + suffix + eos):
+        raise ValueError("unknown token")
+    ends, raw = [0], bytearray()
+    for token in tokens:
+        raw.extend(token)
+        ends.append(len(raw))
+    classes, expanded, decomposition, composition = unicode_tables()
+    if not nfc:
+        for cp in range(0x110000):
+            if unicodedata.category(chr(cp)).startswith("M"):
+                classes[cp * 2] = 1
+    pieces = [initial, classes, expanded, decomposition, composition, merges + trie, words(ends), raw]
+    offsets = [4 * (1 + len(pieces))]
+    for piece in pieces:
+        offsets.append(offsets[-1] + len(piece))
+    if offsets[:6] != [36, 1060, 2229284, 2375368, 2587080, 2780872]:
+        raise ValueError("unexpected Unicode layout")
+    layout = dict(model=profile["model"], vocab=vocab, ordinary=ordinary, count=len(tokens),
+                  trie=offsets[5] + len(merges), index=offsets[6], data=offsets[7], size=offsets[8],
+                  scan=max(len(tokens), len(merges) // 16, len(trie) // 16),
+                  nfc=nfc, prefix=prefix, suffix=suffix, eos=eos, skip=skip,
+                  channels=[tokens.index(b"<think>"), tokens.index(b"</think>")],
+                  literal_markers=profile.get("literal_markers", False),
+                  context=profile["context"], max_tokens=profile["max_tokens"],
+                  default_tokens=profile["default_tokens"])
+    hashes = [bytes.fromhex(x) for x in profile["gguf"]["sha256"]]
+    if len(hashes) not in (1, 2) or any(len(x) != 32 or x == bytes(32) for x in hashes):
+        raise ValueError("invalid weight identities")
+    descriptor = b"".join(hashes).ljust(64, b"\0") + words([vocab])
+    return layout, words(offsets) + b"".join(pieces), descriptor
+
+
+def main(path, source, out):
+    profile, files = load(path, source)
+    layout, tokens, descriptor = build(profile, files)
+    if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
+        raise ValueError("table digest mismatch")
+    if hashlib.sha256(descriptor).hexdigest() != profile["descriptor_sha256"]:
+        raise ValueError("descriptor digest mismatch")
+    out.mkdir(parents=True, exist_ok=True)
+    outputs = {"tokens.bin": tokens, "descriptor.bin": descriptor,
+               "profile.json": (json.dumps(layout, indent=2) + "\n").encode()}
+    if any((out / name).exists() for name in outputs):
+        raise FileExistsError(out)
+    for name, data in outputs.items():
+        with (out / name).open("xb") as f:
+            f.write(data)
+
+
+if __name__ == "__main__":
+    main(*map(Path, sys.argv[1:]))

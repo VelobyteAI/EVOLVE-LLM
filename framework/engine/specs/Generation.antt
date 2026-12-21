@@ -1,8 +1,10 @@
+from Rattle.offline.specs.Parameters use concealed, conceal
+from Rattle.offline.specs.Parameters use vocabulary, context_limit, output_limit
 from Rattle.offline.types use json-Request as Request
 from Rattle.offline.specs.Template use Prompt
 from Rattle.offline.specs.Prefix use input_token
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
-from Rattle.offline.types use generate-Job as Job, qwen-State as State
+from Rattle.offline.types use generate-Job as Job, provider-State as State
 from Rattle.offline.specs.Output use Step
 from Rattle.offline.specs.Tokens use Readable
 from Rattle.offline.specs.Decode use Bytes, IsUtf8
@@ -22,36 +24,38 @@ count job = length job.tokens + 1 - job.prompt_len
 abbrev pub Prepared : Job → Type 0
 Prepared job = (job.cursor ≡ 0) × (job.prompt_len ≡ length job.tokens) ×
     (job.decoder.pending ≡ []) × (job.decoder.text ≡ []) × (0 < job.prompt_len) ×
-    (0 < job.request.budget) × (job.request.budget ≤ 64) × (job.prompt_len + job.request.budget ≤ 256)
+    (0 < job.request.budget) × (job.request.budget ≤ output_limit) × (job.prompt_len + job.request.budget ≤ context_limit) ×
+    (job.decoder.concealed ≡ concealed)
 
 abbrev pub Called : Job → State → Type 0
 Called job state =
     (state.sample.1 ≡ leb job.prompt_len (job.cursor + 1)) ×
-    (job.cursor < length job.tokens) × (job.cursor < 256) ×
-    (input_token job.tokens job.cursor < 151936 →
+    (job.cursor < length job.tokens) × (job.cursor < context_limit) ×
+    (input_token job.tokens job.cursor < vocabulary →
         (state.width.1 ≡ job.cursor + 1) × (state.seen.1 ≡ job.tokens)) ×
-    ((state.outcome.1 ≡ 4294967295) ⊎ (state.outcome.1 < 151936))
+    ((state.outcome.1 ≡ 4294967295) ⊎ (state.outcome.1 < vocabulary))
 
 abbrev pub More : Bytes → Job → State → Job → Type 0
 More table old state next =
-    (next.cursor ≡ old.cursor + 1) × (next.cursor ≤ 256) ×
+    (next.cursor ≡ old.cursor + 1) × (next.cursor ≤ context_limit) ×
     (next.request ≡ old.request) × (next.prompt_len ≡ old.prompt_len) ×
     (take next.cursor next.tokens ≡ take next.cursor old.tokens) × Called old state ×
-    (state.outcome.1 < 151936) ×
+    (state.outcome.1 < vocabulary) ×
     (((next.cursor < old.prompt_len) × (next.tokens ≡ old.tokens) × (next.decoder ≡ old.decoder)) ⊎
      (old.prompt_len ≤ next.cursor × (next.tokens ≡ old.tokens ++ [ state.outcome.1 ]) ×
       count old < old.request.budget ×
       Step table state.outcome.1 old.request.stop false old.decoder.pending old.decoder.text
-          next.decoder.pending next.decoder.text (some false)))
+          next.decoder.pending next.decoder.text old.decoder.concealed next.decoder.concealed (some false)))
 
 abbrev pub Answer : Bytes → ℕ → ℕ → Job → State → Bytes → Type 0
 Answer table id created job state wire =
     let total = count job in
-    (job.prompt_len ≤ job.cursor + 1) × (state.outcome.1 < 151936) ×
+    (job.prompt_len ≤ job.cursor + 1) × (state.outcome.1 < vocabulary) ×
     (0 < total) × (total ≤ job.request.budget) ×
     (pending text : Bytes) × (stopped : Bool) × IsUtf8 text ×
     Step table state.outcome.1 job.request.stop (eqb total job.request.budget)
-        job.decoder.pending job.decoder.text pending text (some stopped) ×
+        job.decoder.pending job.decoder.text pending text job.decoder.concealed
+        (conceal job.decoder.concealed state.outcome.1) (some stopped) ×
     ((stopped ≡ true) ⊎ (total ≡ job.request.budget)) ×
     (wire ≡ completion id created job.request.stream text job.prompt_len total stopped)
 
@@ -69,4 +73,4 @@ Staged table job = Prepared job × Prompt table job.request.content (some job.to
 abbrev pub Preparation : Bytes → Request → Option Job → Type 0
 Preparation table req (some job) = Staged table job × (job.request ≡ req)
 Preparation table req none = Prompt table req.content none ⊎
-    ((ids : Bytes) × Prompt table req.content (some ids) × (256 < length ids + req.budget))
+    ((ids : Bytes) × Prompt table req.content (some ids) × (context_limit < length ids + req.budget))

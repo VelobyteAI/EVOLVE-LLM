@@ -6,7 +6,7 @@ from Rattle.offline.specs.Boot.Outcome use tokens, model, initialization, profil
 from Rattle.offline.specs.Load use Reading, Loaded, Missing
 from Rattle.offline.specs.Load.Reading use opened, interrupted, got
 from Rattle.offline.specs.Load.Missing use absent, short, excess
-from Rattle.offline.specs.Loop use Calls, Startup, Listening, Arrival, Failed, Dispatch, History, Retired, Unavailable
+from Rattle.offline.specs.Loop use Calls, Startup, Listening, Arrival, Failed, Dispatch, History, Retired, Unavailable, Pause, Armed
 from Rattle.offline.specs.Loop.Unavailable use socket, bind, listen
 from Rattle.offline.specs.Loop.Arrival use skip, empty, enter
 from Rattle.offline.specs.Loop.History use ready, round
@@ -125,6 +125,15 @@ listening_none p no_socket no_bind no_listen (_, _, x, _, y, _, z, _) =
     count_skip p y (no_bind y.call (call_name y)) ∙
     count_skip p x (no_socket x.call (call_name x))
 
+armed_none : (p : Exchange → Bool) →
+    ((x : Exchange) → x.request.name ≡ "fcntl_getpipe_sz" → p x ≡ false) →
+    ((x : Exchange) → x.request.name ≡ "fcntl_getfl" → p x ≡ false) →
+    {quota : ℕ} {before after : Calls} {ok : Bool} →
+    Armed quota before after ok → count p after ≡ count p before
+armed_none p _ _ (inl (_, same, _)) = ap (count p) (sym same)
+armed_none p first second (inr (_, _, x, y, _, _)) =
+    count_skip p y (second y.call (call_name y)) ∙ count_skip p x (first x.call (call_name x))
+
 accepted_none : (p : Exchange → Bool) →
     ((x : Exchange) → x.request.name ≡ "read" → p x ≡ false) →
     ((x : Exchange) → x.request.name ≡ "write" → p x ≡ false) →
@@ -201,18 +210,22 @@ dispatch_balance {table} {chunk} {peers = p ∷ rest} {joined = joined} {served 
 pub history_balance : {table : List ℕ} {fd limit chunk n : ℕ} {peers : List Peer} {calls : Calls} {ok : Bool} →
     History table fd limit chunk n peers calls ok →
     (count is_shutdown calls + length peers ≡ count is_accepted calls) × (count is_accepted calls ≡ n)
-history_balance (ready start listener _ _ _) =
-    let sh = listening_none is_shutdown (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) listener ∙
-        startup_none is_shutdown (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) start in
-    let ac = listening_none is_accepted (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) listener ∙
-        startup_none is_accepted (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) start in
+history_balance (ready prepared rest) =
+    let sh = count_skip is_shutdown rest.1 (rw (call_name rest.1) refl) ∙
+        listening_none is_shutdown (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) prepared.7 ∙
+        armed_none is_shutdown (λ _ e. rw e refl) (λ _ e. rw e refl) prepared.6 ∙
+        startup_none is_shutdown (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) prepared.5 in
+    let ac = count_skip is_accepted rest.1 (rw (call_name rest.1) refl) ∙
+        listening_none is_accepted (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) prepared.7 ∙
+        armed_none is_accepted (λ _ e. rw e refl) (λ _ e. rw e refl) prepared.6 ∙
+        startup_none is_accepted (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) prepared.5 in
     (omega only (sh, ac), ac)
 history_balance (round prev arr _ disp rest) =
     let ih = history_balance prev in
     let arrived = arrival_balance arr ih.0 ih.1 in
     let served = dispatch_balance disp arrived.0 arrived.1 in
-    let sh = count_skip is_shutdown rest (rw (call_name rest) refl) in
-    let ac = count_skip is_accepted rest (rw (call_name rest) refl) in
+    let sh = count_skip is_shutdown rest.1 (rw (call_name rest.1) refl) in
+    let ac = count_skip is_accepted rest.1 (rw (call_name rest.1) refl) in
     (omega only (served.0, sh, ac), omega only (served.1, ac))
 
 pub retired_counts : {table : List ℕ} {limit chunk : ℕ} {ok : Bool} {h : Calls} →
@@ -224,14 +237,24 @@ retired_counts (_, _, _, hist, cl, _, _) =
     let ac_cl = count_skip is_accepted cl (rw (call_name cl) refl) in
     (omega only (bal.1, ac_cl), omega only (bal.0, bal.1, sh_cl))
 
+bounded : {prior count limit : ℕ} {active ok : Bool} {before after : Calls} →
+    Pause prior count active before after limit ok → (active ≡ false → count < prior) → ok ≡ false → count < limit
+bounded (_, _, inl (_, _, same, kept)) old fault = rw same (old (sym kept ∙ fault))
+bounded (_, _, inr (full, room, _, _, _, _, inl (_, same, good))) _ fault =
+    absurd (grind only (good, fault))
+bounded (_, _, inr (_, _, _, _, _, _, inr (inl (_, _, good)))) _ fault =
+    absurd (grind only (good, fault))
+bounded (_, _, inr (full, room, _, _, _, _, inr (inr (_, _, same, _)))) _ _ =
+    rw (same ∙ sym full) room
+
 pub limits : {table : List ℕ} {fd limit chunk n : ℕ} {peers : List Peer} {calls : Calls} {ok : Bool} →
-    History table fd limit chunk n peers calls ok → (0 < limit) × (0 < chunk) × (ok ≡ false → n < limit)
-limits (ready _ _ _ positive width) = (positive, width, λ _. positive)
-limits (round prev (skip _) _ _ _) = limits prev
-limits (round prev (empty _ _ room _) _ _ _) =
-    let bound = limits prev in (bound.0, bound.1, λ _. room)
-limits (round prev (enter _ _ _ _ _ _) _ _ _) =
-    let bound = limits prev in (bound.0, bound.1, λ impossible. absurd (grind only impossible))
+    History table fd limit chunk n peers calls ok → (0 < chunk) × (ok ≡ false → n < limit)
+limits (ready prepared rest) = (prepared.10, bounded rest (λ impossible. absurd (grind only impossible)))
+limits (round prev (skip _) _ _ rest) =
+    let bound = limits prev in (bound.0, bounded rest bound.1)
+limits (round prev (empty _ _ room _) _ _ rest) = ((limits prev).0, bounded rest (λ _. room))
+limits (round prev (enter _ _ _ _ _ _) _ _ rest) =
+    ((limits prev).0, bounded rest (λ impossible. absurd (grind only impossible)))
 
 abbrev pub Quiet : Calls → Type 0
 Quiet h = (count is_accept h ≡ 0) × (count is_write h ≡ 0)
@@ -247,6 +270,11 @@ silent : {name : String} {args : List ℕ} {bufs : List (List ℕ)} {a b : Calls
     is_named "accept4_no_address" name ≡ false → Quiet a → Quiet b
 silent x out intake q = (count_skip is_accept x (rw (call_name x) intake) ∙ q.0,
     count_skip is_write x (rw (call_name x) out) ∙ q.1)
+
+pub inspected : {quota : ℕ} {ok : Bool} {before after : Calls} →
+    Armed quota before after ok → Quiet before → Quiet after
+inspected (inl (_, same, _)) h = rw (sym same) h
+inspected (inr (_, _, x, y, _, _)) h = silent y refl refl (silent x refl refl h)
 
 pub refused : {port : ℕ} {before after : Calls} → Unavailable port before after → Quiet before → Quiet after
 refused (socket x _) h = silent x refl refl h

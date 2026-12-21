@@ -1,0 +1,171 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Fulfillment ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, suc, ◌≤◌, ◌+◌
+from RattleDenotation.Platform use Event, Exchange, SystemRequest
+from RattleGuarantees.Calls use count, calls_of
+from RattleLinuxInputs.Inputs use Inputs
+from Rattle.std.specs.System.Linux use Appends
+from Rattle.std.specs.Lemmas.Claims use always_of_calls
+from Rattle.law.specs.Callable use Bytes, Terms
+from Rattle.law.specs.Serve use Serve, Fulfills, prefix, History, Contract, Deployment
+from Rattle.law.specs.Causal use Graph, online, deterministic, state
+from Rattle.offline.specs use Permitted
+from Rattle.offline.contracts use main-guarantee
+from Rattle.offline.crate.proofs.Guarantee use Classified, at_prefix, at_exit, Returned, every_client
+from Rattle.offline.specs.Loop use Calls
+from Rattle.offline.specs.Cases use is_accepted, is_accept
+from Rattle.offline.specs.Fault use Legal
+from Rattle.offline.specs.Descriptors use Fresh
+from Rattle.offline.specs.Observation use legal
+from Rattle.offline.specs.Projection use SuppliedAt, terminal
+from Rattle.offline.specs.Resolution use Corresponds
+from Rattle.offline.specs.Realization use Host, Program, Stream, contract, deploy, execute,
+    step, append, Safe, End, Drained, Receipt, Discharged, Eventual, Client, Execution, complete, status
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Bool use false, true
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, subst
+
+abbrev pub Authorized : Calls → Type 0
+Authorized h = ([] ≡ h) ⊎ Permitted h
+
+abbrev Report : Calls → Type 0
+Report h = ([] ≡ h) ⊎
+    ((before : Calls) × (q : SystemRequest) × (x : Appends q before h) × Classified before h q x)
+
+abbrev Exited : Inputs → List Event → Option ℕ → Type 0
+Exited _ _ none = Unit {0}
+Exited inputs events (some code) = (main-guarantee {0} inputs).ensures code events
+
+empty : (h : Calls) → count is_accept h ≡ 0 → count is_accepted h ≡ 0
+empty [] _ = refl
+empty (x ∷ xs) nil =
+    let missed : is_accept x ≡ false = grind only nil in
+    rw (missed, empty xs (omega only nil)) refl
+
+ordinal : (xs : Calls) (x : Exchange) → is_accepted x ≡ true →
+    count is_accepted (xs ++ [ x ]) ≡ count is_accepted xs + 1
+ordinal [] x hit = rw hit omega
+ordinal (_ ∷ xs) x hit = omega only (ordinal xs x hit)
+
+returned : {h : Calls} {code : ℕ} → Returned code h → Drained h
+returned {h} (inl (lo, hi, quiet)) =
+    λ _ due. absurd (omega only (due.0, due.1, empty h quiet.0))
+returned {h} (inr (inl (fail, quiet))) =
+    λ _ due. absurd (omega only (due.0, due.1, empty h quiet.0))
+returned (inr (inr (ok, code, done))) =
+    λ id due. record {
+      table = done.table; valid = done.valid; last = done.clients id due.0 (rw (sym done.accepted) due.1)
+    }
+
+ends : (inputs : Inputs) (events : List Event) (code : Option ℕ) →
+    Fresh (calls_of events) → Exited inputs events code → End (calls_of events) code
+ends _ _ none _ _ = tt
+ends inputs events (some code) fresh proof =
+    (at_exit inputs code events proof, returned (every_client inputs code events proof fresh))
+
+mod _ (table : Bytes) (model : Terms) where
+  abbrev pub Supplied : {h : Calls} → Fresh h → Report h → Type 0
+  Supplied _ (inl _) = Unit {0}
+  Supplied _ (inr (_, _, _, inl _)) = Unit {0}
+  Supplied fresh (inr (_, _, _, inr (_, _, _, get))) =
+      let w = get fresh in (w.table ≡ table) × Corresponds model w.source.5
+
+  verified : Legal model → {h : Calls} (fresh : Fresh h) (r : Report h) →
+      Supplied fresh r → Safe table model h
+  verified _ _ (inl nil) _ = inl nil
+  verified _ _ (inr (before, q, x, inl other)) _ = inr (before, q, x, inl other)
+  verified valid fresh (inr (before, q, x, inr (fd, buf, same, get))) supplied =
+      let w = get fresh in
+      let checked = legal w model valid supplied.1 in
+      inr (before, q, x, inr (fd, buf, same, w, (supplied.0, checked.0, checked.1)))
+
+  pub record Frame (h : Calls) (code : Option ℕ) : Type 0 where
+    pub inputs : Inputs
+    pub events : List Event
+    pub same : calls_of events ≡ h
+    pub fresh : Fresh (calls_of events)
+    pub always : (main-guarantee {0} inputs).always events
+    pub ensures : Exited inputs events code
+    pub backend : Supplied fresh (at_prefix inputs events always)
+
+  abbrev pub SuppliedEnd : {h : Calls} {id : ℕ} → Receipt h id → Type 0
+  SuppliedEnd {h} r = let last = r.last in
+      (r.table ≡ table) × SuppliedAt r.table model h last.peer.id last.peer.created last.peer.socket.fd
+          last.mid last.result.0 last.next.phase last.result.2
+
+  pub discharge : Legal model → {h : Calls} {id : ℕ} → (r : Receipt h id) →
+      SuppliedEnd r → Discharged table model r
+  discharge valid r supplied = (supplied.0, terminal r.table model r.last r.valid valid supplied.1)
+
+  mod _ (env : Host) (p : Program) where
+    abbrev c : Contract
+    c = contract table model
+    abbrev d : Deployment c
+    d = deploy table model env Authorized
+    abbrev pub engine : Stream → History c d
+    engine = execute table model env Authorized p
+
+    mod _ (i : Stream) where
+      abbrev h : ℕ → Calls
+      h = (engine i).state
+
+      moves : (t : ℕ) → h (suc t) ≡ append (h t) (i t) (p (h t))
+      unfolding state
+      moves _ = refl
+
+      pub record Physical : Type 0 where
+        pub prefix : (t : ℕ) → Frame (h (suc t)) (status (p (h t)))
+        pub rounds : env.fair i → Execution p h
+
+      mod _ (actual : Physical) where
+        fresh : (t : ℕ) → Fresh (h (suc t))
+        fresh t = let f = actual.prefix t in subst Fresh f.same f.fresh
+
+        end : (t : ℕ) → End (h (suc t)) (status (p (h t)))
+        end t = let f = actual.prefix t in
+            subst (λ k. End k (status (p (h t)))) f.same (ends f.inputs f.events _ f.fresh f.ensures)
+
+        pub receipt : env.fair i → (n id : ℕ) → Client (count is_accepted (h (suc n))) id →
+            Eventual (λ m. h (suc m)) n id
+        receipt fair = complete p i h moves fresh end (actual.rounds fair)
+
+        abbrev pub Correspondence : Type 0
+        Correspondence = (fair : env.fair i) (n id : ℕ) (due : Client (count is_accepted (h (suc n))) id) →
+            SuppliedEnd (receipt fair n id due).2
+
+        pub accepted : Legal model → Correspondence → env.fair i → (n : ℕ) (x : Exchange) →
+            h (suc n) ≡ h n ++ [ x ] → is_accepted x ≡ true →
+            (m : ℕ) × n ≤ m × (r : Receipt (h (suc m)) (count is_accepted (h n) + 1)) × Discharged table model r
+        accepted valid samples fair n x added hit =
+            let id = count is_accepted (h n) + 1 in
+            let due : Client (count is_accepted (h (suc n))) id =
+                (omega, rw (added, ordinal (h n) x hit) omega) in
+            let paid = receipt fair n id due in
+            (paid.0, paid.1, paid.2, discharge valid paid.2 (samples fair n id due))
+
+        pub sound : Legal model → Correspondence → Serve c d i (engine i)
+        unfolding state
+        sound valid samples =
+            let safe = λ (t : ℕ).
+                let f = actual.prefix t in
+                subst (Safe table model) f.same (verified valid f.fresh (at_prefix f.inputs f.events f.always) f.backend) in
+            let authorized = λ (t : ℕ).
+                let f = actual.prefix t in subst Authorized f.same (always_of_calls Permitted f.events f.always) in
+            record {
+              conditions = λ n. (prefix (suc n) h, (refl, λ t _. (p (h t), (refl, refl, safe t, end t))));
+              joint = λ _. (refl, λ t _. ((refl, refl, safe t, end t), fresh t, authorized t));
+              progress = λ fair n id due.
+                  let result = receipt fair n id due in
+                  (result.0, result.1, (result.1, due, prefix (suc (suc result.0)) h,
+                    (refl, λ t _. (p (h t), (refl, refl, safe t, end t))), result.2,
+                    discharge valid result.2 (samples fair n id due)))
+            }
+
+    pub fulfills : ((i : Stream) × env.supported i × env.fair i) → Legal model →
+        (actual : (i : Stream) → env.supported i → Physical i) →
+        ((i : Stream) (s : env.supported i) → Correspondence i (actual i s)) →
+        Fulfills c d (Graph c d engine)
+    fulfills example valid actual supplied = deterministic c d engine example (online c d [] (step p))
+        (λ i s. sound i (actual i s) valid (supplied i s))

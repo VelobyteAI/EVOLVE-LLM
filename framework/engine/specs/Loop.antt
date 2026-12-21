@@ -72,8 +72,60 @@ Stamp created before after =
     (((x.call.result ≡ pos 0) × (created ≡ seconds stamp)) ⊎
      (¬ (x.call.result ≡ pos 0) × (created ≡ 0)))
 
-abbrev pub Pause : Calls → Calls → Type 0
-Pause = Appends (request "poll" [ 1, 1 ] [ [ 255, 255, 255, 255, 0, 0, 0, 0 ] ])
+abbrev pub maximum : ℕ
+maximum = 18446744073709551615
+
+abbrev pub Ceiling : ℕ → ℕ → Type 0
+Ceiling quota limit = ((quota ≡ 0) × (limit ≡ maximum)) ⊎ (0 < quota × (limit ≡ quota))
+
+abbrev pub Arming : Calls → Type 0
+Arming before = (weights table : List ℕ) × (port chunk : ℕ) × Startup weights table port 0 chunk before
+
+abbrev pub PipeSize : Calls → Calls → Type 0
+PipeSize = Appends (request "fcntl_getpipe_sz" [ 3, 1032 ] [])
+
+abbrev pub Inspecting : Calls → Type 0
+Inspecting mid = (before : Calls) × Arming before × PipeSize before mid
+
+abbrev pub PipeFlags : Calls → Calls → Type 0
+PipeFlags = Appends (request "fcntl_getfl" [ 3, 3 ] [])
+
+abbrev pub ReadEnd : ℤ → ℤ → Type 0
+ReadEnd size flags = (pos 0 <ℤ size) × ((flags ≡ pos 0) ⊎ (flags ≡ pos 2048))
+
+abbrev pub Armed : ℕ → Calls → Calls → Bool → Type 0
+Armed quota before after ok =
+    (0 < quota × (before ≡ after) × (ok ≡ true)) ⊎
+    ((quota ≡ 0) × (mid : Calls) × (x : PipeSize before mid) × (y : PipeFlags mid after) ×
+        (ok ≡ true → ReadEnd x.call.result y.call.result) ×
+        (ok ≡ false → ¬ (ReadEnd x.call.result y.call.result)))
+
+abbrev pub Prepared : List ℕ → ℕ → ℕ → ℕ → Calls → Type 0
+Prepared table fd limit chunk after =
+    (weights : List ℕ) × (port quota : ℕ) × (loaded armed : Calls) ×
+    Startup weights table port quota chunk loaded × Armed quota loaded armed true × Listening port fd armed after ×
+    0 < port × quota < maximum × 0 < chunk × Ceiling quota limit
+
+abbrev pub Timer : Calls → Calls → Type 0
+Timer = Appends (request "poll" [ 1, 1 ] [ [ 255, 255, 255, 255, 0, 0, 0, 0 ] ])
+
+abbrev pub Hangup : ℤ → List ℕ → Type 0
+Hangup status reply = (status ≡ pos 1) × (get_or reply 6 0 ≡ 16) × (get_or reply 7 0 ≡ 0)
+
+abbrev pub Polled : ℕ → ℤ → List ℕ → ℕ → Bool → Type 0
+Polled count status reply limit ok =
+    ((status ≡ pos 0) × (limit ≡ maximum) × (ok ≡ true)) ⊎
+    (Hangup status reply × (limit ≡ count) × (ok ≡ true)) ⊎
+    (¬ (status ≡ pos 0) × ¬ (Hangup status reply) × (limit ≡ maximum) × (ok ≡ false))
+
+abbrev pub Pause : ℕ → ℕ → Bool → Calls → Calls → ℕ → Bool → Type 0
+Pause prior count active before after limit ok =
+    (input : List ℕ) × (x : Appends (request "poll" [ 1, 1 ] [ input ]) before after) ×
+    (((¬ (prior ≡ maximum) ⊎ (prior ≤ count) ⊎ (active ≡ false)) ×
+      (input ≡ [ 255, 255, 255, 255, 0, 0, 0, 0 ]) × (limit ≡ prior) × (ok ≡ active)) ⊎
+     ((prior ≡ maximum) × count < prior × (active ≡ true) ×
+      (input ≡ [ 3, 0, 0, 0, 0, 0, 0, 0 ]) × (reply : List ℕ) ×
+      Gave x.call [ (input, reply) ] x.call.result × Polled count x.call.result reply limit ok))
 
 abbrev pub Retry : ℤ → Type 0
 Retry x = (x ≡ negsuc 10) ⊎ (x ≡ negsuc 3) ⊎ (x ≡ negsuc 102)
@@ -111,18 +163,42 @@ Dispatch table chunk peers before next after =
     ((room : ℕ) × 0 < length peers × (room + queued peers ≡ 2) ×
         Tracked table peers next room chunk before after × Exclusive peers × Exclusive next)
 
-pub data History (table : List ℕ) (fd limit chunk : ℕ) : ℕ → List Peer → Calls → Bool → Type 0 where
-  ready : {weights : List ℕ} {port : ℕ} {loaded after : Calls} →
-      Startup weights table port limit chunk loaded → Listening port fd loaded after →
-      0 < port → 0 < limit → 0 < chunk → History table fd limit chunk 0 [] after true
-  round : {a b : Bool} {n m : ℕ} {old peers next : List Peer} {before joined served after : Calls} →
-      History table fd limit chunk n old before a → Arrival fd limit n old before a m peers joined b →
-      length peers ≤ 16 → Dispatch table chunk peers joined next served → Pause served after →
-      History table fd limit chunk m next after b
+pub data History (table : List ℕ) (fd : ℕ) : ℕ → ℕ → ℕ → List Peer → Calls → Bool → Type 0 where
+  ready : {prior limit chunk : ℕ} {opened after : Calls} {ok : Bool} →
+      Prepared table fd prior chunk opened → Pause prior 0 true opened after limit ok →
+      History table fd limit chunk 0 [] after ok
+  round : {prior limit chunk : ℕ} {a b c : Bool} {n m : ℕ} {old peers next : List Peer} {before joined served after : Calls} →
+      History table fd prior chunk n old before a → Arrival fd prior n old before a m peers joined b →
+      length peers ≤ 16 → Dispatch table chunk peers joined next served → Pause prior m b served after limit c →
+      History table fd limit chunk m next after c
+
+pub change : {prior count limit : ℕ} {active ok : Bool} {before after : Calls} →
+    (event : Pause prior count active before after limit ok) →
+    (limit ≡ prior) ⊎ ((prior ≡ maximum) × (limit ≡ count) × count < prior ×
+      (event.0 ≡ [ 3, 0, 0, 0, 0, 0, 0, 0 ]) × (reply : List ℕ) ×
+      Gave event.1.call [ (event.0, reply) ] event.1.call.result × Hangup event.1.call.result reply)
+change (_, _, inl (_, _, same, _)) = inl same
+change (_, _, inr (full, _, _, _, _, _, inl (_, live, _))) = inl (grind only (full, live))
+change (_, _, inr (full, room, _, wire, answer, gave, inr (inl (hangup, cut, _)))) =
+    inr (full, cut, room, wire, answer, gave, hangup)
+change (_, _, inr (full, _, _, _, _, _, inr (inr (_, _, live, _)))) = inl (grind only (full, live))
+
+abbrev pub Lifetime : List ℕ → ℕ → ℕ → ℕ → Type 0
+Lifetime table fd limit chunk =
+    (initial : ℕ) × (opened : Calls) × Prepared table fd initial chunk opened ×
+    0 < initial × ((limit ≡ initial) ⊎ ((initial ≡ maximum) × limit < initial))
+
+pub lifetime : {table : List ℕ} {fd limit chunk n : ℕ} {ps : List Peer} {h : Calls} {ok : Bool} →
+    History table fd limit chunk n ps h ok → Lifetime table fd limit chunk
+lifetime (ready prepared rest) =
+    (_, _, prepared, grind only prepared.11, grind only (change rest))
+lifetime (round previous _ _ _ rest) =
+    let old = lifetime previous in
+    (old.0, old.1, old.2, old.3, grind only (old.4, change rest))
 
 pub validated : {table : List ℕ} {fd limit chunk n : ℕ} {ps : List Peer} {h : Calls} {ok : Bool} →
     History table fd limit chunk n ps h ok → Data table
-validated (ready startup _ _ _ _) = startup.6.2
+validated (ready prepared _) = prepared.5.6.2
 validated (round prior _ _ _ _) = validated prior
 
 abbrev pub Accepting : ℕ → Calls → Type 0
@@ -137,13 +213,21 @@ Joined table fd limit chunk m peers joined ok =
 abbrev pub Waiting : List ℕ → ℕ → ℕ → ℕ → ℕ → List Peer → Calls → Type 0
 Waiting table fd limit chunk m peers joined = (ok : Bool) × Joined table fd limit chunk m peers joined ok
 
-abbrev pub Served : List ℕ → ℕ → ℕ → ℕ → ℕ → List Peer → Calls → Type 0
-Served table fd limit chunk m next served = (peers : List Peer) × (joined : Calls) ×
-    Waiting table fd limit chunk m peers joined × Dispatch table chunk peers joined next served
+abbrev pub Breakpoint : ℕ → ℕ → Bool → Calls → Type 0
+Breakpoint limit count ok served = (table : List ℕ) × (fd chunk : ℕ) ×
+    (((count ≡ 0) × (ok ≡ true) × Prepared table fd limit chunk served) ⊎
+     ((peers next : List Peer) × (joined : Calls) × Joined table fd limit chunk count peers joined ok ×
+      Dispatch table chunk peers joined next served))
 
-pub again : {table : List ℕ} {fd limit chunk m : ℕ} {ps qs : List Peer} {a b c : Calls} {ok : Bool} →
-    Joined table fd limit chunk m ps a ok → Dispatch table chunk ps a qs b →
-    Pause b c → History table fd limit chunk m qs c ok
+abbrev pub Resting : Calls → Type 0
+Resting before = (limit count : ℕ) × (ok : Bool) × Breakpoint limit count ok before
+
+abbrev pub Watching : Calls → Type 0
+Watching before = (count : ℕ) × count < maximum × Breakpoint maximum count true before
+
+pub again : {table : List ℕ} {fd prior limit chunk m : ℕ} {ps qs : List Peer} {a b c : Calls} {active ok : Bool} →
+    Joined table fd prior chunk m ps a active → Dispatch table chunk ps a qs b →
+    Pause prior m active b c limit ok → History table fd limit chunk m qs c ok
 again (_, _, _, _, prev, arrived, bound) turn rest = round prev arrived bound turn rest
 
 abbrev pub Pending : List Peer → ℕ → Calls → Type 0
@@ -167,15 +251,14 @@ Sending fd bytes mid = (wire : List ℕ) × (sent chunk : ℕ) × Writer fd wire
     (sent ≤ length wire) × (0 < chunk) ×
     (bytes ≡ take (min (length (drop sent wire)) chunk) (drop sent wire))
 
-abbrev pub Resting : Calls → Type 0
-Resting before = (table : List ℕ) × (fd limit chunk count : ℕ) × (peers : List Peer) × Served table fd limit chunk count peers before
-
 abbrev pub Retired : List ℕ → ℕ → ℕ → Bool → Calls → Type 0
 Retired table limit chunk ok after =
     (fd count : ℕ) × (prior : Calls) × History table fd limit chunk count [] prior ok ×
     Close fd prior after × count ≤ limit × (ok ≡ true → count ≡ limit)
 
 abbrev pub Stopped : List ℕ → ℕ → ℕ → ℕ → Bool → Calls → Calls → Type 0
-Stopped table port limit chunk ok before after = Retired table limit chunk ok after ⊎
-    ((ok ≡ false) × ((((port ≡ 0) ⊎ (limit ≡ 0) ⊎ (chunk ≡ 0)) × (before ≡ after)) ⊎
-        Unavailable port before after))
+Stopped table port quota chunk ok before after = ((limit : ℕ) × Retired table limit chunk ok after) ⊎
+    ((ok ≡ false) ×
+      ((((port ≡ 0) ⊎ (quota ≡ maximum) ⊎ (chunk ≡ 0)) × (before ≡ after)) ⊎
+       Armed quota before after false ⊎
+       ((armed : Calls) × Armed quota before armed true × Unavailable port armed after)))

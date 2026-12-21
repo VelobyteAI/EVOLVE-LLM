@@ -1,8 +1,8 @@
 use core::ops::ControlFlow::{Break, Continue};
 use crate::generate::Job;
-use crate::qwen::{Model, State};
+use crate::provider::{Model, State};
 use crate::tables::Tables;
-use crate::transport::{Socket, now, rest};
+use crate::transport::{Socket, arm, checkpoint, now};
 use crate::{http, json, response};
 
 #[derive(Drop)]
@@ -64,6 +64,13 @@ fn arrive(listener: &Socket, count: &mut u64, limit: u64, ok: bool, peers: &mut 
     *count += 1;
     peers.push(Peer { id: *count, created: now(), socket, phase: Phase::Reading(Vec::new()) });
     true
+}
+
+#[total]
+fn ceiling(quota: u64) -> u64
+    ensures { specs.Ceiling quota result }
+{
+    if quota == 0 { u64::MAX } else { quota }
 }
 
 impl Engine {
@@ -204,21 +211,23 @@ impl Engine {
         }
     }
 
-    pub fn serve(mut self, port: u16, limit: u64, chunk: usize) -> bool
+    pub fn serve(mut self, port: u16, quota: u64, chunk: usize) -> bool
         requires { specs.Conserved self.available [] }
-        ensures io { specs.Stopped self.tables.bytes port limit chunk result io.old io.new }
-        requires io { specs.Startup self.model.weights self.tables.bytes port limit chunk io.old }
+        ensures io { specs.Stopped self.tables.bytes port quota chunk result io.old io.new }
+        requires io { specs.Startup self.model.weights self.tables.bytes port quota chunk io.old }
         always io { specs.Own specs.Permitted io.log }
     {
-        if port == 0 || chunk == 0 || limit == 0 { return false; }
+        if port == 0 || chunk == 0 || quota == u64::MAX { return false; }
+        if !arm(quota) { return false; }
         let Some(listener) = Socket::listen(port) else { return false; };
         let mut peers: Vec<Peer> = Vec::new();
         let mut count = 0;
-        let mut ok = true;
+        let mut limit = ceiling(quota);
+        let mut ok = checkpoint(&mut limit, count, true);
         while (ok && count < limit) || !peers.is_empty() {
             ok = arrive(&listener, &mut count, limit, ok, &mut peers);
             self.turn(&mut peers, chunk);
-            rest();
+            ok = checkpoint(&mut limit, count, ok);
         }
         peers.destroy_empty();
         listener.close();

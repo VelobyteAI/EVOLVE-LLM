@@ -1,3 +1,4 @@
+use crate::binding;
 use crate::encode::encode;
 use crate::tables::Tables;
 
@@ -22,13 +23,13 @@ pub fn find(text: &[u8], pattern: &[u8]) -> Option<usize>
 fn check_markers(t: &Tables, content: &[u8]) -> Option<()>
     ensures {
         elim result [
-            | Some _ ↦ specs.Clean t.now.bytes content.now 151669
+            | Some _ ↦ specs.Clean t.now.bytes content.now specs.token_count
             | None ↦ specs.Blocked t.now.bytes content.now
         ]
     }
 {
-    let mut next: u32 = 151643;
-    while next < 151669 {
+    let mut next: u32 = binding::MARKER_START;
+    while next < binding::TOKEN_COUNT {
         let piece = t.token(next)?;
         if let Some(_) = find(content, piece) {
             return None;
@@ -44,36 +45,25 @@ pub fn prompt(t: &Tables, content: &[u8]) -> Option<Vec<u32>>
     ensures positive { elim result [ Some ids ↦ 0 < length ids | None ↦ ⊤ ] }
 {
     check_markers(t, content)?;
-    let mut body = b"user\n".to_vec();
-    body.extend_from_bytes(content);
-    let mut ids = Vec::new();
-    ids.push(151644);
-    ids.extend_from_copies(&encode(t, &body)?);
-    ids.push(151645);
-    ids.extend_from_copies(&encode(t, b"\n")?);
-    ids.push(151644);
-    ids.extend_from_copies(&encode(t, b"assistant\n")?);
-    let gap = encode(t, b"\n\n")?;
-    ids.push(151667);
-    ids.extend_from_copies(&gap);
-    ids.push(151668);
-    ids.extend_from_copies(&gap);
-    Some(ids)
+    let body = binding::body(content);
+    let user = encode(t, &body)?;
+    Some(binding::arrange(&user))
 }
 
 #[derive(Drop)]
 pub struct Decoder {
     pub text: Vec<u8>,
     pending: Vec<u8>,
+    concealed: bool,
     ghost valid: { specs.IsUtf8 text },
 }
 
 impl Decoder {
     #[total]
     pub fn new() -> Self
-        ensures { (result.pending ≡ []) × (result.text ≡ []) }
+        ensures { (result.pending ≡ []) × (result.text ≡ []) × (result.concealed ≡ specs.concealed) }
     {
-        Self { text: Vec::new(), pending: Vec::new() }
+        Self { text: Vec::new(), pending: Vec::new(), concealed: binding::CONCEALED }
     }
 
     #[total]
@@ -108,13 +98,15 @@ impl Decoder {
         requires { specs.IsUtf8 stop.now }
         ensures {
             specs.Step t.now.bytes id stop.now last self.old.pending self.old.text
-                self.new.pending self.new.text result
+                self.new.pending self.new.text self.old.concealed self.new.concealed result
         }
     {
-        let eos = id == 151643 || id == 151645;
-        let skip = id >= 151643 && id < 151657;
+        let eos = binding::eos(id);
+        let skip = self.concealed || binding::hidden(id);
+        let next = binding::conceal(self.concealed, id);
         let part: &[u8] = if skip { &[] } else { t.token(id)? };
         self.bytes(part, last || eos);
+        self.concealed = next;
         if let Some(i) = find(&self.text, stop) {
             self.text.truncate(i);
             return Some(true);

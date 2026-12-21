@@ -152,7 +152,7 @@ static void gqa_attention_layer(float *attn_out, const float *q, const uint8_t *
     }
 }
 
-uint32_t qwen_init(const uint8_t *weights, size_t wn, uint8_t *state, size_t sn) {
+uint32_t llm_init(const uint8_t *weights, size_t wn, uint8_t *state, size_t sn) {
     if (weights == NULL || state == NULL || wn != WEIGHTS_BYTES || sn != STATE_BYTES) return UINT32_MAX;
     memset(state, 0, STATE_HEADER_BYTES);
     double inv_freq[HALF_HEAD_DIM];
@@ -173,7 +173,7 @@ uint32_t qwen_init(const uint8_t *weights, size_t wn, uint8_t *state, size_t sn)
     return 0U;
 }
 
-uint32_t qwen_step(const uint8_t *weights, size_t wn, uint8_t *state, size_t sn, uint32_t token, uint32_t pos, uint32_t logits) {
+uint32_t llm_step(const uint8_t *weights, size_t wn, uint8_t *state, size_t sn, uint32_t token, uint32_t pos, uint32_t logits) {
     if (weights == NULL || state == NULL || wn != WEIGHTS_BYTES || sn != STATE_BYTES ||
         token >= VOCAB_SIZE || pos >= MAX_SEQ_LEN || logits > 1U ||
         load_u32(state + STATE_MAGIC_OFF) != STATE_MAGIC) {
@@ -237,4 +237,10 @@ uint32_t qwen_step(const uint8_t *weights, size_t wn, uint8_t *state, size_t sn,
     }
     store_u32(state + STATE_VALID_OFF, pos + 1U);
     return best_idx;
+}
+
+uint32_t llm_retire(uint8_t *state, size_t sn) {
+    if (state == NULL || sn != STATE_BYTES || load_u32(state + STATE_MAGIC_OFF) != STATE_MAGIC) return UINT32_MAX;
+    store_u32(state + STATE_MAGIC_OFF, 0U);
+    return 0U;
 }

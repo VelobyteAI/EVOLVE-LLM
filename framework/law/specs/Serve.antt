@@ -1,172 +1,64 @@
-from Rattle.law.specs.Callable use Bytes, ℕ, suc, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌, ◌<◌, Use, Ticket, Action, Move, Option, some, none, ◌⊎◌
-from Rattle.law.specs.Callable.Use use free, held, pending
-from Rattle.law.specs.Callable.Action use settle, submit, acquire, release
-from Rattle.law.specs.Chat use Contract, Request, resolve
-from Rattle.law.specs.Startup use Host, Startup
-from std.Logic use ◌↔◌
-from std.Bool use Bool, true, false, cond
-from native.List use length, take, drop
-from Prim.Native.Nat use ◌+◌
-from native.Bool use eqb
+from Prim.Native.Nat use ℕ, suc, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
 
-pub data Input : Type 0 where
-  arrive : Bytes → Input
-  quiet : Input
-  lost : Input
+abbrev pub Past : Type 0 → ℕ → Type 0
+Past X n = (k : ℕ) → k < n → X
 
-pub data Phase : Type 0 where
-  fresh : Phase
-  serving : Bytes → Phase
-  completed : Phase
-  cancelled : Phase
+abbrev pub prefix : {X : Type 0} → (n : ℕ) → (ℕ → X) → Past X n
+prefix n xs k _ = xs k
 
-abbrev pub Terminal : Phase → Type 0
-Terminal completed = Unit
-Terminal cancelled = Unit
-Terminal _ = ⊥
+abbrev pub pair : {A : Type 0} {B : Type 0} → (ℕ → A) → (ℕ → B) → ℕ → A × B
+pair f g k = (f k, g k)
 
-abbrev pub Put : Bytes → Bytes → Phase → Type 0
-Put rest sent p =
-    (length sent ≤ length rest) × (sent ≡ take (length sent) rest) ×
-    (p ≡ cond (eqb (length sent) (length rest)) completed (serving (drop (length sent) rest)))
+pub record Contract : Type 1 where
+  pub Input : Type 0
+  pub Output : Type 0
+  pub Task : Type 0
+  pub permitted : (n : ℕ) → Past (Input × Output) n → Type 0
+  pub owed : (n : ℕ) → Past (Input × Output) (suc n) → Task → Type 0
+  pub paid : (n m : ℕ) → Past (Input × Output) (suc m) → Task → Type 0
 
-abbrev pub Law : Contract → ℕ → (ℕ → Bool) → Bool → Phase → Input → Bytes → Phase → Type 0
-Law c i fault room fresh (arrive raw) sent p =
-    (wire : Bytes) × c.render i raw (resolve c fault room (c.parse raw)) wire ×
-    (0 < length wire) × (sent ≡ []) × (p ≡ serving wire)
-Law c i fault room (serving rest) quiet sent p = Put rest sent p
-Law c i fault room completed lost sent p = (sent ≡ []) × (p ≡ completed)
-Law c i fault room before lost sent p = (sent ≡ []) × (p ≡ cancelled)
-Law c i fault room before quiet sent p = (sent ≡ []) × (p ≡ before)
-Law c i fault room _ _ _ _ = ⊥
+abbrev pub Interaction : Contract → Type 0
+Interaction c = ℕ → c.Input
 
-abbrev pub Interaction : Type 0
-Interaction = ℕ → ℕ → Input
+pub record Deployment (c : Contract) : Type 1 where
+  pub State : Type 0
+  pub Effect : Type 0
+  pub supported : Interaction c → Type 0
+  pub fair : Interaction c → Type 0
+  pub authorized : (n : ℕ) → Past (c.Input × (c.Output × Effect)) n → Past State (suc n) → Type 0
 
-pub record History : Type 0 where
-  pub phase : ℕ → ℕ → Phase
-  pub sent : ℕ → ℕ → Bytes
-  pub owner : ℕ → ℕ → Use
-  pub effect : ℕ → ℕ → Action
-  pub listening : ℕ → Bool
-  pub generation : ℕ → ℕ
-  pub physical : ℕ → Bytes
+pub record History (c : Contract) (d : Deployment c) : Type 0 where
+  pub output : ℕ → c.Output
+  pub effect : ℕ → d.Effect
+  pub state : ℕ → d.State
 
-pub record Deployment : Type 1 where
-  pub host : Host
-  pub supported : Interaction → Type 0
-  pub fair : Interaction → Type 0
-  pub serial : (i : Interaction) → supported i → (n j k : ℕ) (x y : Bytes) →
-      i n j ≡ arrive x → i n k ≡ arrive y → j ≡ k
-  pub room : (ℕ → Use) → Bool
-  pub capacity : ℕ
-  pub positive : 0 < capacity
-  pub vacant : (slots : ℕ → Use) → (room slots ≡ true) ↔
-      ((r : ℕ) × r < capacity × (slots r ≡ free))
-  pub fault : History → ℕ → ℕ → Bool
-  pub observed : History → ℕ → Ticket → Bytes → Bytes → Bytes → Type 0
-  pub authorized : Interaction → History → ℕ → Type 0
+abbrev pub Conditions : (c : Contract) (d : Deployment c) → Interaction c → History c d → Type 0
+Conditions c d i h = (n : ℕ) → c.permitted n (prefix n (pair i h.output))
 
-abbrev pub Admitted : Contract → Deployment → Interaction → History → ℕ → ℕ → Type 0
-Admitted c d i h n j = (raw : Bytes) × (q : Request) ×
-    (i n j ≡ arrive raw) × (c.parse raw ≡ some q) × (d.room (h.owner n) ≡ true)
+abbrev pub Due : (c : Contract) → {d : Deployment c} → Interaction c → History c d → ℕ → c.Task → Type 0
+Due c i h n task = c.owed n (prefix (suc n) (pair i h.output)) task
 
-abbrev pub Takes : Deployment → History → ℕ → ℕ → ℕ → Type 0
-Takes d h n j r = r < d.capacity × (t : Ticket) ×
-    (h.effect n r ≡ acquire t) × (t.client ≡ j) × (t.generation ≡ h.generation n)
+abbrev pub Paid : (c : Contract) → {d : Deployment c} → Interaction c → History c d → ℕ → ℕ → c.Task → Type 0
+Paid c i h n m task = c.paid n m (prefix (suc m) (pair i h.output)) task
 
-abbrev pub Status : Phase → Phase
-Status (serving _) = serving []
-Status p = p
-
-pub data Generated (c : Contract) (q : Request) : Bytes → Type 0 where
-  begin : Generated c q []
-  more : {ys : Bytes} → Generated c q ys →
-      c.cut q (ys ++ [ c.model.next (q.prompt ++ ys) ]) ≡ none →
-      Generated c q (ys ++ [ c.model.next (q.prompt ++ ys) ])
-
-abbrev pub AtSample : Bytes → Bytes → Bytes → Type 0
-AtSample prompt prior consumed =
-    (consumed ≡ take (length consumed) (prompt ++ prior)) × (prior ≡ drop (length prompt) consumed)
-
-pub record Failure (c : Contract) (d : Deployment) (i : Interaction) (h : History) (j k : ℕ) : Type 0 where
-  pub at : ℕ
-  pub raw : Bytes
-  pub request : Request
-  pub arrived : i at j ≡ arrive raw
-  pub parsed : c.parse raw ≡ some request
-  pub accepted : d.room (h.owner at) ≡ true
-  pub prior : Bytes
-  pub generated : Generated c request prior
-  pub position : length prior ≡ k
-  pub within : k < request.budget
-  pub hd : Bytes
-  pub input : Bytes
-  pub nonempty : 0 < length input
-  pub causal : AtSample request.prompt prior (hd ++ input)
-  pub legal : c.model.legal hd input
-  pub code : Bytes
-  pub ticket : Ticket
-  pub owner : ticket.client ≡ j
-  pub active : ticket.generation ≡ h.generation at
-  pub time : ℕ
-  pub later : at < time
-  pub before_commit : (m : ℕ) → m ≤ time → h.sent m j ≡ []
-  pub seen : d.observed h time ticket hd input code
-  pub fault : c.model.fault hd input code
-
-pub record Conditions (c : Contract) (d : Deployment) (i : Interaction) (h : History) : Type 0 where
-  pub startup : Startup d.host h.physical h.listening
-  pub open_for : (n j : ℕ) (raw : Bytes) → i n j ≡ arrive raw → h.listening n ≡ true
-  pub failed : (j k : ℕ) → d.fault h j k ≡ true → Failure c d i h j k
-  pub initial : (j : ℕ) → (h.phase 0 j ≡ fresh) × (h.owner 0 j ≡ free)
-  pub clients : (n j : ℕ) → Law c j (d.fault h j) (d.room (h.owner n))
-      (h.phase n j) (i n j) (h.sent n j) (h.phase (suc n) j)
-  pub resources : (n r : ℕ) → Move (h.owner n r) (h.effect n r) (h.owner (suc n) r)
-  pub admission : (n j : ℕ) → Admitted c d i h n j ↔ ((r : ℕ) × Takes d h n j r)
-  pub reserved : (n r : ℕ) (t : Ticket) → r < d.capacity → h.effect n r ≡ acquire t →
-      Admitted c d i h n t.client × (t.generation ≡ h.generation n)
-  pub once : (n j r s : ℕ) → Takes d h n j r → Takes d h n j s → r ≡ s
-  pub unique : (m n r s : ℕ) (t : Ticket) → h.effect m r ≡ submit t → h.effect n s ≡ submit t →
-      (m ≡ n) × (r ≡ s)
-  pub fresh_lease : (m n r s : ℕ) (t : Ticket) → h.effect m r ≡ acquire t → h.effect n s ≡ acquire t →
-      (m ≡ n) × (r ≡ s)
-  pub retain : (n r : ℕ) (t : Ticket) → r < d.capacity → h.effect n r ≡ release t →
-      Terminal (h.phase (suc n) t.client)
-
-pub data Demand : Type 0 where
-  finish : ℕ → Demand
-  give_back : ℕ → Ticket → Demand
-  complete : ℕ → Ticket → Demand
-
-abbrev pub Due : Interaction → History → ℕ → Demand → Type 0
-Due i h n (finish j) = (raw : Bytes) × (i n j ≡ arrive raw)
-Due i h n (give_back r t) = h.owner n r ≡ held t
-Due i h n (complete r t) = h.owner n r ≡ pending t
-
-abbrev pub Paid : History → ℕ → Demand → Type 0
-Paid h m (finish j) = Terminal (h.phase (suc m) j)
-Paid h m (give_back r t) = h.effect m r ≡ release t
-Paid h m (complete r t) = h.effect m r ≡ settle t
-
-pub record Serve (c : Contract) (d : Deployment) (i : Interaction) (h : History) : Type 0 where
+pub record Serve (c : Contract) (d : Deployment c) (i : Interaction c) (h : History c d) : Type 0 where
   pub conditions : Conditions c d i h
-  pub joint : (n : ℕ) → d.authorized i h n
-  pub progress : d.fair i → (n : ℕ) (task : Demand) → Due i h n task →
-      (m : ℕ) × n ≤ m × Paid h m task
+  pub joint : (n : ℕ) → d.authorized n (prefix n (pair i (pair h.output h.effect))) (prefix (suc n) h.state)
+  pub progress : d.fair i → (n : ℕ) (task : c.Task) → Due c i h n task →
+      (m : ℕ) × n ≤ m × Paid c i h n m task
 
-abbrev pub Prefix : ℕ → History → History → Type 0
+abbrev pub Prefix : {c : Contract} {d : Deployment c} → ℕ → History c d → History c d → Type 0
 Prefix n h k =
-    ((m : ℕ) → m ≤ n →
-        ((j : ℕ) → Status (h.phase m j) ≡ Status (k.phase m j)) ×
-        (h.owner m ≡ k.owner m) × (h.listening m ≡ k.listening m) ×
-        (h.generation m ≡ k.generation m) × (h.physical m ≡ k.physical m)) ×
-    ((m : ℕ) → m < n → (h.sent m ≡ k.sent m) × (h.effect m ≡ k.effect m))
+    ((m : ℕ) → m ≤ n → h.state m ≡ k.state m) ×
+    ((m : ℕ) → m < n → (h.output m ≡ k.output m) × (h.effect m ≡ k.effect m))
 
-pub record Fulfills (c : Contract) (d : Deployment) (runs : Interaction → History → Type 0) : Type 0 where
-  pub inhabited : (i : Interaction) × d.supported i
-  pub exists : (i : Interaction) → d.supported i → (h : History) × runs i h
-  pub receptive : (i j : Interaction) (h : History) (n : ℕ) →
+pub record Fulfills (c : Contract) (d : Deployment c) (runs : Interaction c → History c d → Type 0) : Type 0 where
+  pub inhabited : (i : Interaction c) × d.supported i × d.fair i
+  pub exists : (i : Interaction c) → d.supported i → (h : History c d) × runs i h
+  pub receptive : (i j : Interaction c) (h : History c d) (n : ℕ) →
       d.supported i → runs i h → d.supported j → ((m : ℕ) → m < n → i m ≡ j m) →
-      (k : History) × runs j k × Prefix n h k
-  pub correct : (i : Interaction) (h : History) → d.supported i → runs i h → Serve c d i h
+      (k : History c d) × runs j k × Prefix n h k
+  pub closed : (i : Interaction c) (h : History c d) → d.supported i →
+      ((n : ℕ) → (k : History c d) × runs i k × Prefix n h k) → runs i h
+  pub correct : (i : Interaction c) (h : History c d) → d.supported i → runs i h → Serve c d i h

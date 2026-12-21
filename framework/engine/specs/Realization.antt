@@ -1,0 +1,264 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌, ◌≤◌, ◌+◌
+from Prim.Native.String use String
+from RattleDenotation.Platform use Exchange, SystemRequest
+from RattleGuarantees.Calls use count, is_named
+from RattleIntegers.Integer use ℤ
+from Rattle.std.specs.System.Linux use Appends, request
+from Rattle.std.specs.System.Io use bytes_written
+from Rattle.law.specs.Callable use Bytes, Terms
+from Rattle.law.specs.Endpoint use Law, Phase
+from Rattle.law.specs.Endpoint.Input use arrive, quiet
+from Rattle.law.specs.Endpoint.Phase use fresh as new, serving
+from Rattle.law.specs.Serve use Contract, Deployment, Past, History
+from Rattle.law.specs.Causal use run
+from Rattle.offline.types use server-Peer as Peer
+from Rattle.offline.specs.Profile use Data, contract as chat
+from Rattle.offline.specs.Boot use Outcome
+from Rattle.offline.specs.Cases use is_accepted, is_write, history_balance
+from Rattle.offline.specs.Loop use Calls, Arrival, again, validated
+from Rattle.offline.specs.Loop.Arrival use skip, empty, enter
+from Rattle.offline.specs.Moment use now, back, prior, closing
+from Rattle.offline.specs.Delivery use exact, committed
+from Rattle.offline.specs.Descriptors use Fresh
+from Rattle.offline.specs.Retirement use Last, Here, here_left, settled
+from Rattle.offline.specs.Isolation use unique, waiting, Owned
+from Rattle.offline.specs.Observation use Commit
+from Rattle.offline.specs.Projection use Projected
+from Rattle.offline.specs.Resolution use Resolved
+from Rattle.offline.specs.Schedule use Schedule, Visit, Exit, Stalled, history, joined, queued, room, terminal, visit
+from native.Bool use ltb
+from native.List use get_or, length, take, drop
+from std.Bool use Bool, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+
+pub record Reply : Type 0 where
+  pub received : List Bytes
+  pub result : ℤ
+
+abbrev pub Stream : Type 0
+Stream = ℕ → Reply
+
+pub data Command : Type 0 where
+  ask : SystemRequest → Command
+  halt : ℕ → Command
+
+abbrev pub Program : Type 0
+Program = Calls → Command
+
+abbrev pub append : Calls → Reply → Command → Calls
+append h r (ask q) = h ++ [ record { request = q; received = r.received; result = r.result } ]
+append h _ (halt _) = h
+
+pub record Notice : Type 0 where
+  pub name : String
+  pub handle : ℕ
+  pub result : ℤ
+  pub written : Bytes
+
+abbrev notice : Exchange → Notice
+notice x = record {
+    name = x.request.name; handle = get_or x.request.arguments 0 0; result = x.result;
+    written = cond (is_write x) (bytes_written x) []
+  }
+
+abbrev pub status : Command → Option ℕ
+status (ask _) = none
+status (halt code) = some code
+
+pub record Output : Type 0 where
+  pub log : List Notice
+  pub accepted : ℕ
+  pub exit : Option ℕ
+
+abbrev pub observe : Calls → Option ℕ → Output
+observe h code = record { log = map notice h; accepted = count is_accepted h; exit = code }
+
+abbrev pub step : Program → Calls → Reply → Calls × Output × Command
+step p h r = let a = p h in let k = append h r a in (k, observe k (status a), a)
+
+abbrev pub Client : ℕ → ℕ → Type 0
+Client total id = 0 < id × id ≤ total
+
+pub record Receipt (h : Calls) (id : ℕ) : Type 0 where
+  pub table : Bytes
+  pub valid : Data table
+  pub last : Last table h id
+
+abbrev pub Drained : Calls → Type 0
+Drained h = (id : ℕ) → Client (count is_accepted h) id → Receipt h id
+
+abbrev pub End : Calls → Option ℕ → Type 0
+End _ none = Unit {0}
+End h (some code) = Outcome code h × Drained h
+
+pub record Host : Type 1 where
+  pub supported : Stream → Type 0
+  pub fair : Stream → Type 0
+
+mod _ (table : Bytes) (model : Terms) where
+  abbrev pub Write : {before after : Calls} {fd : ℕ} {part : Bytes} → Commit fd before after part → Type 0
+  Write {part = part} w =
+      let room = w.source.3 in
+      let rest = drop w.k w.response in
+      (w.table ≡ table) × (r : Resolved (chat w.table model) w.source.0 w.id room w.response) ×
+      (let transition = Law (chat w.table model) w.id r.fault (ltb 0 room) in
+       transition new (arrive w.source.0) [] (serving w.response) ×
+       transition (serving w.response) quiet (take w.k w.response) (serving rest) ×
+       ((next : Phase) × transition (serving rest) quiet part next))
+
+  abbrev pub Safe : Calls → Type 0
+  Safe h = ([] ≡ h) ⊎ ((before : Calls) × (q : SystemRequest) × (x : Appends q before h) ×
+      ((is_named "write" q.name ≡ false) ⊎
+       ((fd : ℕ) × (buf : Bytes) × (q ≡ request "write" [ fd, length buf ] [ buf ]) ×
+        (w : Commit fd before h (bytes_written x.call)) × Write w)))
+
+  abbrev pub Discharged : {h : Calls} {id : ℕ} → Receipt h id → Type 0
+  Discharged {h} {id} r = let last = r.last in
+      (r.table ≡ table) × Projected r.table model h id last.peer.created last.peer.socket.fd
+          last.mid last.result.0 (committed last.next.phase)
+
+  abbrev pub Tick : Calls → Reply → Output → Command → Calls → Type 0
+  Tick before i out cmd after = (after ≡ append before i cmd) × (out ≡ observe after (status cmd)) ×
+      Safe after × End after (status cmd)
+
+  abbrev pub Trace : (n : ℕ) → Past (Reply × Output) n → Past Calls (suc n) → Type 0
+  Trace n p h = (h 0 omega ≡ []) ×
+      ((k : ℕ) (lt : k < n) → (a : Command) ×
+        Tick (h k (omega only lt)) (p k lt).0 (p k lt).1 a (h (suc k) (omega only lt)))
+
+  abbrev pub contract : Contract
+  contract = record {
+      Input = Reply; Output = Output; Task = ℕ;
+      permitted = λ n p. (h : Past Calls (suc n)) × Trace n p h;
+      owed = λ n p id. Client (p n omega).1.accepted id;
+      paid = λ n m p id. (le : n ≤ m) × Client (p n (omega only le)).1.accepted id ×
+          (h : Past Calls (suc (suc m))) × Trace (suc m) p h ×
+          (r : Receipt (h (suc m) omega) id) × Discharged r
+    }
+
+  abbrev pub deploy : Host → (Calls → Type 0) → Deployment contract
+  deploy env allowed = record {
+      State = Calls; Effect = Command; supported = env.supported; fair = env.fair;
+      authorized = λ n p h. (h 0 omega ≡ []) × ((k : ℕ) (lt : k < n) →
+          let after = h (suc k) (omega only lt) in let x = p k lt in
+          Tick (h k (omega only lt)) x.0 x.1.0 x.1.1 after × Fresh after × allowed after)
+    }
+
+  abbrev pub execute : (env : Host) (allowed : Calls → Type 0) → Program → Stream → History contract (deploy env allowed)
+  execute env allowed p = run contract (deploy env allowed) [] (step p)
+
+abbrev pub Responsive : (s : Schedule) → Visit s → Type 0
+Responsive s v = (n : ℕ) → (m : ℕ) × n ≤ m × (Stalled s v m → ⊥)
+
+mod _ (h : ℕ → Calls) where
+  pub record Continuing : Type 0 where
+    pub s : Schedule
+    pub clock : ℕ → ℕ
+    pub ordered : (t : ℕ) → clock t < clock (suc t)
+    pub observed : (t : ℕ) → h (clock t) ≡ s.paused t
+    pub responsive : (v : Visit s) → Responsive s v
+
+  abbrev pub Eventual : ℕ → ℕ → Type 0
+  Eventual n id = (m : ℕ) × n ≤ m × Receipt (h m) id
+
+present : {fd limit n m id : ℕ} {a b : Bool} {old next : List Peer} {before after : Calls} →
+    Arrival fd limit n old before a m next after b → Here id old → Here id next
+present (skip _) here = here
+present (empty _ _ _ _) here = here
+present {old = old} (enter {p = p} _ _ _ _ _ _) here = here_left old [ p ] here
+
+locate : (id : ℕ) (xs : List Peer) → Here id xs →
+    (front : List Peer) × (p : Peer) × (rest : List Peer) × (xs ≡ front ++ (p ∷ rest)) × (p.id ≡ id)
+locate _ [] impossible = absurd impossible
+locate _ (p ∷ rest) (inl same) = ([], p, rest, refl, sym same)
+locate id (p ∷ rest) (inr later) =
+    let found = locate id rest later in (p ∷ found.0, found.1, found.2, ap (p ∷◌) found.3, found.4)
+
+mod _ (s : Schedule) (fresh : (t : ℕ) → Fresh (s.paused t)) where
+  finish : (v : Visit s) → Exit s v → Last s.table (s.paused v.time) v.peer.id
+  finish v end =
+      let t = v.time in
+      let after = back (s.rest t).1 (now (fresh t)) in
+      let transfer = exact s.table v.peer end.0 (room s t) s.chunk (s.before t) end.3 false end.5 in
+      let own = waiting (history s t) (prior transfer.1 (closing end.4 after)) in
+      let head = subst (λ ps. Owned s.table (s.paused t) s.fd ps (s.before t)) v.head own in
+      record {
+        peer = v.peer; next = end.0; same = refl; route = end.1;
+        before = s.before t; mid = end.3; after = s.after t; room = room s t; chunk = s.chunk;
+        transition = end.5; closed = end.4; seen = after; result = settled {q = end.0} head.3.0 end.5
+      }
+
+  pub reaches : ((v : Visit s) → Responsive s v) → (t id : ℕ) →
+      Client (count is_accepted (s.paused t)) id → Eventual s.paused t id
+  reaches responsive t id due =
+      let round = again (joined s t) (s.dispatch t) (s.rest t) in
+      let valid = validated round in
+      let seen = (unique round (now (fresh t))).1 id due.0 (rw (sym (history_balance round).1) due.1) in
+      elim seen [
+        | inr last ↦ (t, omega, record { table = s.table; valid = valid; last = last })
+        | inl here ↦
+            let found = locate id (s.queue (suc t)) (present (s.arrivals t) here) in
+            let first = queued s (suc t) found.0 found.1 found.2 found.3 in
+            let done = terminal s first.0 (responsive first.0) in
+            let v = visit s first.0 done.0 in
+            let same = done.2.1 ∙ ap (λ p. p.id) first.1 ∙ found.4 in
+            (v.time, omega only (first.2, done.3), record {
+               table = s.table; valid = valid; last = subst (Last s.table (s.paused v.time)) same (finish v done.1)
+             })
+      ]
+
+extends : (xs ys : Calls) → count is_accepted xs ≤ count is_accepted (xs ++ ys)
+extends [] _ = omega
+extends (_ ∷ xs) ys = omega only (extends xs ys)
+
+grows : (h : Calls) (r : Reply) (a : Command) → count is_accepted h ≤ count is_accepted (append h r a)
+grows h r (ask q) = extends h [ record { request = q; received = r.received; result = r.result } ]
+grows _ _ (halt _) = omega
+
+abbrev pub Execution : Program → (ℕ → Calls) → Type 0
+Execution p h = ((t code : ℕ) × (p (h t) ≡ halt code)) ⊎ Continuing (λ n. h (suc n))
+
+mod _ (p : Program) (i : Stream) (h : ℕ → Calls)
+    (moves : (t : ℕ) → h (suc t) ≡ append (h t) (i t) (p (h t))) where
+  abbrev post : ℕ → Calls
+  post t = h (suc t)
+
+  preserved : (n m : ℕ) → n ≤ m → count is_accepted (post n) ≤ count is_accepted (post m)
+  preserved n zero le = grind only le
+  preserved n (suc m) le =
+      let cases : (n ≡ suc m) ⊎ (n ≤ m) = grind only le in
+      elim cases [
+        | inl same ↦ rw same omega
+        | inr lt ↦
+            let previous = preserved n m lt in
+            let step = grows (post m) (i (suc m)) (p (post m)) in
+            rw (moves (suc m)) (omega only (previous, step))
+      ]
+
+  stable : (t code : ℕ) → p (h t) ≡ halt code → (n : ℕ) → (m : ℕ) × n ≤ m × (p (h m) ≡ halt code)
+  stable t code stop zero = (t, omega, stop)
+  stable t code stop (suc n) =
+      let prev = stable t code stop n in
+      (suc prev.0, omega only prev.1, rw (moves prev.0, prev.2) prev.2)
+
+  later : (c : Continuing post) (t : ℕ) → t ≤ c.clock t
+  later c zero = omega
+  later c (suc n) = omega only (later c n, c.ordered n)
+
+  pub complete : ((t : ℕ) → Fresh (post t)) →
+      ((t : ℕ) → End (post t) (status (p (h t)))) →
+      Execution p h → (n id : ℕ) → Client (count is_accepted (post n)) id → Eventual post n id
+  complete _ exit (inl (t, code, stopped)) n id due =
+      let when = stable t code stopped n in
+      let done : End (post when.0) (some code) = subst (End (post when.0)) (ap status when.2) (exit when.0) in
+      (when.0, when.1, done.1 id (due.0, omega only (due.1, preserved n when.0 when.1)))
+  complete fresh _ (inr c) n id due =
+      let ok = λ (t : ℕ). subst Fresh (c.observed t) (fresh (c.clock t)) in
+      let bound = preserved n (c.clock n) (later c n) in
+      let accepted : Client (count is_accepted (c.s.paused n)) id =
+          rw (sym (c.observed n)) (due.0, omega only (bound, due.1)) in
+      let got = reaches c.s ok c.responsive n id accepted in
+      (c.clock got.0, omega only (got.1, later c got.0), rw (c.observed got.0) got.2)

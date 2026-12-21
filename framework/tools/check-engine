@@ -1,26 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 driver=$(realpath "${OFFLINE_DRIVER:?}")
-model=$(realpath "${QWEN_SNAPSHOT:?}")
+model=$(realpath "${MODEL_SNAPSHOT:?}")
+profile=$(realpath "${MODEL_PROFILE:?}")
+if [[ -n ${GGUF_SDK:-} ]]; then GGUF_SDK=$(realpath "$GGUF_SDK"); fi
+ASSET_PYTHON=${ASSET_PYTHON:-python3.14}
 source framework/tools/law
 contract=$bin/law/law
 "$sdk/rattle" bodies --crate-name law --threads 2 --output "$contract.rtb" "${imports[@]}" law/src/lib.rt
 use_crate law
 mkdir "$bin/offline"
 cp "$driver" main.rt
-echo '20afcebf788e78a6d5ad7f5ba7a3ef6675312b50bf1a0889ca44525fa385ab8e  main.rt' | sha256sum -c -
-cp "$root"/framework/engine/{server,transport}.rt "$root"/framework/vendor/qwen.rt .
+echo 'f4fb5dbfd17f0913e7ca2a259a9968fff780b701c4a830ce04cbc6bdecf0da56  main.rt' | sha256sum -c -
+cp "$root"/framework/engine/{server,transport}.rt "$root"/framework/vendor/provider.rt .
 cp "$root"/library/{json,http,generate,response}.rt "$root"/library/text/{encode,chat,tables}.rt .
 mkdir tables
 cp "$root"/library/text/{search,validate}.rt tables/
-"${ASSET_PYTHON:-python3.14}" -I -S "$root/framework/tools/assets.py" "$model" "$PWD"
-echo '54b20bbbdb1d6c1b10eb96d597c93f90c344503467d20f4378034940ffa64d19  offsets.h
-9a6c31fcaf65c3c07d2f0d75c3ff8287cb8f57dcdc80750d541a3d020be64cb9  tokens.bin' | sha256sum -c -
-gcc -c -O3 -std=c11 -fno-math-errno -fstack-usage -march=x86-64-v3 -ffp-contract=off -Wall -Werror \
-    -I. -o model.o "$root/framework/vendor/qwen.c"
+source "$root/framework/tools/model"
 base=$bin/offline/offline
 flags=(--crate-name offline --threads 3)
-proofs=()
+proofs=(--spec Parameters.antt=Parameters.antt)
 for file in "$root"/framework/engine/proofs/*.antt; do proofs+=(--antt "${file##*/}=$file"); done
 for file in "$root"/framework/engine/specs/*.antt; do proofs+=(--spec "${file##*/}=$file"); done
 "$sdk/rattle" theorem "${flags[@]}" --output "$base.theorem" "${args[@]}" "${proofs[@]}" main.rt 2>&1 | tee "$out/theorem.log"
@@ -37,7 +36,7 @@ for k in "${crates[@]}" law offline; do
     objects+=("$k.rts")
 done
 "$sdk/rattle" imports "${flags[@]}" --output imports.o "${objects[@]}"
-gcc -Wl,-z,now -o image imports.o model.o -lm -pthread
+"${linker[@]}" -Wl,-z,now -o image imports.o model.o "${libs[@]}"
 mapfile -t linux < <(jq -r '.actions[2][7:95][]' "$sdk/release.json")
 bodies=()
 theorems=()
@@ -45,10 +44,11 @@ for k in "${crates[@]}"; do
     bodies+=(--bodies "$lib/$k/$k.rtb")
     theorems+=("$lib/$k/$k.theorem")
 done
-"$sdk/rattle" verdict "${flags[@]}" --output "$base.verdict" --image image \
-    --axiom offline::qwen::qwen_init --axiom offline::qwen::qwen_step "${linux[@]}" \
+"$sdk/rattle" verdict "${flags[@]}" --output "$base.verdict" --image image --foreign-stack 2097152 \
+    --axiom offline::provider::llm_init --axiom offline::provider::llm_step --axiom offline::provider::llm_retire "${linux[@]}" \
     "${bodies[@]}" --bodies "$contract.rtb" --bodies "$base.rtb" "${theorems[@]}" "$contract.theorem" "$base.theorem" 2>&1 | tee "$out/verdict.log"
-echo "8588629847595d03efcea8f681085d5927bb50cbe9d26b5f661d9b849b74a5c8  $base.verdict.axioms" | sha256sum -c -
-sha256sum *.rt tables/{search,validate}.rt "$root"/framework/engine/{proofs,specs}/*.antt "$root/framework/vendor/qwen.c" \
-    "$contract".{theorem,rtb,rti,rtc,contracts} offsets.h model.o image imports.o "$base".{theorem,rtb,verdict,verdict.axioms} tokens.bin > "$out/identities"
+cp "$base.verdict.axioms" "$out/"
+echo "32b002fd540bbe1c361b88690e938698d33a0bd22e990f50d01bdaa29484a176  $base.verdict.axioms" | sha256sum -c -
+sha256sum *.rt tables/{search,validate}.rt "$root"/framework/engine/{proofs,specs}/*.antt "$profile" profile.json Parameters.antt "${inputs[@]}" \
+    "$contract".{theorem,rtb,rti,rtc,contracts} model.o image imports.o "$base".{theorem,rtb,verdict,verdict.axioms} tokens.bin > "$out/identities"
 source "$root/framework/tools/identity"
