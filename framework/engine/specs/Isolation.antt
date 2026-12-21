@@ -36,7 +36,7 @@ abbrev pub Owned : Bytes → Calls → ℕ → List Peer → Calls → Type 0
 Owned table world fd ps h = Open fd none h [] [] × Apart fd ps × Unique ps × All (Bound table world h) ps
 
 lift : {table : Bytes} {world a b : Calls} (p : Peer) →
-    ((input sent : Bytes) → Open p.socket.fd (some p.id) a input sent → Open p.socket.fd (some p.id) b input sent) →
+    ((input sent : Bytes) → Open p.socket.fd (some (p.id, p.created)) a input sent → Open p.socket.fd (some (p.id, p.created)) b input sent) →
     Bound table world a p → Bound table world b p
 lift _ f (input, h, ok) = (input, f input _ h, ok)
 
@@ -63,7 +63,7 @@ append_unique (q ∷ ps) p (head, tail) (diff, apart) =
 mod _ {table : Bytes} {world : Calls} {fd : ℕ} {a : Calls} where
   remain : {b : Calls} {ps : List Peer} → Stayed a b → Owned table world fd ps a → Owned table world fd ps b
   remain {ps = ps} held own = (held.1 _ none [] [] own.0, own.1, own.2,
-      each ps (λ p. lift p (held.1 p.socket.fd (some p.id))) own.3)
+      each ps (λ p. lift p (held.1 p.socket.fd (some (p.id, p.created)))) own.3)
 
   add : {ps : List Peer} {p : Peer} → Owned table world fd ps a →
       (fd ≡ p.socket.fd → ⊥) → Apart p.socket.fd ps → Bound table world a p → Owned table world fd (ps ++ [ p ]) a
@@ -82,15 +82,16 @@ arrive : {table : Bytes} {world : Calls} {fd limit count next : ℕ} {ps qs : Li
 arrive (skip _) _ = (λ ok. ok, λ _ h. h)
 arrive (empty x _ _ _) _ = (back x, λ _ h. (remain (keeps x refl (refl, refl, refl, refl)) h.0, h.1))
 arrive {table} {world} {fd} {ps = ps} {a = a} (enter {mid} {p = p} x eq stamp _ id phase) at =
-    (λ ok. back x (back stamp ok), λ ok prior.
+    (λ ok. back x (back stamp.0 ok), λ ok prior.
       let own = prior.0 in
-      let fresh = earlier stamp ok.0 fd p.socket.fd a mid [] x eq (sym (append-nil mid)) in
+      let fresh = earlier stamp.0 ok.0 fd p.socket.fd a mid [] x eq (sym (append-nil mid)) in
       let different = λ (n : Peer) (h : Bound table world a n) (same : p.socket.fd ≡ n.socket.fd).
-          fresh (some n.id) h.0 (committed n.phase) (rw same h.1) in
-      let next = add {p = p} (remain (keeps x refl (refl, refl, refl, refl)) own)
+          fresh (some (n.id, n.created)) h.0 (committed n.phase) (rw same h.1) in
+      let accepted = remain (keeps x refl (refl, refl, refl, refl)) own in
+      let next = add {p = p} (remain (keeps stamp.0 refl (refl, refl, refl, refl)) accepted)
           (λ same. fresh none [] [] (rw (sym same) own.0)) (each ps different own.3)
-          ([], rw phase (socket x eq (rw at id)), rw phase (refl, inl ((λ i impossible. absurd (omega only impossible.1)), omega))) in
-      (remain (keeps stamp refl (refl, refl, refl, refl)) next, extended ps p id prior.1))
+          ([], rw phase (socket x eq (rw at id) stamp), rw phase (refl, inl ((λ i impossible. absurd (omega only impossible.1)), omega))) in
+      (next, extended ps p id prior.1))
 
 dispatch : {table : List ℕ} {world : Calls} {fd chunk limit count : ℕ} {ps qs : List Peer} {a b : Calls} →
     Waiting table fd limit chunk count ps a → Dispatch table chunk ps a qs b → Preserve table world fd count ps a count qs b
@@ -109,14 +110,14 @@ dispatch {table} {world} {fd} {chunk} {limit} {count} {ps = p ∷ ps} {a = a} {b
             let h = pop.0 in
             let tail : Owned table world fd ps b =
                 (other moved fd (λ e. h.1.0 (sym e)) none [] [] h.0, h.1.1, h.2.1,
-                 both ps p.socket.fd (λ y d. lift y (other moved y.socket.fd d (some y.id))) h.2.0 h.3.1) in
+                 both ps p.socket.fd (λ y d. lift y (other moved y.socket.fd d (some (y.id, y.created)))) h.2.0 h.3.1) in
             let prior = h.3.0 in
             let site : Site table p.id p.created p.socket.fd room a p.phase =
                 (p, ps, refl, refl, refl, refl, capacity, (fd, limit, chunk, count, history)) in
             let valid = preserve table world p.id p.created p.socket.fd room chunk run.1 a run.0 b
                 past.1 prior.0 run.2 p.phase q.phase site run.3 run.4 prior.2 in
             rw kept.1 (add {p = q} tail (rw same h.1.0) (rw same h.2.0)
-              (prior.0 ++ bytes_read run.3.0.call, rw (same, step.1.1, sym sent.2) (recipient moved prior.1),
+              (prior.0 ++ bytes_read run.3.0.call, rw (same, step.1.1, step.1.2, sym sent.2) (recipient moved prior.1),
                  rw (step.1.1, step.1.2, same) valid), rotated p q ps step.1 pop.1))
       | inr done ↦
           let exchange = (exact table p q room chunk a done.0 false done.1).1 in
@@ -132,8 +133,8 @@ dispatch {table} {world} {fd} {chunk} {limit} {count} {ps = p ∷ ps} {a = a} {b
             let until = other moved fd (λ e. h.1.0 (sym e)) none [] [] h.0 in
             rw done.3 ((closed.1 fd (λ eq. h.1.0 (sym eq ∙ same)) none [] [] until,
                 h.1.1, h.2.1, both ps p.socket.fd (λ y d h.
-                    lift y (closed.1 y.socket.fd (rw same d) (some y.id))
-                        (lift y (other moved y.socket.fd d (some y.id)) h)) h.2.0 h.3.1), removed p ps last pop.1))
+                    lift y (closed.1 y.socket.fd (rw same d) (some (y.id, y.created)))
+                        (lift y (other moved y.socket.fd d (some (y.id, y.created))) h)) h.2.0 h.3.1), removed p ps last pop.1))
     ]
 
 pub unique : {table : Bytes} {world : Calls} {fd limit chunk count : ℕ} {ps : List Peer} {calls : Calls} {ok : Bool} →
