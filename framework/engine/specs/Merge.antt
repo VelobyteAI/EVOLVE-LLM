@@ -1,0 +1,90 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.offline.specs.Decode use Bytes
+from Rattle.offline.specs.Lookup use Sorted, unique
+from Rattle.offline.specs.Table use get, found
+from Rattle.offline.specs.Bpe use Choice, Encoded, Steps, reduced, prefer, choose
+from Rattle.offline.specs.Bpe.Steps use start, merge
+from native.List use get_or, length
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+
+scan : Bytes → Bytes → ℕ → Option (ℕ × ℕ × ℕ)
+scan _ _ zero = none
+scan rows ids (suc k) =
+    prefer k (scan rows ids k) (get rows (get_or ids k 0) (get_or ids (k + 1) 0))
+
+pick : Bytes → Bytes → Option (ℕ × ℕ × ℕ)
+pick rows ids = scan rows ids (length ids - 1)
+
+abbrev dispatch : (Bytes → Bytes) → Bytes → Option (ℕ × ℕ × ℕ) → Bytes
+dispatch _ ids none = ids
+dispatch k ids (some (i, _, id)) = k (reduced ids i id)
+
+loop : Bytes → ℕ → Bytes → Bytes
+loop _ zero ids = ids
+loop rows (suc fuel) ids = dispatch (λ next. loop rows fuel next) ids (pick rows ids)
+
+scan-choice : (rows ids : Bytes) (k : ℕ) → k ≤ length ids - 1 → Choice rows ids k (scan rows ids k)
+unfolding scan
+scan-choice _ _ zero _ = λ _ _ _ _ lt _. absurd (omega only lt)
+scan-choice rows ids (suc k) bound =
+    let eq : suc k ≡ k + 1 = omega in
+    rw eq (choose rows ids k (omega only bound) (scan rows ids k)
+        (get rows (get_or ids k 0) (get_or ids (k + 1) 0))
+        (scan-choice rows ids k (omega only bound))
+        (found rows (get_or ids k 0) (get_or ids (k + 1) 0)))
+
+pick-choice : (rows ids : Bytes) → Choice rows ids (length ids - 1) (pick rows ids)
+unfolding pick
+pick-choice rows ids = scan-choice rows ids (length ids - 1) omega
+
+choice-unique : {rows ids : Bytes} {k : ℕ} → Sorted rows →
+    (a b : Option (ℕ × ℕ × ℕ)) → Choice rows ids k a → Choice rows ids k b → a ≡ b
+choice-unique _ none none _ _ = refl
+choice-unique sorted none (some (i, rank, id)) ca cb = absurd (ca sorted i rank id cb.0 cb.1)
+choice-unique sorted (some (i, rank, id)) none ca cb = absurd (cb sorted i rank id ca.0 ca.1)
+choice-unique sorted (some (i, rank, id)) (some (j, r, u)) ca cb =
+    let ab = ca.2 sorted j r u cb.0 cb.1 in
+    let ba = cb.2 sorted i rank id ca.0 ca.1 in
+    let same-i : i ≡ j = grind only (ab, ba) in
+    let eq = unique {t = r} {n = u} sorted ca.1.1 (rw same-i cb.1.1) in
+    λ t. some (same-i t, eq.0 t, eq.1 t)
+
+reduced-len : (ids : Bytes) (i id : ℕ) → i + 1 < length ids →
+    length ids ≡ suc (length (reduced ids i id))
+reduced-len [] _ _ lt = absurd (omega only lt)
+reduced-len (_ ∷ []) zero _ lt = absurd (omega only lt)
+reduced-len (_ ∷ _ ∷ _) zero _ _ = omega
+reduced-len (_ ∷ xs) (suc i) id lt =
+    let ih = reduced-len xs i id (omega only lt) in
+    omega only ih
+
+loop-stop : (rows ids : Bytes) (fuel : ℕ) → pick rows ids ≡ none → loop rows fuel ids ≡ ids
+unfolding loop
+loop-stop _ _ zero _ = refl
+loop-stop rows ids (suc fuel) eq = rw eq refl
+
+loop-step : (rows ids : Bytes) (fuel i rank id : ℕ) →
+    pick rows ids ≡ some (i, rank, id) →
+    loop rows (suc fuel) ids ≡ loop rows fuel (reduced ids i id)
+unfolding loop
+loop-step rows ids fuel i rank id eq = rw eq refl
+
+steps-sound : {rows initial ids : Bytes} → Sorted rows → Steps rows initial ids →
+    loop rows (length initial) initial ≡ loop rows (length ids) ids
+steps-sound _ start = refl
+steps-sound {rows} sorted (merge {ids = ids} {i = i} {rank = rank} {id = id} prev ch) =
+    let ih = steps-sound sorted prev in
+    let len-eq = reduced-len ids i id ch.1.0 in
+    let eq = choice-unique sorted (pick rows ids) (some (i, rank, id)) (pick-choice rows ids) ch in
+    ih ∙ ap (λ n. loop rows n ids) len-eq ∙ loop-step rows ids (length (reduced ids i id)) i rank id eq
+
+pub reduce : Bytes → Bytes → Bytes
+reduce rows initial = loop rows (length initial) initial
+
+pub reduced-all : (rows initial final : Bytes) → Sorted rows → Encoded rows initial final → reduce rows initial ≡ final
+unfolding reduce
+reduced-all rows initial final sorted (steps, done) =
+    let eq = choice-unique sorted (pick rows final) none (pick-choice rows final) done in
+    steps-sound sorted steps ∙ loop-stop rows final (length final) eq

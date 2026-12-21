@@ -1,0 +1,146 @@
+from Prim.Native.Nat use ℕ
+from Rattle.offline.types use json-Settings as Settings
+from Rattle.offline.specs.Decode use Bytes
+from Rattle.offline.specs.Escape use Parsed, seq
+from Rattle.offline.specs.Values use StringToken, boolean, temperature, budget
+from Rattle.offline.specs.Quoted use quoted, recognized
+from Rattle.offline.specs.Message use Parser, Then, Return, symbol, Before, Key, Pair, Attribute, User, Message, Messages
+from Rattle.offline.specs.Settings use Once, equal, Setting, Property
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from native.Bool use ltb, leb
+from native.List use length
+from std.List use [], ◌∷◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, sym, refl
+from std.Logic use inl, inr
+from text.TextBytes use bytes
+
+record Reader {A : Type 0} (p : Parser A) : Type 0 where
+  run : Bytes → Option (A × Bytes)
+  agreement : (input rest : Bytes) (result : Option A) → p input rest result → Parsed (run input) rest result
+
+direct : {A : Type 0} (f : Bytes → Option (A × Bytes)) → Reader (λ xs. Parsed (f xs))
+direct f = record { run = f; agreement = λ _ _ _ h. h }
+
+string_reader : Reader StringToken
+string_reader = record { run = quoted; agreement = recognized }
+
+abbrev ret_run : {A : Type 0} → Option A → Bytes → Option (A × Bytes)
+ret_run none _ = none
+ret_run (some x) input = some (x, input)
+
+ret_agree : {A : Type 0} (value : Option A) (input rest : Bytes) (result : Option A) →
+    Return value input rest result → Parsed (ret_run value input) rest result
+ret_agree _ _ _ none (_, eq) = rw (sym eq) (λ _. none)
+ret_agree _ input _ (some x) (same, eq) = rw (same, sym eq) (λ _. some (x, input))
+
+ret : {A : Type 0} (value : Option A) → Reader (Return value)
+ret value = record { run = ret_run value; agreement = ret_agree value }
+
+then_agree : {A B : Type 0} {p : Parser A} {q : A → Parser B}
+    (r : Reader p) (k : (x : A) → Reader (q x))
+    (input rest : Bytes) (result : Option B) →
+    Then p q input rest result →
+    Parsed (seq (r.run input) (λ x mid. (k x).run mid)) rest result
+then_agree r _ input rest _ (inl (eq, h)) =
+    rw eq (rw (r.agreement input rest none h) (λ _. none))
+then_agree r k input rest result (inr (x, mid, h1, h2)) =
+    rw (r.agreement input mid (some x) h1) ((k x).agreement mid rest result h2)
+
+then_reader : {A B : Type 0} {p : Parser A} {q : A → Parser B} →
+    Reader p → ((x : A) → Reader (q x)) → Reader (Then p q)
+then_reader r k = record {
+    run = λ input. seq (r.run input) (λ x mid. (k x).run mid);
+    agreement = then_agree r k
+}
+
+before_agree : {A : Type 0} {p : Parser A} (r : Reader p) (rest : Bytes) (result : Option A)
+    (s : Option (Unit {0} × Bytes)) →
+    elim s [ none ↦ result ≡ none | some mid ↦ p mid.1 rest result ] →
+    Parsed (seq s (λ _ mid. r.run mid)) rest result
+before_agree _ _ _ none eq = rw eq (λ _. none)
+before_agree r rest result (some (_, mid)) h = r.agreement mid rest result h
+
+before_reader : {A : Type 0} {p : Parser A} (b : ℕ) → Reader p → Reader (Before b p)
+before_reader b r = record {
+    run = λ input. seq (symbol b input) (λ _ mid. r.run mid);
+    agreement = λ input rest result h. before_agree r rest result (symbol b input) h
+}
+
+once_reader : {A B : Type 0} {p : Parser B} (slot : Option A) → Reader p →
+    (insert : B → Option Settings) → Reader (Once slot p insert)
+once_reader (some _) _ _ = ret none
+once_reader none r insert = then_reader r (λ x. ret (insert x))
+
+cond_reader : {A : Type 0} {p q : Parser A} (b : Bool) →
+    Reader p → Reader q → Reader (cond b p q)
+cond_reader true rp _ = rp
+cond_reader false _ rq = rq
+
+abbrev pair : Pair → Pair → Bool
+pair a b = text_eq a.0 (bytes "role") && text_eq a.1 (bytes "user") && text_eq b.0 (bytes "content")
+
+abbrev user_value : Pair → Pair → Option Bytes
+user_value a b = cond (pair a b) (some b.1) (cond (pair b a) (some a.1) none)
+
+miss : (a b : Pair) → ¬ ((a ≡ (bytes "role", bytes "user")) × (b.0 ≡ bytes "content")) →
+    pair a b ≡ false
+miss (role, user) b excluded = grind only (excluded, text_eq-eq role (bytes "role"),
+    text_eq-eq user (bytes "user"), text_eq-eq b.0 (bytes "content"))
+
+user_agree : (a b : Pair) (result : Option Bytes) → User a b result → result ≡ user_value a b
+user_agree a b (some content) (inl (ea, eb)) = rw (ea, eb) refl
+user_agree a b (some content) (inr (eb, ea)) = rw (ea, eb) refl
+user_agree a b none (na, nb) = rw (miss a b na, miss b a nb) refl
+
+user_reader : (a b : Pair) → Reader (λ input rest result. (rest ≡ input) × User a b result)
+user_reader a b = record {
+    run = ret_run (user_value a b);
+    agreement = λ input rest result p.
+        ret_agree (user_value a b) input rest result (p.0, user_agree a b result p.1)
+}
+
+key_reader : Reader Key
+key_reader = then_reader string_reader (λ k. before_reader 58 (ret (some k)))
+
+attribute_reader : Reader Attribute
+attribute_reader = then_reader key_reader (λ k. then_reader string_reader (λ v. ret (some (k, v))))
+
+message_reader : Reader Message
+message_reader = then_reader attribute_reader (λ a.
+    before_reader 44 (then_reader attribute_reader (user_reader a)))
+
+messages_reader : Reader Messages
+messages_reader = before_reader 91 (before_reader 123 (then_reader message_reader (λ content.
+    before_reader 125 (before_reader 93 (ret (some content))))))
+
+setting_reader : (old : Settings) (key : Bytes) → Reader (Setting old key)
+setting_reader old key =
+    cond_reader (equal key (bytes "model"))
+      (once_reader old.model string_reader (λ m. cond (equal m (bytes "Qwen/Qwen3-0.6B"))
+        (some (record old { model = some tt })) none))
+    (cond_reader (equal key (bytes "messages"))
+      (once_reader old.content messages_reader (λ c. some (record old { content = some c })))
+    (cond_reader (equal key (bytes "stream"))
+      (once_reader old.stream (direct boolean) (λ s. some (record old { stream = some s })))
+    (cond_reader (equal key (bytes "temperature"))
+      (once_reader old.temperature (direct temperature) (λ _. some (record old { temperature = some tt })))
+    (cond_reader (equal key (bytes "max_tokens"))
+      (once_reader old.budget (direct budget) (λ n. some (record old { budget = some n })))
+    (cond_reader (equal key (bytes "stop"))
+      (once_reader old.stop string_reader (λ s. cond (ltb 0 (length s) && leb (length s) 64)
+        (some (record old { stop = some s })) none))
+      (ret none))))))
+
+property_reader : (old : Settings) → Reader (Property old)
+property_reader old = then_reader key_reader (setting_reader old)
+
+pub property : Settings → Bytes → Option (Settings × Bytes)
+property old = (property_reader old).run
+
+pub reads : (old : Settings) (input rest : Bytes) (result : Option Settings) →
+    Property old input rest result → Parsed (property old input) rest result
+unfolding property
+reads old = (property_reader old).agreement

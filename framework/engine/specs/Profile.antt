@@ -5,32 +5,23 @@ from Rattle.law.specs.Callable use Terms
 from Rattle.offline.specs.Decode use Bytes
 from Rattle.offline.specs.Detokenize use cut, final_text
 from Rattle.offline.specs.Render use completion, failure as error
-from Rattle.offline.specs.Range use Valid, prompt-valid
-from Rattle.offline.specs.Lookup use pairs, Hit, Sorted
-from Rattle.offline.specs.Scalars use ValidTable
-from Rattle.offline.specs.Unicode use expansions, compositions
-from Rattle.offline.specs.Piece use symbol
-from Rattle.offline.specs.Tokens use Readable
-from Rattle.offline.specs.Frame use Framed, Refused
+pub from Rattle.offline.specs.Table use Data
+from Rattle.offline.specs.Framing use frame, framed, refused, partial
+from Rattle.offline.specs.Frame use Framed, Refused, Partial
+from Rattle.offline.specs.Escape use bind
+from Rattle.offline.specs.Body use read_json, read
+from Rattle.offline.specs.Prepare use prompt, prepared
+from native.Bool use leb
 from Rattle.offline.specs.Request use Json
 from Rattle.offline.specs.Template use Prompt
 from Rattle.offline.specs.Admission use Accepted, Rejected
 from Rattle.offline.types use json-Request as Input, generate-Job as Job
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from native.List use length
-from std.Bool use Bool, true, false
+from std.Bool use Bool, true, false, cond
 from std.Option use Option, none, some
 from std.Logic use inl, inr
-from std.Path use ◌≡◌
-
-pub record Data (table : Bytes) : Type 0 where
-  pub symbols : (b : ℕ) → b < 256 → symbol table b < 151936
-  pub merges : (a b r id : ℕ) → Hit (pairs table) a b r id → id < 151936
-  pub readable : (id : ℕ) → id < 151936 → Readable table id
-  pub normalization : ValidTable table
-  pub sorted_pairs : Sorted (pairs table)
-  pub sorted_expansions : Sorted (expansions table)
-  pub sorted_compositions : Sorted (compositions table)
+from std.Path use ◌≡◌, refl
 
 abbrev pub request : Input → Bytes → Request
 request r ids = record {
@@ -47,9 +38,31 @@ pub record Parsing (table : Bytes) (parse : Bytes → Option Request) : Type 0 w
   pub chat : (xs body : Bytes) (r : Input) (ids : Bytes) → Framed xs body → Json body (some r) →
       Prompt table r.content (some ids) → length ids + r.budget ≤ 256 → parse xs ≡ some (request r ids)
 
-pub record Interpretation (table : Bytes) : Type 0 where
-  pub parse : Bytes → Option Request
-  pub parsing : Parsing table parse
+pub parse : Bytes → Bytes → Option Request
+parse table xs =
+    bind (frame xs) (λ body.
+    bind (read_json body) (λ r.
+    bind (prompt table r.content) (λ ids.
+    cond (leb (length ids + r.budget) 256) (some (request r ids)) none)))
+
+pub incomplete : (table xs : Bytes) → Partial xs → parse table xs ≡ none
+unfolding parse
+incomplete table xs waiting = rw (partial xs waiting) refl
+
+pub parsing : (table : Bytes) → Data table → Parsing table (parse table)
+unfolding parse
+parsing table valid = record {
+    frame = λ xs bad. rw (refused xs bad) refl;
+    syntax = λ xs body ok bad. rw (framed xs body ok, read body none bad) refl;
+    invalid = λ xs body r ok msg bad.
+        rw (framed xs body ok, read body (some r) msg, prepared table r.content valid none bad) refl;
+    context = λ xs body r ids ok msg tokens large.
+        rw (framed xs body ok, read body (some r) msg, prepared table r.content valid (some ids) tokens)
+          (grind only large);
+    chat = λ xs body r ids ok msg tokens fits.
+        rw (framed xs body ok, read body (some r) msg, prepared table r.content valid (some ids) tokens)
+          (grind only fits)
+}
 
 abbrev pub stopped : Reason → Bool
 stopped stop = true
@@ -63,22 +76,22 @@ Reply id (some q) (reply text n why) wire =
     (created : ℕ) × (wire ≡ completion id created q.stream text (length q.prompt) n (stopped why))
 Reply _ _ _ _ = ⊥
 
-abbrev pub contract : {table : Bytes} → Interpretation table → Terms → Contract
-contract {table} profile model = record {
-    parse = profile.parse; model = model; cut = cut table; final_text = final_text table;
-    render = λ id raw. Reply id (profile.parse raw)
+abbrev pub contract : Bytes → Terms → Contract
+contract table model = record {
+    parse = parse table; model = model; cut = cut table; final_text = final_text table;
+    render = λ id raw. Reply id (parse table raw)
 }
 
-mod _ {table : Bytes} (profile : Interpretation table) where
+mod _ {table : Bytes} (valid : Data table) where
   pub accepted : {raw : Bytes} {job : Job} → Accepted table raw job →
-      profile.parse raw ≡ some (request job.request job.tokens)
+      parse table raw ≡ some (request job.request job.tokens)
   accepted {raw} {job} (body, framed, (parsed, stage)) =
-      profile.parsing.chat raw body job.request job.tokens framed parsed stage.1 (omega only (stage.0.1, stage.0.7))
+      (parsing table valid).chat raw body job.request job.tokens framed parsed stage.1 (omega only (stage.0.1, stage.0.7))
 
-  pub rejected : {raw : Bytes} → Rejected table raw → profile.parse raw ≡ none
-  rejected {raw} (inl bad) = profile.parsing.frame raw bad
-  rejected {raw} (inr (body, frame, inl bad)) = profile.parsing.syntax raw body frame bad
+  pub rejected : {raw : Bytes} → Rejected table raw → parse table raw ≡ none
+  rejected {raw} (inl bad) = (parsing table valid).frame raw bad
+  rejected {raw} (inr (body, frame, inl bad)) = (parsing table valid).syntax raw body frame bad
   rejected {raw} (inr (body, frame, inr (r, parsed, inl blocked))) =
-      profile.parsing.invalid raw body r frame parsed blocked
+      (parsing table valid).invalid raw body r frame parsed blocked
   rejected {raw} (inr (body, frame, inr (r, parsed, inr (ids, prompt, long)))) =
-      profile.parsing.context raw body r ids frame parsed prompt long
+      (parsing table valid).context raw body r ids frame parsed prompt long
