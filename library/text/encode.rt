@@ -180,45 +180,60 @@ fn next_piece_end(t: &Tables, cps: &[u32], pos: usize) -> usize
 }
 
 #[total]
-fn encode_piece(t: &Tables, piece: &[u32], out: &mut Vec<u32>) -> Option<()> {
+fn best_merge(t: &Tables, ids: &[u32]) -> Option<(usize, u32, u32)>
+    ensures { specs.Choice (specs.pairs t.now.bytes) ids.now (length ids.now - 1) result }
+{
+    let mut best: Option<(usize, u32, u32)> = None;
+    let mut i = 0;
+    while i < ids.len().saturating_sub(1) {
+        if let Some((rank, id)) = t.merge(ids[i], ids[i + 1]) {
+            best = match best {
+                Some(old) if old.1 <= rank => Some(old),
+                _ => Some((i, rank, id)),
+            };
+        }
+        i += 1;
+    }
+    best
+}
+
+#[total]
+fn bpe(t: &Tables, mut ids: Vec<u32>) -> Vec<u32>
+    ensures { specs.Encoded (specs.pairs t.now.bytes) ids result }
+{
+    loop {
+        let Some((i, _, id)) = best_merge(t, &ids) else { return ids; };
+        ids[i] = id;
+        ids.remove(i + 1);
+    }
+}
+
+#[total]
+fn push_bytes(t: &Tables, mut raw: &[u8], ids: &mut Vec<u32>)
+    ensures { ids.new ≡ ids.old ++ specs.symbols t.now.bytes raw.now }
+{
+    while !raw.is_empty() {
+        ids.push(t.byte(raw[0]));
+        raw = &raw[1..];
+    }
+}
+
+#[total]
+fn encode_piece(t: &Tables, mut piece: &[u32]) -> Option<Vec<u32>>
+    ensures {
+        elim result [
+            | Some result ↦ specs.PieceTokens t.now.bytes piece.now result
+            | None ↦ ¬ (specs.AreScalars piece.now)
+        ]
+    }
+{
     let mut ids: Vec<u32> = Vec::new();
-    for i in 0..piece.len() {
-        let c = char::from_u32(piece[i])?;
-        for &byte in c.encode_utf8(&mut [0; 4]).as_bytes() {
-            ids.push(t.byte(byte));
-        }
+    while !piece.is_empty() {
+        let c = char::from_u32(piece[0])?;
+        push_bytes(t, c.encode_utf8(&mut [0; 4]).as_bytes(), &mut ids);
+        piece = &piece[1..];
     }
-    while ids.len() >= 2 {
-        let mut found = false;
-        let mut best_rank: u32 = 0;
-        let mut best_idx: usize = 0;
-        let mut best_id: u32 = 0;
-        let mut i: usize = 0;
-        while i < ids.len() && ids.len() - i >= 2 {
-            match t.merge(ids[i], ids[i + 1]) {
-                Some(pair) => {
-                    let rank = pair.0;
-                    let merged = pair.1;
-                    if !found || rank < best_rank {
-                        found = true;
-                        best_rank = rank;
-                        best_idx = i;
-                        best_id = merged;
-                    }
-                }
-                None => {}
-            }
-            i = i + 1;
-        }
-        if !found {
-            break;
-        }
-        if best_idx >= ids.len() || ids.len() - best_idx < 2 { return None; }
-        ids[best_idx] = best_id;
-        ids.remove(best_idx + 1);
-    }
-    out.extend_from_copies(&ids);
-    Some(())
+    Some(bpe(t, ids))
 }
 
 #[total]
@@ -240,7 +255,8 @@ pub fn encode(t: &Tables, input: &[u8]) -> Option<Vec<u32>> {
     while pos < cps.len() {
         let end = next_piece_end(t, &cps[0..cps.len()], pos);
         if end <= pos { return None; }
-        encode_piece(t, cps.get(pos..end)?, &mut out)?;
+        let piece = encode_piece(t, cps.get(pos..end)?)?;
+        out.extend_from_copies(&piece);
         pos = end;
     }
     Some(out)

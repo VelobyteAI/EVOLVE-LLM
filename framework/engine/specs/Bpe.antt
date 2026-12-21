@@ -1,0 +1,91 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.offline.specs.Decode use Bytes
+from Rattle.offline.specs.Lookup use Hit, Sorted, Found, unique
+from native.List use take, drop, get_or, length, set
+from std.List use [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, sym, ap
+from std.Logic use ◌⊎◌, inl, inr
+from std.Bool use cond, true, false
+from native.Bool use ltb
+
+abbrev pub Candidate : Bytes → Bytes → ℕ → ℕ → ℕ → Type 0
+Candidate rows ids i rank id = (i + 1 < length ids) ×
+    Hit rows (get_or ids i 0) (get_or ids (i + 1) 0) rank id
+
+abbrev pub First : ℕ → ℕ → ℕ → ℕ → Type 0
+First i rank j r = (rank < r) ⊎ ((rank ≡ r) × (i ≤ j))
+
+abbrev pub Choice : Bytes → Bytes → ℕ → Option (ℕ × ℕ × ℕ) → Type 0
+Choice rows ids k none = Sorted rows → (j r u : ℕ) → j < k → Candidate rows ids j r u → ⊥
+Choice rows ids k (some (i, rank, id)) =
+    (i < k) × Candidate rows ids i rank id ×
+    (Sorted rows → (j r u : ℕ) → j < k → Candidate rows ids j r u → First i rank j r)
+
+abbrev pub reduced : Bytes → ℕ → ℕ → Bytes
+reduced ids i id = take i ids ++ id ∷ drop (suc (suc i)) ids
+
+pub data Steps (rows initial : Bytes) : Bytes → Type 0 where
+  start : Steps rows initial initial
+  merge : {ids : Bytes} {i rank id : ℕ} → Steps rows initial ids →
+      Choice rows ids (length ids - 1) (some (i, rank, id)) → Steps rows initial (reduced ids i id)
+
+abbrev pub Encoded : Bytes → Bytes → Bytes → Type 0
+Encoded rows initial final = Steps rows initial final × Choice rows final (length final - 1) none
+
+abbrev pub prefer : ℕ → Option (ℕ × ℕ × ℕ) → Option (ℕ × ℕ) → Option (ℕ × ℕ × ℕ)
+prefer _ prior none = prior
+prefer k none (some (r, id)) = some (k, r, id)
+prefer k (some (i, rank, u)) (some (r, id)) =
+    cond (ltb r rank) (some (k, r, id)) (some (i, rank, u))
+
+split : (j k : ℕ) → j < k + 1 → (j < k) ⊎ (j ≡ k)
+split j k lt = grind only lt
+
+mod _ (rows ids : Bytes) (k : ℕ) (bound : k + 1 < length ids) where
+  abbrev pub Lookup : Option (ℕ × ℕ) → Type 0
+  Lookup = Found rows (get_or ids k 0) (get_or ids (k + 1) 0)
+
+  mismatch : Lookup none → Sorted rows → (r id : ℕ) → Candidate rows ids k r id → ⊥
+  mismatch missing sorted r id hit = missing sorted hit.1.0 hit.1.1
+
+  pub choose : (prior : Option (ℕ × ℕ × ℕ)) (here : Option (ℕ × ℕ)) →
+      Choice rows ids k prior → Lookup here → Choice rows ids (k + 1) (prefer k prior here)
+  choose none none prev found = λ sorted j r u lt hit. elim (split j k lt) [
+      | inl earlier ↦ prev sorted j r u earlier hit
+      | inr at ↦ mismatch found sorted r u (rw (sym at) hit)
+    ]
+  choose (some (i, rank, id)) none prev found = (omega only prev.0, prev.1, λ sorted j r u lt hit.
+      elim (split j k lt) [
+        | inl earlier ↦ prev.2 sorted j r u earlier hit
+        | inr at ↦ absurd (mismatch found sorted r u (rw (sym at) hit))
+      ])
+  choose none (some (rank, id)) prev found = (omega, (bound, found), λ sorted j r u lt hit.
+      elim (split j k lt) [
+        | inl earlier ↦ absurd (prev sorted j r u earlier hit)
+        | inr at ↦ inr ((unique {t = r} {n = u} sorted found (rw (sym at) hit.1)).0, omega only at)
+      ])
+  choose (some (i, r, u)) (some (rank, id)) prev found =
+      let decide : (rank < r) ⊎ (r ≤ rank) = grind in
+      elim decide [
+        | inl smaller ↦
+            let test : ltb rank r ≡ true = grind only smaller in
+            rw test (omega, (bound, found), λ sorted j t v lt hit.
+              elim (split j k lt) [
+                | inl earlier ↦ inl (grind only (smaller, prev.2 sorted j t v earlier hit))
+                | inr at ↦ inr ((unique {t = t} {n = v} sorted found (rw (sym at) hit.1)).0, omega only at)
+              ])
+        | inr larger ↦
+            let test : ltb rank r ≡ false = grind only larger in
+            rw test (omega only prev.0, prev.1, λ sorted j t v lt hit.
+              elim (split j k lt) [
+                | inl earlier ↦ prev.2 sorted j t v earlier hit
+                | inr at ↦ grind only (larger, at, prev.0, (unique {t = t} {n = v} sorted found (rw (sym at) hit.1)).0)
+              ])
+      ]
+
+pub replace : (ids : Bytes) (i id : ℕ) → i < length ids →
+    take (suc i) (set ids i id) ++ drop (suc (suc i)) (set ids i id) ≡ reduced ids i id
+replace [] _ _ lt = absurd omega
+replace (_ ∷ xs) zero id _ = refl
+replace (x ∷ xs) (suc i) id lt = ap (x ∷◌) (replace xs i id omega)
