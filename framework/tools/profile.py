@@ -129,6 +129,7 @@ def build(profile, files):
                   nfc=nfc, prefix=prefix, suffix=suffix, eos=eos, skip=skip,
                   channels=[tokens.index(b"<think>"), tokens.index(b"</think>")],
                   literal_markers=profile.get("literal_markers", False),
+                  shard_bytes=profile["gguf"]["shard_bytes"],
                   context=profile["context"], max_tokens=profile["max_tokens"],
                   default_tokens=profile["default_tokens"])
     hashes = [bytes.fromhex(x) for x in profile["gguf"]["sha256"]]

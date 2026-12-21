@@ -178,6 +178,13 @@ pub fn eos(id: u32) -> bool
         if len(payload) != 68 or int.from_bytes(payload[64:], "little") != fields["vocabulary"]:
             raise ValueError("invalid descriptor")
         header = f"constexpr uint32_t window = {fields['context_limit']};\n"
+        sizes = profile["shard_bytes"]
+        if len(sizes) not in (1, 2) or any(type(n) is not int or n < 24 for n in sizes):
+            raise ValueError("invalid shard lengths")
+        if sum(sizes) >= 2**63 or (len(sizes) == 1) != (payload[32:64] == bytes(32)):
+            raise ValueError("inconsistent shard descriptor")
+        dimensions = ", ".join(f"{n}ULL" for n in (sizes + [0])[:2])
+        header += "constexpr std::array<size_t, 2> shard_bytes = {" + dimensions + "};\n"
         header += "constexpr Descriptor approved = {" + ", ".join(map(str, payload)) + "};\n"
         (directory / "binding.h").write_text(header)
     (directory / "binding.rt").write_text(code)

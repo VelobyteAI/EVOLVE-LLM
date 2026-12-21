@@ -1,6 +1,6 @@
 from Prim.Native.Nat use ℕ, ◌+◌, suc, zero, ◌≤◌, ◌<◌
 from Rattle.offline.types use server-Peer as Peer
-from Rattle.offline.specs.Loop use Arrival, Dispatch, Joined, Waiting, Pause, again, History
+from Rattle.offline.specs.Loop use Accept, attempted, Failed, Arrival, Dispatch, Joined, Waiting, Pause, again, History
 from Rattle.offline.specs.Loop.Arrival use skip, empty, enter
 from Rattle.offline.specs.Fair use Turn, Closed, scheduled, arrivals
 from Rattle.offline.specs.Service use Transition, Tracked, Route, ordered, retained
@@ -9,6 +9,7 @@ from std.Option use some
 from Rattle.offline.specs.Progress use local, Blocked, tier, left
 from Rattle.offline.specs.Termination use finishes, Step
 from RattleDenotation.Platform use Exchange
+from RattleIntegers.Integer use pos
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, sym, ◌∙◌, subst, ap
@@ -156,3 +157,42 @@ mod _ (s : Schedule) where
       let first = scheduled s.queue s.before s.after turns front p rest t at in
       (record { time = first.0; peer = p; rest = first.2.0; head = first.2.1 },
        refl, omega only first.1, grind only (lengths, first.1, s.fits t, at))
+
+head_of : (ps : List Peer) → 0 < length ps → (p : Peer) × (tail : List Peer) × ps ≡ p ∷ tail
+head_of [] impossible = absurd (omega only impossible)
+head_of (p ∷ tail) _ = (p, tail, refl)
+
+mod _ (s : Schedule) where
+  abbrev pub Responsive : Visit s → Type 0
+  Responsive v = (n : ℕ) → (m : ℕ) × n ≤ m × (Stalled s v m → ⊥)
+
+  pub vacancy : ((v : Visit s) → Responsive v) → (t : ℕ) → (m : ℕ) × t ≤ m × length (s.waiting m) < 16
+  vacancy responsive t = elim (s.dispatch t) [
+    | inl idle ↦ (t, omega, rw idle.1 omega)
+    | inr served ↦
+        let head = head_of (s.queue t) served.1 in
+        let v : Visit s = record { time = t; peer = head.0; rest = head.1; head = head.2 } in
+        let done = terminal s v (responsive v) in
+        let w = visit s v done.0 in
+        (w.time, done.3, grind only (s.fits w.time, w.head, done.1.2, lengths))
+  ]
+
+  abbrev pub Attempt : ℕ → Type 0
+  Attempt t = (mid : List Exchange) × (x : Accept s.fd (s.paused t) mid) ×
+      ((Failed x.call.result (s.active (suc t)) × (s.count (suc t) ≡ s.count t)) ⊎
+       ((p : Peer) × (x.call.result ≡ pos p.socket.fd) × (s.count (suc t) ≡ s.count t + 1) ×
+          (s.queue (suc t) ≡ s.waiting t ++ [ p ]) × (p.id ≡ s.count (suc t))))
+
+  pub opportunity : ((v : Visit s) → Responsive v) → (t : ℕ) →
+      (m : ℕ) × t ≤ m × length (s.waiting m) < 16 ×
+      (s.gate m ≡ true → s.count m < s.limit (suc m) → Attempt m)
+  opportunity responsive t =
+      let found = vacancy responsive t in
+      let m = found.0 in
+      (m, found.1, found.2, λ go under.
+         let arrived = s.arrivals m in
+         let reply = attempted (rw go at arrived) under found.2 in
+         (reply.0, reply.1, elim reply.2 [
+           | inl failed ↦ inl (failed.1, failed.2)
+           | inr added ↦ inr (added.0, added.1, added.4, added.5, added.6)
+         ]))

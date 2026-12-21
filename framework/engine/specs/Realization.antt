@@ -1,7 +1,6 @@
 from Prim.Native.Nat use ℕ, suc, zero, ◌<◌, ◌≤◌, ◌+◌
-from Prim.Native.String use String
-from RattleDenotation.Platform use Exchange, SystemRequest
-from RattleGuarantees.Calls use count, is_named
+from RattleDenotation.Platform use SystemRequest
+from RattleGuarantees.Calls use count
 from RattleIntegers.Integer use ℤ
 from Rattle.std.specs.System.Linux use Appends, request
 from Rattle.std.specs.System.Io use bytes_written
@@ -14,22 +13,22 @@ from Rattle.law.specs.Causal use run
 from Rattle.offline.types use server-Peer as Peer
 from Rattle.offline.specs.Profile use Data, contract as chat
 from Rattle.offline.specs.Boot use Outcome
-from Rattle.offline.specs.Cases use is_accepted, is_write, history_balance
-from Rattle.offline.specs.Loop use Calls, Arrival, again, validated
+from Rattle.offline.specs.Cases use is_accepted, history_balance
+from Rattle.offline.specs.Loop use Calls, Arrival, again, validated, Other
 from Rattle.offline.specs.Loop.Arrival use skip, empty, enter
 from Rattle.offline.specs.Moment use now, back, prior, closing
 from Rattle.offline.specs.Delivery use exact, committed
 from Rattle.offline.specs.Descriptors use Fresh
 from Rattle.offline.specs.Retirement use Last, Here, here_left, settled
-from Rattle.offline.specs.Isolation use unique, waiting, Owned
+from Rattle.offline.specs.Isolation use unique, waiting, Owned, elapsed
 from Rattle.offline.specs.Observation use Commit
 from Rattle.offline.specs.Projection use Projected
 from Rattle.offline.specs.Resolution use Resolved
-from Rattle.offline.specs.Schedule use Schedule, Visit, Exit, Stalled, history, joined, queued, room, terminal, visit
+from Rattle.offline.specs.Schedule use Schedule, Visit, Exit, Responsive, history, joined, queued, room, terminal, visit
 from native.Bool use ltb
-from native.List use get_or, length, take, drop
+from native.List use length, take, drop
 from std.Bool use Bool, false, cond
-from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
@@ -52,32 +51,23 @@ abbrev pub append : Calls → Reply → Command → Calls
 append h r (ask q) = h ++ [ record { request = q; received = r.received; result = r.result } ]
 append h _ (halt _) = h
 
-pub record Notice : Type 0 where
-  pub name : String
-  pub handle : ℕ
-  pub result : ℤ
-  pub written : Bytes
-
-abbrev notice : Exchange → Notice
-notice x = record {
-    name = x.request.name; handle = get_or x.request.arguments 0 0; result = x.result;
-    written = cond (is_write x) (bytes_written x) []
-  }
-
 abbrev pub status : Command → Option ℕ
 status (ask _) = none
 status (halt code) = some code
 
-pub record Output : Type 0 where
-  pub log : List Notice
-  pub accepted : ℕ
+pub record Audit : Type 0 where
+  pub calls : Calls
   pub exit : Option ℕ
 
-abbrev pub observe : Calls → Option ℕ → Output
-observe h code = record { log = map notice h; accepted = count is_accepted h; exit = code }
+abbrev pub observe : Calls → Option ℕ → Audit
+observe h code = record { calls = h; exit = code }
 
-abbrev pub step : Program → Calls → Reply → Calls × Output × Command
+abbrev pub step : Program → Calls → Reply → Calls × Audit × Command
 step p h r = let a = p h in let k = append h r a in (k, observe k (status a), a)
+
+pub stopped : (p : Program) (h : Calls) (code : ℕ) → p h ≡ halt code → (r : Reply) →
+    step p h r ≡ (h, observe h (some code), halt code)
+stopped p h code eq r = rw eq refl
 
 abbrev pub Client : ℕ → ℕ → Type 0
 Client total id = 0 < id × id ≤ total
@@ -111,7 +101,7 @@ mod _ (table : Bytes) (model : Terms) where
 
   abbrev pub Safe : Calls → Type 0
   Safe h = ([] ≡ h) ⊎ ((before : Calls) × (q : SystemRequest) × (x : Appends q before h) ×
-      ((is_named "write" q.name ≡ false) ⊎
+      (Other before q ⊎
        ((fd : ℕ) × (buf : Bytes) × (q ≡ request "write" [ fd, length buf ] [ buf ]) ×
         (w : Commit fd before h (bytes_written x.call)) × Write w)))
 
@@ -120,38 +110,34 @@ mod _ (table : Bytes) (model : Terms) where
       (r.table ≡ table) × Projected r.table model h id last.peer.created last.peer.socket.fd
           last.mid last.result.0 (committed last.next.phase)
 
-  abbrev pub Tick : Calls → Reply → Output → Command → Calls → Type 0
+  abbrev pub Tick : Calls → Reply → Audit → Command → Calls → Type 0
   Tick before i out cmd after = (after ≡ append before i cmd) × (out ≡ observe after (status cmd)) ×
       Safe after × End after (status cmd)
 
-  abbrev pub Trace : (n : ℕ) → Past (Reply × Output) n → Past Calls (suc n) → Type 0
-  Trace n p h = (h 0 omega ≡ []) ×
-      ((k : ℕ) (lt : k < n) → (a : Command) ×
-        Tick (h k (omega only lt)) (p k lt).0 (p k lt).1 a (h (suc k) (omega only lt)))
+  abbrev pub Trace : (n : ℕ) → Past (Reply × Audit) n → Past Calls (suc n) → Type 0
+  Trace n p h = (driver : Program) × (h 0 omega ≡ []) ×
+      ((k : ℕ) (lt : k < n) → let before = h k (omega only lt) in
+        Tick before (p k lt).0 (p k lt).1 (driver before) (h (suc k) (omega only lt)))
 
   abbrev pub contract : Contract
   contract = record {
-      Input = Reply; Output = Output; Task = ℕ;
+      Input = Reply; Output = Audit; Task = ℕ;
       permitted = λ n p. (h : Past Calls (suc n)) × Trace n p h;
-      owed = λ n p id. Client (p n omega).1.accepted id;
-      paid = λ n m p id. (le : n ≤ m) × Client (p n (omega only le)).1.accepted id ×
-          (h : Past Calls (suc (suc m))) × Trace (suc m) p h ×
-          (r : Receipt (h (suc m) omega) id) × Discharged r
+      owed = λ n p id. Client (count is_accepted (p n omega).1.calls) id;
+      paid = λ n m p id. (le : n ≤ m) × Client (count is_accepted (p n (omega only le)).1.calls) id ×
+          (r : Receipt (p m omega).1.calls id) × Discharged r
     }
 
   abbrev pub deploy : Host → (Calls → Type 0) → Deployment contract
   deploy env allowed = record {
       State = Calls; Effect = Command; supported = env.supported; fair = env.fair;
-      authorized = λ n p h. (h 0 omega ≡ []) × ((k : ℕ) (lt : k < n) →
+      authorized = λ n p h. (driver : Program) × (h 0 omega ≡ []) × ((k : ℕ) (lt : k < n) →
           let after = h (suc k) (omega only lt) in let x = p k lt in
-          Tick (h k (omega only lt)) x.0 x.1.0 x.1.1 after × Fresh after × allowed after)
+          (x.1.1 ≡ driver (h k (omega only lt))) × Tick (h k (omega only lt)) x.0 x.1.0 x.1.1 after × Fresh after × allowed after)
     }
 
   abbrev pub execute : (env : Host) (allowed : Calls → Type 0) → Program → Stream → History contract (deploy env allowed)
   execute env allowed p = run contract (deploy env allowed) [] (step p)
-
-abbrev pub Responsive : (s : Schedule) → Visit s → Type 0
-Responsive s v = (n : ℕ) → (m : ℕ) × n ≤ m × (Stalled s v m → ⊥)
 
 mod _ (h : ℕ → Calls) where
   pub record Continuing : Type 0 where
@@ -181,7 +167,7 @@ mod _ (s : Schedule) (fresh : (t : ℕ) → Fresh (s.paused t)) where
   finish : (v : Visit s) → Exit s v → Last s.table (s.paused v.time) v.peer.id
   finish v end =
       let t = v.time in
-      let after = back (s.rest t).1 (now (fresh t)) in
+      let after = elapsed (s.rest t) (now (fresh t)) in
       let transfer = exact s.table v.peer end.0 (room s t) s.chunk (s.before t) end.3 false end.5 in
       let own = waiting (history s t) (prior transfer.1 (closing end.4 after)) in
       let head = subst (λ ps. Owned s.table (s.paused t) s.fd ps (s.before t)) v.head own in

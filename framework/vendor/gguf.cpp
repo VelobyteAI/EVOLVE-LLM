@@ -1,18 +1,10 @@
-#include <llama-cpp.h>
-#include <gguf.h>
-#include <openssl/evp.h>
+#include "stream.h"
 #include <array>
-#include <cerrno>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <memory>
 #include <mutex>
-#include <optional>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace {
 using Descriptor = std::array<uint8_t, 68>;
@@ -20,51 +12,6 @@ using Handle = std::array<uint8_t, 32>;
 constexpr uint32_t failed = UINT32_MAX;
 #include "binding.h"
 constexpr Handle blank{};
-
-struct File {
-    int fd = -1;
-    char path[48] = {};
-
-    File() = default;
-    File(const File &) = delete;
-    File &operator=(const File &) = delete;
-    ~File() { if (fd >= 0) close(fd); }
-
-    bool verify(const char *name, const uint8_t *expected) {
-        fd = open(name, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-        struct stat st{};
-        if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0) return false;
-        int n = std::snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
-        if (n <= 0 || size_t(n) >= sizeof path) return false;
-        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(), EVP_MD_CTX_free);
-        if (!hash || EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) != 1) return false;
-        auto buf = std::make_unique<uint8_t[]>(1 << 20);
-        for (;;) {
-            ssize_t count = read(fd, buf.get(), 1 << 20);
-            if (count < 0 && errno == EINTR) continue;
-            if (count == 0) break;
-            if (count < 0 || EVP_DigestUpdate(hash.get(), buf.get(), size_t(count)) != 1) return false;
-        }
-        Handle digest{};
-        unsigned size = 0;
-        return EVP_DigestFinal_ex(hash.get(), digest.data(), &size) == 1 &&
-               size == digest.size() && !std::memcmp(expected, digest.data(), size);
-    }
-
-    bool ordered(size_t index, size_t count) const {
-        std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(
-            gguf_init_from_file(path, {true, nullptr}), gguf_free);
-        if (!meta) return false;
-        auto no = gguf_find_key(meta.get(), "split.no");
-        auto total = gguf_find_key(meta.get(), "split.count");
-        if (no < 0 && total < 0) return count == 1;
-        return no >= 0 && total >= 0 &&
-               gguf_get_kv_type(meta.get(), no) == GGUF_TYPE_UINT16 &&
-               gguf_get_kv_type(meta.get(), total) == GGUF_TYPE_UINT16 &&
-               gguf_get_val_u16(meta.get(), no) == index &&
-               gguf_get_val_u16(meta.get(), total) == count;
-    }
-};
 
 struct Backend {
     ggml_log_callback previous = nullptr;
@@ -102,7 +49,10 @@ struct Session {
     uint32_t step(uint32_t token, uint32_t pos, uint32_t logits, uint32_t vocab) {
         if (token >= vocab || pos >= window || (pos && pos != next) || logits > 1) return failed;
         next = 0;
-        if (!pos) llama_memory_clear(llama_get_memory(ctx.get()), true);
+        if (!pos) {
+            llama_synchronize(ctx.get());
+            llama_memory_clear(llama_get_memory(ctx.get()), true);
+        }
         auto b = batch.get();
         llama_batch_ext_clear(b);
         auto idx = llama_batch_ext_add_token(b, 0, llama_token(token));
@@ -127,29 +77,15 @@ struct Session {
 };
 
 struct Runtime {
-    File files[2];
-    std::optional<Backend> backend;
+    Backend backend;
     llama_model_ptr model;
-    Descriptor descriptor{};
     uint32_t vocab = 0;
     std::array<std::unique_ptr<Session>, 2> sessions;
 
-    bool load(const uint8_t *data) {
-        std::memcpy(descriptor.data(), data, descriptor.size());
-        for (unsigned i = 0; i < 4; ++i) vocab |= uint32_t(data[64+i]) << (8*i);
+    bool load(prefetch::Stream &source) {
+        for (unsigned i = 0; i < 4; ++i) vocab |= uint32_t(approved[64+i]) << (8*i);
         if (!vocab || vocab > INT32_MAX) return false;
-        size_t count = std::memcmp(data + 32, blank.data(), 32) ? 2 : 1;
-        if (!files[0].verify("model.gguf", data)) return false;
-        if (count == 2 && !files[1].verify("table.gguf", data + 32)) return false;
-        backend.emplace();
-        for (size_t i = 0; i < count; ++i) if (!files[i].ordered(i, count)) return false;
-        const char *paths[] = {files[0].path, files[1].path};
-        auto p = llama_model_default_params();
-        p.n_gpu_layers = 0;
-        p.load_mode = LLAMA_LOAD_MODE_MMAP;
-        p.lazy_mode = LLAMA_LAZY_MODE_AUTO;
-        p.use_extra_bufts = false;
-        model.reset(llama_model_load_from_splits(paths, count, p));
+        model = source.load();
         if (!model) return false;
         auto v = llama_model_get_vocab(model.get());
         return v && llama_vocab_n_tokens(v) == int32_t(vocab);
@@ -158,30 +94,32 @@ struct Runtime {
 
 std::mutex gate;
 std::unique_ptr<Runtime> active;
-uint64_t serial = 0;
+using Serial = std::array<uint64_t, 2>;
+constexpr Serial exhausted{UINT64_MAX, UINT64_MAX};
+Serial serial{};
 
 void rotate(Session &s, uint8_t *out) {
-    ++serial;
-    std::memcpy(s.key.data(), &serial, sizeof serial);
+    if (++serial[0] == 0) ++serial[1];
+    std::memcpy(s.key.data(), serial.data(), sizeof serial);
     std::memcpy(out, s.key.data(), s.key.size());
 }
 
 bool matches(const uint8_t *data, size_t bytes) {
-    return data && bytes == active->descriptor.size() &&
-           !std::memcmp(data, active->descriptor.data(), bytes);
+    return data && bytes == approved.size() && !std::memcmp(data, approved.data(), bytes);
 }
 }
 
 extern "C" uint32_t llm_init(const uint8_t *data, size_t bytes, uint8_t *state, size_t size) noexcept try {
     std::lock_guard<std::mutex> lock(gate);
     if (!state || size != blank.size() || std::memcmp(state, blank.data(), size) ||
-        !data || bytes != approved.size() || std::memcmp(data, approved.data(), bytes) ||
-        serial == UINT64_MAX) return failed;
+        !matches(data, bytes) || serial == exhausted) return failed;
     std::unique_ptr<Runtime> fresh;
     if (!active) {
+        prefetch::Stream source;
+        if (!source.stage(approved.data(), shard_bytes)) return failed;
         fresh = std::make_unique<Runtime>();
-        if (!fresh->load(data)) return failed;
-    } else if (!matches(data, bytes)) return failed;
+        if (!fresh->load(source)) return failed;
+    }
     auto &r = active ? *active : *fresh;
     for (auto &slot : r.sessions) {
         if (slot) continue;
@@ -198,7 +136,7 @@ extern "C" uint32_t llm_init(const uint8_t *data, size_t bytes, uint8_t *state, 
 extern "C" uint32_t llm_step(const uint8_t *data, size_t bytes, uint8_t *state, size_t size,
                               uint32_t token, uint32_t pos, uint32_t logits) noexcept try {
     std::lock_guard<std::mutex> lock(gate);
-    if (!active || !state || size != blank.size() || !matches(data, bytes) || serial == UINT64_MAX) return failed;
+    if (!active || !state || size != blank.size() || !matches(data, bytes) || serial == exhausted) return failed;
     for (auto &slot : active->sessions) {
         if (!slot || std::memcmp(slot->key.data(), state, size)) continue;
         auto result = slot->step(token, pos, logits, active->vocab);
