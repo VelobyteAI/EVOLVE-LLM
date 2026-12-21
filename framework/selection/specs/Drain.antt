@@ -1,0 +1,61 @@
+from Prim.Native.Nat use ℕ, suc, ◌≤◌
+from Rattle.cell.specs.Model use Law, Key, Run, ◌≡◌, refl, subst
+from Rattle.cell.specs.Binding use some
+from Rattle.cell.specs.Lowering use Inputs, Receptive, Prefix as CellPrefix
+from std.Path use ◌∙◌
+from Rattle.law.specs.Chat use Contract
+from Rattle.law.specs.Serve use Interaction, Deployment, Serve, Prefix as LawPrefix
+from Rattle.selection.specs.Activation use
+    Image, State, Host, Resident, Step, Pinned, retains
+from Rattle.selection.specs.Activation.Pinned use begin, next
+from Rattle.selection.specs.Serving use Presentation, fulfills
+
+pub resident_at : (p : Law) (h : Host) (job : Key) (g : ℕ) (s t : State) →
+    Resident p h s → Pinned p h job g s t → Resident p h t
+resident_at p h job g s _ init begin = init
+resident_at p h job g s _ _ (next _ step _ _) = step.next
+
+pub step_prefix : (p : Law) (h : Host) (u v : State) (step : Step p h u v)
+    (job : Key) (g : ℕ) (k : ℕ) (r : Run) →
+    u.work job ≡ some g → k ≤ h.length u job → CellPrefix k r (h.trace u job) →
+    (k ≤ h.length v job) × CellPrefix k r (h.trace v job)
+step_prefix p h u v step job g k r active le pref =
+    let cont = step.continued job g active in
+    (omega only (le, cont.0), λ i lt. pref i lt ∙ cont.1 i (omega only (lt, le)))
+
+pub chain_prefix : (p : Law) (h : Host) (job : Key) (g : ℕ) (s t : State) (a : Image) →
+    s.work job ≡ some g → s.loaded g ≡ some a → Pinned p h job g s t →
+    (h.length s job ≤ h.length t job) × CellPrefix (h.length s job) (h.trace s job) (h.trace t job)
+chain_prefix p h job g s _ a _ _ begin = (omega, λ i _. refl)
+chain_prefix p h job g s t a assigned loaded (next {u} history step _ _) =
+    let before = chain_prefix p h job g s u a assigned loaded history in
+    let kept = retains p h job g s u a assigned loaded history in
+    step_prefix p h u t step job g (h.length s job) (h.trace s job) kept.0 before.0 before.1
+
+pub observable_prefix : (p : Law) (h : Host) (job : Key) (g : ℕ) (s t : State) (a : Image)
+    (inputs : Inputs) (c : Contract) (d : Deployment)
+    (pres : Presentation p inputs a.selection.root a.environment c d) (n : ℕ) →
+    s.work job ≡ some g → s.loaded g ≡ some a → Pinned p h job g s t →
+    h.length s job ≡ suc n →
+    LawPrefix n (pres.project (h.trace s job)) (pres.project (h.trace t job))
+observable_prefix p h job g s t a inputs c d pres n assigned loaded chain len =
+    let pref = (chain_prefix p h job g s t a assigned loaded chain).1 in
+    pres.prefixes n (h.trace s job) (h.trace t job)
+        (subst (λ k. CellPrefix k (h.trace s job) (h.trace t job)) len pref)
+
+pub drain : (p : Law) (h : Host) (job : Key) (g : ℕ) (s t : State) (a : Image)
+    (inputs : Inputs) (respond : Receptive p inputs) (c : Contract) (d : Deployment)
+    (pres : Presentation p inputs a.selection.root a.environment c d) (i : Interaction) →
+    Resident p h s → s.work job ≡ some g → s.loaded g ≡ some a → Pinned p h job g s t →
+    d.supported i →
+    p.caller.executes a.environment a.artifact (h.trace t job) →
+    inputs.arrivals (h.trace t job) ≡ pres.encode i →
+    (t.work job ≡ some g) × (t.loaded g ≡ some a) × Serve c d i (pres.project (h.trace t job))
+drain p h job g s t a inputs respond c d pres i init assigned loaded chain supported exec arrivals =
+    let kept = retains p h job g s t a assigned loaded chain in
+    let end_res = resident_at p h job g s t init chain in
+    let checked = (end_res.issued g a kept.1).1 in
+    let bridge = fulfills p a.snapshot checked.snapshot inputs respond
+        a.selection a.environment a.artifact checked.binding c d pres in
+    (kept.0, kept.1, bridge.correct i (pres.project (h.trace t job)) supported
+        (h.trace t job, exec, arrivals, refl))
