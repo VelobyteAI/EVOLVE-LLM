@@ -1,26 +1,46 @@
 from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌<◌
 from Rattle.offline.types use server-Peer as Peer
+from Rattle.offline.specs.Loop use Arrival, Dispatch, Waiting, Pause, again, History
+from Rattle.offline.specs.Loop.Arrival use skip, empty, enter
 from Rattle.offline.specs.Fair use Turn, Closed, scheduled, arrivals
 from Rattle.offline.specs.Service use Transition, Tracked, Route, ordered
 from Rattle.offline.specs.Progress use local, Blocked, tier, left
 from Rattle.offline.specs.Termination use finishes, Step
 from Rattle.offline.specs.Settlement use Loss, Final, reason
 from RattleDenotation.Platform use Exchange
-from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, sym, ◌∙◌, subst, ap
 from std.Bool use true, false
+from native.List use length
 
 pub record Schedule : Type 0 where
   pub queue : ℕ → List Peer
   pub waiting : ℕ → List Peer
-  pub added : ℕ → List Peer
+  pub fd : ℕ
+  pub limit : ℕ
+  pub chunk : ℕ
+  pub count : ℕ → ℕ
   pub before : ℕ → List Exchange
   pub after : ℕ → List Exchange
-  pub room : ℕ → ℕ
-  pub chunk : ℕ → ℕ
-  pub track : (t : ℕ) → Tracked (queue t) (waiting t) (room t) (chunk t) (before t) (after t)
-  pub append : (t : ℕ) → queue (suc t) ≡ waiting t ++ added t
+  pub paused : ℕ → List Exchange
+  pub initial : Waiting fd limit chunk (count 0) (queue 0) (before 0)
+  pub dispatch : (t : ℕ) → Dispatch chunk (queue t) (before t) (waiting t) (after t)
+  pub rest : (t : ℕ) → Pause (after t) (paused t)
+  pub arrivals : (t : ℕ) → Arrival fd limit (count t) (waiting t) (paused t)
+      (count (suc t)) (queue (suc t)) (before (suc t))
+  pub fits : (t : ℕ) → length (queue t) ≤ 16
+
+appended : {fd limit count next : ℕ} {peers queue : List Peer} {before after : List Exchange} →
+    Arrival fd limit count peers before next queue after → (tail : List Peer) × queue ≡ peers ++ tail
+appended {peers = peers} skip = ([], sym (append-nil peers))
+appended {peers = peers} (empty _ _) = ([], sym (append-nil peers))
+appended (enter {p = p} _ _ _ _ _ _) = ([ p ], refl)
+
+pub tracked : {chunk : ℕ} {ps qs : List Peer} {before after : List Exchange} →
+    Dispatch chunk ps before qs after → (room : ℕ) × Tracked ps qs room chunk before after
+tracked (inl idle) = (0, λ p tail eq. absurd (grind only (eq, idle.0)))
+tracked (inr served) = (served.0, served.3)
 
 pub record Visit (s : Schedule) : Type 0 where
   pub time : ℕ
@@ -29,34 +49,44 @@ pub record Visit (s : Schedule) : Type 0 where
   pub head : s.queue time ≡ peer ∷ rest
 
 mod _ (s : Schedule) where
+  pub history : (t : ℕ) → Waiting s.fd s.limit s.chunk (s.count t) (s.queue t) (s.before t)
+  history zero = s.initial
+  history (suc t) = (_, _, _, again (_, _, history t, s.dispatch t) (s.rest t), s.arrivals t, s.fits (suc t))
+
+  abbrev pub room : ℕ → ℕ
+  room t = (tracked (s.dispatch t)).0
+
+  pub track : (t : ℕ) → Tracked (s.queue t) (s.waiting t) (room t) s.chunk (s.before t) (s.after t)
+  track t = (tracked (s.dispatch t)).1
+
   pub turns : (t : ℕ) → Turn (s.queue t) (s.queue (suc t)) (s.before t) (s.after t)
-  turns t = subst (λ q. Turn (s.queue t) q (s.before t) (s.after t)) (sym (s.append t))
-      (arrivals _ _ _ _ _ (ordered _ _ _ _ _ _ (s.track t)))
+  turns t = subst (λ q. Turn (s.queue t) q (s.before t) (s.after t)) (sym (appended (s.arrivals t)).1)
+      (arrivals _ _ _ _ _ (ordered _ _ _ _ _ _ (track t)))
 
   abbrev pub Exit : Visit s → Type 0
   Exit v = (q : Peer) × Route v.peer q × (s.waiting v.time ≡ v.rest) ×
       (mid : List Exchange) × Closed q.socket.fd mid (s.after v.time) ×
-      Transition v.peer (s.room v.time) (s.chunk v.time) (s.before v.time) mid q false ×
+      Transition v.peer (room v.time) s.chunk (s.before v.time) mid q false ×
       (Loss v.peer.socket.fd mid ⊎ Final q.phase)
 
   abbrev pub Continued : Visit s → Peer → Type 0
-  Continued v q = Transition v.peer (s.room v.time) (s.chunk v.time)
+  Continued v q = Transition v.peer (room v.time) s.chunk
       (s.before v.time) (s.after v.time) q true
 
   pub follow : (v : Visit s) → (w : Visit s) × Route v.peer w.peer ×
       ((Exit v × (v ≡ w)) ⊎ (Continued v w.peer × v.time < w.time))
   follow v =
       let t = v.time in
-      let step = s.track t v.peer v.rest v.head in
+      let step = track t v.peer v.rest v.head in
       elim step.2 [
         | inl kept ↦
-            let joined = s.append t ∙ ap (λ xs. xs ++ s.added t) kept.1
-                ∙ append_assoc v.rest [ step.0 ] (s.added t) in
-            let next = scheduled s.queue s.before s.after turns v.rest step.0 (s.added t) (suc t) joined in
+            let joined = (appended (s.arrivals t)).1 ∙ ap (λ xs. xs ++ (appended (s.arrivals t)).0) kept.1
+                ∙ append_assoc v.rest [ step.0 ] ((appended (s.arrivals t)).0) in
+            let next = scheduled s.queue s.before s.after turns v.rest step.0 ((appended (s.arrivals t)).0) (suc t) joined in
             (record { time = next.0; peer = step.0; rest = next.2.0; head = next.2.1 },
               step.1, inr (kept.0, omega only next.1))
         | inr closed ↦
-            let end = reason v.peer step.0 (s.room t) (s.chunk t) (s.before t) closed.0 closed.1 in
+            let end = reason v.peer step.0 (room t) s.chunk (s.before t) closed.0 closed.1 in
             (v, (refl, refl, refl), inl ((step.0, step.1, closed.3, closed.0, closed.2, closed.1, end), refl))
       ]
 
@@ -81,7 +111,7 @@ mod _ (s : Schedule) where
         let t = v.time in
         elim (follow v).2 [
           | inl retired ↦ inl (n, retired.0)
-          | inr running ↦ inr (local v.peer (visit (suc n)).peer (s.room t) (s.chunk t)
+          | inr running ↦ inr (local v.peer (visit (suc n)).peer (room t) s.chunk
               (s.before t) (s.after t) running.0)
         ]
 

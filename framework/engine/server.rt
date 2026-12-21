@@ -47,6 +47,22 @@ pub struct Engine {
     available: Vec<State>,
 }
 
+fn arrive(listener: &Socket, count: &mut u64, limit: u64, ok: bool, peers: &mut Vec<Peer>) -> bool
+    requires { (length peers.old ≤ 16) × count.old ≤ limit }
+    ensures { (length peers.new ≤ 16) × (specs.queued peers.new ≡ specs.queued peers.old) × count.new ≤ limit }
+    always io { specs.Own specs.Permitted io.log }
+    ensures io { specs.Arrival listener.now.fd limit count.old peers.old io.old count.new peers.new io.new }
+{
+    if !ok || *count >= limit || peers.len() >= 16 {
+        return ok;
+    }
+    let Ok(maybe) = listener.accept() else { return false; };
+    let Some(socket) = maybe else { return true; };
+    *count += 1;
+    peers.push(Peer { id: *count, created: now(), socket, phase: Phase::Reading(Vec::new()) });
+    true
+}
+
 impl Engine {
     #[total]
     pub fn initialize(weights: Vec<u8>, tokens: Vec<u8>) -> Option<Self>
@@ -84,6 +100,7 @@ impl Engine {
             length self.new.available + specs.slots result.0.phase ≡
             length self.old.available + specs.slots peer.phase
         }
+        requires io { specs.Head peer chunk io.old }
         always io { specs.Own specs.Permitted io.log }
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
         ensures io {
@@ -96,13 +113,17 @@ impl Engine {
         let mut keep = true;
         peer.phase = match peer.phase {
             Phase::Reading(mut bytes) => {
-                bytes.extend_from_bytes(&block[..n]);
-                match http::body(&bytes) {
-                    Ok(None) => Phase::Reading(bytes),
-                    Err(()) => writing(response::error(400), None),
-                    Ok(Some(body)) => {
-                        let job = json::parse(body).and_then(|r| Job::prepare(&self.tables, r));
-                        self.admit(job)
+                if n == 0 {
+                    Phase::Reading(bytes)
+                } else {
+                    bytes.extend_from_bytes(&block[..n]);
+                    match http::body(&bytes) {
+                        Ok(None) => Phase::Reading(bytes),
+                        Err(()) => writing(response::error(400), None),
+                        Ok(Some(body)) => {
+                            let job = json::parse(body).and_then(|r| Job::prepare(&self.tables, r));
+                            self.admit(job)
+                        }
                     }
                 }
             }
@@ -136,18 +157,18 @@ impl Engine {
     }
 
     fn turn(&mut self, peers: &mut Vec<Peer>, chunk: usize)
-        requires { (0 < length peers.old) × (0 < chunk) }
+        requires { (length self.old.available + specs.queued peers.old ≡ 2) × (0 < chunk) }
         ensures count { length peers.new ≤ length peers.old }
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
         ensures capacity {
             length self.new.available + specs.queued peers.new ≡
             length self.old.available + specs.queued peers.old
         }
+        requires io { specs.Pending peers.old chunk io.old }
         always io { specs.Own specs.Permitted io.log }
-        ensures io {
-            specs.Tracked peers.old peers.new (length self.old.available) chunk io.old io.new
-        }
+        ensures io { specs.Dispatch chunk peers.old io.old peers.new io.new }
     {
+        if peers.is_empty() { return; }
         let (peer, keep) = self.tick(peers.remove(0), chunk);
         if keep {
             peers.push(peer);
@@ -158,6 +179,8 @@ impl Engine {
 
     pub fn serve(mut self, port: u16, limit: u64, chunk: usize) -> bool
         requires { length self.available ≡ 2 }
+        ensures io { (result ≡ false) ⊎ specs.Retired limit chunk result io.new }
+        requires io { specs.Startup self.model.weights self.tables.bytes port limit chunk io.old }
         always io { specs.Own specs.Permitted io.log }
     {
         if port == 0 || chunk == 0 || limit == 0 { return false; }
@@ -166,18 +189,8 @@ impl Engine {
         let mut count = 0;
         let mut ok = true;
         while (ok && count < limit) || !peers.is_empty() {
-            if ok && count < limit && peers.len() < 16 {
-                match listener.accept() {
-                    Ok(Some(socket)) => {
-                        count += 1;
-                        peers.push(Peer { id: count, created: now(), socket,
-                            phase: Phase::Reading(Vec::new()) });
-                    }
-                    Ok(None) => {}
-                    Err(()) => ok = false,
-                }
-            }
-            if !peers.is_empty() { self.turn(&mut peers, chunk); }
+            ok = arrive(&listener, &mut count, limit, ok, &mut peers);
+            self.turn(&mut peers, chunk);
             rest();
         }
         peers.destroy_empty();

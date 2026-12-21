@@ -1,0 +1,76 @@
+from Prim.Native.Nat use ℕ, min, ◌≤◌, ◌+◌
+from Rattle.offline.types use server-Phase as Phase
+from Rattle.offline.specs.Loop use Calls, Sending, Writing
+from Rattle.offline.specs.Isolation use isolated, waiting, Owned
+from Rattle.offline.specs.Descriptors use Fresh, Open, Accounted, accounted, keeps, earlier, during, recipient
+from Rattle.offline.specs.Schedule use Schedule, Visit, room, Exit, Stalled, terminal, visit
+from Rattle.offline.specs.Delivery use Accepted, exact, committed, wire, complete
+from Rattle.offline.specs.Delivery.Accepted use write
+from Rattle.offline.specs.Service use Route
+from Rattle.offline.specs.Settlement use Loss
+from Rattle.std.specs.System.Linux use request, Appends
+from Rattle.std.specs.System.Io use bytes_written, count_of
+from native.List use take, drop, length, take-add, take-take, replicate, get_or
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use false
+from std.Option use some
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ◌∙◌, ap, subst
+
+prefix : (p : Phase) (bytes : List ℕ) (k : ℕ) → Writing p bytes k → committed p ≡ take k bytes
+prefix (Phase.Writing _ _) bytes k (same, size) = rw (same, size) refl
+prefix (Phase.Running _) _ _ wrong = absurd wrong
+prefix (Phase.Reading _) _ _ wrong = absurd wrong
+
+pub offered : {fd : ℕ} {buf : List ℕ} {mid after : Calls} →
+    Sending fd buf mid → Fresh mid →
+    (x : Appends (request "write" [ fd, length buf ] [ buf ]) mid after) →
+    (response : List ℕ) × (k : ℕ) × (k ≤ length response) ×
+    Accounted fd mid (take k response) × Accounted fd after (take k response ++ bytes_written x.call) ×
+    ((m : ℕ) × (take k response ++ bytes_written x.call ≡ take (k + m) response))
+unfolding replicate
+offered {fd} {buf} {mid} {after} (response, k, chunk, w, size, _, sent) fresh x =
+    let read = w.7.0 in
+    let owned = waiting w.2.1.3 (earlier read fresh) in
+    let prev : Open fd (some w.0.id) w.1 (take k response) =
+        rw (sym w.3, sym (prefix w.0.phase response k w.4)) owned.3.0 in
+    let seen : Accepted fd w.1 after (bytes_written x.call) = write read x in
+    let advanced = recipient (during seen) prev in
+    let rest = drop k response in
+    let width = min (length rest) chunk in
+    let n = count_of x.call in
+    let part : bytes_written x.call ≡ take (min n width) rest =
+        ap (λ q. take n (get_or q.sent 0 [])) x.is_call.0
+          ∙ ap (take n) sent ∙ take-take n width rest in
+    (response, k, size, accounted (kept_read read prev), accounted advanced, (min n width,
+        ap (take k response ++◌) part ∙ sym (take-add k (min n width) response)))
+  where
+    kept_read : {a : Calls} {id : ℕ} {sent : List ℕ} →
+        Appends (request "read" [ fd, 4096 ] []) a mid →
+        Open fd (some id) a sent → Open fd (some id) mid sent
+    kept_read r h = (keeps r refl (refl, refl)).1 _ _ _ h
+
+mod _ (s : Schedule) (fresh : (t : ℕ) → Fresh (s.before t)) where
+  pub held : (v : Visit s) → Open v.peer.socket.fd (some v.peer.id)
+      (s.before v.time) (committed v.peer.phase)
+  held v =
+      let owned = isolated s v.time (fresh v.time) in
+      let head : Owned s.fd (v.peer ∷ v.rest) (s.before v.time) = subst (λ peers. Owned s.fd peers (s.before v.time)) v.head owned in
+      head.3.0
+
+  pub delivered : (start : Visit s) → ((n : ℕ) → (m : ℕ) × n ≤ m × (Stalled s start m → ⊥)) →
+      (v : Visit s) × (end : Exit s v) × Route start.peer v.peer × start.time ≤ v.time ×
+      Accounted v.peer.socket.fd end.3 (committed end.0.phase) ×
+      (Loss v.peer.socket.fd end.3 ⊎ Accounted v.peer.socket.fd end.3 (wire end.0.phase))
+  delivered start responsive =
+      let done = terminal s start responsive in
+      let v = visit s start done.0 in
+      let end = done.1 in
+      let t = v.time in
+      let sent = exact v.peer end.0 (room s t) s.chunk (s.before t) end.3 false end.5 in
+      let opened = recipient (during sent.1) (held v) in
+      let result = accounted (subst (Open v.peer.socket.fd (some v.peer.id) end.3) sent.2 opened) in
+      (v, end, done.2, done.3, result, elim end.6 [
+        | inl fail ↦ inl fail
+        | inr ok ↦ inr (rw (sym (complete end.0.phase ok)) result)
+      ])
