@@ -3,7 +3,7 @@ use crate::tables::Tables;
 
 #[total]
 pub fn find(text: &[u8], pattern: &[u8]) -> Option<usize>
-    ensures { elim result [ Some n ↦ n + length pattern.now ≤ length text.now | None ↦ ⊤ ] }
+    ensures { specs.First text.now pattern.now result }
 {
     if pattern.len() == 0 || pattern.len() > text.len() {
         return None;
@@ -45,6 +45,7 @@ pub fn prompt(t: &Tables, content: &[u8]) -> Option<Vec<u32>> {
 pub struct Decoder {
     pub text: Vec<u8>,
     pending: Vec<u8>,
+    ghost valid: { specs.IsUtf8 text },
 }
 
 impl Decoder {
@@ -54,33 +55,36 @@ impl Decoder {
     }
 
     #[total]
-    pub fn bytes(&mut self, part: &[u8], last: bool) {
+    pub fn bytes(&mut self, part: &[u8], last: bool)
+        ensures {
+            specs.Decoded (self.old.pending ++ part.now) self.old.text last self.new.pending self.new.text
+        }
+    {
         self.pending.extend_from_bytes(part);
-        let mut i = 0;
-        while i < self.pending.len() {
-            match core::str::from_utf8(&self.pending[i..]) {
-                Ok(_) => {
-                    self.text.extend_from_bytes(&self.pending[i..]);
-                    i = self.pending.len();
-                }
-                Err(e) => {
-                    let end = i + e.valid_up_to();
-                    self.text.extend_from_bytes(&self.pending[i..end]);
-                    i = end;
-                    match e.error_len() {
-                        Some(n) => i += n,
-                        None if last => i = self.pending.len(),
-                        None => break,
-                    }
+        while let Err(e) = core::str::from_utf8(&self.pending) {
+            let valid = e.valid_up_to();
+            self.text.extend_from_bytes(&self.pending[..valid]);
+            if let Some(skip) = e.error_len() {
+                self.text.extend_from_bytes(b"\xef\xbf\xbd");
+                self.pending = self.pending.split_off(valid + skip);
+            } else {
+                if last {
                     self.text.extend_from_bytes(b"\xef\xbf\xbd");
+                    self.pending.clear();
+                } else {
+                    self.pending = self.pending.split_off(valid);
                 }
+                return;
             }
         }
-        self.pending = self.pending.split_off(i.min(self.pending.len()));
+        self.text.extend_from_bytes(&self.pending);
+        self.pending.clear();
     }
 
     #[total]
-    pub fn step(&mut self, t: &Tables, id: u32, stop: &[u8], last: bool) -> Option<bool> {
+    pub fn step(&mut self, t: &Tables, id: u32, stop: &[u8], last: bool) -> Option<bool>
+        requires { specs.IsUtf8 stop.now }
+    {
         let eos = id == 151643 || id == 151645;
         let skip = id >= 151643 && id < 151657;
         let part: &[u8] = if skip { &[] } else { t.token(id)? };
