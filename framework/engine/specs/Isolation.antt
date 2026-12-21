@@ -1,16 +1,19 @@
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.offline.types use server-Peer as Peer
-from Rattle.offline.specs.Loop use Calls, Arrival, Dispatch, History, Waiting
+from Rattle.offline.specs.Loop use Calls, Arrival, Dispatch, History, Waiting, Retired
 from Rattle.offline.specs.Loop.Arrival use skip, empty, enter
 from Rattle.offline.specs.Loop.History use ready, round
 from Rattle.offline.specs.Descriptors use Open, Fresh, Stayed, earlier, keeps, during, beside, other, recipient
 from Rattle.offline.specs.Descriptors.Open use socket, listener
 from Rattle.offline.specs.Delivery use exact, committed
 from Rattle.offline.specs.Decode use Bytes
-from Rattle.offline.specs.Origin use Valid, preserve
+from Rattle.offline.specs.Origin use preserve
+from Rattle.offline.specs.Retirement use Bound, Covered, Last, joined as extended, rotated, removed, settled
 from Rattle.offline.specs.Moment use Seen, now, back, prior, closing, Site
 from Rattle.std.specs.System.Io use bytes_read
 from Rattle.offline.specs.Schedule use Schedule, history
+from Rattle.offline.specs.Cases use history_balance, is_accepted
+from RattleGuarantees.Calls use count as calls_count
 from native.List use length
 from std.List use List, [], ◌∷◌, ◌++◌, append-nil
 from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
@@ -28,10 +31,6 @@ Apart n = All (λ k. n ≡ k.socket.fd → ⊥)
 abbrev pub Unique : List Peer → Type 0
 Unique [] = Unit {0}
 Unique (p ∷ ps) = Apart p.socket.fd ps × Unique ps
-
-abbrev pub Bound : Bytes → Calls → Calls → Peer → Type 0
-Bound table world h p = (input : Bytes) × Open p.socket.fd (some p.id) h input (committed p.phase) ×
-    Valid table world p.id p.created p.socket.fd input p.phase
 
 abbrev pub Owned : Bytes → Calls → ℕ → List Peer → Calls → Type 0
 Owned table world fd ps h = Open fd none h [] [] × Apart fd ps × Unique ps × All (Bound table world h) ps
@@ -71,25 +70,30 @@ mod _ {table : Bytes} {world : Calls} {fd : ℕ} {a : Calls} where
   add {ps} {p} own diff apart held =
       (own.0, extend {p = p} ps own.1 diff, append_unique ps p own.2 apart, extend {p = p} ps own.3 held)
 
-abbrev Preserve : Bytes → Calls → ℕ → List Peer → Calls → List Peer → Calls → Type 0
-Preserve table world fd ps a qs b = (Seen world b → Seen world a) × (Seen world b → Owned table world fd ps a → Owned table world fd qs b)
+abbrev pub Population : Bytes → Calls → ℕ → ℕ → List Peer → Calls → Type 0
+Population table world fd n ps a = Owned table world fd ps a × Covered table world n ps
+
+abbrev Preserve : Bytes → Calls → ℕ → ℕ → List Peer → Calls → ℕ → List Peer → Calls → Type 0
+Preserve table world fd n ps a m qs b = (Seen world b → Seen world a) ×
+    (Seen world b → Population table world fd n ps a → Population table world fd m qs b)
 
 arrive : {table : Bytes} {world : Calls} {fd limit count next : ℕ} {ps qs : List Peer} {a b : Calls} {x y : Bool} →
-    Arrival fd limit count ps a x next qs b y → Preserve table world fd ps a qs b
-arrive (skip _) = (λ ok. ok, λ _ h. h)
-arrive (empty x _ _ _) = (back x, λ _ h. remain (keeps x refl (refl, refl, refl, refl)) h)
-arrive {table} {world} {fd} {ps = ps} {a = a} (enter {mid} {p = p} x eq stamp _ _ phase) =
-    (λ ok. back x (back stamp ok), λ ok own.
+    Arrival fd limit count ps a x next qs b y → calls_count is_accepted a ≡ count → Preserve table world fd count ps a next qs b
+arrive (skip _) _ = (λ ok. ok, λ _ h. h)
+arrive (empty x _ _ _) _ = (back x, λ _ h. (remain (keeps x refl (refl, refl, refl, refl)) h.0, h.1))
+arrive {table} {world} {fd} {ps = ps} {a = a} (enter {mid} {p = p} x eq stamp _ id phase) at =
+    (λ ok. back x (back stamp ok), λ ok prior.
+      let own = prior.0 in
       let fresh = earlier stamp ok.0 fd p.socket.fd a mid [] x eq (sym (append-nil mid)) in
       let different = λ (n : Peer) (h : Bound table world a n) (same : p.socket.fd ≡ n.socket.fd).
           fresh (some n.id) h.0 (committed n.phase) (rw same h.1) in
       let next = add {p = p} (remain (keeps x refl (refl, refl, refl, refl)) own)
           (λ same. fresh none [] [] (rw (sym same) own.0)) (each ps different own.3)
-          ([], rw phase (socket x eq), rw phase refl) in
-      remain (keeps stamp refl (refl, refl, refl, refl)) next)
+          ([], rw phase (socket x eq (rw at id)), rw phase (refl, inl ((λ i impossible. absurd (omega only impossible.1)), omega))) in
+      (remain (keeps stamp refl (refl, refl, refl, refl)) next, extended ps p id prior.1))
 
 dispatch : {table : List ℕ} {world : Calls} {fd chunk limit count : ℕ} {ps qs : List Peer} {a b : Calls} →
-    Waiting table fd limit chunk count ps a → Dispatch table chunk ps a qs b → Preserve table world fd ps a qs b
+    Waiting table fd limit chunk count ps a → Dispatch table chunk ps a qs b → Preserve table world fd count ps a count qs b
 dispatch _ (inl (old, new, same)) = rw (old, new, same) (λ ok. ok, λ _ h. h)
 dispatch {ps = []} _ (inr (_, pos, _, _)) = absurd omega
 dispatch {table} {world} {fd} {chunk} {limit} {count} {ps = p ∷ ps} {a = a} {b} history (inr (room, _, capacity, tracked)) =
@@ -101,7 +105,8 @@ dispatch {table} {world} {fd} {chunk} {limit} {count} {ps = p ∷ ps} {a = a} {b
           let run = kept.0 in
           let sent = exact table p q room chunk a b true run in
           let moved = during sent.1 in
-          (prior sent.1, λ past h.
+          (prior sent.1, λ past pop.
+            let h = pop.0 in
             let tail : Owned table world fd ps b =
                 (other moved fd (λ e. h.1.0 (sym e)) none [] [] h.0, h.1.1, h.2.1,
                  both ps p.socket.fd (λ y d. lift y (other moved y.socket.fd d (some y.id))) h.2.0 h.3.1) in
@@ -112,35 +117,53 @@ dispatch {table} {world} {fd} {chunk} {limit} {count} {ps = p ∷ ps} {a = a} {b
                 past.1 prior.0 run.2 p.phase q.phase site run.3 run.4 prior.2 in
             rw kept.1 (add {p = q} tail (rw same h.1.0) (rw same h.2.0)
               (prior.0 ++ bytes_read run.3.0.call, rw (same, step.1.1, sym sent.2) (recipient moved prior.1),
-                 rw (step.1.1, step.1.2, same) valid)))
+                 rw (step.1.1, step.1.2, same) valid), rotated p q ps step.1 pop.1))
       | inr done ↦
           let exchange = (exact table p q room chunk a done.0 false done.1).1 in
           let moved = during exchange in
           let closed = beside done.2 in
-          (λ ok. prior exchange (closing done.2 ok), λ _ h.
+          (λ ok. prior exchange (closing done.2 ok), λ seen pop.
+            let h = pop.0 in
+            let last : Last table world p.id = record {
+              peer = p; next = q; same = refl; route = step.1;
+              before = a; mid = done.0; after = b; room = room; chunk = chunk;
+              transition = done.1; closed = done.2; seen = seen; result = settled {q = q} h.3.0 done.1
+            } in
             let until = other moved fd (λ e. h.1.0 (sym e)) none [] [] h.0 in
-            rw done.3 (closed.1 fd (λ eq. h.1.0 (sym eq ∙ same)) none [] [] until,
+            rw done.3 ((closed.1 fd (λ eq. h.1.0 (sym eq ∙ same)) none [] [] until,
                 h.1.1, h.2.1, both ps p.socket.fd (λ y d h.
                     lift y (closed.1 y.socket.fd (rw same d) (some y.id))
-                        (lift y (other moved y.socket.fd d (some y.id)) h)) h.2.0 h.3.1))
+                        (lift y (other moved y.socket.fd d (some y.id)) h)) h.2.0 h.3.1), removed p ps last pop.1))
     ]
 
 pub unique : {table : Bytes} {world : Calls} {fd limit chunk count : ℕ} {ps : List Peer} {calls : Calls} {ok : Bool} →
-    History table fd limit chunk count ps calls ok → Seen world calls → Owned table world fd ps calls
-unique (ready _ opened _ _ _) _ = (listener opened, tt, tt, tt)
+    History table fd limit chunk count ps calls ok → Seen world calls → Population table world fd count ps calls
+unique (ready _ opened _ _ _) _ = ((listener opened, tt, tt, tt), λ id pos le. absurd omega)
 unique {table} {world} {fd = fd} {limit} {chunk} {count} (round previous joined fits turn rest) ok =
-    let start = arrive {table = table} {world = world} joined in
+    let start = arrive {table = table} {world = world} joined (history_balance previous).1 in
     let finish = dispatch {world = world} {fd = fd} {limit = limit} {count = count}
         (_, (_, _, _, _, previous, joined, fits)) turn in
     let before = back rest ok in
     let waiting = finish.0 before in
     let earlierPeers = unique previous (start.0 waiting) in
-    remain (keeps rest refl (refl, refl, refl, refl)) (finish.1 before (start.1 waiting earlierPeers))
+    let next = finish.1 before (start.1 waiting earlierPeers) in
+    (remain (keeps rest refl (refl, refl, refl, refl)) next.0, next.1)
 
 pub waiting : {table : Bytes} {world : Calls} {fd limit chunk count : ℕ} {ps : List Peer} {calls : Calls} →
     Waiting table fd limit chunk count ps calls → Seen world calls → Owned table world fd ps calls
 waiting {table} {world} (_, (_, _, _, _, past, joined, _)) ok =
-    let step = arrive {table = table} {world = world} joined in step.1 ok (unique past (step.0 ok))
+    let step = arrive {table = table} {world = world} joined (history_balance past).1 in
+    (step.1 ok (unique past (step.0 ok))).0
 
 pub isolated : (s : Schedule) (t : ℕ) → Fresh (s.before t) → Owned s.table (s.before t) s.fd (s.queue t) (s.before t)
 isolated s t ok = waiting (history s t) (now ok)
+
+
+pub discharged : {table : Bytes} {limit chunk : ℕ} {ok : Bool} {after : Calls} →
+    (done : Retired table limit chunk ok after) → Fresh after →
+    (id : ℕ) → 0 < id → id ≤ done.1 → Last table after id
+discharged done fresh id pos bound =
+    elim ((unique done.3 (back done.4 (now fresh))).1 id pos bound) [
+      | inl impossible ↦ absurd impossible
+      | inr last ↦ last
+    ]

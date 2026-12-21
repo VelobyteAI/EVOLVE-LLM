@@ -1,0 +1,97 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.offline.types use server-Peer as Peer, server-Phase as Phase
+from Rattle.offline.specs.Decode use Bytes
+from Rattle.offline.specs.Loop use Calls
+from Rattle.offline.specs.Service use Transition, Route
+from Rattle.offline.specs.Fair use Closed
+from Rattle.offline.specs.Delivery use exact, committed, complete, wire
+from Rattle.offline.specs.Descriptors use Open, Accounted, accounted, during, recipient
+from Rattle.offline.specs.Origin use End, Valid, ended
+from Rattle.offline.specs.Settlement use Final
+from Rattle.offline.specs.Moment use Seen
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, sym, ◌∙◌, subst
+from std.Bool use false
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some
+
+abbrev pub Bound : Bytes → Calls → Calls → Peer → Type 0
+Bound table world h p = (input : Bytes) × Open p.socket.fd (some p.id) h input (committed p.phase) ×
+    Valid table world p.id p.created p.socket.fd input p.phase
+
+abbrev pub Settled : Bytes → Calls → Peer → Calls → Phase → Type 0
+Settled table world p last finish =
+    (input : Bytes) × Accounted p.socket.fd p.id last input (committed finish) ×
+    End table world p.id p.created p.socket.fd last input finish ×
+    (Final finish → Accounted p.socket.fd p.id last input (wire finish))
+
+pub settled : {table : Bytes} {world : Calls} {p q : Peer} {room chunk : ℕ} {before last : Calls} →
+    Bound table world before p → Transition table p room chunk before last q false →
+    Settled table world p last q.phase
+settled {table} {world} {p} {q} {room} {chunk} {before} {last} bound transition =
+    let sent = exact table p q room chunk before last false transition in
+    let outcome = ended table world p.id p.created p.socket.fd room chunk transition.1 before transition.0 last
+        bound.0 transition.2 p.phase q.phase transition.3 transition.4 bound.2 in
+    let opened = recipient (during sent.1) bound.1 in
+    let result = accounted (subst (Open p.socket.fd (some p.id) last _) sent.2 opened) in
+    (_, result, outcome, λ final. rw (sym (complete q.phase final)) result)
+
+abbrev pub Here : ℕ → List Peer → Type 0
+Here _ [] = ⊥
+Here id (p ∷ ps) = (id ≡ p.id) ⊎ Here id ps
+
+pub here_left : {id : ℕ} (ps qs : List Peer) → Here id ps → Here id (ps ++ qs)
+here_left [] _ h = absurd h
+here_left (_ ∷ ps) qs (inl eq) = inl eq
+here_left (_ ∷ ps) qs (inr rest) = inr (here_left ps qs rest)
+
+pub here_right : {id : ℕ} (ps qs : List Peer) → Here id qs → Here id (ps ++ qs)
+here_right [] _ h = h
+here_right (_ ∷ ps) qs h = inr (here_right ps qs h)
+
+pub record Last (table : Bytes) (world : Calls) (id : ℕ) : Type 0 where
+  pub peer : Peer
+  pub next : Peer
+  pub before : Calls
+  pub mid : Calls
+  pub after : Calls
+  pub room : ℕ
+  pub chunk : ℕ
+  pub same : peer.id ≡ id
+  pub route : Route peer next
+  pub transition : Transition table peer room chunk before mid next false
+  pub closed : Closed next.socket.fd mid after
+  pub seen : Seen world after
+  pub result : Settled table world peer mid next.phase
+
+abbrev pub Covered : Bytes → Calls → ℕ → List Peer → Type 0
+Covered table world n peers = (id : ℕ) → 0 < id → id ≤ n → Here id peers ⊎ Last table world id
+
+mod _ {table : Bytes} {world : Calls} {n : ℕ} where
+  pub joined : (ps : List Peer) (p : Peer) → p.id ≡ n + 1 →
+      Covered table world n ps → Covered table world (n + 1) (ps ++ [ p ])
+  joined ps p pid prev id pos bound =
+      let split : (id ≤ n) ⊎ (id ≡ n + 1) = grind only bound in
+      elim split [
+        | inl earlier ↦ elim (prev id pos earlier) [
+            | inl here ↦ inl (here_left ps [ p ] here)
+            | inr closed ↦ inr closed
+          ]
+        | inr eq ↦ inl (here_right ps [ p ] (inl (eq ∙ sym pid)))
+      ]
+
+  pub rotated : (p q : Peer) (ps : List Peer) → Route p q →
+      Covered table world n (p ∷ ps) → Covered table world n (ps ++ [ q ])
+  rotated p q ps route prev id pos bound = elim (prev id pos bound) [
+    | inl (inl eq) ↦ inl (here_right ps [ q ] (inl (eq ∙ sym route.1)))
+    | inl (inr later) ↦ inl (here_left ps [ q ] later)
+    | inr closed ↦ inr closed
+  ]
+
+  pub removed : (p : Peer) (ps : List Peer) → Last table world p.id →
+      Covered table world n (p ∷ ps) → Covered table world n ps
+  removed p ps last prev id pos bound = elim (prev id pos bound) [
+    | inl (inl eq) ↦ inr (rw eq last)
+    | inl (inr later) ↦ inl later
+    | inr closed ↦ inr closed
+  ]

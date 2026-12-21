@@ -1,0 +1,255 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌
+from Prim.Native.String use String
+from Rattle.offline.types use server-Peer as Peer
+from Rattle.offline.specs.Boot use Outcome, Files
+from Rattle.offline.specs.Boot.Outcome use tokens, model, initialization, profile, failed, finished
+from Rattle.offline.specs.Load use Reading, Loaded, Missing
+from Rattle.offline.specs.Load.Reading use opened, interrupted, got
+from Rattle.offline.specs.Load.Missing use absent, short, excess
+from Rattle.offline.specs.Loop use Calls, Startup, Listening, Arrival, Failed, Dispatch, History, Retired, Unavailable
+from Rattle.offline.specs.Loop.Unavailable use socket, bind, listen
+from Rattle.offline.specs.Loop.Arrival use skip, empty, enter
+from Rattle.offline.specs.Loop.History use ready, round
+from Rattle.offline.specs.Delivery use Accepted, exact
+from Rattle.offline.specs.Delivery.Accepted use read, write
+from Rattle.std.specs.System.Linux use Appends, request
+from RattleGuarantees.Calls use count, is_named
+from RattleDenotation.Platform use Exchange
+from RattleIntegers.Integer use ℤ, pos, negsuc, ◌<ℤ◌
+from native.List use length, lengths, get_or
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+
+abbrev pub is_accept : Exchange → Bool
+is_accept call = is_named "accept4_no_address" call.request.name
+
+abbrev pub is_write : Exchange → Bool
+is_write call = is_named "write" call.request.name
+
+abbrev is_nonneg : ℤ → Bool
+is_nonneg (pos _) = true
+is_nonneg (negsuc _) = false
+
+abbrev pub is_accepted : Exchange → Bool
+is_accepted call = cond (is_accept call) (is_nonneg call.result) false
+
+abbrev pub is_shutdown : Exchange → Bool
+is_shutdown call = cond (is_named "shutdown" call.request.name) (eqb (get_or call.request.arguments 1 0) 1) false
+
+count_snoc : (p : Exchange → Bool) (xs : Calls) (x : Exchange) →
+    count p (xs ++ [ x ]) ≡ count p xs + cond (p x) 1 0
+count_snoc p [] x = omega
+count_snoc p (y ∷ xs) x = omega only (count_snoc p xs x)
+
+call_name : {name : String} {args : List ℕ} {bufs : List (List ℕ)} {before after : Calls} →
+    (step : Appends (request name args bufs) before after) → step.call.request.name ≡ name
+call_name step = ap (λ r. r.name) step.is_call.0
+
+count_step : (p : Exchange → Bool) {name : String} {args : List ℕ} {bufs : List (List ℕ)} {before after : Calls} →
+    (step : Appends (request name args bufs) before after) →
+    count p after ≡ count p before + cond (p step.call) 1 0
+count_step p {before = before} step = rw (sym step.is_next) (count_snoc p before step.call)
+
+count_skip : (p : Exchange → Bool) {name : String} {args : List ℕ} {bufs : List (List ℕ)} {before after : Calls} →
+    (step : Appends (request name args bufs) before after) → p step.call ≡ false →
+    count p after ≡ count p before
+count_skip p step missed = count_step p step ∙ rw missed omega
+
+count_hit : (p : Exchange → Bool) {name : String} {args : List ℕ} {bufs : List (List ℕ)} {before after : Calls} →
+    (step : Appends (request name args bufs) before after) → p step.call ≡ true →
+    count p after ≡ count p before + 1
+count_hit p step hit = count_step p step ∙ rw hit refl
+
+mod _ (p : Exchange → Bool)
+    (no_open : (x : Exchange) → x.request.name ≡ "open" → p x ≡ false)
+    (no_read : (x : Exchange) → x.request.name ≡ "read" → p x ≡ false)
+    (no_close : (x : Exchange) → x.request.name ≡ "close" → p x ≡ false) where
+  reading_none : {path : List ℕ} {before : Calls} {fd : ℕ} {after : Calls} {bytes : List ℕ} →
+      Reading path before fd after bytes → count p after ≡ count p before
+  reading_none (opened x _) = count_skip p x (no_open x.call (call_name x))
+  reading_none (interrupted prev x _) = count_skip p x (no_read x.call (call_name x)) ∙ reading_none prev
+  reading_none (got prev x _ _) = count_skip p x (no_read x.call (call_name x)) ∙ reading_none prev
+
+  loaded_none : {path bytes : List ℕ} {before after : Calls} →
+      Loaded path bytes before after → count p after ≡ count p before
+  loaded_none (_, _, _, r, eof, _, cl) =
+      count_skip p cl (no_close cl.call (call_name cl)) ∙
+      count_skip p eof (no_read eof.call (call_name eof)) ∙
+      reading_none r
+
+  missing_none : {path : List ℕ} {size : ℕ} {before after : Calls} →
+      Missing path size before after → count p after ≡ count p before
+  missing_none (absent x _) = count_skip p x (no_open x.call (call_name x))
+  missing_none (short r _ x _ _ cl) =
+      count_skip p cl (no_close cl.call (call_name cl)) ∙
+      count_skip p x (no_read x.call (call_name x)) ∙
+      reading_none r
+  missing_none (excess r _ x _ _ cl) =
+      count_skip p cl (no_close cl.call (call_name cl)) ∙
+      count_skip p x (no_read x.call (call_name x)) ∙
+      reading_none r
+
+  files_none : {after : Calls} → Files after → count p after ≡ 0
+  files_none (_, _, _, load1, _, load2, _) = loaded_none load2 ∙ loaded_none load1
+
+  startup_none : {weights table : List ℕ} {port limit chunk : ℕ} {after : Calls} →
+      Startup weights table port limit chunk after → count p after ≡ 0
+  startup_none (_, _, _, load1, load2, load3, _, _, _, _) =
+      loaded_none load3 ∙ loaded_none load2 ∙ loaded_none load1
+
+  outcome_file_only : {code : ℕ} {h : Calls} → Outcome code h → 2 ≤ code → code ≤ 5 → count p h ≡ 0
+  outcome_file_only (tokens m) _ _ = missing_none m
+  outcome_file_only (model l _ m) _ _ = missing_none m ∙ loaded_none l
+  outcome_file_only (initialization f) _ _ = files_none f
+  outcome_file_only (profile f m) _ _ = missing_none m ∙ files_none f
+  outcome_file_only (failed _ _) _ hi = absurd omega
+  outcome_file_only (finished _) lo _ = absurd omega
+
+pub file_only : {code : ℕ} {h : Calls} → Outcome code h → 2 ≤ code → code ≤ 5 →
+    (count is_accept h ≡ 0) × (count is_write h ≡ 0)
+file_only out lo hi =
+    (outcome_file_only is_accept (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) out lo hi,
+     outcome_file_only is_write (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) out lo hi)
+
+listening_none : (p : Exchange → Bool) →
+    ((x : Exchange) → x.request.name ≡ "socket" → p x ≡ false) →
+    ((x : Exchange) → x.request.name ≡ "bind" → p x ≡ false) →
+    ((x : Exchange) → x.request.name ≡ "listen" → p x ≡ false) →
+    {port fd : ℕ} {before after : Calls} →
+    Listening port fd before after → count p after ≡ count p before
+listening_none p no_socket no_bind no_listen (_, _, x, _, y, _, z, _) =
+    count_skip p z (no_listen z.call (call_name z)) ∙
+    count_skip p y (no_bind y.call (call_name y)) ∙
+    count_skip p x (no_socket x.call (call_name x))
+
+accepted_none : (p : Exchange → Bool) →
+    ((x : Exchange) → x.request.name ≡ "read" → p x ≡ false) →
+    ((x : Exchange) → x.request.name ≡ "write" → p x ≡ false) →
+    {fd : ℕ} {before after : Calls} {inp out : List ℕ} →
+    Accepted fd before after inp out → count p after ≡ count p before
+accepted_none p no_read _ (read r) = count_skip p r (no_read r.call (call_name r))
+accepted_none p no_read no_write (write r w) =
+    count_skip p w (no_write w.call (call_name w)) ∙
+    count_skip p r (no_read r.call (call_name r))
+
+nonneg_lt_zero : (z : ℤ) → z <ℤ pos 0 → is_nonneg z ≡ false
+nonneg_lt_zero (pos _) lt = absurd omega
+nonneg_lt_zero (negsuc _) _ = refl
+
+failed_nonneg : {z : ℤ} {ok : Bool} → Failed z ok → is_nonneg z ≡ false
+failed_nonneg {ok = true} (inl eq) = rw eq refl
+failed_nonneg {ok = true} (inr (inl eq)) = rw eq refl
+failed_nonneg {ok = true} (inr (inr eq)) = rw eq refl
+failed_nonneg {ok = false} (lt, _) = nonneg_lt_zero _ lt
+
+arrival_balance : {fd limit n m : ℕ} {old peers : List Peer} {before joined : Calls} {a b : Bool} →
+    Arrival fd limit n old before a m peers joined b →
+    (count is_shutdown before + length old ≡ count is_accepted before) →
+    (count is_accepted before ≡ n) →
+    (count is_shutdown joined + length peers ≡ count is_accepted joined) ×
+    (count is_accepted joined ≡ m)
+arrival_balance (skip _) bal eq = (bal, eq)
+arrival_balance {b = b} (empty x fail _ _) bal eq =
+    let sh = count_skip is_shutdown x (rw (call_name x) refl) in
+    let ac = count_skip is_accepted x (rw (call_name x) (failed_nonneg {ok = b} fail)) in
+    (omega only (bal, sh, ac), omega only (eq, ac))
+arrival_balance {old = old} (enter {p = p} x pos_fd stamp _ _ _) bal eq =
+    let sh_stamp = count_skip is_shutdown stamp (rw (call_name stamp) refl) in
+    let sh_acc = count_skip is_shutdown x (rw (call_name x) refl) in
+    let ac_stamp = count_skip is_accepted stamp (rw (call_name stamp) refl) in
+    let ac_acc = count_hit is_accepted x (rw (call_name x, pos_fd) refl) in
+    let len : length (old ++ [ p ]) ≡ length old + 1 = grind only lengths in
+    (omega only (bal, sh_stamp, sh_acc, ac_stamp, ac_acc, len),
+     omega only (eq, ac_stamp, ac_acc))
+
+dispatch_balance : {table : List ℕ} {chunk m : ℕ} {peers next : List Peer} {joined served : Calls} →
+    Dispatch table chunk peers joined next served →
+    (count is_shutdown joined + length peers ≡ count is_accepted joined) →
+    (count is_accepted joined ≡ m) →
+    (count is_shutdown served + length next ≡ count is_accepted served) ×
+    (count is_accepted served ≡ m)
+dispatch_balance (inl (old_nil, next_nil, same)) bal eq =
+    (rw (same, next_nil) (rw old_nil at bal), rw same eq)
+dispatch_balance {peers = []} (inr (_, pos_len, _, _)) _ _ = absurd omega
+dispatch_balance {table} {chunk} {peers = p ∷ rest} {joined = joined} {served = served}
+    (inr (room, _, _, tracked)) bal eq =
+    let step = tracked p rest refl in
+    let q = step.0 in
+    elim step.2 [
+      | inl kept ↦
+          let ex = (exact table p q room chunk joined served true kept.0).1 in
+          let sh = accepted_none is_shutdown (λ _ e. rw e refl) (λ _ e. rw e refl) ex in
+          let ac = accepted_none is_accepted (λ _ e. rw e refl) (λ _ e. rw e refl) ex in
+          let len : length (rest ++ [ q ]) ≡ length rest + 1 = grind only lengths in
+          (omega only (bal, sh, ac, len, ap length kept.1), omega only (eq, ac))
+      | inr closed ↦
+          let ex = (exact table p q room chunk joined closed.0 false closed.1).1 in
+          let sh_tr = accepted_none is_shutdown (λ _ e. rw e refl) (λ _ e. rw e refl) ex in
+          let sh_sd = count_hit is_shutdown closed.2.1 (rw closed.2.1.is_call.0 refl) in
+          let sh_cl = count_skip is_shutdown closed.2.2 (rw (call_name closed.2.2) refl) in
+          let ac_tr = accepted_none is_accepted (λ _ e. rw e refl) (λ _ e. rw e refl) ex in
+          let ac_sd = count_skip is_accepted closed.2.1 (rw (call_name closed.2.1) refl) in
+          let ac_cl = count_skip is_accepted closed.2.2 (rw (call_name closed.2.2) refl) in
+          let len = ap length closed.3 in
+          (omega only (bal, sh_tr, sh_sd, sh_cl, ac_tr, ac_sd, ac_cl, len),
+           omega only (eq, ac_tr, ac_sd, ac_cl))
+    ]
+
+pub history_balance : {table : List ℕ} {fd limit chunk n : ℕ} {peers : List Peer} {calls : Calls} {ok : Bool} →
+    History table fd limit chunk n peers calls ok →
+    (count is_shutdown calls + length peers ≡ count is_accepted calls) × (count is_accepted calls ≡ n)
+history_balance (ready start listener _ _ _) =
+    let sh = listening_none is_shutdown (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) listener ∙
+        startup_none is_shutdown (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) start in
+    let ac = listening_none is_accepted (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) listener ∙
+        startup_none is_accepted (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) start in
+    (omega only (sh, ac), ac)
+history_balance (round prev arr _ disp rest) =
+    let ih = history_balance prev in
+    let arrived = arrival_balance arr ih.0 ih.1 in
+    let served = dispatch_balance disp arrived.0 arrived.1 in
+    let sh = count_skip is_shutdown rest (rw (call_name rest) refl) in
+    let ac = count_skip is_accepted rest (rw (call_name rest) refl) in
+    (omega only (served.0, sh, ac), omega only (served.1, ac))
+
+pub retired_counts : {table : List ℕ} {limit chunk : ℕ} {ok : Bool} {h : Calls} →
+    (done : Retired table limit chunk ok h) →
+    (count is_accepted h ≡ done.1) × (count is_shutdown h ≡ done.1)
+retired_counts (_, _, _, hist, cl, _, _) =
+    let bal = history_balance hist in
+    let sh_cl = count_skip is_shutdown cl (rw (call_name cl) refl) in
+    let ac_cl = count_skip is_accepted cl (rw (call_name cl) refl) in
+    (omega only (bal.1, ac_cl), omega only (bal.0, bal.1, sh_cl))
+
+pub limits : {table : List ℕ} {fd limit chunk n : ℕ} {peers : List Peer} {calls : Calls} {ok : Bool} →
+    History table fd limit chunk n peers calls ok → (0 < limit) × (0 < chunk) × (ok ≡ false → n < limit)
+limits (ready _ _ _ positive width) = (positive, width, λ _. positive)
+limits (round prev (skip _) _ _ _) = limits prev
+limits (round prev (empty _ _ room _) _ _ _) =
+    let bound = limits prev in (bound.0, bound.1, λ _. room)
+limits (round prev (enter _ _ _ _ _ _) _ _ _) =
+    let bound = limits prev in (bound.0, bound.1, λ impossible. absurd (grind only impossible))
+
+abbrev pub Quiet : Calls → Type 0
+Quiet h = (count is_accept h ≡ 0) × (count is_write h ≡ 0)
+
+pub loaded : {weights table : List ℕ} {port limit chunk : ℕ} {after : Calls} →
+    Startup weights table port limit chunk after → Quiet after
+loaded start =
+    (startup_none is_accept (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) start,
+     startup_none is_write (λ _ e. rw e refl) (λ _ e. rw e refl) (λ _ e. rw e refl) start)
+
+silent : {name : String} {args : List ℕ} {bufs : List (List ℕ)} {a b : Calls} →
+    (x : Appends (request name args bufs) a b) → is_named "write" name ≡ false →
+    is_named "accept4_no_address" name ≡ false → Quiet a → Quiet b
+silent x out intake q = (count_skip is_accept x (rw (call_name x) intake) ∙ q.0,
+    count_skip is_write x (rw (call_name x) out) ∙ q.1)
+
+pub refused : {port : ℕ} {before after : Calls} → Unavailable port before after → Quiet before → Quiet after
+refused (socket x _) h = silent x refl refl h
+refused (bind x _ y _ cl) h = silent cl refl refl (silent y refl refl (silent x refl refl h))
+refused (listen x _ y _ z _ cl) h =
+    silent cl refl refl (silent z refl refl (silent y refl refl (silent x refl refl h)))
