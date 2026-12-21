@@ -52,6 +52,10 @@ The serving theorem uses that history, a selected image and the caller's executi
 
 [Commands](framework/dispatch/specs/Commands.antt) relates these typed decisions to EVOLVE's byte protocol. For valid requests containing the same ordered records and law, a query gives the exact page. A bind for the selected entry gives byte `01` followed by the exact image key. After exhaustive refusal, every valid bind request for that law and those records gives byte `00`. Both binding outcomes have processing status zero. These are statements about the registry's `Processed` relation. A valid wire key has length 32. The actual byte interface enforces the range of each element. EVOLVE's `Continuity.published` connects a reviewed successful reply to the exact ordered successor history. A command-line caller must also account for input and output failures. The protocol accepts records as data. A reply by itself cannot establish reviewed history, a live grant or a pinned image.
 
+EVOLVE's `Capacity.accessible` propagates the response size bound when the new law's page fits after admission. `Commands.page` uses `Capacity.bounded` to prove the complete serialized query answer fits that bound, even if the available evidence changes. The input and whole snapshot must also fit their own limits. A truncated page cannot count as a complete query.
+
+For a separately selected registry reader, `Commands.reader` applies EVOLVE's `Substitution.covers-all` to an encoded command with a known reply. It requires a checked history, exact evidence, authorization for the selected image and bytes within the reader's input limit. That image gives the same reply, success status and empty declared effect list. The operator binds this reader separately against the current snapshot and generation. Its selection gives no authority to install an entry or run a selected service.
+
 ### Cell and lookup
 
 The [generic consumer](framework/selection/src/lib.rt) keeps the query result, its completion bit and the binding result distinct. A restored selection must match its original request and environment and bind against the current snapshot. A partial answer gives no evidence of absence.
