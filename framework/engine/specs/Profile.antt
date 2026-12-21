@@ -1,0 +1,104 @@
+from Rattle.law.specs.Chat use Contract, Request, Reason, Result
+from Rattle.law.specs.Chat.Reason use stop, limit
+from Rattle.law.specs.Chat.Result use reply, failure, malformed, overloaded
+from Rattle.law.specs.Callable use Terms
+from Rattle.offline.specs.Decode use Bytes
+from Rattle.offline.specs.Output use Step
+from Rattle.offline.specs.Render use completion, failure as error
+from Rattle.offline.specs.Range use Valid, prompt-valid
+from Rattle.offline.specs.Lookup use pairs, Hit, Sorted
+from Rattle.offline.specs.Scalars use ValidTable
+from Rattle.offline.specs.Unicode use expansions, compositions
+from Rattle.offline.specs.Piece use symbol
+from Rattle.offline.specs.Tokens use Readable
+from Rattle.offline.specs.Frame use Framed, Refused
+from Rattle.offline.specs.Request use Json
+from Rattle.offline.specs.Template use Prompt
+from Rattle.offline.specs.Admission use Accepted, Rejected
+from Rattle.offline.types use json-Request as Input, generate-Job as Job
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, true, false
+from std.List use [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Logic use inl, inr
+from std.Path use ◌≡◌
+
+pub record Data (table : Bytes) : Type 0 where
+  pub symbols : (b : ℕ) → b < 256 → symbol table b < 151936
+  pub merges : (a b r id : ℕ) → Hit (pairs table) a b r id → id < 151936
+  pub readable : (id : ℕ) → id < 151936 → Readable table id
+  pub normalization : ValidTable table
+  pub sorted_pairs : Sorted (pairs table)
+  pub sorted_expansions : Sorted (expansions table)
+  pub sorted_compositions : Sorted (compositions table)
+
+abbrev pub request : Input → Bytes → Request
+request r ids = record {
+    prompt = ids; budget = r.budget; stream = r.stream; stop = r.stop
+}
+
+pub record Parsing (table : Bytes) (parse : Bytes → Option Request) : Type 0 where
+  pub frame : (xs : Bytes) → Refused xs → parse xs ≡ none
+  pub syntax : (xs body : Bytes) → Framed xs body → Json body none → parse xs ≡ none
+  pub invalid : (xs body : Bytes) (r : Input) → Framed xs body → Json body (some r) →
+      Prompt table r.content none → parse xs ≡ none
+  pub context : (xs body : Bytes) (r : Input) (ids : Bytes) → Framed xs body → Json body (some r) →
+      Prompt table r.content (some ids) → 256 < length ids + r.budget → parse xs ≡ none
+  pub chat : (xs body : Bytes) (r : Input) (ids : Bytes) → Framed xs body → Json body (some r) →
+      Prompt table r.content (some ids) → length ids + r.budget ≤ 256 → parse xs ≡ some (request r ids)
+
+pub data Display (table : Bytes) (q : Request) : Bytes → Bytes → Bytes → Type 0 where
+  empty : Display table q [] [] []
+  add : {ys prior pending rest text : Bytes} {y : ℕ} →
+      Display table q ys pending prior → length (ys ++ [ y ]) < q.budget →
+      Step table y q.stop false pending prior rest text (some false) →
+      Display table q (ys ++ [ y ]) rest text
+
+abbrev pub Check : Request → Bytes → Bool → Bytes → Option Bytes → Bytes → Type 0
+Check _ _ true text cut _ = cut ≡ some text
+Check q zs false text cut final = (cut ≡ none) × (length zs ≡ q.budget → final ≡ text)
+
+pub record Interpretation (table : Bytes) : Type 0 where
+  pub parse : Bytes → Option Request
+  pub cut : Request → Bytes → Option Bytes
+  pub final_text : Bytes → Bytes
+  pub parsing : Parsing table parse
+  pub decoded : (q : Request) (ys pending prior : Bytes) (y : ℕ) (rest text : Bytes) (done : Bool) →
+      let zs = ys ++ [ y ] in
+      Display table q ys pending prior → length zs ≤ q.budget →
+      Step table y q.stop (eqb (length zs) q.budget) pending prior rest text (some done) →
+      Check q zs done text (cut q zs) (final_text zs)
+
+abbrev pub stopped : Reason → Bool
+stopped stop = true
+stopped limit = false
+
+abbrev pub Reply : ℕ → Option Request → Result → Bytes → Type 0
+Reply _ none malformed wire = wire ≡ error 400
+Reply _ (some _) overloaded wire = wire ≡ error 429
+Reply _ (some _) failure wire = wire ≡ error 500
+Reply id (some q) (reply text n why) wire =
+    (created : ℕ) × (wire ≡ completion id created q.stream text (length q.prompt) n (stopped why))
+Reply _ _ _ _ = ⊥
+
+abbrev pub contract : {table : Bytes} → Interpretation table → Terms → Contract
+contract profile model = record {
+    parse = profile.parse; model = model; cut = profile.cut; final_text = profile.final_text;
+    render = λ id raw. Reply id (profile.parse raw)
+}
+
+mod _ {table : Bytes} (profile : Interpretation table) where
+  pub accepted : {raw : Bytes} {job : Job} → Accepted table raw job →
+      profile.parse raw ≡ some (request job.request job.tokens)
+  accepted {raw} {job} (body, framed, (parsed, stage)) =
+      profile.parsing.chat raw body job.request job.tokens framed parsed stage.1 (omega only (stage.0.1, stage.0.7))
+
+  pub rejected : {raw : Bytes} → Rejected table raw → profile.parse raw ≡ none
+  rejected {raw} (inl bad) = profile.parsing.frame raw bad
+  rejected {raw} (inr (body, frame, inl bad)) = profile.parsing.syntax raw body frame bad
+  rejected {raw} (inr (body, frame, inr (r, parsed, inl blocked))) =
+      profile.parsing.invalid raw body r frame parsed blocked
+  rejected {raw} (inr (body, frame, inr (r, parsed, inr (ids, prompt, long)))) =
+      profile.parsing.context raw body r ids frame parsed prompt long

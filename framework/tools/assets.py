@@ -53,6 +53,10 @@ def offsets(source):
         yield f'static const size_t {key}[28] = {{ {", ".join(map(str, starts))} }};'
 
 
+def scalar(cp):
+    return cp < 0xd800 or 0xe000 <= cp <= 0x10ffff
+
+
 def unicode_tables():
     if u.unidata_version != "16.0.0":
         raise ValueError(u.unidata_version)
@@ -87,6 +91,10 @@ def unicode_tables():
             tail = (cp - 0xac00) % 28
             a = cp - tail if tail else ord(nfd[0])
             compositions.append((a, ord(nfd[-1]), cp, 0))
+    if any(not scalar(cp) for cp in expanded) or any(not scalar(cp) for _, _, cp, _ in compositions):
+        raise ValueError("normalization scalar")
+    if any(start + count > len(expanded) for _, _, start, count in decompositions):
+        raise ValueError("normalization range")
     return classes, words(expanded), rows(decompositions), rows(compositions)
 
 
@@ -96,7 +104,7 @@ def words(numbers):
 
 def rows(entries):
     entries = sorted(entries)
-    if len({(a,b) for a,b,_,_ in entries}) != len(entries):
+    if len({(a, b) for a, b, _, _ in entries}) != len(entries):
         raise ValueError("duplicate lookup key")
     return b"".join(struct.pack("<IIII", *row) for row in entries)
 
@@ -105,6 +113,8 @@ def tokenizer(source):
     config = json.loads((source / "tokenizer.json").read_bytes())
     model = config["model"]
     vocab = model["vocab"]
+    if sorted(vocab.values()) != list(range(151643)):
+        raise ValueError("ordinary token range")
     direct = [*range(33, 127), *range(161, 173), *range(174, 256)]
     other = sorted(set(range(256)) - set(direct))
     mapped = {b: chr(b) for b in direct}
@@ -113,9 +123,14 @@ def tokenizer(source):
     initial = words([vocab[mapped[b]] for b in range(256)])
     tokens = [bytes(reverse[c] for c in word) for word in sorted(vocab, key=vocab.get)]
     for added in config["added_tokens"]:
-        if added["id"] != len(tokens):
+        if added["id"] != len(tokens) or added["special"] != (added["id"] < 151657):
             raise ValueError(added)
         tokens.append(added["content"].encode())
+    markers = tokens[151643:]
+    if (len(tokens) != 151669 or len(set(markers)) != 26 or not all(markers)
+            or markers[:3] != [b"<|endoftext|>", b"<|im_start|>", b"<|im_end|>"]
+            or markers[-2:] != [b"<think>", b"</think>"]):
+        raise ValueError("chat markers")
     ends, raw = [0], bytearray()
     for token in tokens:
         raw.extend(token)

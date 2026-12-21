@@ -15,6 +15,15 @@ from Rattle.std.specs.System.Io use bytes_read, bytes_written, count_of
 from native.List use take, drop, length, take-add, take-take, replicate, get_or
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Bool use false
+from Rattle.law.specs.Serve use Law, Phase as Stage
+from Rattle.law.specs.Serve.Phase use serving, fresh as new
+from Rattle.law.specs.Serve.Input use arrive, quiet
+from Rattle.law.specs.Callable use Terms, Bytes
+from Rattle.offline.specs.Profile use Interpretation, contract, Data
+from Rattle.offline.specs.Fault use Legal
+from Rattle.offline.specs.Resolution use Resolved, Corresponds, resolve_wire, presented
+from native.Bool use ltb, eqb
+from native.List use length-take_of_le
 from std.Option use some
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, sym, ◌∙◌, ap, subst
@@ -24,14 +33,48 @@ prefix (Phase.Writing _ _) bytes k (same, size) = rw (same, size) refl
 prefix (Phase.Running _) _ _ wrong = absurd wrong
 prefix (Phase.Reading _) _ _ wrong = absurd wrong
 
+pub record Commit (fd : ℕ) (mid after : Calls) (part : Bytes) : Type 0 where
+  pub table : Bytes
+  pub id : ℕ
+  pub created : ℕ
+  pub input : Bytes
+  pub response : Bytes
+  pub source : Initial table mid id created fd input (λ raw room. Rendered table raw id created room response)
+  pub k : ℕ
+  pub strict : k < length response
+  pub prior : Accounted fd mid input (take k response)
+  pub current : Accounted fd after input (take k response ++ part)
+  pub m : ℕ
+  pub fits : m ≤ length (drop k response)
+  pub exact : part ≡ take m (drop k response)
+  pub together : take k response ++ part ≡ take (k + m) response
+
+mod _ {fd : ℕ} {mid after : Calls} {part : Bytes} (w : Commit fd mid after part)
+    (profile : Interpretation w.table) (model : Terms) where
+  pub legal : Data w.table → Legal model → Corresponds model w.source.5 →
+      let c = contract profile model in
+      let raw = w.source.0 in
+      let room = w.source.3 in
+      let rest = drop w.k w.response in
+      (r : Resolved c raw w.id room w.response) ×
+      (let step = Law c w.id r.fault (ltb 0 room) in
+       step new (arrive raw) [] (serving w.response) ×
+       step (serving w.response) quiet (take w.k w.response) (serving rest) ×
+       ((next : Stage) × step (serving rest) quiet part next))
+  legal tables allowed supplied =
+      let r = resolve_wire profile model tables allowed w.source.5 supplied in
+      let rest = drop w.k w.response in
+      let count = length-take_of_le w.k w.response (omega only w.strict) in
+      let more : eqb w.k (length w.response) ≡ false = grind only w.strict in
+      let size = ap length w.exact ∙ length-take_of_le w.m rest w.fits in
+      (r, (presented r,
+       (rw count (omega only w.strict), rw count refl, rw (count, more) refl),
+       (_, (rw size w.fits, rw size w.exact, refl))))
+
 pub offered : {fd : ℕ} {buf : List ℕ} {mid after : Calls} →
     Sending fd buf mid → Fresh mid →
     (x : Appends (request "write" [ fd, length buf ] [ buf ]) mid after) →
-    (table : List ℕ) × (id created : ℕ) × (input response : List ℕ) ×
-    Initial table mid id created fd input (λ raw room. Rendered table raw id created room response) ×
-    (k : ℕ) × (k ≤ length response) ×
-    Accounted fd mid input (take k response) × Accounted fd after input (take k response ++ bytes_written x.call) ×
-    ((m : ℕ) × (take k response ++ bytes_written x.call ≡ take (k + m) response))
+    Commit fd mid after (bytes_written x.call)
 unfolding replicate
 offered {fd} {buf} {mid} {after} (response, k, chunk, w, size, _, sent) fresh x =
     let read = w.7.0 in
@@ -49,9 +92,13 @@ offered {fd} {buf} {mid} {after} (response, k, chunk, w, size, _, sent) fresh x 
           ∙ ap (take n) sent ∙ take-take n width rest in
     let source = identifies w.2.1.3 mid w.0.id w.0.created w.0.socket.fd received w.0.phase response k owned.3.0.2 w.4 in
     let prefix = recipient (during (reading read)) prev in
-    (w.2.1.3, w.0.id, w.0.created, received ++ bytes_read read.call, response, rw (sym w.3) (keep source), k, size,
-        accounted (rw (append-nil (take k response)) at prefix), accounted advanced,
-        (min n width, ap (take k response ++◌) part ∙ sym (take-add k (min n width) response)))
+    record {
+      table = w.2.1.3; id = w.0.id; created = w.0.created; input = received ++ bytes_read read.call;
+      response = response; source = rw (sym w.3) (keep source.1); k = k; strict = source.0;
+      prior = accounted (rw (append-nil (take k response)) at prefix); current = accounted advanced;
+      m = min n width; fits = omega; exact = part;
+      together = ap (take k response ++◌) part ∙ sym (take-add k (min n width) response)
+    }
 
 mod _ (s : Schedule) (fresh : (t : ℕ) → Fresh (s.before t)) where
   pub held : (v : Visit s) → Bound s.table (s.before v.time) (s.before v.time) v.peer

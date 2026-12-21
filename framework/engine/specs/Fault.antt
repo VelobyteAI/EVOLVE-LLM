@@ -1,0 +1,72 @@
+from Rattle.law.specs.Callable use Bytes, Terms
+from Rattle.law.specs.Chat use Contract, Request
+from Rattle.law.specs.Serve use Generated, AtSample
+from Rattle.offline.types use generate-Job as Job, qwen-State as State
+from Rattle.offline.specs.Generation use Called
+from Rattle.offline.specs.Forward use Cursor, submitted
+from Rattle.offline.specs.Profile use Interpretation, contract
+from Rattle.offline.specs.Prefix use input_token
+from Rattle.offline.specs.Range use Valid, valid-get
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use length, lengths, take, drop, take-suc, length-take_of_le, drop-take, drop_left, take_of_length-le
+from std.List use [], ◌∷◌, ◌++◌
+from std.Option use some
+from std.Path use ◌≡◌, refl, sym, ◌∙◌, ap
+
+abbrev pub code : Bytes
+code = [ 255, 255, 255, 255 ]
+
+abbrev pub history : Job → Bytes
+history job = take job.cursor job.tokens
+
+abbrev pub input : Job → Bytes
+input job = [ input_token job.tokens job.cursor ]
+
+abbrev pub Legal : Terms → Type 0
+Legal m = (xs : Bytes) (i : ℕ) → Valid xs → i < length xs → i < 256 →
+    m.legal (take i xs) [ input_token xs i ]
+
+abbrev pub Recognized : Terms → Job → State → Type 0
+Recognized m job state = state.outcome.1 ≡ 4294967295 → m.fault (history job) (input job) code
+
+pub record Observed (c : Contract) (raw : Bytes) (k : ℕ) : Type 0 where
+  pub job : Job
+  pub state : State
+  pub request : Request
+  pub parsed : c.parse raw ≡ some request
+  pub prior : Bytes
+  pub generated : Generated c request prior
+  pub position : length prior ≡ k
+  pub within : k < request.budget
+  pub called : Called job state
+  pub valid : Valid job.tokens
+  pub submitted : (state.width.1 ≡ job.cursor + 1) × (state.seen.1 ≡ job.tokens)
+  pub sentinel : state.outcome.1 ≡ 4294967295
+  pub causal : AtSample request.prompt prior (history job ++ input job)
+  pub legal : c.model.legal (history job) (input job)
+  pub fault : c.model.fault (history job) (input job) code
+
+mod _ {table : Bytes} (profile : Interpretation table) (model : Terms) (raw : Bytes)
+    {job : Job} (h : Cursor profile model raw job) where
+  pub causal : job.cursor < length job.tokens → AtSample h.q.prompt h.samples (history job ++ input job)
+  causal fits =
+      let prompt = h.q.prompt in
+      let samples = h.samples in
+      let width = suc job.cursor in
+      let xs = job.tokens in
+      let starts = take-suc xs job.cursor 0 fits in
+      let count = length-take_of_le width xs fits in
+      let size : length samples ≤ width - length prompt =
+          grind only (lengths, h.shape, h.sequence, h.prompt) in
+      let suffix = drop-take (length prompt) width (prompt ++ samples) ∙
+          ap (take (width - length prompt)) (drop_left prompt samples) ∙ take_of_length-le samples size in
+      rw (sym starts) (rw (count, h.sequence) refl, rw h.sequence (sym suffix))
+
+  pub observed : (state : State) → Called job state → state.outcome.1 ≡ 4294967295 →
+      Legal model → Recognized model job state → Observed (contract profile model) raw (length h.samples)
+  observed state call failed legal fault = record {
+    job = job; state = state; request = h.q; parsed = h.parsed; prior = h.samples; generated = h.chosen;
+    position = refl; within = h.left; called = call; valid = h.typed;
+    submitted = submitted profile model raw h {s = state} call; sentinel = failed;
+    causal = causal call.1; legal = legal job.tokens job.cursor h.typed call.1 call.2; fault = fault failed
+  }

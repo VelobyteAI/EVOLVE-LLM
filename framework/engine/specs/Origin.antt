@@ -7,13 +7,13 @@ from Rattle.offline.specs.Admission use Accepted, Rejected
 from Rattle.offline.specs.Generation use More, Finish
 from Rattle.offline.specs.Service use Move
 from Rattle.offline.specs.Loop use Calls, Writing
-from Rattle.offline.specs.Transfer use Read
+from Rattle.offline.specs.Transfer use Read, Flush
 from Rattle.offline.specs.Load use copied
-from Rattle.offline.specs.Wire use Error
+from Rattle.offline.specs.Wire use Error, Status
 from Rattle.offline.specs.Moment use Site, At, Past
 from Rattle.offline.specs.Moment.At use decide
 from Rattle.std.specs.System.Io use bytes_read
-from native.List use take, replicate
+from native.List use take, replicate, length
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Option use Option, some, none
 from std.Bool use true, false, true≢false
@@ -48,17 +48,28 @@ taken {n = n} {old} {block} (x, gave, (_, inr (_, ok))) =
 taken (x, _, (_, inl (nil, inl e))) = rw (nil, e) refl
 taken (x, _, (_, inl (nil, inr e))) = rw (nil, e) refl
 
+pub positive : {wire : Bytes} (code : ℕ) → Status code wire → 0 < length wire
+positive {wire = []} _ impossible = absurd (grind only impossible)
+positive {wire = _ ∷ _} _ _ = omega
+
+unfinished : {fd k chunk n : ℕ} {wire : Bytes} {a b : Calls} →
+    Flush fd wire k chunk a b n true → n < length wire
+unfinished (none, _, sent) = absurd (true≢false sent.1)
+unfinished (some _, _, sent) = grind only sent.1
+
 mod _ (table : Bytes) (world : Calls) (id created fd : ℕ) where
   abbrev pub Valid : Bytes → Phase → Type 0
   Valid input (Phase.Reading seen) = input ≡ seen
   Valid input (Phase.Running active) = Initial table world id created fd input (λ raw room. 0 < room × Generated table raw active.job)
-  Valid input (Phase.Writing reply _) = Initial table world id created fd input (λ raw room. Rendered table raw id created room reply.wire)
+  Valid input (Phase.Writing reply _) = (reply.sent < length reply.wire) ×
+      Initial table world id created fd input (λ raw room. Rendered table raw id created room reply.wire)
 
   pub identifies : (input : Bytes) (p : Phase) (wire : Bytes) (k : ℕ) →
-      Valid input p → Writing p wire k → Initial table world id created fd input (λ raw room. Rendered table raw id created room wire)
+      Valid input p → Writing p wire k → (k < length wire) ×
+      Initial table world id created fd input (λ raw room. Rendered table raw id created room wire)
   identifies _ (Phase.Reading _) _ _ _ wrong = absurd wrong
   identifies _ (Phase.Running _) _ _ _ wrong = absurd wrong
-  identifies _ (Phase.Writing _ _) _ _ origin step = rw (sym step.0) origin
+  identifies _ (Phase.Writing _ _) _ _ origin step = rw (sym step.0, sym step.1) origin
 
   mod _ (room chunk : ℕ) (block : Bytes) (before mid after : Calls) (past : Past after world) (input : Bytes) where
     pub preserve : (n : Option ℕ) (a b : Phase) → Site table id created fd room before a →
@@ -68,26 +79,35 @@ mod _ (table : Bytes) (world : Calls) (id created fd : ℕ) where
     preserve none _ _ _ _ m _ = absurd (true≢false m.2)
     preserve (some _) (Phase.Reading _) (Phase.Reading _) _ r m same = rw (same, taken r) (sym m.2.0)
     preserve (some n) (Phase.Reading seen) (Phase.Running _) site r m same =
-        let positive : 0 < n = grind only m.3 in
+        let got : 0 < n = grind only m.3 in
         rw (same, taken r) (seen ++ take n block, [], sym (append-nil _), room,
-            decide site positive r (rw m.0 past), (m.2.0, start m.2.1))
+            decide site got r (rw m.0 past), (m.2.0, start m.2.1))
     preserve (some n) (Phase.Reading seen) (Phase.Writing _ none) site r m same =
-        let positive : 0 < n = grind only m.3 in
-        rw (same, taken r) (seen ++ take n block, [], sym (append-nil _), room,
-            decide site positive r (rw m.0 past), elim m.2.1 [
+        let got : 0 < n = grind only m.3 in
+        (rw m.2.0 (elim m.2.1 [
+           | inl bad ↦ positive 400 bad.1.0
+           | inr limit ↦ positive 429 limit.3.0
+         ]),
+         rw (same, taken r) (seen ++ take n block, [], sym (append-nil _), room,
+            decide site got r (rw m.0 past), elim m.2.1 [
               | inl bad ↦ rejected bad.0 bad.1
               | inr limit ↦ full limit.0 limit.2 limit.3
-            ])
+            ]))
     preserve (some _) (Phase.Reading _) (Phase.Writing _ (some _)) _ _ m _ = absurd m.2
     preserve (some _) (Phase.Running _) (Phase.Reading _) _ _ m _ = absurd m.2
     preserve (some _) (Phase.Running _) (Phase.Running b) _ _ m (raw, rest, eq, slots, at, (ok, prev)) =
         keep (raw, rest, eq, slots, at, (ok, advance {state = b.state} prev m.2))
     preserve (some _) (Phase.Running _) (Phase.Writing _ none) _ _ m _ = absurd m.2
     preserve (some _) (Phase.Running a) (Phase.Writing _ (some st)) _ _ m (raw, rest, eq, slots, at, (ok, prev)) =
-        keep (raw, rest, eq, slots, at, computed {job = a.job} {state = st} ok prev m.2.1)
+        (rw m.2.0 (elim m.2.1.1 [
+           | inl done ↦ positive 200 done.0
+           | inr bad ↦ positive 500 bad.0
+         ]),
+         keep (raw, rest, eq, slots, at, computed {job = a.job} {state = st} ok prev m.2.1))
     preserve (some _) (Phase.Writing _ _) (Phase.Reading _) _ _ m _ = absurd m
     preserve (some _) (Phase.Writing _ _) (Phase.Running _) _ _ m _ = absurd m
-    preserve (some _) (Phase.Writing _ _) (Phase.Writing _ _) _ _ m prev = rw m.1 (keep prev)
+    preserve (some _) (Phase.Writing _ _) (Phase.Writing _ _) _ _ m prev =
+        rw m.1 (unfinished m.2, keep prev.1)
 
   abbrev pub Sent : Bytes → Phase → Type 0
   Sent input p = Initial table world id created fd input (λ raw room. Rendered table raw id created room (wire p))
@@ -98,7 +118,7 @@ mod _ (table : Bytes) (world : Calls) (id created fd : ℕ) where
   lost : (input part : Bytes) (p : Phase) → Valid input p → End (input ++ part) p
   lost _ _ (Phase.Reading _) _ = inr (refl, λ fail. fail)
   lost _ _ (Phase.Running _) _ = inr (refl, λ fail. fail)
-  lost _ _ (Phase.Writing _ _) prev = inl (keep prev)
+  lost _ _ (Phase.Writing _ _) prev = inl (keep prev.1)
 
   mod _ (room chunk : ℕ) (block : Bytes) (mid after : Calls) (input part : Bytes) where
     pub ended : (n : Option ℕ) (a b : Phase) →
@@ -110,4 +130,4 @@ mod _ (table : Bytes) (world : Calls) (id created fd : ℕ) where
     ended (some _) (Phase.Writing _ _) (Phase.Reading _) m _ = absurd m
     ended (some _) (Phase.Writing _ _) (Phase.Running _) m _ = absurd m
     ended (some _) (Phase.Writing _ _) (Phase.Writing _ _) m prev =
-        inl (rw m.1 (keep prev))
+        inl (rw m.1 (keep prev.1))
