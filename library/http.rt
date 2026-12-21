@@ -1,83 +1,163 @@
 use crate::chat::find;
 
 #[total]
-fn number(value: &[u8], max: usize) -> Option<usize>
-    ensures { elim result [ Some n ↦ n ≤ max | None ↦ ⊤ ] }
+fn number(mut value: &[u8], max: usize) -> Option<usize>
+    requires { max ≤ 65535 }
+    ensures { result ≡ specs.parse_number value.now max }
+    ensures bound { elim result [ Some n ↦ n ≤ max | None ↦ ⊤ ] }
 {
     if value.is_empty() { return None; }
     let mut n = 0usize;
-    for &b in value {
-        if b < b'0' || b > b'9' { return None; }
-        n = n.checked_mul(10)?.checked_add((b - b'0') as usize)?;
+    while !value.is_empty() {
+        let b = value[0];
+        if !b.is_ascii_digit() { return None; }
+        n = n * 10 + (b - b'0') as usize;
         if n > max { return None; }
+        value = &value[1..];
     }
     Some(n)
 }
 
 #[total]
-fn host(value: &[u8]) -> bool {
-    let name = match find(value, b":") {
-        None => value,
-        Some(n) => {
-            if number(&value[n+1..], 65535).is_none() { return false; }
-            &value[..n]
-        }
-    };
+fn host_name(mut name: &[u8]) -> bool
+    ensures { result ≡ specs.valid_name name.now }
+{
     if name.is_empty() || name.len() > 253 { return false; }
-    for label in name.split(|&b| b == b'.') {
-        if label.is_empty() || label.len() > 63 { return false; }
-        if label[0] == b'-' || label[label.len() - 1] == b'-' { return false; }
-        for &b in label {
-            if !b.is_ascii_alphanumeric() && b != b'-' { return false; }
+    let mut label = 0usize;
+    let mut hyphen = false;
+    while !name.is_empty() {
+        let b = name[0];
+        if b == b'.' {
+            if label == 0 || hyphen { return false; }
+            label = 0;
+            hyphen = false;
+        } else if b == b'-' {
+            if label == 0 || label == 63 { return false; }
+            label += 1;
+            hyphen = true;
+        } else if b.is_ascii_alphanumeric() {
+            if label == 63 { return false; }
+            label += 1;
+            hyphen = false;
+        } else {
+            return false;
         }
+        name = &name[1..];
+    }
+    label > 0 && !hyphen
+}
+
+#[total]
+fn host(value: &[u8]) -> bool
+    ensures { specs.Host value.now result }
+{
+    match find(value, b":") {
+        None => host_name(value),
+        Some(n) => {
+            let Some(_) = number(&value[n + 1..], 65535) else { return false; };
+            host_name(&value[..n])
+        }
+    }
+}
+
+#[total]
+fn token(b: u8) -> bool
+    ensures { result ≡ specs.token b }
+{
+    b.is_ascii_alphanumeric() || matches!(b, 33 | 35..=39 | 42 | 43 | 45 | 46 | 94..=96 | 124 | 126)
+}
+
+#[total]
+fn name(mut raw: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.lower [] raw.now }
+{
+    let mut out = Vec::new();
+    while !raw.is_empty() {
+        let b = raw[0];
+        if !token(b) { return None; }
+        out.push(b.to_ascii_lowercase());
+        raw = &raw[1..];
+    }
+    Some(out)
+}
+
+#[total]
+fn visible(mut raw: &[u8]) -> bool
+    ensures { result ≡ specs.visible raw.now }
+{
+    while !raw.is_empty() {
+        let b = raw[0];
+        if b != 9 && (b < 32 || b > 126) { return false; }
+        raw = &raw[1..];
     }
     true
 }
 
+#[derive(Drop)]
+struct Header {
+    names: Vec<Vec<u8>>,
+    size: Option<usize>,
+    present: bool,
+    ghost bound: { elim size [ Some n ↦ n ≤ 8192 | None ↦ ⊤ ] },
+}
+
+impl Header {
+    #[total]
+    fn field(self, line: &[u8]) -> Option<Self>
+        ensures { specs.Field self line.now result }
+    {
+        let colon = find(line, b":")?;
+        if colon == 0 { return None; }
+        let name = name(&line[..colon])?;
+        let value = &line[colon + 1..];
+        if !visible(value) || self.names.contains(&name) { return None; }
+        self.insert(name, value.trim_ascii())
+    }
+
+    #[total]
+    fn insert(mut self, name: Vec<u8>, value: &[u8]) -> Option<Self>
+        ensures { specs.Interpret self name value.now result }
+    {
+        let key = name.as_slice();
+        if key == b"host" {
+            self.present = host(value);
+        } else if key == b"content-length" {
+            self.size = Some(number(value, 8192)?);
+        } else if key == b"transfer-encoding" || key == b"expect"
+            || key == b"content-encoding" || key == b"upgrade"
+        {
+            return None;
+        }
+        self.names.push(name);
+        Some(self)
+    }
+}
+
 #[total]
 fn headers(mut lines: &[u8]) -> Option<usize>
+    ensures exact { specs.HeaderBlock lines.now result }
     ensures { elim result [ Some n ↦ n ≤ 8192 | None ↦ ⊤ ] }
 {
     let start: &[u8] = b"POST /v1/chat/completions HTTP/1.1\r\n";
     if lines.len() < start.len() || &lines[..start.len()] != start { return None; }
     lines = &lines[start.len()..];
-    let mut names: Vec<Vec<u8>> = Vec::new();
-    let mut length = None;
-    let mut present = false;
+    let mut head = Header { names: Vec::new(), size: None, present: false };
     while !lines.is_empty() {
         let end = find(lines, b"\r\n")?;
-        let line = &lines[..end];
+        head = head.field(&lines[..end])?;
         lines = &lines[end + 2..];
-        let colon = find(line, b":")?;
-        if colon == 0 { return None; }
-        let mut name = Vec::new();
-        for &b in &line[..colon] {
-            if !b.is_ascii_alphanumeric() && !b"!#$%&'*+-.^_`|~".contains(&b) {
-                return None;
-            }
-            name.push(b.to_ascii_lowercase());
-        }
-        let value = &line[colon + 1..];
-        for &b in value {
-            if b != 9 && (b < 32 || b > 126) { return None; }
-        }
-        let value = value.trim_ascii();
-        for seen in &names {
-            if seen.as_slice() == name.as_slice() { return None; }
-        }
-        match name.as_slice() {
-            b"host" => present = host(value),
-            b"content-length" => length = Some(number(value, 8192)?),
-            b"transfer-encoding" | b"expect" | b"content-encoding" | b"upgrade" => return None,
-            _ => {}
-        }
-        names.push(name);
     }
-    if present { length } else { None }
+    if head.present { head.size } else { None }
 }
 
 #[total]
 pub fn body(bytes: &[u8]) -> Result<Option<&[u8]>, ()>
+    ensures exact {
+        elim result [
+            | Ok part ↦ elim part [ Some b ↦ specs.Framed bytes.now b.now | None ↦ specs.Partial bytes.now ]
+            | Err _ ↦ specs.Refused bytes.now
+        ]
+    }
     ensures {
         elim result [
             | Ok part ↦ elim part [ Some b ↦ length b.now ≤ 8192 | None ↦ length bytes.now < 16384 ]

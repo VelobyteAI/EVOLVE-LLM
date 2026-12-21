@@ -1,0 +1,108 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar
+from Rattle.offline.specs.Decode use Bytes, IsUtf8
+from Rattle.offline.specs.Text use Invalid
+from Rattle.offline.specs.Lookup use size, value
+from Rattle.offline.specs.Normalize use Combine, Fold, Inserted, Normalized
+from Rattle.offline.specs.Normalize.Fold use append, start
+from Rattle.offline.specs.Piece use front, part
+from Rattle.offline.specs.Tokens use word
+from Rattle.offline.specs.Unicode use Expanded, Expands, Malformed, compositions, offset, words
+from Rattle.offline.types use encode-Sequence as Sequence
+from native.List use drop, set, take
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ap, subst, sym, ◌≡◌
+
+abbrev pub ValidTable : Bytes → Type 0
+ValidTable table =
+    (¬ (Malformed table)) ×
+    ((i : ℕ) → offset i < 2375368 → IsScalar (word table (offset i))) ×
+    ((i : ℕ) → i < size (compositions table) → IsScalar ((value (compositions table) i).0))
+
+scalars-append : (xs ys : Bytes) → AreScalars xs → AreScalars ys → AreScalars (xs ++ ys)
+scalars-append [] _ _ hy = hy
+scalars-append (_ ∷ xs) ys hx hy = (hx.0, scalars-append xs ys hx.1 hy)
+
+scalars-set : (xs : Bytes) (i cp : ℕ) → AreScalars xs → IsScalar cp → AreScalars (set xs i cp)
+scalars-set [] _ _ _ _ = tt
+scalars-set (_ ∷ _) zero _ hx hc = (hc, hx.1)
+scalars-set (_ ∷ xs) (suc i) cp hx hc = (hx.0, scalars-set xs i cp hx.1 hc)
+
+words-scalars : (table : Bytes) →
+    ((i : ℕ) → offset i < 2375368 → IsScalar (word table (offset i))) →
+    (i n : ℕ) → offset i + 4 * n ≤ 2375368 → AreScalars (words table (offset i) n)
+words-scalars _ _ _ zero _ = tt
+words-scalars table ok i (suc n) bound =
+    let head : IsScalar (word table (offset i)) = ok i omega in
+    let step : offset i + 4 ≡ offset (suc i) = omega in
+    let tail : AreScalars (words table (offset (suc i)) n) = words-scalars table ok (suc i) n omega in
+    (head, subst (λ pos. AreScalars (words table pos n)) (sym step) tail)
+
+pub fold-invariant : {A : Type 0} {step : A → ℕ → A → Type 0} {init : A} {source rest : Bytes} {acc : A}
+    (P : A → Type 0) →
+    P init →
+    AreScalars source →
+    ((old new : A) (cp : ℕ) → P old → IsScalar cp → step old cp new → P new) →
+    Fold step init source rest acc →
+    AreScalars rest × P acc
+fold-invariant _ p0 ok _ start = (ok, p0)
+fold-invariant P p0 ok keep (append {cp = cp} {old = old} {new = new} prev s) =
+    let ih = fold-invariant P p0 ok keep prev in
+    (ih.0.1, keep old new cp ih.1 ih.0.0 s)
+
+pub fold-preserves : {A : Type 0} {step : A → ℕ → A → Type 0} {init : A} {source rest : Bytes} {acc : A}
+    (P : A → Type 0) →
+    P init →
+    AreScalars source →
+    ((old new : A) (cp : ℕ) → P old → IsScalar cp → step old cp new → P new) →
+    Fold step init source rest acc →
+    P acc
+fold-preserves P p0 ok keep fold = (fold-invariant P p0 ok keep fold).1
+
+expands-scalars : (table : Bytes) →
+    ((i : ℕ) → offset i < 2375368 → IsScalar (word table (offset i))) →
+    (cp : ℕ) (chunk : Bytes) → IsScalar cp → Expands table cp chunk → AreScalars chunk
+expands-scalars _ _ _ _ hc (inl (_, eq)) = subst AreScalars (sym eq) (hc, tt)
+expands-scalars table ok _ _ _ (inr (idx, count, _, bound, eq)) =
+    subst AreScalars (sym eq) (words-scalars table ok idx count bound)
+
+expanded-scalars : (table : Bytes) →
+    ((i : ℕ) → offset i < 2375368 → IsScalar (word table (offset i))) →
+    (old new : Bytes) (cp : ℕ) →
+    AreScalars old → IsScalar cp → Expanded table cp old new → AreScalars new
+expanded-scalars table ok old _ cp ho hc (chunk, exp, eq) =
+    subst AreScalars (sym eq) (scalars-append old chunk ho (expands-scalars table ok cp chunk hc exp))
+
+inserted-scalars : (table : Bytes) (old new : Bytes) (cp : ℕ) →
+    AreScalars old → IsScalar cp → Inserted table old cp new → AreScalars new
+inserted-scalars _ old _ cp ho hc (i, _, _, eq) =
+    subst AreScalars (sym eq) (scalars-append (take i old) (cp ∷ drop i old) (front i old ho) (hc, part i old ho))
+
+combine-scalars : (table : Bytes) →
+    ((i : ℕ) → i < size (compositions table) → IsScalar ((value (compositions table) i).0)) →
+    (old new : Sequence) (c : ℕ) →
+    AreScalars old.scalars → IsScalar c → Combine table old c new → AreScalars new.scalars
+combine-scalars _ _ old _ c ho hc (inl (_, eq, _, _)) =
+    subst AreScalars (sym eq) (scalars-append old.scalars [ c ] ho (hc, tt))
+combine-scalars _ ok old _ _ ho _ (inr (i, cp, _, _, (_, (row, key, val)), eq, _, _)) =
+    let hc : IsScalar cp = subst IsScalar (ap (λ p. p.0) val) (ok row key.0) in
+    subst AreScalars (sym eq) (scalars-set old.scalars i cp ho hc)
+
+pub normalized-scalars : {table source result : Bytes} →
+    ValidTable table → AreScalars source → Normalized table source result → AreScalars result
+normalized-scalars {table} valid ok (flat, ordered, decomp, ord, (s, comp, eq)) =
+    let flat-ok : AreScalars flat =
+        fold-preserves AreScalars tt ok (expanded-scalars table valid.1) decomp in
+    let ord-ok : AreScalars ordered =
+        fold-preserves AreScalars tt flat-ok (inserted-scalars table) ord in
+    let seq-ok : AreScalars s.scalars =
+        fold-preserves {A = Sequence} (λ seq. AreScalars seq.scalars) tt ord-ok (combine-scalars table valid.2) comp in
+    subst AreScalars (sym eq) seq-ok
+
+pub valid-not-invalid : {table input : Bytes} →
+    ValidTable table → IsUtf8 input → ¬ (Invalid table input)
+valid-not-invalid _ utf8 (inl not-utf8) = not-utf8 utf8
+valid-not-invalid valid _ (inr (inl malformed)) = valid.0 malformed
+valid-not-invalid valid _ (inr (inr (_, _, enc, norm, not-scalars))) =
+    not-scalars (normalized-scalars valid enc.0 norm)
