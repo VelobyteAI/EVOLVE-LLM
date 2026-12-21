@@ -1,36 +1,43 @@
-pub mod Search
-pub mod Coverage
-pub from Coverage use Outcome
-pub from Search use First, Query, Choice
-from std.Bool use true, false, ◌||◌
-from std.Option use some
-from std.Path use refl, ◌∙◌, ◌≡◌
-from Rattle.cell.specs.Model use Key
-from Rattle.cell.specs.Interface use Within
-pub from Rattle.selection.specs.Predicates use Saved
-pub from Rattle.cell.specs.Provider use greedy_law, greedy_codec, greedy_view
-from Rattle.cell.specs.Provider use
-    SelectionData, dec_selection, dec_selection-info, to_selection, to_query,
-    make_use, within_region_bool, within_region_bool-iff, observed_select, observed_query
+pub mod Trace
+pub mod Decision
+from Trace use Fresh, preserved, start, body
+from Decision use Meaning, decision
+from Rattle.cell.specs.Model use ℕ, Key, Octets
+from Rattle.cell.specs.SessionBody use
+    SessionState, ValidState, Steps, Processed, step_preserves_valid
+from Rattle.cell.specs.SessionBody.Steps use nil, snoc
+from Rattle.cell.specs.SessionBody.Processed use empty_input, bad_header, empty_commands, completed, failed
 
-abbrev pub Aligned : Key → Key → Key → Type 0
-Aligned bytes raw env = (s : SelectionData) × (dec_selection bytes ≡ some s) ×
-    (s.request ≡ raw) × (s.query_data.env_bytes ≡ env)
+abbrev pub Reviewed : {s t : SessionState} {input rest frames : Key} → Steps s input t rest frames → Type 0
+Reviewed (nil _ _) = Unit {0}
+Reviewed (snoc prior step) = Reviewed prior × Meaning step
 
-pub saved : (bytes raw env : Key) → Aligned bytes raw env →
-    Saved greedy_law greedy_codec greedy_view raw bytes env
-saved bytes raw env (s, decoded, request, context) =
-    let info = dec_selection-info bytes s decoded in
-    let root = make_use s.root_member s.root_param in
-    let scope : (to_query s.query_data).scope root =
-        elim s.query_data.universal as (λ b.
-            b || within_region_bool s.query_data.scope root ≡ true →
-            elim b [ | true ↦ Unit | false ↦ Within s.query_data.scope root ]) [
-            | true ↦ λ _. tt
-            | false ↦ λ h. (within_region_bool-iff s.query_data.scope root).0 h
-        ] info.2 in
-    let query : greedy_codec.query raw ≡ some (to_query s.query_data) =
-        observed_query raw ∙ grind only (request, info.1) in
-    let choice : greedy_codec.select bytes ≡ some (to_selection s) =
-        observed_select bytes ∙ grind only decoded in
-    (s.snapshot, (grind only (decoded, request), rw (query, choice) (context, refl, scope)))
+abbrev pub Summary : {s t : SessionState} {input rest frames : Key} → Steps s input t rest frames → Type 0
+Summary {t} {rest} path = Octets rest × ValidState t × Fresh t × Reviewed path
+
+review : {s t : SessionState} {input rest frames : Key} → (path : Steps s input t rest frames) →
+    Octets input → ValidState s → Fresh s → Summary path
+review (nil _ _) bytes valid fresh = (bytes, valid, fresh, tt)
+review (snoc prior step) bytes valid fresh =
+    let last = review prior bytes valid fresh in
+    let current = preserved step last.0 last.2 in
+    (current.0, step_preserves_valid step last.1, current.1, (last.3, decision step last.1 last.2))
+
+abbrev pub Legal : {input output : Key} {code : ℕ} → Processed input output code → Type 0
+Legal (completed _ _ _ _ _ _ path) = Summary path
+Legal (failed _ _ _ _ _ _ _ _ path _) = Summary path
+Legal _ = Unit {0}
+
+abbrev pub Checked : Key → Key → ℕ → Type 0
+Checked input output code = (p : Processed input output code) × Legal p
+
+pub certify : {input output : Key} {code : ℕ} → Octets input → Processed input output code →
+    Checked input output code
+certify bytes p = (p, legal p bytes)
+  where
+    legal : {xs ys : Key} {n : ℕ} → (result : Processed xs ys n) → Octets xs → Legal result
+    legal empty_input _ = tt
+    legal (bad_header _ _ _) _ = tt
+    legal (empty_commands _ _) _ = tt
+    legal (completed _ _ _ _ h _ path) ok = review path (body ok h) tt start
+    legal (failed _ _ _ _ _ _ h _ path _) ok = review path (body ok h) tt start
