@@ -1,3 +1,4 @@
+use core::ops::ControlFlow::{Break, Continue};
 use crate::generate::Job;
 use crate::qwen::{Model, State};
 use crate::tables::Tables;
@@ -14,20 +15,21 @@ struct Reply {
 #[derive(Drop)]
 enum Phase {
     Reading(Vec<u8>),
-    Running(Job),
-    Writing(Reply),
+    Running(Job, State),
+    Writing(Reply, Option<State>),
 }
 
 #[total]
-fn writing(wire: Vec<u8>) -> Phase {
-    Phase::Writing(Reply { wire, sent: 0 })
+fn writing(wire: Vec<u8>, state: Option<State>) -> Phase
+    ensures { specs.slots result ≡ specs.count state }
+{
+    Phase::Writing(Reply { wire, sent: 0 }, state)
 }
 
 struct Peer {
     id: u64,
     created: u64,
     socket: Socket,
-    state: Option<State>,
     phase: Phase,
 }
 
@@ -40,69 +42,83 @@ pub struct Engine {
 
 impl Engine {
     #[total]
-    pub fn initialize(weights: Vec<u8>, tokens: Vec<u8>) -> Option<Self> {
+    pub fn initialize(weights: Vec<u8>, tokens: Vec<u8>) -> Option<Self>
+        ensures { elim result [ Some e ↦ length e.available ≡ 2 | None ↦ ⊤ ] }
+    {
         let tables = Tables::load(tokens)?;
         let model = Model::new(weights)?;
         let mut available = Vec::new();
-        for _ in 0..2 {
-            available.push(model.initialize()?);
-        }
+        available.push(model.initialize()?);
+        available.push(model.initialize()?);
         Some(Self { model, tables, available })
     }
 
     #[total]
-    fn admit(&mut self, slot: &mut Option<State>, bytes: &[u8]) -> Phase {
+    fn admit(&mut self, bytes: &[u8]) -> Phase
+        ensures { length self.new.available + specs.slots result ≡ length self.old.available }
+    {
         if let Some(request) = json::parse(bytes) {
             if let Some(job) = Job::prepare(&self.tables, request) {
                 let Some(state) = self.available.pop() else {
-                    return writing(response::error(429));
+                    return writing(response::error(429), None);
                 };
-                *slot = Some(state);
-                return Phase::Running(job);
+                return Phase::Running(job, state);
             }
         }
-        writing(response::error(400))
+        writing(response::error(400), None)
     }
 
-    fn tick(&mut self, peer: &mut Peer, chunk: usize) -> bool
+    fn tick(&mut self, mut peer: Peer, chunk: usize) -> (Peer, bool)
+        ensures route {
+            (result.0.socket ≡ peer.socket) × (result.0.id ≡ peer.id) ×
+            (result.0.created ≡ peer.created)
+        }
+        ensures ownership {
+            length self.new.available + specs.slots result.0.phase ≡
+            length self.old.available + specs.slots peer.phase
+        }
         always io { specs.Own specs.Permitted io.log }
     {
         let mut block = [0u8; 4096];
-        let Some(n) = peer.socket.read(&mut block) else { return false; };
-        match &mut peer.phase {
-            Phase::Reading(bytes) => {
-                if n == 0 { return true; }
+        let Some(n) = peer.socket.read(&mut block) else { return (peer, false); };
+        let mut keep = true;
+        peer.phase = match peer.phase {
+            Phase::Reading(mut bytes) => {
                 bytes.extend_from_bytes(&block[..n]);
-                let phase = match http::body(bytes) {
-                    Ok(None) => return true,
-                    Err(()) => writing(response::error(400)),
-                    Ok(Some(body)) => self.admit(&mut peer.state, body),
-                };
-                peer.phase = phase;
-            }
-            Phase::Running(job) => {
-                let Some(state) = &mut peer.state else { return false; };
-                if let Some(wire) = job.advance(&self.model, state, &self.tables, peer.id, peer.created) {
-                    peer.phase = writing(wire);
+                match http::body(&bytes) {
+                    Ok(None) => Phase::Reading(bytes),
+                    Err(()) => writing(response::error(400), None),
+                    Ok(Some(body)) => self.admit(body),
                 }
             }
-            Phase::Writing(reply) => {
-                return peer.socket.flush(&reply.wire, &mut reply.sent, chunk);
+            Phase::Running(job, mut state) => {
+                match job.advance(&self.model, &mut state, &self.tables, peer.id, peer.created) {
+                    Break(wire) => writing(wire, Some(state)),
+                    Continue(next) => Phase::Running(next, state),
+                }
             }
-        }
-        true
+            Phase::Writing(mut reply, state) => {
+                keep = peer.socket.flush(&reply.wire, &mut reply.sent, chunk);
+                Phase::Writing(reply, state)
+            }
+        };
+        (peer, keep)
     }
 
     fn finish(&mut self, peer: Peer)
+        ensures { length self.new.available ≡ length self.old.available + specs.slots peer.phase }
         always io { specs.Own specs.Permitted io.log }
     {
-        peer.socket.close();
-        if let Some(state) = peer.state {
-            self.available.push(state);
+        let Peer { socket, phase, .. } = peer;
+        socket.close();
+        match phase {
+            Phase::Running(_, state) | Phase::Writing(_, Some(state)) => self.available.push(state),
+            Phase::Reading(_) | Phase::Writing(_, None) => {}
         }
     }
 
     pub fn serve(mut self, port: u16, limit: u64, chunk: usize) -> bool
+        requires { length self.available ≡ 2 }
         always io { specs.Own specs.Permitted io.log }
     {
         if port == 0 || chunk == 0 || limit == 0 { return false; }
@@ -115,25 +131,26 @@ impl Engine {
                 match listener.accept() {
                     Ok(Some(socket)) => {
                         count += 1;
-                        peers.push(Peer { id: count, created: now(), socket, state: None,
+                        peers.push(Peer { id: count, created: now(), socket,
                             phase: Phase::Reading(Vec::new()) });
                     }
                     Ok(None) => {}
                     Err(()) => ok = false,
                 }
             }
-            let mut i = 0;
-            while i < peers.len() {
-                if self.tick(&mut peers[i], chunk) {
-                    i += 1;
+            if !peers.is_empty() {
+                let (peer, keep) = self.tick(peers.remove(0), chunk);
+                if keep {
+                    peers.push(peer);
                 } else {
-                    self.finish(peers.swap_remove(i));
+                    self.finish(peer);
                 }
             }
             rest();
         }
         peers.destroy_empty();
         listener.close();
-        ok && self.available.len() == 2
+        assert!(self.available.len() == 2);
+        ok
     }
 }

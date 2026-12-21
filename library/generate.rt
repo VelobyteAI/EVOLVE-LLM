@@ -1,8 +1,12 @@
+use core::ops::ControlFlow::{self, Break, Continue};
 use crate::chat::{Decoder, prompt};
 use crate::json::Request;
 use crate::qwen::{Model, State};
 use crate::tables::Tables;
 use crate::response;
+
+ghost { from Prim.Native.Nat use max };
+ghost { from Rattle.core.types use Break, Continue };
 
 #[derive(Drop)]
 pub struct Job {
@@ -10,13 +14,18 @@ pub struct Job {
     cursor: usize,
     prompt_len: usize,
     request: Request,
-    ghost causal: { cursor < length tokens × prompt_len ≤ length tokens },
     decoder: Decoder,
+    ghost causal: {
+        (0 < prompt_len) × (length tokens ≡ max prompt_len (cursor + 1)) ×
+        (length tokens < prompt_len + request.budget) × (prompt_len + request.budget ≤ 256)
+    },
 }
 
 impl Job {
     #[total]
-    pub fn prepare(t: &Tables, request: Request) -> Option<Self> {
+    pub fn prepare(t: &Tables, request: Request) -> Option<Self>
+        ensures { elim result [ Some j ↦ (j.cursor ≡ 0) × (j.request ≡ request) | None ↦ ⊤ ] }
+    {
         let tokens = prompt(t, &request.content)?;
         let prompt_len = tokens.len();
         if prompt_len == 0 || prompt_len > 256 || request.budget > 256 - prompt_len {
@@ -26,24 +35,32 @@ impl Job {
     }
 
     #[total]
-    pub fn advance(&mut self, model: &Model, state: &mut State, t: &Tables, id: u64, created: u64)
-        -> Option<Vec<u8>>
-        ensures { elim result [ Some _ ↦ ⊤ | None ↦ (self.new.cursor ≡ self.old.cursor + 1) × (self.new.cursor ≤ 256) ] }
+    pub fn advance(self, model: &Model, state: &mut State, t: &Tables, id: u64, created: u64)
+        -> ControlFlow<Vec<u8>, Self>
+        ensures {
+            elim result [ Break _ ↦ ⊤ | Continue j ↦ (j.cursor ≡ self.cursor + 1) ×
+            (j.request ≡ self.request) × (j.prompt_len ≡ self.prompt_len) ×
+            (take j.cursor j.tokens ≡ take j.cursor self.tokens) ]
+        }
     {
-        let prefill = self.cursor + 1 < self.prompt_len;
-        let Some(token) = model.advance(state, self.tokens[self.cursor], self.cursor, !prefill) else {
-            return Some(response::error(500));
+        let Self { mut tokens, cursor, prompt_len, request, mut decoder } = self;
+        let next = cursor + 1;
+        let sample = next >= prompt_len;
+        let Some(token) = model.advance(state, tokens[cursor], cursor, sample) else {
+            return Break(response::error(500));
         };
-        self.cursor += 1;
-        if prefill { return None; }
-        self.tokens.push(token);
-        let count = self.tokens.len() - self.prompt_len;
-        let last = count == self.request.budget;
-        let Some(stopped) = self.decoder.step(t, token, &self.request.stop, last) else {
-            return Some(response::error(500));
-        };
-        if !last && !stopped { return None; }
-        Some(response::success(id, created, self.request.stream, &self.decoder.text,
-            self.prompt_len, count, stopped))
+        if sample {
+            tokens.push(token);
+            let count = tokens.len() - prompt_len;
+            let last = count == request.budget;
+            let Some(stopped) = decoder.step(t, token, &request.stop, last) else {
+                return Break(response::error(500));
+            };
+            if last || stopped {
+                return Break(response::success(id, created, request.stream, &decoder.text,
+                    prompt_len, count, stopped));
+            }
+        }
+        Continue(Self { tokens, cursor: next, prompt_len, request, decoder })
     }
 }
