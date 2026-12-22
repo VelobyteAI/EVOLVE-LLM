@@ -33,13 +33,15 @@ record is in `Type 1`.
 | `programs/live` | A driver that serves standard input for the life of the process, over `selected_echo`. |
 | `programs/moving`, `programs/pace` | The same step by `&mut self` and by value, and their cost. |
 
-`EVOLVE_ROOT` is an export of EVOLVE and `RATTLE_SDK` the pinned toolchain. From the
-root of the repository, inside `agent-run`:
+`EVOLVE_ROOT` is an export of EVOLVE and `RATTLE_SDK` the pinned toolchain. In this
+directory, inside `agent-run`:
 
 ```sh
-examples/components/check
-examples/components/refusals/run
+./check
+refusals/run
 ```
+
+A copy made with `cp -RL` stands on its own.
 
 ## What EVOLVE needs
 
