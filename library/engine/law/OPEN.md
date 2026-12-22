@@ -38,7 +38,7 @@ Open questions:
 
 An engine may close a client whose request is still incomplete, once the clock has been read after the client's first bytes (`Served.expire`, `Overdue`). How long to wait is the engine's choice, and nothing obliges it to close such a client at all. The client gets no reply, only the close. A component never hears of a client that has sent nothing, so the connector must time those out.
 
-The first engine in `framework/first` doesn't use this permission yet: a client that stops halfway holds its place until it leaves.
+The first engine doesn't use this permission yet: a client that stops halfway holds its place until it leaves.
 
 ## Refusing for lack of room
 
@@ -68,3 +68,9 @@ It also needs that the trace is `Orderly` and `Honest`, which `Serves` and the s
 ## One call at a time
 
 The first engine's `Place` reads an answer as the answer to the only operation that waits. An engine with several calls in flight needs a place that finds the operation by its ticket. `Asks` already names sequences by the desk, so only `Answers` would change.
+
+## What EVOLVE cannot say yet
+
+The contract that EVOLVE selects by speaks of models whose `legal` and `fault` are functions to `Bool` ([`Model`](../serving/specs/Lib.antt)). The law allows any predicate, but a statement about all of those is in `Type 1`, and a `Prop` of EVOLVE is in `Type 0`.
+
+A front and a back are joined by the one letter format of `packing`. `split_serves` holds for any `Private`, but EVOLVE does not find a value that only the premises mention, so another format needs a joining package of its own.

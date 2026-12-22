@@ -19,6 +19,8 @@ clients ── connect ── the selected engine ── connect ── calling 
 
 At every system call, the worker's log is explained by a run of some component that `Serves` the dialect it opened, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
 
+The component may be a different one at each moment, as far as the claim says. For a finite run that makes no difference: [`grown`](../connect/specs/Growing.antt) shows that what explains the run's last moment explains every earlier one.
+
 [`Serves`](../../library/engine/serving/specs/Lib.antt) speaks of every model that accepts any history of valid tokens that fits the context. A model says what it accepts by a function to `Bool`, since EVOLVE's statements are in `Type 0`. An answer of the wrong shape, or with a token outside the vocabulary, counts as a failure that passes, and is asked for again. That every client gets an end also rests on `Patience`: the model does not let the same text go for ever.
 
 The four functions of the callable's host are axioms. They say only that the functions return.
@@ -30,13 +32,13 @@ git submodule update --init evolve
 SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build
 ```
 
-It needs the same toolchain and tokenizer inputs as [the present worker's build](../tools/check-engine), but not its EVOLVE: the submodule is the only statement of the version used here. The result has the same files as the present worker's, so `serve` and `measure` run it. `EVOLVE_HOME` keeps what was proved for the next build.
+`RATTLE_SDK` is the toolchain, `RATTLE_LAYOUTS` the output of [`layouts`](../tools/layouts), `ASSET_PYTHON` a Python with the Unicode version of the tokenizer and `RUN_RESULTS_DIR` an empty directory for the result. The submodule is the only statement of the EVOLVE version used here. The result has the same files as the present worker's, so `serve` and `measure` run it. `EVOLVE_HOME` keeps what was proved for the next build.
 
 With arguments, `build` passes them to EVOLVE with the same libraries:
 
 ```bash
 framework/first/build admit NAME
-framework/first/build ask -p "$PWD/framework/first/problem" candidates 2
+framework/first/build ask -p "$PWD/framework/first/problem" candidates 3
 ```
 
-`candidates 2` lists every engine that two halves of the library can make, each as a complete log. To build another one, put its log in place of [`log`](log), or name the file in `SELECTION`.
+`candidates 3` lists every engine that two halves of the library can make, each as a complete log. To build another one, put its log in place of [`log`](log), or name the file in `SELECTION`.
