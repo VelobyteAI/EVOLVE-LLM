@@ -32,7 +32,7 @@ def emit(profile, payload, directory):
         if type(n) is not int or not 0 <= n < 2**32 - 1:
             raise ValueError("invalid model parameter")
     if not (1 <= fields["default_tokens"] <= fields["output_limit"] < fields["context_limit"] and
-            16 <= fields["output_limit"] <= 999):
+            16 <= fields["output_limit"] <= 2**24):
         raise ValueError("unsupported generation limits")
     if not 1 <= fields["capacity"] <= fields["connections"] <= 4096:
         raise ValueError("unsupported admission limits")
