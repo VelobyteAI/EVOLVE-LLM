@@ -13,13 +13,14 @@ from Rattle.law.specs.Component.Lawful use begin, next
 from Rattle.law.specs.Conversation use Hall, Place, Honest
 from Rattle.law.specs.Endpoint use Phase, Terminal, Law
 from Rattle.law.specs.Endpoint.Phase use fresh, serving, completed, cancelled
-from Rattle.law.specs.Engine use Port, Closes, written
+from Rattle.law.specs.Engine use Port, Closes, written, collect, message
 from Rattle.law.specs.Ports use last_ports
+from Rattle.law.specs.Snoc use collect_append
 from Rattle.law.specs.Serving use Serves, Faithful, Owed
-from Rattle.law.specs.Turns use Evidence, Served, Turn, About, mark, reads
+from Rattle.law.specs.Turns use Evidence, Served, Turn, About, Overdue, mark, reads
 from Rattle.law.specs.Choice use along
 from Rattle.law.specs.Turns use Apart as Elsewhere
-from Rattle.law.specs.Turns.Served use start, skip, turn
+from Rattle.law.specs.Turns.Served use start, skip, turn, expire
 from Rattle.law.specs.Work use Order, Reply
 from Rattle.law.specs.Work use Desk as Book
 from RattleDenotation.Platform use Exchange
@@ -27,6 +28,7 @@ from RattleGuarantees.Calls use count
 from RattleIntegers.Integer use pos
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
 from native.Bool use eqb, eqb-eq-true_iff
+from native.List use length, length-append
 from std.Bool use Bool, cond, true, false
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
 from std.Logic use ◌⊎◌, inl, inr
@@ -129,6 +131,62 @@ stage_now j t x s is = ap (λ v. v.0) (notes_append j t [ x ] (Stage.Quiet, []))
 marks : (i j : ℕ) → i ≡ j → (k : Mark) (s : Stage) → cond (eqb i j) (after k s) s ≡ after k s
 marks i j is k s = ap (λ b. cond b (after k s) s) ((eqb-eq-true_iff i j).1 is)
 
+always_known : (k : Mark) (s : Stage) → Known s → Known (after k s)
+always_known _ Stage.Quiet no_way = absurd no_way
+always_known Mark.Wake Stage.Open _ = tt
+always_known Mark.Lose Stage.Open _ = tt
+always_known Mark.Finish Stage.Open _ = tt
+always_known Mark.Wake Stage.Ending _ = tt
+always_known Mark.Lose Stage.Ending _ = tt
+always_known Mark.Finish Stage.Ending _ = tt
+always_known Mark.Wake Stage.Lost _ = tt
+always_known Mark.Lose Stage.Lost _ = tt
+always_known Mark.Finish Stage.Lost _ = tt
+
+if_marked : (b : Bool) (k : Mark) (s : Stage) → Known s → Known (cond b (after k s) s)
+if_marked true k s ok = always_known k s ok
+if_marked false k s ok = ok
+
+still_known : (j : ℕ) (x : Item (Port ℕ)) (v : Voice) → Known v.0 → Known (note j x v).0
+still_known j (took (heard (inl i) _)) v ok = if_marked (eqb i j) Mark.Wake v.0 ok
+still_known j (took (ended (inl i))) v ok = if_marked (eqb i j) Mark.Lose v.0 ok
+still_known j (gave (finish (inl i))) v ok = if_marked (eqb i j) Mark.Finish v.0 ok
+still_known j (gave (say (inl _) _)) v ok = ok
+still_known j (took (heard (inr _) _)) v ok = ok
+still_known j (took (ended (inr _))) v ok = ok
+still_known j (took (idle _)) v ok = ok
+still_known j (gave (say (inr _) _)) v ok = ok
+still_known j (gave (finish (inr _))) v ok = ok
+
+wakes_any : (s : Stage) → Known (after Mark.Wake s)
+wakes_any Stage.Quiet = tt
+wakes_any Stage.Open = tt
+wakes_any Stage.Ending = tt
+wakes_any Stage.Lost = tt
+
+heard_of : (j : ℕ) (t : Talk) (v : Voice) → Known v.0 ⊎ (0 < length (collect (message j) t)) → Known (notes j t v).0
+heard_of j [] v (inl ok) = ok
+heard_of j [] v (inr wrong) = absurd (omega only wrong)
+heard_of j (x ∷ t) v (inl ok) = heard_of j t (note j x v) (inl (still_known j x v ok))
+heard_of j (took (heard (inl i) m) ∷ t) v (inr some_bytes) = heard_of j t (note j (took (heard (inl i) m)) v) (go (eqb i j) some_bytes)
+  where
+    go : (b : Bool) → 0 < length (cond b m [] ++ collect (message j) t) → Known (cond b (after Mark.Wake v.0) v.0) ⊎ (0 < length (collect (message j) t))
+    go true _ = inl (wakes_any v.0)
+    go false more = inr more
+heard_of j (took (ended (inl i)) ∷ t) v (inr more) = heard_of j t (note j (took (ended (inl i))) v) (inr more)
+heard_of j (gave (say (inl i) m) ∷ t) v (inr more) = heard_of j t (note j (gave (say (inl i) m)) v) (inr more)
+heard_of j (gave (finish (inl i)) ∷ t) v (inr more) = heard_of j t (note j (gave (finish (inl i))) v) (inr more)
+heard_of j (took (heard (inr _) _) ∷ t) v (inr more) = heard_of j t v (inr more)
+heard_of j (took (ended (inr _)) ∷ t) v (inr more) = heard_of j t v (inr more)
+heard_of j (took (idle _) ∷ t) v (inr more) = heard_of j t v (inr more)
+heard_of j (gave (say (inr _) _) ∷ t) v (inr more) = heard_of j t v (inr more)
+heard_of j (gave (finish (inr _)) ∷ t) v (inr more) = heard_of j t v (inr more)
+
+overdue_known : (j : ℕ) (t : Talk) → Overdue t j → Known (voice j t).0
+overdue_known j t (before, rest, now, is, some_bytes) = heard_of j t (Stage.Quiet, []) (inr
+    (let size = ap (λ t. length (collect (message j) t)) is ∙ ap length (collect_append (message j) before (took (idle now) ∷ rest)) ∙
+        length-append (collect (message j) before) (collect (message j) (took (idle now) ∷ rest)) in omega only (size, some_bytes)))
+
 mod _ (hall : Hall) (e : Evidence ℕ) where
   stays_fresh : {t : Talk} {ph : ℕ → Phase} {q : Phase} (j : ℕ) (a : Act (Port ℕ)) → Turn hall e t ph j (gave a) q → ph j ≡ fresh → q ≡ fresh
   stays_fresh {t = t} {ph = ph} {q} j a r is = by a (ph j) is r.law
@@ -182,6 +240,16 @@ mod _ (hall : Hall) (e : Evidence ℕ) where
       by : ((k : ℕ) → Client k (ph k) t) → (b : Bool) → eqb i j ≡ b → Client j (cond b q (ph j)) (t ++ [ x ])
       by before true eq = subst (λ k. Client k q (t ++ [ x ])) ((eqb-eq-true_iff i j).0 eq) (this {t = t} {ph = ph} i x is r all (before i))
       by before false eq = left_alone j (ph j) t x (another i j x is (λ same_one. cc (sym eq ∙ (eqb-eq-true_iff i j).1 same_one))) (before j)
+  clients (expire {t = t} {ph = ph} s i _ _ late) all j = by (λ k. clients s (every_back t [ gave (finish (inl i)) ] all) k) (eqb i j) refl
+    where
+      ended_now : Client i cancelled (t ++ [ gave (finish (inl i)) ])
+      ended_now =
+          let now = stage_now i t (gave (finish (inl i))) _ (marks i i refl Mark.Finish (voice i t).0) in
+          let ends : Over (voice i (t ++ [ gave (finish (inl i)) ])).0 = subst Over (sym now) (done (voice i t).0 (overdue_known i t late)) in
+          record { met = inr (known _ ends); over = λ _. ends }
+      by : ((k : ℕ) → Client k (ph k) t) → (b : Bool) → eqb i j ≡ b → Client j (cond b cancelled (ph j)) (t ++ [ gave (finish (inl i)) ])
+      by before true eq = subst (λ k. Client k cancelled (t ++ [ gave (finish (inl i)) ])) ((eqb-eq-true_iff i j).0 eq) ended_now
+      by before false eq = left_alone j (ph j) t (gave (finish (inl i))) (another i j (gave (finish (inl i))) refl (λ same_one. cc (sym eq ∙ (eqb-eq-true_iff i j).1 same_one))) (before j)
 
   pub silent_after : {t : Talk} {ph : ℕ → Phase} → Served hall e t ph → Every Due t → (j : ℕ) → Closes j t →
       ((m : Bytes) → Due t (heard (inl j) m) → ⊥) × (Due t (ended (inl j)) → ⊥)
