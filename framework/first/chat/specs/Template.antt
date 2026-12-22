@@ -1,0 +1,110 @@
+from Rattle.tokens.types use tables-Table as Table
+from Rattle.chat.types use Template
+from Rattle.chat.specs.Format use before, lead, after, first, follows, stripped
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from native.List use length, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from Rattle.json.types use Role, Message
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, sym, subst
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.strings.specs.Match use At, First, find
+from Rattle.tokens.specs.Tokens use Token, Readable
+from Rattle.tokens.specs.Text use Tokenized, Invalid
+
+abbrev pub Marker : Table → ℕ → Type 0
+Marker table id = (table.layout.ordinary ≤ id) × (id < table.layout.count)
+
+abbrev pub CleanAt : Table → Bytes → ℕ → Type 0
+CleanAt table content id = (piece : Bytes) × Token table id piece × First content piece none
+
+abbrev pub Clean : Table → Bytes → ℕ → Type 0
+Clean table content next = (id : ℕ) → table.layout.ordinary ≤ id → id < next → CleanAt table content id
+
+abbrev pub UnreadableMarker : Table → Type 0
+UnreadableMarker table = (id : ℕ) × Marker table id × ¬ (Readable table id)
+
+abbrev pub LiteralMarker : Table → Bytes → Type 0
+LiteralMarker table content =
+    (id : ℕ) × Marker table id × (piece : Bytes) × Token table id piece × (i : ℕ) × At content piece i
+
+abbrev pub Blocked : Table → Bytes → Type 0
+Blocked table content = UnreadableMarker table ⊎ LiteralMarker table content
+
+abbrev pub asks : Role → Bool
+asks Role.User = true
+asks Role.System = false
+asks Role.Assistant = false
+
+pub clean_empty : {table : Table} {content : Bytes} → Clean table content table.layout.ordinary
+clean_empty _ lo hi = absurd omega
+
+pub clean_extend : {table : Table} {content piece : Bytes} {next : ℕ} →
+    Clean table content next → Token table next piece → First content piece none →
+    Clean table content (next + 1)
+clean_extend {table} {content} {piece} {next} before tok clear id lo hi =
+    let decide : (id < next) ⊎ (id ≡ next) = grind only hi in
+    elim decide [
+      | inl lt ↦ before id lo lt
+      | inr eq ↦ subst (CleanAt table content) (sym eq) (piece, tok, clear)
+    ]
+
+mod _ (form : Template) where
+  abbrev pub stripped_front : Bytes → Bytes
+  stripped_front [] = []
+  stripped_front (b ∷ rest) = cond (stripped form b) (stripped_front rest) (b ∷ rest)
+
+  abbrev pub beyond : ℕ → Bytes → Bytes
+  beyond zero source = source
+  beyond (suc n) source = elim (find source form.end) [
+    | none ↦ source
+    | some i ↦ beyond n (drop (i + length form.end) source)
+  ]
+
+  abbrev pub answer : Bytes → Bytes
+  answer source = elim (find source form.end) [
+    | none ↦ source
+    | some i ↦ stripped_front (beyond (length source) (drop (i + length form.end) source))
+  ]
+
+  abbrev pub shown : Role → Bytes → Bytes
+  shown Role.Assistant content = answer content
+  shown Role.System content = content
+  shown Role.User content = content
+
+  abbrev pub text : Message → Bytes
+  text m = shown m.role m.content
+
+  abbrev pub Utterance : Table → Message → Bytes → Type 0
+  Utterance table m ids = Clean table (text m) table.layout.count ×
+      (inner : Bytes) × Tokenized table (lead form m.role ++ text m) inner ×
+      (ids ≡ (before form m.role ++ inner) ++ after form m.role)
+
+  abbrev pub Unspoken : Table → Message → Type 0
+  Unspoken table m = Blocked table (text m) ⊎ Invalid table (lead form m.role ++ text m)
+
+  abbrev pub Utterances : Table → List Message → Bytes → Type 0
+  Utterances _ [] ids = ids ≡ []
+  Utterances table (m ∷ ms) ids = (one rest : Bytes) × Utterance table m one × Utterances table ms rest × (ids ≡ one ++ rest)
+
+  abbrev pub Silent : Table → List Message → Type 0
+  Silent _ [] = ⊥
+  Silent table (m ∷ ms) = Unspoken table m ⊎ Silent table ms
+
+  abbrev pub ordered : Role → List Message → Bool
+  ordered last [] = asks last
+  ordered last (m ∷ ms) = follows form last m.role && ordered m.role ms
+
+  abbrev pub conversation : List Message → Bool
+  conversation [] = false
+  conversation (m ∷ ms) = first form m.role && ordered m.role ms
+
+  abbrev pub arrange : Bytes → Bytes
+  arrange turns = (form.opening ++ turns) ++ form.closing
+
+  abbrev pub Prompt : Table → List Message → Option Bytes → Type 0
+  Prompt table ms (some ids) =
+      (conversation ms ≡ true) × (turns : Bytes) × Utterances table ms turns × (ids ≡ arrange turns)
+  Prompt table ms none = (conversation ms ≡ false) ⊎ Silent table ms
