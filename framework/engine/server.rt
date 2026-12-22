@@ -1,6 +1,7 @@
 use core::ops::ControlFlow::{Break, Continue};
 use crate::binding;
 use crate::generate::Job;
+use crate::http::Body;
 use crate::lookahead::Desk;
 use crate::provider::{Model, State};
 use crate::tables::Tables;
@@ -40,6 +41,8 @@ struct Peer {
     created: u64,
     socket: Socket,
     phase: Phase,
+    need: usize,
+    ghost patient: { specs.Patient phase need },
     ghost voice: { specs.Voiced id created phase },
 }
 
@@ -67,7 +70,7 @@ fn arrive(listener: &Socket, count: &mut u64, limit: u64, ok: bool, peers: &mut 
     let Ok(maybe) = listener.accept() else { return false; };
     let Some(socket) = maybe else { return true; };
     *count += 1;
-    peers.push(Peer { id: *count, created: now(), socket, phase: Phase::Reading(Vec::new()) });
+    peers.push(Peer { id: *count, created: now(), socket, phase: Phase::Reading(Vec::new()), need: 0 });
     true
 }
 
@@ -122,20 +125,23 @@ impl Engine {
     }
 
     #[total]
-    fn ingest(&mut self, bytes: Vec<u8>) -> Phase
-        ensures { (n : ℕ) → specs.Input self.old.tables.bytes bytes (length self.old.available) n result }
+    fn ingest(&mut self, bytes: Vec<u8>, need: usize) -> (Phase, usize)
+        requires { specs.Waits bytes need }
+        ensures { (n : ℕ) → specs.Input self.old.tables.bytes bytes (length self.old.available) n result.0 }
+        ensures patient { specs.Patient result.0 result.1 }
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
-        ensures voice { (id created : ℕ) → specs.Voiced id created result }
+        ensures voice { (id created : ℕ) → specs.Voiced id created result.0 }
         ensures ownership {
-            (f : ℕ → ℕ) → specs.pool f self.new.available + specs.weight f result ≡ specs.pool f self.old.available
+            (f : ℕ → ℕ) → specs.pool f self.new.available + specs.weight f result.0 ≡ specs.pool f self.old.available
         }
     {
+        if bytes.len() < need { return (Phase::Reading(bytes), need); }
         match http::body(&bytes) {
-            Ok(None) => Phase::Reading(bytes),
-            Err(()) => writing(response::error(400), None),
-            Ok(Some(body)) => {
+            Ok(Body::Wait(more)) => (Phase::Reading(bytes), more),
+            Err(()) => (writing(response::error(400), None), 0),
+            Ok(Body::Whole(body)) => {
                 let job = self.interpret(body);
-                self.admit(job)
+                (self.admit(job), 0)
             }
         }
     }
@@ -196,7 +202,9 @@ impl Engine {
                     Phase::Reading(bytes)
                 } else {
                     bytes.extend_from_bytes(&block[..n]);
-                    self.ingest(bytes)
+                    let (next, need) = self.ingest(bytes, peer.need);
+                    peer.need = need;
+                    next
                 }
             }
             Phase::Running(work) => {

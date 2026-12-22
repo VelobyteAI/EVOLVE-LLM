@@ -150,26 +150,29 @@ fn headers(mut lines: &[u8]) -> Option<usize>
     if head.present { head.size } else { None }
 }
 
+pub enum Body<'a> {
+    Whole(&'a [u8]),
+    Wait(usize),
+}
+
 #[total]
-pub fn body(bytes: &[u8]) -> Result<Option<&[u8]>, ()>
-    ensures exact {
-        elim result [
-            | Ok part ↦ elim part [ Some b ↦ specs.Framed bytes.now b.now | None ↦ specs.Partial bytes.now ]
-            | Err _ ↦ specs.Refused bytes.now
-        ]
-    }
+pub fn body(bytes: &[u8]) -> Result<Body<'_>, ()>
     ensures {
         elim result [
-            | Ok part ↦ elim part [ Some _ ↦ ⊤ | None ↦ length bytes.now < 8192 + specs.request_limit ]
-            | Err _ ↦ ⊤
+            | Ok (types.http-Body.Whole b) ↦ specs.Framed bytes.now b.now
+            | Ok (types.http-Body.Wait need) ↦ specs.Partial bytes.now × specs.Waits bytes.now need
+            | Err _ ↦ specs.Refused bytes.now
         ]
     }
 {
     let Some(mark) = find(bytes, b"\r\n\r\n") else {
-        return if bytes.len() >= 8192 { Err(()) } else { Ok(None) };
+        return if bytes.len() >= 8192 { Err(()) } else { Ok(Body::Wait(0)) };
     };
     let start = mark + 4;
     if start > 8192 { return Err(()); }
     let Some(size) = headers(&bytes[..mark + 2]) else { return Err(()); };
-    Ok(bytes[start..].get(..size))
+    match bytes[start..].get(..size) {
+        Some(part) => Ok(Body::Whole(part)),
+        None => Ok(Body::Wait(start + size)),
+    }
 }
