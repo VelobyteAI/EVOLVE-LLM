@@ -43,3 +43,18 @@ The first engine in `framework/first` doesn't use this permission yet: a client 
 ## Refusing for lack of room
 
 `Served` lets an engine refuse a request when `Hall.capacity` others are being served. The first engine never refuses: it queues every question that it can read.
+
+## From answered messages to prompt models
+
+`Prompt` speaks of operations and a connector of messages. `Ticketed` closes the gap: a place says which ticket a message and its operations have, and that an answer settles every operation with its ticket. Then `prompt_when_answered` gives `Prompt` from `Replied`:
+
+```text
+Replied t: for every n and every message m said to a model k in t n, some later t l continues from that message
+           and holds, after it, an answer from k with m's ticket or the end of k.
+```
+
+It also needs that the trace is `Orderly` and `Honest`, which `Serves` and the site already give, and that no two runs explain one trace differently (`Plain`). The first engine's place has all of this in `prompt_here`, so for that engine a connector has only `Replied` left. That still rests on the callable: nothing makes it answer.
+
+## One call at a time
+
+The first engine's `Place` reads an answer as the answer to the only operation that waits. An engine with several calls in flight needs a place that finds the operation by its ticket. `Asks` already names sequences by the desk, so only `Answers` would change.
