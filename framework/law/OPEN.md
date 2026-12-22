@@ -26,7 +26,7 @@ A letter can claim that a token follows (`follows`), that every trusted model is
 
 ## The prefix store
 
-`Stores` is a contract with no implementation yet. A scheduler gives the store whole texts and tickets, never an operation or a model. The store may say how much of a text it holds, but that is a measure and not a claim: nothing true follows from it, and it may be wrong a moment later. Its tokens and failures carry the claims of `Streams`.
+The back of the first engine meets `Stores`, but it never measures: it answers questions and honours releases. A scheduler gives the store whole texts and tickets, never an operation or a model. The store may say how much of a text it holds, but that is a measure and not a claim: nothing true follows from it, and it may be wrong a moment later. Its tokens and failures carry the claims of `Streams`.
 
 Open questions:
 
