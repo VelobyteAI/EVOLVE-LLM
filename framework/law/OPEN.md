@@ -18,4 +18,18 @@ That compares whole families of runs, so it would be a second promise beside `Se
 
 ## What a part may say about a failure
 
-A letter can claim that a token follows, or that every trusted model is lost. It cannot yet claim that one question failed, so a back whose model refuses a single call has nothing true to say.
+A letter can claim that a token follows (`follows`), that every trusted model is lost (`silent`), or that one question failed (`broke`). A back that says `broke` must show a call that was unanswered after the question came and that failed later, on the text the claim names. The client is then excused only at the position the claim names. `Told_broken` is that excuse.
+
+## What a planner may do
+
+`typing_serves` holds for every `Planner`: at each call it may resume any answered operation whose text begins the text wanted, and may ask for any number of tokens up to those still owed. `longest` with `drafts` is one choice, there to show that the type has members that share. The front cannot see which planner runs. Four things are not in the example: calling for more tokens than are owed, several calls at once for one question, forgetting operations, and sampling settings other than the empty ones.
+
+## The prefix store
+
+`Stores` is a contract with no implementation yet. A scheduler gives the store whole texts and tickets, never an operation or a model. The store may say how much of a text it holds, but that is a measure and not a claim: nothing true follows from it, and it may be wrong a moment later. Its tokens and failures carry the claims of `Streams`.
+
+Open questions:
+
+* A scheduler cannot choose between two copies on two models, since the contract hides that there are two.
+* A scheduler cannot ask for a text to be kept. A request to keep would bind the store to a policy, or promise nothing.
+* A measure is bounded by the length of the text and by nothing else, so a store that always answers 0 meets the contract.
