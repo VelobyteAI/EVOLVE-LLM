@@ -8,11 +8,22 @@
 
 `engine` holds any other field of vLLM's `EngineArgs`. `budget` is the most tokens in one forward pass.
 
+For workers that verify `K` drafted guesses per step (for example `K = 4`), pass `speculative_config` and a prefill/mixed graph ceiling in `engine` so uniform `1 + K`-token verification batches hit `FULL` CUDA graphs (and medium prefills or mixed batches stay on piecewise graphs rather than falling back to eager mode):
+
+```json
+"engine": {
+  "compilation_config": {"max_prefill_cudagraph_capture_tokens": 128},
+  "speculative_config": {"method": "ngram", "num_speculative_tokens": 4, "prompt_lookup_min": 1, "prompt_lookup_max": 1}
+}
+```
+
+Leave `speculative_config` unset for undrafted workers so `1`-token decode keeps `FULL` CUDA graphs (a static `num_speculative_tokens > 0` captures `FULL` decode graphs only for `1 + K` tokens).
+
 ## How it runs
 
-It builds vLLM's `EngineCore`, which loads the model, sizes the cache and compiles, and then never uses its scheduler. Every step hands the executor a `SchedulerOutput` in which each entry is a new request whose first `keep` tokens are already computed. Each sequence owns a fixed range of cache blocks, so a kept history stays resident without vLLM's prefix cache, and a fork uses vLLM's own block copies.
+It builds vLLM's `EngineCore`, which loads the model, sizes the cache and compiles, and then never uses its scheduler. Each sequence owns a fixed range of cache blocks, so a kept history stays resident without vLLM's prefix cache, and a fork uses vLLM's own block copies. Sequences whose history matches or rolls back within their resident tokens stay in vLLM's worker state and update incrementally via `CachedRequestData` and staged token writes; fresh starts, fork targets and diverged histories recreate their `NewRequestData`.
 
-A function sent to the workers runs the forward pass and takes the hidden states before vLLM samples. If every entry wants only its last answer, it computes logits at the positions vLLM itself chose for sampling, one per request. vLLM gives more than one only for tokens it drafted itself, so otherwise the function selects the wanted positions from the same hidden states.
+A function sent to the workers runs the forward pass and takes the hidden states before vLLM samples. When `num_speculative_tokens` covers a row's extra answers (`1 < want <= len(tokens)`), `forward` passes those trailing tokens in `scheduled_spec_decode_tokens` so vLLM treats uniform extensions as decode-graph eligible and computes `batch.logits_indices` on the GPU. Otherwise, if any row wants more positions than vLLM selected, the function selects the wanted positions from the same hidden states.
 
 | Mode | vLLM's choice |
 | --- | --- |
@@ -25,7 +36,7 @@ It refuses to open with a model that has more than one kind of cache or a window
 
 ## What to expect
 
-Sending the whole history with every entry costs time on the host that grows with its length. vLLM's scheduler avoids that with incremental requests. Batches change the arithmetic, as they do in vLLM itself.
+Resident sequences update only their new tokens rather than resending the whole history on every step, and drafted verification batches hit captured graphs (piecewise by default, or `FULL` when `drafts` matches the worker's guess count). Batches change the arithmetic, as they do in vLLM itself.
 
 ## SGLang
 
