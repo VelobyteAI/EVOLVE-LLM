@@ -102,6 +102,8 @@ def recomputed(model, limits):
 
 def open(config, limits, budget):
     torch.set_num_threads(config.get("threads", torch.get_num_threads()))
+    if "share" in config:
+        torch.cuda.set_per_process_memory_fraction(config["share"], config["device"])
     settings = dict(revision=config.get("revision", "main"), dtype=config["dtype"], device_map=config["device"])
     model = AutoModelForCausalLM.from_pretrained(config["model"], attn_implementation="sdpa", **settings).eval()
     shape = model.config.get_text_config()

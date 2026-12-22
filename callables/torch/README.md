@@ -9,6 +9,7 @@
 | `dtype` | Such as `float32` or `bfloat16` |
 | `device` | Such as `cpu`, `cuda:0` or `auto` |
 | `threads` | CPU threads, optional |
+| `share` | The largest part of the device's memory that PyTorch may allocate, such as `0.33`, optional. It does not count what the driver itself needs. |
 | `cache` | `false` recomputes the whole history on every call, for models that the cache cannot serve |
 
 The vocabulary limit must equal the width of the model's logits. For Qwen3-0.6B that is 151936, which is more than its tokenizer has.
