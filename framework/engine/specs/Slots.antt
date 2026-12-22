@@ -1,0 +1,130 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.law.specs.Callable use Use, Ticket, Action, Move
+from Rattle.law.specs.Callable.Use use free, held, pending
+from Rattle.law.specs.Callable.Action use acquire, release, idle, submit
+from Rattle.offline.types use server-Peer as Peer, server-Phase as Phase
+from Rattle.offline.specs.Ownership use lease, mark, one, Exclusive, append, queued, held as total, weight
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr, ◌↔◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+
+abbrev pub number : Bool → ℕ
+number false = 0
+number true = 1
+
+abbrev pub ticket : ℕ → Ticket
+ticket id = record { client = id; generation = 0; operation = 0 }
+
+abbrev pub holds : Option Bool → ℕ → Bool
+holds none _ = false
+holds (some b) r = eqb r (number b)
+
+abbrev pub owner : List Peer → ℕ → Use
+owner [] _ = free
+owner (p ∷ ps) r = cond (holds (lease p.phase) r) (held (ticket p.id)) (owner ps r)
+
+abbrev pub vacant : Use → Bool
+vacant free = true
+vacant _ = false
+
+abbrev pub room : (ℕ → Use) → Bool
+room slots = vacant (slots 0) || vacant (slots 1)
+
+abbrev pub change : Use → Use → Action
+change free (held t) = acquire t
+change (held t) free = release t
+change _ _ = idle
+
+pub vacancy : (slots : ℕ → Use) → (room slots ≡ true) ↔ ((r : ℕ) × r < 2 × (slots r ≡ free))
+vacancy slots = (forward (slots 0) (slots 1) refl refl, backward)
+  where
+    forward : (a b : Use) → slots 0 ≡ a → slots 1 ≡ b → (vacant a || vacant b) ≡ true →
+        (r : ℕ) × r < 2 × (slots r ≡ free)
+    forward free _ first _ _ = (0, omega, first)
+    forward (held _) free _ second _ = (1, omega, second)
+    forward (pending _) free _ second _ = (1, omega, second)
+    forward (held _) (held _) _ _ clash = absurd (grind only clash)
+    forward (held _) (pending _) _ _ clash = absurd (grind only clash)
+    forward (pending _) (held _) _ _ clash = absurd (grind only clash)
+    forward (pending _) (pending _) _ _ clash = absurd (grind only clash)
+    either : (a : Bool) → (a || true) ≡ true
+    either true = refl
+    either false = refl
+    backward : (r : ℕ) × r < 2 × (slots r ≡ free) → room slots ≡ true
+    backward (zero, _, eq) = rw eq refl
+    backward (suc zero, _, eq) = rw eq (either (vacant (slots 0)))
+    backward (suc (suc _), impossible, _) = absurd (omega only impossible)
+
+halves : (x : Option Bool) (p : Peer) → lease p.phase ≡ x →
+    weight (mark false) p.phase + weight (mark true) p.phase ≡ weight (λ _. 1) p.phase
+halves none p eq = rw eq refl
+halves (some false) p eq = rw eq refl
+halves (some true) p eq = rw eq refl
+
+split : (ps : List Peer) → total (mark false) ps + total (mark true) ps ≡ queued ps
+split [] = refl
+split (p ∷ ps) = omega only (halves (lease p.phase) p refl, split ps)
+
+counted : (b : Bool) (ps : List Peer) → vacant (owner ps (number b)) ≡ eqb (total (mark b) ps) 0
+counted false [] = refl
+counted true [] = refl
+counted b (p ∷ ps) = go b (lease p.phase) refl (counted b ps)
+  where
+    go : (b : Bool) (x : Option Bool) → lease p.phase ≡ x →
+        vacant (owner ps (number b)) ≡ eqb (total (mark b) ps) 0 →
+        vacant (owner (p ∷ ps) (number b)) ≡ eqb (total (mark b) (p ∷ ps)) 0
+    go false none eq rest = rw eq (grind only rest)
+    go true none eq rest = rw eq (grind only rest)
+    go false (some false) eq rest = rw eq grind
+    go false (some true) eq rest = rw eq (grind only rest)
+    go true (some false) eq rest = rw eq (grind only rest)
+    go true (some true) eq rest = rw eq grind
+
+pub capacity : (ps : List Peer) (n : ℕ) → Exclusive ps → n + queued ps ≡ 2 →
+    ltb 0 n ≡ room (owner ps)
+capacity ps n only_one count =
+    let a = total (mark false) ps in
+    let b = total (mark true) ps in
+    let first : a ≤ 1 = only_one (mark false) in
+    let second : b ≤ 1 = only_one (mark true) in
+    let sum : a + b ≡ queued ps = split ps in
+    rw (counted false ps, counted true ps) (grind only (first, second, sum, count))
+
+pub joined : (ps qs : List Peer) (r : ℕ) →
+    owner (ps ++ qs) r ≡ cond (vacant (owner ps r)) (owner qs r) (owner ps r)
+joined [] qs r = refl
+joined (p ∷ ps) qs r = go (holds (lease p.phase) r) refl (joined ps qs r)
+  where
+    go : (b : Bool) → holds (lease p.phase) r ≡ b →
+        owner (ps ++ qs) r ≡ cond (vacant (owner ps r)) (owner qs r) (owner ps r) →
+        owner ((p ∷ ps) ++ qs) r ≡ cond (vacant (owner (p ∷ ps) r)) (owner qs r) (owner (p ∷ ps) r)
+    go true eq _ = rw eq refl
+    go false eq rest = rw eq rest
+
+abbrev pub Clear : ℕ → List Peer → Type 0
+Clear r ps = owner ps r ≡ free
+
+pub beyond : (ps : List Peer) (r : ℕ) → 2 ≤ r → Clear r ps
+beyond [] _ _ = refl
+beyond (p ∷ ps) r far = go (lease p.phase) refl (beyond ps r far)
+  where
+    go : (x : Option Bool) → lease p.phase ≡ x → Clear r ps → Clear r (p ∷ ps)
+    go none eq rest = rw eq rest
+    go (some false) eq rest = let apart : eqb r 0 ≡ false = grind only far in rw (eq, apart) rest
+    go (some true) eq rest = let apart : eqb r 1 ≡ false = grind only far in rw (eq, apart) rest
+
+pub alone : (p : Peer) (ps : List Peer) (b : Bool) → Exclusive (p ∷ ps) →
+    lease p.phase ≡ some b → Clear (number b) ps
+alone p ps b exclusive mine =
+    let whole : weight (mark b) p.phase ≡ 1 = rw mine (one b).0 in
+    let none_left : total (mark b) ps ≡ 0 = omega only (whole, exclusive (mark b), (one b).1) in
+    let empty : vacant (owner ps (number b)) ≡ true = rw (counted b ps, none_left) refl in
+    go (owner ps (number b)) refl empty
+  where
+    go : (u : Use) → owner ps (number b) ≡ u → vacant (owner ps (number b)) ≡ true → owner ps (number b) ≡ free
+    go free eq _ = eq
+    go (held _) eq clash = absurd (grind only (rw eq at clash))
+    go (pending _) eq clash = absurd (grind only (rw eq at clash))
