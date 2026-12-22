@@ -1,85 +1,40 @@
 set -euo pipefail
 umask 077
-snapshot=$PWD/snapshot
-project=$PWD/application
 export EVOLVE_SDK_DIR="$sdk"
-export EVOLVE_HOME="$PWD/selected"
-mkdir "$EVOLVE_HOME"
-unset NODE_OPTIONS NODE_PATH
-manifest="$root/framework/selection/evolve.sha256"
-while read -r digest path; do
-    mkdir -p "$snapshot/$(dirname "$path")"
-    cp "$evolve/$path" "$snapshot/$path"
-done < "$manifest"
-cp -R "$root/library/programs" "$project"
-(
-    cd "$snapshot"
-    sha256sum --quiet -c "$manifest"
-    echo "9f38476154a87fb7f77699d940ee275fc994549df6c2e296355873c229a3cf35  $ANTT" | sha256sum --quiet -c -
-    problem="$root/framework/selection/response.problem"
-    chosen="$root/framework/selection/response.plan"
-    ./evolve check --library "$project" > "$out/admission"
-    ./evolve pin "$problem" --library "$project" > "$out/plan"
-    cmp "$chosen" "$out/plan"
-    if [[ -v EVOLVE_BUNDLE || -v EVOLVE_DIGEST ]]; then
-        test -d "${EVOLVE_BUNDLE:?}"
-        test -z "$(find "$EVOLVE_BUNDLE" ! -type f ! -type d -print -quit)"
-        cp -R "$EVOLVE_BUNDLE" "$out/component"
-        digest=${EVOLVE_DIGEST:?}
-    else
-        ./evolve pack "$problem" --library "$project" --to "$out/component" > "$out/pack"
-        digest=$(jq -er .digest "$out/pack")
-    fi
-    printf '%s\n' "$digest" > "$out/digest"
-    ./evolve restore "$out/component" --digest "$digest" > "$out/restored"
-    jq -e --slurpfile request "$problem" --slurpfile pin "$chosen" \
-        '.input == $request[0] and .selected == $pin[0]' "$out/component/manifest.json" > /dev/null
-    jq -e --slurpfile current "$out/admission" \
-        '.receipt.key.state == $current[0].state and .receipt.key.grants == []' "$out/restored" > /dev/null
-    sha256sum --quiet -c "$manifest"
-    cd "$out"
-    jq -S 'del(.commands)' component/result/receipt.json > receipt
-    jq -S '.receipt | del(.commands)' restored | cmp - receipt
-    sha256sum component/index/program component/result/program component/result/proofs.sha256 receipt plan >component.sha256
-    cmp "$root/framework/selection/response.sha256" component.sha256
-    (cd component && find library -type f -print0 | sort -z | xargs -0 sha256sum) > packages.sha256
-)
-record=$(jq -er .path "$out/restored")
-work=$PWD/assembly
-(
-    source "$snapshot/framework/toolchain/sdk.sh"
-    sdk_dir=$sdk
-    verify_pinned_sdk
-    load_sdk_flags
-    mkdir -p "$work/$bin_root/reply"
-    cp -R "$record/evidence/laws" "$work/$bin_root/"
-    cp -R "$record/parts/laws" "$work/"
-    cp -R "$root/library/reply" "$work/"
-    deps=(laws)
-    for dir in "$record"/parts/unit_* "$record/evolve"; do
-        name=${dir##*/}
-        cp -R "$dir" "$work/"
-        mkdir -p "$work/$bin_root/$name" "$work/$name/specs"
-        cp "$work/reply/specs/Allows.antt" "$work/$name/specs/"
-        printf '\npub mod Allows\n' >> "$work/$name/specs/Lib.antt"
-        if [[ $name == evolve ]]; then
-            compile_lib "$name" "${deps[@]}"
-        else
-            compile_lib "$name" laws
-        fi
-        for ext in rtb rti rtc rtg; do
-            cmp "$record/evidence/$name/$name.$ext" "$work/$bin_root/$name/$name.$ext"
-        done
-        deps+=("$name")
+export EVOLVE_HOME="$PWD/evolve-home"
+selection="$root/framework/selection"
+snapshot=$PWD/evolve-source
+cp -R "$evolve" "$snapshot"
+read -r _ _ digest < "$selection/evolve"
+(cd "$snapshot" && find . ! -type d -print0 | sort -z | xargs -0 sha256sum) | sha256sum | grep -qx "$digest  -"
+ask=("$snapshot/evolve" -L "$root/library/programs" -p "$selection/response/problem" -l "$selection/response/log")
+"${ask[@]}" pin "$out/selection"
+"${ask[@]}" ask plan > "$out/selection/plan"
+diff -r "$selection/response" "$out/selection"
+mapfile -t packages < <(ls "$root/library/programs")
+"${ask[@]}" admit "${packages[@]}" > "$out/admission"
+"${ask[@]}" realize selected_reply "$out/component"
+source "$snapshot/framework/toolchain/rattle.sh"
+toolchain_open "$sdk" "$PWD"
+mkdir bounded
+response=()
+bounded_crate() {
+    toolchain_place "$PWD" "$1" "$2"
+    toolchain_crate lib "$@"
+    use_crate "$1"
+    response+=("$1")
+}
+while read -r _ name deps; do
+    cp -R "$out/component/crates/$name" bounded/
+    mkdir -p "bounded/$name/specs"
+    cp "$root/library/reply/specs/Allows.antt" "bounded/$name/specs/"
+    touch "bounded/$name/specs/Lib.antt"
+    cat - "bounded/$name/specs/Lib.antt" <<< 'pub mod Allows' > marked
+    mv marked "bounded/$name/specs/Lib.antt"
+    bounded_crate "$name" "bounded/$name" $deps
+    for ext in rtb rti rtc rtg; do
+        cmp "$EVOLVE_HOME/work/$toolchain_out/$name/$name.$ext" "$bin/$name/$name.$ext"
     done
-    compile_lib reply "${deps[@]}"
-    cp "$work/build-commands.txt" "$out/assembly.log"
-)
-response=(laws)
-for dir in "$record"/parts/unit_*; do response+=("${dir##*/}"); done
-response+=(evolve reply)
-for k in "${response[@]}"; do
-    ln -s "$work/$k" "$k"
-    ln -s "$work/$bin/$k" "$bin/$k"
-    use_crate "$k"
-done
+    if [[ $name == selected_reply ]]; then break; fi
+done < "$out/component/order"
+bounded_crate reply "$root/library/reply" "${response[@]}"
