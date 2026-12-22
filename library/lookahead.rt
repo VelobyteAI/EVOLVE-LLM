@@ -2,11 +2,25 @@ use crate::binding;
 use crate::plan::plan;
 
 #[derive(Drop)]
-struct Line {
-    live: bool,
+struct Feed {
     held: Vec<u32>,
     answers: Vec<u32>,
+}
+
+#[derive(Drop)]
+struct Line {
+    live: bool,
     goal: Vec<u32>,
+    guess: Vec<u32>,
+    model: Feed,
+    draft: Feed,
+}
+
+#[derive(Drop)]
+pub struct Batch {
+    pub mode: u32,
+    pub words: Vec<u32>,
+    pub next: Vec<u32>,
 }
 
 #[derive(Drop)]
@@ -32,12 +46,64 @@ fn shared(a: &[u32], b: &[u32]) -> usize
     n
 }
 
+#[total]
+fn at(xs: &[u32], i: usize) -> u32 {
+    if i < xs.len() { xs[i] } else { 0 }
+}
+
+impl Feed {
+    #[total]
+    fn new() -> Self {
+        Self { held: Vec::new(), answers: Vec::new() }
+    }
+
+    #[total]
+    fn absorb(&mut self, keep: usize, tokens: &[u32], answers: &[u32], done: bool) {
+        let mut held = Vec::new();
+        let count = tokens.len();
+        if done && keep <= self.held.len() && count > 0 && count <= answers.len() && answers[0] != u32::MAX {
+            held.extend_from_copies(&self.held[..keep]);
+            held.extend_from_copies(tokens);
+            held.extend_from_copies(&answers[count - 1..answers.len() - 1]);
+            self.answers = copy(answers);
+        } else {
+            self.answers = Vec::new();
+        }
+        self.held = held;
+    }
+}
+
+impl Batch {
+    #[total]
+    fn new(mode: u32) -> Self {
+        Self { mode, words: Vec::new(), next: Vec::new() }
+    }
+
+    #[total]
+    fn add(&mut self, line: usize, keep: usize, tokens: &[u32], draw: u32) {
+        if line < binding::CAPACITY && keep <= binding::CONTEXT_LIMIT && tokens.len() <= binding::CONTEXT_LIMIT {
+            self.words.push(line as u32);
+            self.words.push(line as u32);
+            self.words.push(keep as u32);
+            self.words.push(tokens.len() as u32);
+            self.words.push(draw);
+            for &token in tokens {
+                self.words.push(token);
+                self.next.push(u32::MAX);
+            }
+            for _ in 0..draw {
+                self.next.push(u32::MAX);
+            }
+        }
+    }
+}
+
 impl Desk {
     #[total]
     pub fn new() -> Self {
         let mut lines = Vec::new();
         for _ in 0..binding::CAPACITY {
-            lines.push(Line { live: false, held: Vec::new(), answers: Vec::new(), goal: Vec::new() });
+            lines.push(Line { live: false, goal: Vec::new(), guess: Vec::new(), model: Feed::new(), draft: Feed::new() });
         }
         Self { lines }
     }
@@ -59,45 +125,39 @@ impl Desk {
 
     #[total]
     pub fn covers(&self, line: usize, tokens: &[u32], pos: usize) -> bool {
-        line < self.lines.len() && shared(&self.lines[line].held, tokens) > pos
+        line < self.lines.len() && shared(&self.lines[line].model.held, tokens) > pos
     }
 
     #[total]
     pub fn lookup(&mut self, line: usize, tokens: &[u32], pos: usize) -> Option<u32> {
-        if line >= self.lines.len() {
+        if line >= self.lines.len() || pos >= tokens.len() {
             return None;
         }
         let row = &mut self.lines[line];
-        let size = row.held.len();
-        let known = row.answers.len();
-        if pos >= size || known > size || pos < size - known || pos >= tokens.len() {
+        let size = row.model.held.len();
+        let known = row.model.answers.len();
+        if known > size || pos < size - known || shared(&row.model.held, tokens) <= pos {
             return None;
         }
-        if shared(&row.held, tokens) <= pos {
+        let place = pos - (size - known);
+        if place >= known {
             return None;
         }
-        let at = pos - (size - known);
-        if at >= known {
-            return None;
-        }
-        let y = row.answers[at];
-        if pos + 1 == size {
-            let mut goal = copy(&row.held);
-            goal.push(y);
-            row.goal = goal;
-        }
+        let y = row.model.answers[place];
+        let mut goal = copy(&tokens[..pos + 1]);
+        goal.push(y);
+        row.goal = goal;
         Some(y)
     }
 
     #[total]
-    fn view(&self, line: usize, modes: u32, draw: u32) -> Vec<u32> {
+    fn view(&self, line: usize, offers: &[u32; 3]) -> Vec<u32> {
         let mut view = Vec::new();
-        view.push(modes);
-        view.push(draw);
+        view.extend_from_copies(offers);
         view.push(if line < binding::CAPACITY { line as u32 } else { 0 });
         for row in &self.lines {
             let size = row.goal.len();
-            let keep = shared(&row.held, &row.goal);
+            let keep = shared(&row.model.held, &row.goal);
             let open = row.live && size <= binding::CONTEXT_LIMIT && keep < size;
             view.push(if open { (size - keep) as u32 } else { 0 });
         }
@@ -105,79 +165,97 @@ impl Desk {
     }
 
     #[total]
-    pub fn request(&mut self, line: usize, tokens: &[u32], modes: u32, draw: u32) -> (u32, Vec<u32>, Vec<u32>) {
+    pub fn choose(&mut self, line: usize, tokens: &[u32], offers: &[u32; 3]) -> Vec<u32> {
         if line < self.lines.len() {
             self.lines[line].live = true;
             self.lines[line].goal = copy(tokens);
         }
-        let choice = plan(&self.view(line, modes, draw));
-        let mode = if !choice.is_empty() && choice[0] < modes { choice[0] } else { 0 };
-        let mut batch = Vec::new();
-        let mut next = Vec::new();
+        plan(&self.view(line, offers))
+    }
+
+    #[total]
+    pub fn drafts(&mut self, choice: &[u32], most: u32) -> Batch {
+        let mut batch = Batch::new(0);
+        let mut i = 0;
+        while i < self.lines.len() {
+            let row = &mut self.lines[i];
+            row.guess = Vec::new();
+            let size = row.goal.len();
+            let mut wish = 0;
+            if i < binding::CAPACITY && size < binding::CONTEXT_LIMIT {
+                wish = at(choice, 2 * i + 2).min(most).min((binding::CONTEXT_LIMIT - size) as u32);
+            }
+            if row.live && wish > 0 && shared(&row.model.held, &row.goal) < size {
+                let mut keep = shared(&row.draft.held, &row.goal);
+                if keep == size && keep > 0 {
+                    keep -= 1;
+                }
+                batch.add(i, keep, &row.goal[keep..], wish - 1);
+            }
+            i += 1;
+        }
+        batch
+    }
+
+    #[total]
+    pub fn batch(&mut self, line: usize, choice: &[u32], offers: &[u32; 3]) -> Batch {
+        let mode = at(choice, 0);
+        let mut batch = Batch::new(if mode < offers[0] { mode } else { 0 });
         let mut i = 0;
         while i < self.lines.len() {
             let row = &self.lines[i];
             let size = row.goal.len();
             let mut wish = 0;
-            if i + 1 < choice.len() {
-                wish = choice[i + 1];
+            if i < binding::CAPACITY {
+                wish = at(choice, 2 * i + 1);
             }
-            if row.live && size <= binding::CONTEXT_LIMIT && i < binding::CAPACITY && (wish > 0 || i == line) {
-                let mut keep = shared(&row.held, &row.goal);
+            if row.live && size <= binding::CONTEXT_LIMIT && (wish > 0 || i == line) {
+                let mut keep = shared(&row.model.held, &row.goal);
                 if i == line && keep == size && keep > 0 {
                     keep -= 1;
                 }
                 if keep < size {
-                    let mut ahead = 0;
-                    if wish > 0 {
-                        ahead = (wish - 1).min(draw).min((binding::CONTEXT_LIMIT - size) as u32);
+                    let mut fed = copy(&row.goal[keep..]);
+                    if row.guess.len() <= binding::CONTEXT_LIMIT - size {
+                        fed.extend_from_copies(&row.guess);
                     }
-                    batch.push(i as u32);
-                    batch.push(i as u32);
-                    batch.push(keep as u32);
-                    batch.push((size - keep) as u32);
-                    batch.push(ahead);
-                    for &token in &row.goal[keep..] {
-                        batch.push(token);
-                        next.push(u32::MAX);
+                    let mut draw = 0;
+                    if wish > 0 && row.guess.is_empty() {
+                        draw = (wish - 1).min(offers[1]).min((binding::CONTEXT_LIMIT - size) as u32);
                     }
-                    for _ in 0..ahead {
-                        next.push(u32::MAX);
-                    }
+                    batch.add(i, keep, &fed, draw);
                 }
             }
             i += 1;
         }
-        (mode, batch, next)
+        batch
     }
 
     #[total]
-    pub fn absorb(&mut self, batch: &[u32], next: &[u32], done: bool) {
-        let mut batch = batch;
-        let mut next = next;
-        while batch.len() >= 5 {
-            let line = batch[0] as usize;
-            let keep = batch[2] as usize;
-            let count = batch[3] as usize;
-            let ahead = batch[4] as usize;
-            batch = &batch[5..];
-            if count == 0 || count > batch.len() || count > next.len() || ahead > next.len() - count || line >= self.lines.len() {
+    pub fn absorb(&mut self, batch: &Batch, done: bool, draft: bool) {
+        let mut words: &[u32] = &batch.words;
+        let mut next: &[u32] = &batch.next;
+        while words.len() >= 5 {
+            let line = words[0] as usize;
+            let keep = words[2] as usize;
+            let count = words[3] as usize;
+            let draw = words[4] as usize;
+            words = &words[5..];
+            if count == 0 || count > words.len() || count > next.len() || draw > next.len() - count || line >= self.lines.len() {
                 return;
             }
-            let answers = &next[..count + ahead];
+            let answers = &next[..count + draw];
             let row = &mut self.lines[line];
-            let mut held = Vec::new();
-            if done && keep <= row.held.len() && answers[0] != u32::MAX {
-                held.extend_from_copies(&row.held[..keep]);
-                held.extend_from_copies(&batch[..count]);
-                held.extend_from_copies(&answers[count - 1..count - 1 + ahead]);
-                row.answers = copy(answers);
+            if draft {
+                row.draft.absorb(keep, &words[..count], answers, done);
+                if !row.draft.answers.is_empty() {
+                    row.guess = copy(&answers[count - 1..]);
+                }
             } else {
-                row.answers = Vec::new();
+                row.model.absorb(keep, &words[..count], answers, done);
             }
-            row.held = held;
-            batch = &batch[count..];
-            next = &next[count + ahead..];
+            words = &words[count..];
+            next = &next[count + draw..];
         }
     }
 }

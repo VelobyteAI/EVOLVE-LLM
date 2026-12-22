@@ -39,6 +39,7 @@ The first command proves and links the worker for that configuration. The second
 | `capacity` | Requests computed at once. A further valid request gets status 429. |
 | `connections` | Connections held at once |
 | `callable` | The library to load and the settings to pass to it |
+| `drafter` | Optional. A second callable whose guesses are added to a step. Wrong ones are discarded. |
 
 The [lookahead](library/lookahead.rt) asks the callable for the next tokens of every live request in one step. The [plan](library/plan.rt) decides which requests take part, in which of the callable's modes and how far ahead. It is a pure function and can choose anything: an answer is used only for exactly the tokens it was computed from.
 

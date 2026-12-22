@@ -8,9 +8,9 @@ unsafe extern "C" {
             λ run. total (λ _ _ _ _. no_effects) (λ _ _ _ _. ⊤) run (λ _ _ _ _ _. ⊤)
         };
 
-    safe fn llm_step(mode: u32, batch: &[u32], next: &mut [u32]) -> u32
+    safe fn llm_step(draft: u32, mode: u32, batch: &[u32], next: &mut [u32]) -> u32
         spec {
-            λ run. total (λ _ _ _ _. no_effects) (λ _ _ _ _. ⊤) run (λ _ _ _ _ _. ⊤)
+            λ run. total (λ _ _ _ _ _. no_effects) (λ _ _ _ _ _. ⊤) run (λ _ _ _ _ _ _. ⊤)
         };
 
     safe fn llm_close(sequences: u32) -> u32
@@ -21,8 +21,7 @@ unsafe extern "C" {
 
 pub struct Model {
     weights: Vec<u8>,
-    modes: u32,
-    draw: u32,
+    offers: [u32; 3],
     ghost extent: { length weights ≡ specs.payload_size },
 }
 
@@ -62,11 +61,11 @@ impl Model {
             return None;
         }
         let limits = [binding::CAPACITY as u32, binding::CONTEXT_LIMIT as u32, binding::VOCABULARY];
-        let mut offers = [0u32; 2];
+        let mut offers = [0u32; 3];
         if llm_open(&weights, &limits, &mut offers) != 0 || offers[0] == 0 {
             return None;
         }
-        Some(Self { weights, modes: offers[0], draw: offers[1] })
+        Some(Self { weights, offers })
     }
 
     #[total]
@@ -88,9 +87,15 @@ impl Model {
         if let Some(y) = desk.lookup(line, tokens, pos) {
             return Some(y);
         }
-        let (mode, batch, mut next) = desk.request(line, tokens, self.modes, self.draw);
-        let done = llm_step(mode, &batch, &mut next) == 0;
-        desk.absorb(&batch, &next, done);
+        let choice = desk.choose(line, tokens, &self.offers);
+        if self.offers[2] > 0 {
+            let mut guesses = desk.drafts(&choice, self.offers[2]);
+            let done = llm_step(1, guesses.mode, &guesses.words, &mut guesses.next) == 0;
+            desk.absorb(&guesses, done, true);
+        }
+        let mut batch = desk.batch(line, &choice, &self.offers);
+        let done = llm_step(0, batch.mode, &batch.words, &mut batch.next) == 0;
+        desk.absorb(&batch, done, false);
         if !logits && desk.covers(line, tokens, pos) {
             return Some(tokens[pos]);
         }

@@ -138,10 +138,12 @@ def main(path, out):
     layout, tokens = build(run, profile, files)
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
         raise ValueError("table digest mismatch")
-    library = str((base / Path(run["callable"]["library"]).expanduser()).resolve())
-    settings = json.dumps(run["callable"].get("config", {})).encode()
+    lines = []
+    for part in (run["callable"], run.get("drafter")):
+        path = str((base / Path(part["library"]).expanduser()).resolve()) if part else ""
+        lines += [path, json.dumps(part.get("config", {})) if part else ""]
     case = b"".join(run[key].to_bytes(2, "little") for key in ("port", "quota", "chunk"))
-    outputs = {"tokens.bin": tokens, "case": case, "callable.conf": library.encode() + b"\n" + settings,
+    outputs = {"tokens.bin": tokens, "case": case, "callable.conf": "\n".join(lines).encode(),
                "profile.json": (json.dumps(layout, indent=2) + "\n").encode()}
     for name, data in outputs.items():
         with (out / name).open("xb") as f:
