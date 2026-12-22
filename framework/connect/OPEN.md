@@ -8,6 +8,8 @@
 
 It first hears of a client with the client's first bytes. A client that says nothing holds one of the 512 places, and only the connector can let it go, which it does when it is told to stop. An event for a new connection would let the component decide.
 
+Until then the connector ignores what a component says to a client it has not heard from, `finish` included, and that client may still speak. `Closed` proves that nothing comes from a closed client for a component that `Serves`, since such a component finishes only clients it has heard. For any other component it could be false.
+
 ## From a run of the program to an endless run
 
 `all_served` in `Endless` gives the live half of `Serves` for an `Endless` run: every whole request is closed in the end, if the answers are honest and the models are `Prompt`. That idle turns recur is proved. Two steps are missing.
