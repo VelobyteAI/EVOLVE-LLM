@@ -42,7 +42,7 @@ def open(config, limits, budget):
     ours |= dict(max_num_batched_tokens=budget, enable_prefix_caching=False, async_scheduling=False)
     settings = EngineArgs(**config.get("engine", {}) | ours).create_engine_config()
     parallel = settings.parallel_config
-    if not settings.use_v2_model_runner or parallel.world_size_across_dp != parallel.tensor_parallel_size:
+    if not getattr(settings, "use_v2_model_runner", True) or parallel.world_size_across_dp != parallel.tensor_parallel_size:
         raise ValueError("this callable needs model runner V2 and tensor parallelism only")
     engine = EngineCore(settings, Executor.get_class(settings), log_stats=False)
     atexit.register(engine.shutdown)
