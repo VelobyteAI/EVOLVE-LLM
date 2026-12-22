@@ -8,9 +8,10 @@ Each folder supplies a computation through [the interface](../framework/vendor/C
 | [torch](torch/README.md) | How a Hugging Face model runs |
 | [vllm](vllm/README.md) | How vLLM's engine runs a model, and what SGLang would need |
 | [ngram](ngram/README.md) | A drafter without a model |
+| [meter](meter/README.md) | How the work that a callable is asked for is counted |
 | [check](check/README.md) | How any of these is tested |
 
-`callables/build DIRECTORY` writes `process.so`, `ngram.so` and `check` there. It needs a C11 and a C++20 compiler and glibc 2.34 or later.
+`callables/build DIRECTORY` writes `process.so`, `ngram.so`, `meter.so` and `check` there. It needs a C11 and a C++20 compiler and glibc 2.34 or later.
 
 To add your own, export the three functions from a shared library, or write a Python file for [process](process/README.md). Then run the checker on it with the limits you mean to serve.
 

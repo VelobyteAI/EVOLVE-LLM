@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+import hashlib
+import http.client
+import json
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+NAMES = ("steps", "entries", "tokens", "drawn", "answers", "borrowed", "failures", "nanoseconds")
+
+
+def wrapped(image, meter, folder):
+    lines = (image / "callable.conf").read_text().split("\n")
+    lines[0:2] = [str(meter.resolve()), f"{folder}/report {lines[0]} {lines[1]}"]
+    copy = folder / "image"
+    copy.mkdir()
+    for name in ("offline.verdict", "tokens.bin", "case"):
+        (copy / name).symlink_to((image / name).resolve())
+    (copy / "callable.conf").write_text("\n".join(lines))
+    return copy
+
+
+def ask(port, model, began, request):
+    time.sleep(max(0, began + request["at"] - time.monotonic()))
+    sent = time.monotonic()
+    link = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+    body = {"model": model, "messages": [{"role": "user", "content": request["content"]}],
+            "max_tokens": request["max_tokens"], "stream": True}
+    link.request("POST", "/v1/chat/completions", json.dumps(body))
+    reply = link.getresponse()
+    text, first = "", None
+    for line in reply:
+        if line.startswith(b"data: {"):
+            part = json.loads(line[6:])["choices"][0]["delta"].get("content", "")
+            first = first or (part and time.monotonic() - sent) or None
+            text += part
+    return reply.status, text, first, time.monotonic() - sent
+
+
+def main(image, config, meter, workload):
+    run = json.loads(Path(config).read_bytes())
+    profiles = Path(__file__).resolve().parent
+    model = json.loads((profiles / "models" / (run["model"] + ".json")).read_bytes())["model"]
+    requests = [json.loads(line) for line in Path(workload).read_text().splitlines()]
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        copy = wrapped(Path(image), Path(meter), folder)
+        server = subprocess.Popen([profiles / "serve", copy, config], stdout=subprocess.PIPE, text=True)
+        try:
+            if "ready" not in server.stdout.readline():
+                raise SystemExit("the worker did not start")
+            began = time.monotonic()
+            with ThreadPoolExecutor(len(requests)) as pool:
+                replies = list(pool.map(lambda r: ask(run["port"], model, began, r), requests))
+            wall = time.monotonic() - began
+            counts = dict(zip(NAMES, struct.unpack("=8Q", (folder / "report").read_bytes())))
+        finally:
+            server.send_signal(signal.SIGTERM)
+            server.wait()
+    if any(status != 200 for status, *_ in replies) or counts["failures"]:
+        raise SystemExit("a request failed")
+    first = sorted(r[2] or r[3] for r in replies)
+    print(json.dumps({"wall": round(wall, 3), "first": round(first[len(first) // 2], 3), "slowest_first": round(first[-1], 3),
+                      **counts, "replies": hashlib.sha256(json.dumps([r[1] for r in replies]).encode()).hexdigest()}))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 5:
+        raise SystemExit("usage: measure BUILD CONFIG METER WORKLOAD")
+    main(*sys.argv[1:])
