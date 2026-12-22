@@ -25,6 +25,7 @@ pub record State : Type 0 where
 
 pub record View : Type 0 where
   pub sent : ℕ → Bytes
+  pub fault : ℕ → ℕ → Bool
   pub status : ℕ → Phase
   pub owner : ℕ → Use
   pub action : ℕ → Action
@@ -39,7 +40,7 @@ state h n = record {
 
 abbrev pub observe : History → ℕ → View
 observe h n = record {
-  sent = h.sent n; status = λ j. Status (h.phase (suc n) j); owner = h.owner n;
+  sent = h.sent n; fault = h.fault n; status = λ j. Status (h.phase (suc n) j); owner = h.owner n;
   action = h.effect n; generation = h.generation n; listening = h.listening n
 }
 
@@ -47,7 +48,7 @@ abbrev pub Event : Type 0
 Event = (ℕ → Input) × View
 
 abbrev owed : Event → Demand → Type 0
-owed e (finish j) = (raw : Bytes) × (e.0 j ≡ arrive raw)
+owed e (finish j) = (raw seed : Bytes) × (e.0 j ≡ arrive raw seed)
 owed e (give_back r t) = e.1.owner r ≡ held t
 owed e (complete r t) = e.1.owner r ≡ pending t
 
@@ -58,14 +59,14 @@ paid e (complete r t) = e.1.action r ≡ settle t
 
 terminal : (p : Phase) → Terminal (Status p) ↔ Terminal p
 terminal fresh = (λ x. x, λ x. x)
-terminal (serving _) = (λ x. x, λ x. x)
+terminal (serving _ _) = (λ x. x, λ x. x)
 terminal completed = (λ x. x, λ x. x)
 terminal cancelled = (λ x. x, λ x. x)
 
 mod _ (c : Chat) (d : Host) where
   abbrev pub Accepted : Event → ℕ → Type 0
-  Accepted e j = (raw : Bytes) × (q : Request) ×
-      (e.0 j ≡ arrive raw) × (c.parse raw ≡ some q) × (d.room e.1.owner ≡ true)
+  Accepted e j = (raw seed : Bytes) × (q : Request) ×
+      (e.0 j ≡ arrive raw seed) × (c.parse raw seed ≡ some q) × (d.room e.1.owner ≡ true)
 
   abbrev pub Lease : Event → ℕ → ℕ → Type 0
   Lease e j r = r < d.capacity × (t : Ticket) × (e.1.action r ≡ acquire t) ×
@@ -74,14 +75,13 @@ mod _ (c : Chat) (d : Host) where
   pub record Legal (n : ℕ) (p : Past Event n) : Type 0 where
     pub phase : ℕ → ℕ → Phase
     pub owners : ℕ → ℕ → Use
-    pub fault : ℕ → ℕ → Bool
     pub initial : (j : ℕ) → (phase 0 j ≡ fresh) × (owners 0 j ≡ free)
     pub slots : (m : ℕ) (lt : m < n) → (p m lt).1.owner ≡ owners m
     pub status : (m : ℕ) (lt : m < n) (j : ℕ) → (p m lt).1.status j ≡ Status (phase (suc m) j)
-    pub open_for : (m : ℕ) (lt : m < n) (j : ℕ) (raw : Bytes) →
-        (p m lt).0 j ≡ arrive raw → (p m lt).1.listening ≡ true
+    pub open_for : (m : ℕ) (lt : m < n) (j : ℕ) (raw seed : Bytes) →
+        (p m lt).0 j ≡ arrive raw seed → (p m lt).1.listening ≡ true
     pub clients : (m : ℕ) (lt : m < n) (j : ℕ) → let e = p m lt in
-        Law c j (fault j) (d.room e.1.owner) (phase m j) (e.0 j) (e.1.sent j) (phase (suc m) j)
+        Law c j (e.1.fault j) (d.room e.1.owner) (phase m j) (e.0 j) (e.1.sent j) (phase (suc m) j)
     pub resources : (m : ℕ) (lt : m < n) (r : ℕ) → Move (owners m r) ((p m lt).1.action r) (owners (suc m) r)
     pub admission : (m : ℕ) (lt : m < n) (j : ℕ) → Accepted (p m lt) j ↔ ((r : ℕ) × Lease (p m lt) j r)
     pub reserved : (m : ℕ) (lt : m < n) (r : ℕ) (t : Ticket) → r < d.capacity → (p m lt).1.action r ≡ acquire t →
@@ -113,11 +113,11 @@ mod _ (c : Chat) (d : Host) where
   project h = record { output = observe h; effect = h.effect; state = state h }
 
   pub admit : (i : Interaction) (h : Trace contract host) → Serve contract host i h →
-      (m j : ℕ) (raw : Bytes) (q : Request) → i m j ≡ arrive raw → c.parse raw ≡ some q →
+      (m j : ℕ) (raw seed : Bytes) (q : Request) → i m j ≡ arrive raw seed → c.parse raw seed ≡ some q →
       (r : ℕ) → r < d.capacity → (h.output m).owner r ≡ free → (s : ℕ) × Lease (i m, h.output m) j s
-  admit i h ok m j raw q at parsed r slot free_slot =
+  admit i h ok m j raw seed q at parsed r slot free_slot =
       ((ok.conditions (suc m)).admission m (le_refl (suc m)) j).0
-          (raw, q, at, parsed, (d.vacant (h.output m).owner).1 (r, slot, free_slot))
+          (raw, seed, q, at, parsed, (d.vacant (h.output m).owner).1 (r, slot, free_slot))
 
   pub due : (i : Interaction) (h : History) (n : ℕ) (t : Demand) →
       Due contract i (project h) n t ↔ Trigger i h n t
@@ -138,7 +138,7 @@ mod _ (c : Chat) (d : Host) where
   project_run i h supported ok =
       let v = ok.conditions in record {
         conditions = λ n. record {
-          phase = h.phase; owners = h.owner; fault = d.fault h; initial = v.initial;
+          phase = h.phase; owners = h.owner; initial = v.initial;
           slots = λ _ _. refl; status = λ _ _ _. refl;
           open_for = λ m _. v.open_for m; clients = λ m _. v.clients m;
           resources = λ m _. v.resources m; admission = λ m _. v.admission m;

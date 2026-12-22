@@ -1,18 +1,17 @@
 from Prim.Native.Nat use ℕ, suc, zero, ◌<◌
 from Rattle.law.specs.Callable use Bytes, Terms
-from Rattle.law.specs.Chat use Contract, Request, Reason, answer, resolve
+from Rattle.law.specs.Chat use Contract, Request, Reason, answer, healthy
 from Rattle.law.specs.Chat.Result use reply
 from Rattle.law.specs.Chat.Reason use stop, limit
-from Rattle.law.specs.Endpoint use Law, Put
+from Rattle.law.specs.Endpoint use Law
 from Rattle.law.specs.Endpoint.Phase use fresh, serving, completed, cancelled
 from Rattle.law.specs.Endpoint.Input use arrive, quiet, lost
 from Rattle.offline.specs.Profile use parse, Data, contract, stopped
 from Rattle.offline.specs.Forward use Supplied, forward
 from Rattle.offline.specs.Fault use Legal
-from Rattle.offline.specs.Answer use healthy
 from Rattle.offline.specs.Replay use step, stopped as cut
 from Rattle.offline.specs.Render use completion
-from Rattle.offline.specs.Resolution use Resolved, resolve_wire, Corresponds, presented
+from Rattle.offline.specs.Resolution use Resolved, resolve_wire, Corresponds, origin, begins
 from Rattle.offline.specs.Origin use Initial, End, positive
 from Rattle.offline.specs.Settlement use Loss
 from Rattle.offline.specs.Retirement use Last
@@ -20,29 +19,19 @@ from Rattle.offline.specs.Loop use Calls
 from Rattle.offline.specs.Frame use Partial
 from Rattle.offline.specs.Delivery use committed, wire, complete
 from Rattle.offline.types use server-Phase as Phase
-from native.List use length, take, take-length, length-take_of_le, lengths, drop
-from native.Bool use ltb, eqb
+from native.List use length, take, length-take_of_le, lengths
+from native.Bool use ltb
 from std.List use [], ◌∷◌, ◌++◌
 from std.Bool use Bool, true, false, true≢false
 from std.Path use ◌≡◌, refl, sym, ◌∙◌
 from std.Option use Option, some, none
 from std.Logic use ◌⊎◌, inl, inr
 
-pub partial : (xs : Bytes) (k : ℕ) → k < length xs →
-    Put xs (take k xs) (serving (drop k xs))
-partial xs k strict =
-    let size = length-take_of_le k xs (omega only strict) in
-    let more : eqb k (length xs) ≡ false = grind only strict in
-    (rw size (omega only strict), rw size refl, rw (size, more) refl)
-
-whole : (xs : Bytes) → Put xs xs completed
-whole xs = (omega, sym (take-length xs), grind)
-
 mod _ (c : Contract) (q : Request) where
   abbrev CanAnswer : Bytes → ℕ → Type 0
   CanAnswer ys n = (text : Bytes) × (used : ℕ) × (why : Reason) × answer c q healthy ys n ≡ reply text used why
 
-  decide : (ys : Bytes) (n : ℕ) → let zs = ys ++ [ c.model.next (q.prompt ++ ys) ] in
+  decide : (ys : Bytes) (n : ℕ) → let zs = ys ++ [ c.model.next q.choice (q.prompt ++ ys) ] in
       CanAnswer zs n → (v : Option Bytes) → c.cut q zs ≡ v → CanAnswer ys (suc n)
   decide ys n (text, used, why, tail) none keep =
       (text, used, why, step c q healthy ys n refl keep ∙ tail)
@@ -50,7 +39,7 @@ mod _ (c : Contract) (q : Request) where
 
   potential : (ys : Bytes) (n : ℕ) → CanAnswer ys n
   potential ys zero = (_, _, limit, refl)
-  potential ys (suc n) = decide ys n (potential (ys ++ [ c.model.next (q.prompt ++ ys) ]) n) _ refl
+  potential ys (suc n) = decide ys n (potential (ys ++ [ c.model.next q.choice (q.prompt ++ ys) ]) n) _ refl
 
 nonempty : (id created : ℕ) (stream : Bool) (text : Bytes) (prompt used : ℕ) (flag : Bool) →
     0 < length (completion id created stream text prompt used flag)
@@ -61,7 +50,7 @@ mod _ (table : Bytes) (model : Terms) where
   abbrev c : Contract
   c = contract table model
 
-  pending : (raw : Bytes) (id created room : ℕ) (q : Request) →
+  pub pending : (raw : Bytes) (id created room : ℕ) (q : Request) →
       0 < room → parse table raw ≡ some q →
       (xs : Bytes) × Resolved c raw id room xs
   pending raw id created room q vacant parsed =
@@ -80,16 +69,16 @@ mod _ (table : Bytes) (model : Terms) where
         Initial table world id created fd input (λ raw room.
           (xs : Bytes) × (r : Resolved c raw id room xs) ×
           (let legal = Law c id r.fault (ltb 0 room) in
-           legal fresh (arrive raw) [] (serving xs) ×
-           (legal (serving xs) quiet sent completed ⊎
-            (Loss fd last × (rest : Bytes) × 0 < length rest ×
-             legal (serving xs) quiet sent (serving rest) ×
-             legal (serving rest) lost [] cancelled))))
+           let o = origin raw room in
+           legal fresh (arrive raw []) [] (serving o []) ×
+           (legal (serving o []) quiet sent completed ⊎
+            (Loss fd last × legal (serving o []) quiet sent (serving o sent) ×
+             legal (serving o sent) lost [] cancelled))))
 
     pub without_loss : (sent : Bytes) → Projected sent → ¬ (Loss fd last) →
         Initial table world id created fd input (λ raw room.
           (xs : Bytes) × (r : Resolved c raw id room xs) ×
-          Law c id r.fault (ltb 0 room) (serving xs) quiet sent completed)
+          Law c id r.fault (ltb 0 room) (serving (origin raw room) []) quiet sent completed)
     without_loss _ (inl (_, loss, _)) live = absurd (live loss)
     without_loss _ (inr (raw, rest, eq, room, at, (xs, r, path))) live =
         (raw, rest, eq, room, at, (xs, r, elim path.1 [
@@ -110,18 +99,18 @@ mod _ (table : Bytes) (model : Terms) where
         let h = forward table model origin.0 tables origin.5.1 supplied in
         let preview = pending origin.0 id created origin.3 h.q origin.5.0 h.parsed in
         inr (origin.0, origin.1, origin.2, origin.3, origin.4,
-          (preview.0, preview.1, (presented preview.1,
-            inr (loss, preview.0, preview.1.nonempty, partial preview.0 0 preview.1.nonempty, (refl, refl)))))
+          (preview.0, preview.1, ((refl, refl),
+            inr (loss, inl (refl, begins preview.1 [] preview.1.nonempty refl), (refl, refl)))))
     project tables valid (Phase.Writing out _) (inl (loss, (strict, origin))) supplied =
         let r = resolve_wire table model tables valid origin.5 supplied in
-        let rest = drop out.sent out.wire in
+        let size = length-take_of_le out.sent out.wire (omega only strict) in
         inr (origin.0, origin.1, origin.2, origin.3, origin.4,
-          (out.wire, r, (presented r, inr (loss, rest, grind only (lengths, strict),
-            partial out.wire out.sent strict, (refl, refl)))))
+          (out.wire, r, ((refl, refl), inr (loss,
+            inl (refl, begins r (take out.sent out.wire) (rw size strict) (rw size refl)), (refl, refl)))))
     project tables valid p (inr (done, origin)) supplied =
         let r = resolve_wire table model tables valid origin.5 supplied in
         rw (complete p done) (inr (origin.0, origin.1, origin.2, origin.3, origin.4,
-          (wire p, r, (presented r, inl (whole (wire p))))))
+          (wire p, r, ((refl, refl), inl (inr (refl, r.nonempty, r.exact))))))
 
   pub terminal : {world : Calls} {id : ℕ} → (last : Last table world id) →
       Data table → Legal model →
