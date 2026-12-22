@@ -1,0 +1,125 @@
+from Rattle.law.specs.Between use Models, near_place, Near, own, upward, Near_assumes, Near_owes, Middle
+from Rattle.law.specs.Component use given, Event, Act, Trace, Component, Assumption, Promise, Meets, Lawful
+from Rattle.law.specs.Component.Item use took
+from Rattle.law.specs.Component.Lawful use begin, next
+from Rattle.law.specs.Conversation use Place, Calls, Runs, Hall, Prompt, Settled_later
+from Rattle.law.specs.Course use held, trace_of, state_of
+from Rattle.law.specs.Crossing use said, received
+from Rattle.law.specs.Engine use Port, message, collect, Closes
+from Rattle.law.specs.Ports use first_ports, last_ports
+from Rattle.law.specs.Private use Private, In, Front_assumes, Front_owes, Back_assumes, Back_owes, Front, Back
+from Rattle.law.specs.Serving use Faithful, Owed, Serves
+from Rattle.law.specs.Waiting use Rule, comes_to
+from Rattle.law.specs.Work use Case, Desk
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.Bool use true, false
+from std.List use [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+mod _ {A : Type 0} (c : Component A) (assume : Assumption A) where
+  pub record Invariant (owe : Promise A) : Type 1 where
+    pub Holds_at : c.State → Trace A → Type 0
+    pub first : Holds_at c.first []
+    pub stays : (s : c.State) (t : Trace A) (e : Event A) → Holds_at s t → assume t e → Holds_at (c.step s e).0 (t ++ (took e ∷ given (c.step s e).1))
+    pub enough : (s : c.State) (t : Trace A) → Holds_at s t → owe t
+
+  pub by_invariant : {owe : Promise A} (i : Invariant owe) → (s : c.State) (t : Trace A) → Lawful c assume s t → i.Holds_at s t
+  by_invariant i _ _ begin = i.first
+  by_invariant i _ _ (next {s} {t} run e ok) = i.stays s t e (by_invariant i s t run) ok
+
+  pub meets_by : {owe : Promise A} → Invariant owe → Meets assume owe c
+  meets_by i s t run = i.enough s t (by_invariant i s t run)
+
+abbrev pub Pending_call : (p : Place) → Calls p → p.Model × ℕ → Type 0
+Pending_call p t (k, i) = (d : Desk) × (e : Case) × Runs p k t d false × (d i ≡ some e) × (e.told ≡ none) × (e.dropped ≡ false)
+
+abbrev pub Settled_call : (p : Place) → Calls p → p.Model × ℕ → Type 0
+Settled_call p t (k, i) = Settled_later p k t i
+
+pub prompt_settles : (p : Place) (t : ℕ → Calls p) → Prompt p t → (n : ℕ) (w : p.Model × ℕ) → Pending_call p (t n) w → (m : ℕ) × (n ≤ m) × Settled_call p (t m) w
+prompt_settles p t prompt n (k, i) (d, e, run, at, untold, wanted) = prompt n k d i e run at untold wanted
+
+mod _ {S : Type 0} (v : Private S) where
+  abbrev pub Asked_still : Trace S → Act S → Type 0
+  Asked_still t a = In a (said t)
+
+  abbrev pub Settled_still : Trace S → Act S → Type 0
+  Settled_still t a = v.closes (said t) a (received t)
+
+  pub record Front_rule (r : Hall) (c : Component (Port S)) : Type 1 where
+    pub safe : Invariant c (Front_assumes v r) (Front_owes v r)
+    pub rule : (j : ℕ) → Rule c (Front_assumes v r) (Closes j) (λ t. Asked_still (last_ports t)) (λ t. Settled_still (last_ports t))
+    pub opens : (s : c.State) (t : Trace (Port S)) (j : ℕ) → safe.Holds_at s t → r.whole (collect (message j) t) ≡ true →
+        Closes j t ⊎ ((n : ℕ) × (a : Act S) × (rule j).Open s t n a)
+
+  pub front_by_rule : (r : Hall) (c : Component (Port S)) → Front_rule r c → Front v r c
+  front_by_rule r c f = record {
+      safe = meets_by c (Front_assumes v r) f.safe;
+      live = λ k answers n j whole. elim (f.opens (state_of k n) (trace_of k n) j (by_invariant c (Front_assumes v r) f.safe _ _ (held k n)) whole) [
+        | inl done ↦ (n, omega, done)
+        | inr (g, a, open_now) ↦ comes_to c (Front_assumes v r) (Closes j) (λ t. Asked_still (last_ports t)) (λ t. Settled_still (last_ports t)) (f.rule j) k answers n g a open_now
+      ]
+    }
+
+  pub record Back_rule (p : Place) (c : Component (p.Model ⊎ S)) : Type 1 where
+    pub safe : Invariant c (Back_assumes v p) (Back_owes v p)
+    pub rule : (a : Act S) → Rule c (Back_assumes v p) (λ t. v.closes (received (last_ports t)) a (said (last_ports t)))
+        (λ t. Pending_call p (first_ports t)) (λ t. Settled_call p (first_ports t))
+    pub opens : (s : c.State) (t : Trace (p.Model ⊎ S)) (a : Act S) → safe.Holds_at s t → In a (received (last_ports t)) →
+        v.closes (received (last_ports t)) a (said (last_ports t)) ⊎ ((n : ℕ) × (w : p.Model × ℕ) × (rule a).Open s t n w)
+
+  pub back_by_rule : (p : Place) (c : Component (p.Model ⊎ S)) → Back_rule p c → Back v p c
+  back_by_rule p c b = record {
+      safe = meets_by c (Back_assumes v p) b.safe;
+      live = λ k prompt n a at. elim (b.opens (state_of k n) (trace_of k n) a (by_invariant c (Back_assumes v p) b.safe _ _ (held k n)) at) [
+        | inl done ↦ (n, omega, done)
+        | inr (g, w, open_now) ↦ comes_to c (Back_assumes v p) (λ t. v.closes (received (last_ports t)) a (said (last_ports t)))
+            (λ t. Pending_call p (first_ports t)) (λ t. Settled_call p (first_ports t)) (b.rule a) k (prompt_settles p (λ n. first_ports (trace_of k n)) prompt) n g w open_now
+      ]
+    }
+
+pub record Serves_rule (p : Place) (c : Component (Port p.Model)) : Type 1 where
+  pub safe : Invariant c (Faithful p) (Owed p)
+  pub rule : (j : ℕ) → Rule c (Faithful p) (Closes j) (λ t. Pending_call p (last_ports t)) (λ t. Settled_call p (last_ports t))
+  pub opens : (s : c.State) (t : Trace (Port p.Model)) (j : ℕ) → safe.Holds_at s t → p.hall.whole (collect (message j) t) ≡ true →
+      Closes j t ⊎ ((n : ℕ) × (w : p.Model × ℕ) × (rule j).Open s t n w)
+
+pub serves_by_rule : (p : Place) (c : Component (Port p.Model)) → Serves_rule p c → Serves p c
+serves_by_rule p c f = record {
+    safe = meets_by c (Faithful p) f.safe;
+    live = λ k prompt n j whole. elim (f.opens (state_of k n) (trace_of k n) j (by_invariant c (Faithful p) f.safe _ _ (held k n)) whole) [
+      | inl done ↦ (n, omega, done)
+      | inr (g, w, open_now) ↦ comes_to c (Faithful p) (Closes j) (λ t. Pending_call p (last_ports t)) (λ t. Settled_call p (last_ports t)) (f.rule j) k
+          (prompt_settles p (λ n. last_ports (trace_of k n)) prompt) n g w open_now
+    ]
+  }
+
+mod _ {A B S I : Type 0} (r : Hall) (g : Models (A ⊎ B)) (v : Private S) (u : Private I) where
+  abbrev pub Pending_either : Near r g v u → (A × ℕ) ⊎ Act I → Type 0
+  Pending_either t (inl w) = Pending_call (near_place r g v u) (own r g v u t) w
+  Pending_either t (inr a) = Asked_still u (last_ports t) a
+
+  abbrev pub Settled_either : Near r g v u → (A × ℕ) ⊎ Act I → Type 0
+  Settled_either t (inl w) = Settled_call (near_place r g v u) (own r g v u t) w
+  Settled_either t (inr a) = Settled_still u (last_ports t) a
+
+  pub record Middle_rule (c : Component ((A ⊎ S) ⊎ I)) : Type 1 where
+    pub safe : Invariant c (Near_assumes r g v u) (Near_owes r g v u)
+    pub rule : (a : Act S) → Rule c (Near_assumes r g v u) (λ t. v.closes (received (upward r g v u t)) a (said (upward r g v u t))) Pending_either Settled_either
+    pub opens : (s : c.State) (t : Near r g v u) (a : Act S) → safe.Holds_at s t → In a (received (upward r g v u t)) →
+        v.closes (received (upward r g v u t)) a (said (upward r g v u t)) ⊎ ((n : ℕ) × (w : (A × ℕ) ⊎ Act I) × (rule a).Open s t n w)
+
+  pub middle_by_rule : (c : Component ((A ⊎ S) ⊎ I)) → Middle_rule c → Middle r g v u c
+  middle_by_rule c m = record {
+      safe = meets_by c (Near_assumes r g v u) m.safe;
+      live = λ k prompt answers n a at. elim (m.opens (state_of k n) (trace_of k n) a (by_invariant c (Near_assumes r g v u) m.safe _ _ (held k n)) at) [
+        | inl done ↦ (n, omega, done)
+        | inr (z, w, open_now) ↦ comes_to c (Near_assumes r g v u) (λ t. v.closes (received (upward r g v u t)) a (said (upward r g v u t))) Pending_either Settled_either (m.rule a) k
+            (λ n w. elim w as (λ w. Pending_either (trace_of k n) w → (m : ℕ) × (n ≤ m) × Settled_either (trace_of k m) w) [
+              | inl w ↦ prompt_settles (near_place r g v u) (λ n. own r g v u (trace_of k n)) prompt n w
+              | inr a ↦ answers n a
+            ]) n z w open_now
+      ]
+    }

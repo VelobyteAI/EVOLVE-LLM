@@ -1,0 +1,102 @@
+from Rattle.law.specs.Callable use Bytes, Terms
+from Rattle.law.specs.Chat use Contract, Request, Reason, Result, answer
+from Rattle.law.specs.Chat.Result use reply, failure
+from Rattle.law.specs.Chat.Reason use stop, limit
+from Rattle.law.specs.Endpoint use Law, Phase, Input, Interaction, History, Conditions, Deployment
+from Prim.Native.Nat use ℕ, zero, suc
+from native.List use length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst, fun_ext
+
+pub record Terms_of (may : Bytes → Bytes → ℕ → Type 0) : Type 1 where
+  pub legal : Bytes → Bytes → Type 0
+  pub fault : Bytes → Bytes → Bytes → Type 0
+  pub possible : (settings h : Bytes) → (y : ℕ) × may settings h y
+
+pub record Talker : Type 1 where
+  pub parse : Bytes → Bytes → Option Request
+  pub may : Bytes → Bytes → ℕ → Type 0
+  pub terms : Terms_of may
+  pub cut : Request → Bytes → Option Bytes
+  pub final_text : Bytes → Bytes
+  pub render : ℕ → Option Request → Result → Result → Bytes → Type 0
+
+abbrev pub Choices : Type 0
+Choices = Bytes → Bytes → ℕ
+
+abbrev pub along : Talker → Choices → Contract
+along t path = record {
+    parse = t.parse;
+    model = record { legal = t.terms.legal; next = path; fault = t.terms.fault };
+    cut = t.cut; final_text = t.final_text; render = t.render
+}
+
+abbrev pub Allowed : Talker → Choices → Type 0
+Allowed t path = (settings h : Bytes) → t.may settings h (path settings h)
+
+abbrev pub Rule : Talker → ℕ → (ℕ → Bool) → Bool → Phase → Input → Bytes → Phase → Type 0
+Rule t i fault room p input sent q = (path : Choices) × Allowed t path × Law (along t path) i fault room p input sent q
+
+pub some_path : (t : Talker) → (path : Choices) × Allowed t path
+some_path t = (λ s h. (t.terms.possible s h).0, λ s h. (t.terms.possible s h).1)
+
+abbrev pub exact : Contract → Talker
+exact c = record {
+    parse = c.parse; may = λ s h y. y ≡ c.model.next s h;
+    terms = record { legal = c.model.legal; fault = c.model.fault; possible = λ s h. (c.model.next s h, refl) };
+    cut = c.cut; final_text = c.final_text; render = c.render
+}
+
+mod _ (c : Contract) (i : ℕ) (fault : ℕ → Bool) (room : Bool) (p : Phase) (input : Input) (sent : Bytes) (q : Phase) where
+  pub widened : Law c i fault room p input sent q → Rule (exact c) i fault room p input sent q
+  widened law = (c.model.next, (λ _ _. refl), law)
+
+  pub narrowed : Rule (exact c) i fault room p input sent q → Law c i fault room p input sent q
+  narrowed (path, ok, law) =
+      let same : path ≡ c.model.next = fun_ext (λ s. fun_ext (λ h. ok s h)) in
+      subst (λ f. Law (along (exact c) f) i fault room p input sent q) same law
+
+pub kept_law : (c : Contract) (d : Deployment) (i : Interaction) (h : History) → Conditions c d i h → (n j : ℕ) →
+    Rule (exact c) j (h.fault n j) (d.room (h.owner n)) (h.phase n j) (i n j) (h.sent n j) (h.phase (suc n) j)
+kept_law c d i h ok n j =
+    widened c j (h.fault n j) (d.room (h.owner n)) (h.phase n j) (i n j) (h.sent n j) (h.phase (suc n) j) (ok.clients n j)
+
+mod _ (t : Talker) (q : Request) where
+  pub data Taken : Bytes → Type 0 where
+    none_yet : Taken []
+    then_one : {ys : Bytes} → Taken ys → (y : ℕ) → t.may q.choice (q.prompt ++ ys) y → Taken (ys ++ [ y ])
+
+  abbrev pub Shows : Bytes → ℕ → Type 0
+  Shows text n = (ys : Bytes) × Taken ys × (n ≡ length ys) × ((text ≡ t.final_text ys) ⊎ (t.cut q ys ≡ some text))
+
+  mod _ (path : Choices) (ok : Allowed t path) (fault : ℕ → Bool) where
+    abbrev step : Bytes → Bytes
+    step ys = ys ++ [ path q.choice (q.prompt ++ ys) ]
+
+    explained : (ys : Bytes) (n : ℕ) (text : Bytes) (used : ℕ) (why : Reason) → Taken ys →
+        answer (along t path) q fault ys n ≡ reply text used why → Shows text used
+    explained ys zero text used why run eq = (ys, run, sym (count eq), inl (sym (shown eq)))
+      where
+        count : reply (t.final_text ys) (length ys) limit ≡ reply text used why → length ys ≡ used
+        count e = cc e
+        shown : reply (t.final_text ys) (length ys) limit ≡ reply text used why → t.final_text ys ≡ text
+        shown e = cc e
+    explained ys (suc n) text used why run eq = go (explained (step ys) n text used why) (fault (length ys)) refl (t.cut q (step ys)) refl
+      where
+        go : (Taken (step ys) → answer (along t path) q fault (step ys) n ≡ reply text used why → Shows text used) →
+            (b : Bool) → fault (length ys) ≡ b → (v : Option Bytes) → t.cut q (step ys) ≡ v → Shows text used
+        go _ true bad v _ = let e = rw bad at eq in absurd (cc e)
+        go later false fine none open_yet =
+            later (then_one run _ (ok q.choice (q.prompt ++ ys))) (rw (fine, open_yet) at eq)
+        go _ false fine (some found) at_cut =
+            let e : reply found (length (step ys)) stop ≡ reply text used why = rw (fine, at_cut) at eq in
+            let same : found ≡ text = cc e in
+            let size : length (step ys) ≡ used = cc e in
+            (step ys, then_one run _ (ok q.choice (q.prompt ++ ys)), sym size, inr (at_cut ∙ ap some same))
+
+    pub only_allowed : (text : Bytes) (used : ℕ) (why : Reason) →
+        answer (along t path) q fault [] q.budget ≡ reply text used why → Shows text used
+    only_allowed text used why eq = explained [] q.budget text used why none_yet eq

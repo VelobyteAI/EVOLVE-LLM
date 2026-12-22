@@ -1,0 +1,187 @@
+from Rattle.law.specs.Callable use Bytes, Entry, Held, Terms, Device, Supply, Batch, Outcomes, Absent, base
+from Rattle.law.specs.Chat use Contract, Request
+from Rattle.law.specs.Endpoint use Law, Origin, Input, Phase, Terminal, Generated, AtSample
+from Rattle.law.specs.Endpoint.Input use arrive, quiet, lost
+from Rattle.law.specs.Endpoint.Phase use fresh, serving, completed, cancelled
+from Rattle.law.specs.Component use Event, Act, Item, Trace, Component, Assumption, Promise, Meets, Lawful, given
+from Rattle.law.specs.Component.Event use heard, ended, idle
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Item use took, gave
+from Rattle.law.specs.Component.Lawful use begin, next
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond, true≢false
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+abbrev pub Port : Type 0 → Type 0
+Port K = ℕ ⊎ K
+
+pub record Site : Type 1 where
+  pub contract : Contract
+  pub capacity : ℕ
+  pub positive : 0 < capacity
+  pub whole : Bytes → Bool
+  pub seed : ℕ → Bytes
+  pub Model : Type 0
+  pub trusted : Model → Type 0
+  pub asks : Model → Bytes → List Entry → Type 0
+  pub answers : Model → List Entry → Bytes → List (Option Bytes) → Type 0
+
+pub data Talk : Type 0 where
+  resting : Held → Talk
+  asked : Held → List Entry → Talk
+
+mod _ {K : Type 0} where
+  abbrev pub Elsewhere : K → Item (Port K) → Type 0
+  Elsewhere k (took (heard (inr i) _)) = i ≡ k → ⊥
+  Elsewhere k (took (ended (inr i))) = i ≡ k → ⊥
+  Elsewhere k (gave (say (inr i) _)) = i ≡ k → ⊥
+  Elsewhere k (gave (finish (inr i))) = i ≡ k → ⊥
+  Elsewhere _ _ = Unit {0}
+
+  abbrev pub message : ℕ → Item (Port K) → Bytes
+  message j (took (heard (inl i) m)) = cond (eqb i j) m []
+  message _ _ = []
+
+  abbrev pub written : ℕ → Item (Port K) → Bytes
+  written j (gave (say (inl i) m)) = cond (eqb i j) m []
+  written _ _ = []
+
+  abbrev pub collect : (Item (Port K) → Bytes) → Trace (Port K) → Bytes
+  collect f [] = []
+  collect f (x ∷ t) = f x ++ collect f t
+
+  abbrev pub Closes : ℕ → Trace (Port K) → Type 0
+  Closes j [] = ⊥
+  Closes j (took (ended (inl i)) ∷ t) = (i ≡ j) ⊎ Closes j t
+  Closes j (gave (finish (inl i)) ∷ t) = (i ≡ j) ⊎ Closes j t
+  Closes j (_ ∷ t) = Closes j t
+
+mod _ (s : Site) where
+  abbrev pub Net : Type 0
+  Net = Trace (Port s.Model)
+
+  abbrev pub Answer : s.Model → Held → List Entry → Bytes → List (Option Bytes) → Held → (ℕ → Bytes) → Type 0
+  Answer k kept batch m ys after evidence = s.answers k batch m ys ×
+      (s.trusted k → Outcomes s.contract.model kept after evidence batch ys) ×
+      ((i : ℕ) → Absent i batch → after i ≡ kept i)
+
+  pub supplied : (k : s.Model) (d : Device) → Supply s.contract.model d → (mode : ℕ) (a b : d.State) (kept : Held)
+      (batch : List Entry) (ys : List (Option Bytes)) (m : Bytes) → d.ready a kept → Batch s.contract.model kept batch →
+      d.step mode a batch b ys → s.answers k batch m ys → (after : Held) × d.ready b after × Answer k kept batch m ys after (d.evidence b)
+  supplied k d supply mode a b kept batch ys m ready ok step wire =
+      let r = supply.call mode a b kept batch ys ready ok step in (r.0, r.1, (wire, (λ _. r.2), r.3))
+
+  pub data Talks (k : s.Model) : Net → Talk → Type 0 where
+    opened : Talks k [] (resting (λ _. []))
+    aside : {t : Net} {r : Talk} → Talks k t r → (x : Item (Port s.Model)) → Elsewhere k x → Talks k (t ++ [ x ]) r
+    ask : {t : Net} {kept : Held} → Talks k t (resting kept) → (m : Bytes) (batch : List Entry) → s.asks k m batch →
+        Talks k (t ++ [ gave (say (inr k) m) ]) (asked kept batch)
+    reply : {t : Net} {kept : Held} {batch : List Entry} → Talks k t (asked kept batch) → (m : Bytes) (ys : List (Option Bytes))
+        (after : Held) (evidence : ℕ → Bytes) → Answer k kept batch m ys after evidence →
+        Talks k (t ++ [ took (heard (inr k) m) ]) (resting after)
+
+  abbrev pub Truthful : Assumption (Port s.Model)
+  Truthful t (heard (inr k) m) = (kept : Held) × (batch : List Entry) × Talks k t (asked kept batch) ×
+      (ys : List (Option Bytes)) × (after : Held) × (evidence : ℕ → Bytes) × Answer k kept batch m ys after evidence
+  Truthful t (ended (inr k)) = ⊥
+  Truthful _ _ = Unit {0}
+
+  abbrev pub Asks : s.Model → Net → Type 0
+  Asks k t = (before later : Net) →
+      ((m : Bytes) → t ≡ before ++ (gave (say (inr k) m) ∷ later) →
+        ((kept : Held) (batch : List Entry) → Talks k before (asked kept batch) → ⊥) ×
+        ((kept : Held) → Talks k before (resting kept) →
+          (batch : List Entry) × s.asks k m batch × Batch s.contract.model kept batch)) ×
+      (t ≡ before ++ (gave (finish (inr k)) ∷ later) → ⊥)
+
+  abbrev pub Unanswered : Entry → List Entry → List (Option Bytes) → Type 0
+  Unanswered e (x ∷ xs) (y ∷ ys) = ((e ≡ x) × (y ≡ none)) ⊎ Unanswered e xs ys
+  Unanswered _ _ _ = ⊥
+
+  pub record Blamed (t : Net) (j : ℕ) (o : Origin) (n : ℕ) : Type 0 where
+    pub request : Request
+    pub parsed : s.contract.parse o.raw o.seed ≡ some request
+    pub prior : Bytes
+    pub generated : Generated s.contract request prior
+    pub position : length prior ≡ n
+    pub within : n < request.budget
+    pub model : s.Model
+    pub trusted : s.trusted model
+    pub before : Net
+    pub later : Net
+    pub answer : Bytes
+    pub seen : t ≡ before ++ (took (heard (inr model) answer) ∷ later)
+    pub more : Bytes
+    pub arrived : collect (message j) before ≡ o.raw ++ more
+    pub kept : Held
+    pub batch : List Entry
+    pub results : List (Option Bytes)
+    pub after : Held
+    pub evidence : ℕ → Bytes
+    pub waiting : Talks model before (asked kept batch)
+    pub given : Answer model kept batch answer results after evidence
+    pub entry : Entry
+    pub failed : Unanswered entry batch results
+    pub causal : AtSample request.prompt prior (base kept entry ++ entry.input)
+
+  abbrev pub Excused : Net → ℕ → Phase → (ℕ → Bool) → Type 0
+  Excused t j (serving o _) fault = (n : ℕ) → fault n ≡ true → Blamed t j o n
+  Excused _ _ _ _ = Unit {0}
+
+  abbrev pub Busy : Phase → Type 0
+  Busy (serving o _) = (o.room ≡ true) × (q : Request) × (s.contract.parse o.raw o.seed ≡ some q)
+  Busy _ = ⊥
+
+  abbrev pub Crowded : (ℕ → Phase) → Type 0
+  Crowded ph = (who : ℕ → ℕ) × ((a b : ℕ) → a < s.capacity → b < s.capacity → who a ≡ who b → a ≡ b) ×
+      ((a : ℕ) → a < s.capacity → Busy (ph (who a)))
+
+  abbrev pub reads : Net → ℕ → Phase → Item (Port s.Model) → Input
+  reads t j fresh (took (heard (inl i) m)) =
+      let raw = collect (message j) t ++ m in cond (eqb i j) (cond (s.whole raw) (arrive raw (s.seed j)) quiet) quiet
+  reads t j _ (took (ended (inl i))) = cond (eqb i j) lost quiet
+  reads _ _ _ _ = quiet
+
+  abbrev pub Settled : (ℕ → Phase) → Item (Port s.Model) → Type 0
+  Settled ph (gave (finish (inl j))) = Terminal (ph j)
+  Settled _ _ = Unit {0}
+
+  pub record Turns (t : Net) (ph : ℕ → Phase) (x : Item (Port s.Model)) (now : ℕ → Phase) : Type 0 where
+    pub fault : ℕ → ℕ → Bool
+    pub room : Bool
+    pub clients : (j : ℕ) → Law s.contract j (fault j) room (ph j) (reads t j (ph j) x) (written j x) (now j)
+    pub excused : (j : ℕ) → Excused t j (ph j) (fault j)
+    pub crowded : room ≡ false → Crowded ph
+    pub settled : Settled ph x
+
+  pub data Served : Net → (ℕ → Phase) → Type 0 where
+    start : Served [] (λ _. fresh)
+    turn : {t : Net} {ph now : ℕ → Phase} → Served t ph → (x : Item (Port s.Model)) → Turns t ph x now →
+        Served (t ++ [ x ]) now
+
+  abbrev pub Owed : Promise (Port s.Model)
+  Owed t = ((ph : ℕ → Phase) × Served t ph) × ((k : s.Model) → Asks k t)
+
+  mod _ (c : Component (Port s.Model)) (events : ℕ → Event (Port s.Model)) where
+    unfoldable pub run : ℕ → c.State × Net
+    run zero = (c.first, [])
+    run (suc n) = let r = c.step (run n).0 (events n) in (r.0, (run n).1 ++ (took (events n) ∷ given r.1))
+
+    pub record Fair : Type 0 where
+      pub truthful : (n : ℕ) → Truthful (run n).1 (events n)
+      pub turns : (n : ℕ) → (m : ℕ) × n ≤ m × (time : ℕ) × (events m ≡ idle time)
+      pub answered : (n : ℕ) (k : s.Model) (kept : Held) (batch : List Entry) → Talks k (run n).1 (asked kept batch) →
+          (m : ℕ) × n ≤ m × (b : Bytes) × (events m ≡ heard (inr k) b)
+
+    abbrev pub Finishes : Type 0
+    Finishes = Fair → (n j : ℕ) → s.whole (collect (message j) (run n).1) ≡ true →
+        (m : ℕ) × n ≤ m × Closes j (run m).1
+
+  pub record Serves (c : Component (Port s.Model)) : Type 0 where
+    pub safe : Meets Truthful Owed c
+    pub live : (events : ℕ → Event (Port s.Model)) → Finishes c events

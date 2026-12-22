@@ -1,0 +1,191 @@
+from Rattle.law.specs.Component use after, transcript, Allowed, given, Event, Act, Item, Trace, Component, Assumption, Promise, Meets, Lawful
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended, idle
+from Rattle.law.specs.Component.Item use took, gave
+from Rattle.law.specs.Component.Lawful use begin, next
+from Rattle.law.specs.Course use seen, Wakes, Course, trace_of
+from Rattle.law.specs.Join use rename
+from Rattle.law.specs.Ports use first_ports, last_ports
+from Prim.Native.Nat use ℕ, zero, suc
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+mod _ {A B : Type 0} (f : A → B) where
+  abbrev pub event_at : Event A → Event B
+  event_at (heard a m) = heard (f a) m
+  event_at (ended a) = ended (f a)
+  event_at (idle n) = idle n
+
+  abbrev pub act_at : Act A → Act B
+  act_at (say a m) = say (f a) m
+  act_at (finish a) = finish (f a)
+
+  abbrev pub item_at : Item A → Item B
+  item_at (took e) = took (event_at e)
+  item_at (gave a) = gave (act_at a)
+
+  abbrev pub trace_at : Trace A → Trace B
+  trace_at [] = []
+  trace_at (x ∷ t) = item_at x ∷ trace_at t
+
+  pub trace_append : (t u : Trace A) → trace_at (t ++ u) ≡ trace_at t ++ trace_at u
+  trace_append [] u = refl
+  trace_append (x ∷ t) u = ap (item_at x ∷◌) (trace_append t u)
+
+  given_at : (acts : List (Act A)) → trace_at (given acts) ≡ given (rename f acts)
+  given_at [] = refl
+  given_at (say a m ∷ acts) = ap (gave (say (f a) m) ∷◌) (given_at acts)
+  given_at (finish a ∷ acts) = ap (gave (finish (f a)) ∷◌) (given_at acts)
+
+mod _ {A B : Type 0} (f : A → B) (g : B → A) (back : (b : B) → f (g b) ≡ b) where
+  round_trip : (e : Event B) → event_at f (event_at g e) ≡ e
+  round_trip (heard b m) = ap (λ b. heard b m) (back b)
+  round_trip (ended b) = ap ended (back b)
+  round_trip (idle n) = refl
+
+  abbrev pub regrouped : Component A → Component B
+  regrouped c = record { State = c.State; first = c.first; step = λ s e. let r = c.step s (event_at g e) in (r.0, rename f r.1) }
+
+  mod _ (c : Component A) (assume : Assumption B) (owe : Promise B) where
+    abbrev pub Assumed_inside : Assumption A
+    Assumed_inside t e = assume (trace_at f t) (event_at f e)
+
+    inside_run : (s : c.State) (t : Trace B) → Lawful (regrouped c) assume s t → (u : Trace A) × (t ≡ trace_at f u) × Lawful c Assumed_inside s u
+    inside_run _ _ begin = ([], refl, begin)
+    inside_run _ _ (next {s} {t} run e ok) =
+        let r = inside_run s t run in
+        let d = event_at g e in
+        let acts = (c.step s d).1 in
+        (r.0 ++ (took d ∷ given acts),
+          rw r.1 (ap (λ e. trace_at f r.0 ++ (took e ∷ given (rename f acts))) (sym (round_trip e)) ∙
+            ap (λ l. trace_at f r.0 ++ (took (event_at f d) ∷ l)) (sym (given_at f acts)) ∙ sym (trace_append f r.0 (took d ∷ given acts))),
+          next r.2 d (subst (assume (trace_at f r.0)) (sym (round_trip e)) (subst (λ t. assume t e) r.1 ok)))
+
+    pub meets_regrouped : Meets Assumed_inside (λ t. owe (trace_at f t)) c → Meets assume owe (regrouped c)
+    meets_regrouped good s t run = let r = inside_run s t run in subst owe (sym r.1) (good s r.0 r.2)
+
+    abbrev all_at : List (Event B) → List (Event A)
+    all_at [] = []
+    all_at (e ∷ es) = event_at g e ∷ all_at es
+
+    same_after : (s : c.State) (es : List (Event B)) → after (regrouped c) s es ≡ after c s (all_at es)
+    same_after s [] = refl
+    same_after s (e ∷ es) = same_after (c.step s (event_at g e)).0 es
+
+    same_step : (s : c.State) (e : Event B) → took e ∷ given (rename f (c.step s (event_at g e)).1) ≡ trace_at f (took (event_at g e) ∷ given (c.step s (event_at g e)).1)
+    same_step s e = ap (λ x. took x ∷ given (rename f (c.step s (event_at g e)).1)) (sym (round_trip e)) ∙
+        ap (took (event_at f (event_at g e)) ∷◌) (sym (given_at f (c.step s (event_at g e)).1))
+
+    same_transcript : (s : c.State) (es : List (Event B)) → transcript (regrouped c) s es ≡ trace_at f (transcript c s (all_at es))
+    same_transcript s [] = refl
+    same_transcript s (e ∷ es) =
+        let u = took (event_at g e) ∷ given (c.step s (event_at g e)).1 in
+        let s2 = (c.step s (event_at g e)).0 in
+        ap (◌++ transcript (regrouped c) s2 es) (same_step s e) ∙ ap (trace_at f u ++◌) (same_transcript s2 es) ∙ sym (trace_append f u (transcript c s2 (all_at es)))
+
+    allowed_at : (s : c.State) (u : Trace A) (es : List (Event B)) → Allowed (regrouped c) assume s (trace_at f u) es → Allowed c Assumed_inside s u (all_at es)
+    allowed_at s u [] _ = tt
+    allowed_at s u (e ∷ es) (ok, oks) =
+        let v = took (event_at g e) ∷ given (c.step s (event_at g e)).1 in
+        (subst (assume (trace_at f u)) (sym (round_trip e)) ok,
+          allowed_at (c.step s (event_at g e)).0 (u ++ v) es (subst (λ t. Allowed (regrouped c) assume (c.step s (event_at g e)).0 t es)
+            (ap (trace_at f u ++◌) (same_step s e) ∙ sym (trace_append f u v)) oks))
+
+    wakes_at : (es : List (Event B)) → Wakes es → Wakes (all_at es)
+    wakes_at [] w = w
+    wakes_at (idle _ ∷ es) _ = tt
+    wakes_at (heard _ _ ∷ es) w = wakes_at es w
+    wakes_at (ended _ ∷ es) w = wakes_at es w
+
+    mod _ (k : Course (regrouped c) assume) where
+      record Same (n : ℕ) : Type 0 where
+        its_state : (seen (regrouped c) k.calls n).state ≡ (seen c (λ n. all_at (k.calls n)) n).state
+        its_trace : (seen (regrouped c) k.calls n).trace ≡ trace_at f (seen c (λ n. all_at (k.calls n)) n).trace
+
+      same_so_far : (n : ℕ) → Same n
+      unfolding seen
+      same_so_far zero = record { its_state = refl; its_trace = refl }
+      same_so_far (suc n) = let v = same_so_far n in let es = k.calls n in let o = (seen (regrouped c) k.calls n).state in
+          let t = (seen c (λ n. all_at (k.calls n)) n).trace in record {
+            its_state = same_after o es ∙ ap (λ s. after c s (all_at es)) v.its_state;
+            its_trace = ap (◌++ transcript (regrouped c) o es) v.its_trace ∙ ap (trace_at f t ++◌) (same_transcript o es ∙ ap (λ s. trace_at f (transcript c s (all_at es))) v.its_state) ∙
+              sym (trace_append f t _)
+          }
+
+      pub course_inside : Course c Assumed_inside
+      course_inside = record {
+          calls = λ n. all_at (k.calls n);
+          permitted = λ n. let v = same_so_far n in allowed_at _ _ (k.calls n)
+            (subst (λ s. Allowed (regrouped c) assume s (trace_at f (seen c (λ n. all_at (k.calls n)) n).trace) (k.calls n)) v.its_state
+              (subst (λ t. Allowed (regrouped c) assume (seen (regrouped c) k.calls n).state t (k.calls n)) v.its_trace (k.permitted n)));
+          awake = λ n. let a = k.awake n in (a.0, a.1, wakes_at (k.calls a.0) a.2)
+        }
+
+      pub seen_inside : (n : ℕ) → trace_of k n ≡ trace_at f (trace_of course_inside n)
+      unfolding course_inside
+      seen_inside n = (same_so_far n).its_trace
+
+mod _ {A S B : Type 0} where
+  abbrev pub gather : (A ⊎ S) ⊎ B → (A ⊎ B) ⊎ S
+  gather (inl (inl a)) = inl (inl a)
+  gather (inl (inr s)) = inr s
+  gather (inr b) = inl (inr b)
+
+  abbrev pub scatter : (A ⊎ B) ⊎ S → (A ⊎ S) ⊎ B
+  scatter (inl (inl a)) = inl (inl a)
+  scatter (inl (inr b)) = inr b
+  scatter (inr s) = inl (inr s)
+
+  pub gathered : (x : (A ⊎ B) ⊎ S) → gather (scatter x) ≡ x
+  gathered (inl (inl _)) = refl
+  gathered (inl (inr _)) = refl
+  gathered (inr _) = refl
+
+  pub gathered_first : (t : Trace ((A ⊎ S) ⊎ B)) → first_ports (first_ports (trace_at gather t)) ≡ first_ports (first_ports t)
+  gathered_first [] = refl
+  gathered_first (took (heard (inl (inl i)) m) ∷ t) = ap (took (heard (i) m) ∷◌) (gathered_first t)
+  gathered_first (took (heard (inl (inr _)) _) ∷ t) = gathered_first t
+  gathered_first (took (heard (inr _) _) ∷ t) = gathered_first t
+  gathered_first (took (ended (inl (inl i))) ∷ t) = ap (took (ended (i)) ∷◌) (gathered_first t)
+  gathered_first (took (ended (inl (inr _))) ∷ t) = gathered_first t
+  gathered_first (took (ended (inr _)) ∷ t) = gathered_first t
+  gathered_first (gave (say (inl (inl i)) m) ∷ t) = ap (gave (say (i) m) ∷◌) (gathered_first t)
+  gathered_first (gave (say (inl (inr _)) _) ∷ t) = gathered_first t
+  gathered_first (gave (say (inr _) _) ∷ t) = gathered_first t
+  gathered_first (gave (finish (inl (inl i))) ∷ t) = ap (gave (finish (i)) ∷◌) (gathered_first t)
+  gathered_first (gave (finish (inl (inr _))) ∷ t) = gathered_first t
+  gathered_first (gave (finish (inr _)) ∷ t) = gathered_first t
+  gathered_first (took (idle _) ∷ t) = gathered_first t
+
+  pub gathered_middle : (t : Trace ((A ⊎ S) ⊎ B)) → last_ports (first_ports (trace_at gather t)) ≡ last_ports t
+  gathered_middle [] = refl
+  gathered_middle (took (heard (inl (inl _)) _) ∷ t) = gathered_middle t
+  gathered_middle (took (heard (inl (inr _)) _) ∷ t) = gathered_middle t
+  gathered_middle (took (heard (inr i) m) ∷ t) = ap (took (heard (i) m) ∷◌) (gathered_middle t)
+  gathered_middle (took (ended (inl (inl _))) ∷ t) = gathered_middle t
+  gathered_middle (took (ended (inl (inr _))) ∷ t) = gathered_middle t
+  gathered_middle (took (ended (inr i)) ∷ t) = ap (took (ended (i)) ∷◌) (gathered_middle t)
+  gathered_middle (gave (say (inl (inl _)) _) ∷ t) = gathered_middle t
+  gathered_middle (gave (say (inl (inr _)) _) ∷ t) = gathered_middle t
+  gathered_middle (gave (say (inr i) m) ∷ t) = ap (gave (say (i) m) ∷◌) (gathered_middle t)
+  gathered_middle (gave (finish (inl (inl _))) ∷ t) = gathered_middle t
+  gathered_middle (gave (finish (inl (inr _))) ∷ t) = gathered_middle t
+  gathered_middle (gave (finish (inr i)) ∷ t) = ap (gave (finish (i)) ∷◌) (gathered_middle t)
+  gathered_middle (took (idle _) ∷ t) = gathered_middle t
+
+  pub gathered_last : (t : Trace ((A ⊎ S) ⊎ B)) → last_ports (trace_at gather t) ≡ last_ports (first_ports t)
+  gathered_last [] = refl
+  gathered_last (took (heard (inl (inl _)) _) ∷ t) = gathered_last t
+  gathered_last (took (heard (inl (inr i)) m) ∷ t) = ap (took (heard (i) m) ∷◌) (gathered_last t)
+  gathered_last (took (heard (inr _) _) ∷ t) = gathered_last t
+  gathered_last (took (ended (inl (inl _))) ∷ t) = gathered_last t
+  gathered_last (took (ended (inl (inr i))) ∷ t) = ap (took (ended (i)) ∷◌) (gathered_last t)
+  gathered_last (took (ended (inr _)) ∷ t) = gathered_last t
+  gathered_last (gave (say (inl (inl _)) _) ∷ t) = gathered_last t
+  gathered_last (gave (say (inl (inr i)) m) ∷ t) = ap (gave (say (i) m) ∷◌) (gathered_last t)
+  gathered_last (gave (say (inr _) _) ∷ t) = gathered_last t
+  gathered_last (gave (finish (inl (inl _))) ∷ t) = gathered_last t
+  gathered_last (gave (finish (inl (inr i))) ∷ t) = ap (gave (finish (i)) ∷◌) (gathered_last t)
+  gathered_last (gave (finish (inr _)) ∷ t) = gathered_last t
+  gathered_last (took (idle _) ∷ t) = gathered_last t
