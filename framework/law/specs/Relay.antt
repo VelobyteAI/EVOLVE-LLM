@@ -1,0 +1,169 @@
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Calling use Ledger, Call, no_calls, on_strand, placed, cut, with_token, answer_heard, cut_already
+from Rattle.law.specs.Clerk use job, office
+from Rattle.law.specs.Component use given, Event, Act, Item, Trace, Component, Meets, Lawful
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended, idle
+from Rattle.law.specs.Component.Item use took, gave
+from Rattle.law.specs.Component.Lawful use begin, next
+from Rattle.law.specs.Conversation use Place, Calls
+from Rattle.law.specs.Crossing use received, received_append
+from Rattle.law.specs.Ports use first_ports, last_ports, first_append, last_append
+from Rattle.law.specs.Private use shared, Claim, Holds, Private, Back_assumes, Back_owes, True_letters
+from Rattle.law.specs.Private.Claim use follows
+from Rattle.law.specs.Reading use finished
+from Rattle.law.specs.Snoc use split
+from Rattle.law.specs.Tickets use lookup, lookup_other, lookup_own, Refers, States, tickets
+from Rattle.law.specs.Witness use Answered, Stranded
+from Rattle.law.specs.Work use Case, begun
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some, some_inj
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+abbrev pub Ports : Type 0
+Ports = Unit {0} ⊎ Unit {0}
+
+abbrev pub pass_on : Bool → Event Ports → Bool × List (Act Ports)
+pass_on gone (heard (inr _) m) = (gone, cond gone [] [ say (inl tt) m ])
+pass_on gone (heard (inl _) m) = (gone, [ say (inr tt) m ])
+pass_on gone (ended (inl _)) = (true, [ finish (inr tt) ])
+pass_on gone _ = (gone, [])
+
+abbrev pub relay : Component Ports
+relay = record { State = Bool; first = false; step = pass_on }
+
+abbrev Known_as : Option Bytes → Option Case → Type 0
+Known_as none c = c ≡ none
+Known_as (some raw) c = (c ≡ some (begun (job raw))) ⊎ ((y : ℕ) × (c ≡ some (finished raw y)))
+
+abbrev Written : List (Act (Unit {0})) → Ledger
+Written got j c = Known_as (lookup got j) c
+
+abbrev got_by : Trace Ports → List (Act (Unit {0}))
+got_by t = received (last_ports t)
+
+still_open : (o : Option Bytes) (c : Case) → Known_as o (some c) → c.told ≡ none → (raw : Bytes) × (o ≡ some raw) × (c ≡ begun (job raw))
+still_open none c wrong _ = absurd (cc wrong)
+still_open (some raw) c (inl e) _ = (raw, refl, some_inj.0 e)
+still_open (some raw) c (inr (y, e)) untold = let same : c ≡ finished raw y = some_inj.0 e in absurd (cc (sym untold ∙ ap (λ c. c.told) same))
+
+pub letters_more : {S : Type 0} (v : Private S) (p : Place) (t : Trace (p.Model ⊎ S)) (x : Item (p.Model ⊎ S)) → True_letters v p t →
+    ((a : Act S) → x ≡ gave (shared a) → v.meant (received (last_ports t)) a ×
+      ((c : Claim) → v.claims (received (last_ports t)) a c → Holds p (first_ports t) c)) → True_letters v p (t ++ [ x ])
+letters_more {S} v p t x old new before a after eq = elim (split t before after x (gave (shared a)) eq) [
+    | inl r ↦ subst (λ t. v.meant (received (last_ports t)) a × ((c : Claim) → v.claims (received (last_ports t)) a c → Holds p (first_ports t) c)) r.0 (new a r.1)
+    | inr r ↦ old before a r.0 r.1
+  ]
+
+record Inv (gone : Bool) (t : Trace Ports) : Type 0 where
+  call : Call (Written (got_by t)) gone (first_ports t)
+  letters : True_letters tickets office t
+
+hushed : (t : Trace Ports) (x : Item Ports) → ((a : Act (Unit {0})) → x ≡ gave (shared {A = Unit {0}} a) → ⊥) →
+    True_letters tickets office t → True_letters tickets office (t ++ [ x ])
+hushed t x silent_one old = letters_more tickets office t x old (λ a eq. absurd (silent_one a eq))
+
+not_said : (e : Event Ports) (a : Act (Unit {0})) → took e ≡ gave (shared {A = Unit {0}} a) → ⊥
+not_said e a wrong = cc wrong
+
+not_model : (m : Bytes) (a : Act (Unit {0})) → gave (say (inl tt) m) ≡ gave (shared {A = Unit {0}} a) → ⊥
+not_model m (say _ _) wrong = cc wrong
+not_model m (finish _) wrong = cc wrong
+
+one_step : (gone : Bool) (t : Trace Ports) (e : Event Ports) → Inv gone t → Back_assumes tickets office t e →
+    Inv (pass_on gone e).0 (t ++ (took e ∷ given (pass_on gone e).1))
+one_step gone t (idle n) v _ = record {
+    call = subst (λ l. Call (Written (received l)) gone (first_ports (t ++ [ took (idle n) ]))) (sym (last_append t [ took (idle n) ] ∙ append-nil _))
+      (subst (Call (Written (got_by t)) gone) (sym (first_append t [ took (idle n) ] ∙ append-nil _)) v.call);
+    letters = hushed t (took (idle n)) (not_said (idle n)) v.letters
+  }
+one_step gone t (ended (inr _)) v (i, raw, wrong, _, _) = absurd (cc wrong)
+one_step gone t (heard (inr _) m) v (i, raw, form, full, vacant) = go gone v
+  where
+    x : Item Ports
+    x = took (heard (inr tt) m)
+    more : got_by t ++ [ say tt m ] ≡ got_by t ++ [ say tt (i ∷ raw) ]
+    more = ap (λ a. got_by t ++ [ a ]) form
+    go : (gone : Bool) → Inv gone t → Inv gone (t ++ (took (heard (inr tt) m) ∷ given (cond {A = List (Act Ports)} gone [] [ say (inl tt) m ])))
+    go true v = record {
+        call = subst (Call (Written (got_by (t ++ [ took (heard (inr tt) m) ]))) true) (sym (first_append t [ took (heard (inr tt) m) ] ∙ append-nil _))
+          (cut_already v.call _);
+        letters = hushed t (took (heard (inr tt) m)) (not_said (heard (inr tt) m)) v.letters
+      }
+    go false v = record {
+        call = subst (λ l. Call (Written l) false (first_ports (t ++ [ took (heard (inr tt) m), gave (say (inl tt) m) ])))
+          (sym (ap received (last_append t [ took (heard (inr tt) m), gave (say (inl tt) m) ]) ∙ received_append (last_ports t) _ ∙ more))
+          (subst (Call (Written (got_by t ++ [ say tt (i ∷ raw) ])) false)
+            (sym (first_append t [ took (heard (inr tt) m), gave (say (inl tt) m) ] ∙ ap (λ a. first_ports t ++ [ gave a ]) form))
+            (placed v.call i raw (λ c e. subst (λ o. Known_as o c) vacant e) full (Written (got_by t ++ [ say tt (i ∷ raw) ]))
+              (subst (λ o. Known_as o (some (begun (job raw)))) (sym (lookup_own (got_by t) i raw vacant)) (inl refl))
+              (λ j other c e. subst (λ o. Known_as o c) (sym (lookup_other (got_by t) i j raw other)) e)));
+        letters = subst (True_letters tickets office) (append_assoc t [ took (heard (inr tt) m) ] [ gave (say (inl tt) m) ])
+          (hushed (t ++ [ took (heard (inr tt) m) ]) (gave (say (inl tt) m)) (not_model m)
+            (hushed t (took (heard (inr tt) m)) (not_said (heard (inr tt) m)) v.letters))
+      }
+one_step gone t (heard (inl _) m) v honest =
+    let r = answer_heard v.call m honest in
+    let i = r.operation in
+    let y = r.token in
+    let q = still_open (lookup (got_by t) i) r.case r.entered r.untold in
+    let same_got : got_by (t ++ [ took (heard (inl tt) m) ]) ≡ got_by t = ap received (last_append t [ took (heard (inl tt) m) ] ∙ append-nil _) in
+    record {
+      call = subst (λ l. Call (Written (received l)) gone (first_ports (t ++ [ took (heard (inl tt) m), gave (say (inr tt) m) ])))
+        (sym (last_append t [ took (heard (inl tt) m), gave (say (inr tt) m) ]))
+        (subst (λ l. Call (Written l) gone (first_ports (t ++ [ took (heard (inl tt) m), gave (say (inr tt) m) ])))
+          (sym (received_append (last_ports t) [ gave (say tt m) ] ∙ append-nil _))
+          (subst (Call (Written (got_by t)) gone) (sym (first_append t [ took (heard (inl tt) m), gave (say (inr tt) m) ]))
+            (r.after (Written (got_by t)) (λ c e untold. filled (lookup (got_by t) i) c y e untold) (λ _ _ _ e. e))));
+      letters = subst (True_letters tickets office) (append_assoc t [ took (heard (inl tt) m) ] [ gave (say (inr tt) m) ])
+        (letters_more tickets office (t ++ [ took (heard (inl tt) m) ]) (gave (say (inr tt) m))
+          (hushed t (took (heard (inl tt) m)) (not_said (heard (inl tt) m)) v.letters)
+          (λ a eq. vouch m a eq (got_by (t ++ [ took (heard (inl tt) m) ])) i y q.0 r.form (ap (λ l. lookup l i) same_got ∙ q.1)
+            (first_ports (t ++ [ took (heard (inl tt) m) ])) (subst (λ l. Answered office l [] q.0 y) (sym (first_append t [ took (heard (inl tt) m) ])) (r.earned q.0 q.2))))
+    }
+  where
+    filled : (o : Option Bytes) (c : Case) (y : ℕ) → Known_as o (some c) → c.told ≡ none → Known_as o (some (with_token c y))
+    filled none c y wrong _ = absurd (cc wrong)
+    filled (some raw) c y (inl e) _ = let same : c ≡ begun (job raw) = some_inj.0 e in inr (y, ap (λ c. some (with_token c y)) same)
+    filled (some raw) c y (inr (z, e)) _ = let same : c ≡ finished raw z = some_inj.0 e in inr (y, ap (λ c. some (with_token c y)) same)
+    vouch : (m : Bytes) (a : Act (Unit {0})) → gave (say (inr tt) m) ≡ gave (shared {A = Unit {0}} a) → (got : List (Act (Unit {0}))) (i y : ℕ) (raw : Bytes) →
+        m ≡ [ i, y ] → lookup got i ≡ some raw → (u : Calls office) → Answered office u [] raw y →
+        Refers got a × ((c : Claim) → States got a c → Holds office u c)
+    vouch m (finish _) wrong got i y raw form at u proof = absurd (cc wrong)
+    vouch m (say _ n) eq got i y raw form at u proof =
+        let mn : m ≡ n = cc eq in
+        ((i, y, raw, sym mn ∙ form, at), λ c (i2, y2, raw2, form2, at2, says).
+          let both : [ i, y ] ≡ [ i2, y2 ] = sym form ∙ mn ∙ form2 in
+          let ei : i ≡ i2 = cc both in
+          let ey : y ≡ y2 = cc both in
+          let er : raw ≡ raw2 = some_inj.0 (sym at ∙ ap (lookup got) ei ∙ at2) in
+          let same_claim : follows [] raw y ≡ follows [] raw2 y2 = rw (ey, er) refl in
+          subst (Holds office u) (same_claim ∙ sym says) proof)
+one_step gone t (ended (inl _)) v honest = record {
+    call = subst (Call (Written (got_by (t ++ [ took (ended (inl tt)), gave (finish (inr tt)) ]))) true)
+      (sym (first_append t [ took (ended (inl tt)), gave (finish (inr tt)) ])) (cut v.call honest _);
+    letters = subst (True_letters tickets office) (append_assoc t [ took (ended (inl tt)) ] [ gave (finish (inr tt)) ])
+      (letters_more tickets office (t ++ [ took (ended (inl tt)) ]) (gave (finish (inr tt)))
+        (hushed t (took (ended (inl tt))) (not_said (ended (inl tt))) v.letters)
+        (λ a eq. vouch a eq (got_by (t ++ [ took (ended (inl tt)) ])) (first_ports (t ++ [ took (ended (inl tt)) ]))
+          (subst (Stranded office) (sym (first_append t [ took (ended (inl tt)) ])) (on_strand (cut v.call honest (λ _ _. Unit {0}))))))
+  }
+  where
+    vouch : (a : Act (Unit {0})) → gave (finish (inr tt)) ≡ gave (shared {A = Unit {0}} a) → (got : List (Act (Unit {0}))) (u : Calls office) →
+        Stranded office u → Refers got a × ((c : Claim) → States got a c → Holds office u c)
+    vouch (say _ _) wrong got u proof = absurd (cc wrong)
+    vouch (finish _) _ got u proof = (tt, λ c says. subst (Holds office u) (sym says) proof)
+
+keeps : (s : Bool) (t : Trace Ports) → Lawful relay (Back_assumes tickets office) s t → Inv s t
+keeps _ _ begin = record { call = no_calls (Written []) (λ _. refl); letters = λ before a after eq. absurd (nowhere before eq) }
+  where
+    nowhere : {a : Item Ports} {after : Trace Ports} (l : Trace Ports) → [] ≡ l ++ (a ∷ after) → ⊥
+    nowhere [] wrong = cc wrong
+    nowhere (_ ∷ _) wrong = cc wrong
+keeps _ _ (next {s} {t} before e ok) = one_step s t e (keeps s t before) ok
+
+pub relay_meets : Meets (Back_assumes tickets office) (Back_owes tickets office) relay
+relay_meets s t run = let v = keeps s t run in ((λ _. v.call.orderly), v.letters)
