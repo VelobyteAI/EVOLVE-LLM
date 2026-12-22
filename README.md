@@ -88,10 +88,10 @@ The [component build](framework/tools/component) uses the EVOLVE revision and co
 
 | Words | Meaning |
 | --- | --- |
-| View | The number of modes, the most tokens the callable draws by itself, the most guesses the drafter gives and the line that needs an answer. Then for each line the tokens not yet computed, or zero if it needs none. |
+| View | The number of modes, the most tokens the callable draws by itself, the most guesses the drafter gives and the line that needs an answer. Then for each line the tokens not yet computed, or zero if it needs none or waits. They are counted from the history that the line starts from. |
 | Choice | The mode. Then for each line one more than the tokens to draw, or zero to leave it out, and the guesses to ask for. Missing words count as zero. The line that needs an answer always takes part. |
 
-The default plan takes the lines in order. Its parameters are how many tokens to `draw`, how many to `guess` and the `room` for new tokens in one step. The selection draws none, takes every guess offered and sets no limit on room.
+The default plan takes the lines in order. Its parameters are how many tokens to `draw`, how many to `guess` and the `room` for new tokens in one step. The selection draws none, asks for at most four guesses and sets no limit on room.
 
 To try another plan, write a package `mine` with `(use batching)`, a `(mean plan () (fn batching.View batching.Choice))`, an `impl` of it and the statement `(know fits ((view batching.View)) () ((batching.Answers view (plan view))))`. Nothing else has to mention it.
 
@@ -109,6 +109,30 @@ framework/tools/check-engine
 ```
 
 `sufficient` lists every plan that the library knows, with the parameters that each opens. To search over parameters, add them to `params` in a copy of the problem, bind `choice` to the plan with their names in it, and `restrict` each by the property that the package gives it. `domain` then lists the joint values, and `restrict` and `bind` narrow them. Save the final selection with the original problem and the values written into the plan.
+
+### Shared histories
+
+Before each plan, [another selection](framework/selection/share/problem) decides which history each line starts from. It is asked for by the property `Answers view choice` of the package `sharing`, which again holds of any choice: the lookahead computes every overlap itself, and the line that needs an answer waits for at most one step.
+
+| Words | Meaning |
+| --- | --- |
+| View | The number of lines, `n`, and the line that needs an answer. Then for each line: the tokens it still needs, how many of its wanted tokens it already holds, `n` words for how many each line holds, and `n` words for how long a prefix it wants in common with each line. The last two groups are zero for a line that needs fewer than two tokens. A line may still hold the history of a finished request. |
+| Choice | For each line, zero to start from its own history, `1 + j` to start from line `j`, or any greater number than `n` to wait. Missing words count as zero. |
+
+The default policy, `prefix_sharing.share gain wait view`, borrows a history that saves at least `gain` tokens and waits for an earlier line that will save at least `wait` more. The selection uses 16 and 64.
+
+### Compare candidates
+
+A candidate is a folder with a log for each selection that it changes, such as `few/plan.log`. With `CANDIDATES` set to the folder that holds them, `check-engine` also builds a worker for each in `candidates/NAME`. It proves only the exchanged programs again and reuses the engine's proof, and the final check covers the whole worker as usual.
+
+```bash
+mkdir -p build/candidates/undrafted
+printf '(log\n  (bind choice (fixed_plan.plan 0 0 4294967295 view)))\n' > build/candidates/undrafted/plan.log
+SERVE_CONFIG=configs/qwen3-cpu-metered.json CANDIDATES=build/candidates framework/tools/check-engine
+./measure $RUN_RESULTS_DIR/candidates/undrafted configs/qwen3-cpu-metered.json workloads/distinct.jsonl
+```
+
+[measure](measure) sends the requests of a [workload](workloads) at their times and prints the time to the first content, the steps and tokens that the callable was asked for, and a digest of all replies. The [meter](callables/meter) counts, so the configuration has to name it. A policy may change every number except the digest. If the callable's arithmetic depends on the batch, the digest can change too. Compare tokens and steps before times, which vary with the load on the machine.
 
 ### The boundary
 
