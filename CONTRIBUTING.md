@@ -5,13 +5,13 @@ Use and inspect this project locally under [Apache 2.0](LICENSE). Local work nee
 ## Ownership
 
 * `framework/law` owns the caller's definitions. Review them before choosing an implementation.
-* `framework/selection` owns the application policy and the EVOLVE dependency. `evolve` holds its repository, revision and content digest. `response/` is a selection saved by `evolve pin`, with its plan. A bind must name the authorized, installed artifact for the current snapshot, request, locks, target, environment and permissions.
+* `framework/selection` owns the application policy and the EVOLVE dependency. `evolve` holds its repository, revision and content digest. Every directory is a selection saved by `evolve pin`, with its plan. A bind must name the authorized, installed artifact for the current snapshot, request, locks, target, environment and permissions.
 * `framework/engine` owns resource lifetimes, allowed effects, transport and the proofs for this build. `framework/vendor` owns the only foreign declarations and linkage inputs. `framework/tools` owns dependency checks, build and proof invocation.
 * `library` contains ordinary realizations. An EVOLVE package is a directory `library/programs/NAME` in the form that EVOLVE's own contribution guide describes. The build finds and proves every package there, so a new one requires no edit elsewhere. Only the saved selection names the packages it uses. An additive proposal introduces fresh packages, with explicit statements, dependencies and proofs. An edit to an existing entry, deletion, rename or mixed change is outside that scope. Never add a foreign declaration, custom effect, arbitrary entry point, verification exemption or publication logic through a library proposal.
 
 Keep modules small and grouped by the decision they hide. Put rationale in the contract or documentation. Keep sources free of comments. Run `framework/tools/lint` first. It catches structural mistakes and is only a preliminary check.
 
-Use the pinned EVOLVE with a private `EVOLVE_HOME` and `-L library/programs`. Run `evolve admit NAME` on a new package. To select another program, take the steps with `evolve session`, save them with `evolve pin -p PROBLEM -l LOG DEST`, add the output of `evolve ask plan` as `plan`, and replace `framework/selection/response`. Retargeting the locked worker requires a separate protected review.
+Use the pinned EVOLVE with a private `EVOLVE_HOME` and `-L library/programs`. Run `evolve admit NAME` on a new package. To select another program, take the steps with `evolve session`, save them with `evolve pin -p PROBLEM -l LOG DEST`, add the output of `evolve ask plan` as `plan`, and replace the directory of that selection. Retargeting the locked worker requires a separate protected review.
 
 ## Authority
 
