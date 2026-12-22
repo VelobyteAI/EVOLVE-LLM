@@ -1,10 +1,12 @@
-from Rattle.law.specs.Component use given, Event, Act, Item, Trace, Component, Assumption, Promise, Meets, Lawful
+from Rattle.law.specs.Component use after, transcript, Allowed, given, Event, Act, Item, Trace, Component, Assumption, Promise, Meets, Lawful
 from Rattle.law.specs.Component.Act use say, finish
 from Rattle.law.specs.Component.Event use heard, ended, idle
 from Rattle.law.specs.Component.Item use took, gave
 from Rattle.law.specs.Component.Lawful use begin, next
+from Rattle.law.specs.Course use seen, Wakes, Course, trace_of
 from Rattle.law.specs.Join use rename
 from Rattle.law.specs.Ports use first_ports, last_ports
+from Prim.Native.Nat use ℕ, zero, suc
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
@@ -62,6 +64,67 @@ mod _ {A B : Type 0} (f : A → B) (g : B → A) (back : (b : B) → f (g b) ≡
 
     pub meets_regrouped : Meets Assumed_inside (λ t. owe (trace_at f t)) c → Meets assume owe (regrouped c)
     meets_regrouped good s t run = let r = inside_run s t run in subst owe (sym r.1) (good s r.0 r.2)
+
+    abbrev all_at : List (Event B) → List (Event A)
+    all_at [] = []
+    all_at (e ∷ es) = event_at g e ∷ all_at es
+
+    same_after : (s : c.State) (es : List (Event B)) → after (regrouped c) s es ≡ after c s (all_at es)
+    same_after s [] = refl
+    same_after s (e ∷ es) = same_after (c.step s (event_at g e)).0 es
+
+    same_step : (s : c.State) (e : Event B) → took e ∷ given (rename f (c.step s (event_at g e)).1) ≡ trace_at f (took (event_at g e) ∷ given (c.step s (event_at g e)).1)
+    same_step s e = ap (λ x. took x ∷ given (rename f (c.step s (event_at g e)).1)) (sym (round_trip e)) ∙
+        ap (took (event_at f (event_at g e)) ∷◌) (sym (given_at f (c.step s (event_at g e)).1))
+
+    same_transcript : (s : c.State) (es : List (Event B)) → transcript (regrouped c) s es ≡ trace_at f (transcript c s (all_at es))
+    same_transcript s [] = refl
+    same_transcript s (e ∷ es) =
+        let u = took (event_at g e) ∷ given (c.step s (event_at g e)).1 in
+        let s2 = (c.step s (event_at g e)).0 in
+        ap (◌++ transcript (regrouped c) s2 es) (same_step s e) ∙ ap (trace_at f u ++◌) (same_transcript s2 es) ∙ sym (trace_append f u (transcript c s2 (all_at es)))
+
+    allowed_at : (s : c.State) (u : Trace A) (es : List (Event B)) → Allowed (regrouped c) assume s (trace_at f u) es → Allowed c Assumed_inside s u (all_at es)
+    allowed_at s u [] _ = tt
+    allowed_at s u (e ∷ es) (ok, oks) =
+        let v = took (event_at g e) ∷ given (c.step s (event_at g e)).1 in
+        (subst (assume (trace_at f u)) (sym (round_trip e)) ok,
+          allowed_at (c.step s (event_at g e)).0 (u ++ v) es (subst (λ t. Allowed (regrouped c) assume (c.step s (event_at g e)).0 t es)
+            (ap (trace_at f u ++◌) (same_step s e) ∙ sym (trace_append f u v)) oks))
+
+    wakes_at : (es : List (Event B)) → Wakes es → Wakes (all_at es)
+    wakes_at [] w = w
+    wakes_at (idle _ ∷ es) _ = tt
+    wakes_at (heard _ _ ∷ es) w = wakes_at es w
+    wakes_at (ended _ ∷ es) w = wakes_at es w
+
+    mod _ (k : Course (regrouped c) assume) where
+      record Same (n : ℕ) : Type 0 where
+        its_state : (seen (regrouped c) k.calls n).state ≡ (seen c (λ n. all_at (k.calls n)) n).state
+        its_trace : (seen (regrouped c) k.calls n).trace ≡ trace_at f (seen c (λ n. all_at (k.calls n)) n).trace
+
+      same_so_far : (n : ℕ) → Same n
+      unfolding seen
+      same_so_far zero = record { its_state = refl; its_trace = refl }
+      same_so_far (suc n) = let v = same_so_far n in let es = k.calls n in let o = (seen (regrouped c) k.calls n).state in
+          let t = (seen c (λ n. all_at (k.calls n)) n).trace in record {
+            its_state = same_after o es ∙ ap (λ s. after c s (all_at es)) v.its_state;
+            its_trace = ap (◌++ transcript (regrouped c) o es) v.its_trace ∙ ap (trace_at f t ++◌) (same_transcript o es ∙ ap (λ s. trace_at f (transcript c s (all_at es))) v.its_state) ∙
+              sym (trace_append f t _)
+          }
+
+      pub course_inside : Course c Assumed_inside
+      course_inside = record {
+          calls = λ n. all_at (k.calls n);
+          permitted = λ n. let v = same_so_far n in allowed_at _ _ (k.calls n)
+            (subst (λ s. Allowed (regrouped c) assume s (trace_at f (seen c (λ n. all_at (k.calls n)) n).trace) (k.calls n)) v.its_state
+              (subst (λ t. Allowed (regrouped c) assume (seen (regrouped c) k.calls n).state t (k.calls n)) v.its_trace (k.permitted n)));
+          awake = λ n. let a = k.awake n in (a.0, a.1, wakes_at (k.calls a.0) a.2)
+        }
+
+      pub seen_inside : (n : ℕ) → trace_of k n ≡ trace_at f (trace_of course_inside n)
+      unfolding course_inside
+      seen_inside n = (same_so_far n).its_trace
 
 mod _ {A S B : Type 0} where
   abbrev pub gather : (A ⊎ S) ⊎ B → (A ⊎ B) ⊎ S
