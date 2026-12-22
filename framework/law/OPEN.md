@@ -12,12 +12,10 @@ A law about it would range over the randomness that a site supplies:
 
 That compares whole families of runs, so it would be a second promise beside `Serves` and not a clause of it. For this, `may` has to stay a relation on settings and history alone, `seed` has to stay the site's to choose, and `Component` has to stay a function of its events, so that all randomness enters through them.
 
-## That a split engine finishes
+## What a part may say about time
 
-`split_serves` and `nested_meets` show that an engine made of parts says nothing it should not. They do not show that it finishes. For the split in `Halves`, `Progress.finishes` would give it, and three things are missing:
+`split_serves` and `nested_meets` give the full `Serves`, because `Front`, `Back` and `Middle` each promise an end: every client is closed once its questions are, and every question is closed once the part's models settle and its helpers answer. `Private.closes` says what closes a question. The contracts bound nothing: they say that an end comes, not when.
 
-* The traces `C n` and `D n` in `Progress` have to be tied to the joined trace, so that `Fair`, which speaks of the joined trace, gives each part inputs that meet its assumptions. `Compose.Tracks` holds such worlds but does not say that their parts are `C n` and `D n`.
-* The front has to be shown to close every client once its question is answered or its back falls silent. Its invariant does not yet say that an answered question is no longer waiting.
-* The back has to be shown to answer every question, given that its models settle. Its invariant does not yet say that a settled question was passed on.
+## What a part may say about a failure
 
-`Private` promises nothing about time either. The router in `Router` shows why it should: a question given to a model that is then lost is never answered while the other model lives, and that meets every contract here.
+A letter can claim that a token follows, or that every trusted model is lost. It cannot yet claim that one question failed, so a back whose model refuses a single call has nothing true to say.
