@@ -13,6 +13,22 @@ Keep modules small and grouped by the decision they hide. Put rationale in the c
 
 Use the pinned EVOLVE with a private `EVOLVE_HOME` and `-L library/programs`. Run `evolve admit NAME` on a new package. To select another program, take the steps with `evolve session`, save them with `evolve pin -p PROBLEM -l LOG DEST`, add the output of `evolve ask plan` as `plan`, and replace the directory of that selection. Retargeting the locked worker requires a separate protected review.
 
+## Contribute a part of the engine
+
+The new worker serves whatever [its problem](framework/first/problem) asks for: a component that `Serves`, as [the contract](library/engine/serving/specs/Lib.antt) defines it. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
+
+Set the inputs of [the build](framework/first/README.md#build-and-run), then:
+
+```bash
+git submodule update --init evolve
+framework/first/build format NAME
+framework/first/build admit NAME
+framework/first/build ask -p "$PWD/framework/first/problem" candidates 3
+SELECTION=steps framework/first/build
+```
+
+`format` prints the form that `package.evolve` has to have. `admit` proves the package. `candidates` has to list an engine with the new part as a complete log. Copy that log to a file `steps`, and the last command builds the worker with it. Run a workload with `measure` and compare the replies with those of the present selection.
+
 ## Authority
 
 All changes to EVOLVE-LLM currently require human review, including additive proposals. EVOLVE’s admission reply describes the checked contribution. It conveys no review exception or deployment permission here. The framework, caller law, existing library meanings, pins, foreign assumptions, review policy, build logic and verification environment are protected. No machine-only admission is enabled. Do not evaluate untrusted submissions with the research compiler on a shared host.
