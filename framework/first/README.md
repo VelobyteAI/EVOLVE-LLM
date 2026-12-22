@@ -1,45 +1,41 @@
 # The first engine
 
-A whole serving engine made of two components behind the [connector](../connect). It is written to be simple and correct, so that every part has a proved version to start from. [EVOLVE](../../README.md) is meant to replace the parts with faster ones.
+A whole serving engine behind the [connector](../connect). [EVOLVE](../../evolve) selects its parts from [a library](../../library/engine), joins them and proves the result. Nothing here names a part except [the selection](log).
 
 ```text
-clients ── connect ── join ── front ── letters ── back ── connect ── calling ── the callable
+clients ── connect ── the selected engine ── connect ── calling ── the callable
 ```
 
-| Crate | What it decides |
+| Path | Holds |
 | --- | --- |
-| [`talk`](talk) | How requests are read and replies are written. Built from the present worker's sources by [`assemble`](talk/assemble), without its engine or its model. |
-| [`packing`](packing) | How letters between front and back are laid out, and [what each side promises](packing/specs/Promise.antt) |
-| [`front`](front) | What each client is told, and when a question is asked or let go |
-| [`back`](back) | Which sequence to resume, what to compute next, and how a call is written for the callable |
-| [`worker`](worker) | Loading the files, opening the callable and joining the parts |
+| [`problem`](problem) | What is asked for: any component that `Serves` |
+| [`log`](log) | Which one was chosen |
+| [`build`](build), [`link`](link) | Realizing the selection, and linking it with the connector and the callable's host |
+| [`worker`](worker) | Loading the files, opening the callable and serving |
+| [`talk`](talk) | How requests are read and replies are written. [`assemble`](talk/assemble) builds it from the present worker's sources, and [`shelve`](talk/shelve) makes it a package. Both can go once `talk` is a plain crate. |
 
 ## What is proved
 
-`front_meets` says that the front is a `Front` of the present chat contract, and `back_meets` that the back is a `Back` over the callable's words. `split_serves` turns the two into [`engine_serves`](worker/specs/Engine.antt): the joined engine `Serves`. The Rattle code of each part means exactly the component in its theorem. The program's own claim is that at every system call its log is explained by a run of that engine.
+At every system call, the worker's log is explained by a run of some component that `Serves` the table it loaded. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
 
-The theorem assumes one thing of the model, `Roomy`: it accepts any history of valid tokens that fits the context. A token outside the vocabulary counts as a failed call.
+[`Serves`](../../library/engine/serving/specs/Lib.antt) speaks of every model that accepts any history of valid tokens that fits the context. A model says what it accepts by a function to `Bool`, since EVOLVE's statements are in `Type 0`. A token outside the vocabulary counts as a failed call.
 
 The four functions of the callable's host are axioms. They say only that the functions return.
 
-## What the back does
-
-It keeps the text that each sequence of the callable holds. For the question at the head of the queue it finds the sequence with the longest common prefix. If that sequence holds nothing else, it is extended. If not, its prefix is copied over the next sequence in turn. One call is in flight at a time, and a question is finished before the next begins. It draws as many tokens in a call as the callable offers.
-
-[`Choosing`](back/specs/Choosing.antt) is the only file that knows how a sequence is picked. The other proofs need only that the shared part is no longer than the true common prefix, and that both sequences exist.
-
-## What it does not do
-
-* It answers one question at a time, so a long reply delays every other client.
-* It never refuses for lack of room, and it never closes a client that stops halfway through its request. The law allows both.
-* It compares the text of every sequence with the question's at each call.
-
 ## Build and run
 
-`framework/first/build` proves and links the crates named, in order. `BUILT` names directories with crates that are already built.
-
 ```bash
-SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build law reply talk packing component joint connect calling front back worker
+git submodule update --init evolve
+SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build
 ```
 
-It needs the same inputs as [the present worker's build](../tools/check-engine). The result has the same files as the present worker's, so `serve` and `measure` run it.
+It needs the same toolchain and tokenizer inputs as [the present worker's build](../tools/check-engine), but not its EVOLVE: the submodule is the only statement of the version used here. The result has the same files as the present worker's, so `serve` and `measure` run it. `EVOLVE_HOME` keeps what was proved for the next build.
+
+With arguments, `build` passes them to EVOLVE with the same libraries:
+
+```bash
+framework/first/build admit NAME
+framework/first/build ask -p "$PWD/framework/first/problem" candidates 2
+```
+
+`candidates 2` lists every engine that two halves of the library can make, each as a complete log. To build another one, put its log in place of [`log`](log), or name the file in `SELECTION`.
