@@ -42,7 +42,7 @@ The first command proves and links the worker for that configuration. The second
 | `callable` | The library to load and the settings to pass to it |
 | `drafter` | Optional. A second callable whose guesses are added to a step. Wrong ones are discarded. |
 
-Reading a request takes time in proportion to its size. Tokenizing takes quadratic time in the length of one unbroken word, or of one run of combining marks, and holds up every other request meanwhile. A word of 16,000 letters took 15 seconds. Lower `request` if you do not trust the callers.
+Reading and tokenizing a request takes time nearly in proportion to its size, whatever it contains, and other requests wait for the tokenizing. On a busy desktop the worst inputs of 64 KiB took about 0.1 seconds and those of 1 MiB about 1.5 seconds. Raise `request` with that in mind.
 
 ### On another machine
 
