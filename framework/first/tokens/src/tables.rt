@@ -1,0 +1,161 @@
+mod search;
+mod validate;
+use self::search::find;
+
+#[derive(Drop)]
+pub struct Layout {
+    pub ordinary: u32,
+    pub count: u32,
+    pub vocabulary: u32,
+    pub edges: usize,
+    pub index: usize,
+    pub data: usize,
+    pub size: usize,
+    pub nfc: bool,
+}
+
+#[derive(Drop)]
+pub struct Table {
+    layout: Layout,
+    bytes: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub struct Tables {
+    table: Table,
+    ghost shape: { specs.Shaped table },
+}
+
+#[total]
+fn word(bytes: &[u8], pos: usize) -> u32
+    requires { pos + 4 ≤ length bytes.now }
+    ensures { result ≡ specs.word bytes.now pos }
+{
+    u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+}
+
+impl Tables {
+    #[total]
+    pub fn load(layout: Layout, bytes: Vec<u8>) -> Option<Self>
+        ensures {
+            elim result [
+                | Some t ↦ (t.table.layout ≡ layout) × (t.table.bytes ≡ bytes) × specs.WellFormed t.table
+                | None ↦ ¬ ((table : types.tables-Table) × (table.layout ≡ layout) × (table.bytes ≡ bytes) × specs.WellFormed table)
+            ]
+        }
+    {
+        let table = Table { layout, bytes };
+        if !validate::shaped(&table) || !validate::valid(&table) {
+            return None;
+        }
+        Some(Self { table })
+    }
+
+    #[total]
+    pub fn vocabulary(&self) -> u32
+        ensures { result ≡ self.now.table.layout.vocabulary }
+    {
+        self.table.layout.vocabulary
+    }
+
+    #[total]
+    pub fn composes(&self) -> bool
+        ensures { result ≡ self.now.table.layout.nfc }
+    {
+        self.table.layout.nfc
+    }
+
+    #[total]
+    pub fn marked(&self) -> (u32, u32)
+        ensures { result ≡ (self.now.table.layout.ordinary, self.now.table.layout.count) }
+    {
+        (self.table.layout.ordinary, self.table.layout.count)
+    }
+
+    #[total]
+    pub fn byte(&self, b: u8) -> u32
+        ensures { result ≡ specs.symbol self.now.table.bytes b }
+    {
+        word(&self.table.bytes, 36 + b as usize * 4)
+    }
+
+    #[total]
+    pub fn class(&self, cp: u32) -> u8
+        ensures { result ≡ specs.kind self.now.table.bytes cp }
+    {
+        if cp > 0x10ffff { return 0; }
+        self.table.bytes[1060 + cp as usize * 2]
+    }
+
+    #[total]
+    pub fn ccc(&self, cp: u32) -> u8
+        ensures { result ≡ specs.ccc self.now.table.bytes cp }
+    {
+        if cp > 0x10ffff { return 0; }
+        self.table.bytes[1061 + cp as usize * 2]
+    }
+
+    #[total]
+    pub fn decompose(&self, cp: u32, out: &mut Vec<u32>) -> Option<()>
+        ensures {
+            elim result [
+                | Some _ ↦ specs.Expanded self.now.table.bytes cp out.old out.new
+                | None ↦ specs.Malformed self.now.table.bytes
+            ]
+        }
+    {
+        let Some((start, count)) = find(&self.table.bytes[2375368..2587080], cp, 0) else {
+            out.push(cp);
+            return Some(());
+        };
+        let mut pos = 2229284 + 4 * start as usize;
+        let mut left = count as usize;
+        if pos + 4 * left > 2375368 { return None; }
+        while left > 0 {
+            out.push(word(&self.table.bytes, pos));
+            pos += 4;
+            left -= 1;
+        }
+        Some(())
+    }
+
+    #[total]
+    pub fn compose(&self, a: u32, b: u32) -> Option<u32>
+        ensures { specs.Compose self.now.table.bytes a b result }
+    {
+        let (c, _) = find(&self.table.bytes[2587080..2780872], a, b)?;
+        Some(c)
+    }
+
+    #[total]
+    pub fn merge(&self, a: u32, b: u32) -> Option<(u32, u32)>
+        ensures { specs.Found (specs.pairs self.now.table) a b result }
+    {
+        find(&self.table.bytes[2780872..self.table.layout.edges], a, b)
+    }
+
+    #[total]
+    pub fn edge(&self, a: u32, b: u32) -> Option<(u32, u32)>
+        ensures { specs.Found (specs.edges self.now.table) a b result }
+    {
+        find(&self.table.bytes[self.table.layout.edges..self.table.layout.index], a, b)
+    }
+
+    #[total]
+    pub fn token(&self, id: u32) -> Option<&[u8]>
+        ensures {
+            elim result [
+                | Some piece ↦ specs.Token self.now.table id piece.now
+                | None ↦ ¬ (specs.Readable self.now.table id)
+            ]
+        }
+    {
+        if id >= self.table.layout.count {
+            return Some(&[]);
+        }
+        let index = self.table.layout.index + id as usize * 4;
+        let start = word(&self.table.bytes, index) as usize;
+        let end = word(&self.table.bytes, index + 4) as usize;
+        self.table.bytes[self.table.layout.data..].get(start..end)
+    }
+}
