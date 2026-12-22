@@ -52,7 +52,7 @@ The [component build](framework/tools/component) uses EVOLVE revision `f1429428a
 * [Expose](library/programs/Expose/rule.antt) gives a second implementation. It builds [the header](library/programs/HttpHead/operation.antt) and uses EVOLVE's existing `Concatenate` with the body in the second position.
 * [Reuse](library/programs/Reuse/rule.antt) proves two facts at once. A header for a different body is valid here if the [byte lengths agree](library/programs/SameLength/operation.antt). Appending this body to that header then yields the required response. [The proof](library/programs/Reuse/proof.antt) keeps the exact wires and their order.
 
-EVOLVE can prepare, switch, lease, retire, pack and recover its finite programs. The full worker also needs long-lived TCP and control descriptors, the model stream, native linkage, current generation authority and resources through physical retirement. See [the boundary](CONTRACT.md#greedy-selection). The [earlier registry and Cell proofs](CONTRACT.md#earlier-registry-and-cell-proofs) play no part in startup.
+EVOLVE can prepare, switch, lease, retire, pack and recover its finite programs. The full worker also needs long-lived TCP and control descriptors, the model stream, native linkage, current generation authority and resources through physical retirement. See [the boundary](CONTRACT.md#greedy-selection).
 
 ## Reproduce the checks
 
@@ -60,7 +60,7 @@ Work from the repository root. Set absolute paths for the protected inputs. Use 
 
 1. Run `framework/tools/lint`. The same structural checks run before compilation.
 2. Set `RATTLE_SDK` to the audited release bundle for revision `3237c1496bb7566637d2bacf51c67d8c984d4e56`. If the layout files are missing, set `RATTLE_SOURCE` to that source tree and run `framework/tools/layouts`. It compares all seven contracts with the release and checks the layout digests.
-3. Set `RATTLE_LAYOUTS` to those outputs and run `framework/tools/prove` for the independent law. The optional historical checks use the inputs in [the registry section](CONTRACT.md#earlier-registry-and-cell-proofs). Keep those variables unset for the current build.
+3. Set `RATTLE_LAYOUTS` to those outputs and run `framework/tools/law` for the independent law.
 4. Use Node.js 22. Set `EVOLVE_ROOT` to a read-only export of the [pinned integrated EVOLVE files](framework/selection/evolve.sha256), `EVOLVE_SOURCE` to the pinned Rattle source root containing `antt/` and `rattle/`, and `ANTT` to the approved standalone checker. The [component build](framework/tools/component) fixes its digest. The build uses a fresh private EVOLVE store.
 5. Keep `RATTLE_SDK` and `RATTLE_LAYOUTS` set. Supply `MODEL_PROFILE` (the protected JSON file above), `MODEL_SNAPSHOT` (the pinned model assets), `NORMALIZATION_TABLES` (the pinned tables.rs), `ASSET_PYTHON` (CPython 3.14) and `OFFLINE_DRIVER` (the private, hash-checked main.rt). For GGUF, build the static library with `framework/tools/gguf-sdk` and supply `GGUF_SDK` as described in the [native contract](framework/vendor/GGUF.md).
 6. Run `framework/tools/check-engine`. It keeps the EVOLVE archive in `component/`, its digest in `digest`, the checked worker in `offline.verdict`, and a list of identifiers, dependencies and imported assumptions. It starts no server. For a restart, supply an absolute `EVOLVE_BUNDLE` path to the saved archive and its independently authenticated `EVOLVE_DIGEST`. A missing half of this pair, a changed selection or a failed restore stops the build.
