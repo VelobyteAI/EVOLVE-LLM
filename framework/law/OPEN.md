@@ -33,3 +33,13 @@ Open questions:
 * A scheduler cannot choose between two copies on two models, since the contract hides that there are two.
 * A scheduler cannot ask for a text to be kept. A request to keep would bind the store to a policy, or promise nothing.
 * A measure is bounded by the length of the text and by nothing else, so a store that always answers 0 meets the contract.
+
+## Clients that never finish a request
+
+An engine may close a client whose request is still incomplete, once the clock has been read after the client's first bytes (`Served.expire`, `Overdue`). How long to wait is the engine's choice, and nothing obliges it to close such a client at all. The client gets no reply, only the close. A component never hears of a client that has sent nothing, so the connector must time those out.
+
+The first engine in `framework/first` doesn't use this permission yet: a client that stops halfway holds its place until it leaves.
+
+## Refusing for lack of room
+
+`Served` lets an engine refuse a request when `Hall.capacity` others are being served. The first engine never refuses: it queues every question that it can read.

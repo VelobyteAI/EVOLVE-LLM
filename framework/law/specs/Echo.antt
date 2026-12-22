@@ -8,18 +8,19 @@ from Rattle.law.specs.Conversation use Hall
 from Rattle.law.specs.Endpoint use Law, Origin, Phase
 from Rattle.law.specs.Endpoint.Input use arrive, quiet
 from Rattle.law.specs.Endpoint.Phase use fresh, serving, completed, cancelled
-from Rattle.law.specs.Engine use Port, written
+from Rattle.law.specs.Engine use Port, written, message, collect
 from Rattle.law.specs.Ports use first_ports, last_ports, first_append, same_messages
-from Rattle.law.specs.Snoc use Last_turn, last_turn
-from Rattle.law.specs.Snoc.Last_turn use was_aside, was_turn
-from Rattle.law.specs.Turns use Evidence, Excused, Witnessed, reads, About, Apart, Settled, Turn, Served, Given, mark
-from Rattle.law.specs.Turns.Served use skip, turn
+from Rattle.law.specs.Snoc use Last_turn, last_turn, split
+from Rattle.law.specs.Snoc.Last_turn use was_aside, was_turn, was_overdue
+from Rattle.law.specs.Turns use Overdue, Evidence, Excused, Witnessed, reads, About, Apart, Settled, Turn, Served, Given, mark
+from Rattle.law.specs.Turns.Served use skip, turn, expire
 from Rattle.law.specs.Witness use links_map
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use length
 from native.Bool use eqb
-from std.Bool use Bool, cond
+from std.Bool use Bool, false, cond
 from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
-from std.Logic use inl, inr
+from std.Logic use ◌⊎◌, inl, inr
 from std.Option use some
 from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
 
@@ -57,13 +58,25 @@ mod _ {K L : Type 0} where
   same_front (gave (finish (inr _))) = refl
   same_front (took (idle _)) = refl
 
+pub overdue_later : {K : Type 0} (t u : Trace (Port K)) (j : ℕ) → Overdue t j → Overdue (t ++ u) j
+overdue_later t u j (before, after, now, eq, some_bytes) = (before, after ++ u, now, ap (◌++ u) eq ∙ append_assoc before (took (idle now) ∷ after) u, some_bytes)
+
+overdue_last : {K : Type 0} (t : Trace (Port K)) (x : Item (Port K)) (j : ℕ) → Overdue (t ++ [ x ]) j →
+    Overdue t j ⊎ ((now : ℕ) × (x ≡ took (idle now)) × (0 < length (collect (message j) t)))
+overdue_last t x j (before, after, now, eq, some_bytes) = elim (split t before after x (took (idle now)) eq) [
+    | inl r ↦ inr (now, r.1, subst (λ l. 0 < length (collect (message j) l)) (sym r.0) some_bytes)
+    | inr r ↦ inl (before, r.0, now, r.1, some_bytes) ]
+
 mod _ (p : Hall) {K L : Type 0} (e : Evidence K) (f : Evidence L) where
   pub record Convinced (l : Trace (Port K)) (o : Trace (Port L)) : Type 0 where
     pub tokens : (s h : Bytes) (y : ℕ) → e.given (last_ports l) s h y → f.given (last_ports o) s h y
     pub excuses : (j : ℕ) (a : Origin) (path : Choices) (n : ℕ) → e.excuse l j a path n → f.excuse o j a path n
 
+  abbrev pub Rung : Trace (Port K) → Trace (Port L) → Item (Port K) → Type 0
+  Rung l o x = (now : ℕ) → x ≡ took (idle now) → (j : ℕ) → 0 < length (collect (message j) l) → Overdue o j
+
   abbrev pub Echo : Trace (Port K) → Trace (Port L) → Type 0
-  Echo l o = ((ph : ℕ → Phase) → Served p e l ph → Served p f o ph) × (first_ports l ≡ first_ports o)
+  Echo l o = ((ph : ℕ → Phase) → Served p e l ph → Served p f o ph) × (first_ports l ≡ first_ports o) × ((j : ℕ) → Overdue l j → Overdue o j)
 
   mod _ {l : Trace (Port K)} {o : Trace (Port L)} (front : first_ports l ≡ first_ports o) (sure : Convinced l o) where
     given_too : (s h : Bytes) (y : ℕ) → Given p e l s h y → Given p f o s h y
@@ -119,10 +132,11 @@ mod _ (p : Hall) {K L : Type 0} (e : Evidence K) (f : Evidence L) where
     given_same x y j completed = refl
     given_same x y j cancelled = refl
 
-  pub echo_one : {l : Trace (Port K)} {o : Trace (Port L)} → Echo l o → Convinced l o → (x : Item (Port K)) → Echo (l ++ [ x ]) (o ++ shown x)
-  echo_one {l} {o} (old, front) sure x =
+  pub echo_one : {l : Trace (Port K)} {o : Trace (Port L)} → Echo l o → Convinced l o → (x : Item (Port K)) → Rung l o x → Echo (l ++ [ x ]) (o ++ shown x)
+  echo_one {l} {o} (old, front, late) sure x rung =
       ((λ ph served. go (last_turn p e served l x refl)),
-        first_append l [ x ] ∙ ap (◌++ first_ports [ x ]) front ∙ ap (first_ports o ++◌) (sym (same_front x)) ∙ sym (first_append o (shown x)))
+        first_append l [ x ] ∙ ap (◌++ first_ports [ x ]) front ∙ ap (first_ports o ++◌) (sym (same_front x)) ∙ sym (first_append o (shown x)),
+        λ j w. elim (overdue_last l x j w) [ | inl w ↦ overdue_later o (shown x) j (late j w) | inr r ↦ overdue_later o (shown x) j (rung r.0 r.1 j r.2) ])
     where
       at : {ph : ℕ → Phase} → Served p e l ph → (j : ℕ) → (x : Item (Port K)) → About j x → (q : Phase) → Turn p e l ph j x q →
           Served p f (o ++ shown x) (mark j q ph)
@@ -142,18 +156,23 @@ mod _ (p : Hall) {K L : Type 0} (e : Evidence K) (f : Evidence L) where
       go : {ph : ℕ → Phase} → Last_turn p e l x ph → Served p f (o ++ shown x) ph
       go (was_aside {ph} before away) = subst (λ s. Served p f (o ++ s) ph) (sym (hidden x away)) (subst (λ t. Served p f t ph) (sym (append-nil o)) (old ph before))
       go (was_turn before j about q t) = at before j x about q t
+      go (was_overdue {ph} before j new part w same) = subst (λ x. Served p f (o ++ shown x) (mark j cancelled ph)) same
+          (expire (old ph before) j new (subst (λ r. p.whole r ≡ false) (same_messages j l o front) part) (late j w))
 
   pub echo_all : (xs : Trace (Port K)) (l : Trace (Port K)) (o : Trace (Port L)) → Echo l o →
-      ((before after : Trace (Port K)) → xs ≡ before ++ after → Convinced (l ++ before) (o ++ all_shown before)) → Echo (l ++ xs) (o ++ all_shown xs)
-  echo_all [] l o so_far sure = subst (λ l. Echo l (o ++ [])) (sym (append-nil l)) (subst (Echo l) (sym (append-nil o)) so_far)
-  echo_all (x ∷ xs) l o so_far sure =
+      ((before after : Trace (Port K)) → xs ≡ before ++ after → Convinced (l ++ before) (o ++ all_shown before)) →
+      ((before after : Trace (Port K)) (x : Item (Port K)) → xs ≡ before ++ (x ∷ after) → Rung (l ++ before) (o ++ all_shown before) x) → Echo (l ++ xs) (o ++ all_shown xs)
+  echo_all [] l o so_far sure rung = subst (λ l. Echo l (o ++ [])) (sym (append-nil l)) (subst (Echo l) (sym (append-nil o)) so_far)
+  echo_all (x ∷ xs) l o so_far sure rung =
       let now = subst (λ l. Convinced l o) (append-nil l) (subst (Convinced (l ++ [])) (append-nil o) (sure [] (x ∷ xs) refl)) in
-      let next = echo_all xs (l ++ [ x ]) (o ++ shown x) (echo_one so_far now x) (λ before after eq.
+      let next = echo_all xs (l ++ [ x ]) (o ++ shown x) (echo_one so_far now x (subst (λ l. Rung l o x) (append-nil l) (subst (λ o. Rung (l ++ []) o x) (append-nil o) (rung [] xs x refl)))) (λ before after eq.
           subst (λ l. Convinced l ((o ++ shown x) ++ all_shown before)) (sym (append_assoc l [ x ] before))
-            (subst (Convinced (l ++ (x ∷ before))) (sym (append_assoc o (shown x) (all_shown before))) (sure (x ∷ before) after (ap (x ∷◌) eq)))) in
+            (subst (Convinced (l ++ (x ∷ before))) (sym (append_assoc o (shown x) (all_shown before))) (sure (x ∷ before) after (ap (x ∷◌) eq))))
+          (λ before after y eq. subst (λ l. Rung l ((o ++ shown x) ++ all_shown before) y) (sym (append_assoc l [ x ] before))
+            (subst (λ o. Rung (l ++ (x ∷ before)) o y) (sym (append_assoc o (shown x) (all_shown before))) (rung (x ∷ before) after y (ap (x ∷◌) eq)))) in
       subst (λ l. Echo l (o ++ (shown x ++ all_shown xs))) (append_assoc l [ x ] xs)
         (subst (Echo ((l ++ [ x ]) ++ xs)) (append_assoc o (shown x) (all_shown xs)) next)
 
   pub echo_aside : {l : Trace (Port K)} {o : Trace (Port L)} → Echo l o → (y : Item (Port L)) → Apart y → first_ports [ y ] ≡ [] → Echo l (o ++ [ y ])
-  echo_aside {l} {o} (old, front) y away none_there = ((λ ph served. skip (old ph served) y away),
-      front ∙ sym (append-nil (first_ports o)) ∙ ap (first_ports o ++◌) (sym none_there) ∙ sym (first_append o [ y ]))
+  echo_aside {l} {o} (old, front, late) y away none_there = ((λ ph served. skip (old ph served) y away),
+      front ∙ sym (append-nil (first_ports o)) ∙ ap (first_ports o ++◌) (sym none_there) ∙ sym (first_append o [ y ]), λ j w. overdue_later o [ y ] j (late j w))
