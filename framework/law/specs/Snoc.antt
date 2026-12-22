@@ -1,0 +1,101 @@
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Event, Act, Item, Trace
+from Rattle.law.specs.Component.Event use heard, ended
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Item use took, gave
+from Rattle.law.specs.Endpoint use Phase
+from Rattle.law.specs.Engine use Port, Elsewhere, collect
+from Rattle.law.specs.Engine.Port use callable
+from Rattle.law.specs.Work use Order, Desk, Reply, Told, ordered
+from Rattle.law.specs.Truth use Proper
+from Rattle.law.specs.Conversation use Place, Talk, Runs, Orderly
+from Rattle.law.specs.Conversation.Runs use opened, aside, ask, reply, lost
+from Rattle.law.specs.Serving use Served
+from Rattle.law.specs.Serving.Served use start, turn
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+mod _ {A : Type 0} where
+  never : (t : List A) (x : A) → t ++ [ x ] ≡ [] → ⊥
+  never [] x wrong = cc wrong
+  never (_ ∷ _) x wrong = cc wrong
+
+  pub snoc_same : (t u : List A) (x y : A) → t ++ [ x ] ≡ u ++ [ y ] → (t ≡ u) × (x ≡ y)
+  snoc_same [] [] x y eq = (refl, cc eq)
+  snoc_same [] (b ∷ u) x y eq = let e : [] ≡ u ++ [ y ] = cc eq in absurd (never u y (sym e))
+  snoc_same (a ∷ t) [] x y eq = let e : t ++ [ x ] ≡ [] = cc eq in absurd (never t x e)
+  snoc_same (a ∷ t) (b ∷ u) x y eq =
+      let hd : a ≡ b = cc eq in
+      let tl : t ++ [ x ] ≡ u ++ [ y ] = cc eq in
+      let r = snoc_same t u x y tl in (rw (hd, r.0) refl, r.1)
+
+  pub split : (t before later : List A) (x a : A) → t ++ [ x ] ≡ before ++ (a ∷ later) →
+      ((t ≡ before) × (x ≡ a)) ⊎ ((rest : List A) × (t ≡ before ++ (a ∷ rest)))
+  split [] [] later x a eq = inl (refl, cc eq)
+  split [] (b ∷ before) later x a eq = let e : [] ≡ before ++ (a ∷ later) = cc eq in absurd (none_there before e)
+    where
+      none_there : (l : List A) → [] ≡ l ++ (a ∷ later) → ⊥
+      none_there [] wrong = cc wrong
+      none_there (_ ∷ _) wrong = cc wrong
+  split (c ∷ t) [] later x a eq = let e : c ≡ a = cc eq in inr (t, rw e refl)
+  split (c ∷ t) (b ∷ before) later x a eq =
+      let hd : c ≡ b = cc eq in
+      let tl : t ++ [ x ] ≡ before ++ (a ∷ later) = cc eq in
+      elim (split t before later x a tl) [
+        | inl r ↦ inl (rw (hd, r.0) refl, r.1)
+        | inr r ↦ inr (r.0, rw (hd, r.1) refl)
+      ]
+
+pub collect_append : {K : Type 0} (f : Item (Port K) → Bytes) (t u : Trace (Port K)) → collect f (t ++ u) ≡ collect f t ++ collect f u
+collect_append f [] u = refl
+collect_append f (x ∷ t) u = ap (f x ++◌) (collect_append f t u) ∙ sym (append_assoc (f x) (collect f t) (collect f u))
+
+mod _ (p : Place) (k : p.Model) where
+  pub data Last (t : Talk p) (x : Item (Port p.Model)) : Desk → Bool → Type 0 where
+    by_others : {d : Desk} {o : Bool} → Runs p k t d o → Elsewhere k x → Last t x d o
+    by_ask : {d : Desk} → Runs p k t d false → (m : Bytes) (os : List Order) → x ≡ gave (say (callable k) m) → p.asks k m os →
+        Last t x (ordered d os) false
+    by_reply : {d e : Desk} → Runs p k t d false → (m : Bytes) (rs : List Reply) → x ≡ took (heard (callable k) m) →
+        p.answers k d m rs → Told d rs e → Last t x e false
+    by_loss : {d : Desk} → Runs p k t d false → x ≡ took (ended (callable k)) → Last t x d true
+
+  pub last_of : {u : Talk p} {d : Desk} {o : Bool} → Runs p k u d o → (t : Talk p) (x : Item (Port p.Model)) → u ≡ t ++ [ x ] → Last t x d o
+  last_of opened t x eq = absurd (never t x (sym eq))
+  last_of (aside {t = s} {d} {over} run y away) t x eq = let e = snoc_same s t y x eq in
+      by_others (subst (λ l. Runs p k l d over) e.0 run) (subst (Elsewhere k) e.1 away)
+  last_of (ask {t = s} {d} run m os ok) t x eq = let e = snoc_same s t (gave (say (callable k) m)) x eq in
+      by_ask (subst (λ l. Runs p k l d false) e.0 run) m os (sym e.1) ok
+  last_of (reply {t = s} {d} run m rs ok told) t x eq = let e = snoc_same s t (took (heard (callable k) m)) x eq in
+      by_reply (subst (λ l. Runs p k l d false) e.0 run) m rs (sym e.1) ok told
+  last_of (lost {t = s} {d} run) t x eq = let e = snoc_same s t (took (ended (callable k))) x eq in
+      by_loss (subst (λ l. Runs p k l d false) e.0 run) (sym e.1)
+
+  abbrev pub Sound : Talk p → Item (Port p.Model) → Type 0
+  Sound t x = ((m : Bytes) → x ≡ gave (say (callable k) m) → (d : Desk) (over : Bool) → Runs p k t d over →
+      (over ≡ false) × (os : List Order) × p.asks k m os × Proper p.talker.terms d os) × (x ≡ gave (finish (callable k)) → ⊥)
+
+  pub orderly_more : (t : Talk p) (x : Item (Port p.Model)) → Orderly p k t → Sound t x → Orderly p k (t ++ [ x ])
+  orderly_more t x old new before later =
+      ((λ m eq. elim (split t before later x (gave (say (callable k) m)) eq) [
+          | inl r ↦ subst (λ b. (d : Desk) (over : Bool) → Runs p k b d over → (over ≡ false) × (os : List Order) × p.asks k m os × Proper p.talker.terms d os) r.0 (new.0 m r.1)
+          | inr r ↦ (old before r.0).0 m r.1
+        ]),
+       (λ eq. elim (split t before later x (gave (finish (callable k))) eq) [
+          | inl r ↦ new.1 r.1
+          | inr r ↦ (old before r.0).1 r.1
+        ]))
+
+  pub orderly_none : Orderly p k []
+  orderly_none before later = ((λ m eq. absurd (nowhere before eq)), (λ eq. nowhere before eq))
+    where
+      nowhere : (l : Talk p) {a : Item (Port p.Model)} {r : Talk p} → [] ≡ l ++ (a ∷ r) → ⊥
+      nowhere [] wrong = cc wrong
+      nowhere (_ ∷ _) wrong = cc wrong
+
+pub shorter : (p : Place) {u : Talk p} {now : ℕ → Phase} → Served p u now → (t : Talk p) (x : Item (Port p.Model)) → u ≡ t ++ [ x ] →
+    (ph : ℕ → Phase) × Served p t ph
+shorter p start t x eq = absurd (never t x (sym eq))
+shorter p (turn {t = s} {ph} before y _) t x eq = (ph, subst (λ l. Served p l ph) (snoc_same s t y x eq).0 before)
