@@ -1,0 +1,171 @@
+#![targets("x86_64-linux")]
+
+use component::{Act, Component, Event};
+use core::marker::Model;
+use std::collections::VecDeque;
+
+ghost { from Rattle.law.specs.Component use Assumption, Promise, Meets };
+ghost { from Rattle.law.specs.Join use Fits };
+
+#[derive(Drop)]
+pub enum Either<A, B> {
+    Left(A),
+    Right(B),
+}
+
+impl<A, B> Model for Either<A, B> {
+    ghost Value = { A ⊎ B };
+    ghost Left = { λ it. inl it };
+    ghost Right = { λ it. inr it };
+}
+
+#[derive(Drop)]
+enum Letter<S> {
+    ForLeft(Act<S>),
+    ForRight(Act<S>),
+}
+
+impl<S> Model for Letter<S> {
+    ghost Value = { specs.Letter S };
+    ghost ForLeft = { λ act. specs.for_left act };
+    ghost ForRight = { λ act. specs.for_right act };
+}
+
+#[derive(Drop)]
+struct Join<S, C, D> {
+    left: C,
+    right: D,
+    queue: VecDeque<Letter<S>>,
+}
+
+#[total]
+fn reached<A, S>(act: Act<S>) -> Event<Either<A, S>>
+    ensures { result ≡ specs.reached act }
+{
+    match act {
+        Act::Say(port, message) => Event::Heard(Either::Right(port), message),
+        Act::Finish(port) => Event::Ended(Either::Right(port)),
+    }
+}
+
+#[total]
+fn sort_left<P: Drop, Q: Drop, S: Drop>(acts: Vec<Act<Either<P, S>>>, queue: &mut VecDeque<Letter<S>>, out: &mut Vec<Act<Either<P, Q>>>)
+    ensures shared { queue.new ≡ queue.old ++ specs.post specs.for_right (specs.inside acts) }
+    ensures shown { out.new ≡ out.old ++ specs.rename specs.inl (specs.outside acts) }
+{
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(port), message) => out.push(Act::Say(Either::Left(port), message)),
+            Act::Finish(Either::Left(port)) => out.push(Act::Finish(Either::Left(port))),
+            Act::Say(Either::Right(port), message) => queue.push_back(Letter::ForRight(Act::Say(port, message))),
+            Act::Finish(Either::Right(port)) => queue.push_back(Letter::ForRight(Act::Finish(port))),
+        }
+    }
+}
+
+#[total]
+fn sort_right<P: Drop, Q: Drop, S: Drop>(acts: Vec<Act<Either<Q, S>>>, queue: &mut VecDeque<Letter<S>>, out: &mut Vec<Act<Either<P, Q>>>)
+    ensures shared { queue.new ≡ queue.old ++ specs.post specs.for_left (specs.inside acts) }
+    ensures shown { out.new ≡ out.old ++ specs.rename specs.inr (specs.outside acts) }
+{
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(port), message) => out.push(Act::Say(Either::Right(port), message)),
+            Act::Finish(Either::Left(port)) => out.push(Act::Finish(Either::Right(port))),
+            Act::Say(Either::Right(port), message) => queue.push_back(Letter::ForLeft(Act::Say(port, message))),
+            Act::Finish(Either::Right(port)) => queue.push_back(Letter::ForLeft(Act::Finish(port))),
+        }
+    }
+}
+
+#[total]
+fn turn_left<level l, P: Drop<l>, Q: Drop<l>, S: Drop<l>, C: Component<l, Either<P, S>>, D: Component<l, Either<Q, S>>>(it: &mut Join<S, C, D>, event: Event<Either<P, S>>, out: &mut Vec<Act<Either<P, Q>>>)
+where
+    l >= 1,
+    logic l
+    ensures state { (C-Component.meaning it.new.left, D-Component.meaning it.new.right, it.new.queue) ≡ (specs.turn_left (C-Component.meaning it.old.left, D-Component.meaning it.old.right, it.old.queue) event).0 }
+    ensures acts { out.new ≡ out.old ++ (specs.turn_left (C-Component.meaning it.old.left, D-Component.meaning it.old.right, it.old.queue) event).1 }
+{
+    let acts = it.left.step(event);
+    sort_left(acts, &mut it.queue, out);
+}
+
+#[total]
+fn turn_right<level l, P: Drop<l>, Q: Drop<l>, S: Drop<l>, C: Component<l, Either<P, S>>, D: Component<l, Either<Q, S>>>(it: &mut Join<S, C, D>, event: Event<Either<Q, S>>, out: &mut Vec<Act<Either<P, Q>>>)
+where
+    l >= 1,
+    logic l
+    ensures state { (C-Component.meaning it.new.left, D-Component.meaning it.new.right, it.new.queue) ≡ (specs.turn_right (C-Component.meaning it.old.left, D-Component.meaning it.old.right, it.old.queue) event).0 }
+    ensures acts { out.new ≡ out.old ++ (specs.turn_right (C-Component.meaning it.old.left, D-Component.meaning it.old.right, it.old.queue) event).1 }
+{
+    let acts = it.right.step(event);
+    sort_right(acts, &mut it.queue, out);
+}
+
+#[total]
+fn pass<level l, P: Drop<l>, Q: Drop<l>, S: Drop<l>, C: Component<l, Either<P, S>>, D: Component<l, Either<Q, S>>>(it: &mut Join<S, C, D>, out: &mut Vec<Act<Either<P, Q>>>)
+where
+    l >= 1,
+    logic l
+    ensures state { (C-Component.meaning it.new.left, D-Component.meaning it.new.right, it.new.queue) ≡ (specs.pass (C-Component.meaning it.old.left, D-Component.meaning it.old.right, it.old.queue)).0 }
+    ensures acts { out.new ≡ out.old ++ (specs.pass (C-Component.meaning it.old.left, D-Component.meaning it.old.right, it.old.queue)).1 }
+{
+    match it.queue.pop_front() {
+        None => {}
+        Some(Letter::ForLeft(act)) => turn_left(it, reached(act), out),
+        Some(Letter::ForRight(act)) => turn_right(it, reached(act), out),
+    }
+}
+
+impl<level l, P: Drop<l>, Q: Drop<l>, S: Drop<l>, C: Component<l, Either<P, S>>, D: Component<l, Either<Q, S>>> Component<l, Either<P, Q>> for Join<S, C, D>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.joined (C-Component.meaning it.left, D-Component.meaning it.right, it.queue) };
+
+    #[total]
+    fn step(&mut self, event: Event<Either<P, Q>>) -> Vec<Act<Either<P, Q>>> {
+        let mut out = Vec::new();
+        match event {
+            Event::Heard(Either::Left(port), message) => turn_left(self, Event::Heard(Either::Left(port), message), &mut out),
+            Event::Heard(Either::Right(port), message) => turn_right(self, Event::Heard(Either::Left(port), message), &mut out),
+            Event::Ended(Either::Left(port)) => turn_left(self, Event::Ended(Either::Left(port)), &mut out),
+            Event::Ended(Either::Right(port)) => turn_right(self, Event::Ended(Either::Left(port)), &mut out),
+            Event::Idle(time) => {
+                pass(self, &mut out);
+                turn_left(self, Event::Idle(time), &mut out);
+                turn_right(self, Event::Idle(time), &mut out);
+            }
+        }
+        out
+    }
+}
+
+#[total]
+pub fn join_open<level l, P: Drop<l>, Q: Drop<l>, S: Drop<l>, C: Component<l, Either<P, S>> + Drop<l>, D: Component<l, Either<Q, S>> + Drop<l>>(left: C, right: D) -> impl Component<l, Either<P, Q>> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.together P Q S (C-Component.meaning left) (D-Component.meaning right) }
+{
+    Join { left, right, queue: VecDeque::new() }
+}
+
+#[total]
+pub fn link<level l, P: Drop<l>, Q: Drop<l>, S: Drop<l>, C: Component<l, Either<P, S>> + Drop<l>, D: Component<l, Either<Q, S>> + Drop<l>>(left: C, right: D) -> impl Component<l, Either<P, Q>> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ghost assume: { Assumption (P ⊎ Q) }
+    ghost owe: { Promise (P ⊎ Q) }
+    ghost assume_left: { Assumption (P ⊎ S) }
+    ghost owe_left: { Promise (P ⊎ S) }
+    ghost assume_right: { Assumption (Q ⊎ S) }
+    ghost owe_right: { Promise (Q ⊎ S) }
+    requires fits { Fits assume owe_left owe_right assume_left assume_right owe }
+    requires left { Meets assume_left owe_left (C-Component.meaning left) }
+    requires right { Meets assume_right owe_right (D-Component.meaning right) }
+    ensures { Meets assume owe (result-Component.meaning result) }
+{
+    join_open(left, right)
+}
