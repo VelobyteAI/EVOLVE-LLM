@@ -18,7 +18,7 @@ clients ── connect ── join ── front ── letters ── back ─�
 
 `front_meets` says that the front is a `Front` of the present chat contract, and `back_meets` that the back is a `Back` over the callable's words. `split_serves` turns the two into [`engine_serves`](worker/specs/Engine.antt): the joined engine `Serves`. The Rattle code of each part means exactly the component in its theorem. The program's own claim is that at every system call its log is explained by a run of that engine.
 
-The theorem assumes one thing of the model, `Roomy`: it accepts any history of valid tokens that fits the context. A token outside the vocabulary counts as a failed call.
+The theorem assumes one thing of the model, `Roomy`: it accepts any history of valid tokens that fits the context. An answer of the wrong shape, or with a token outside the vocabulary, counts as a failure that passes, and the back asks again. That every client gets an end also rests on `Patience`: the model does not let the same text go for ever.
 
 The four functions of the callable's host are axioms. They say only that the functions return.
 

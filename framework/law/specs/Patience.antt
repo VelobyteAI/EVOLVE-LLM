@@ -1,0 +1,70 @@
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Component, Trace
+from Rattle.law.specs.Component.Event use heard
+from Rattle.law.specs.Component.Item use took
+from Rattle.law.specs.Conversation use Place, Calls, Prompt, Patience, Patient, Retried
+from Rattle.law.specs.Conversation.Patient use patient
+from Rattle.law.specs.Course use Course, held, trace_of, state_of
+from Rattle.law.specs.Crossing use said, received
+from Rattle.law.specs.Locally use Invariant, by_invariant, meets_by, Pending_call, Settled_call, prompt_settles
+from Rattle.law.specs.Ports use first_ports, last_ports, first_append
+from Rattle.law.specs.Private use Private, In, Back_assumes, Back_owes, Back
+from Rattle.law.specs.Retrying use Tries, tries_end, Hope
+from Rattle.law.specs.Retrying.Hope use hope
+from Rattle.law.specs.Work use Desk, Reply
+from Rattle.law.specs.Work.Verdict use settled, passing
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option
+from std.Path use ◌≡◌, sym, ap, ◌∙◌, subst
+
+pub all_settled : (i j : ℕ) (r : Option Bytes) → In {A = Reply} (j, passing) [ (i, settled r) ] → ⊥
+all_settled i j r ([], _, eq) = cc eq
+all_settled i j r (_ ∷ before, after, eq) = nowhere before after (cc eq)
+  where
+    nowhere : (l after : List Reply) → [] ≡ l ++ ((j, passing) ∷ after) → ⊥
+    nowhere [] _ wrong = cc wrong
+    nowhere (_ ∷ _) _ wrong = cc wrong
+
+pub never_passing : (p : Place) (t : ℕ → Calls p) → ((k : p.Model) (d : Desk) (m : Bytes) (rs : List Reply) (i : ℕ) → p.answers k d m rs → In {A = Reply} (i, passing) rs → ⊥) → Patience p t
+never_passing p t never k _ i = patient (λ n j r. absurd (never k r.let_go.desk r.failure r.let_go.replies i r.let_go.answers r.let_go.at))
+
+pub retried_later : (p : Place) (k : p.Model) (t u : Calls p) (i j : ℕ) → Retried p t k i j → Retried p (t ++ u) k i j
+retried_later p k t u i j r = record {
+    settings = r.settings; text = r.text; before = r.before; failure = r.failure; between = r.between; attempt = r.attempt; rest = r.rest ++ u;
+    whole = ap (◌++ u) r.whole ∙ append_assoc r.before _ u ∙ ap (λ l. r.before ++ (took (heard k r.failure) ∷ l)) (append_assoc r.between _ u);
+    let_go = r.let_go; again = r.again; untried = r.untried }
+
+mod _ {S : Type 0} (v : Private S) (p : Place) (c : Component (p.Model ⊎ S)) where
+  abbrev pub Again : Trace (p.Model ⊎ S) → p.Model × ℕ → p.Model × ℕ → Type 0
+  Again t (k, i) (l, j) = (k ≡ l) × p.trusted k × Retried p (first_ports t) k i j
+
+  pub record Back_tries : Type 1 where
+    pub safe : Invariant c (Back_assumes v p) (Back_owes v p)
+    pub rule : (a : Act S) → Tries c (Back_assumes v p) (λ t. v.closes (received (last_ports t)) a (said (last_ports t)))
+        (λ t. Pending_call p (first_ports t)) (λ t. Settled_call p (first_ports t)) Again
+    pub opens : (s : c.State) (t : Trace (p.Model ⊎ S)) (a : Act S) → safe.Holds_at s t → In a (received (last_ports t)) →
+        v.closes (received (last_ports t)) a (said (last_ports t)) ⊎ ((n : ℕ) × (w : p.Model × ℕ) × (rule a).Open s t n w)
+
+  mod _ (k : Course c (Back_assumes v p)) (prompt : Prompt p (λ n. first_ports (trace_of k n))) (a : Act S) where
+    abbrev Hopes : p.Model × ℕ → Type 0
+    Hopes = Hope c (Back_assumes v p) (λ t. v.closes (received (last_ports t)) a (said (last_ports t))) (λ t. Pending_call p (first_ports t)) (λ t. Settled_call p (first_ports t)) Again k
+
+    from_patience : (l : p.Model) (i : ℕ) → Patient p (λ n. first_ports (trace_of k n)) l i → Hopes (l, i)
+    from_patience l i (patient more) = hope (λ u (l2, j) (n, rest, whole) (same, _, r).
+        subst (λ l. Hopes (l, j)) same (from_patience l j (more n j (subst (λ t. Retried p t l i j) (sym (first_append u rest) ∙ ap first_ports (sym whole)) (retried_later p l (first_ports u) (first_ports rest) i j r)))))
+
+    hopeful : (w : p.Model × ℕ) → Hopes w
+    hopeful (l, i) = hope (λ u (l2, j) (n, rest, whole) (same, trusted, r).
+        subst (λ l. Hopes (l, j)) same (from_patience l j (prompt.1 l trusted j)))
+
+  pub back_by_tries : Back_tries → Back v p c
+  back_by_tries b = record {
+      safe = meets_by c (Back_assumes v p) b.safe;
+      live = λ k prompt n a at. elim (b.opens (state_of k n) (trace_of k n) a (by_invariant c (Back_assumes v p) b.safe _ _ (held k n)) at) [
+        | inl done ↦ (n, omega, done)
+        | inr (g, w, open_now) ↦ tries_end c (Back_assumes v p) (λ t. v.closes (received (last_ports t)) a (said (last_ports t)))
+            (λ t. Pending_call p (first_ports t)) (λ t. Settled_call p (first_ports t)) Again k (b.rule a) (prompt_settles p (λ n. first_ports (trace_of k n)) prompt) (hopeful k prompt a) n g w open_now
+      ]
+    }
