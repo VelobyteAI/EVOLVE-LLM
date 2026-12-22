@@ -17,13 +17,15 @@ clients ── connect ── join ── front ── letters ── back ─�
 | [`talk`](talk) | What is asked and told for one request, given a [`Dialect`](talk/src/dialect.rt) |
 | [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
 | [`packing`](packing) | How letters between front and back are laid out, and [what each side promises](packing/specs/Promise.antt) |
+| [`serving`](serving) | [What the engine promises](serving/specs/House.antt), how it [calls the model](serving/specs/Place.antt), and `Roomy`, what it assumes of the model |
+| [`halves`](halves) | [What each half owes](halves/specs/Lib.antt), and that two such halves serve |
 | [`front`](front) | What each client is told, and when a question is asked or let go |
 | [`back`](back) | Which sequence to resume, what to compute next, and how a call is written for the callable |
 | [`worker`](worker) | Loading the files, opening the callable and joining the parts |
 
 ## What is proved
 
-`front_meets` says that the front is a `Front` of the present chat contract, and `back_meets` that the back is a `Back` over the callable's words. `split_serves` turns the two into [`engine_serves`](worker/specs/Engine.antt): the joined engine `Serves`. The Rattle code of each part means exactly the component in its theorem. The program's own claim is that at every system call its log is explained by a run of that engine.
+`front_meets` says that the front is a `Front` of the present chat contract, and `back_meets` that the back is a `Back` over the callable's words. `joined_serve` turns the two into [`engine_serves`](worker/specs/Engine.antt): the joined engine `Serves`. The Rattle code of each part means exactly the component in its theorem. The program's own claim is that at every system call its log is explained by a run of that engine.
 
 The theorem assumes one thing of the model, `Roomy`: it accepts any history of valid tokens that fits the context. An answer of the wrong shape, or with a token outside the vocabulary, counts as a failure that passes, and the back asks again. That every client gets an end also rests on `Patience`: the model does not let the same text go for ever.
 
@@ -46,7 +48,7 @@ It keeps the text that each sequence of the callable holds. For the question at 
 `framework/first/build` proves and links the crates named, in order. `BUILT` names directories with crates that are already built. A crate is proved against every crate before it, so `profile` comes last: what stands before it is the same for every model.
 
 ```bash
-SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build law reply strings http json response tokens chat talk packing component joint connect calling front back profile worker
+SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build law reply strings http json response tokens chat talk packing component joint serving halves connect calling front back profile worker
 ```
 
 It needs the same inputs as [the present worker's build](../tools/check-engine). The result has the same files as the present worker's, so `serve` and `measure` run it.

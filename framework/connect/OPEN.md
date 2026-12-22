@@ -16,7 +16,7 @@ Until then the connector ignores what a component says to a client it has not he
 
 > At each moment, for each port `k` and ticket `w`: if a question with ticket `w` waits at `k`, then at some later moment one more answer with that ticket has been told from `k`, or `k` has ended.
 
-That is all it assumes about time. `replied` turns it into `Replied`, and the law turns that into `Prompt` for a `Plain` and `Ticketed` place. `Returns` holds if the callable hands back each batch it takes or its process dies, and the calls of `take` go on. Neither is proved: the foreign functions promise nothing about their answers.
+That is all it assumes about time. It also takes `Patience`: the model does not fail the same text for ever. That is a fact about the model, so the connector cannot supply it. `replied` turns it into `Replied`, and the law turns that into `Prompt` for a `Plain` and `Ticketed` place. `Returns` holds if the callable hands back each batch it takes or its process dies, and the calls of `take` go on. Neither is proved: the foreign functions promise nothing about their answers.
 
 ## From a run of the program to an endless run
 
