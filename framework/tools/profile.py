@@ -10,19 +10,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from assets import rows, unicode_tables, words
 
 
-def load(path, source):
-    trusted = Path(__file__).resolve().parents[1] / "vendor" / path.name
-    raw = path.read_bytes()
-    if path.suffix != ".json" or raw != trusted.read_bytes():
-        raise ValueError("unrecognized profile")
-    profile = json.loads(raw)
+def load(path):
+    run = json.loads(path.read_bytes())
+    base = path.resolve().parent
+    root = Path(__file__).resolve().parents[2]
+    profile = json.loads((root / "models" / (run["model"] + ".json")).read_bytes())
     files = {}
     for name, digest in profile["inputs"].items():
-        data = (source / name).read_bytes()
+        data = (base / Path(run["assets"]).expanduser() / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError(name)
         files[name] = json.loads(data) if name.endswith(".json") else data
-    return profile, files
+    return run, base, profile, files
 
 
 def numbered(ranks):
@@ -79,12 +78,12 @@ def byte_level(files):
     reverse.update({chr(256 + i): b for i, b in enumerate(other)})
     vocab = model["vocab"]
     tokens = numbered({bytes(reverse[c] for c in word): i for word, i in vocab.items()})
-    pairs = (line.split(" ") for line in model["merges"])
+    pairs = (line.split(" ") if isinstance(line, str) else line for line in model["merges"])
     merges = rows((vocab[a], vocab[b], rank, vocab[a + b]) for rank, (a, b) in enumerate(pairs))
     return tokens, merges, b"", [(x["id"], x) for x in config["added_tokens"]]
 
 
-def build(profile, files):
+def build(run, profile, files):
     config = files["config.json"]
     vocab = config.get("text_config", config)["vocab_size"]
     eos = files["generation_config.json"]["eos_token_id"]
@@ -129,28 +128,21 @@ def build(profile, files):
                   nfc=nfc, prefix=prefix, suffix=suffix, eos=eos, skip=skip,
                   channels=[tokens.index(b"<think>"), tokens.index(b"</think>")],
                   literal_markers=profile.get("literal_markers", False),
-                  shard_bytes=profile["gguf"]["shard_bytes"],
-                  context=profile["context"], max_tokens=profile["max_tokens"],
-                  default_tokens=profile["default_tokens"])
-    hashes = [bytes.fromhex(x) for x in profile["gguf"]["sha256"]]
-    if len(hashes) not in (1, 2) or any(len(x) != 32 or x == bytes(32) for x in hashes):
-        raise ValueError("invalid weight identities")
-    descriptor = b"".join(hashes).ljust(64, b"\0") + words([vocab])
-    return layout, words(offsets) + b"".join(pieces), descriptor
+                  lead=profile.get("lead", ""),
+                  **{key: run[key] for key in ("context", "max_tokens", "default_tokens", "capacity", "connections")})
+    return layout, words(offsets) + b"".join(pieces)
 
 
-def main(path, source, out):
-    profile, files = load(path, source)
-    layout, tokens, descriptor = build(profile, files)
+def main(path, out):
+    run, base, profile, files = load(path)
+    layout, tokens = build(run, profile, files)
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
         raise ValueError("table digest mismatch")
-    if hashlib.sha256(descriptor).hexdigest() != profile["descriptor_sha256"]:
-        raise ValueError("descriptor digest mismatch")
-    out.mkdir(parents=True, exist_ok=True)
-    outputs = {"tokens.bin": tokens, "descriptor.bin": descriptor,
+    library = str((base / Path(run["callable"]["library"]).expanduser()).resolve())
+    settings = json.dumps(run["callable"].get("config", {})).encode()
+    case = b"".join(run[key].to_bytes(2, "little") for key in ("port", "quota", "chunk"))
+    outputs = {"tokens.bin": tokens, "case": case, "callable.conf": library.encode() + b"\n" + settings,
                "profile.json": (json.dumps(layout, indent=2) + "\n").encode()}
-    if any((out / name).exists() for name in outputs):
-        raise FileExistsError(out)
     for name, data in outputs.items():
         with (out / name).open("xb") as f:
             f.write(data)

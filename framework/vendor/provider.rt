@@ -1,73 +1,95 @@
 use std::cell::Seen;
 use crate::binding;
+use crate::lookahead::Desk;
 
 unsafe extern "C" {
-    safe fn llm_init(weights: &[u8], state: &mut [u8]) -> u32
+    safe fn llm_open(config: &[u8], limits: &[u32], offers: &mut [u32]) -> u32
         spec {
-            λ run. total (λ _ _ _. no_effects) (λ _ _ _. ⊤) run
-                (λ _ _ _ _. ⊤)
+            λ run. total (λ _ _ _ _. no_effects) (λ _ _ _ _. ⊤) run (λ _ _ _ _ _. ⊤)
         };
 
-    safe fn llm_step(weights: &[u8], state: &mut [u8], token: u32, pos: u32, logits: u32) -> u32
+    safe fn llm_step(mode: u32, batch: &[u32], next: &mut [u32]) -> u32
         spec {
-            λ run. total (λ _ _ _ _ _ _. no_effects) (λ _ _ _ _ _ _. ⊤) run
-                (λ _ _ _ _ _ _ _. ⊤)
+            λ run. total (λ _ _ _ _. no_effects) (λ _ _ _ _. ⊤) run (λ _ _ _ _ _. ⊤)
         };
 
-    safe fn llm_retire(state: &mut [u8]) -> u32
+    safe fn llm_close(sequences: u32) -> u32
         spec {
             λ run. total (λ _ _. no_effects) (λ _ _. ⊤) run (λ _ _ _. ⊤)
         };
 }
 
-#[derive(Drop)]
 pub struct Model {
     weights: Vec<u8>,
+    modes: u32,
+    draw: u32,
     ghost extent: { length weights ≡ specs.payload_size },
 }
 
+impl Drop for Model {
+    #[total]
+    fn drop(&mut self) {
+        let _ = llm_close(binding::CAPACITY as u32);
+    }
+}
+
+#[derive(Drop)]
 pub struct State {
-    storage: Vec<u8>,
-    slot: Seen<bool>,
+    line: usize,
+    slot: Seen<usize>,
     seen: Seen<Vec<u32>>,
     width: Seen<usize>,
     outcome: Seen<u32>,
     sample: Seen<bool>,
-    ghost extent: { length storage ≡ specs.state_size },
+    ghost own: { line ≡ slot.1 },
 }
 
-impl Drop for State {
+impl State {
     #[total]
-    fn drop(&mut self) {
-        let _ = llm_retire(&mut self.storage);
+    pub fn line(&self) -> usize
+        ensures { result ≡ self.now.slot.1 }
+    {
+        self.line
     }
 }
 
 impl Model {
     #[total]
     pub fn new(weights: Vec<u8>) -> Option<Self>
-        ensures { elim result [ Some m ↦ m.weights ≡ weights | None ↦ ¬ (length weights ≡ specs.payload_size) ] }
+        ensures { elim result [ Some m ↦ m.weights ≡ weights | None ↦ ⊤ ] }
     {
         if weights.len() != binding::PAYLOAD_SIZE {
             return None;
         }
-        Some(Self { weights })
-    }
-
-    #[total]
-    pub fn initialize(&self, slot: bool) -> Option<State>
-        ensures { elim result [ Some s ↦ s.slot.1 ≡ slot | None ↦ ⊤ ] }
-    {
-        let mut storage = Vec::zeroed(binding::STATE_SIZE);
-        if llm_init(&self.weights, &mut storage) != 0 {
+        let limits = [binding::CAPACITY as u32, binding::CONTEXT_LIMIT as u32, binding::VOCABULARY];
+        let mut offers = [0u32; 2];
+        if llm_open(&weights, &limits, &mut offers) != 0 || offers[0] == 0 {
             return None;
         }
-        Some(State { storage, slot: Seen::of(&slot), seen: Seen::of(&Vec::new()), width: Seen::of(&0usize),
-            outcome: Seen::of(&u32::MAX), sample: Seen::of(&false) })
+        Some(Self { weights, modes: offers[0], draw: offers[1] })
     }
 
     #[total]
-    pub fn advance(&self, state: &mut State, tokens: &Vec<u32>, pos: usize, logits: bool)
+    pub fn initialize(&self, slot: usize) -> State
+        ensures { result.slot.1 ≡ slot }
+    {
+        State { line: slot, slot: Seen::of(&slot), seen: Seen::of(&Vec::new()), width: Seen::of(&0usize),
+            outcome: Seen::of(&u32::MAX), sample: Seen::of(&false) }
+    }
+
+    #[total]
+    fn answer(&self, desk: &mut Desk, line: usize, tokens: &Vec<u32>, pos: usize) -> Option<u32> {
+        if let Some(y) = desk.lookup(line, tokens, pos) {
+            return Some(y);
+        }
+        let (mode, batch, mut next) = desk.request(line, tokens, self.modes, self.draw);
+        let done = llm_step(mode, &batch, &mut next) == 0;
+        desk.absorb(&batch, &next, done);
+        desk.lookup(line, tokens, pos)
+    }
+
+    #[total]
+    pub fn advance(&self, desk: &mut Desk, state: &mut State, tokens: &Vec<u32>, pos: usize, logits: bool)
         -> Option<u32>
         requires {
             (pos < specs.context_limit) × (pos < length tokens.now) × specs.Aligned state.old tokens.now pos
@@ -84,20 +106,22 @@ impl Model {
         }
     {
         state.sample = Seen::of(&logits);
-        let token = tokens[pos];
-        if token >= binding::VOCABULARY {
+        if tokens[pos] >= binding::VOCABULARY {
             state.outcome = Seen::of(&u32::MAX);
             return None;
         }
-        let y = llm_step(&self.weights, &mut state.storage, token, pos as u32, logits as u32);
+        let found = self.answer(desk, state.line, tokens, pos);
         state.seen = Seen::of(tokens);
         state.width = Seen::of(&(pos + 1));
-        if y < binding::VOCABULARY {
-            state.outcome = Seen::of(&y);
-            Some(y)
-        } else {
-            state.outcome = Seen::of(&u32::MAX);
-            None
+        match found {
+            Some(y) if y < binding::VOCABULARY => {
+                state.outcome = Seen::of(&y);
+                Some(y)
+            }
+            _ => {
+                state.outcome = Seen::of(&u32::MAX);
+                None
+            }
         }
     }
 }

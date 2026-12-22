@@ -1,5 +1,7 @@
 use core::ops::ControlFlow::{Break, Continue};
+use crate::binding;
 use crate::generate::Job;
+use crate::lookahead::Desk;
 use crate::provider::{Model, State};
 use crate::tables::Tables;
 use crate::transport::{Socket, arm, checkpoint, now};
@@ -45,18 +47,20 @@ pub struct Engine {
     model: Model,
     tables: Tables,
     available: Vec<State>,
+    desk: Desk,
 }
 
 fn arrive(listener: &Socket, count: &mut u64, limit: u64, ok: bool, peers: &mut Vec<Peer>) -> bool
-    requires { (length peers.old ≤ 16) × count.old ≤ limit }
-    ensures { (length peers.new ≤ 16) × ((f : Bool → ℕ) → specs.held f peers.new ≡ specs.held f peers.old) × count.new ≤ limit }
+    requires { (length peers.old ≤ specs.connections) × count.old ≤ limit }
+    ensures { (length peers.new ≤ specs.connections) × ((f : ℕ → ℕ) → specs.held f peers.new ≡ specs.held f peers.old) × count.new ≤ limit }
     always io { specs.Own specs.Permitted io.log }
     requires io {
         (table : List ℕ) × (chunk : ℕ) × specs.History table listener.now.fd limit chunk count.old peers.old io.old ok
     }
     ensures io { specs.Arrival listener.now.fd limit count.old peers.old io.old ok count.new peers.new io.new result }
 {
-    if !ok || *count >= limit || peers.len() >= 16 {
+    let most = binding::CONNECTIONS;
+    if !ok || *count >= limit || peers.len() >= most {
         return ok;
     }
     let Ok(maybe) = listener.accept() else { return false; };
@@ -87,9 +91,10 @@ impl Engine {
         let tables = Tables::load(tokens)?;
         let model = Model::new(weights)?;
         let mut available = Vec::new();
-        available.push(model.initialize(false)?);
-        available.push(model.initialize(true)?);
-        Some(Self { model, tables, available })
+        while available.len() < binding::CAPACITY {
+            available.push(model.initialize(available.len()));
+        }
+        Some(Self { model, tables, available, desk: Desk::new() })
     }
 
     #[total]
@@ -98,11 +103,12 @@ impl Engine {
         ensures choice { specs.Decision job (length self.old.available) result }
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
         ensures ownership {
-            (f : Bool → ℕ) → specs.pool f self.new.available + specs.weight f result ≡ specs.pool f self.old.available
+            (f : ℕ → ℕ) → specs.pool f self.new.available + specs.weight f result ≡ specs.pool f self.old.available
         }
     {
         let Some(work) = job else { return writing(response::error(400), None); };
         let Some(state) = self.available.pop() else { return writing(response::error(429), None); };
+        self.desk.begin(state.line(), work.tokens());
         Phase::Running(Active { job: work, state })
     }
 
@@ -118,7 +124,7 @@ impl Engine {
         ensures { (n : ℕ) → specs.Input self.old.tables.bytes bytes (length self.old.available) n result }
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
         ensures ownership {
-            (f : Bool → ℕ) → specs.pool f self.new.available + specs.weight f result ≡ specs.pool f self.old.available
+            (f : ℕ → ℕ) → specs.pool f self.new.available + specs.weight f result ≡ specs.pool f self.old.available
         }
     {
         match http::body(&bytes) {
@@ -135,11 +141,11 @@ impl Engine {
         requires { 0 < chunk }
         ensures route { specs.Route peer result.0 }
         ensures ownership {
-            (f : Bool → ℕ) → specs.pool f self.new.available + specs.weight f result.0.phase ≡
+            (f : ℕ → ℕ) → specs.pool f self.new.available + specs.weight f result.0.phase ≡
                 specs.pool f self.old.available + specs.weight f peer.phase
         }
         ensures held {
-            (slot : Bool) → specs.lease peer.phase ≡ Some slot →
+            (slot : ℕ) → specs.lease peer.phase ≡ Some slot →
                 (specs.lease result.0.phase ≡ Some slot) × (self.new.available ≡ self.old.available)
         }
         requires io { specs.Head peer chunk io.old }
@@ -163,8 +169,11 @@ impl Engine {
                 }
             }
             Phase::Running(Active { job, mut state }) => {
-                match job.advance(&self.model, &mut state, &self.tables, peer.id, peer.created) {
-                    Break(wire) => writing(wire, Some(state)),
+                match job.advance(&self.model, &mut self.desk, &mut state, &self.tables, peer.id, peer.created) {
+                    Break(wire) => {
+                        self.desk.end(state.line());
+                        writing(wire, Some(state))
+                    }
                     Continue(next) => Phase::Running(Active { job: next, state }),
                 }
             }
@@ -179,7 +188,7 @@ impl Engine {
     fn finish(&mut self, peer: Peer)
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
         ensures {
-            (f : Bool → ℕ) → specs.pool f self.new.available ≡ specs.pool f self.old.available + specs.weight f peer.phase
+            (f : ℕ → ℕ) → specs.pool f self.new.available ≡ specs.pool f self.old.available + specs.weight f peer.phase
         }
         always io { specs.Own specs.Permitted io.log }
         ensures io { specs.Closed peer.socket.fd io.old io.new }
@@ -188,7 +197,10 @@ impl Engine {
         socket.shutdown();
         socket.close();
         match phase {
-            Phase::Running(Active { state, .. }) | Phase::Writing(_, Some(state)) => self.available.push(state),
+            Phase::Running(Active { state, .. }) | Phase::Writing(_, Some(state)) => {
+                self.desk.end(state.line());
+                self.available.push(state)
+            }
             Phase::Reading(_) | Phase::Writing(_, None) => {}
         }
     }
@@ -231,7 +243,8 @@ impl Engine {
         }
         peers.destroy_empty();
         listener.close();
-        assert!(self.available.len() == 2);
+        let all = binding::CAPACITY;
+        assert!(self.available.len() == all);
         ok
     }
 }
