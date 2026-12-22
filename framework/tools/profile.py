@@ -133,6 +133,12 @@ def build(run, profile, files):
     return layout, words(offsets) + b"".join(pieces)
 
 
+def settings(part):
+    config = part.get("config", {})
+    text = config if isinstance(config, str) else json.dumps(config)
+    return text.replace("{root}", str(Path(__file__).resolve().parents[2]))
+
+
 def main(path, out):
     run, base, profile, files = load(path)
     layout, tokens = build(run, profile, files)
@@ -141,7 +147,7 @@ def main(path, out):
     lines = []
     for part in (run["callable"], run.get("drafter")):
         path = str((base / Path(part["library"]).expanduser()).resolve()) if part else ""
-        lines += [path, json.dumps(part.get("config", {})) if part else ""]
+        lines += [path, settings(part) if part else ""]
     case = b"".join(run[key].to_bytes(2, "little") for key in ("port", "quota", "chunk"))
     outputs = {"tokens.bin": tokens, "case": case, "callable.conf": "\n".join(lines).encode(),
                "profile.json": (json.dumps(layout, indent=2) + "\n").encode()}
