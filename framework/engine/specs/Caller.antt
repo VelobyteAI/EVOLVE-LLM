@@ -1,0 +1,547 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.law.specs.Callable use Terms, Use, Ticket, Action, Move
+from Rattle.law.specs.Callable.Use use free, held, pending
+from Rattle.law.specs.Callable.Action use acquire, release, submit
+from Rattle.law.specs.Chat use Request, healthy
+from Rattle.law.specs.Endpoint use Law, Origin, Input, Terminal, Phase as Stage, Interaction, Deployment, Conditions,
+    Admitted, Takes, Failure, Due, Paid, Serve, Demand, History as Record
+from Rattle.law.specs.Endpoint.Demand use finish, give_back, complete
+from Rattle.law.specs.Endpoint.Input use arrive, quiet, lost
+from Rattle.law.specs.Endpoint.Phase use fresh, serving, completed, cancelled
+from Rattle.law.specs.Serve use Serve as Served
+from Rattle.law.specs.Service use project, project_run, contract as service, host as hosting
+from Rattle.law.specs.Startup use Host, Startup
+from Rattle.offline.types use server-Peer as Peer, server-Phase as Phase
+from Rattle.offline.specs.Course use Book, Round, Step, Spoken, blank, blank_client, carried, welcome, follow, serve, rest, Distinct
+from Rattle.offline.specs.Decode use Bytes
+from Rattle.offline.specs.Delivery use Accepted, committed, exact
+from Rattle.offline.specs.Fair use Closed
+from Rattle.offline.specs.Fault use Legal, Observed, history, input, code
+from Rattle.offline.specs.Isolation use All
+from Rattle.offline.specs.Loop use Calls, Arrival, Dispatch, validated
+from Rattle.offline.specs.Ownership use lease, Exclusive
+from Rattle.offline.specs.Profile use contract, Data
+from Rattle.offline.specs.Realization use locate
+from Rattle.offline.specs.Retirement use Here
+from Rattle.offline.specs.Schedule use Schedule, Visit, Responsive, joined, queued, terminal, visit, pinned
+from Rattle.offline.specs.Slots use owner, ticket, number, holds, change, room, vacancy, capacity, alone
+from Rattle.offline.specs.Turn use Account, unseen, Faithful, report
+from Rattle.std.specs.System.Io use bytes_read
+from native.List use length, drop
+from std.Bool use Bool, true, false, cond, true≢false
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+pub record Operator : Type 1 where
+  pub host : Host
+  pub supported : Interaction → Type 0
+  pub fair : Interaction → Type 0
+  pub observed : Record → ℕ → Ticket → Bytes → Bytes → Bytes → Type 0
+  pub authorized : Interaction → Record → ℕ → Type 0
+
+abbrev pub Serial : Interaction → Type 0
+Serial i = (n j k : ℕ) (x y a b : Bytes) → i n j ≡ arrive x a → i n k ≡ arrive y b → j ≡ k
+
+abbrev pub deployment : Operator → Deployment
+deployment op = record {
+  host = op.host; supported = λ i. Serial i × op.supported i; fair = op.fair;
+  serial = λ i ok. ok.0; room = room; capacity = 2; positive = omega; vacant = vacancy;
+  observed = op.observed; authorized = op.authorized
+}
+
+abbrev pub Honest : {table : Bytes} {chunk : ℕ} {ps qs : List Peer} {a b : Calls} →
+    Terms → Dispatch table chunk ps a qs b → Type 0
+Honest _ (inl _) = Unit {0}
+Honest {table} {ps = ps} model (inr turn) = (p : Peer) (tail : List Peer) (eq : ps ≡ p ∷ tail) →
+    Faithful table model p.phase (turn.3 p tail eq).0.phase
+
+never : (ps : List Peer) (r : ℕ) (t : Ticket) → owner ps r ≡ pending t → ⊥
+never [] r t eq = grind only eq
+never (p ∷ ps) r t eq = go (holds (lease p.phase) r) refl (never ps r t)
+  where
+    go : (b : Bool) → holds (lease p.phase) r ≡ b → (owner ps r ≡ pending t → ⊥) → ⊥
+    go true is _ = let clash : held (ticket p.id) ≡ pending t = rw is at eq in grind only clash
+    go false is later = later (rw is at eq)
+
+held_inj : {k u : Ticket} → held k ≡ held u → k ≡ u
+held_inj eq = ap inside eq
+  where
+    inside : Use → Ticket
+    inside free = ticket 0
+    inside (held t) = t
+    inside (pending t) = t
+
+holder : (ps : List Peer) (r : ℕ) (t : Ticket) → owner ps r ≡ held t →
+    (front : List Peer) × (p : Peer) × (tail : List Peer) × (ps ≡ front ++ (p ∷ tail)) ×
+    (b : Bool) × (lease p.phase ≡ some b) × (r ≡ number b) × (t ≡ ticket p.id)
+holder [] r t eq = absurd (grind only eq)
+holder (p ∷ ps) r t eq = go (lease p.phase) refl (holder ps r t)
+  where
+    Found : List Peer → Type 0
+    Found qs = (front : List Peer) × (q : Peer) × (tail : List Peer) × (qs ≡ front ++ (q ∷ tail)) ×
+        (b : Bool) × (lease q.phase ≡ some b) × (r ≡ number b) × (t ≡ ticket q.id)
+    later : holds (lease p.phase) r ≡ false → (owner ps r ≡ held t → Found ps) → Found (p ∷ ps)
+    later is more =
+        let found = more (rw is at eq) in
+        (p ∷ found.0, found.1, found.2, ap (p ∷◌) found.3, found.4, found.5, found.6, found.7)
+    here : (b : Bool) → lease p.phase ≡ some b → (hit : Bool) → holds (lease p.phase) r ≡ hit →
+        (owner ps r ≡ held t → Found ps) → Found (p ∷ ps)
+    here b is true hit _ = ([], p, ps, refl, b, is, grind only (rw is at hit), sym (held_inj (rw hit at eq)))
+    here b is false hit more = later hit more
+    go : (x : Option Bool) → lease p.phase ≡ x → (owner ps r ≡ held t → Found ps) → Found (p ∷ ps)
+    go none is more = later (rw is refl) more
+    go (some b) is more = here b is (holds (lease p.phase) r) refl more
+
+moves : (a b : Use) → ((t : Ticket) → a ≡ pending t → ⊥) → ((t : Ticket) → b ≡ pending t → ⊥) →
+    ((k u : Ticket) → a ≡ held k → b ≡ held u → k ≡ u) → Move a (change a b) b
+moves free free _ _ _ = refl
+moves free (held t) _ _ _ = refl
+moves (held t) free _ _ _ = (refl, refl)
+moves (held k) (held u) _ _ same = ap held (same k u refl refl)
+moves (pending t) _ no_wait _ _ = absurd (no_wait t refl)
+moves free (pending t) _ no_wait _ = absurd (no_wait t refl)
+moves (held _) (pending t) _ no_wait _ = absurd (no_wait t refl)
+
+acquired : (a b : Use) (t : Ticket) → change a b ≡ acquire t → (a ≡ free) × (b ≡ held t)
+acquired free (held k) t eq = (refl, ap held (inside eq))
+  where
+    ticket_of : Action → Ticket
+    ticket_of (acquire u) = u
+    ticket_of _ = ticket 0
+    inside : acquire k ≡ acquire t → k ≡ t
+    inside same = ap ticket_of same
+acquired free free t eq = absurd (grind only eq)
+acquired free (pending _) t eq = absurd (grind only eq)
+acquired (held _) free t eq = absurd (grind only eq)
+acquired (held _) (held _) t eq = absurd (grind only eq)
+acquired (held _) (pending _) t eq = absurd (grind only eq)
+acquired (pending _) _ t eq = absurd (grind only eq)
+
+released : (a b : Use) (t : Ticket) → change a b ≡ release t → (a ≡ held t) × (b ≡ free)
+released (held k) free t eq = (ap held (inside eq), refl)
+  where
+    ticket_of : Action → Ticket
+    ticket_of (release u) = u
+    ticket_of _ = ticket 0
+    inside : release k ≡ release t → k ≡ t
+    inside same = ap ticket_of same
+released free free t eq = absurd (grind only eq)
+released free (held _) t eq = absurd (grind only eq)
+released free (pending _) t eq = absurd (grind only eq)
+released (held _) (held _) t eq = absurd (grind only eq)
+released (held _) (pending _) t eq = absurd (grind only eq)
+released (pending _) _ t eq = absurd (grind only eq)
+
+submits : (a b : Use) (t : Ticket) → change a b ≡ submit t → ⊥
+submits free free t eq = grind only eq
+submits free (held _) t eq = grind only eq
+submits free (pending _) t eq = grind only eq
+submits (held _) free t eq = grind only eq
+submits (held _) (held _) t eq = grind only eq
+submits (held _) (pending _) t eq = grind only eq
+submits (pending _) _ t eq = grind only eq
+
+outside : (id : ℕ) (ps : List Peer) → All (λ k. k.id ≡ id → ⊥) ps → Here id ps → ⊥
+outside id [] _ here = here
+outside id (p ∷ ps) (other, tail) (inl eq) = other (sym eq)
+outside id (p ∷ ps) (other, tail) (inr here) = outside id ps tail here
+
+cancel : (xs a b : Bytes) → xs ++ a ≡ xs ++ b → a ≡ b
+cancel [] a b eq = eq
+cancel (x ∷ xs) a b eq = cancel xs a b (ap (drop 1) eq)
+
+abbrev pub Written : Calls → Calls → Peer → Bytes → Type 0
+Written before after p sent = (last : Calls) × (received : Bytes) ×
+    Accepted p.socket.fd before last received sent × ((last ≡ after) ⊎ Closed p.socket.fd last after)
+
+mod _ (table : Bytes) (model : Terms) (tables : Data table) (valid : Legal model) where
+  dispatched : {n chunk : ℕ} {ps qs : List Peer} {a b : Calls} (turn : Dispatch table chunk ps a qs b) →
+      Honest model turn → (book : Book table model n ps) → Round table model (Written a b) n qs book
+  dispatched {n} {chunk} {ps} {qs} {a} {b} (inl (old, new, _)) _ book =
+      still ps qs old new book
+    where
+      still : (xs ys : List Peer) → xs ≡ [] → ys ≡ [] → (book : Book table model n xs) →
+          Round table model (Written a b) n ys book
+      still [] [] _ _ book = rest table model (Written a b) book
+      still [] (_ ∷ _) _ bad _ = absurd (grind only bad)
+      still (_ ∷ _) _ bad _ _ = absurd (grind only bad)
+  dispatched {ps = []} (inr turn) _ _ = absurd (omega only turn.1)
+  dispatched {n} {chunk} {ps = p ∷ tail} {a = a} {b} (inr (size, _, count, tracked, old, next)) honest book =
+      let step = tracked p tail refl in
+      let q = step.0 in
+      let link = capacity (p ∷ tail) size old count in
+      let truth = honest p tail refl in
+      let facts = book.fits.0 in
+      elim step.2 [
+        | inl kept ↦
+            let run = kept.0 in
+            let told = report table model tables valid p.id p.created p.socket.fd size chunk run.1 run.0 b (book.client p.id)
+                run.2 p.phase q.phase true run.4 truth facts (book.alive p.id) (book.blamed p.id) in
+            let real = exact table p q size chunk a b true run in
+            let same = cancel (committed p.phase) real.0 told.sent (real.2 ∙ sym told.bytes) in
+            serve table model (Written a b) {q = q} book told
+              (b, _, subst (Accepted p.socket.fd a b (bytes_read run.3.0.call)) same real.1, inl refl)
+              step.1.1 link old next (inl (refl, kept.1))
+        | inr closed ↦
+            let run = closed.1 in
+            let last = closed.0 in
+            let told = report table model tables valid p.id p.created p.socket.fd size chunk run.1 run.0 last (book.client p.id)
+                run.2 p.phase q.phase false run.4 truth facts (book.alive p.id) (book.blamed p.id) in
+            let real = exact table p q size chunk a last false run in
+            let same = cancel (committed p.phase) real.0 told.sent (real.2 ∙ sym told.bytes) in
+            serve table model (Written a b) {q = q} book told
+              (last, _, subst (Accepted p.socket.fd a last (bytes_read run.3.0.call)) same real.1,
+                inr (rw (ap (λ z. z.fd) step.1.0) at closed.2))
+              step.1.1 link old next (inr (refl, closed.3))
+      ]
+
+pub record Begun (s : Schedule) : Type 0 where
+  pub before : Calls
+  pub was : Bool
+  pub now : Bool
+  pub door : Arrival s.fd (s.limit 0) 0 [] before was (s.count 0) (s.queue 0) (s.before 0) now
+
+mod _ (s : Schedule) (model : Terms) (valid : Legal model) (begun : Begun s)
+    (honest : (t : ℕ) → Honest model (s.dispatch t)) where
+  tables : Data s.table
+  tables = validated (joined s 0).4
+
+  pub middle : (t : ℕ) (book : Book s.table model (s.count t) (s.queue t)) → Round s.table model (Written (s.before t) (s.after t)) (s.count t) (s.waiting t) book
+  middle t book = dispatched s.table model tables valid (s.dispatch t) (honest t) book
+
+  pub round : (t : ℕ) (book : Book s.table model (s.count t) (s.queue t)) →
+      Round s.table model (Written (s.before t) (s.after t)) (s.count (suc t)) (s.queue (suc t)) book
+  round t book = follow s.table model (middle t book) (welcome s.table model (s.arrivals t))
+
+  pub opening : Book s.table model (s.count 0) (s.queue 0)
+  opening = ((welcome s.table model begun.door).keeps (blank s.table model)).0
+
+  abbrev pub course : (t : ℕ) → Book s.table model (s.count t) (s.queue t)
+  course zero = opening
+  course (suc t) = (round t (course t)).next
+
+  abbrev pub interaction : Interaction
+  interaction t j = ((round t (course t)).each j).input
+
+  abbrev pub account : (ℕ → Bytes) → Record
+  account physical = record {
+    phase = λ t j. ((course t).client j).phase; sent = λ t j. ((round t (course t)).each j).sent;
+    fault = λ t j. ((course (suc t)).client j).fault; owner = λ t. owner (s.queue t);
+    effect = λ t r. change (owner (s.queue t) r) (owner (s.queue (suc t)) r);
+    listening = λ _. true; generation = λ _. 0; physical = physical
+  }
+
+  start_blank : (course 0).client ≡ (λ _. unseen)
+  unfolding opening
+  start_blank = ((welcome s.table model begun.door).keeps (blank s.table model)).1 ∙ blank_client s.table model
+
+  abbrev each : (t j : ℕ) → Step s.table model (Spoken s.table model (Written (s.before t) (s.after t)) (s.queue t))
+      (round t (course t)).who j (owner (s.queue t)) (owner (s.queue (suc t)))
+      ((course t).client j) ((course (suc t)).client j)
+  each t j = (round t (course t)).each j
+
+  abbrev Arrived : ℕ → ℕ → Origin → Type 0
+  Arrived t j o = (at : ℕ) × at < t × (interaction at j ≡ arrive o.raw []) × (room (owner (s.queue at)) ≡ o.room)
+
+  abbrev Traced : ℕ → ℕ → Type 0
+  Traced t j = let a = (course t).client j in
+      ((sent : Bytes) → a.phase ≡ serving a.origin sent → Arrived t j a.origin) ×
+      ((k : ℕ) → a.fault k ≡ true → Arrived t j a.origin)
+
+  back : (f : ℕ → Bool) (j : ℕ) (space : Bool) (p : Stage) (x : Input) (sent : Bytes) (o : Origin) (all : Bytes) →
+      Law (contract s.table model) j f space p x sent (serving o all) →
+      ((raw seed : Bytes) → x ≡ arrive raw seed → ⊥) → (prior : Bytes) × (p ≡ serving o prior)
+  back f j space fresh (arrive raw seed) sent o all law no_come = absurd (no_come raw seed refl)
+  back f j space fresh quiet sent o all law _ = absurd (grind only (law.1))
+  back f j space fresh lost sent o all law _ = absurd (grind only (law.1))
+  back f j space (serving _ _) (arrive raw seed) sent o all law no_come = absurd (no_come raw seed refl)
+  back f j space (serving p prior) quiet sent o all law _ = elim law [
+    | inl kept ↦ (prior, ap (λ q. serving q prior) (sym (ap origin_of kept.0)))
+    | inr ended ↦ absurd (grind only (ended.0))
+  ]
+    where
+      origin_of : Stage → Origin
+      origin_of (serving q _) = q
+      origin_of _ = record { raw = []; seed = []; room = false }
+  back f j space (serving _ _) lost sent o all law _ = absurd (grind only (law.1))
+  back f j space completed (arrive raw seed) sent o all law no_come = absurd (no_come raw seed refl)
+  back f j space completed quiet sent o all law _ = absurd (grind only (law.1))
+  back f j space completed lost sent o all law _ = absurd (grind only (law.1))
+  back f j space cancelled (arrive raw seed) sent o all law no_come = absurd (no_come raw seed refl)
+  back f j space cancelled quiet sent o all law _ = absurd (grind only (law.1))
+  back f j space cancelled lost sent o all law _ = absurd (grind only (law.1))
+
+  older : (t j : ℕ) (o p : Origin) → p ≡ o → Arrived t j o → Arrived (suc t) j p
+  older t j o p same (at, lt, came, space) = (at, omega only lt, rw same came, rw same space)
+
+  blame : (t j : ℕ) → Traced t j → (k : ℕ) → ((course (suc t)).client j).fault k ≡ true →
+      Arrived t j ((course (suc t)).client j).origin
+  blame t j known k bad = elim (each t j).trace [
+    | inl new ↦ absurd (true≢false (sym bad ∙ ap (λ f. f k) new.5))
+    | inr old ↦ subst (Arrived t j) (sym old.1) (elim old.2 [
+        | inl same ↦ known.1 k (ap (λ f. f k) (sym same) ∙ bad)
+        | inr live ↦ known.0 [] live
+      ])
+  ]
+
+  traced : (t j : ℕ) → Traced t j
+  traced zero j =
+      let empty : (course 0).client j ≡ unseen = ap (λ f. f j) start_blank in
+      ((λ sent live. absurd (idle (sym (ap (λ a. a.phase) empty) ∙ live))),
+       (λ k bad. absurd (true≢false (sym bad ∙ ap (λ a. a.fault k) empty))))
+    where
+      idle : {o : Origin} {sent : Bytes} → fresh ≡ serving o sent → ⊥
+      idle eq = grind only eq
+  traced (suc t) j =
+      let known = traced t j in
+      let step = each t j in
+      ((λ sent live. elim step.trace [
+          | inl new ↦ (t, omega, new.1 ∙ ap (λ o. arrive o.raw []) (sym new.3), ap (λ o. o.room) (sym new.3))
+          | inr old ↦
+              let law = subst (Law (contract s.table model) j ((course (suc t)).client j).fault (room (owner (s.queue t)))
+                  ((course t).client j).phase step.input step.sent) live step.law in
+              let was = back ((course (suc t)).client j).fault j (room (owner (s.queue t))) ((course t).client j).phase
+                  step.input step.sent ((course (suc t)).client j).origin sent law old.0 in
+              older t j ((course t).client j).origin ((course (suc t)).client j).origin old.1
+                (known.0 was.0 (was.1 ∙ ap (λ o. serving o was.0) old.1))
+        ]),
+       (λ k bad. let hit = blame t j known k bad in (hit.0, omega only hit.1, hit.2, hit.3)))
+
+  young : (f : ℕ → Bool) (j : ℕ) (space : Bool) (p : Stage) (x : Input) (sent : Bytes) →
+      Law (contract s.table model) j f space p x sent fresh → p ≡ fresh
+  young f j space fresh _ _ _ = refl
+  young f j space (serving _ _) (arrive _ _) _ law = absurd law
+  young f j space (serving _ _) quiet _ law = elim law [
+    | inl kept ↦ absurd (grind only (kept.0)) | inr ended ↦ absurd (grind only (ended.0)) ]
+  young f j space (serving _ _) lost _ law = absurd (grind only (law.1))
+  young f j space completed (arrive _ _) _ law = absurd law
+  young f j space completed quiet _ law = absurd (grind only (law.1))
+  young f j space completed lost _ law = absurd (grind only (law.1))
+  young f j space cancelled (arrive _ _) _ law = absurd law
+  young f j space cancelled quiet _ law = absurd (grind only (law.1))
+  young f j space cancelled lost _ law = absurd (grind only (law.1))
+
+  untouched : (j t d : ℕ) → ((course (d + t)).client j).phase ≡ fresh → ((course t).client j).phase ≡ fresh
+  untouched j t zero now = subst (λ n. ((course n).client j).phase ≡ fresh) (omega) now
+  untouched j t (suc d) now =
+      let shape : suc d + t ≡ suc (d + t) = omega in
+      let then_now : ((course (suc (d + t))).client j).phase ≡ fresh =
+          subst (λ n. ((course n).client j).phase ≡ fresh) shape now in
+      let step = each (d + t) j in
+      untouched j t d (young ((course (suc (d + t))).client j).fault j (room (owner (s.queue (d + t))))
+          ((course (d + t)).client j).phase step.input step.sent
+          (subst (Law (contract s.table model) j ((course (suc (d + t))).client j).fault (room (owner (s.queue (d + t))))
+            ((course (d + t)).client j).phase step.input step.sent) then_now step.law))
+
+  entered : (t j : ℕ) (raw seed : Bytes) → interaction t j ≡ arrive raw seed →
+      (((course t).client j).phase ≡ fresh) × (((course (suc t)).client j).phase ≡ fresh → ⊥)
+  entered t j raw seed came = elim (each t j).trace [
+    | inr old ↦ absurd (old.0 raw seed came)
+    | inl new ↦ (new.2, λ eq. absurd (grind only (sym new.4 ∙ eq)))
+  ]
+
+  apart : (m n j : ℕ) (x a y b : Bytes) → m < n → interaction m j ≡ arrive x a → interaction n j ≡ arrive y b → ⊥
+  apart m n j x a y b less first second =
+      let gap : (d : ℕ) × (n ≡ d + suc m) = split m n less in
+      (entered m j x a first).1 (untouched j (suc m) gap.0
+        (subst (λ k. ((course k).client j).phase ≡ fresh) gap.1 (entered n j y b second).0))
+    where
+      split : (m n : ℕ) → m < n → (d : ℕ) × (n ≡ d + suc m)
+      split m zero impossible = absurd (omega only impossible)
+      split m (suc n) lt =
+          let cases : (m < n) ⊎ (m ≡ n) = omega only lt in
+          elim cases [
+            | inl more ↦ let found = split m n more in (suc found.0, omega only found.1)
+            | inr same ↦ (0, omega only same)
+          ]
+
+  pub spoken : (physical : ℕ → Bytes) (t j : ℕ) →
+      Spoken s.table model (Written (s.before t) (s.after t)) (s.queue t) j ((account physical).sent t j)
+  spoken _ t j = (each t j).spoken
+
+  pub serial : Serial interaction
+  serial n j k x y a b first second = (each n j).mover x a first ∙ sym ((each n k).mover y b second)
+
+  exclusive : (t : ℕ) → Exclusive (s.queue t)
+  exclusive t = elim (s.dispatch t) [
+    | inl idle ↦ rw idle.0 (λ _. omega)
+    | inr turn ↦ turn.4
+  ]
+
+  departed : (v : Visit s) → s.waiting v.time ≡ v.rest →
+      Terminal ((course (suc v.time)).client v.peer.id).phase
+  unfolding round
+  departed v gone =
+      let t = v.time in
+      let mid = middle t (course t) in
+      let own = subst (All (λ p. (0 < p.id) × (p.id ≤ s.count t))) v.head (course t).bounds in
+      let others = subst Distinct v.head (course t).apart in
+      let same = carried s.table model mid (welcome s.table model (s.arrivals t)) in
+      elim (mid.next.closed v.peer.id own.0.0 own.0.1) [
+        | inl here ↦ absurd (outside v.peer.id v.rest others.0 (subst (Here v.peer.id) gone here))
+        | inr done ↦ subst (λ f. Terminal (f v.peer.id).phase) (sym same) done
+      ]
+
+  mod _ (op : Operator) (physical : ℕ → Bytes) where
+    abbrev h : Record
+    h = account physical
+
+    abbrev d : Deployment
+    d = deployment op
+
+    pub record Grounds : Type 0 where
+      pub supported : op.supported interaction
+      pub approved : op.host.approved op.host.configuration
+      pub loaded : (n : ℕ) → op.host.loaded op.host.configuration (physical n)
+      pub retained : (n : ℕ) → op.host.retire n → ⊥
+      pub witnessed : (n j k : ℕ) → h.fault n j k ≡ true →
+          (o : Observed (contract s.table model) ((course (suc n)).client j).origin.raw k) →
+          op.observed h n (ticket j) (history o.job) (input o.job) code
+      pub authorized : (n : ℕ) → op.authorized interaction h n
+      pub responsive : op.fair interaction → (v : Visit s) → Responsive s v
+
+    mod _ (g : Grounds) where
+      startup : Startup d.host h.physical h.listening
+      startup = record {
+        ready = λ n _. (g.approved, g.loaded n); decided = inl (0, refl);
+        continuous = λ n m _ _ off. absurd (true≢false off);
+        retired = λ n gone. absurd (g.retained n gone)
+      }
+
+      failed : (n j k : ℕ) → h.fault n j k ≡ true → Failure (contract s.table model) d interaction h n j k
+      failed n j k bad =
+          let found = (course (suc n)).blamed j k bad in
+          let o = found.2 in
+          let came = blame n j (traced n j) k bad in
+          record {
+            at = came.0; raw = ((course (suc n)).client j).origin.raw; seed = []; request = o.request;
+            arrived = came.2; parsed = o.parsed; accepted = came.3 ∙ found.0; prior = o.prior;
+            generated = o.generated; position = o.position; within = o.within; hd = history o.job; input = input o.job;
+            nonempty = omega; causal = o.causal; legal = o.legal; code = code; ticket = ticket j; owner = refl;
+            active = refl; time = n; later = came.1; known = omega; seen = g.witnessed n j k bad o; fault = o.fault
+          }
+
+      ours : (n r : ℕ) (t : Ticket) → h.effect n r ≡ acquire t →
+          (owner (s.queue n) r ≡ free) × (owner (s.queue (suc n)) r ≡ held t) × (t ≡ ticket t.client)
+      ours n r t eq =
+          let got = acquired (owner (s.queue n) r) (owner (s.queue (suc n)) r) t eq in
+          (got.0, got.1, (round n (course n)).issued r t got.0 got.1)
+
+      reserve : (n r : ℕ) (t : Ticket) → h.effect n r ≡ acquire t →
+          Admitted (contract s.table model) d interaction h n t.client
+      reserve n r t eq =
+          let own = ours n r t eq in
+          let given = (each n t.client).owns r own.0 (own.1 ∙ ap held own.2) in
+          (given.0, [], given.1, given.2, given.3, given.4)
+
+      admit : (n j : ℕ) → Admitted (contract s.table model) d interaction h n j → (r : ℕ) × Takes d h n j r
+      admit n j (raw, seed, q, came, parsed, spare) =
+          let got = (each n j).admits raw seed q came parsed spare in
+          (got.0, (got.1, ticket j, rw (got.2, got.3) refl, refl, refl))
+
+      taken : (n j r : ℕ) → Takes d h n j r → Admitted (contract s.table model) d interaction h n j
+      taken n j r (_, t, effect, client, _) =
+          subst (Admitted (contract s.table model) d interaction h n) client (reserve n r t effect)
+
+      together : (n r v : ℕ) (t u : Ticket) → h.effect n r ≡ acquire t → h.effect n v ≡ acquire u → r ≡ v
+      together n r v t u a b =
+          let one = ours n r t a in
+          let two = ours n v u b in
+          (round n (course n)).single r v t u one.0 two.0 one.1 two.1
+
+      fresh_once : (m n r v : ℕ) (t : Ticket) → h.effect m r ≡ acquire t → h.effect n v ≡ acquire t →
+          (m ≡ n) × (r ≡ v)
+      fresh_once m n r v t a b =
+          let one = reserve m r t a in
+          let two = reserve n v t b in
+          let cases : (m < n) ⊎ ((n < m) ⊎ (m ≡ n)) = omega in
+          elim cases [
+            | inl less ↦ absurd (apart m n t.client one.0 one.1 two.0 two.1 less one.3 two.3)
+            | inr (inl more) ↦ absurd (apart n m t.client two.0 two.1 one.0 one.1 more two.3 one.3)
+            | inr (inr same) ↦ (same, together n r v t t (rw same at a) b)
+          ]
+
+      retain : (n r : ℕ) (t : Ticket) → r < 2 → h.effect n r ≡ release t → Terminal (h.phase (suc n) t.client)
+      retain n r t _ eq =
+          let got = released (owner (s.queue n) r) (owner (s.queue (suc n)) r) t eq in
+          let found = holder (s.queue n) r t got.0 in
+          let own : t ≡ ticket t.client = found.7 ∙ ap (λ u. ticket u.client) (sym found.7) in
+          (each n t.client).leaves r (got.0 ∙ ap held own) got.1
+
+      conditions : Conditions (contract s.table model) d interaction h
+      conditions = record {
+        startup = startup; open_for = λ _ _ _ _ _. refl; failed = failed;
+        initial = λ j. (ap (λ f. (f j).phase) start_blank,
+            ap (λ f. f j) (welcome s.table model begun.door).owners);
+        clients = λ n j. (each n j).law;
+        resources = λ n r. moves (owner (s.queue n) r) (owner (s.queue (suc n)) r)
+            (never (s.queue n) r) (never (s.queue (suc n)) r) ((round n (course n)).stays r);
+        admission = λ n j. (admit n j, λ x. taken n j x.0 x.1);
+        reserved = λ n r t _ eq.
+            (reserve n r t eq, ap (λ u. u.generation) (ours n r t eq).2);
+        once = λ n j r v a b. together n r v a.1 b.1 a.2 b.2;
+        unique = λ m n r v t a _. absurd (submits (owner (s.queue m) r) (owner (s.queue (suc m)) r) t a);
+        fresh_lease = fresh_once; retain = retain
+      }
+
+      ends : op.fair interaction → (n : ℕ) (front : List Peer) (p : Peer) (tail : List Peer) →
+          s.queue n ≡ front ++ (p ∷ tail) → (w : Visit s) × n ≤ w.time × (w.peer.id ≡ p.id) ×
+          (s.waiting w.time ≡ w.rest) × ((b : Bool) → lease p.phase ≡ some b → lease w.peer.phase ≡ some b)
+      ends fair n front p tail at =
+          let first = queued s n front p tail at in
+          let v = first.0 in
+          let done = terminal s v (g.responsive fair v) in
+          (visit s v done.0, omega only (first.2, done.3), done.2.1 ∙ ap (λ q. q.id) first.1, done.1.2,
+            λ b mine. pinned s v b (ap (λ q. lease q.phase) first.1 ∙ mine) done.0)
+
+      answered : op.fair interaction → (n j : ℕ) (raw seed : Bytes) → interaction n j ≡ arrive raw seed →
+          (m : ℕ) × n ≤ m × Terminal (h.phase (suc m) j)
+      answered fair n j raw seed came =
+          let alive = (entered n j raw seed came).1 in
+          let book = course (suc n) in
+          let cases : (j ≡ 0) ⊎ ((s.count (suc n) < j) ⊎ (0 < j × (j ≤ s.count (suc n)))) = grind in
+          elim cases [
+            | inl nil ↦ absurd (alive (rw nil (ap (λ a. a.phase) book.zeroth)))
+            | inr (inl far) ↦ absurd (alive (ap (λ a. a.phase) (book.later j far)))
+            | inr (inr (pos, le)) ↦ elim (book.closed j pos le) [
+                | inr done ↦ (n, omega, done)
+                | inl here ↦
+                    let found = locate j (s.queue (suc n)) here in
+                    let end = ends fair (suc n) found.0 found.1 found.2 found.3 in
+                    (end.0.time, omega only end.1,
+                      subst (λ id. Terminal (h.phase (suc end.0.time) id)) (end.2 ∙ found.4) (departed end.0 end.3))
+              ]
+          ]
+
+      returned : op.fair interaction → (n r : ℕ) (t : Ticket) → h.owner n r ≡ held t →
+          (m : ℕ) × n ≤ m × (h.effect m r ≡ release t)
+      returned fair n r t own =
+          let found = holder (s.queue n) r t own in
+          let end = ends fair n found.0 found.1 found.2 found.3 in
+          let w = end.0 in
+          let mine = end.4 found.4 found.5 in
+          let same : t ≡ ticket w.peer.id = found.7 ∙ ap ticket (sym end.2) in
+          let hit : holds (lease w.peer.phase) r ≡ true = rw (mine, found.6) grind in
+          let before : owner (s.queue w.time) r ≡ held t = rw (w.head, hit) (ap held (sym same)) in
+          let bare = alone w.peer w.rest found.4 (subst Exclusive w.head (exclusive w.time)) mine in
+          let after : owner (s.queue (suc w.time)) r ≡ free =
+              ap (λ f. f r) (welcome s.table model (s.arrivals w.time)).owners ∙ rw (end.3, found.6) bare in
+          (w.time, end.1, rw (before, after) refl)
+
+      pub meets : Serve (contract s.table model) d interaction h
+      meets = record {
+        conditions = conditions; joint = g.authorized;
+        progress = λ fair n task due. settle fair n task due
+      }
+        where
+          settle : op.fair interaction → (n : ℕ) (task : Demand) → Due interaction h n task →
+              (m : ℕ) × n ≤ m × Paid h m task
+          settle fair n (finish j) (raw, seed, came) = answered fair n j raw seed came
+          settle fair n (give_back r t) own = returned fair n r t own
+          settle fair n (complete r t) own = absurd (never (s.queue n) r t own)
+
+      pub fulfills : Served (service (contract s.table model) d) (hosting (contract s.table model) d) interaction
+          (project (contract s.table model) d h)
+      fulfills = project_run (contract s.table model) d interaction h (serial, g.supported) meets

@@ -1,22 +1,25 @@
-from Rattle.law.specs.Callable use Bytes, ℕ, suc, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌, ◌<◌, Use, Ticket, Action, Move, Option, some, none, ◌⊎◌
+from Rattle.law.specs.Callable use Bytes, ℕ, suc, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≤◌, ◌<◌, Use, Ticket, Action, Move, some, none, ◌⊎◌
 from Rattle.law.specs.Callable.Use use free, held, pending
 from Rattle.law.specs.Callable.Action use settle, submit, acquire, release
-from Rattle.law.specs.Chat use Contract, Request, resolve
+from Rattle.law.specs.Chat use Contract, Request, Response
 from Rattle.law.specs.Startup use Host, Startup
 from std.Logic use ◌↔◌
-from std.Bool use Bool, true, false, cond
-from native.List use length, take, drop
-from Prim.Native.Nat use ◌+◌
-from native.Bool use eqb
+from std.Bool use Bool, true, false
+from native.List use length, take
 
 pub data Input : Type 0 where
-  arrive : Bytes → Input
+  arrive : Bytes → Bytes → Input
   quiet : Input
   lost : Input
 
+pub record Origin : Type 0 where
+  pub raw : Bytes
+  pub seed : Bytes
+  pub room : Bool
+
 pub data Phase : Type 0 where
   fresh : Phase
-  serving : Bytes → Phase
+  serving : Origin → Bytes → Phase
   completed : Phase
   cancelled : Phase
 
@@ -25,16 +28,19 @@ Terminal completed = Unit
 Terminal cancelled = Unit
 Terminal _ = ⊥
 
-abbrev pub Put : Bytes → Bytes → Phase → Type 0
-Put rest sent p =
-    (length sent ≤ length rest) × (sent ≡ take (length sent) rest) ×
-    (p ≡ cond (eqb (length sent) (length rest)) completed (serving (drop (length sent) rest)))
+abbrev pub Legal : Contract → ℕ → (ℕ → Bool) → Origin → Bytes → Type 0
+Legal c i fault o wire = Response c i fault o.room o.raw o.seed wire
+
+abbrev pub Begins : Contract → ℕ → (ℕ → Bool) → Origin → Bytes → Type 0
+Begins c i fault o sent = (wire : Bytes) × Legal c i fault o wire ×
+    (length sent < length wire) × (sent ≡ take (length sent) wire)
 
 abbrev pub Law : Contract → ℕ → (ℕ → Bool) → Bool → Phase → Input → Bytes → Phase → Type 0
-Law c i fault room fresh (arrive raw) sent p =
-    (wire : Bytes) × c.render i raw (resolve c fault room (c.parse raw)) wire ×
-    (0 < length wire) × (sent ≡ []) × (p ≡ serving wire)
-Law c i fault room (serving rest) quiet sent p = Put rest sent p
+Law c i fault room fresh (arrive raw seed) sent p =
+    (sent ≡ []) × (p ≡ serving (record { raw = raw; seed = seed; room = room }) [])
+Law c i fault room (serving o before) quiet sent p = let total = before ++ sent in
+    ((p ≡ serving o total) × Begins c i fault o total) ⊎
+    ((p ≡ completed) × (0 < length total) × Legal c i fault o total)
 Law c i fault room completed lost sent p = (sent ≡ []) × (p ≡ completed)
 Law c i fault room before lost sent p = (sent ≡ []) × (p ≡ cancelled)
 Law c i fault room before quiet sent p = (sent ≡ []) × (p ≡ before)
@@ -46,6 +52,7 @@ Interaction = ℕ → ℕ → Input
 pub record History : Type 0 where
   pub phase : ℕ → ℕ → Phase
   pub sent : ℕ → ℕ → Bytes
+  pub fault : ℕ → ℕ → ℕ → Bool
   pub owner : ℕ → ℕ → Use
   pub effect : ℕ → ℕ → Action
   pub listening : ℕ → Bool
@@ -56,45 +63,45 @@ pub record Deployment : Type 1 where
   pub host : Host
   pub supported : Interaction → Type 0
   pub fair : Interaction → Type 0
-  pub serial : (i : Interaction) → supported i → (n j k : ℕ) (x y : Bytes) →
-      i n j ≡ arrive x → i n k ≡ arrive y → j ≡ k
+  pub serial : (i : Interaction) → supported i → (n j k : ℕ) (x y a b : Bytes) →
+      i n j ≡ arrive x a → i n k ≡ arrive y b → j ≡ k
   pub room : (ℕ → Use) → Bool
   pub capacity : ℕ
   pub positive : 0 < capacity
   pub vacant : (slots : ℕ → Use) → (room slots ≡ true) ↔
       ((r : ℕ) × r < capacity × (slots r ≡ free))
-  pub fault : History → ℕ → ℕ → Bool
   pub observed : History → ℕ → Ticket → Bytes → Bytes → Bytes → Type 0
   pub authorized : Interaction → History → ℕ → Type 0
 
 abbrev pub Admitted : Contract → Deployment → Interaction → History → ℕ → ℕ → Type 0
-Admitted c d i h n j = (raw : Bytes) × (q : Request) ×
-    (i n j ≡ arrive raw) × (c.parse raw ≡ some q) × (d.room (h.owner n) ≡ true)
+Admitted c d i h n j = (raw seed : Bytes) × (q : Request) ×
+    (i n j ≡ arrive raw seed) × (c.parse raw seed ≡ some q) × (d.room (h.owner n) ≡ true)
 
 abbrev pub Takes : Deployment → History → ℕ → ℕ → ℕ → Type 0
 Takes d h n j r = r < d.capacity × (t : Ticket) ×
     (h.effect n r ≡ acquire t) × (t.client ≡ j) × (t.generation ≡ h.generation n)
 
 abbrev pub Status : Phase → Phase
-Status (serving _) = serving []
+Status (serving _ _) = serving (record { raw = []; seed = []; room = false }) []
 Status p = p
 
 pub data Generated (c : Contract) (q : Request) : Bytes → Type 0 where
   begin : Generated c q []
   more : {ys : Bytes} → Generated c q ys →
-      c.cut q (ys ++ [ c.model.next (q.prompt ++ ys) ]) ≡ none →
-      Generated c q (ys ++ [ c.model.next (q.prompt ++ ys) ])
+      c.cut q (ys ++ [ c.model.next q.choice (q.prompt ++ ys) ]) ≡ none →
+      Generated c q (ys ++ [ c.model.next q.choice (q.prompt ++ ys) ])
 
 abbrev pub AtSample : Bytes → Bytes → Bytes → Type 0
-AtSample prompt prior consumed =
-    (consumed ≡ take (length consumed) (prompt ++ prior)) × (prior ≡ drop (length prompt) consumed)
+AtSample prompt prior consumed = (guess : Bytes) ×
+    (consumed ≡ take (length consumed) ((prompt ++ prior) ++ guess))
 
-pub record Failure (c : Contract) (d : Deployment) (i : Interaction) (h : History) (j k : ℕ) : Type 0 where
+pub record Failure (c : Contract) (d : Deployment) (i : Interaction) (h : History) (n j k : ℕ) : Type 0 where
   pub at : ℕ
   pub raw : Bytes
+  pub seed : Bytes
   pub request : Request
-  pub arrived : i at j ≡ arrive raw
-  pub parsed : c.parse raw ≡ some request
+  pub arrived : i at j ≡ arrive raw seed
+  pub parsed : c.parse raw seed ≡ some request
   pub accepted : d.room (h.owner at) ≡ true
   pub prior : Bytes
   pub generated : Generated c request prior
@@ -111,16 +118,16 @@ pub record Failure (c : Contract) (d : Deployment) (i : Interaction) (h : Histor
   pub active : ticket.generation ≡ h.generation at
   pub time : ℕ
   pub later : at < time
-  pub before_commit : (m : ℕ) → m ≤ time → h.sent m j ≡ []
+  pub known : time ≤ n
   pub seen : d.observed h time ticket hd input code
   pub fault : c.model.fault hd input code
 
 pub record Conditions (c : Contract) (d : Deployment) (i : Interaction) (h : History) : Type 0 where
   pub startup : Startup d.host h.physical h.listening
-  pub open_for : (n j : ℕ) (raw : Bytes) → i n j ≡ arrive raw → h.listening n ≡ true
-  pub failed : (j k : ℕ) → d.fault h j k ≡ true → Failure c d i h j k
+  pub open_for : (n j : ℕ) (raw seed : Bytes) → i n j ≡ arrive raw seed → h.listening n ≡ true
+  pub failed : (n j k : ℕ) → h.fault n j k ≡ true → Failure c d i h n j k
   pub initial : (j : ℕ) → (h.phase 0 j ≡ fresh) × (h.owner 0 j ≡ free)
-  pub clients : (n j : ℕ) → Law c j (d.fault h j) (d.room (h.owner n))
+  pub clients : (n j : ℕ) → Law c j (h.fault n j) (d.room (h.owner n))
       (h.phase n j) (i n j) (h.sent n j) (h.phase (suc n) j)
   pub resources : (n r : ℕ) → Move (h.owner n r) (h.effect n r) (h.owner (suc n) r)
   pub admission : (n j : ℕ) → Admitted c d i h n j ↔ ((r : ℕ) × Takes d h n j r)
@@ -140,7 +147,7 @@ pub data Demand : Type 0 where
   complete : ℕ → Ticket → Demand
 
 abbrev pub Due : Interaction → History → ℕ → Demand → Type 0
-Due i h n (finish j) = (raw : Bytes) × (i n j ≡ arrive raw)
+Due i h n (finish j) = (raw seed : Bytes) × (i n j ≡ arrive raw seed)
 Due i h n (give_back r t) = h.owner n r ≡ held t
 Due i h n (complete r t) = h.owner n r ≡ pending t
 
