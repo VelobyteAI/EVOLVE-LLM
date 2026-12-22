@@ -1,3 +1,49 @@
+mkdir -p "$lib" sdk
+ln -s "$sdk/bazel-out" sdk/bazel-out
+ln -s "$sdk/external" sdk/external
+ln -s "$sdk/$bin/external/rattle+/bazel" "$bin/external/rattle+/bazel"
+for k in "${crates[@]}"; do
+    mkdir "$lib/$k"
+    ln -s "$sdk/$lib/$k/"* "$lib/$k/"
+    ln -s "${RATTLE_LAYOUTS:?}/$k.contracts.layouts" "$lib/$k/"
+done
+mapfile -t imports < <(jq -r '.actions[0][7:15][]' "$sdk/release.json")
+units=()
+for k in "${crates[@]}"; do units+=("$lib/$k/$k"); done
+use_crate() {
+    local base="$bin/$1/$1"
+    imports+=(--interface "$base.rti" --codegen-interface "$base.rtc")
+    args+=(--interface "$base.rti" --codegen-interface "$base.rtc" --contracts "$base.contracts")
+    units+=("$base")
+}
+crate() {
+    local name=$1 file main=lib spec=--antt
+    if [[ -e $name/src/main.rt ]]; then main=main spec=--spec; fi
+    local base="$bin/$name/$name" src="$name/src/$main.rt"
+    local -a flags=(--crate-name "$name" --threads 6) specs=() proofs=()
+    mkdir "$bin/$name"
+    while read -r file; do specs+=("$spec" "${file#"$name"/specs/}=$file"); done < <(find "$name/specs" -name '*.antt' | sort)
+    while read -r file; do proofs+=(--antt "${file#"$name"/proofs/}=$file"); done < <(find "$name/proofs" -name '*.antt' | sort)
+    "$sdk/rattle" bodies "${flags[@]}" --output "$base.rtb" "${imports[@]}" "$src"
+    if [[ $main == lib ]]; then
+        "$sdk/rattle" interface "${flags[@]}" --output "$base.rti" --codegen-output "$base.rtc" "${imports[@]}" "$src"
+        "$sdk/rattle" contracts "${flags[@]}" --output "$base.contracts" "${args[@]}" "${specs[@]}" "$src"
+        specs=(--contracts "$base.contracts")
+    fi
+    "$sdk/rattle" theorem "${flags[@]}" --output "$base.theorem" "${args[@]}" "${specs[@]}" "${proofs[@]}" "$src"
+    sha256sum "$base.theorem"
+}
+while read -r _ name _; do
+    ln -s "$out/engine/crates/$name" "$name"
+    ln -s "$(evolve artifacts "$name")" "$bin/$name"
+    use_crate "$name"
+done < "$out/engine/order"
+for name in connect calling worker; do
+    if [[ $name == worker ]]; then from=$root/framework/first/worker; else from=$root/framework/$name; fi
+    cp -R "$from" "$name"
+    crate "$name"
+    if [[ $name == worker ]]; then units+=("$bin/worker/worker"); else use_crate "$name"; fi
+done
 exports=()
 objects=()
 bodies=()
