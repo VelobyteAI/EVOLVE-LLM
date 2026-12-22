@@ -1,0 +1,230 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.List use length, take
+from std.Bool use Bool, true, false, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+from Rattle.law.specs.Chat use Request
+from Rattle.strings.specs.Decode use Bytes, IsUtf8, Grows, correct, decode, grown, reads
+from Rattle.chat.specs.Format use Eos, conceal
+from Rattle.chat.specs.Progress use Quiet, nothing, uncut
+from Rattle.chat.specs.Output use Step, Cut, fragment, visible
+from Rattle.chat.specs.Output.Cut use keep, trim
+from Rattle.strings.specs.Match use find, found, present, searched
+from Rattle.strings.specs.Settled use Keeps, kept, settled, trimmed
+from std.Logic use ◌⊎◌, inl, inr
+from Rattle.talk.types use dialect-Dialect as Dialect
+
+pub data Display (dialect : Dialect) (q : Request) : Bytes → Bytes → Bytes → Bool → Type 0 where
+  empty : Display dialect q [] [] [] dialect.template.concealed
+  add : {ys prior pending rest text : Bytes} {y : ℕ} {prev next : Bool} →
+      Display dialect q ys pending prior prev → length (ys ++ [ y ]) < q.budget →
+      Step dialect.template dialect.tables.table y q.stop false pending prior rest text prev next (some false) →
+      Display dialect q (ys ++ [ y ]) rest text next
+
+abbrev pub Check : Request → Bytes → Bool → Bytes → Option Bytes → Bytes → Type 0
+Check _ _ true text cut _ = cut ≡ some text
+Check q zs false text cut final = (cut ≡ none) × (length zs ≡ q.budget → final ≡ text)
+
+abbrev State : Type 0
+State = (Bool → Bytes × Bytes) × Bool × Bool
+
+init : Dialect → State
+init dialect = (λ _. ([], []), false, dialect.template.concealed)
+
+step : Dialect → State → ℕ → State
+step dialect s y =
+    (λ last. decode ((s.0 false).0 ++ fragment dialect.template dialect.tables.table y s.2) (s.0 false).1 (last || Eos dialect.template y), Eos dialect.template y, conceal dialect.template s.2 y)
+
+fold : Dialect → State → Bytes → State
+fold _ acc [] = acc
+fold dialect acc (y ∷ ys) = fold dialect (step dialect acc y) ys
+
+choose : Option ℕ → Bytes → Bool → Option Bytes
+choose (some i) text _ = some (take i text)
+choose none text true = some text
+choose none _ false = none
+
+picks : (a b : Option ℕ) (text : Bytes) (x y : Bool) → a ≡ b → x ≡ y → choose a text x ≡ choose b text y
+picks a b text x y same eos = ap (λ o. choose o text x) same ∙ ap (choose b text) eos
+
+picked_some : (i : ℕ) (text : Bytes) (x : Bool) → choose (some i) text x ≡ some (take i text)
+unfolding choose
+picked_some _ _ _ = refl
+
+picked_end : (text : Bytes) → choose none text true ≡ some text
+unfolding choose
+picked_end _ = refl
+
+picked_more : (text : Bytes) → choose none text false ≡ none
+unfolding choose
+picked_more _ = refl
+
+pub cut : Dialect → Request → Bytes → Option Bytes
+cut dialect q zs =
+    let s = fold dialect (init dialect) zs in
+    let text = (s.0 (eqb (length zs) q.budget)).1 in
+    choose (find text q.stop) text s.1
+
+pub final_text : Dialect → Bytes → Bytes
+final_text dialect zs = ((fold dialect (init dialect) zs).0 true).1
+
+eqb_true : {a b : ℕ} → a ≡ b → eqb a b ≡ true
+eqb_true h = grind
+
+cut_continue : {raw stop : Bytes} {eos : Bool} {shown : Bytes} →
+    Cut raw stop eos shown false → raw ≡ shown
+cut_continue (keep _) = refl
+
+step_eval : (dialect : Dialect) {s : State} {pending prior part rest raw : Bytes} {y : ℕ} {last : Bool} →
+    {prev : Bool} → ((s.0 false ≡ (pending, prior)) × (s.2 ≡ prev)) →
+    fragment dialect.template dialect.tables.table y prev ≡ part →
+    decode (pending ++ part) prior (last || Eos dialect.template y) ≡ (rest, raw) →
+    (step dialect s y).0 last ≡ (rest, raw)
+unfolding step
+step_eval dialect hs hv hd = rw (hs.0, hs.1, hv) hd
+
+fold_snoc : (dialect : Dialect) (acc : State) (ys : Bytes) (y : ℕ) →
+    fold dialect acc (ys ++ [ y ]) ≡ step dialect (fold dialect acc ys) y
+unfolding fold
+fold_snoc dialect acc [] y = refl
+fold_snoc dialect acc (x ∷ xs) y = fold_snoc dialect (step dialect acc x) xs y
+
+display_sound : (dialect : Dialect) {q : Request} {ys pending prior : Bytes} →
+    {mask : Bool} → Display dialect q ys pending prior mask →
+    ((fold dialect (init dialect) ys).0 false ≡ (pending, prior)) × ((fold dialect (init dialect) ys).2 ≡ mask)
+unfolding fold init step
+display_sound _ empty = (refl, refl)
+display_sound dialect (add {ys} {prior} {pending} {rest} {y} {prev} history _ (part, vis, raw, dec, cut_pf, mode)) =
+    let earlier = display_sound dialect history in
+    let snoc = fold_snoc dialect (init dialect) ys y in
+    (ap (λ s. s.0 false) snoc
+    ∙ step_eval dialect {s = fold dialect (init dialect) ys} {y = y} {last = false} {prev = prev} earlier
+        (visible dialect.template dialect.tables.table y prev part vis) (reads (pending ++ part) prior (false || Eos dialect.template y) rest raw dec)
+    ∙ ap (λ t. (rest, t)) (cut_continue cut_pf),
+    ap (λ s. s.2) snoc ∙ ap (λ m. conceal dialect.template m y) earlier.1 ∙ sym mode)
+
+cut_eval : (dialect : Dialect) (q : Request) (zs raw : Bytes) (eos : Bool) →
+    ((fold dialect (init dialect) zs).0 (eqb (length zs) q.budget)).1 ≡ raw →
+    (fold dialect (init dialect) zs).1 ≡ eos →
+    cut dialect q zs ≡ choose (find raw q.stop) raw eos
+unfolding cut
+cut_eval dialect q zs raw eos hr he = rw hr (rw he refl)
+
+check_cut : (q : Request) (zs raw text : Bytes) (eos done : Bool) (c : Option Bytes) (f : Bytes) →
+    c ≡ choose (find raw q.stop) raw eos →
+    (length zs ≡ q.budget → f ≡ raw) →
+    Cut raw q.stop eos text done →
+    Check q zs done text c f
+unfolding choose
+check_cut q zs raw _ false _ c f hc hf (keep first) =
+    (hc ∙ ap (λ r. choose r raw false) (searched raw q.stop none first), hf)
+check_cut q zs raw _ true _ c _ hc _ (keep first) =
+    hc ∙ ap (λ r. choose r raw true) (searched raw q.stop none first)
+check_cut q zs raw _ eos _ c _ hc _ (trim {i} first) =
+    hc ∙ ap (λ r. choose r raw eos) (searched raw q.stop (some i) first)
+
+pub decoded : (dialect : Dialect) (q : Request) (ys pending prior : Bytes) (y : ℕ) (rest text : Bytes) (done : Bool) {prev next : Bool} →
+    let zs = ys ++ [ y ] in
+    Display dialect q ys pending prior prev → length zs ≤ q.budget →
+    Step dialect.template dialect.tables.table y q.stop (eqb (length zs) q.budget) pending prior rest text prev next (some done) →
+    Check q zs done text (cut dialect q zs) (final_text dialect zs)
+unfolding final_text step
+decoded dialect q ys pending prior y rest text done {prev} disp _ (part, vis, raw, dec, cut_pf, _) =
+    let zs = ys ++ [ y ] in
+    let b = eqb (length zs) q.budget in
+    let snoc = fold_snoc dialect (init dialect) ys y in
+    let next = step_eval dialect {s = fold dialect (init dialect) ys} {y = y} {last = b} {prev = prev} (display_sound dialect disp)
+            (visible dialect.template dialect.tables.table y prev part vis) (reads (pending ++ part) prior (b || Eos dialect.template y) rest raw dec) in
+    let raw_eq = ap (λ p. p.1) (ap (λ s. s.0 b) snoc ∙ next) in
+    let eos_eq : (fold dialect (init dialect) zs).1 ≡ Eos dialect.template y = ap (λ s. s.1) snoc in
+    check_cut q zs raw text (Eos dialect.template y) done (cut dialect q zs) (final_text dialect zs)
+        (cut_eval dialect q zs raw (Eos dialect.template y) raw_eq eos_eq)
+        (λ h. ap (λ f. ((fold dialect (init dialect) zs).0 f).1) (sym (eqb_true h)) ∙ raw_eq)
+        cut_pf
+
+pub calm : (dialect : Dialect) {q : Request} {ys pending prior : Bytes} {mask : Bool} →
+    Display dialect q ys pending prior mask → Quiet prior q.stop
+calm _ {q} empty = nothing q.stop
+calm dialect (add history _ (_, _, _, dec, cut_pf, _)) = uncut cut_pf (correct dec (calm dialect history).0)
+
+pub shown : Dialect → Bytes → Bytes
+shown dialect ys = ((fold dialect (init dialect) ys).0 false).1
+
+pub displayed : (dialect : Dialect) {q : Request} {ys pending prior : Bytes} {mask : Bool} →
+    Display dialect q ys pending prior mask → shown dialect ys ≡ prior
+unfolding shown
+displayed dialect d = ap (λ p. p.1) (display_sound dialect d).0
+
+mod _ (dialect : Dialect) (q : Request) (ys : Bytes) (y : ℕ) (word : IsUtf8 q.stop)
+    (quiet : Quiet (shown dialect ys) q.stop) where
+  abbrev zs : Bytes
+  zs = ys ++ [ y ]
+
+  abbrev spot : ℕ
+  spot = settled (shown dialect ys) (length q.stop)
+
+  raw : Bool → Bytes
+  raw last = ((fold dialect (init dialect) zs).0 last).1
+
+  raw_grows : (last : Bool) → IsUtf8 (raw last) × Grows (shown dialect ys) (raw last)
+  unfolding raw shown step
+  raw_grows last =
+      let s = fold dialect (init dialect) ys in
+      subst (λ t. IsUtf8 (t.0 last).1 × Grows (s.0 false).1 (t.0 last).1) (sym (fold_snoc dialect (init dialect) ys y))
+        (grown ((s.0 false).0 ++ fragment dialect.template dialect.tables.table y s.2) (s.0 false).1 (last || Eos dialect.template y) quiet.0)
+
+  abbrev pub Settles : Type 0
+  Settles =
+      ((text : Bytes) × (cut dialect q zs ≡ some text) × Keeps (shown dialect ys) text spot × IsUtf8 text) ⊎
+      ((cut dialect q zs ≡ none) ×
+        (((length zs ≡ q.budget) × Keeps (shown dialect ys) (final_text dialect zs) spot × IsUtf8 (final_text dialect zs)) ⊎
+         (¬ (length zs ≡ q.budget) × Quiet (shown dialect zs) q.stop ×
+           Keeps (shown dialect ys) (shown dialect zs) spot × spot ≤ settled (shown dialect zs) (length q.stop))))
+
+  abbrev full : Bool
+  full = eqb (length zs) q.budget
+
+  finals : raw true ≡ final_text dialect zs
+  unfolding raw final_text
+  finals = refl
+
+  currents : raw false ≡ shown dialect zs
+  unfolding raw shown
+  currents = refl
+
+  cuts : cut dialect q zs ≡ choose (find (raw full) q.stop) (raw full) (fold dialect (init dialect) zs).1
+  unfolding cut raw
+  cuts = refl
+
+  ends : (last : Bool) → full ≡ last → cut dialect q zs ≡ none → find (raw full) q.stop ≡ none → Settles
+  ends true is keep_on clear =
+      let grow = raw_grows true in
+      let k = kept (shown dialect ys) (raw true) q.stop grow.1 quiet.0 grow.0 in
+      let got = subst (λ t. Keeps (shown dialect ys) t spot × IsUtf8 t) finals (k.0, grow.0) in
+      inr (keep_on, inl (grind only is, got.0, got.1))
+  ends false is keep_on clear =
+      let grow = raw_grows false in
+      let k = kept (shown dialect ys) (raw false) q.stop grow.1 quiet.0 grow.0 in
+      let missing : find (raw false) q.stop ≡ none = rw is at clear in
+      let still : Quiet (raw false) q.stop = (grow.0, λ i at. present (raw false) q.stop i at missing) in
+      let got = subst (λ t. Quiet t q.stop × Keeps (shown dialect ys) t spot ×
+          (spot ≤ settled t (length q.stop))) currents (still, k.0, k.1) in
+      inr (keep_on, inr (grind only is, got.0, got.1, got.2))
+
+  pub settles : Settles
+  settles = go (find (raw full) q.stop) (fold dialect (init dialect) zs).1 refl refl
+    where
+      go : (hit : Option ℕ) (eos : Bool) → find (raw full) q.stop ≡ hit → (fold dialect (init dialect) zs).1 ≡ eos → Settles
+      go (some i) eos at is =
+          let grow = raw_grows full in
+          let t = trimmed (shown dialect ys) (raw full) q.stop grow.1 quiet.0 grow.0 word quiet.1 i
+              (found (raw full) q.stop i at) in
+          inl (take i (raw full), cuts ∙ picks (find (raw full) q.stop) (some i) (raw full) (fold dialect (init dialect) zs).1 eos at is ∙ picked_some i (raw full) eos, t.0, t.1)
+      go none true at is =
+          let grow = raw_grows full in
+          let k = kept (shown dialect ys) (raw full) q.stop grow.1 quiet.0 grow.0 in
+          inl (raw full, cuts ∙ picks (find (raw full) q.stop) none (raw full) (fold dialect (init dialect) zs).1 true at is ∙ picked_end (raw full), k.0, grow.0)
+      go none false at is =
+          ends full refl (cuts ∙ picks (find (raw full) q.stop) none (raw full) (fold dialect (init dialect) zs).1 false at is ∙ picked_more (raw full)) at
