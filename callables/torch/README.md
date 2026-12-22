@@ -24,11 +24,11 @@ A row whose greatest logit is not finite fails, and its stored state is cleared.
 
 ## Floating point
 
-Batching changes the shapes of the tensors, so sums are rounded differently. Measured on a CPU with Qwen3-0.6B, comparing eight random sequences run together and alone, over 1073 positions:
+The shape of a call changes how sums are rounded, both when entries run together and when one entry arrives in different pieces. Measured on a CPU with Qwen3-0.6B, comparing eight random sequences run together and alone, over 1073 positions:
 
 | `dtype` | Largest change in a logit | Changed choices |
 | --- | --- | --- |
 | `float32` | 0.00005 | 0 |
 | `bfloat16` | 0.56 | 8 |
 
-Every changed `bfloat16` choice was between two logits at most 0.0625 apart. The answers do then depend on the batch, which the interface forbids and no check here can repair. Use `float32`, or accept the difference knowingly. CUDA has not been measured.
+Every changed `bfloat16` choice was between two logits at most 0.0625 apart. The [checker](../check/README.md) passes with `float32` and fails with `bfloat16`, where 1 to 2 % of choices also changed when the same tokens came in one call rather than one at a time. Mode 1 does not prevent that. Such answers break the interface's rule that they depend on the history alone. Use `float32` where that rule matters. CUDA has not been measured.
