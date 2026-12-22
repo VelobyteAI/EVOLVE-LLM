@@ -6,18 +6,16 @@ use crate::provider::{Model, State};
 use crate::tables::Tables;
 use crate::response;
 
-ghost { from Prim.Native.Nat use max };
 ghost { from Rattle.core.types use Break, Continue };
 
 #[derive(Drop)]
 pub struct Job {
     tokens: Vec<u32>,
-    cursor: usize,
     prompt_len: usize,
     request: Request,
     decoder: Decoder,
     ghost causal: {
-        (0 < prompt_len) × (length tokens ≡ max prompt_len (cursor + 1)) ×
+        (0 < prompt_len) × (prompt_len ≤ length tokens) ×
         (length tokens < prompt_len + request.budget) × (prompt_len + request.budget ≤ specs.context_limit)
     },
 }
@@ -32,7 +30,7 @@ impl Job {
         if prompt_len > crate::binding::CONTEXT_LIMIT || request.budget > crate::binding::CONTEXT_LIMIT - prompt_len {
             return None;
         }
-        Some(Self { tokens, cursor: 0, prompt_len, request, decoder: Decoder::new() })
+        Some(Self { tokens, prompt_len, request, decoder: Decoder::new() })
     }
 
     #[total]
@@ -43,34 +41,28 @@ impl Job {
     #[total]
     pub fn advance(self, model: &Model, desk: &mut Desk, state: &mut State, t: &Tables, id: u64, created: u64)
         -> ControlFlow<Vec<u8>, Self>
-        requires { specs.Aligned state.old self.tokens self.cursor }
         ensures ownership { state.new.slot ≡ state.old.slot }
         ensures progression {
             elim result [
                 | Break wire ↦ specs.Finish t.now.bytes id created self state.new wire
-                | Continue j ↦ specs.More t.now.bytes self state.new j ×
-                    specs.Aligned state.new j.tokens j.cursor
+                | Continue j ↦ specs.More t.now.bytes self state.new j
             ]
         }
     {
-        let Self { mut tokens, cursor, prompt_len, request, mut decoder } = self;
-        let next = cursor + 1;
-        let sample = next >= prompt_len;
-        let Some(token) = model.advance(desk, state, &tokens, cursor, sample) else {
+        let Self { mut tokens, prompt_len, request, mut decoder } = self;
+        let Some(token) = model.advance(desk, state, &tokens) else {
             return Break(response::error(500));
         };
-        if sample {
-            tokens.push(token);
-            let count = tokens.len() - prompt_len;
-            let last = count == request.budget;
-            let Some(stopped) = decoder.step(t, token, request.stop.as_bytes(), last) else {
-                return Break(response::error(500));
-            };
-            if last || stopped {
-                return Break(response::success(id, created, request.stream, &decoder.text,
-                    prompt_len, count, stopped));
-            }
+        tokens.push(token);
+        let count = tokens.len() - prompt_len;
+        let last = count == request.budget;
+        let Some(stopped) = decoder.step(t, token, request.stop.as_bytes(), last) else {
+            return Break(response::error(500));
+        };
+        if last || stopped {
+            return Break(response::success(id, created, request.stream, &decoder.text,
+                prompt_len, count, stopped));
         }
-        Continue(Self { tokens, cursor: next, prompt_len, request, decoder })
+        Continue(Self { tokens, prompt_len, request, decoder })
     }
 }
