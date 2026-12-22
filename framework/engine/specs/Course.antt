@@ -1,0 +1,430 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌, ◌<◌
+from Rattle.law.specs.Callable use Terms, Use, Ticket
+from Rattle.law.specs.Callable.Use use free, held, pending
+from Rattle.law.specs.Chat use Request, healthy
+from Rattle.law.specs.Endpoint use Law, Origin, Input, Terminal, Phase as Stage
+from Rattle.law.specs.Endpoint.Input use arrive, quiet
+from Rattle.law.specs.Endpoint.Phase use fresh, serving, completed, cancelled
+from Rattle.offline.types use server-Peer as Peer, server-Phase as Phase
+from Rattle.offline.specs.Decode use Bytes
+from Rattle.offline.specs.Isolation use All, extend
+from Rattle.offline.specs.Loop use Calls, Arrival
+from Rattle.offline.specs.Loop.Arrival use skip, empty, enter
+from Rattle.offline.specs.Ownership use lease, Exclusive, push
+from Rattle.offline.specs.Profile use contract, parse
+from Rattle.offline.specs.Resolution use origin
+from Rattle.offline.specs.Retirement use Here, here_left, here_right
+from Rattle.offline.specs.Slots use number, ticket, holds, owner, vacant, room, joined, alone
+from Rattle.offline.specs.Turn use Account, unseen, Fits, Alive, Blamed, Report
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond, true≢false
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some, some_inj
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst, fun_ext
+
+abbrev pub put : {A : Type 0} → ℕ → A → (ℕ → A) → ℕ → A
+put j x f k = cond (eqb k j) x (f k)
+
+hit : {A : Type 0} (j : ℕ) (x : A) (f : ℕ → A) → put j x f j ≡ x
+hit j x f = let same : eqb j j ≡ true = grind in rw same refl
+
+miss : {A : Type 0} (j k : ℕ) (x : A) (f : ℕ → A) → (k ≡ j → ⊥) → put j x f k ≡ f k
+miss j k x f other = let apart : eqb k j ≡ false = grind only other in rw apart refl
+
+abbrev pub Distinct : List Peer → Type 0
+Distinct [] = Unit {0}
+Distinct (p ∷ ps) = All (λ k. k.id ≡ p.id → ⊥) ps × Distinct ps
+
+mod _ {P Q : Peer → Type 0} where
+  every : (ps : List Peer) → ((n : Peer) → P n → Q n) → All P ps → All Q ps
+  every [] _ _ = tt
+  every (p ∷ ps) f (head, tail) = (f p head, every ps f tail)
+
+mod _ {P Q R : Peer → Type 0} where
+  zip : (ps : List Peer) → ((n : Peer) → P n → Q n → R n) → All P ps → All Q ps → All R ps
+  zip [] _ _ _ = tt
+  zip (p ∷ ps) f (a, b) (x, y) = (f p a x, zip ps f b y)
+
+separate : (ps : List Peer) (q : Peer) → Distinct ps → All (λ k. k.id ≡ q.id → ⊥) ps → Distinct (ps ++ [ q ])
+separate [] q _ _ = (tt, tt)
+separate (p ∷ ps) q (head, tail) (other, rest) =
+    (extend {p = q} ps head (λ eq. other (sym eq)), separate ps q tail rest)
+
+settle : (u : Use) → cond (vacant u) free u ≡ u
+settle free = refl
+settle (held _) = refl
+settle (pending _) = refl
+
+named : (x : Option Bool) (r : ℕ) → holds x r ≡ true → (b : Bool) × (x ≡ some b) × (r ≡ number b)
+named none r no_hold = absurd (true≢false (sym no_hold))
+named (some b) r yes_hold = (b, refl, grind only yes_hold)
+
+below : (b : Bool) → number b < 2
+below false = omega
+below true = omega
+
+abbrev pub After : List Peer → List Peer → Peer → Bool → Type 0
+After qs rest q keep = ((keep ≡ true) × (qs ≡ rest ++ [ q ])) ⊎ ((keep ≡ false) × (qs ≡ rest))
+
+abbrev pub Shift : Peer → Peer → Bool → ℕ → Use → Use → Type 0
+Shift p q keep r before after = (before ≡ after) ⊎
+    (((b : Bool) × (lease p.phase ≡ none) × (lease q.phase ≡ some b) × (r ≡ number b) ×
+      (keep ≡ true) × (before ≡ free) × (after ≡ held (ticket p.id))) ⊎
+     ((keep ≡ false) × (before ≡ held (ticket p.id)) × (after ≡ free)))
+
+mod _ (p q : Peer) (rest : List Peer) (same : q.id ≡ p.id)
+    (leases : (lease q.phase ≡ lease p.phase) ⊎ (lease p.phase ≡ none)) (old : Exclusive (p ∷ rest)) where
+  clear : (r : ℕ) → holds (lease p.phase) r ≡ true → owner rest r ≡ free
+  clear r mine = let b = named (lease p.phase) r mine in rw b.2 (alone p rest b.0 old b.1)
+
+  before_hit : (r : ℕ) → holds (lease p.phase) r ≡ true → owner (p ∷ rest) r ≡ held (ticket p.id)
+  before_hit r mine = rw mine refl
+
+  before_miss : (r : ℕ) → holds (lease p.phase) r ≡ false → owner (p ∷ rest) r ≡ owner rest r
+  before_miss r other = rw other refl
+
+  exited : (r : ℕ) → Shift p q false r (owner (p ∷ rest) r) (owner rest r)
+  exited r = go (holds (lease p.phase) r) refl
+    where
+      go : (b : Bool) → holds (lease p.phase) r ≡ b → Shift p q false r (owner (p ∷ rest) r) (owner rest r)
+      go true eq = inr (inr (refl, before_hit r eq, clear r eq))
+      go false eq = inl (before_miss r eq)
+
+  moved : Exclusive (rest ++ [ q ]) → (r : ℕ) → Shift p q true r (owner (p ∷ rest) r) (owner (rest ++ [ q ]) r)
+  moved next r = go (holds (lease p.phase) r) (holds (lease q.phase) r) refl refl
+    where
+      only_q : Exclusive (q ∷ rest)
+      only_q f = omega only (next f, push f rest q)
+      after_hit : holds (lease q.phase) r ≡ true → owner rest r ≡ free →
+          owner (rest ++ [ q ]) r ≡ held (ticket p.id)
+      after_hit mine bare = joined rest [ q ] r ∙ rw (bare, mine) (ap (λ id. held (ticket id)) same)
+      after_miss : holds (lease q.phase) r ≡ false → owner (rest ++ [ q ]) r ≡ owner rest r
+      after_miss other = joined rest [ q ] r ∙ rw other (settle (owner rest r))
+      go : (a b : Bool) → holds (lease p.phase) r ≡ a → holds (lease q.phase) r ≡ b →
+          Shift p q true r (owner (p ∷ rest) r) (owner (rest ++ [ q ]) r)
+      go true true was is = inl (before_hit r was ∙ sym (after_hit is (clear r was)))
+      go false false was is = inl (before_miss r was ∙ sym (after_miss is))
+      go true false was is = elim leases [
+        | inl eq ↦ absurd (true≢false (sym was ∙ ap (λ x. holds x r) (sym eq) ∙ is))
+        | inr vacated ↦ absurd (true≢false (sym was ∙ ap (λ x. holds x r) vacated))
+      ]
+      go false true was is = elim leases [
+        | inl eq ↦ absurd (true≢false (sym is ∙ ap (λ x. holds x r) eq ∙ was))
+        | inr vacated ↦
+            let b = named (lease q.phase) r is in
+            let bare : owner rest r ≡ free = rw b.2 (alone q rest b.0 only_q b.1) in
+            inr (inl (b.0, vacated, b.1, b.2, refl, before_miss r was ∙ bare, after_hit is bare))
+      ]
+
+mod _ (table : Bytes) (model : Terms) where
+  abbrev pub entry : Bytes → (ℕ → Use) → Origin
+  entry raw slots = record { raw = raw; seed = []; room = room slots }
+
+  pub record Step (who j : ℕ) (before after : ℕ → Use) (old now : Account) : Type 0 where
+    pub input : Input
+    pub sent : Bytes
+    pub law : Law (contract table model) j now.fault (room before) old.phase input sent now.phase
+    pub trace : ((raw : Bytes) × (input ≡ arrive raw []) × (old.phase ≡ fresh) × (now.origin ≡ entry raw before) ×
+          (now.phase ≡ serving (entry raw before) []) × (now.fault ≡ healthy)) ⊎
+        (((raw seed : Bytes) → input ≡ arrive raw seed → ⊥) × (now.origin ≡ old.origin) ×
+          ((now.fault ≡ old.fault) ⊎ (old.phase ≡ serving old.origin [])))
+    pub admits : (raw seed : Bytes) (q : Request) → input ≡ arrive raw seed → parse table raw ≡ some q →
+        room before ≡ true → (r : ℕ) × r < 2 × (before r ≡ free) × (after r ≡ held (ticket j))
+    pub owns : (r : ℕ) → before r ≡ free → after r ≡ held (ticket j) →
+        (raw : Bytes) × (q : Request) × (input ≡ arrive raw []) × (parse table raw ≡ some q) × (room before ≡ true)
+    pub leaves : (r : ℕ) → before r ≡ held (ticket j) → after r ≡ free → Terminal now.phase
+    pub mover : (raw seed : Bytes) → input ≡ arrive raw seed → j ≡ who
+
+  pub record Book (n : ℕ) (ps : List Peer) : Type 0 where
+    pub client : ℕ → Account
+    pub fits : All (λ p. Fits table model p.id p.phase (client p.id)) ps
+    pub apart : Distinct ps
+    pub bounds : All (λ p. (0 < p.id) × (p.id ≤ n)) ps
+    pub later : (j : ℕ) → n < j → client j ≡ unseen
+    pub zeroth : client 0 ≡ unseen
+    pub closed : (j : ℕ) → 0 < j → j ≤ n → Here j ps ⊎ Terminal (client j).phase
+    pub alive : (j : ℕ) → Alive table model j (client j)
+    pub blamed : (j : ℕ) → Blamed table model (client j)
+
+  pub record Round {n : ℕ} {ps : List Peer} (m : ℕ) (qs : List Peer) (book : Book n ps) : Type 0 where
+    pub next : Book m qs
+    pub who : ℕ
+    pub each : (j : ℕ) → Step who j (owner ps) (owner qs) (book.client j) (next.client j)
+    pub stays : (r : ℕ) (k u : Ticket) → owner ps r ≡ held k → owner qs r ≡ held u → k ≡ u
+    pub issued : (r : ℕ) (k : Ticket) → owner ps r ≡ free → owner qs r ≡ held k → k ≡ ticket k.client
+    pub single : (r v : ℕ) (k u : Ticket) → owner ps r ≡ free → owner ps v ≡ free →
+        owner qs r ≡ held k → owner qs v ≡ held u → r ≡ v
+
+  mod _ (slots : ℕ → Use) (j : ℕ) (a : Account) (alive : Alive table model j a) where
+    calm : (x : Stage) → a.phase ≡ x → Law (contract table model) j a.fault (room slots) x quiet [] x
+    calm fresh _ = (refl, refl)
+    calm (serving o sent) eq =
+        let same = append-nil sent in
+        inl (ap (serving o) (sym same), rw same (alive o sent eq).1)
+    calm completed _ = (refl, refl)
+    calm cancelled _ = (refl, refl)
+
+  held_inj : {k u : Ticket} → held k ≡ held u → k ≡ u
+  held_inj eq = ap inside eq
+    where
+      inside : Use → Ticket
+      inside free = ticket 0
+      inside (held t) = t
+      inside (pending t) = t
+
+  free≢held : {u : Use} {k : Ticket} → u ≡ free → u ≡ held k → ⊥
+  free≢held a b = true≢false (sym (ap vacant a) ∙ ap vacant b)
+
+  unmoved : (who : ℕ) (slots after : ℕ → Use) (j : ℕ) (a : Account) → Alive table model j a →
+      ((r : ℕ) → slots r ≡ free → after r ≡ held (ticket j) → ⊥) →
+      ((r : ℕ) → slots r ≡ held (ticket j) → after r ≡ free → ⊥) → Step who j slots after a a
+  unmoved who slots after j a alive no_take no_give = record {
+    input = quiet; sent = []; law = calm slots j a alive a.phase refl;
+    trace = inr ((λ raw seed eq. grind only eq), refl, inl refl);
+    admits = λ raw seed q eq. absurd (grind only eq);
+    owns = λ r a b. absurd (no_take r a b); leaves = λ r a b. absurd (no_give r a b);
+    mover = λ raw seed eq. absurd (grind only eq)
+  }
+
+  pub rest : {n : ℕ} {ps : List Peer} (book : Book n ps) → Round n ps book
+  rest {ps = ps} book = record {
+    next = book; who = 0;
+    each = λ j. unmoved 0 (owner ps) (owner ps) j (book.client j) (book.alive j)
+        (λ r a b. free≢held a b) (λ r a b. free≢held b a);
+    stays = λ r k u a b. held_inj (sym a ∙ b);
+    issued = λ r k a b. absurd (free≢held a b);
+    single = λ r v k u a _ b _. absurd (free≢held a b)
+  }
+
+  pub serve : {n : ℕ} {p q : Peer} {rest qs : List Peer} {width : ℕ} {keep : Bool} (book : Book n (p ∷ rest)) →
+      Report table model p.id width p.phase q.phase keep (book.client p.id) → q.id ≡ p.id →
+      ltb 0 width ≡ room (owner (p ∷ rest)) → Exclusive (p ∷ rest) → Exclusive qs → After qs rest q keep →
+      Round n qs book
+  serve {n} {p} {q} {rest} {qs} {width} {keep} book report same link old fresh_queue after = record {
+      next = record {
+        client = client; fits = kept_fits after; apart = kept_apart after; bounds = kept_bounds after;
+        later = λ j far. miss p.id j report.now book.client (λ eq. omega only (eq, far, book.bounds.0.1)) ∙ book.later j far;
+        zeroth = miss p.id 0 report.now book.client (λ eq. omega only (eq, book.bounds.0.0)) ∙ book.zeroth;
+        closed = finished;
+        alive = λ j. at (λ k a. Alive table model k a) report.alive (λ k _. book.alive k) j;
+        blamed = λ j. at (λ _ a. Blamed table model a) report.blamed (λ k _. book.blamed k) j
+      };
+      who = p.id;
+      each = λ j. choose j (eqb j p.id) refl;
+      stays = λ r k u a b. elim (shifts r) [
+        | inl eq ↦ held_inj (sym a ∙ eq ∙ b)
+        | inr (inl take) ↦ absurd (free≢held take.5 a)
+        | inr (inr give) ↦ absurd (free≢held give.2 b)
+      ];
+      issued = λ r k a b. elim (shifts r) [
+        | inl eq ↦ absurd (free≢held (sym eq ∙ a) b)
+        | inr (inl take) ↦
+            let eq : ticket p.id ≡ k = held_inj (sym take.6 ∙ b) in
+            sym eq ∙ ap (λ t. ticket t.client) eq
+        | inr (inr give) ↦ absurd (free≢held a give.1)
+      ];
+      single = λ r v k u a b x y. elim (shifts r) [
+        | inl eq ↦ absurd (free≢held (sym eq ∙ a) x)
+        | inr (inr give) ↦ absurd (free≢held a give.1)
+        | inr (inl one) ↦ elim (shifts v) [
+            | inl eq ↦ absurd (free≢held (sym eq ∙ b) y)
+            | inr (inr give) ↦ absurd (free≢held b give.1)
+            | inr (inl two) ↦ one.3 ∙ ap number (some_inj.0 (sym one.2 ∙ two.2)) ∙ sym two.3
+          ]
+      ]
+    }
+    where
+      client : ℕ → Account
+      client = put p.id report.now book.client
+
+      leases : (lease q.phase ≡ lease p.phase) ⊎ (lease p.phase ≡ none)
+      leases = elim report.enters [ | inl new ↦ inr new.6 | inr same ↦ inl same.1 ]
+
+      shifts : (r : ℕ) → Shift p q keep r (owner (p ∷ rest) r) (owner qs r)
+      shifts r = elim after [
+        | inl (yes_keep, eq) ↦ rw (yes_keep, eq) (moved p q rest same leases old (rw eq at fresh_queue) r)
+        | inr (no_keep, eq) ↦ rw (no_keep, eq) (exited p q rest same leases old r)
+      ]
+
+      at : (P : ℕ → Account → Type 0) → P p.id report.now → ((k : ℕ) → (k ≡ p.id → ⊥) → P k (book.client k)) →
+          (j : ℕ) → P j (client j)
+      at P mine others j = go (eqb j p.id) refl
+        where
+          go : (b : Bool) → eqb j p.id ≡ b → P j (client j)
+          go true eq =
+              let is : j ≡ p.id = grind only eq in
+              subst (λ k. P k (client k)) (sym is) (subst (P p.id) (sym (hit p.id report.now book.client)) mine)
+          go false eq =
+              let other : j ≡ p.id → ⊥ = λ is. grind only (eq, is) in
+              subst (P j) (sym (miss p.id j report.now book.client other)) (others j other)
+
+      tail_fits : All (λ k. Fits table model k.id k.phase (client k.id)) rest
+      tail_fits = zip rest (λ k other ok. subst (Fits table model k.id k.phase)
+          (sym (miss p.id k.id report.now book.client other)) ok) book.apart.0 book.fits.1
+
+      kept_fits : After qs rest q keep → All (λ k. Fits table model k.id k.phase (client k.id)) qs
+      kept_fits (inl (yes_keep, eq)) = rw eq (extend {p = q} rest tail_fits
+          (rw same (subst (Fits table model p.id q.phase) (sym (hit p.id report.now book.client)) (report.fits yes_keep))))
+      kept_fits (inr (_, eq)) = rw eq tail_fits
+
+      kept_apart : After qs rest q keep → Distinct qs
+      kept_apart (inl (_, eq)) = rw eq (separate rest q book.apart.1
+          (every rest (λ k other is. other (is ∙ same)) book.apart.0))
+      kept_apart (inr (_, eq)) = rw eq book.apart.1
+
+      kept_bounds : After qs rest q keep → All (λ k. (0 < k.id) × (k.id ≤ n)) qs
+      kept_bounds (inl (_, eq)) = rw eq (extend {p = q} rest book.bounds.1 (rw same book.bounds.0))
+      kept_bounds (inr (_, eq)) = rw eq book.bounds.1
+
+      finished : (j : ℕ) → 0 < j → j ≤ n → Here j qs ⊎ Terminal (client j).phase
+      finished j pos le = go (eqb j p.id) refl
+        where
+          go : (b : Bool) → eqb j p.id ≡ b → Here j qs ⊎ Terminal (client j).phase
+          go true eq =
+              let is : j ≡ p.id = grind only eq in
+              elim after [
+                | inl (_, tail) ↦ inl (rw tail (here_right rest [ q ] (inl (is ∙ sym same))))
+                | inr (no_keep, _) ↦ inr (rw (is, hit p.id report.now book.client) (report.closes no_keep))
+              ]
+          go false eq =
+              let other : j ≡ p.id → ⊥ = λ is. grind only (eq, is) in
+              elim (book.closed j pos le) [
+                | inl (inl is) ↦ absurd (other is)
+                | inl (inr here) ↦ elim after [
+                    | inl (_, tail) ↦ inl (rw tail (here_left rest [ q ] here))
+                    | inr (_, tail) ↦ inl (rw tail here)
+                  ]
+                | inr done ↦ inr (rw (miss p.id j report.now book.client other) done)
+              ]
+
+      visited : Step p.id p.id (owner (p ∷ rest)) (owner qs) (book.client p.id) report.now
+      visited = record {
+        input = report.input; sent = report.sent; law = rw (sym link) report.law;
+        trace = elim report.enters [
+          | inl new ↦
+              let eq : origin new.0 width ≡ entry new.0 (owner (p ∷ rest)) =
+                  ap (λ b. record { raw = new.0; seed = []; room = b }) link in
+              inl (new.0, new.1, new.2, new.3 ∙ eq, new.4 ∙ ap (λ o. serving o []) eq, new.5)
+          | inr old ↦ inr (old.0, old.2, old.3)
+        ];
+        admits = λ raw seed ask came parsed spare. elim report.enters [
+          | inr old ↦ absurd (old.0 raw seed came)
+          | inl new ↦
+              let text : new.0 ≡ raw = ap words (sym new.1 ∙ came) in
+              elim new.7 [
+                | inr (inl bad, _) ↦ absurd (grind only (rw text at bad, parsed))
+                | inr (inr packed, _) ↦ absurd (grind only (link, spare, packed))
+                | inl ok ↦ took ok.3 ok.4 ok.5 new.6
+              ]
+        ];
+        owns = λ r a b. elim (shifts r) [
+          | inl eq ↦ absurd (free≢held (sym eq ∙ a) b)
+          | inr (inr give) ↦ absurd (free≢held a give.1)
+          | inr (inl take) ↦ elim report.enters [
+              | inr old ↦ absurd (some_none (sym take.2 ∙ old.1 ∙ take.1))
+              | inl new ↦ elim new.7 [
+                  | inr bad ↦ absurd (some_none (sym take.2 ∙ bad.1))
+                  | inl ok ↦ (new.0, ok.0, new.1, ok.1, sym link ∙ grind only ok.2)
+                ]
+            ]
+        ];
+        mover = λ _ _ _. refl;
+        leaves = λ r a b. elim (shifts r) [
+          | inl eq ↦ absurd (free≢held b (sym eq ∙ a))
+          | inr (inl take) ↦ absurd (free≢held take.5 a)
+          | inr (inr give) ↦ report.closes give.0
+        ]
+      }
+        where
+          words : Input → Bytes
+          words (arrive raw _) = raw
+          words _ = []
+          some_none : {b : Bool} → some b ≡ none → ⊥
+          some_none eq = grind only eq
+          took : (b : Bool) → lease q.phase ≡ some b → keep ≡ true → lease p.phase ≡ none →
+              (r : ℕ) × r < 2 × (owner (p ∷ rest) r ≡ free) × (owner qs r ≡ held (ticket p.id))
+          took b is yes_keep vacated = elim after [
+            | inr (no_keep, _) ↦ absurd (true≢false (sym yes_keep ∙ no_keep))
+            | inl (_, eq) ↦
+                let only_q : Exclusive (q ∷ rest) =
+                    λ f. omega only (rw eq at fresh_queue f, push f rest q) in
+                let bare = alone q rest b only_q is in
+                let own : holds (lease q.phase) (number b) ≡ true = rw is grind in
+                (number b, below b, rw vacated bare,
+                  rw eq (joined rest [ q ] (number b) ∙ rw (bare, own) (ap (λ id. held (ticket id)) same)))
+          ]
+
+      choose : (j : ℕ) (b : Bool) → eqb j p.id ≡ b → Step p.id j (owner (p ∷ rest)) (owner qs) (book.client j) (client j)
+      choose j true eq =
+          let is : j ≡ p.id = grind only eq in
+          subst (λ k. Step p.id k (owner (p ∷ rest)) (owner qs) (book.client k) (client k)) (sym is)
+            (subst (Step p.id p.id (owner (p ∷ rest)) (owner qs) (book.client p.id))
+              (sym (hit p.id report.now book.client)) visited)
+      choose j false eq =
+          let other : j ≡ p.id → ⊥ = λ is. grind only (eq, is) in
+          subst (Step p.id j (owner (p ∷ rest)) (owner qs) (book.client j))
+            (sym (miss p.id j report.now book.client other))
+            (unmoved p.id (owner (p ∷ rest)) (owner qs) j (book.client j) (book.alive j)
+              (λ r a b. elim (shifts r) [
+                | inl eq ↦ free≢held (sym eq ∙ a) b
+                | inr (inl take) ↦ other (ap (λ t. t.client) (held_inj (sym b ∙ take.6)))
+                | inr (inr give) ↦ free≢held a give.1
+              ])
+              (λ r a b. elim (shifts r) [
+                | inl eq ↦ free≢held b (sym eq ∙ a)
+                | inr (inl take) ↦ free≢held take.5 a
+                | inr (inr give) ↦ other (ap (λ t. t.client) (held_inj (sym a ∙ give.1)))
+              ]))
+
+  pub record Welcome (n : ℕ) (ps : List Peer) (m : ℕ) (qs : List Peer) : Type 0 where
+    pub keeps : (book : Book n ps) → (next : Book m qs) × (next.client ≡ book.client)
+    pub owners : owner qs ≡ owner ps
+
+  pub welcome : {fd limit n m : ℕ} {ps qs : List Peer} {a b : Calls} {x y : Bool} →
+      Arrival fd limit n ps a x m qs b y → Welcome n ps m qs
+  welcome (skip _) = record { keeps = λ book. (book, refl); owners = refl }
+  welcome (empty _ _ _ _) = record { keeps = λ book. (book, refl); owners = refl }
+  welcome {n = n} {ps = ps} (enter {p = p} _ _ _ _ id phase) = record {
+    keeps = λ book. (record {
+      client = book.client;
+      fits = extend {p = p} ps book.fits (rw (phase, id, book.later (n + 1) omega) (refl, refl));
+      apart = separate ps p book.apart (every ps (λ k ok is. omega only (ok.1, is, id)) book.bounds);
+      bounds = extend {p = p} ps (every ps (λ k ok. (ok.0, omega only ok.1)) book.bounds) (rw id (omega, omega));
+      later = λ j far. book.later j (omega only far); zeroth = book.zeroth;
+      closed = λ j pos le.
+          let cases : (j ≤ n) ⊎ (j ≡ n + 1) = omega only le in
+          elim cases [
+            | inl old ↦ elim (book.closed j pos old) [
+                | inl here ↦ inl (here_left ps [ p ] here)
+                | inr done ↦ inr done
+              ]
+            | inr new ↦ inl (here_right ps [ p ] (inl (new ∙ sym id)))
+          ];
+      alive = book.alive; blamed = book.blamed
+    }, refl);
+    owners = fun_ext (λ r. joined ps [ p ] r ∙ rw phase (settle (owner ps r)))
+  }
+
+  pub follow : {n m : ℕ} {ps mid qs : List Peer} {book : Book n ps} →
+      Round n mid book → Welcome n mid m qs → Round m qs book
+  follow {ps = ps} {mid} {qs} {book = book} round door =
+      let got = door.keeps round.next in
+      let same = door.owners in
+      record {
+        next = got.0; who = round.who;
+        each = λ j. subst (λ after. Step round.who j (owner ps) after (book.client j) (got.0.client j)) (sym same)
+            (subst (λ f. Step round.who j (owner ps) (owner mid) (book.client j) (f j)) (sym got.1) (round.each j));
+        stays = λ r k u a b. round.stays r k u a (rw same at b);
+        issued = λ r k a b. round.issued r k a (rw same at b);
+        single = λ r v k u a b x y. round.single r v k u a b (rw same at x) (rw same at y)
+      }
+
+  pub blank : Book 0 []
+  blank = record {
+    client = λ _. unseen; fits = tt; apart = tt; bounds = tt; later = λ _ _. refl; zeroth = refl;
+    closed = λ j pos le. absurd (omega only (pos, le));
+    alive = λ j o sent eq. absurd (grind only eq);
+    blamed = λ j k bad. absurd (true≢false (sym bad))
+  }
