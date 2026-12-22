@@ -1,21 +1,21 @@
 from Rattle.offline.specs.Parameters use model_name
-from Prim.Native.Nat use ℕ
-from Rattle.offline.types use json-Settings as Settings
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌
+from Rattle.offline.types use json-Message as Message, json-Settings as Settings
 from Rattle.offline.specs.Decode use Bytes
 from Rattle.offline.specs.Escape use Parsed, seq
 from Rattle.offline.specs.Values use StringToken, boolean, temperature, budget
 from Rattle.offline.specs.Quoted use quoted, recognized
-from Rattle.offline.specs.Message use Parser, Then, Return, symbol, Before, Key, Pair, Attribute, User, Message, Messages
-from Rattle.offline.specs.Settings use Once, equal, Setting, Property
-from Rattle.core.specs.Traits.Cmp use text_eq
-from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.offline.specs.Message use Parser, Then, Return, symbol, Before, Key, Attribute, Item, Items, Last, Messages, equal, exclusive, message
+from Rattle.offline.specs.Message.Items use opened, more
+from Rattle.offline.specs.Shorter use item_within, symbol_shorter
+from Rattle.offline.specs.Settings use Once, Setting, Property
 from native.Bool use ltb, leb
 from native.List use length
-from std.List use [], ◌∷◌
+from std.List use List, [], ◌∷◌, ◌++◌
 from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.Option use Option, none, some
-from std.Path use ◌≡◌, sym, refl
-from std.Logic use inl, inr
+from std.Path use ◌≡◌, ◌∙◌, sym, refl
+from std.Logic use inl, inr, ◌⊎◌
 from text.TextBytes use bytes
 
 record Reader {A : Type 0} (p : Parser A) : Type 0 where
@@ -80,42 +80,72 @@ cond_reader : {A : Type 0} {p q : Parser A} (b : Bool) →
 cond_reader true rp _ = rp
 cond_reader false _ rq = rq
 
-abbrev pair : Pair → Pair → Bool
-pair a b = text_eq a.0 (bytes "role") && text_eq a.1 (bytes "user") && text_eq b.0 (bytes "content")
-
-abbrev user_value : Pair → Pair → Option Bytes
-user_value a b = cond (pair a b) (some b.1) (cond (pair b a) (some a.1) none)
-
-miss : (a b : Pair) → ¬ ((a ≡ (bytes "role", bytes "user")) × (b.0 ≡ bytes "content")) →
-    pair a b ≡ false
-miss (role, user) b excluded = grind only (excluded, text_eq-eq role (bytes "role"),
-    text_eq-eq user (bytes "user"), text_eq-eq b.0 (bytes "content"))
-
-user_agree : (a b : Pair) (result : Option Bytes) → User a b result → result ≡ user_value a b
-user_agree a b (some content) (inl (ea, eb)) = rw (ea, eb) refl
-user_agree a b (some content) (inr (eb, ea)) = rw (ea, eb) refl
-user_agree a b none (na, nb) = rw (miss a b na, miss b a nb) refl
-
-user_reader : (a b : Pair) → Reader (λ input rest result. (rest ≡ input) × User a b result)
-user_reader a b = record {
-    run = ret_run (user_value a b);
-    agreement = λ input rest result p.
-        ret_agree (user_value a b) input rest result (p.0, user_agree a b result p.1)
-}
-
 key_reader : Reader Key
 key_reader = then_reader string_reader (λ k. before_reader 58 (ret (some k)))
 
 attribute_reader : Reader Attribute
 attribute_reader = then_reader key_reader (λ k. then_reader string_reader (λ v. ret (some (k, v))))
 
-message_reader : Reader Message
-message_reader = then_reader attribute_reader (λ a.
-    before_reader 44 (then_reader attribute_reader (user_reader a)))
+item_reader : Reader Item
+item_reader = before_reader 123 (then_reader attribute_reader (λ a.
+    before_reader 44 (then_reader attribute_reader (λ b.
+    then_reader (ret (message a b)) (λ m. before_reader 125 (ret (some m)))))))
+
+collect : ℕ → Bytes → List Message → Option (List Message × Bytes)
+collect zero _ _ = none
+collect (suc n) rest ms = elim (item_reader.run rest) [
+    | none ↦ none
+    | some p ↦ elim (symbol 44 p.1) [
+        | some q ↦ collect n q.1 (ms ++ [ p.0 ])
+        | none ↦ seq (symbol 93 p.1) (λ _ end. some (ms ++ [ p.0 ], end))
+      ]
+  ]
+
+items : Bytes → Option (List Message × Bytes)
+items source = seq (symbol 91 source) (λ _ rest. collect (suc (length rest)) rest [])
+
+abbrev Cursor : Bytes → Bytes → List Message → Type 0
+Cursor source rest ms = (n : ℕ) × (length rest < n) × (items source ≡ collect n rest ms)
+
+proceed : {source rest mid next : Bytes} {ms : List Message} {m : Message} → Cursor source rest ms →
+    Item rest mid (some m) → symbol 44 mid ≡ some (tt, next) → Cursor source next (ms ++ [ m ])
+unfolding collect
+proceed (zero, lt, _) _ _ = absurd omega
+proceed {rest = rest} {mid} {next} {m = m} (suc n, lt, eq) item comma =
+    (n, omega only (lt, item_within rest mid m item, symbol_shorter 44 mid next comma),
+        eq ∙ rw (item_reader.agreement rest mid (some m) item, comma) refl)
+
+cursor : {source rest : Bytes} {ms : List Message} → Items source rest ms → Cursor source rest ms
+unfolding items
+cursor (opened {rest = rest} found) = (suc (length rest), omega, rw found refl)
+cursor {source} (more {rest} {mid} {next} {ms} {m} prior item comma) =
+    proceed {source = source} {rest = rest} {mid = mid} {next = next} {ms = ms} {m = m} (cursor prior) item comma
+
+finished : {source at : Bytes} {ms : List Message} (rest : Bytes) (result : Option (List Message)) →
+    Cursor source at ms →
+    ((Item at rest none × (result ≡ none)) ⊎
+     ((m : Message) × (mid : Bytes) × Item at mid (some m) × Last (ms ++ [ m ]) mid rest result)) →
+    Parsed (items source) rest result
+unfolding collect
+finished _ _ (zero, lt, _) _ = absurd omega
+finished {at = at} rest _ (suc n, _, eq) (inl (bad, rejected)) =
+    rw rejected (eq ∙ rw (item_reader.agreement at rest none bad) refl)
+finished {at = at} rest (some _) (suc n, _, eq) (inr (m, mid, item, (close, same))) =
+    eq ∙ rw (item_reader.agreement at mid (some m) item, exclusive 93 omega mid rest close, close, same) refl
+finished {at = at} rest none (suc n, _, eq) (inr (m, mid, item, (unclosed, last))) =
+    eq ∙ rw (item_reader.agreement at mid (some m) item, last, unclosed) refl
+
+messages_agree : (source rest : Bytes) (result : Option (List Message)) →
+    Messages source rest result → Parsed (items source) rest result
+messages_agree source rest _ (inl (bad, rejected)) = rw rejected (unopened bad)
+  where
+    unopened : symbol 91 source ≡ none → items source ≡ none
+    unopened bad = unfold items in rw bad refl
+messages_agree source rest result (inr (at, ms, prior, end)) =
+    finished {source = source} {at = at} {ms = ms} rest result (cursor prior) end
 
 messages_reader : Reader Messages
-messages_reader = before_reader 91 (before_reader 123 (then_reader message_reader (λ content.
-    before_reader 125 (before_reader 93 (ret (some content))))))
+messages_reader = record { run = items; agreement = messages_agree }
 
 setting_reader : (old : Settings) (key : Bytes) → Reader (Setting old key)
 setting_reader old key =
@@ -123,7 +153,7 @@ setting_reader old key =
       (once_reader old.model string_reader (λ m. cond (equal m (model_name))
         (some (record old { model = some tt })) none))
     (cond_reader (equal key (bytes "messages"))
-      (once_reader old.content messages_reader (λ c. some (record old { content = some c })))
+      (once_reader old.messages messages_reader (λ ms. some (record old { messages = some ms })))
     (cond_reader (equal key (bytes "stream"))
       (once_reader old.stream (direct boolean) (λ s. some (record old { stream = some s })))
     (cond_reader (equal key (bytes "temperature"))

@@ -1,0 +1,76 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.List use length, lengths
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl
+from Rattle.offline.types use json-Message as Message
+from Rattle.offline.specs.Decode use Bytes
+from Rattle.offline.specs.Escape use escape, expected, seq, skip
+from Rattle.offline.specs.Message use Attribute, Before, Item, Parser, Return, Then, message, symbol
+from Rattle.offline.specs.Quoted use escaped-length
+from Rattle.offline.specs.Values use StringPrefix, StringToken
+from Rattle.offline.specs.Values.StringPrefix use opened, raw, escaped
+
+skipped : (xs : Bytes) → length (skip xs) ≤ length xs
+skipped [] = omega
+skipped (x ∷ xs) = grind (skipped xs, lengths)
+
+pub symbol_shorter : (b : ℕ) (input rest : Bytes) → symbol b input ≡ some (tt, rest) → length rest < length input
+symbol_shorter b input rest found = cut (skip input) (skipped input) found
+  where
+    cut : (xs : Bytes) → length xs ≤ length input →
+        seq {B = Unit {0}} (expected b xs) (λ _ mid. some (tt, skip mid)) ≡ some (tt, rest) → length rest < length input
+    cut [] _ hit = absurd (grind only hit)
+    cut (x ∷ xs) le hit = grind only (hit, le, skipped xs, lengths)
+
+prefix_shorter : {input rest out : Bytes} → StringPrefix input rest out → length rest < length input
+prefix_shorter {input = []} (opened found) = absurd (grind only found)
+prefix_shorter {input = _ ∷ _} (opened found) = grind only (found, lengths)
+prefix_shorter (raw prior _ _ _) = omega (prefix_shorter prior)
+prefix_shorter (escaped {xs = xs} prior read) =
+    let tail = rw read at (escaped-length xs) in omega only (prefix_shorter prior, tail)
+
+record Within {A : Type 0} (p : Parser A) : Type 0 where
+  bound : (input rest : Bytes) (x : A) → p input rest (some x) → length rest ≤ length input
+
+string_within : Within StringToken
+string_within = record { bound = λ _ _ _ read. omega (prefix_shorter read.0) }
+
+return_within : {A : Type 0} (value : Option A) → Within (Return value)
+return_within _ = record { bound = λ _ _ _ same. rw same.0 omega }
+
+then_bound : {A B : Type 0} {p : Parser A} {q : A → Parser B} →
+    Within p → ((x : A) → Within (q x)) → (input rest : Bytes) (y : B) →
+    Then p q input rest (some y) → length rest ≤ length input
+then_bound _ _ _ _ _ (inl (impossible, _)) = absurd (grind only impossible)
+then_bound one two input rest y (inr (x, mid, first, second)) =
+    omega only (one.bound input mid x first, (two x).bound mid rest y second)
+
+then_within : {A B : Type 0} {p : Parser A} {q : A → Parser B} →
+    Within p → ((x : A) → Within (q x)) → Within (Then p q)
+then_within one two = record { bound = then_bound one two }
+
+before_bound : {A : Type 0} {p : Parser A} (next : Within p) (input rest : Bytes) (x : A) (s : Option (Unit {0} × Bytes)) →
+    ((mid : Bytes) → s ≡ some (tt, mid) → length mid < length input) →
+    elim s [ none ↦ some x ≡ none | some mid ↦ p mid.1 rest (some x) ] → length rest ≤ length input
+before_bound _ _ _ _ none _ impossible = absurd (grind only impossible)
+before_bound next _ rest x (some (_, mid)) short found = omega only (short mid refl, next.bound mid rest x found)
+
+before_within : {A : Type 0} {p : Parser A} (b : ℕ) → Within p → Within (Before b p)
+before_within b next = record {
+    bound = λ input rest x. before_bound next input rest x (symbol b input) (symbol_shorter b input)
+}
+
+attribute_within : Within Attribute
+attribute_within =
+    then_within (then_within string_within (λ k. before_within 58 (return_within (some k))))
+        (λ k. then_within string_within (λ v. return_within (some (k, v))))
+
+item : Within Item
+item = before_within 123 (then_within attribute_within (λ a.
+    before_within 44 (then_within attribute_within (λ b.
+    then_within (return_within (message a b)) (λ m. before_within 125 (return_within (some m)))))))
+
+pub item_within : (input rest : Bytes) (m : Message) → Item input rest (some m) → length rest ≤ length input
+item_within = item.bound

@@ -4,17 +4,39 @@ import sys
 from pathlib import Path
 
 
+ROLES = {"system": "System", "user": "User", "assistant": "Assistant"}
+NOTHING = {"before": [], "lead": "", "after": [], "next": []}
+
+
 def vector(xs):
-    return "[ " + ", ".join(map(str, xs)) + " ]"
+    return "[ " + ", ".join(map(str, xs)) + " ]" if xs else "[]"
+
+
+def text(s):
+    if not re.fullmatch(r"[ -~\n]*", s):
+        raise ValueError("template text")
+    return json.dumps(s)
+
+
+def clauses(name, value):
+    return "\n".join(f"{name} Role.{ROLES[r]} = {value(r)}" for r in ROLES)
+
+
+def arms(value):
+    return "\n".join(f"        Role::{ROLES[r]} => {value(r)}," for r in ROLES)
 
 
 def emit(profile, payload, directory):
     name = profile["model"]
-    lead = profile.get("lead", "")
     if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", name):
         raise ValueError("invalid model name")
-    if lead not in ("", "user\n"):
-        raise ValueError("unknown prompt heading")
+    template = profile["template"]
+    roles = {r: template["roles"].get(r, NOTHING) for r in ROLES}
+    if not set(template["roles"]) <= set(ROLES):
+        raise ValueError("unknown role")
+    if any(r not in template["roles"] for r in template["first"] + [n for x in roles.values() for n in x["next"]]):
+        raise ValueError("role without a template")
+    reasoning = template.get("reasoning", {"end": "", "strip": ""})
     path = "callable.conf"
     begin, end = profile["channels"]
     fields = dict(context_limit=profile["context"], output_limit=profile["max_tokens"],
@@ -27,9 +49,10 @@ def emit(profile, payload, directory):
                   capacity=profile["capacity"], connections=profile["connections"],
                   request_limit=profile["request"],
                   payload_size=len(payload))
-    prefix, suffix = profile["prefix"], profile["suffix"]
+    opening, closing = template["open"], template["close"]
+    fixed = opening + [n for x in roles.values() for n in x["before"] + x["after"]] + closing
     ends, skip = profile["eos"], profile["skip"]
-    for n in [begin, end, *fields.values(), *prefix, *suffix, *ends, *(n for bounds in skip for n in bounds)]:
+    for n in [begin, end, *fields.values(), *fixed, *ends, *(n for bounds in skip for n in bounds)]:
         if type(n) is not int or not 0 <= n < 2**32 - 1:
             raise ValueError("invalid model parameter")
     if not (1 <= fields["default_tokens"] <= fields["output_limit"] < fields["context_limit"] and
@@ -42,14 +65,14 @@ def emit(profile, payload, directory):
     if not (fields["marker_start"] <= begin < end < fields["token_count"]):
         raise ValueError("invalid channel markers")
     closed = False
-    for token in prefix + suffix:
+    for token in fixed:
         closed = token == begin or (closed and token != end)
     initial = json.dumps(closed)
-    if not prefix or not suffix or not skip or not ends:
+    if not closing or not skip or not ends:
         raise ValueError("missing chat contract")
     if not (256 <= fields["marker_start"] < fields["token_count"] <= fields["vocabulary"]):
         raise ValueError("invalid vocabulary layout")
-    if any(x >= fields["vocabulary"] for x in prefix + suffix + ends):
+    if any(x >= fields["vocabulary"] for x in fixed + ends):
         raise ValueError("template token out of range")
     if not all(a < b <= fields["token_count"] for a, b in skip):
         raise ValueError("invalid visibility rule")
@@ -71,11 +94,14 @@ def emit(profile, payload, directory):
     tests = f"id == {begin} || id == {end} || " + tests
     match = " || ".join(f"id == {n}" for n in ends)
     label = json.dumps(',"model":"' + name + '","choices":[{"index":0,')
+    follows = "\n".join(f"follows Role.{ROLES[a]} Role.{ROLES[b]} = {json.dumps(b in roles[a]['next'])}"
+                        for a in ROLES for b in ROLES)
     spec = f'''from Prim.Native.Nat use ℕ, ◌<◌
 from native.Bool use eqb, ltb, leb
 from std.Bool use Bool, true, false, cond, ◌||◌, ◌&&◌
 from std.List use List, [], ◌∷◌
 from text.TextBytes use bytes
+from Rattle.offline.types use json-Role as Role
 
 {integers}
 pub positive : 0 < capacity
@@ -90,14 +116,32 @@ model_field = bytes {label}
 abbrev pub payload_path : List ℕ
 payload_path = {vector(list(path.encode()) + [0])}
 
-abbrev pub chat_lead : List ℕ
-chat_lead = bytes {json.dumps(lead)}
+abbrev pub opening : List ℕ
+opening = {vector(opening)}
 
-abbrev pub before_user : List ℕ
-before_user = {vector(prefix)}
+abbrev pub closing : List ℕ
+closing = {vector(closing)}
 
-abbrev pub after_user : List ℕ
-after_user = {vector(suffix)}
+abbrev pub before : Role → List ℕ
+{clauses("before", lambda r: vector(roles[r]["before"]))}
+
+abbrev pub lead : Role → List ℕ
+{clauses("lead", lambda r: "bytes " + text(roles[r]["lead"]))}
+
+abbrev pub after : Role → List ℕ
+{clauses("after", lambda r: vector(roles[r]["after"]))}
+
+abbrev pub first : Role → Bool
+{clauses("first", lambda r: json.dumps(r in template["first"]))}
+
+abbrev pub follows : Role → Role → Bool
+{follows}
+
+abbrev pub reasoning_end : List ℕ
+reasoning_end = bytes {text(reasoning["end"])}
+
+abbrev pub stripped : ℕ → Bool
+stripped b = {" || ".join(f"eqb b {n}" for n in reasoning["strip"].encode()) or "false"}
 
 abbrev pub use_nfc : Bool
 use_nfc = {nfc}
@@ -114,7 +158,7 @@ hidden id = {ignore}
 abbrev pub Eos : ℕ → Bool
 Eos id = {eos}
 '''
-    code = "\n".join(constants) + f'''
+    code = "use crate::json::Role;\n\n" + "\n".join(constants) + f'''
 pub const USE_NFC: bool = {nfc};
 pub const CONCEALED: bool = {initial};
 
@@ -147,24 +191,73 @@ pub fn identify(out: &mut Vec<u8>)
 }}
 
 #[total]
-pub fn body(content: &[u8]) -> Vec<u8>
-    ensures {{ result ≡ specs.chat_lead ++ content.now }}
+pub fn announce(role: &Role, content: &[u8]) -> Vec<u8>
+    ensures {{ result ≡ specs.lead role.now ++ content.now }}
 {{
-    let mut text = b{json.dumps(lead)}.to_vec();
+    let lead: &[u8] = match role {{
+{arms(lambda r: "b" + text(roles[r]["lead"]))}
+    }};
+    let mut text = lead.to_vec();
     text.extend_from_bytes(content);
     text
 }}
 
 #[total]
-pub fn arrange(user: &[u32]) -> Vec<u32>
-    ensures {{ result ≡ (specs.before_user ++ user.now) ++ specs.after_user }}
+pub fn wrap(role: &Role, inner: &[u32]) -> Vec<u32>
+    ensures {{ result ≡ (specs.before role.now ++ inner.now) ++ specs.after role.now }}
+{{
+    let (before, after): (&[u32], &[u32]) = match role {{
+{arms(lambda r: f"(&{vector(roles[r]['before'])}, &{vector(roles[r]['after'])})")}
+    }};
+    let mut ids = Vec::new();
+    ids.extend_from_copies(before);
+    ids.extend_from_copies(inner);
+    ids.extend_from_copies(after);
+    ids
+}}
+
+#[total]
+pub fn arrange(turns: &[u32]) -> Vec<u32>
+    ensures {{ result ≡ (specs.opening ++ turns.now) ++ specs.closing }}
     ensures positive {{ 0 < length result }}
 {{
     let mut ids = Vec::new();
-    ids.extend_from_copies(&{vector(prefix)});
-    ids.extend_from_copies(user);
-    ids.extend_from_copies(&{vector(suffix)});
+    ids.extend_from_copies(&{vector(opening)});
+    ids.extend_from_copies(turns);
+    ids.extend_from_copies(&{vector(closing)});
     ids
+}}
+
+#[total]
+pub fn first(role: &Role) -> bool
+    ensures {{ result ≡ specs.first role.now }}
+{{
+    match role {{
+{arms(lambda r: json.dumps(r in template["first"]))}
+    }}
+}}
+
+#[total]
+pub fn follows(last: &Role, next: &Role) -> bool
+    ensures {{ result ≡ specs.follows last.now next.now }}
+{{
+    match last {{
+{arms(lambda a: "match next { " + ", ".join(f"Role::{ROLES[b]} => {json.dumps(b in roles[a]['next'])}" for b in ROLES) + " }")}
+    }}
+}}
+
+#[total]
+pub fn reasoning_end() -> &'static [u8]
+    ensures {{ result.now ≡ specs.reasoning_end }}
+{{
+    b{text(reasoning["end"])}
+}}
+
+#[total]
+pub fn stripped(b: u8) -> bool
+    ensures {{ result ≡ specs.stripped b }}
+{{
+    {" || ".join(f"b == {n}" for n in reasoning["strip"].encode()) or "false"}
 }}
 
 #[total]

@@ -8,7 +8,7 @@ The worker runs in local qualification. [EVOLVE](framework/selection/evolve) sel
 
 Read [the caller law](CONTRACT.md) first. For every permitted continuation, the bound program must be able to receive it. Every execution must preserve legal response prefixes, resource ownership and generation. A supported request with capacity must run. Every obligation must settle under the stated environmental assumptions.
 
-For a private test already listening on a reserved port, send one user message. The example consumes one of the configured connections.
+For a private test already listening on a reserved port, send a conversation that ends with a user message. It can start with a system message and include earlier replies. The example consumes one of the configured connections.
 
 ```bash
 jq -nc --arg content "$PROMPT" '{

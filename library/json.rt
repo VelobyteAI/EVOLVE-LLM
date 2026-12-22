@@ -1,6 +1,19 @@
 #[derive(Drop)]
-pub struct Request {
+pub enum Role {
+    System,
+    User,
+    Assistant,
+}
+
+#[derive(Drop)]
+pub struct Message {
+    pub role: Role,
     pub content: String,
+}
+
+#[derive(Drop)]
+pub struct Request {
+    pub messages: Vec<Message>,
     pub budget: usize,
     pub stream: bool,
     pub stop: String,
@@ -10,7 +23,7 @@ pub struct Request {
 #[derive(Drop)]
 struct Settings {
     model: Option<()>,
-    content: Option<String>,
+    messages: Option<Vec<Message>>,
     stream: Option<bool>,
     temperature: Option<()>,
     budget: Option<usize>,
@@ -26,7 +39,7 @@ impl Settings {
     fn empty() -> Self
         ensures { result ≡ specs.blank }
     {
-        Self { model: None, content: None, stream: None, temperature: None, budget: None, stop: None }
+        Self { model: None, messages: None, stream: None, temperature: None, budget: None, stop: None }
     }
 
     #[total]
@@ -34,11 +47,11 @@ impl Settings {
         ensures { result ≡ specs.finish_request self }
     {
         self.model?;
-        let content = self.content?;
+        let messages = self.messages?;
         let budget = self.budget.unwrap_or(crate::binding::DEFAULT_TOKENS);
         let stream = self.stream.unwrap_or(false);
         let stop = self.stop.unwrap_or(String::new());
-        Some(Request { content, budget, stream, stop })
+        Some(Request { messages, budget, stream, stop })
     }
 }
 
@@ -149,21 +162,21 @@ impl<'a> Cursor<'a> {
         let mut count = 0usize;
         while count < 6 {
             fields = self.property(fields)?;
-            if self.separator()? { return fields.finish(); }
+            if self.separator(b'}')? { return if self.rest.is_empty() { fields.finish() } else { None }; }
             count += 1;
         }
         None
     }
 
     #[total]
-    fn separator(&mut self) -> Option<bool>
-        ensures { specs.Separator self.old.rest.now self.new.rest.now result }
+    fn separator(&mut self, close: u8) -> Option<bool>
+        ensures { specs.Separator close self.old.rest.now self.new.rest.now result }
     {
         self.skip_ws();
         let b = self.next()?;
         self.skip_ws();
         if b == b',' { return Some(false); }
-        if b == b'}' && self.rest.is_empty() { return Some(true); }
+        if b == close { return Some(true); }
         None
     }
 
@@ -184,8 +197,8 @@ impl<'a> Cursor<'a> {
             if !crate::binding::named(self.parse_string()?.as_bytes()) { return None; }
             fields.model = Some(());
         } else if key == b"messages" {
-            if fields.content.is_some() { return None; }
-            fields.content = Some(self.parse_messages()?);
+            if fields.messages.is_some() { return None; }
+            fields.messages = Some(self.parse_messages()?);
         } else if key == b"stream" {
             if fields.stream.is_some() { return None; }
             fields.stream = Some(self.parse_bool()?);
@@ -235,25 +248,28 @@ impl<'a> Cursor<'a> {
     }
 
     #[total]
-    fn parse_messages(&mut self) -> Option<String>
+    fn parse_messages(&mut self) -> Option<Vec<Message>>
         ensures { specs.Messages self.old.rest.now self.new.rest.now result }
     {
         self.symbol(b'[')?;
-        self.symbol(b'{')?;
-        let content = self.parse_message()?;
-        self.symbol(b'}')?;
-        self.symbol(b']')?;
-        Some(content)
+        let mut all = Vec::new();
+        loop {
+            all.push(self.parse_message()?);
+            if self.separator(b']')? { return Some(all); }
+        }
     }
 
     #[total]
-    fn parse_message(&mut self) -> Option<String>
-        ensures { specs.Attributes self.old.rest.now self.new.rest.now result }
+    fn parse_message(&mut self) -> Option<Message>
+        ensures { specs.Item self.old.rest.now self.new.rest.now result }
     {
+        self.symbol(b'{')?;
         let first = self.attribute()?;
         self.symbol(b',')?;
         let second = self.attribute()?;
-        user(first, second)
+        let whole = message(first, second)?;
+        self.symbol(b'}')?;
+        Some(whole)
     }
 
     #[total]
@@ -375,13 +391,28 @@ impl<'a> Cursor<'a> {
 }
 
 #[total]
-fn user(a: (String, String), b: (String, String)) -> Option<String>
-    ensures { specs.User a b result }
+fn speaker(name: &[u8]) -> Option<Role>
+    ensures { result ≡ specs.speaker name.now }
 {
-    if a.0.as_bytes() == b"role" && a.1.as_bytes() == b"user" && b.0.as_bytes() == b"content" {
-        Some(b.1)
-    } else if b.0.as_bytes() == b"role" && b.1.as_bytes() == b"user" && a.0.as_bytes() == b"content" {
-        Some(a.1)
+    if name == b"system" {
+        Some(Role::System)
+    } else if name == b"user" {
+        Some(Role::User)
+    } else if name == b"assistant" {
+        Some(Role::Assistant)
+    } else {
+        None
+    }
+}
+
+#[total]
+fn message(a: (String, String), b: (String, String)) -> Option<Message>
+    ensures { result ≡ specs.message a b }
+{
+    if a.0.as_bytes() == b"role" && b.0.as_bytes() == b"content" {
+        Some(Message { role: speaker(a.1.as_bytes())?, content: b.1 })
+    } else if b.0.as_bytes() == b"role" && a.0.as_bytes() == b"content" {
+        Some(Message { role: speaker(b.1.as_bytes())?, content: a.1 })
     } else {
         None
     }

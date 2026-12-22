@@ -36,7 +36,17 @@ In the [continuing worker](README.md#worker-interface), generation assignment oc
 
 One HTTP/1.1 POST /v1/chat/completions per connection on loopback, with Host, Content-Length and a UTF-8 JSON object. The response closes the connection. No transfer encoding on input. Up to 8192 header bytes, and as many body bytes as the configuration allows. No repeated header names (case insensitive), duplicate JSON keys, ambiguous framing, invalid Unicode or unknown settings. Invalid or unsupported requests return HTTP 400, capacity refusal 429 and model failure before a response 500. A fresh connection is a fresh request. No implicit retries, resumption, idempotency keys or automatic replacement. Disconnect is cancellation at the first observed connection loss. A zero read during or after input counts as cancellation, so keep the sending half open. No pipelining.
 
-The required model is the identifier in the selected [profile](models). Supply one user message with string content. Optional stream defaults to false, temperature to zero (only zero) and stop to absent (one nonempty UTF-8 string up to 64 bytes). The positive max_tokens budget and prompt together must fit the selected context.
+The required model is the identifier in the selected [profile](models). Supply a list of messages, each with exactly a role and string content. The [profile](models) says which roles the model's template renders and in which order. The last message must come from the user. Optional stream defaults to false, temperature to zero (only zero) and stop to absent (one nonempty UTF-8 string up to 64 bytes). The positive max_tokens budget and prompt together must fit the selected context.
+
+The [prompt](framework/engine/specs/Template.antt) is the one that the model's own template gives for the whole conversation. Each message is a run of ordinary text between the template's fixed tokens, and is normalized and split by itself. For Qwen3 and DeepSeek-R1-Distill the conversation may start with one system message. User and assistant messages follow in any order, since both templates render each of them alone. If an earlier assistant message contains `</think>`, both templates show the model only what comes after the last one, and Qwen3 also drops the newlines before it. The worker does the same and checks reserved markers in what remains.
+
+These inputs get status 400, because the template has a rule for them that the profile does not state, or because the spelling would become a reserved token:
+
+* a system message after the first, which Qwen3 renders in place and DeepSeek moves to the front
+* a last message that is not from the user
+* a list of content parts, which Qwen3's template renders as nothing
+* `null` content, tools, tool results, `reasoning_content` and any other member of a message
+* more than one message for Qwen4, whose template is not among the pinned inputs
 
 | Model | Preparation and end tokens |
 | --- | --- |
@@ -62,7 +72,7 @@ The physical clock also records readiness and the current generation. The boot o
 
 The configuration limits the number of concurrently accepted connections. Further arrivals depend on the bounded OS listen queue. A supported peer sends a complete request or disconnects and consumes its response or disconnects. No slow-client timeout is promised. The [framing decision](framework/engine/specs/Frame.antt) waits for the first CRLF pair of line endings or the header limit. For a valid header it then waits for the declared body. Input after that body is discarded, never interpreted as a second request.
 
-Host consists of ASCII letters, digits and interior hyphens in dot-separated labels of 1 to 63 bytes, up to 253 bytes overall, with an optional decimal port from 0 through 65535. Numeric labels use the same rules. Headers are ASCII, end in CRLF and include the final empty line in the size cap. Content-Encoding, Upgrade and Expect are unsupported. Content-Type is optional and does not change parsing. The temperature spellings are 0 and 0.0. The budget is an unsigned decimal integer without leading zeroes. The message has exactly role and content. The server sends a JSON error object with message and type. It renders the response before committing its first byte, including the stop decision on UTF-8 replacement at the end of input. SSE uses one Unicode scalar per content event. New connections, including retries, have independent identities.
+Host consists of ASCII letters, digits and interior hyphens in dot-separated labels of 1 to 63 bytes, up to 253 bytes overall, with an optional decimal port from 0 through 65535. Numeric labels use the same rules. Headers are ASCII, end in CRLF and include the final empty line in the size cap. Content-Encoding, Upgrade and Expect are unsupported. Content-Type is optional and does not change parsing. The temperature spellings are 0 and 0.0. The budget is an unsigned decimal integer without leading zeroes. A message has exactly role and content, in either order. The server sends a JSON error object with message and type. It renders the response before committing its first byte, including the stop decision on UTF-8 replacement at the end of input. SSE uses one Unicode scalar per content event. New connections, including retries, have independent identities.
 
 ## Greedy selection
 
