@@ -1,0 +1,17 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CALLABLE_FAILED UINT32_MAX
+
+uint32_t callable_open(const uint8_t *config, size_t config_bytes, const uint32_t *limits, size_t limit_count);
+uint32_t callable_step(const uint32_t *batch, size_t batch_words, uint32_t *next, size_t next_words);
+uint32_t callable_close(void);
+
+#ifdef __cplusplus
+}
+#endif
