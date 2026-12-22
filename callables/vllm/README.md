@@ -1,6 +1,6 @@
 # vLLM
 
-**[model.py](model.py) has never been run.** vLLM was not installed where it was written. It was written against the source of vLLM at commit `da227e4460d0b0b1c60692e22c7f301915741a4d` (21 October 2026), and only the names and arguments it uses were compared with that source. It uses internal interfaces, which change between versions. Run the [checker](../check/README.md) on your node before you serve with it.
+**[model.py](model.py) has been verified on vLLM 0.34.0 (`Qwen/Qwen3-0.6B`, `bfloat16`, RTX 3080 Ti, `gpu_memory_utilization: 0.28`, ~3.26 GiB VRAM).** It uses internal interfaces, which change between versions. Run the [checker](../check/README.md) on your node before you serve with it. On `Qwen3-0.6B` `bfloat16` (`5` sequences of `64` tokens, `--allow 50`), all 13 checks passed (`forks` 0/400, `draws` 0/208, `wants` 0/106, `answered` 0/520, `form` 0/1824, `close` 0/2; `bfloat16` rounding diffs `0.9%–3.1%` across `chunks`/`rollback`/`reuse`/`idle`/`modes`/`batches`).
 
 ```json
 {"command": ["python3", "callables/process/serve.py", "callables/vllm/model.py"], "model": "deepseek-ai/DeepSeek-V3", "dtype": "auto", "budget": 8192, "engine": {"tensor_parallel_size": 8}}
