@@ -38,9 +38,11 @@ The first command proves and links the worker for that configuration. The second
 | `context`, `max_tokens`, `default_tokens` | The longest sequence, and the largest and the usual reply |
 | `capacity` | Requests computed at once. A further valid request gets status 429. |
 | `connections` | Connections held at once |
-| `request` | Optional. The largest request body in bytes, 1048576 if absent. A longer one gets status 400. |
+| `request` | Optional. The largest request body in bytes, 1048576 if absent. A longer one gets status 400, and a client that is still sending may see a closed connection instead. |
 | `callable` | The library to load and the settings to pass to it |
 | `drafter` | Optional. A second callable whose guesses are added to a step. Wrong ones are discarded. |
+
+Reading a request takes time in proportion to its size. Tokenizing takes quadratic time in the length of one unbroken word, or of one run of combining marks, and holds up every other request meanwhile. A word of 16,000 letters took 15 seconds. Lower `request` if you do not trust the callers.
 
 ### On another machine
 
