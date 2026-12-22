@@ -1,0 +1,312 @@
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Event, Act, Trace, Component, Assumption, Promise, given, Lawful, Meets
+from Rattle.law.specs.Component.Event use heard, ended, idle
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Item use took, gave
+from Rattle.law.specs.Component.Lawful use begin, next
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+abbrev pub outside : {A S : Type 0} → List (Act (A ⊎ S)) → List (Act A)
+outside [] = []
+outside (say (inl a) m ∷ acts) = say a m ∷ outside acts
+outside (finish (inl a) ∷ acts) = finish a ∷ outside acts
+outside (say (inr _) _ ∷ acts) = outside acts
+outside (finish (inr _) ∷ acts) = outside acts
+
+abbrev pub inside : {A S : Type 0} → List (Act (A ⊎ S)) → List (Act S)
+inside [] = []
+inside (say (inr s) m ∷ acts) = say s m ∷ inside acts
+inside (finish (inr s) ∷ acts) = finish s ∷ inside acts
+inside (say (inl _) _ ∷ acts) = inside acts
+inside (finish (inl _) ∷ acts) = inside acts
+
+abbrev pub rename : {A B : Type 0} → (A → B) → List (Act A) → List (Act B)
+rename f [] = []
+rename f (say a m ∷ acts) = say (f a) m ∷ rename f acts
+rename f (finish a ∷ acts) = finish (f a) ∷ rename f acts
+
+abbrev pub reached : {A S : Type 0} → Act S → Event (A ⊎ S)
+reached (say s m) = heard (inr s) m
+reached (finish s) = ended (inr s)
+
+pub data Letter (S : Type 0) : Type 0 where
+  for_left : Act S → Letter S
+  for_right : Act S → Letter S
+
+abbrev pub post : {S : Type 0} → (Act S → Letter S) → List (Act S) → List (Letter S)
+post f [] = []
+post f (a ∷ acts) = f a ∷ post f acts
+
+pub record World (P Q S : Type 0) : Type 0 where
+  pub outer : Trace (P ⊎ Q)
+  pub left : Trace (P ⊎ S)
+  pub right : Trace (Q ⊎ S)
+  pub queue : List (Letter S)
+
+pub data Stage : Type 0 where
+  rest : Stage
+  deliver : ℕ → Stage
+  turn_left : ℕ → Stage
+  turn_right : ℕ → Stage
+
+mod _ {P Q S : Type 0} where
+  abbrev pub empty_world : World P Q S
+  empty_world = record { outer = []; left = []; right = []; queue = [] }
+
+  abbrev pub note : World P Q S → Event (P ⊎ Q) → World P Q S
+  note w e = record w { outer = w.outer ++ [ took e ] }
+
+  abbrev pub without : World P Q S → List (Letter S) → World P Q S
+  without w q = record w { queue = q }
+
+  abbrev pub left_moves : World P Q S → Event (P ⊎ S) → List (Act (P ⊎ S)) → World P Q S
+  left_moves w e acts = record {
+    outer = w.outer ++ given (rename inl (outside acts));
+    left = w.left ++ (took e ∷ given acts);
+    right = w.right;
+    queue = w.queue ++ post for_right (inside acts)
+  }
+
+  abbrev pub right_moves : World P Q S → Event (Q ⊎ S) → List (Act (Q ⊎ S)) → World P Q S
+  right_moves w e acts = record {
+    outer = w.outer ++ given (rename inr (outside acts));
+    left = w.left;
+    right = w.right ++ (took e ∷ given acts);
+    queue = w.queue ++ post for_left (inside acts)
+  }
+
+
+  mod _ (assume : Assumption (P ⊎ Q)) (owe_left : Promise (P ⊎ S)) (owe_right : Promise (Q ⊎ S)) where
+    pub data Possible : Stage → World P Q S → Type 0 where
+      quiet : owe_left [] → owe_right [] → Possible rest empty_world
+      hear_left : {w : World P Q S} → Possible rest w → (p : P) (m : Bytes) → assume w.outer (heard (inl p) m) →
+          (acts : List (Act (P ⊎ S))) → owe_left (w.left ++ (took (heard (inl p) m) ∷ given acts)) →
+          Possible rest (left_moves (note w (heard (inl p) m)) (heard (inl p) m) acts)
+      end_left : {w : World P Q S} → Possible rest w → (p : P) → assume w.outer (ended (inl p)) →
+          (acts : List (Act (P ⊎ S))) → owe_left (w.left ++ (took (ended (inl p)) ∷ given acts)) →
+          Possible rest (left_moves (note w (ended (inl p))) (ended (inl p)) acts)
+      hear_right : {w : World P Q S} → Possible rest w → (q : Q) (m : Bytes) → assume w.outer (heard (inr q) m) →
+          (acts : List (Act (Q ⊎ S))) → owe_right (w.right ++ (took (heard (inl q) m) ∷ given acts)) →
+          Possible rest (right_moves (note w (heard (inr q) m)) (heard (inl q) m) acts)
+      end_right : {w : World P Q S} → Possible rest w → (q : Q) → assume w.outer (ended (inr q)) →
+          (acts : List (Act (Q ⊎ S))) → owe_right (w.right ++ (took (ended (inl q)) ∷ given acts)) →
+          Possible rest (right_moves (note w (ended (inr q))) (ended (inl q)) acts)
+      wake : {w : World P Q S} → Possible rest w → (t : ℕ) → assume w.outer (idle t) →
+          Possible (deliver t) (note w (idle t))
+      nothing : {w : World P Q S} {t : ℕ} → Possible (deliver t) w → w.queue ≡ [] → Possible (turn_left t) w
+      take_left : {w : World P Q S} {t : ℕ} → Possible (deliver t) w → (a : Act S) (q : List (Letter S)) →
+          w.queue ≡ for_left a ∷ q → (acts : List (Act (P ⊎ S))) →
+          owe_left (w.left ++ (took (reached a) ∷ given acts)) →
+          Possible (turn_left t) (left_moves (without w q) (reached a) acts)
+      take_right : {w : World P Q S} {t : ℕ} → Possible (deliver t) w → (a : Act S) (q : List (Letter S)) →
+          w.queue ≡ for_right a ∷ q → (acts : List (Act (Q ⊎ S))) →
+          owe_right (w.right ++ (took (reached a) ∷ given acts)) →
+          Possible (turn_left t) (right_moves (without w q) (reached a) acts)
+      idle_left : {w : World P Q S} {t : ℕ} → Possible (turn_left t) w → (acts : List (Act (P ⊎ S))) →
+          owe_left (w.left ++ (took (idle t) ∷ given acts)) → Possible (turn_right t) (left_moves w (idle t) acts)
+      idle_right : {w : World P Q S} {t : ℕ} → Possible (turn_right t) w → (acts : List (Act (Q ⊎ S))) →
+          owe_right (w.right ++ (took (idle t) ∷ given acts)) → Possible rest (right_moves w (idle t) acts)
+
+    pub owed : {k : Stage} {w : World P Q S} → Possible k w → owe_left w.left × owe_right w.right
+    owed (quiet a b) = (a, b)
+    owed (hear_left before _ _ _ _ ok) = (ok, (owed before).1)
+    owed (end_left before _ _ _ ok) = (ok, (owed before).1)
+    owed (hear_right before _ _ _ _ ok) = ((owed before).0, ok)
+    owed (end_right before _ _ _ ok) = ((owed before).0, ok)
+    owed (wake before _ _) = owed before
+    owed (nothing before _) = owed before
+    owed (take_left before _ _ _ _ ok) = (ok, (owed before).1)
+    owed (take_right before _ _ _ _ ok) = ((owed before).0, ok)
+    owed (idle_left before _ ok) = (ok, (owed before).1)
+    owed (idle_right before _ ok) = ((owed before).0, ok)
+
+    pub record Fits (left : Assumption (P ⊎ S)) (right : Assumption (Q ⊎ S)) (owe : Promise (P ⊎ Q)) : Type 0 where
+      pub heard_left : {w : World P Q S} → Possible rest w → (p : P) (m : Bytes) →
+          assume w.outer (heard (inl p) m) → left w.left (heard (inl p) m)
+      pub ended_left : {w : World P Q S} → Possible rest w → (p : P) →
+          assume w.outer (ended (inl p)) → left w.left (ended (inl p))
+      pub heard_right : {w : World P Q S} → Possible rest w → (q : Q) (m : Bytes) →
+          assume w.outer (heard (inr q) m) → right w.right (heard (inl q) m)
+      pub ended_right : {w : World P Q S} → Possible rest w → (q : Q) →
+          assume w.outer (ended (inr q)) → right w.right (ended (inl q))
+      pub shared_left : {w : World P Q S} {t : ℕ} → Possible (deliver t) w → (a : Act S) (q : List (Letter S)) →
+          w.queue ≡ for_left a ∷ q → left w.left (reached a)
+      pub shared_right : {w : World P Q S} {t : ℕ} → Possible (deliver t) w → (a : Act S) (q : List (Letter S)) →
+          w.queue ≡ for_right a ∷ q → right w.right (reached a)
+      pub idle_at_left : {w : World P Q S} {t : ℕ} → Possible (turn_left t) w → left w.left (idle t)
+      pub idle_at_right : {w : World P Q S} {t : ℕ} → Possible (turn_right t) w → right w.right (idle t)
+      pub outcome : {w : World P Q S} → Possible rest w → owe w.outer
+
+  mod _ (c : Component (P ⊎ S)) (d : Component (Q ⊎ S)) where
+    abbrev pub Joint : Type 0
+    Joint = c.State × d.State × List (Letter S)
+
+    abbrev pub on_left : Joint → Event (P ⊎ S) → Joint × List (Act (P ⊎ Q))
+    on_left (a, b, q) e = let r = c.step a e in
+        ((r.0, b, q ++ post for_right (inside r.1)), rename inl (outside r.1))
+
+    abbrev pub on_right : Joint → Event (Q ⊎ S) → Joint × List (Act (P ⊎ Q))
+    on_right (a, b, q) e = let r = d.step b e in
+        ((a, r.0, q ++ post for_left (inside r.1)), rename inr (outside r.1))
+
+    abbrev pub pass : Joint → Joint × List (Act (P ⊎ Q))
+    pass (a, b, []) = ((a, b, []), [])
+    pass (a, b, for_left m ∷ q) = on_left (a, b, q) (reached m)
+    pass (a, b, for_right m ∷ q) = on_right (a, b, q) (reached m)
+
+    abbrev pub move : Joint → Event (P ⊎ Q) → Joint × List (Act (P ⊎ Q))
+    move s (heard (inl p) m) = on_left s (heard (inl p) m)
+    move s (heard (inr q) m) = on_right s (heard (inl q) m)
+    move s (ended (inl p)) = on_left s (ended (inl p))
+    move s (ended (inr q)) = on_right s (ended (inl q))
+    move s (idle t) =
+        let x = pass s in
+        let y = on_left x.0 (idle t) in
+        let z = on_right y.0 (idle t) in
+        (z.0, x.1 ++ (y.1 ++ z.1))
+
+  abbrev pub join : Component (P ⊎ S) → Component (Q ⊎ S) → Component (P ⊎ Q)
+  join c d = record { State = Joint c d; first = (c.first, d.first, []); step = move c d }
+
+given_append : {A : Type 0} (xs ys : List (Act A)) → given (xs ++ ys) ≡ given xs ++ given ys
+given_append [] ys = refl
+given_append (x ∷ xs) ys = ap (gave x ∷◌) (given_append xs ys)
+
+three : {A : Type 0} (t : Trace A) (e : Event A) (xs ys zs : List (Act A)) →
+    (((t ++ [ took e ]) ++ given xs) ++ given ys) ++ given zs ≡ t ++ (took e ∷ given (xs ++ (ys ++ zs)))
+three t e xs ys zs =
+    ap (◌++ given zs) (append_assoc (t ++ [ took e ]) (given xs) (given ys)) ∙
+    append_assoc (t ++ [ took e ]) (given xs ++ given ys) (given zs) ∙
+    append_assoc t [ took e ] ((given xs ++ given ys) ++ given zs) ∙
+    ap (λ r. t ++ (took e ∷ r)) (append_assoc (given xs) (given ys) (given zs) ∙
+      ap (given xs ++◌) (sym (given_append ys zs)) ∙ sym (given_append xs (ys ++ zs)))
+
+mod _ {P Q S : Type 0} {assume : Assumption (P ⊎ Q)} {owe : Promise (P ⊎ Q)}
+    {left : Assumption (P ⊎ S)} {owe_left : Promise (P ⊎ S)} {right : Assumption (Q ⊎ S)} {owe_right : Promise (Q ⊎ S)}
+    (fits : Fits assume owe_left owe_right left right owe)
+    (c : Component (P ⊎ S)) (d : Component (Q ⊎ S))
+    (good : Meets left owe_left c) (fine : Meets right owe_right d) where
+  record Tracks (k : Stage) (s : Joint c d) (t : Trace (P ⊎ Q)) : Type 0 where
+    world : World P Q S
+    possible : Possible assume owe_left owe_right k world
+    shown : world.outer ≡ t
+    waiting : world.queue ≡ s.2
+    runs_left : Lawful c left s.0 world.left
+    runs_right : Lawful d right s.1 world.right
+
+  one : (t : Trace (P ⊎ Q)) (e : Event (P ⊎ Q)) (acts : List (Act (P ⊎ Q))) →
+      (t ++ [ took e ]) ++ given acts ≡ t ++ (took e ∷ given acts)
+  one t e acts = append_assoc t [ took e ] (given acts)
+
+  passed : (t : ℕ) (s : Joint c d) (u : Trace (P ⊎ Q)) → Tracks (deliver t) s u →
+      Tracks (turn_left t) (pass c d s).0 (u ++ given (pass c d s).1)
+  passed t (a, b, []) u k = record {
+    world = k.world; possible = nothing k.possible k.waiting; shown = k.shown ∙ sym (append-nil u);
+    waiting = k.waiting; runs_left = k.runs_left; runs_right = k.runs_right
+  }
+  passed t (a, b, for_left m ∷ q) u k =
+      let run = next k.runs_left (reached m) (fits.shared_left k.possible m q k.waiting) in record {
+        world = left_moves (without k.world q) (reached m) (c.step a (reached m)).1;
+        possible = take_left k.possible m q k.waiting (c.step a (reached m)).1 (good _ _ run);
+        shown = ap (◌++ given (rename inl (outside (c.step a (reached m)).1))) k.shown;
+        waiting = refl; runs_left = run; runs_right = k.runs_right
+      }
+  passed t (a, b, for_right m ∷ q) u k =
+      let run = next k.runs_right (reached m) (fits.shared_right k.possible m q k.waiting) in record {
+        world = right_moves (without k.world q) (reached m) (d.step b (reached m)).1;
+        possible = take_right k.possible m q k.waiting (d.step b (reached m)).1 (fine _ _ run);
+        shown = ap (◌++ given (rename inr (outside (d.step b (reached m)).1))) k.shown;
+        waiting = refl; runs_left = k.runs_left; runs_right = run
+      }
+
+  idled_left : (t : ℕ) (s : Joint c d) (u : Trace (P ⊎ Q)) → Tracks (turn_left t) s u →
+      Tracks (turn_right t) (on_left c d s (idle t)).0 (u ++ given (on_left c d s (idle t)).1)
+  idled_left t (a, b, q) u k =
+      let run = next k.runs_left (idle t) (fits.idle_at_left k.possible) in record {
+        world = left_moves k.world (idle t) (c.step a (idle t)).1;
+        possible = idle_left k.possible (c.step a (idle t)).1 (good _ _ run);
+        shown = ap (◌++ given (rename inl (outside (c.step a (idle t)).1))) k.shown;
+        waiting = ap (◌++ post for_right (inside (c.step a (idle t)).1)) k.waiting;
+        runs_left = run; runs_right = k.runs_right
+      }
+
+  idled_right : (t : ℕ) (s : Joint c d) (u : Trace (P ⊎ Q)) → Tracks (turn_right t) s u →
+      Tracks rest (on_right c d s (idle t)).0 (u ++ given (on_right c d s (idle t)).1)
+  idled_right t (a, b, q) u k =
+      let run = next k.runs_right (idle t) (fits.idle_at_right k.possible) in record {
+        world = right_moves k.world (idle t) (d.step b (idle t)).1;
+        possible = idle_right k.possible (d.step b (idle t)).1 (fine _ _ run);
+        shown = ap (◌++ given (rename inr (outside (d.step b (idle t)).1))) k.shown;
+        waiting = ap (◌++ post for_left (inside (d.step b (idle t)).1)) k.waiting;
+        runs_left = k.runs_left; runs_right = run
+      }
+
+  woken : (t : ℕ) (s : Joint c d) (u : Trace (P ⊎ Q)) → Tracks rest s u → assume u (idle t) →
+      Tracks (deliver t) s (u ++ [ took (idle t) ])
+  woken t s u k ok = record {
+    world = note k.world (idle t);
+    possible = wake k.possible t (subst (λ v. assume v (idle t)) (sym k.shown) ok);
+    shown = ap (◌++ [ took (idle t) ]) k.shown; waiting = k.waiting; runs_left = k.runs_left; runs_right = k.runs_right
+  }
+
+  moved : (s : Joint c d) (u : Trace (P ⊎ Q)) (e : Event (P ⊎ Q)) → Tracks rest s u → assume u e →
+      Tracks rest (move c d s e).0 (u ++ (took e ∷ given (move c d s e).1))
+  moved (a, b, q) u (heard (inl p) m) k ok =
+      let ok' = subst (λ v. assume v (heard (inl p) m)) (sym k.shown) ok in
+      let run = next k.runs_left (heard (inl p) m) (fits.heard_left k.possible p m ok') in
+      let acts = (c.step a (heard (inl p) m)).1 in record {
+        world = left_moves (note k.world (heard (inl p) m)) (heard (inl p) m) acts;
+        possible = hear_left k.possible p m ok' acts (good _ _ run);
+        shown = one k.world.outer (heard (inl p) m) (rename inl (outside acts)) ∙
+            ap (◌++ (took (heard (inl p) m) ∷ given (rename inl (outside acts)))) k.shown;
+        waiting = ap (◌++ post for_right (inside acts)) k.waiting; runs_left = run; runs_right = k.runs_right
+      }
+  moved (a, b, q) u (ended (inl p)) k ok =
+      let ok' = subst (λ v. assume v (ended (inl p))) (sym k.shown) ok in
+      let run = next k.runs_left (ended (inl p)) (fits.ended_left k.possible p ok') in
+      let acts = (c.step a (ended (inl p))).1 in record {
+        world = left_moves (note k.world (ended (inl p))) (ended (inl p)) acts;
+        possible = end_left k.possible p ok' acts (good _ _ run);
+        shown = one k.world.outer (ended (inl p)) (rename inl (outside acts)) ∙
+            ap (◌++ (took (ended (inl p)) ∷ given (rename inl (outside acts)))) k.shown;
+        waiting = ap (◌++ post for_right (inside acts)) k.waiting; runs_left = run; runs_right = k.runs_right
+      }
+  moved (a, b, q) u (heard (inr p) m) k ok =
+      let ok' = subst (λ v. assume v (heard (inr p) m)) (sym k.shown) ok in
+      let run = next k.runs_right (heard (inl p) m) (fits.heard_right k.possible p m ok') in
+      let acts = (d.step b (heard (inl p) m)).1 in record {
+        world = right_moves (note k.world (heard (inr p) m)) (heard (inl p) m) acts;
+        possible = hear_right k.possible p m ok' acts (fine _ _ run);
+        shown = one k.world.outer (heard (inr p) m) (rename inr (outside acts)) ∙
+            ap (◌++ (took (heard (inr p) m) ∷ given (rename inr (outside acts)))) k.shown;
+        waiting = ap (◌++ post for_left (inside acts)) k.waiting; runs_left = k.runs_left; runs_right = run
+      }
+  moved (a, b, q) u (ended (inr p)) k ok =
+      let ok' = subst (λ v. assume v (ended (inr p))) (sym k.shown) ok in
+      let run = next k.runs_right (ended (inl p)) (fits.ended_right k.possible p ok') in
+      let acts = (d.step b (ended (inl p))).1 in record {
+        world = right_moves (note k.world (ended (inr p))) (ended (inl p)) acts;
+        possible = end_right k.possible p ok' acts (fine _ _ run);
+        shown = one k.world.outer (ended (inr p)) (rename inr (outside acts)) ∙
+            ap (◌++ (took (ended (inr p)) ∷ given (rename inr (outside acts)))) k.shown;
+        waiting = ap (◌++ post for_left (inside acts)) k.waiting; runs_left = k.runs_left; runs_right = run
+      }
+  moved s u (idle t) k ok =
+      let x = pass c d s in
+      let y = on_left c d x.0 (idle t) in
+      let z = on_right c d y.0 (idle t) in
+      subst (Tracks rest z.0) (three u (idle t) x.1 y.1 z.1)
+        (idled_right t y.0 _ (idled_left t x.0 _ (passed t s _ (woken t s u k ok))))
+
+  tracks : (s : Joint c d) (t : Trace (P ⊎ Q)) → Lawful (join c d) assume s t → Tracks rest s t
+  tracks _ _ begin = record {
+    world = empty_world; possible = quiet (good _ _ begin) (fine _ _ begin);
+    shown = refl; waiting = refl; runs_left = begin; runs_right = begin
+  }
+  tracks _ _ (next {s} {t} run e ok) = moved s t e (tracks s t run) ok
+
+  pub compose : Meets assume owe (join c d)
+  compose s t run = let k = tracks s t run in subst owe k.shown (fits.outcome k.possible)
