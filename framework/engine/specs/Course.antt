@@ -122,7 +122,11 @@ mod _ (table : Bytes) (model : Terms) where
   abbrev pub entry : Bytes → (ℕ → Use) → Origin
   entry raw slots = record { raw = raw; seed = []; room = room slots }
 
-  pub record Step (who j : ℕ) (before after : ℕ → Use) (old now : Account) : Type 0 where
+  abbrev pub Spoken : (Peer → Bytes → Type 0) → List Peer → ℕ → Bytes → Type 0
+  Spoken _ [] _ sent = sent ≡ []
+  Spoken wrote (p ∷ _) j sent = (j ≡ p.id → wrote p sent) × ((j ≡ p.id → ⊥) → sent ≡ [])
+
+  pub record Step (says : ℕ → Bytes → Type 0) (who j : ℕ) (before after : ℕ → Use) (old now : Account) : Type 0 where
     pub input : Input
     pub sent : Bytes
     pub law : Law (contract table model) j now.fault (room before) old.phase input sent now.phase
@@ -135,6 +139,7 @@ mod _ (table : Bytes) (model : Terms) where
     pub owns : (r : ℕ) → before r ≡ free → after r ≡ held (ticket j) →
         (raw : Bytes) × (q : Request) × (input ≡ arrive raw []) × (parse table raw ≡ some q) × (room before ≡ true)
     pub leaves : (r : ℕ) → before r ≡ held (ticket j) → after r ≡ free → Terminal now.phase
+    pub spoken : says j sent
     pub mover : (raw seed : Bytes) → input ≡ arrive raw seed → j ≡ who
 
   pub record Book (n : ℕ) (ps : List Peer) : Type 0 where
@@ -148,10 +153,10 @@ mod _ (table : Bytes) (model : Terms) where
     pub alive : (j : ℕ) → Alive table model j (client j)
     pub blamed : (j : ℕ) → Blamed table model (client j)
 
-  pub record Round {n : ℕ} {ps : List Peer} (m : ℕ) (qs : List Peer) (book : Book n ps) : Type 0 where
+  pub record Round (wrote : Peer → Bytes → Type 0) {n : ℕ} {ps : List Peer} (m : ℕ) (qs : List Peer) (book : Book n ps) : Type 0 where
     pub next : Book m qs
     pub who : ℕ
-    pub each : (j : ℕ) → Step who j (owner ps) (owner qs) (book.client j) (next.client j)
+    pub each : (j : ℕ) → Step (Spoken wrote ps) who j (owner ps) (owner qs) (book.client j) (next.client j)
     pub stays : (r : ℕ) (k u : Ticket) → owner ps r ≡ held k → owner qs r ≡ held u → k ≡ u
     pub issued : (r : ℕ) (k : Ticket) → owner ps r ≡ free → owner qs r ≡ held k → k ≡ ticket k.client
     pub single : (r v : ℕ) (k u : Ticket) → owner ps r ≡ free → owner ps v ≡ free →
@@ -177,10 +182,11 @@ mod _ (table : Bytes) (model : Terms) where
   free≢held : {u : Use} {k : Ticket} → u ≡ free → u ≡ held k → ⊥
   free≢held a b = true≢false (sym (ap vacant a) ∙ ap vacant b)
 
-  unmoved : (who : ℕ) (slots after : ℕ → Use) (j : ℕ) (a : Account) → Alive table model j a →
+  unmoved : (says : ℕ → Bytes → Type 0) (who : ℕ) (slots after : ℕ → Use) (j : ℕ) (a : Account) → Alive table model j a →
       ((r : ℕ) → slots r ≡ free → after r ≡ held (ticket j) → ⊥) →
-      ((r : ℕ) → slots r ≡ held (ticket j) → after r ≡ free → ⊥) → Step who j slots after a a
-  unmoved who slots after j a alive no_take no_give = record {
+      ((r : ℕ) → slots r ≡ held (ticket j) → after r ≡ free → ⊥) → says j [] → Step says who j slots after a a
+  unmoved says who slots after j a alive no_take no_give silent = record {
+    spoken = silent;
     input = quiet; sent = []; law = calm slots j a alive a.phase refl;
     trace = inr ((λ raw seed eq. grind only eq), refl, inl refl);
     admits = λ raw seed q eq. absurd (grind only eq);
@@ -188,21 +194,21 @@ mod _ (table : Bytes) (model : Terms) where
     mover = λ raw seed eq. absurd (grind only eq)
   }
 
-  pub rest : {n : ℕ} {ps : List Peer} (book : Book n ps) → Round n ps book
-  rest {ps = ps} book = record {
+  pub rest : (wrote : Peer → Bytes → Type 0) {n : ℕ} (book : Book n []) → Round wrote n [] book
+  rest wrote book = record {
     next = book; who = 0;
-    each = λ j. unmoved 0 (owner ps) (owner ps) j (book.client j) (book.alive j)
-        (λ r a b. free≢held a b) (λ r a b. free≢held b a);
+    each = λ j. unmoved (Spoken wrote []) 0 (owner []) (owner []) j (book.client j) (book.alive j)
+        (λ r a b. free≢held a b) (λ r a b. free≢held b a) refl;
     stays = λ r k u a b. held_inj (sym a ∙ b);
     issued = λ r k a b. absurd (free≢held a b);
     single = λ r v k u a _ b _. absurd (free≢held a b)
   }
 
-  pub serve : {n : ℕ} {p q : Peer} {rest qs : List Peer} {width : ℕ} {keep : Bool} (book : Book n (p ∷ rest)) →
-      Report table model p.id width p.phase q.phase keep (book.client p.id) → q.id ≡ p.id →
+  pub serve : (wrote : Peer → Bytes → Type 0) {n : ℕ} {p q : Peer} {rest qs : List Peer} {width : ℕ} {keep : Bool} (book : Book n (p ∷ rest)) →
+      (report : Report table model p.id width p.phase q.phase keep (book.client p.id)) → wrote p report.sent → q.id ≡ p.id →
       ltb 0 width ≡ room (owner (p ∷ rest)) → Exclusive (p ∷ rest) → Exclusive qs → After qs rest q keep →
-      Round n qs book
-  serve {n} {p} {q} {rest} {qs} {width} {keep} book report same link old fresh_queue after = record {
+      Round wrote n qs book
+  serve wrote {n} {p} {q} {rest} {qs} {width} {keep} book report said same link old fresh_queue after = record {
       next = record {
         client = client; fits = kept_fits after; apart = kept_apart after; bounds = kept_bounds after;
         later = λ j far. miss p.id j report.now book.client (λ eq. omega only (eq, far, book.bounds.0.1)) ∙ book.later j far;
@@ -299,7 +305,7 @@ mod _ (table : Bytes) (model : Terms) where
                 | inr done ↦ inr (rw (miss p.id j report.now book.client other) done)
               ]
 
-      visited : Step p.id p.id (owner (p ∷ rest)) (owner qs) (book.client p.id) report.now
+      visited : Step (Spoken wrote (p ∷ rest)) p.id p.id (owner (p ∷ rest)) (owner qs) (book.client p.id) report.now
       visited = record {
         input = report.input; sent = report.sent; law = rw (sym link) report.law;
         trace = elim report.enters [
@@ -330,7 +336,7 @@ mod _ (table : Bytes) (model : Terms) where
                 ]
             ]
         ];
-        mover = λ _ _ _. refl;
+        spoken = (λ _. said, λ other. absurd (other refl)); mover = λ _ _ _. refl;
         leaves = λ r a b. elim (shifts r) [
           | inl eq ↦ absurd (free≢held b (sym eq ∙ a))
           | inr (inl take) ↦ absurd (free≢held take.5 a)
@@ -356,17 +362,17 @@ mod _ (table : Bytes) (model : Terms) where
                   rw eq (joined rest [ q ] (number b) ∙ rw (bare, own) (ap (λ id. held (ticket id)) same)))
           ]
 
-      choose : (j : ℕ) (b : Bool) → eqb j p.id ≡ b → Step p.id j (owner (p ∷ rest)) (owner qs) (book.client j) (client j)
+      choose : (j : ℕ) (b : Bool) → eqb j p.id ≡ b → Step (Spoken wrote (p ∷ rest)) p.id j (owner (p ∷ rest)) (owner qs) (book.client j) (client j)
       choose j true eq =
           let is : j ≡ p.id = grind only eq in
-          subst (λ k. Step p.id k (owner (p ∷ rest)) (owner qs) (book.client k) (client k)) (sym is)
-            (subst (Step p.id p.id (owner (p ∷ rest)) (owner qs) (book.client p.id))
+          subst (λ k. Step (Spoken wrote (p ∷ rest)) p.id k (owner (p ∷ rest)) (owner qs) (book.client k) (client k)) (sym is)
+            (subst (Step (Spoken wrote (p ∷ rest)) p.id p.id (owner (p ∷ rest)) (owner qs) (book.client p.id))
               (sym (hit p.id report.now book.client)) visited)
       choose j false eq =
           let other : j ≡ p.id → ⊥ = λ is. grind only (eq, is) in
-          subst (Step p.id j (owner (p ∷ rest)) (owner qs) (book.client j))
+          subst (Step (Spoken wrote (p ∷ rest)) p.id j (owner (p ∷ rest)) (owner qs) (book.client j))
             (sym (miss p.id j report.now book.client other))
-            (unmoved p.id (owner (p ∷ rest)) (owner qs) j (book.client j) (book.alive j)
+            (unmoved (Spoken wrote (p ∷ rest)) p.id (owner (p ∷ rest)) (owner qs) j (book.client j) (book.alive j)
               (λ r a b. elim (shifts r) [
                 | inl eq ↦ free≢held (sym eq ∙ a) b
                 | inr (inl take) ↦ other (ap (λ t. t.client) (held_inj (sym b ∙ take.6)))
@@ -376,7 +382,8 @@ mod _ (table : Bytes) (model : Terms) where
                 | inl eq ↦ free≢held b (sym eq ∙ a)
                 | inr (inl take) ↦ free≢held take.5 a
                 | inr (inr give) ↦ other (ap (λ t. t.client) (held_inj (sym a ∙ give.1)))
-              ]))
+              ])
+              ((λ is. absurd (other is)), λ _. refl))
 
   pub record Welcome (n : ℕ) (ps : List Peer) (m : ℕ) (qs : List Peer) : Type 0 where
     pub keeps : (book : Book n ps) → (next : Book m qs) × (next.client ≡ book.client)
@@ -407,19 +414,24 @@ mod _ (table : Bytes) (model : Terms) where
     owners = fun_ext (λ r. joined ps [ p ] r ∙ rw phase (settle (owner ps r)))
   }
 
-  pub follow : {n m : ℕ} {ps mid qs : List Peer} {book : Book n ps} →
-      Round n mid book → Welcome n mid m qs → Round m qs book
-  follow {ps = ps} {mid} {qs} {book = book} round door =
+  pub follow : {wrote : Peer → Bytes → Type 0} {n m : ℕ} {ps mid qs : List Peer} {book : Book n ps} →
+      Round wrote n mid book → Welcome n mid m qs → Round wrote m qs book
+  follow {wrote} {ps = ps} {mid} {qs} {book = book} round door =
       let got = door.keeps round.next in
       let same = door.owners in
       record {
         next = got.0; who = round.who;
-        each = λ j. subst (λ after. Step round.who j (owner ps) after (book.client j) (got.0.client j)) (sym same)
-            (subst (λ f. Step round.who j (owner ps) (owner mid) (book.client j) (f j)) (sym got.1) (round.each j));
+        each = λ j. subst (λ after. Step (Spoken wrote ps) round.who j (owner ps) after (book.client j) (got.0.client j)) (sym same)
+            (subst (λ f. Step (Spoken wrote ps) round.who j (owner ps) (owner mid) (book.client j) (f j)) (sym got.1) (round.each j));
         stays = λ r k u a b. round.stays r k u a (rw same at b);
         issued = λ r k a b. round.issued r k a (rw same at b);
         single = λ r v k u a b x y. round.single r v k u a b (rw same at x) (rw same at y)
       }
+
+  pub carried : {wrote : Peer → Bytes → Type 0} {n m : ℕ} {ps mid qs : List Peer} {book : Book n ps} (round : Round wrote n mid book)
+      (door : Welcome n mid m qs) → (follow round door).next.client ≡ round.next.client
+  unfolding follow
+  carried round door = (door.keeps round.next).1
 
   pub blank : Book 0 []
   blank = record {
@@ -428,3 +440,7 @@ mod _ (table : Bytes) (model : Terms) where
     alive = λ j o sent eq. absurd (grind only eq);
     blamed = λ j k bad. absurd (true≢false (sym bad))
   }
+
+  pub blank_client : blank.client ≡ (λ _. unseen)
+  unfolding blank
+  blank_client = refl
