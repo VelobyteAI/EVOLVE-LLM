@@ -1,0 +1,16 @@
+# Callables behind the connector
+
+`Callables` supplies `connect::Models` for one or two [callables](../vendor/CALLABLE.md). The connector polls one descriptor for both.
+
+A message to a port is a list of 32-bit words: a ticket, a mode, how many answers the batch wants, and the batch. The answer is the same ticket, a status, and the answers if the status is zero. The ticket is the component's to choose. It has to differ from those still unanswered on that port. Several messages may be in flight, and answers may come in any order.
+
+The worker never loads a callable. [host.c](host/host.c) forks a process for each, where [runner.c](host/runner.c) loads the library and drives it, by the functions for work in flight if it has them and one step at a time if not. We chose a process over a thread because it keeps more out of the worker: a library that crashes or writes where it should not cannot reach the memory of the proved code, and its end shows as `ended` on its port.
+
+| Function | What it does |
+| --- | --- |
+| `llm_open` | Starts the processes and waits until the callables are open |
+| `llm_submit` | Sends a message, or keeps it to send later. Never waits. |
+| `llm_collect` | Gives one answer, or says that a callable is gone. Never waits. |
+| `llm_close` | Ends the processes, by force after ten seconds |
+
+Each is an axiom that says only that it returns and makes no call of the program's own. [The provider](src/lib.rt) keeps the questions itself. An answer without a waiting question, or a port that `llm_collect` calls gone, ends the port. So whatever these functions return, no answer is invented and none is given twice.

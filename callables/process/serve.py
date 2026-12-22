@@ -7,6 +7,7 @@ import traceback
 from array import array
 
 FAILED = 0xFFFFFFFF
+LATER = 0x80000000
 
 
 class Line:
@@ -60,23 +61,28 @@ class Sequences:
         self.forward, self.budget = forward, budget
         self.count, self.length, self.vocabulary = limits
         self.history = {}
+        self.chosen = {}
 
     def step(self, mode, batch):
-        entries, bases, moves, place = [], {}, [], 0
+        entries, bases, choices, moves, place = [], {}, {}, [], 0
         while place < len(batch):
             sequence, source, keep, count, draw, want = batch[place : place + 6]
             place += 6 + count
             tokens = batch[place - count : place].tolist()
-            history = self.history.get(source, [])
+            history, chosen = self.history.get(source, []), self.chosen.get(source, {})
+            tokens = [chosen.get(token - LATER, FAILED) if token >= LATER else token for token in tokens]
             entries.append(Entry(sequence, tokens, draw, want))
             legal = sequence < self.count and keep <= len(history) and keep + count + draw <= self.length
             if legal and draw < want <= count + draw and max(tokens) < self.vocabulary:
                 bases[sequence] = history[:keep]
+                choices[sequence] = {place: token for place, token in chosen.items() if place <= keep}
                 if keep and source != sequence:
                     moves.append((source, sequence, keep))
         for entry in entries:
             self.history.pop(entry.sequence, None)
+            self.chosen.pop(entry.sequence, None)
         self.history.update(bases)
+        self.chosen.update(choices)
         pending = [entry for entry in entries if entry.sequence in bases]
         while pending:
             pending, moves = self.advance(mode, moves, pending), []
@@ -93,10 +99,12 @@ class Sequences:
         rest = []
         for entry, (_, history, fed, _), chosen in zip(pending, rows, results, strict=True):
             if chosen is None:
-                del self.history[entry.sequence]
+                del self.history[entry.sequence], self.chosen[entry.sequence]
                 entry.answer = []
                 continue
             history += fed
+            first = len(history) - len(chosen) + 1
+            self.chosen[entry.sequence].update(zip(range(first, len(history) + 1), chosen))
             entry.answer += chosen
             if entry.advance(len(fed)):
                 rest.append(entry)
@@ -119,7 +127,7 @@ def main():
         traceback.print_exc()
         return line.reply(1)
     sequences = Sequences(forward, limits, budget)
-    line.reply(0, [modes, config.get("draw", 16)])
+    line.reply(0, [modes, config.get("draw", 16), 1])
     while True:
         mode, size = line.words(2)
         line.reply(0, sequences.step(mode, line.words(size)))
