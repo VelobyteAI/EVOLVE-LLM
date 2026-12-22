@@ -1,0 +1,62 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+mod server;
+mod transport;
+mod http;
+mod json;
+mod tables;
+mod chat;
+mod generate;
+mod encode;
+mod response;
+mod lookahead;
+mod plan;
+mod provider;
+mod binding;
+
+use std::os::linux;
+ghost { from Rattle.std.specs.System.Linux use is_string };
+
+fn load(path: &[u8], size: usize) -> Option<Vec<u8>>
+    requires { specs.Asset path.now × (is_string path.now ≡ true) }
+    ensures { elim result [ Some bytes ↦ length bytes ≡ size | None ↦ ⊤ ] }
+    ensures io { elim result [ Some contents ↦ specs.Loaded path.now contents io.old io.new | None ↦ specs.Missing path.now size io.old io.new ] }
+    always io { specs.Own specs.Permitted io.log }
+{
+    let raw = linux::open(path, 256, 0);
+    if raw < 0 { return None; }
+    let fd = raw as u32;
+    let mut bytes = Vec::zeroed(size);
+    let mut at = 0;
+    while at < bytes.len() {
+        let available = bytes.len() - at;
+        let result = linux::read(fd, &mut bytes[at..]);
+        if result == -4 { continue; }
+        if result <= 0 || result as usize > available {
+            unsafe { linux::close(fd) };
+            return None;
+        }
+        at += result as usize;
+    }
+    let exact = loop {
+        let tail = linux::read(fd, &mut [0u8; 1]);
+        if tail != -4 { break tail == 0; }
+    };
+    unsafe { linux::close(fd) };
+    if exact { Some(bytes) } else { None }
+}
+
+fn main() -> u8
+    ensures io { specs.Outcome result (specs.all_calls io.log) }
+    always io { specs.Own specs.Permitted io.log }
+{
+    let Some(data) = load(b"tokens.bin\0",binding::TABLE_SIZE) else { return 2; };
+    let Some(weights) = load(binding::payload(),binding::PAYLOAD_SIZE) else { return 3; };
+    let Some(engine) = server::Engine::initialize(weights, data) else { return 4; };
+    let Some(profile) = load(b"case\0",6) else { return 5; };
+    let port = u16::from_le_bytes([profile[0],profile[1]]);
+    let count = u16::from_le_bytes([profile[2],profile[3]]);
+    let chunk = u16::from_le_bytes([profile[4],profile[5]]);
+    if engine.serve(port, count as u64, chunk as usize) { 0 } else { 7 }
+}

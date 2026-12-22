@@ -1,41 +1,63 @@
-from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.offline.specs.Parameters use capacity
+from native.Bool use eqb
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.offline.types use server-Phase as Phase, server-Peer as Peer, generate-Job as Job, provider-State as State
 from Rattle.offline.specs.Wire use Error
-from std.Bool use Bool, false, true
+from std.Bool use Bool, false, true, cond
 from std.Option use Option, none, some, some_inj
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌, ap, refl, sym, ◌∙◌
 from native.List use drop, get_elem?, length, take, get_elem?-eq-get_or, get_or, take-suc, take-length
 
-abbrev pub lease : Phase → Option Bool
+abbrev pub lease : Phase → Option ℕ
 lease (Phase.Reading _) = none
 lease (Phase.Running job) = some job.state.slot.1
 lease (Phase.Writing _ none) = none
 lease (Phase.Writing _ (some state)) = some state.slot.1
 
-abbrev charge : (Bool → ℕ) → Option Bool → ℕ
+abbrev charge : (ℕ → ℕ) → Option ℕ → ℕ
 charge _ none = 0
 charge f (some b) = f b
 
-abbrev pub weight : (Bool → ℕ) → Phase → ℕ
+abbrev pub weight : (ℕ → ℕ) → Phase → ℕ
 weight f p = charge f (lease p)
 
-abbrev pub pool : (Bool → ℕ) → List State → ℕ
+abbrev pub pool : (ℕ → ℕ) → List State → ℕ
 pool _ [] = 0
 pool f (s ∷ ss) = f s.slot.1 + pool f ss
 
-abbrev pub held : (Bool → ℕ) → List Peer → ℕ
+abbrev pub held : (ℕ → ℕ) → List Peer → ℕ
 held _ [] = 0
 held f (p ∷ ps) = weight f p.phase + held f ps
 
 abbrev pub queued : List Peer → ℕ
 queued = held (λ _. 1)
 
+unfoldable pub total : (ℕ → ℕ) → ℕ → ℕ
+total _ zero = 0
+total f (suc n) = f n + total f n
+
+pub total_none : (f : ℕ → ℕ) → total f 0 ≡ 0
+unfolding total
+total_none f = refl
+
+more : (f : ℕ → ℕ) (n : ℕ) → total f (suc n) ≡ f n + total f n
+unfolding total
+more f n = refl
+
+pub total_next : (f : ℕ → ℕ) (n : ℕ) → total f (n + 1) ≡ f n + total f n
+total_next f n = let shape : n + 1 ≡ suc n = omega in ap (total f) shape ∙ more f n
+
+pub ones : (n : ℕ) → total (λ _. 1) n ≡ n
+unfolding total
+ones zero = refl
+ones (suc n) = rw (ones n) omega
+
 abbrev pub Conserved : List State → List Peer → Type 0
-Conserved free ps = (f : Bool → ℕ) → pool f free + held f ps ≡ f false + f true
+Conserved free ps = (f : ℕ → ℕ) → pool f free + held f ps ≡ total f capacity
 
 abbrev pub Exclusive : List Peer → Type 0
-Exclusive ps = (f : Bool → ℕ) → held f ps ≤ f false + f true
+Exclusive ps = (f : ℕ → ℕ) → held f ps ≤ total f capacity
 
 pub exclusive : {ss : List State} {ps : List Peer} → Conserved ss ps → Exclusive ps
 exclusive conserved f = omega only (conserved f)
@@ -44,10 +66,10 @@ pub unit : (ss : List State) → pool (λ _. 1) ss ≡ length ss
 unit [] = refl
 unit (s ∷ ss) = rw (unit ss) omega
 
-pub cardinality : {ss : List State} {ps : List Peer} → Conserved ss ps → length ss + queued ps ≡ 2
-cardinality {ss} h = rw (unit ss) at (h (λ _. 1))
+pub cardinality : {ss : List State} {ps : List Peer} → Conserved ss ps → length ss + queued ps ≡ capacity
+cardinality {ss} h = rw (unit ss, ones capacity) at (h (λ _. 1))
 
-mod _ (f : Bool → ℕ) where
+mod _ (f : ℕ → ℕ) where
   pub push : (ps : List Peer) (p : Peer) → held f (ps ++ [ p ]) ≡ held f ps + weight f p.phase
   push [] p = omega
   push (q ∷ ps) p = rw (push ps p) omega
@@ -81,20 +103,36 @@ Decision (some _) available (Phase.Writing reply none) =
 Decision (some job) available (Phase.Running active) = (0 < available) × (active.job ≡ job)
 Decision _ _ _ = ⊥
 
-abbrev pub mark : Bool → Bool → ℕ
-mark true true = 1
-mark false false = 1
-mark _ _ = 0
+abbrev pub mark : ℕ → ℕ → ℕ
+mark i j = cond (eqb i j) 1 0
 
-pub one : (b : Bool) → (mark b b ≡ 1) × (mark b false + mark b true ≡ 1)
-one false = (refl, refl)
-one true = (refl, refl)
+pub absent : (i n : ℕ) → n ≤ i → total (mark i) n ≡ 0
+unfolding total
+absent i zero _ = refl
+absent i (suc n) le =
+    let other : eqb i n ≡ false = grind only le in
+    rw (other, absent i n (omega only le)) refl
 
-pub append : (f : Bool → ℕ) (ps qs : List Peer) → held f (ps ++ qs) ≡ held f ps + held f qs
+pub single : (i n : ℕ) → total (mark i) n ≤ 1
+unfolding total
+single i zero = omega
+single i (suc n) = go (eqb i n) refl (single i n) (absent i n)
+  where
+    go : (b : Bool) → eqb i n ≡ b → total (mark i) n ≤ 1 → (n ≤ i → total (mark i) n ≡ 0) →
+        mark i n + total (mark i) n ≤ 1
+    go true eq _ none_before =
+        let same : i ≡ n = grind only eq in
+        rw (eq, none_before (omega only same)) omega
+    go false eq rest _ = rw eq (omega only rest)
+
+pub one : (i : ℕ) → (mark i i ≡ 1) × (total (mark i) capacity ≤ 1)
+one i = (let same : eqb i i ≡ true = grind in rw same refl, single i capacity)
+
+pub append : (f : ℕ → ℕ) (ps qs : List Peer) → held f (ps ++ qs) ≡ held f ps + held f qs
 append f [] qs = omega
 append f (p ∷ ps) qs = rw (append f ps qs) omega
 
-pub separate : (a b c : List Peer) (p q : Peer) (i : Bool) →
+pub separate : (a b c : List Peer) (p q : Peer) (i : ℕ) →
     Exclusive (a ++ (p ∷ (b ++ (q ∷ c)))) → lease p.phase ≡ some i → lease q.phase ≡ some i → ⊥
 separate a b c p q i ok left right =
     let f = mark i in
@@ -102,7 +140,7 @@ separate a b c p q i ok left right =
     let again : weight f q.phase ≡ 1 = rw right (one i).0 in
     omega only (amount, again, (one i).1, ok f, append f a (p ∷ (b ++ (q ∷ c))), append f b (q ∷ c))
 
-pub reserved : (ss : List State) (a c : List Peer) (p : Peer) (i : Bool) →
+pub reserved : (ss : List State) (a c : List Peer) (p : Peer) (i : ℕ) →
     Conserved ss (a ++ (p ∷ c)) → lease p.phase ≡ some i → pool (mark i) ss ≡ 0
 reserved ss a c p i ok active =
     let f = mark i in

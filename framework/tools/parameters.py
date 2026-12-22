@@ -8,14 +8,14 @@ def vector(xs):
     return "[ " + ", ".join(map(str, xs)) + " ]"
 
 
-def emit(profile, native, directory):
+def emit(profile, payload, directory):
     name = profile["model"]
     lead = profile.get("lead", "")
     if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", name):
         raise ValueError("invalid model name")
     if lead not in ("", "user\n"):
         raise ValueError("unknown prompt heading")
-    path = "descriptor.bin" if native else "model.safetensors"
+    path = "callable.conf"
     begin, end = profile["channels"]
     fields = dict(context_limit=profile["context"], output_limit=profile["max_tokens"],
                   default_tokens=profile["default_tokens"], vocabulary=profile["vocab"], marker_start=profile["ordinary"],
@@ -24,8 +24,8 @@ def emit(profile, native, directory):
                   table_size=profile["size"], scan_limit=profile["scan"],
                   merge_count=(profile["trie"] - 2780872) // 16,
                   edge_count=(profile["index"] - profile["trie"]) // 16,
-                  state_size=32 if native else 67108864,
-                  payload_size=68 if native else 1503300328)
+                  capacity=profile["capacity"], connections=profile["connections"],
+                  payload_size=len(payload))
     prefix, suffix = profile["prefix"], profile["suffix"]
     ends, skip = profile["eos"], profile["skip"]
     for n in [begin, end, *fields.values(), *prefix, *suffix, *ends, *(n for bounds in skip for n in bounds)]:
@@ -34,6 +34,8 @@ def emit(profile, native, directory):
     if not (1 <= fields["default_tokens"] <= fields["output_limit"] < fields["context_limit"] and
             16 <= fields["output_limit"] <= 999):
         raise ValueError("unsupported generation limits")
+    if not 1 <= fields["capacity"] <= fields["connections"] <= 4096:
+        raise ValueError("unsupported admission limits")
     if not (fields["marker_start"] <= begin < end < fields["token_count"]):
         raise ValueError("invalid channel markers")
     closed = False
@@ -66,13 +68,16 @@ def emit(profile, native, directory):
     tests = f"id == {begin} || id == {end} || " + tests
     match = " || ".join(f"id == {n}" for n in ends)
     label = json.dumps(',"model":"' + name + '","choices":[{"index":0,')
-    spec = f'''from Prim.Native.Nat use ℕ
+    spec = f'''from Prim.Native.Nat use ℕ, ◌<◌
 from native.Bool use eqb, ltb, leb
 from std.Bool use Bool, true, false, cond, ◌||◌, ◌&&◌
 from std.List use List, [], ◌∷◌
 from text.TextBytes use bytes
 
 {integers}
+pub positive : 0 < capacity
+positive = omega
+
 abbrev pub model_name : List ℕ
 model_name = bytes "{name}"
 
@@ -173,24 +178,10 @@ pub fn eos(id: u32) -> bool
     {match}
 }}
 '''
-    if native:
-        payload = (directory / "descriptor.bin").read_bytes()
-        if len(payload) != 68 or int.from_bytes(payload[64:], "little") != fields["vocabulary"]:
-            raise ValueError("invalid descriptor")
-        header = f"constexpr uint32_t window = {fields['context_limit']};\n"
-        sizes = profile["shard_bytes"]
-        if len(sizes) not in (1, 2) or any(type(n) is not int or n < 24 for n in sizes):
-            raise ValueError("invalid shard lengths")
-        if sum(sizes) >= 2**63 or (len(sizes) == 1) != (payload[32:64] == bytes(32)):
-            raise ValueError("inconsistent shard descriptor")
-        dimensions = ", ".join(f"{n}ULL" for n in (sizes + [0])[:2])
-        header += "constexpr std::array<size_t, 2> shard_bytes = {" + dimensions + "};\n"
-        header += "constexpr Descriptor approved = {" + ", ".join(map(str, payload)) + "};\n"
-        (directory / "binding.h").write_text(header)
     (directory / "binding.rt").write_text(code)
     (directory / "Parameters.antt").write_text(spec)
 
 
 if __name__ == "__main__":
-    source, output = map(Path, sys.argv[1:])
-    emit(json.loads(source.read_bytes()), (output / "descriptor.bin").is_file(), output)
+    output = Path(sys.argv[1])
+    emit(json.loads((output / "profile.json").read_bytes()), (output / "callable.conf").read_bytes(), output)
