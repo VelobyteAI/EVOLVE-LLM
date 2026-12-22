@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+root=$(cd "$(dirname "$0")/../.." && pwd)
+out=${RUN_RESULTS_DIR:?}
+source "${EVOLVE_ROOT:?}/framework/toolchain/rattle.sh"
+work=$(mktemp -d)
+toolchain_open "${RATTLE_SDK:?}" "$work"
+sdk=$toolchain_sdk
+bin=$toolchain_out
+done=()
+prove() {
+    toolchain_place "$work" "$2" "$3"
+    toolchain_crate "$1" "$2" "$3" "${done[@]}"
+    (cd "$work/$bin" && sha256sum "$2/$2.theorem")
+}
+for path in examples/components/library/{law,component,joint} framework/{connect,calling} framework/trial/{asker,start}; do
+    prove lib "${path##*/}" "$root/$path"
+    done+=("${path##*/}")
+done
+cd "$work"
+gcc -std=c11 -c -O2 -march=x86-64-v3 -Wall -Wextra -Werror -o model.o "$root/framework/vendor/host.c"
+mapfile -t linux < <(jq -r '.actions[2][7:95][]
+    | sub("^(?<p>([^=]*=)?)(?<q>bazel-out/k8-fastbuild/bin/external/|external/)"; "\(.p)sdk/\(.q)")' "$sdk/release.json")
+units=()
+for k in ${toolchain_library_crates//,/ }; do units+=("sdk/$bin/external/rattle+/library/$k/$k"); done
+for k in "${done[@]}"; do units+=("$bin/$k/$k"); done
+link() {
+    local name=$1 path k
+    local -a exports=() objects=() bodies=() theorems=()
+    for path in "${units[@]}" "$bin/$name/$name"; do
+        k=${path##*/}
+        if [[ ! -e $k.rts ]]; then
+            "$sdk/rattle" object --crate-name "$k" --threads 3 --output "$k.rts" "$path.rtb" "${exports[@]}"
+            "$sdk/rattle" export --crate-name "$k" --output "$k.rtg" "$path.rtb"
+        fi
+        bodies+=(--bodies "$path.rtb")
+        theorems+=("$path.theorem")
+        exports+=("$k.rtg")
+        objects+=("$k.rts")
+    done
+    "$sdk/rattle" imports --crate-name "$name" --threads 3 --output imports.o "${objects[@]}"
+    gcc -Wl,-z,now -o image imports.o model.o -ldl
+    "$sdk/rattle" verdict --crate-name "$name" --threads 3 --output "$name.verdict" --image image --foreign-stack 2097152 \
+        --axiom calling::llm_open --axiom calling::llm_step --axiom calling::llm_close "${linux[@]}" "${bodies[@]}" "${theorems[@]}"
+    install -m 0755 "$name.verdict" "$out/$name"
+    cp "$name.verdict.axioms" "$out/$name.axioms"
+}
+for name in single split; do
+    prove bin "$name" "$root/framework/trial/$name"
+    link "$name"
+done

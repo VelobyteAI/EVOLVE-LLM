@@ -1,0 +1,137 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use connect::Models;
+
+const FAILED: u32 = 4294967295;
+const WIDEST: u32 = 1048576;
+
+unsafe extern "C" {
+    safe fn llm_open(config: &[u8], limits: &[u32], offers: &mut [u32]) -> u32
+        spec {
+            λ run. total (λ _ _ _ _. no_effects) (λ _ _ _ _. ⊤) run (λ _ _ _ _ _. ⊤)
+        };
+
+    safe fn llm_step(draft: u32, mode: u32, batch: &[u32], next: &mut [u32]) -> u32
+        spec {
+            λ run. total (λ _ _ _ _ _. no_effects) (λ _ _ _ _ _. ⊤) run (λ _ _ _ _ _ _. ⊤)
+        };
+
+    safe fn llm_close(sequences: u32) -> u32
+        spec {
+            λ run. total (λ _ _. no_effects) (λ _ _. ⊤) run (λ _ _ _. ⊤)
+        };
+}
+
+pub struct Callables {
+    waiting: Vec<(u32, Vec<u8>)>,
+    lost: Vec<u32>,
+    ports: u32,
+    ghost live: { specs.Live waiting lost },
+}
+
+impl Drop for Callables {
+    #[total]
+    fn drop(&mut self) {
+        let _ = llm_close(0);
+    }
+}
+
+#[total]
+fn among(port: u32, lost: &Vec<u32>) -> bool
+    ensures { result ≡ specs.among port lost.now }
+{
+    for &x in lost {
+        if x == port { return true; }
+    }
+    false
+}
+
+#[total]
+fn except(port: u32, waiting: Vec<(u32, Vec<u8>)>) -> Vec<(u32, Vec<u8>)>
+    ensures { result ≡ specs.except port waiting }
+{
+    let mut kept = Vec::new();
+    for item in waiting {
+        if item.0 != port { kept.push(item); }
+    }
+    kept
+}
+
+#[total]
+fn words(bytes: &Vec<u8>) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while bytes.len() - at >= 4 {
+        out.push(u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]));
+        at += 4;
+    }
+    out
+}
+
+#[total]
+fn bytes(status: u32, words: &Vec<u32>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_bytes(&status.to_le_bytes());
+    for &word in words {
+        out.extend_from_bytes(&word.to_le_bytes());
+    }
+    out
+}
+
+#[total]
+fn call(port: u32, message: &Vec<u8>) -> Vec<u8> {
+    let batch = words(message);
+    if batch.len() < 3 || batch[1] == 0 || batch[1] > WIDEST {
+        return bytes(FAILED, &Vec::new());
+    }
+    let mut next = Vec::new();
+    for _ in 0..batch[1] {
+        next.push(FAILED);
+    }
+    let status = llm_step(port, batch[0], &batch[2..], &mut next);
+    bytes(status, &next)
+}
+
+impl Callables {
+    #[total]
+    pub fn open(config: &[u8], limits: &[u32]) -> Option<(Callables, [u32; 3])>
+        ensures { elim result [ Some made ↦ specs.desk made.0 ≡ specs.empty | None ↦ ⊤ ] }
+    {
+        let mut offers = [0u32; 3];
+        if llm_open(config, limits, &mut offers) != 0 { return None; }
+        let ports = if offers[2] > 0 { 2 } else { 1 };
+        Some((Callables { waiting: Vec::new(), lost: Vec::new(), ports }, offers))
+    }
+
+    #[total]
+    pub fn answer(&mut self) -> Option<(u32, Option<Vec<u8>>)>
+        ensures { specs.Taken (specs.desk self.old) result (specs.desk self.new) }
+        ensures prompt { result ≡ None → self.old.waiting ≡ [] }
+    {
+        if self.waiting.is_empty() { return None; }
+        let (port, message) = self.waiting.remove(0);
+        if port < self.ports {
+            return Some((port, Some(call(port, &message))));
+        }
+        self.waiting = except(port, std::mem::take(&mut self.waiting));
+        self.lost.insert(0, port);
+        Some((port, None))
+    }
+}
+
+impl Models for Callables {
+    ghost desk = { specs.desk };
+
+    #[total]
+    fn submit(&mut self, port: u32, message: Vec<u8>) {
+        if !among(port, &self.lost) {
+            self.waiting.push((port, message));
+        }
+    }
+
+    #[total]
+    fn take(&mut self) -> Option<(u32, Option<Vec<u8>>)> {
+        self.answer()
+    }
+}
