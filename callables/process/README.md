@@ -1,0 +1,37 @@
+# A computation in another process
+
+`process.so` starts the command in its configuration and passes every call to it. The configuration is a JSON object with `command`, a list of strings. The child receives the whole object, so its own settings go beside `command`.
+
+```json
+{"command": ["python3", "callables/process/serve.py", "callables/torch/model.py"], "model": "Qwen/Qwen3-0.6B", "dtype": "float32", "device": "cpu"}
+```
+
+Relative paths start at the worker's working directory.
+
+## What a Python file provides
+
+[serve.py](serve.py) loads the file named after it and calls `open(config, limits, budget)`, which returns a function and the number of modes. The function is `forward(mode, moves, rows)`.
+
+* `moves` lists `(source, target, keep)`. Copy that much state between sequences, all as it was before the call, before anything else.
+* `rows` lists `(sequence, history, tokens)`. The state of `sequence` already covers `history`. Discard anything beyond it.
+* Return one list of chosen tokens per row, or `None` for a row that failed. An exception fails every row in that call.
+
+`serve.py` keeps the histories, refuses unlawful entries, splits long ones so that no call has more than `budget` tokens (2048 by default), and draws by feeding choices back. `draw` in the configuration is its offer, 16 by default. Drawing saves trips between processes. It still launches every token from Python.
+
+## Messages
+
+All words are 32-bit in the host's byte order. The socket is the child's standard input. Its standard output goes to the worker's standard error.
+
+| Message | Content |
+| --- | --- |
+| Open | The three limits, the size of the configuration in bytes, the configuration |
+| Step | The mode, the number of words in the batch, the batch |
+| Reply | A status, the number of words that follow, the words: two offers or the answers. None follow a status other than zero. |
+
+The end of the stream means close.
+
+## Failure
+
+If the child exits, closes the socket or sends a malformed reply, the call fails, the child's process group is killed and the child is reaped. Every later step fails. The library does not start a new child. Descriptors other than the first three are not inherited.
+
+A child that is alive but silent blocks the call for as long as it lives, because a model can take minutes to load. Put a time limit around the worker if you need one. Close gives the child ten seconds and then kills its group.

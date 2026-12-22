@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+"$here/../build" "$work"
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -I "$here/../../framework/vendor" -shared -fPIC -o "$work/toy.so" "$here/toy.c"
+
+run() {
+    local code=0
+    printf '%s' "$2" > "$work/config"
+    timeout 120 "$work/check" --illegal "$work/$1.so" "$work/config" "${@:3}" > "$work/report" 2> "$work/errors" || code=$?
+    echo "$code"
+}
+
+passes() {
+    local code
+    code=$(run "$@")
+    if [[ $code != 0 ]]; then
+        echo "FAIL $1 with '$2' should pass, exit $code"
+        cat "$work/report" "$work/errors"
+        exit 1
+    fi
+    echo "ok   $1 with '${2:0:90}' passes"
+}
+
+fails() {
+    local wanted=$1 code
+    shift
+    code=$(run "$@")
+    if [[ $code != 1 ]] || ! grep -q "^FAIL $wanted " "$work/report"; then
+        echo "FAIL $1 with '$2' should fail $wanted, exit $code"
+        cat "$work/report" "$work/errors"
+        exit 1
+    fi
+    echo "ok   $1 with '${2:0:90}' fails $(sed -n 's/^FAIL \([a-z]*\).*/\1/p' "$work/report" | paste -sd ' ')"
+}
+
+served() {
+    printf '{"note": [1, {"a\\"b": null}], "command": ["%s", "%s", "%s"]%s}' \
+        "${PYTHON:-python3}" "$here/../process/serve.py" "$here/toy.py" "$1"
+}
+
+passes toy '' 9 64 1000
+passes toy '' 3 16 1000
+while read -r fault check; do
+    fails "$check" toy "$fault" 9 64 1000
+done <<'FAULTS'
+open open
+rollback rollback
+fresh reuse
+idle idle
+source forks
+snapshot forks
+steal forks
+draw draws
+mode modes
+batch batches
+chunk chunks
+illegal illegal
+status answered
+failure answered
+range form
+partial form
+overrun form
+short form
+scribble form
+close close
+child close
+FAULTS
+passes ngram '' 9 64 1000
+passes ngram 1 9 64 4
+fails open ngram x 9 64 1000
+passes process "$(served '')" 9 64 1000
+passes process "$(served ', "budget": 9, "draw": 3')" 9 64 1000
+passes process "$(served ', "draw": 0')" 9 64 1000
+fails answered process "$(served ', "death": 20')" 9 64 1000
+for command in '["false"]' '["/nonexistent"]' '["sh", "-c", "cat >&0"]' '["head", "-c", "3"]' '["true"]' '[]' '["sh", "-c", "sleep 7654 & exit 0"]'; do
+    fails open process "{\"command\": $command}" 9 64 1000
+done
+ready='printf \"\\0\\0\\0\\0\\2\\0\\0\\0\\1\\0\\0\\0\\0\\0\\0\\0\" >&0'
+for rest in 'exit' 'cat >&0' 'printf abc >&0' 'sleep 7654 & exit' 'head -c 99 >&0; printf \"\\0\\0\\0\\0\" >&0'; do
+    fails answered process "{\"command\": [\"sh\", \"-c\", \"$ready; $rest\"]}" 9 64 1000
+done
+if pgrep -f 'sleep 7654'; then
+    echo "FAIL a grandchild outlived its callable"
+    exit 1
+fi
+for text in '' '{' '[]' '{"command": "false"}' '{"command": ["false"]} x' '{"command": ["fal'; do
+    fails open process "$text" 9 64 1000
+done
