@@ -5,6 +5,7 @@
 | Setting | Meaning |
 | --- | --- |
 | `model` | A directory or a name in the local cache |
+| `revision` | The commit to load, `main` by default |
 | `dtype` | Such as `float32` or `bfloat16` |
 | `device` | Such as `cpu`, `cuda:0` or `auto` |
 | `threads` | CPU threads, optional |
@@ -20,7 +21,9 @@ Mode 0 runs entries together, grouped so that padding stays within the budget. M
 
 The cache refuses models with a sliding window or a mixture of attention kinds, and models that keep other state fail to open. With `cache` false any causal model should work, slowly.
 
-A row whose greatest logit is not finite fails, and its stored state is cleared.
+The language-model head runs only at the positions whose answers are wanted, through the `logits_to_keep` mask of `transformers` 5.22. A model or version that does not honour the mask fails to open.
+
+A row fails if the greatest logit at a wanted position is not finite, and its stored state is cleared.
 
 ## Floating point
 

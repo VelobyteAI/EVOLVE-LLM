@@ -3,9 +3,9 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { header = 5, most = 64, longest = 4096 };
+enum { header = 6, most = 64, longest = 4096 };
 
-static uint32_t limit[3], held[most][longest], before[most][longest], sizes[most], old[most], calls;
+static uint32_t limit[3], held[most][longest], before[most][longest], sizes[most], old[most], answers[longest], calls;
 static char fault[32];
 
 static int is(const char *name) {
@@ -38,8 +38,9 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
     for (size_t place = 0, order = 0; place < batch_words; ++order) {
         const uint32_t *entry = batch + place, *tokens = entry + header;
         uint32_t sequence = entry[0], source = entry[1], keep = entry[2], count = entry[3], draw = entry[4];
-        uint32_t *history = held[sequence], *first = next;
-        int bad = 0;
+        uint32_t want = entry[5], total = count + draw;
+        uint32_t *history = held[sequence];
+        int bad = want <= draw || want > total;
         place += header + count;
         if (is("source")) source = sequence;
         if (is("rollback") && keep && source == sequence) keep = old[sequence];
@@ -49,21 +50,26 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
         else memcpy(history, before[source], keep * sizeof *history);
         if (is("steal") && source != sequence) sizes[source] = 0, memset(held[source], 0, sizeof held[source]);
         for (uint32_t i = 0; i < count; ++i) bad |= tokens[i] >= limit[2];
-        for (uint32_t i = 0; i < count + draw; ++i) {
-            uint32_t token = i < count ? tokens[i] : next[-1];
+        if (bad && !is("illegal")) {
+            for (uint32_t i = 0; i < want; ++i) *next++ = CALLABLE_FAILED;
+            sizes[sequence] = 0;
+            continue;
+        }
+        if (bad) want = 1;
+        for (uint32_t i = 0; i < total; ++i) {
+            uint32_t token = i < count ? tokens[i] : answers[i - 1];
             if (is("draw") && i > count) token = tokens[0];
             history[keep + i] = token;
-            uint32_t answer = choose(history, keep + i + 1);
-            if (is("batch") && order) answer = (answer + 1) % limit[2];
-            if (is("chunk") && i + 1 < count) answer = 0;
-            if (is("mode") && mode) answer = (answer + 1) % limit[2];
-            if (is("range") && calls % 5 == 0) answer = limit[2];
-            if (bad && !is("illegal")) answer = CALLABLE_FAILED;
-            if (is("partial") && calls % 5 == 0 && !i && count > 1) answer = CALLABLE_FAILED;
-            if (is("failure") && calls % 5 == 0) answer = CALLABLE_FAILED;
-            *next++ = answer;
+            answers[i] = choose(history, keep + i + 1);
+            if (is("batch") && order) answers[i] = (answers[i] + 1) % limit[2];
+            if (is("chunk") && i + 1 < count) answers[i] = 0;
+            if (is("mode") && mode) answers[i] = (answers[i] + 1) % limit[2];
+            if (is("range") && calls % 5 == 0) answers[i] = limit[2];
+            if (is("partial") && calls % 5 == 0 && i + want == total && want > 1) answers[i] = CALLABLE_FAILED;
+            if (is("failure") && calls % 5 == 0) answers[i] = CALLABLE_FAILED;
         }
-        if (is("illegal") && bad) *first = 0;
+        memcpy(next, is("want") ? answers : answers + total - want, want * sizeof *next);
+        next += entry[5];
         sizes[sequence] = keep + count + draw;
         if (is("idle")) held[(sequence + 1) % limit[0]][0] ^= 1;
     }

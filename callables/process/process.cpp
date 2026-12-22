@@ -15,7 +15,7 @@ extern char **environ;
 
 namespace {
 constexpr int patience = 10000;
-constexpr size_t header = 5;
+constexpr size_t header = 6;
 
 struct Reader {
     const char *at;
@@ -211,7 +211,7 @@ bool sound(const uint32_t *batch, size_t words, size_t wanted) {
         if (words - place < header) return false;
         size_t count = batch[place + 3];
         if (!count || count > words - place - header) return false;
-        total += count + batch[place + 4];
+        total += batch[place + 5];
         place += header + count;
     }
     return total == wanted;
