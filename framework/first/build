@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+config=$(realpath "${SERVE_CONFIG:?}")
+ASSET_PYTHON=${ASSET_PYTHON:-python3.14}
+source framework/tools/sdk
+mkdir -p "$lib"
+ln -s "$sdk/$bin/external/rattle+/bazel" "$bin/external/rattle+/bazel"
+for k in "${crates[@]}"; do
+    mkdir "$lib/$k"
+    ln -s "$sdk/$lib/$k/"* "$lib/$k/"
+    ln -s "${RATTLE_LAYOUTS:?}/$k.contracts.layouts" "$lib/$k/"
+done
+mapfile -t imports < <(jq -r '.actions[0][7:15][]' "$sdk/release.json")
+mapfile -t logic < <(jq -r '(.actions[1][7:93]+.actions[1][97:111])[]' "$sdk/release.json")
+use_crate() {
+    local base="$bin/$1/$1"
+    imports+=(--interface "$base.rti" --codegen-interface "$base.rtc")
+    args+=(--interface "$base.rti" --codegen-interface "$base.rtc" --contracts "$base.contracts")
+    logic+=(--contracts "$base.contracts")
+}
+crate() {
+    local name=$1 from=$2 file
+    local base="$bin/$name/$name" src="$from/src/lib.rt"
+    local -a flags=(--crate-name "$name" --threads 6) specs=() proofs=()
+    mkdir -p "$bin/$name"
+    while read -r file; do specs+=(--antt "${file#"$from"/specs/}=$file"); done < <(find -L "$from/specs" -name '*.antt' | sort)
+    while read -r file; do proofs+=(--antt "${file#"$from"/proofs/}=$file"); done < <(find -L "$from/proofs" -name '*.antt' | sort)
+    "$sdk/rattle" interface "${flags[@]}" --output "$base.rti" --codegen-output "$base.rtc" "${imports[@]}" "$src"
+    "$sdk/rattle" contracts "${flags[@]}" --output "$base.contracts" "${args[@]}" "${specs[@]}" "$src"
+    if [[ " ${THEOREMS:-all} " == *" $name "* || ${THEOREMS:-all} == all ]]; then
+        "$sdk/rattle" theorem "${flags[@]}" --output "$base.theorem" "${args[@]}" --contracts "$base.contracts" "${proofs[@]}" "$src"
+        sha256sum "$base.theorem"
+    fi
+    use_crate "$name"
+}
+place() {
+    case $1 in
+        law) echo "$root/framework/law" ;;
+        component | joint) echo "$root/examples/components/library/$1" ;;
+        talk) echo talk ;;
+        *) echo "$root/framework/first/$1" ;;
+    esac
+}
+reply() {
+    evolve=$(realpath "${EVOLVE_ROOT:?}")
+    source "$root/framework/tools/component"
+    if [[ -n ${KEEP:-} ]]; then
+        mkdir -p "$out/crates/reply"
+        printf '%s\n' "${response[@]}" > "$out/crates/reply/order"
+        for k in "${response[@]}"; do
+            cp -R "$bin/$k" "$out/crates/"
+            mkdir -p "$out/crates/sources" && cp -RL "$k" "$out/crates/sources/"
+        done
+    fi
+}
+source "$root/framework/tools/model"
+source "$root/framework/first/talk/assemble"
+for name in "$@"; do
+    from=
+    for each in ${BUILT:-}; do if [[ -e $each/$name ]]; then from=$each; fi; done
+    if [[ -n $from ]]; then
+        group=("$name")
+        if [[ $name == reply ]]; then
+            mapfile -t group < "$from/reply/order"
+            mkdir -p sdk
+            ln -s "$sdk/bazel-out" sdk/bazel-out
+            ln -s "$sdk/external" sdk/external
+        fi
+        for k in "${group[@]}"; do
+            cp -R --preserve=timestamps "$from/$k" "$bin/$k"
+            if [[ -e $from/sources/$k ]]; then cp -R --preserve=timestamps "$from/sources/$k" .; fi
+            use_crate "$k"
+        done
+    elif [[ $name == reply ]]; then
+        reply
+    else
+        crate "$name" "$(place "$name")"
+        if [[ -n ${KEEP:-} ]]; then mkdir -p "$out/crates" && cp -R "$bin/$name" "$out/crates/"; fi
+    fi
+done

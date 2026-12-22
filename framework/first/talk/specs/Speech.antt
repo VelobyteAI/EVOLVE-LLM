@@ -1,0 +1,214 @@
+from Rattle.offline.specs.Parameters use vocabulary, context_limit, conceal
+from Rattle.offline.specs.Decode use Bytes, IsUtf8
+from Rattle.offline.specs.Detokenize use Display, Check, cut, final_text, shown, displayed, decoded
+from Rattle.offline.specs.Detokenize.Display use add, empty
+from Rattle.offline.specs.Output use Step
+from Rattle.offline.specs.Framing.Open use pending, still_open, not_open, refused_shut
+from Rattle.offline.specs.Generation use speaks, spoken, uttered, voiced, silent, More, Finish, count, Staged
+from Rattle.offline.specs.Admission use Accepted, Rejected
+from Rattle.offline.specs.Profile use parse, request, accepted, rejected
+from Rattle.offline.specs.Range use Valid, valid-append, prompt-valid
+from Rattle.offline.specs.Relaying use relayed
+from Rattle.offline.specs.Render use completion, content, breakdown, failure
+from Rattle.offline.specs.Settled use settled
+from Rattle.offline.specs.Validation use WellFormed
+from Rattle.offline.specs.Waiting use Waits
+from Rattle.offline.specs.Escape use bind
+from Rattle.offline.types use generate-Job as Job, provider-State as State, speaker-Speaker as Speaker, speaker-Heard as Heard
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
+from Rattle.law.specs.Chat use Request
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, lengths, take, drop, take_left, take-length, drop-length
+from std.Bool use Bool, true, false, cond, ◌&&◌, true≢false
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+abbrev pub typed : Bytes → Bool
+typed [] = true
+typed (y ∷ ys) = ltb y vocabulary && typed ys
+
+abbrev pub empty_choice : Bytes → Bool
+empty_choice [] = true
+empty_choice (_ ∷ _) = false
+
+abbrev pub fine : Request → Bool
+fine q = empty_choice q.choice && ((ltb 0 (length q.prompt) && (ltb 0 q.budget && leb (length q.prompt + q.budget) context_limit)) && (typed q.prompt && is_utf8 q.stop))
+
+abbrev pub careful : Bytes → Bytes → Option Request
+careful table raw = bind (parse table raw) (λ q. cond (fine q) (some q) none)
+
+abbrev pub question : Job → Request
+question job = request job.request (take job.prompt_len job.tokens)
+
+abbrev pub told : Job → Bytes
+told job = drop job.prompt_len job.tokens
+
+pub record Shows (table : Bytes) (job : Job) : Type 0 where
+  pub display : Display table (question job) (told job) job.decoder.pending job.decoder.text job.decoder.concealed
+  pub some_prompt : 0 < job.prompt_len
+  pub inside : job.prompt_len ≤ length job.tokens
+  pub left : length job.tokens < job.prompt_len + job.request.budget
+  pub room : job.prompt_len + job.request.budget ≤ context_limit
+
+abbrev pub speaking : Request → Bytes → Bool
+speaking q ys = q.stream && ltb 0 (length ys)
+
+abbrev pub said : Bytes → ℕ → ℕ → Request → Bytes → Bytes
+said table id created q ys = cond (speaking q ys) (content id created (take (settled (shown table ys) (length q.stop)) (shown table ys))) []
+
+abbrev pub failed : Bytes → ℕ → ℕ → Request → Bytes → Bytes
+failed table id created q ys = cond (speaking q ys) (breakdown (said table id created q ys)) (failure 500)
+
+abbrev pub closing : ℕ → ℕ → Request → Bytes → Bytes → Bool → Bytes
+closing id created q zs text stopped = completion id created q.stream text (length q.prompt) (length zs) stopped
+
+abbrev pub end_of : Bytes → ℕ → ℕ → Request → Bytes → Option Bytes → Option Bytes
+end_of table id created q zs (some text) = some (closing id created q zs text true)
+end_of table id created q zs none = cond (eqb (length zs) q.budget) (some (closing id created q zs (final_text table zs) false)) none
+
+abbrev pub final : Bytes → ℕ → ℕ → Request → Bytes → ℕ → Option Bytes
+final table id created q ys y = cond (ltb y vocabulary) (end_of table id created q (ys ++ [ y ]) (cut table q (ys ++ [ y ]))) (some (failed table id created q ys))
+
+abbrev pub rest_of : Bytes → Bytes → Bytes
+rest_of before whole = drop (length before) whole
+
+abbrev pub Goes : Bytes → Speaker → ℕ → Speaker → Bytes → Type 0
+Goes table s y next out = (final table s.id s.created (question s.job) (told s.job) y ≡ none) × (next.id ≡ s.id) × (next.created ≡ s.created) ×
+    (question next.job ≡ question s.job) × (told next.job ≡ told s.job ++ [ y ]) × Shows table next.job ×
+    (out ≡ rest_of (said table s.id s.created (question s.job) (told s.job)) (said table s.id s.created (question s.job) (told s.job ++ [ y ])))
+
+abbrev pub Takes : Bytes → Speaker → ℕ → Option Speaker × Bytes → Type 0
+Takes table s y (some next, out) = Goes table s y next out
+Takes table s y (none, out) = (wire : Bytes) × (final table s.id s.created (question s.job) (told s.job) y ≡ some wire) ×
+    (out ≡ rest_of (said table s.id s.created (question s.job) (told s.job)) wire)
+
+abbrev pub Hears : Bytes → Bytes → ℕ → ℕ → Heard → Type 0
+Hears table raw id created (Heard.Waits need) = (pending raw ≡ true) × Waits raw need
+Hears table raw id created Heard.Refused = (pending raw ≡ false) × (careful table raw ≡ none)
+Hears table raw id created (Heard.Asks s) = (pending raw ≡ false) × (careful table raw ≡ some (question s.job)) × (s.id ≡ id) × (s.created ≡ created) ×
+    (told s.job ≡ []) × (question s.job ≡ request s.job.request s.job.tokens) × Shows table s.job
+
+typed_true : (xs : Bytes) → Valid xs → typed xs ≡ true
+typed_true [] _ = refl
+typed_true (x ∷ xs) (small, more) = let e : ltb x vocabulary ≡ true = grind only small in rw (e, typed_true xs more) refl
+
+front_all : (xs : Bytes) (n : ℕ) → n ≡ length xs → (take n xs ≡ xs) × (drop n xs ≡ [])
+front_all xs n eq = (grind only (lengths, eq, take-length xs), grind only (lengths, eq, drop-length xs))
+
+mod _ {table : Bytes} (valid : WellFormed table) where
+  pub refuses : {raw : Bytes} → Rejected table raw → (pending raw ≡ false) × (careful table raw ≡ none)
+  refuses {raw} bad = (shut bad, rw (rejected valid.2 bad) refl)
+    where
+      shut : Rejected table raw → pending raw ≡ false
+      shut (inl r) = refused_shut raw r
+      shut (inr (body, framed, _)) = not_open raw body framed
+
+  pub admits : {raw : Bytes} {job : Job} → Accepted table raw job → (id created : ℕ) → (s : Speaker) → s.job ≡ job → s.id ≡ id → s.created ≡ created →
+      Hears table raw id created (Heard.Asks s)
+  admits {raw} {job} ok id created s same a b = subst (λ j. (pending raw ≡ false) × (careful table raw ≡ some (question j)) × (s.id ≡ id) × (s.created ≡ created) ×
+      (told j ≡ []) × (question j ≡ request j.request j.tokens) × Shows table j) (sym same) (not_open raw ok.0 ok.1, cares ∙ ap some (sym whole), a, b, blank.1, whole, shows)
+    where
+      staged : Staged table job
+      staged = ok.2.1
+      blank : (take job.prompt_len job.tokens ≡ job.tokens) × (drop job.prompt_len job.tokens ≡ [])
+      blank = front_all job.tokens job.prompt_len staged.0.0
+      whole : question job ≡ request job.request job.tokens
+      whole = ap (request job.request) blank.0
+      good : fine (request job.request job.tokens) ≡ true
+      good =
+          let p = staged.0 in
+          let one : ltb 0 (length job.tokens) ≡ true = grind only (p.0, p.3) in
+          let two : ltb 0 job.request.budget ≡ true = grind only p.4 in
+          let three : leb (length job.tokens + job.request.budget) context_limit ≡ true = grind only (p.0, p.6) in
+          rw (one, two, three, typed_true job.tokens (prompt-valid valid.2.symbols valid.2.merges staged.1), test_in p.8) refl
+      cares : careful table raw ≡ some (request job.request job.tokens)
+      cares = rw (accepted valid.2 ok, good) refl
+      shows : Shows table job
+      shows = let p = staged.0 in record {
+          display = subst (λ ys. Display table (question job) ys job.decoder.pending job.decoder.text job.decoder.concealed) (sym blank.1) (rw (p.1, p.2, p.7) empty);
+          some_prompt = p.3; inside = omega only p.0; left = omega only (p.0, p.4); room = p.6 }
+
+mod _ {table : Bytes} {job : Job} (h : Shows table job) (id created : ℕ) where
+  size : length (told job) ≡ length job.tokens - job.prompt_len
+  size = grind only (lengths)
+
+  same_voice : speaks job ≡ speaking (question job) (told job)
+  same_voice = ap (job.request.stream &&◌) (let e = size in let i = h.inside in grind only (e, i))
+
+  pub spoken_is : spoken id created job ≡ said table id created (question job) (told job)
+  spoken_is = go (speaks job) refl
+    where
+      go : (b : Bool) → speaks job ≡ b → spoken id created job ≡ said table id created (question job) (told job)
+      go true on = voiced id created job on ∙ ap (λ t. content id created (take (settled t (length job.request.stop)) t)) (sym (displayed h.display)) ∙
+          sym (ap (λ b. cond b (content id created (take (settled (shown table (told job)) (length job.request.stop)) (shown table (told job)))) []) (sym same_voice ∙ on))
+      go false off = silent id created job off ∙
+          sym (ap (λ b. cond b (content id created (take (settled (shown table (told job)) (length job.request.stop)) (shown table (told job)))) []) (sym same_voice ∙ off))
+
+  one_more : (y : ℕ) → count job ≡ length (told job ++ [ y ])
+  one_more y = let e = size in let i = h.inside in grind only (lengths, e, i)
+
+  mod _ (y : ℕ) (state : State) (relays : state.outcome.1 ≡ relayed y) where
+    small : state.outcome.1 < vocabulary → (y < vocabulary) × (state.outcome.1 ≡ y)
+    small fits = grind only (relays, fits)
+
+    pub goes : {next : Job} → More table job state next → (final table id created (question job) (told job) y ≡ none) ×
+        (question next ≡ question job) × (told next ≡ told job ++ [ y ]) × Shows table next
+    goes {next} m =
+        let known = small m.3 in
+        let zs = told job ++ [ y ] in
+        let few : length zs < job.request.budget = grind only (one_more y, m.6) in
+        let off : eqb (length zs) job.request.budget ≡ false = grind only few in
+        let test : ltb y vocabulary ≡ true = grind only known.0 in
+        let tokens : next.tokens ≡ job.tokens ++ [ y ] = m.4 ∙ ap (λ t. job.tokens ++ [ t ]) known.1 in
+        let step = subst (λ t. Step table t job.request.stop false job.decoder.pending job.decoder.text next.decoder.pending next.decoder.text
+            job.decoder.concealed next.decoder.concealed (some false)) known.1 m.7 in
+        let check = decoded table (question job) (told job) job.decoder.pending job.decoder.text y next.decoder.pending next.decoder.text false
+            {prev = job.decoder.concealed} {next = next.decoder.concealed} h.display (omega only few) (rw off step) in
+        let asked : question next ≡ question job = rw (m.0, m.1, tokens) (ap (request job.request) (shorter job.prompt_len job.tokens [ y ] h.inside).0) in
+        let heard : told next ≡ zs = rw (m.1, tokens) (shorter job.prompt_len job.tokens [ y ] h.inside).1 in
+        (rw (test, check.0, off) refl, asked, heard, record {
+          display = subst (λ q. Display table q (told next) next.decoder.pending next.decoder.text next.decoder.concealed) (sym asked)
+            (subst (λ ys. Display table (question job) ys next.decoder.pending next.decoder.text next.decoder.concealed) (sym heard) (add h.display few step));
+          some_prompt = rw m.1 h.some_prompt; inside = rw (m.1, tokens) (let i = h.inside in grind only (lengths, i));
+          left = rw (m.0, m.1, tokens) (let e = size in let i = h.inside in grind only (lengths, few, e, i)); room = rw (m.0, m.1) h.room })
+      where
+        shorter : (n : ℕ) (xs ys : Bytes) → n ≤ length xs → (take n (xs ++ ys) ≡ take n xs) × (drop n (xs ++ ys) ≡ drop n xs ++ ys)
+        shorter zero xs ys _ = (refl, refl)
+        shorter (suc n) [] ys wrong = absurd (omega only wrong)
+        shorter (suc n) (x ∷ xs) ys le = let r = shorter n xs ys (omega only le) in (ap (x ∷◌) r.0, r.1)
+
+    pub ends : {wire : Bytes} → WellFormed table → Finish table id created job state wire → final table id created (question job) (told job) y ≡ some wire
+    ends {wire} valid (_, inl (_, (fits, _, within, pending, text, stopped, _, step, last, out))) =
+        let known = small fits in
+        let zs = told job ++ [ y ] in
+        let n = one_more y in
+        let test : ltb y vocabulary ≡ true = grind only known.0 in
+        let step2 = subst (λ t. Step table t job.request.stop (eqb (length zs) job.request.budget) job.decoder.pending job.decoder.text pending text
+            job.decoder.concealed (conceal job.decoder.concealed t) (some stopped)) known.1 (rw (sym n) step) in
+        let check = decoded table (question job) (told job) job.decoder.pending job.decoder.text y pending text stopped
+            {prev = job.decoder.concealed} {next = conceal job.decoder.concealed y} h.display (omega only (n, within)) step2 in
+        let length_is : length (take job.prompt_len job.tokens) ≡ job.prompt_len = let i = h.inside in grind only (lengths, i) in
+        let wire_is : wire ≡ closing id created (question job) zs text stopped = out ∙ rw (length_is, n) refl in
+        rw test (over stopped check (elim last [ | inl e ↦ inl e | inr e ↦ inr (sym n ∙ e) ]) wire_is)
+      where
+        over : (stopped : Bool) {text : Bytes} → Check (question job) (told job ++ [ y ]) stopped text (cut table (question job) (told job ++ [ y ])) (final_text table (told job ++ [ y ])) →
+            ((stopped ≡ true) ⊎ (length (told job ++ [ y ]) ≡ job.request.budget)) → wire ≡ closing id created (question job) (told job ++ [ y ]) text stopped →
+            end_of table id created (question job) (told job ++ [ y ]) (cut table (question job) (told job ++ [ y ])) ≡ some wire
+        over true check _ same = rw check (ap some (sym same))
+        over false _ (inl wrong) _ = absurd (true≢false (sym wrong))
+        over false check (inr full) same = let test : eqb (length (told job ++ [ y ])) job.request.budget ≡ true = grind only full in
+            rw (check.0, test, check.1 full) (ap some (sym same))
+    ends {wire} valid (_, inr (broken, why)) =
+        let large : ltb y vocabulary ≡ false = elim why [
+          | inl sentinel ↦ grind only (relays, sentinel)
+          | inr unreadable ↦ let not_in : state.outcome.1 < vocabulary → ⊥ = λ fits. unreadable (valid.2.readable state.outcome.1 fits) in grind only (relays, not_in)
+        ] in
+        rw large (ap some (elim broken [
+          | inl (off, _, same) ↦ ap (λ b. cond b (breakdown (said table id created (question job) (told job))) (failure 500)) (sym same_voice ∙ off) ∙ sym same
+          | inr (on, same) ↦ ap (λ b. cond b (breakdown (said table id created (question job) (told job))) (failure 500)) (sym same_voice ∙ on) ∙
+              ap breakdown (sym spoken_is ∙ voiced id created job on) ∙ sym same
+        ]))
