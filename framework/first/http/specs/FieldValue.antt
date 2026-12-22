@@ -1,0 +1,96 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from native.List use take, drop
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym
+from text.TextBytes use bytes
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.http.types use Header
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.strings.specs.Match use find, searched
+from Rattle.http.specs.Authority use Host, host_at, parse_number
+from Rattle.http.specs.Fields use Checked, Field, Forbidden, Interpret, lower, visible
+from Rattle.http.specs.Trim use present, seen, trim, trimmed
+
+abbrev forbidden : Bytes → Bool
+forbidden key =
+    text_eq key (bytes "transfer-encoding") || text_eq key (bytes "expect") ||
+    text_eq key (bytes "content-encoding") || text_eq key (bytes "upgrade")
+
+banned : (key : Bytes) → (forbidden key ≡ true) ↔ Forbidden key
+banned key = grind only (text_eq-eq key (bytes "transfer-encoding"), text_eq-eq key (bytes "expect"),
+    text_eq-eq key (bytes "content-encoding"), text_eq-eq key (bytes "upgrade"))
+
+abbrev host : Header → Bytes → Bytes → Bool
+host old key val = cond (text_eq key (bytes "host")) (host_at val (find val [ 58 ])) old.present
+
+status : (old next : Header) (key val : Bytes) →
+    ((key ≡ bytes "host") → Host val next.present) →
+    (¬ (key ≡ bytes "host") → next.present ≡ old.present) → host old key val ≡ next.present
+status old next key val yes_host other =
+    let cases : (key ≡ bytes "host") ⊎ ¬ (key ≡ bytes "host") = grind only (text_eq-eq key (bytes "host")) in
+    elim cases [
+      | inl hit ↦ let h = yes_host hit in
+          rw ((text_eq-eq key (bytes "host")).1 hit, searched val [ 58 ] h.0 h.1) (sym h.2)
+      | inr miss ↦ grind only (miss, other miss, text_eq-eq key (bytes "host"))
+    ]
+
+abbrev header : Header → Bytes → Bytes → Option ℕ → Header
+header old key val size = record { names = old.names ++ [ key ]; size = size; present = host old key val }
+
+mod _ (limit : ℕ) where
+  interpret : Header → Bytes → Bytes → Option Header
+  interpret old key val =
+      cond (forbidden key) none
+          (cond (text_eq key (bytes "content-length"))
+              (elim (parse_number val limit) [ none ↦ none | some n ↦ some (header old key val (some n)) ])
+              (some (header old key val old.size)))
+
+  understood : (old : Header) (key val : Bytes) (r : Option Header) → Interpret limit old key val r → interpret old key val ≡ r
+  unfolding interpret
+  understood _ key _ none (inl denied) = rw ((banned key).1 denied) refl
+  understood _ key _ none (inr (cl, fail)) = rw ((text_eq-eq key (bytes "content-length")).1 cl, fail) grind
+  understood old key val (some next) h =
+      let permitted : forbidden key ≡ false = grind only (h.1, banned key) in
+      let host_ok = status old next key val h.2 h.3 in
+      let compare = text_eq-eq key (bytes "content-length") in
+      let cases : (key ≡ bytes "content-length") ⊎ ¬ (key ≡ bytes "content-length") = grind only compare in
+      let same : (size : Option ℕ) → next.size ≡ size → some (header old key val size) ≡ some next =
+          λ size eq. sym (λ i. some (record { names = h.0 i; size = eq i; present = sym host_ok i })) in
+      rw permitted (elim cases [
+        | inl cl ↦ let len = h.4 cl in rw (compare.1 cl, len.2) (same (some len.0) len.1)
+        | inr other ↦ let no_size : text_eq key (bytes "content-length") ≡ false = grind only (compare, other) in
+            rw no_size (same old.size (h.5 other))
+      ])
+
+  abbrev checked : Header → Bytes → Bytes → Option Header
+  checked old key raw = cond (visible raw)
+      (cond (seen old.names key) none (interpret old key (trim raw))) none
+
+  valid : (old : Header) (key raw : Bytes) (r : Option Header) → Checked limit old key raw r → checked old key raw ≡ r
+  valid old key raw r (inl (bad, reject)) = grind only (bad, reject, present old.names key)
+  valid old key raw r (inr (vis, fresh, val, tr, meaning)) =
+      let new : seen old.names key ≡ false = grind only (fresh, present old.names key) in
+      rw (vis, new, trimmed raw val tr) (understood old key val r meaning)
+
+  pub read_field : Header → Bytes → Option Header
+  read_field old line = elim (find line [ 58 ]) [
+      | none ↦ none
+      | some i ↦ cond (eqb i 0) none (elim (lower [] (take i line)) [
+          | none ↦ none
+          | some key ↦ checked old key (drop (i + 1) line)
+        ])
+  ]
+
+  pub read : (old : Header) (line : Bytes) (r : Option Header) → Field limit old line r → read_field old line ≡ r
+  unfolding read_field
+  read _ line _ (inl (miss, reject)) = rw (searched line [ 58 ] none miss, reject) refl
+  read _ line _ (inr (i, hit, inl (bad, reject))) =
+      rw (searched line [ 58 ] (some i) hit, reject) (grind only bad)
+  read old line r (inr (i, hit, inr (pos, key, lower_ok, ok))) =
+      let test : eqb i 0 ≡ false = grind only pos in
+      rw (searched line [ 58 ] (some i) hit, test, lower_ok) (valid old key _ r ok)

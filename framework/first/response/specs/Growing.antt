@@ -1,0 +1,130 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Str use boundary_in_front, starts_outside, test_in
+from Rattle.core.specs.Text.Str use IsBoundary
+from Rattle.strings.specs.Decode use Bytes, IsUtf8, Grows, longer
+from Rattle.strings.specs.Settled use Keeps, clip, front
+from Rattle.strings.specs.Match use Clear, First
+from Rattle.response.specs.Wire use Preserved, Status
+from Rattle.response.specs.Render use begins, breakdown, chunk, conclusion, content, finish_event, frames, headers, opening, quoted
+from native.Bool use eqb, ltb
+from native.List use drop, length, lengths, take, take-append-drop, take-take, take_left
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use [], append-nil, ◌++◌, ◌∷◌
+from std.Option use none
+from text.TextBytes use bytes
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev Opens : Bytes → Type 0
+Opens [] = Unit {0}
+Opens (b ∷ _) = begins true b ≡ true
+
+opens : (text : Bytes) → IsUtf8 text → Opens text
+opens [] _ = tt
+opens (b ∷ rest) ok =
+    let outside = starts_outside [] (b ∷ rest) (test_in ok) b refl in grind only outside
+
+join : (pre out : Bytes) (inside : Bool) (a b : Bytes) → Opens b →
+    frames true pre out inside (a ++ b) ≡ frames true pre (frames true pre out inside a) false b
+join _ _ _ [] [] _ = refl
+join _ _ _ [] (b ∷ rest) open_b = rw open_b refl
+join pre out inside (x ∷ xs) b open_b =
+    let first = begins true x in
+    let next = cond first ((finish_event out inside ++ pre) ++ bytes "{\"content\":\"") out in
+    join pre (quoted next x) (first || inside) xs b open_b
+
+pick : (b : Bool) {out x y : Bytes} → Grows out x → Grows out y → Grows out (cond b x y)
+pick true a _ = a
+pick false _ b = b
+
+same : (out : Bytes) → Grows out out
+same out = ([], sym (append-nil out))
+
+then : (out part : Bytes) → Grows out (out ++ part)
+then out part = (part, refl)
+
+quote : (out : Bytes) (b : ℕ) → Grows out (quoted out b)
+quote out b =
+    pick (eqb b 34) (then out _) (pick (eqb b 92) (then out _) (pick (eqb b 8) (then out _)
+    (pick (eqb b 12) (then out _) (pick (eqb b 10) (then out _) (pick (eqb b 13) (then out _)
+    (pick (eqb b 9) (then out _) (pick (ltb b 32)
+        (longer (longer (then out _) (then _ _)) (then _ _)) (then out _))))))))
+
+finish : (out : Bytes) (inside : Bool) → Grows out (finish_event out inside)
+finish out inside = pick inside (then out _) (same out)
+
+pub frames_grow : (stream : Bool) (pre out : Bytes) (inside : Bool) (text : Bytes) →
+    Grows out (frames stream pre out inside text)
+frames_grow _ _ out inside [] = finish out inside
+frames_grow stream pre out inside (b ∷ rest) =
+    let first = begins stream b in
+    let label = bytes "{\"content\":\"" in
+    let closed = finish_event out inside in
+    let next = cond first ((closed ++ pre) ++ label) out in
+    let start : Grows out next =
+        pick first (longer (longer (finish out inside) (then closed pre)) (then (closed ++ pre) label)) (same out) in
+    longer start (longer (quote next b) (frames_grow stream pre (quoted next b) (first || inside) rest))
+
+pub started : (out text : Bytes) → Grows out text → take (length out) text ≡ out
+started out text (tail, eq) = ap (take (length out)) eq ∙ take_left out tail
+
+size_of : (n : ℕ) (text : Bytes) → n ≤ length text → length (take n text) ≡ n
+size_of n text le = grind only (lengths, le)
+
+pub untouched : (prior text stop : Bytes) → Grows prior text → First prior stop none →
+    Clear text stop (length prior - length stop)
+untouched prior text stop (tail, eq) clear i early hit =
+    let room : i + length stop ≤ length prior = omega only early in
+    let same : take (i + length stop) text ≡ take (i + length stop) prior =
+        ap (take (i + length stop)) eq ∙ front prior tail (i + length stop) room in
+    clear i (hit.0, room, ap (drop i) (sym same) ∙ hit.2)
+
+pub breaks_later : (out : Bytes) → Grows out (breakdown out) × length out < length (breakdown out)
+breaks_later out = (then out _, grind only lengths)
+
+pub preserved : (out text : Bytes) → Grows out text → Preserved out text
+preserved out text (tail, eq) = (grind only (lengths, eq), λ n le. ap (take n) eq ∙ front out tail n le)
+
+pub short_front : (whole part : Bytes) (n : ℕ) → take (length part) whole ≡ part → n ≤ length part →
+    take n part ≡ take n whole
+short_front whole part n same le =
+    ap (take n) (sym same) ∙ (let t = take-take n (length part) whole in grind only (t, le))
+
+mod _ (name : Bytes) where
+  pub content_more : (id created : ℕ) (a b : Bytes) → IsUtf8 b →
+      content name id created (a ++ b) ≡ frames true (chunk name id created) (content name id created a) false b
+  content_more id created a b ok = join (chunk name id created) (opening name id created) false a b (opens b ok)
+
+  pub resume : (id created : ℕ) (prior text : Bytes) (n m : ℕ) → IsUtf8 text → Keeps prior text n → n ≤ m →
+      IsBoundary text m →
+      frames true (chunk name id created) (content name id created (take n prior)) false (drop n (take m text)) ≡
+        content name id created (take m text)
+  resume id created prior text n m ok keep le edge =
+      let part = take m text in
+      let good = (clip text m ok edge).0 in
+      let rest = (clip part n good (boundary_in_front text n m (le, keep.0, edge))).1 in
+      let front_same : take n part ≡ take n prior = grind only (take-take n m text, le, keep.1) in
+      let split : take n prior ++ drop n part ≡ part =
+          ap (◌++ drop n part) (sym front_same) ∙ take-append-drop n part in
+      sym (content_more id created (take n prior) (drop n part) rest) ∙ ap (content name id created) split
+
+  pub resume_all : (id created : ℕ) (prior text : Bytes) (n : ℕ) → IsUtf8 text → Keeps prior text n →
+      frames true (chunk name id created) (content name id created (take n prior)) false (drop n text) ≡ content name id created text
+  resume_all id created prior text n ok keep =
+      let rest = (clip text n ok keep.0).1 in
+      let split : take n prior ++ drop n text ≡ text =
+          ap (◌++ drop n text) (sym keep.1) ∙ take-append-drop n text in
+      sym (content_more id created (take n prior) (drop n text) rest) ∙ ap (content name id created) split
+
+  pub greets : (id created : ℕ) (text : Bytes) → Status 200 (content name id created text)
+  greets id created text =
+      let http = headers (bytes "HTTP/1.1 200 OK\r\n") (bytes "text/event-stream") ++ bytes "\r\n" in
+      let role = bytes "{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n" in
+      let grow : Grows http (content name id created text) =
+          longer {a = http} {b = opening name id created} (longer {a = http} {b = http ++ (chunk name) id created}
+              (then http (chunk name id created)) (then (http ++ (chunk name) id created) role)) (frames_grow true (chunk name id created) (opening name id created) false text) in
+      ap (take 12) grow.1 ∙ front http grow.0 12 omega
+
+  pub ends_later : (id created : ℕ) (out : Bytes) (stopped : Bool) →
+      Grows out (conclusion name id created out stopped) × length out < length (conclusion name id created out stopped)
+  ends_later id created out stopped =
+      (longer (longer (longer (then out _) (then _ _)) (then _ _)) (then _ _), grind only lengths)
