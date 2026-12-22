@@ -13,8 +13,8 @@ Relative paths start at the worker's working directory.
 [serve.py](serve.py) loads the file named after it and calls `open(config, limits, budget)`, which returns a function and the number of modes. The function is `forward(mode, moves, rows)`.
 
 * `moves` lists `(source, target, keep)`. Copy that much state between sequences, all as it was before the call, before anything else.
-* `rows` lists `(sequence, history, tokens)`. The state of `sequence` already covers `history`. Discard anything beyond it.
-* Return one list of chosen tokens per row, or `None` for a row that failed. An exception fails every row in that call.
+* `rows` lists `(sequence, history, tokens, want)`. The state of `sequence` already covers `history`. Discard anything beyond it.
+* Return one list per row with the choices after its last `want` tokens, or `None` for a row that failed. `want` can be zero when a long entry is split. An exception fails every row in that call.
 
 `serve.py` keeps the histories, refuses unlawful entries, splits long ones so that no call has more than `budget` tokens (2048 by default), and draws by feeding choices back. `draw` in the configuration is its offer, 16 by default. Drawing saves trips between processes. It still launches every token from Python.
 

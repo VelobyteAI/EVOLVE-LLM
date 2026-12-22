@@ -32,19 +32,19 @@ class Line:
 
 
 class Entry:
-    def __init__(self, sequence, tokens, draw):
+    def __init__(self, sequence, tokens, draw, want):
         self.sequence, self.tokens, self.draw = sequence, tokens, draw
-        self.total, self.answer = len(tokens) + draw, []
+        self.want, self.skip, self.answer = want, len(tokens) + draw - want, []
 
     def advance(self, fed):
-        self.tokens = self.tokens[fed:]
+        self.tokens, self.skip = self.tokens[fed:], max(0, self.skip - fed)
         if not self.tokens and self.draw:
             self.tokens = self.answer[-1:]
             self.draw -= 1
         return bool(self.tokens)
 
     def words(self):
-        return self.answer if len(self.answer) == self.total else [FAILED] * self.total
+        return self.answer if len(self.answer) == self.want else [FAILED] * self.want
 
 
 def shares(sizes, budget):
@@ -64,13 +64,13 @@ class Sequences:
     def step(self, mode, batch):
         entries, bases, moves, place = [], {}, [], 0
         while place < len(batch):
-            sequence, source, keep, count, draw = batch[place : place + 5]
-            place += 5 + count
+            sequence, source, keep, count, draw, want = batch[place : place + 6]
+            place += 6 + count
             tokens = batch[place - count : place].tolist()
             history = self.history.get(source, [])
-            entries.append(Entry(sequence, tokens, draw))
+            entries.append(Entry(sequence, tokens, draw, want))
             legal = sequence < self.count and keep <= len(history) and keep + count + draw <= self.length
-            if legal and max(tokens) < self.vocabulary:
+            if legal and draw < want <= count + draw and max(tokens) < self.vocabulary:
                 bases[sequence] = history[:keep]
                 if keep and source != sequence:
                     moves.append((source, sequence, keep))
@@ -79,20 +79,19 @@ class Sequences:
         self.history.update(bases)
         pending = [entry for entry in entries if entry.sequence in bases]
         while pending:
-            pending = self.advance(mode, moves, pending)
-            moves = []
+            pending, moves = self.advance(mode, moves, pending), []
         return [word for entry in entries for word in entry.words()]
 
     def advance(self, mode, moves, pending):
         sizes = shares([len(entry.tokens) for entry in pending], self.budget)
-        rows = [(e.sequence, self.history[e.sequence], e.tokens[:size]) for e, size in zip(pending, sizes)]
+        rows = [(e.sequence, self.history[e.sequence], e.tokens[:n], max(0, n - e.skip)) for e, n in zip(pending, sizes)]
         try:
             results = self.forward(mode, moves, rows)
         except Exception:
             traceback.print_exc()
             results = [None] * len(rows)
         rest = []
-        for entry, (_, history, fed), chosen in zip(pending, rows, results, strict=True):
+        for entry, (_, history, fed, _), chosen in zip(pending, rows, results, strict=True):
             if chosen is None:
                 del self.history[entry.sequence]
                 entry.answer = []
@@ -118,8 +117,7 @@ def main():
         forward, modes = module.open(config, limits, budget)
     except Exception:
         traceback.print_exc()
-        line.reply(1)
-        sys.exit(1)
+        return line.reply(1)
     sequences = Sequences(forward, limits, budget)
     line.reply(0, [modes, config.get("draw", 16)])
     while True:

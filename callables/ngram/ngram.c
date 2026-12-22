@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { header = 5, window = 4096 };
+enum { header = 6, window = 4096 };
 
 static uint32_t sequences, length, vocabulary, longest;
 static uint32_t *held, *staged, *sizes, *bases;
@@ -28,6 +28,7 @@ static uint32_t guess(const uint32_t *history, uint32_t size) {
 static int legal(const uint32_t *entry) {
     if (entry[0] >= sequences || entry[1] >= sequences) return 0;
     if (entry[2] > sizes[entry[1]] || (uint64_t)entry[2] + entry[3] + entry[4] > length) return 0;
+    if (entry[5] <= entry[4] || entry[5] > (uint64_t)entry[3] + entry[4]) return 0;
     for (uint32_t i = 0; i < entry[3]; ++i)
         if (entry[header + i] >= vocabulary) return 0;
     return 1;
@@ -73,7 +74,7 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
     if (!held || mode) return 1;
     for (const uint32_t *entry = batch; entry < end; entry += header + entry[3]) {
         if (end - entry < header || !entry[3] || entry[3] > (size_t)(end - entry) - header) return 1;
-        total += (size_t)entry[3] + entry[4];
+        total += entry[5];
     }
     if (total != next_words) return 1;
     for (const uint32_t *entry = batch; entry < end; entry += header + entry[3]) {
@@ -83,17 +84,17 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
             memcpy(row(staged, entry[0]), row(held, entry[1]), entry[2] * sizeof *held);
     }
     for (const uint32_t *entry = batch; entry < end; entry += header + entry[3]) {
-        uint32_t words = entry[3] + entry[4];
+        uint32_t words = entry[3] + entry[4], want = entry[5];
         if (entry[0] >= sequences || bases[entry[0]] == CALLABLE_FAILED) {
             if (entry[0] < sequences) sizes[entry[0]] = 0;
-            for (uint32_t i = 0; i < words; ++i) *next++ = CALLABLE_FAILED;
+            for (uint32_t i = 0; i < want; ++i) *next++ = CALLABLE_FAILED;
             continue;
         }
         uint32_t *history = row(held, entry[0]), size = entry[2];
         if (entry[0] != entry[1]) memcpy(history, row(staged, entry[0]), size * sizeof *history);
         for (uint32_t i = 0; i < words; ++i) {
             history[size++] = i < entry[3] ? entry[header + i] : next[-1];
-            *next++ = guess(history, size);
+            if (i >= words - want) *next++ = guess(history, size);
         }
         sizes[entry[0]] = size;
     }

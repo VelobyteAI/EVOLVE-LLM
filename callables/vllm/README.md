@@ -12,7 +12,7 @@
 
 It builds vLLM's `EngineCore`, which loads the model, sizes the cache and compiles, and then never uses its scheduler. Every step hands the executor a `SchedulerOutput` in which each entry is a new request whose first `keep` tokens are already computed. Each sequence owns a fixed range of cache blocks, so a kept history stays resident without vLLM's prefix cache, and a fork uses vLLM's own block copies.
 
-vLLM samples only at the last position of a request, and the interface needs a choice at every one. So a function sent to the workers runs the forward pass, takes the hidden states before vLLM samples, and computes the logits of all positions.
+A function sent to the workers runs the forward pass and takes the hidden states before vLLM samples. If every entry wants only its last answer, it computes logits at the positions vLLM itself chose for sampling, one per request. vLLM gives more than one only for tokens it drafted itself, so otherwise the function selects the wanted positions from the same hidden states.
 
 | Mode | vLLM's choice |
 | --- | --- |

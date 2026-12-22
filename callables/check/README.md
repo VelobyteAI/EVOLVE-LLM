@@ -16,9 +16,10 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 | `idle` | A sequence that sat out while others ran |
 | `forks` | A fork, its source afterwards, and two sequences exchanged in one step |
 | `draws` | Tokens the callable draws itself. Skipped if it offers none. |
+| `wants` | The last few answers only, with draws and in changing modes |
 | `modes` | Every offered mode, alone and in turn |
 | `batches` | Random batches with guesses, forks and changing modes |
-| `illegal` | With `--illegal` only: a token outside the vocabulary fails its entry and nothing else. The interface does not ask for this. |
+| `illegal` | With `--illegal` only: a token outside the vocabulary or an unlawful `want` fails its entry and nothing else. The interface does not ask for this. |
 | `answered` | No lawful entry fails |
 | `form` | Answers are in range, an entry fails in all its words or none, and nothing else is written |
 | `close` | It closes and leaves no child process |

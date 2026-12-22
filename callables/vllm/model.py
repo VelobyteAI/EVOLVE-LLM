@@ -1,4 +1,5 @@
 import atexit
+from itertools import accumulate
 
 from vllm.engine.arg_utils import EngineArgs
 from vllm.sampling_params import SamplingParams
@@ -9,14 +10,20 @@ from vllm.v1.executor.abstract import Executor
 from vllm.v1.kv_cache_interface import is_full_attention_spec
 
 
-def choose(worker, output, vocabulary, launched):
+def choose(worker, output, wants, vocabulary, launched):
     import torch
 
     runner, finite, chosen = worker.model_runner, [], []
     with torch.inference_mode():
         runner.execute_model(output, is_profile=launched)
         state, runner.execute_model_state = runner.execute_model_state, None
-        for part in state.hidden_states[: output.total_num_scheduled_tokens].split(1024):
+        batch = state.input_batch
+        reads = [max(1, wants[name]) for name in batch.req_ids]
+        places = batch.logits_indices
+        if max(reads) > 1:
+            ends = batch.query_start_loc_np[1:].tolist()
+            places = torch.cat([torch.arange(end - n, end) for end, n in zip(ends, reads)]).to(places.device)
+        for part in state.hidden_states[places].split(1024):
             logits = runner.model.compute_logits(part)
             if logits is None:
                 continue
@@ -25,11 +32,8 @@ def choose(worker, output, vocabulary, launched):
             value, index = logits.max(-1)
             finite += value.isfinite().tolist()
             chosen += index.tolist()
-    if not chosen:
-        return None
-    names, bounds = state.input_batch.req_ids, state.input_batch.query_start_loc_np.tolist()
-    spans = {name: slice(bounds[i], bounds[i + 1]) for i, name in enumerate(names)}
-    return {name: chosen[span] if all(finite[span]) else None for name, span in spans.items()}
+    spans = {name: slice(end - n, end) for name, n, end in zip(batch.req_ids, reads, accumulate(reads))}
+    return chosen and {name: chosen[span][: wants[name]] if all(finite[span]) else None for name, span in spans.items()}
 
 
 def open(config, limits, budget):
@@ -67,17 +71,18 @@ def open(config, limits, budget):
         nonlocal previous
         output = SchedulerOutput.make_empty()
         output.finished_req_ids = previous
-        output.scheduled_new_reqs = [request(*row) for row in rows]
-        output.num_scheduled_tokens = {str(sequence): len(tokens) for sequence, _, tokens in rows}
+        output.scheduled_new_reqs = [request(*row[:3]) for row in rows]
+        output.num_scheduled_tokens = {str(sequence): len(tokens) for sequence, _, tokens, _ in rows}
         output.total_num_scheduled_tokens = sum(output.num_scheduled_tokens.values())
         output.num_common_prefix_blocks = [0]
         pairs = [zip(blocks(source, keep), blocks(target, keep)) for source, target, keep in moves]
         output.kv_cache_block_copies = [KVCacheBlockCopy(*pair) for run in pairs for pair in run]
         previous = set(output.num_scheduled_tokens)
-        replies = engine.model_executor.collective_rpc(choose, args=(output, vocabulary, bool(mode)))
-        answers = next(reply for reply in replies if reply is not None)
-        return [answers[str(sequence)] for sequence, _, _ in rows]
+        wants = {str(row[0]): row[3] for row in rows}
+        replies = engine.model_executor.collective_rpc(choose, args=(output, wants, vocabulary, bool(mode)))
+        answers = next(filter(None, replies))
+        return [answers[str(row[0])] for row in rows]
 
-    if forward(0, [], [(0, [], [0])]) == [None]:
+    if forward(0, [], [(0, [], [0], 1)]) == [None]:
         raise ValueError("the model has no finite answer")
     return forward, 2 if settings.compilation_config.cudagraph_mode else 1

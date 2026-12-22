@@ -20,6 +20,10 @@ struct Entry {
     uint32_t sequence, source, keep;
     Words tokens;
     uint32_t draw = 0;
+    uint32_t want = 0;
+
+    uint32_t appended() const { return static_cast<uint32_t>(tokens.size()) + draw; }
+    uint32_t wanted() const { return want ? want : appended(); }
 };
 
 struct Check {
@@ -47,9 +51,10 @@ struct Supply {
         Words batch;
         size_t total = 0;
         for (auto &e : entries) {
-            batch.insert(batch.end(), {e.sequence, e.source, e.keep, static_cast<uint32_t>(e.tokens.size()), e.draw});
+            batch.insert(batch.end(), {e.sequence, e.source, e.keep, static_cast<uint32_t>(e.tokens.size()), e.draw,
+                                       e.wanted()});
             batch.insert(batch.end(), e.tokens.begin(), e.tokens.end());
-            total += e.tokens.size() + e.draw;
+            total += e.wanted();
         }
         Words sent = batch, next(total + margin, unwritten);
         auto status = step(mode, sent.data(), sent.size(), next.data(), total);
@@ -61,7 +66,7 @@ struct Supply {
         size_t place = 0;
         for (auto &e : entries) {
             auto from = next.begin() + static_cast<ptrdiff_t>(place);
-            Words words(from, from + static_cast<ptrdiff_t>(e.tokens.size() + e.draw));
+            Words words(from, from + static_cast<ptrdiff_t>(e.wanted()));
             place += words.size();
             if (status) std::fill(words.begin(), words.end(), CALLABLE_FAILED);
             auto failed = static_cast<size_t>(std::count(words.begin(), words.end(), CALLABLE_FAILED));
@@ -232,6 +237,22 @@ struct Trial {
         }
     }
 
+    void wants() {
+        auto &check = begin("wants");
+        for (uint32_t s = 0; s < texts.size(); ++s) {
+            auto &text = texts[s];
+            for (uint32_t at = 0; at < size(text);) {
+                auto entry = part(text, s, at, std::min(size(text), at + between(1, 16)));
+                auto end = at + entry.appended();
+                if (end >= text.prompt) entry.draw = between(0, std::min(supply.offers[1], size(text) - end));
+                end += entry.draw;
+                entry.want = below(2) ? entry.draw + 1 : between(entry.draw + 1, entry.appended());
+                drawn(check, text, end - entry.want, supply.call({entry}, below(supply.offers[0]))[0], "the last answers");
+                at = end;
+            }
+        }
+    }
+
     void modes() {
         auto &check = begin("modes");
         for (uint32_t mode = 0; mode < std::min(supply.offers[0], 64u); ++mode)
@@ -272,6 +293,7 @@ struct Trial {
                         auto guesses = wrong(text, at[i] + take, between(1, std::min(3u, left - take)));
                         entry.tokens.insert(entry.tokens.end(), guesses.begin(), guesses.end());
                     }
+                    entry.want = below(2) ? entry.appended() : between(1, entry.appended());
                     entries.push_back(entry);
                     who.push_back(i);
                     right.push_back(take);
@@ -285,8 +307,11 @@ struct Trial {
                 }
                 if (entries.empty()) continue;
                 auto got = supply.call(entries, below(supply.offers[0]));
-                for (size_t n = 0; n < got.size(); ++n)
-                    same(check, texts[who[n]], at[who[n]] - right[n], slice(got[n], 0, right[n]), "in a mixed batch");
+                for (size_t n = 0; n < got.size(); ++n) {
+                    auto unread = std::min(entries[n].appended() - entries[n].want, right[n]);
+                    same(check, texts[who[n]], at[who[n]] - right[n] + unread, slice(got[n], 0, right[n] - unread),
+                         "in a mixed batch");
+                }
             }
         }
     }
@@ -301,6 +326,10 @@ struct Trial {
         check.expect(got[0][0] == CALLABLE_FAILED, "a token outside the vocabulary was accepted");
         if (got[1][0] != CALLABLE_FAILED) same(check, a, half, got[1], "beside a failed entry");
         whole(check, b, 1, "a failed sequence started afresh");
+        for (uint32_t draw : {0u, 1u}) {
+            Entry greedy{1, 1, 0, {b.tokens[0]}, draw, draw ? 1u : 2u};
+            check.expect(supply.call({greedy}, 0, false)[0][0] == CALLABLE_FAILED, "an unlawful want was accepted");
+        }
     }
 };
 
@@ -358,6 +387,7 @@ int main(int count, char **words) {
         trial.idle();
         trial.forks();
         trial.draws();
+        trial.wants();
         trial.modes();
         trial.batches();
         if (illegal) trial.illegal();

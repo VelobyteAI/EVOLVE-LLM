@@ -34,11 +34,12 @@ class Slots(Cache):
             held[list(targets), :, : max(keeps)] = held[list(sources), :, : max(keeps)]
 
 
-def choose(logits, vocabulary):
-    if logits.shape[-1] != vocabulary:
-        raise ValueError(f"the model has {logits.shape[-1]} tokens and the worker expects {vocabulary}")
+def choose(logits, wants, vocabulary):
+    if logits.shape != (sum(wants), vocabulary):
+        raise ValueError(f"the model gave logits of shape {logits.shape} for {sum(wants)} answers of {vocabulary} tokens")
     value, index = logits.max(-1)
-    return value.isfinite().cpu(), index.cpu()
+    parts = zip(value.isfinite().cpu().split(wants), index.cpu().split(wants))
+    return [chosen.tolist() if finite.all() else None for finite, chosen in parts]
 
 
 def groups(rows, budget):
@@ -55,7 +56,7 @@ def cached(model, limits, budget):
     slots, dirty = Slots(*limits[:2]), set()
 
     def run(rows):
-        names, histories, tokens = zip(*rows)
+        names, histories, tokens, wants = zip(*rows)
         starts, sizes = [len(h) for h in histories], [len(t) for t in tokens]
         slots.place(names, starts, sizes)
         width, device = max(sizes), model.device
@@ -63,17 +64,18 @@ def cached(model, limits, budget):
         positions = (torch.tensor(starts)[:, None] + torch.arange(width)).to(device)
         hidden = torch.arange(slots.extent, device=device) > positions[:, :, None]
         mask = torch.zeros(hidden.shape, dtype=model.dtype, device=device).masked_fill(hidden, float("-inf"))
-        out = model(padded, attention_mask=mask[:, None], position_ids=positions, past_key_values=slots, use_cache=True)
-        finite, index = choose(out.logits, limits[2])
-        good = (finite | ~slots.real).all(1).tolist()
-        dirty.difference_update(name for name, fine in zip(names, good) if fine)
-        return [index[i, :size].tolist() if good[i] else None for i, size in enumerate(sizes)]
+        first = torch.tensor([[size - want] for size, want in zip(sizes, wants)])
+        wanted = (slots.real & (torch.arange(width) >= first)).to(device)
+        settings = dict(past_key_values=slots, use_cache=True, logits_to_keep=wanted)
+        out = model(padded, attention_mask=mask[:, None], position_ids=positions, **settings)
+        answers = choose(out.logits, wants, limits[2])
+        dirty.difference_update(name for name, answer in zip(names, answers) if answer is not None)
+        return answers
 
     @torch.inference_mode()
     def forward(mode, moves, rows):
         names = {row[0] for row in rows}
-        if stale := dirty & names:
-            slots.clear(list(stale))
+        slots.clear(list(dirty & names))
         dirty.update(names)
         if moves:
             slots.copy(moves)
@@ -89,21 +91,19 @@ def cached(model, limits, budget):
 def recomputed(model, limits):
     @torch.inference_mode()
     def forward(mode, moves, rows):
-        results = []
-        for _, history, tokens in rows:
+        def run(history, tokens, want):
             whole = torch.tensor([history + tokens], device=model.device)
-            finite, index = choose(model(whole, use_cache=False).logits[0, len(history) :], limits[2])
-            results.append(index.tolist() if finite.all() else None)
-        return results
+            return choose(model(whole, use_cache=False, logits_to_keep=want).logits[0], [want], limits[2])[0]
+
+        return [run(*row) if row[-1] else [] for _, *row in rows]
 
     return forward, 1
 
 
 def open(config, limits, budget):
     torch.set_num_threads(config.get("threads", torch.get_num_threads()))
-    model = AutoModelForCausalLM.from_pretrained(
-        config["model"], dtype=config["dtype"], device_map=config["device"], attn_implementation="sdpa"
-    ).eval()
+    settings = dict(revision=config.get("revision", "main"), dtype=config["dtype"], device_map=config["device"])
+    model = AutoModelForCausalLM.from_pretrained(config["model"], attn_implementation="sdpa", **settings).eval()
     shape = model.config.get_text_config()
     if limits[1] > shape.max_position_embeddings:
         raise ValueError(f"the model has {shape.max_position_embeddings} positions")
@@ -114,6 +114,6 @@ def open(config, limits, budget):
         forward, modes = cached(model, limits, budget)
     else:
         raise ValueError("this model does not use full attention throughout: set cache to false")
-    if forward(0, [], [(0, [], [0])]) == [None]:
+    if forward(0, [], [(0, [], [0], 1)]) == [None]:
         raise ValueError("the model has no finite answer")
     return forward, modes
