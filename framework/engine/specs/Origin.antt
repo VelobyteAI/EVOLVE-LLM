@@ -1,11 +1,11 @@
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌
-from Rattle.offline.types use generate-Job as Job, provider-State as State, server-Peer as Peer, server-Phase as Phase
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.offline.types use generate-Job as Job, provider-State as State, server-Peer as Peer, server-Phase as Phase, server-Active as Active
 from Rattle.offline.specs.Decode use Bytes
 from Rattle.offline.specs.Delivery use committed, wire
-from Rattle.offline.specs.Settlement use Final, Loss, flushed
+from Rattle.offline.specs.Settlement use Final, Loss, dropped, flushed
 from Rattle.offline.specs.Settlement.Loss use read as disconnected
 from Rattle.offline.specs.Admission use Accepted, Rejected
-from Rattle.offline.specs.Generation use More, Finish
+from Rattle.offline.specs.Generation use More, Finish, spoken, unspoken
 from Rattle.offline.specs.Service use Move
 from Rattle.offline.specs.Loop use Calls, Writing
 from Rattle.offline.specs.Transfer use Read, Flush, empty_read
@@ -36,6 +36,11 @@ pub data Rendered (table raw : Bytes) (id created room : ℕ) (wire : Bytes) : O
       Generated table raw state.slot.1 job → Finish table id created job state wire →
       Rendered table raw id created room wire (some state.slot.1)
 
+pub data Backing (table raw : Bytes) (id created room : ℕ) (wire : Bytes) : Option ℕ → Type 0 where
+  whole : {slot : Option ℕ} → Rendered table raw id created room wire slot → Backing table raw id created room wire slot
+  partial : {job : Job} {slot : ℕ} → 0 < room → Generated table raw slot job → wire ≡ spoken id created job →
+      Backing table raw id created room wire (some slot)
+
 abbrev pub Initial : Bytes → Calls → ℕ → ℕ → ℕ → Bytes → (Bytes → ℕ → Type 0) → Type 0
 Initial table world id created fd input P = (raw rest : Bytes) × (input ≡ raw ++ rest) ×
     (room : ℕ) × At table world id created fd raw room × P raw room
@@ -64,16 +69,29 @@ unfinished (some _, _, sent) = grind only sent.1
 mod _ (table : Bytes) (world : Calls) (id created fd : ℕ) where
   abbrev pub Valid : Bytes → Phase → Type 0
   Valid input (Phase.Reading seen) = (input ≡ seen) × Partial seen
-  Valid input (Phase.Running active) = Initial table world id created fd input (λ raw room. 0 < room × Generated table raw active.state.slot.1 active.job)
+  Valid input (Phase.Running active) =
+      (active.reply.sent ≤ length active.reply.wire) × (active.reply.wire ≡ spoken id created active.job) ×
+      Initial table world id created fd input (λ raw room. 0 < room × Generated table raw active.state.slot.1 active.job)
   Valid input (Phase.Writing reply holder) = (reply.sent < length reply.wire) ×
       Initial table world id created fd input (λ raw room. Rendered table raw id created room reply.wire (lease (Phase.Writing reply holder)))
 
   pub identifies : (input : Bytes) (p : Phase) (wire : Bytes) (k : ℕ) →
-      Valid input p → Writing p wire k → (k < length wire) ×
-      Initial table world id created fd input (λ raw room. Rendered table raw id created room wire (lease p))
+      Valid input p → Writing table id created p wire k → (k < length wire) ×
+      Initial table world id created fd input (λ raw room. Backing table raw id created room wire (lease p))
   identifies _ (Phase.Reading _) _ _ _ wrong = absurd wrong
-  identifies _ (Phase.Running _) _ _ _ wrong = absurd wrong
-  identifies _ (Phase.Writing _ _) _ _ origin step = rw (sym step.0, sym step.1) origin
+  identifies _ (Phase.Running _) _ _ (_, _, (raw, rest, eq, room, at, (ok, prev)))
+      (job, state, step, slot, said, _, _, short) =
+      (short, (raw, rest, eq, room, at, partial ok (advance {state = state} prev step slot) said))
+  identifies _ (Phase.Writing _ _) _ _ (short, (raw, rest, eq, room, at, made)) step =
+      rw (sym step.0, sym step.1) (short, (raw, rest, eq, room, at, whole made))
+
+  mod _ (room chunk : ℕ) (block : Bytes) (before mid after : Calls) (input part : Bytes) where
+    ran : (keep_on : Bool) (n : ℕ) (a b : Active) →
+        Move table id created fd room chunk block (some n) (Phase.Running a) (Phase.Running b) mid after keep_on →
+        Valid input (Phase.Running a) → Valid (input ++ part) (Phase.Running b)
+    ran _ _ a b m (_, _, (raw, rest, eq, slots, at, (ok, prev))) =
+        (elim m.5 [ | inl idle ↦ omega only (idle.0, idle.1) | inr spoke ↦ spoke.3 ], m.2,
+          keep (raw, rest, eq, slots, at, (ok, advance {state = b.state} (rw m.1 prev) m.0 refl)))
 
   mod _ (room chunk : ℕ) (block : Bytes) (before mid after : Calls) (past : Past after world) (input : Bytes) where
     pub preserve : (n : Option ℕ) (a b : Phase) → Site table id created fd room before a →
@@ -85,10 +103,11 @@ mod _ (table : Bytes) (world : Calls) (id created fd : ℕ) where
         (rw (same.0, taken r) (sym m.2.0), rw (m.2.0, append-nil seen) same.1)
     preserve (some (suc n)) (Phase.Reading _) (Phase.Reading _) _ r m same =
         (rw (same.0, taken r) (sym m.2.0), (m.2.1 omega).1)
-    preserve (some n) (Phase.Reading seen) (Phase.Running _) site r m same =
+    preserve (some n) (Phase.Reading seen) (Phase.Running b) site r m same =
         let got : 0 < n = grind only m.3 in
-        rw (same.0, taken r) (seen ++ take n block, [], sym (append-nil _), room,
-            decide site got r (rw m.0 past), (m.2.0, start m.2.1))
+        (rw (m.2.2, m.2.3) omega, m.2.2 ∙ sym (unspoken {table = table} {job = b.job} m.2.1.2.1 id created),
+          rw (same.0, taken r) (seen ++ take n block, [], sym (append-nil _), room,
+            decide site got r (rw m.0 past), (m.2.0, start m.2.1)))
     preserve (some n) (Phase.Reading seen) (Phase.Writing _ none) site r m same =
         let got : 0 < n = grind only m.3 in
         (rw m.2.0 (elim m.2.1 [
@@ -101,16 +120,12 @@ mod _ (table : Bytes) (world : Calls) (id created fd : ℕ) where
               | inr limit ↦ full limit.0 limit.2 limit.3
             ]))
     preserve (some _) (Phase.Reading _) (Phase.Writing _ (some _)) _ _ m _ = absurd m.2
-    preserve (some _) (Phase.Running _) (Phase.Reading _) _ _ m _ = absurd m.2
-    preserve (some _) (Phase.Running _) (Phase.Running b) _ _ m (raw, rest, eq, slots, at, (ok, prev)) =
-        keep (raw, rest, eq, slots, at, (ok, advance {state = b.state} (rw (some_inj.0 m.3) prev) m.2 refl))
-    preserve (some _) (Phase.Running _) (Phase.Writing _ none) _ _ m _ = absurd m.2
-    preserve (some _) (Phase.Running a) (Phase.Writing _ (some st)) _ _ m (raw, rest, eq, slots, at, (ok, prev)) =
-        (rw m.2.0 (elim m.2.1.1 [
-           | inl done ↦ positive 200 done.0
-           | inr bad ↦ positive 500 bad.0
-         ]),
-         keep (raw, rest, eq, slots, at, computed {job = a.job} {state = st} ok (rw (some_inj.0 m.3) prev) m.2.1))
+    preserve (some _) (Phase.Running _) (Phase.Reading _) _ _ m _ = absurd m
+    preserve (some n) (Phase.Running a) (Phase.Running b) _ r m valid =
+        ran room chunk block before mid after input (bytes_read r.0.call) true n a b m valid
+    preserve (some _) (Phase.Running _) (Phase.Writing _ none) _ _ m _ = absurd m
+    preserve (some _) (Phase.Running a) (Phase.Writing _ (some st)) _ _ m (_, _, (raw, rest, eq, slots, at, (ok, prev))) =
+        (m.6, keep (raw, rest, eq, slots, at, computed {job = a.job} {state = st} ok (rw m.3 prev) m.2))
     preserve (some _) (Phase.Writing _ _) (Phase.Reading _) _ _ m _ = absurd m
     preserve (some _) (Phase.Writing _ _) (Phase.Running _) _ _ m _ = absurd m
     preserve (some _) (Phase.Writing _ _) (Phase.Writing _ _) _ _ m prev =
@@ -130,7 +145,12 @@ mod _ (table : Bytes) (world : Calls) (id created fd : ℕ) where
     ended none a _ r m prev =
         inl (subst (Loss fd) m.0 (disconnected r.0 r.2), rw (m.1, empty_read r, append-nil input) prev)
     ended (some _) (Phase.Reading _) _ _ m _ = absurd (true≢false (sym m.1))
-    ended (some _) (Phase.Running _) _ _ m _ = absurd (true≢false (sym m.1))
+    ended (some _) (Phase.Running _) (Phase.Reading _) _ m _ = absurd m
+    ended (some n) (Phase.Running a) (Phase.Running b) r m prev =
+        inl (dropped fd b.reply.wire a.reply.sent chunk mid after b.reply.sent m.5,
+          ran room chunk block before mid after input (bytes_read r.0.call) false n a b m prev)
+    ended (some _) (Phase.Running _) (Phase.Writing _ none) _ m _ = absurd m
+    ended (some _) (Phase.Running _) (Phase.Writing _ (some _)) _ m _ = absurd (true≢false (sym m.1))
     ended (some _) (Phase.Writing _ _) (Phase.Reading _) _ m _ = absurd m
     ended (some _) (Phase.Writing _ _) (Phase.Running _) _ m _ = absurd m
     ended (some _) (Phase.Writing a _) (Phase.Writing b _) _ m prev =

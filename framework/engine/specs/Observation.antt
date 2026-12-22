@@ -4,7 +4,7 @@ from Rattle.offline.types use server-Phase as Phase, server-Peer as Peer
 from Rattle.offline.specs.Loop use Calls, Sending, Writing, validated
 from Rattle.offline.specs.Isolation use isolated, waiting, Owned
 from Rattle.offline.specs.Retirement use Bound, Settled, settled
-from Rattle.offline.specs.Origin use Rendered, identifies, Initial, keep
+from Rattle.offline.specs.Origin use Backing, identifies, Initial, keep
 from Rattle.offline.specs.Descriptors use Fresh, Open, Accounted, accounted, earlier, during, recipient
 from Rattle.offline.specs.Schedule use Schedule, Visit, room, Exit, Stalled, terminal, visit, queued
 from Rattle.offline.specs.Delivery use Accepted, committed
@@ -22,7 +22,9 @@ from Rattle.law.specs.Endpoint.Input use arrive, quiet
 from Rattle.law.specs.Callable use Terms, Bytes
 from Rattle.offline.specs.Profile use contract, Data
 from Rattle.offline.specs.Fault use Legal
-from Rattle.offline.specs.Resolution use Resolved, Corresponds, resolve_wire, origin, begins, delivered as extends
+from Rattle.offline.specs.Ahead use Sustained, underwritten
+from Rattle.offline.specs.Resolution use Resolved, origin, begins, delivered as extends
+from Rattle.offline.specs.Settled use short_front
 from native.Bool use ltb
 from native.List use length-take_of_le, lengths
 from std.Option use Option, some
@@ -30,10 +32,12 @@ from Rattle.offline.specs.Ownership use lease
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, sym, ◌∙◌, ap, subst
 
-prefix : (p : Phase) (bytes : List ℕ) (k : ℕ) → Writing p bytes k → committed p ≡ take k bytes
-prefix (Phase.Writing _ _) bytes k (same, size) = rw (same, size) refl
-prefix (Phase.Running _) _ _ wrong = absurd wrong
-prefix (Phase.Reading _) _ _ wrong = absurd wrong
+prefix : (table : List ℕ) (id created : ℕ) (p : Phase) (bytes : List ℕ) (k : ℕ) →
+    Writing table id created p bytes k → committed p ≡ take k bytes
+prefix _ _ _ (Phase.Writing _ _) bytes k (same, size) = rw (same, size) refl
+prefix _ _ _ (Phase.Running work) bytes k (_, _, _, _, _, size, same, _) =
+    ap (λ n. take n work.reply.wire) (sym size) ∙ sym same
+prefix _ _ _ (Phase.Reading _) _ _ wrong = absurd wrong
 
 pub record Commit (fd : ℕ) (mid after : Calls) (part : Bytes) : Type 0 where
   pub table : Bytes
@@ -43,7 +47,7 @@ pub record Commit (fd : ℕ) (mid after : Calls) (part : Bytes) : Type 0 where
   pub input : Bytes
   pub response : Bytes
   pub slot : Option ℕ
-  pub source : Initial table mid id created fd input (λ raw room. Rendered table raw id created room response slot)
+  pub source : Initial table mid id created fd input (λ raw room. Backing table raw id created room response slot)
   pub k : ℕ
   pub strict : k < length response
   pub prior : Accounted fd id created mid input (take k response)
@@ -55,27 +59,31 @@ pub record Commit (fd : ℕ) (mid after : Calls) (part : Bytes) : Type 0 where
 
 mod _ {fd : ℕ} {mid after : Calls} {part : Bytes} (w : Commit fd mid after part)
     (model : Terms) where
-  pub legal : Legal model → Corresponds model w.source.5 →
+  pub legal : Legal model → Sustained w.table model w.source.5 →
       let c = contract w.table model in
       let raw = w.source.0 in
       let room = w.source.3 in
       let before = take w.k w.response in
       let o = origin raw room in
-      (r : Resolved c raw w.id room w.response) ×
+      (whole : Bytes) × (take (length w.response) whole ≡ w.response) × (r : Resolved c raw w.id room whole) ×
       (let step = Law c w.id r.fault (ltb 0 room) in
        step new (arrive raw []) [] (serving o []) ×
        step (serving o []) quiet before (serving o before) ×
        ((next : Stage) × step (serving o before) quiet part next))
   legal allowed supplied =
-      let r = resolve_wire w.table model w.valid allowed w.source.5 supplied in
+      let view = underwritten w.table model w.valid allowed w.source.5 supplied in
+      let whole = view.0 in
+      let r = view.1 in
       let size = length-take_of_le w.k w.response (omega only w.strict) in
-      let whole : length (take w.k w.response ++ part) ≡ w.k + w.m =
-          ap length w.together ∙ length-take_of_le (w.k + w.m) w.response
-            (grind only (w.fits, w.strict, lengths)) in
-      (r, ((refl, refl),
-       inl (refl, begins r (take w.k w.response) (rw size w.strict) (rw size refl)),
-       extends r (take w.k w.response) part (rw whole w.together)
-           (rw whole (grind only (w.fits, w.strict, lengths)))))
+      let within : w.k + w.m ≤ length w.response = grind only (w.fits, w.strict, lengths) in
+      let total : length (take w.k w.response ++ part) ≡ w.k + w.m =
+          ap length w.together ∙ length-take_of_le (w.k + w.m) w.response within in
+      (whole, view.3, r, ((refl, refl),
+       inl (refl, begins r (take w.k w.response) (rw size (omega only (w.strict, view.2)))
+         (rw size (short_front whole w.response w.k view.3 (omega only w.strict)))),
+       extends r (take w.k w.response) part
+           (rw total (w.together ∙ short_front whole w.response (w.k + w.m) view.3 within))
+           (rw total (omega only (within, view.2)))))
 
 pub offered : {fd : ℕ} {buf : List ℕ} {mid after : Calls} →
     Sending fd buf mid → Fresh mid →
@@ -83,12 +91,12 @@ pub offered : {fd : ℕ} {buf : List ℕ} {mid after : Calls} →
     Commit fd mid after (bytes_written x.call)
 unfolding replicate
 offered {fd} {buf} {mid} {after} (response, k, chunk, w, size, _, sent) fresh x =
-    let read = w.7.0 in
-    let owned = waiting w.2.1.4 (back read (now fresh)) in
+    let read = w.8.0 in
+    let owned = waiting w.3.1.3 (back read (now fresh)) in
     let received = owned.3.0.0 in
-    let prev : Open fd (some (w.0.id, w.0.created)) w.1 received (take k response) =
-        rw (sym w.3, sym (prefix w.0.phase response k w.4)) owned.3.0.1 in
-    let seen : Accepted fd w.1 after (bytes_read read.call) (bytes_written x.call) = write read x in
+    let prev : Open fd (some (w.1.id, w.1.created)) w.2 received (take k response) =
+        rw (sym w.4, sym (prefix w.0 w.1.id w.1.created w.1.phase response k w.5)) owned.3.0.1 in
+    let seen : Accepted fd w.2 after (bytes_read read.call) (bytes_written x.call) = write read x in
     let advanced = recipient (during seen) prev in
     let rest = drop k response in
     let width = min (length rest) chunk in
@@ -96,12 +104,12 @@ offered {fd} {buf} {mid} {after} (response, k, chunk, w, size, _, sent) fresh x 
     let part : bytes_written x.call ≡ take (min n width) rest =
         ap (λ q. take n (get_or q.sent 0 [])) x.is_call.0
           ∙ ap (take n) sent ∙ take-take n width rest in
-    let source = identifies w.2.1.3 mid w.0.id w.0.created w.0.socket.fd received w.0.phase response k owned.3.0.2 w.4 in
+    let source = identifies w.0 mid w.1.id w.1.created w.1.socket.fd received w.1.phase response k owned.3.0.2 w.5 in
     let prefix = recipient (during (reading read)) prev in
     record {
-      table = w.2.1.3; valid = validated w.2.1.4.1.4;
-      id = w.0.id; created = w.0.created; input = received ++ bytes_read read.call;
-      response = response; slot = lease w.0.phase; source = rw (sym w.3) (keep source.1); k = k; strict = source.0;
+      table = w.0; valid = validated w.3.1.3.1.4;
+      id = w.1.id; created = w.1.created; input = received ++ bytes_read read.call;
+      response = response; slot = lease w.1.phase; source = rw (sym w.4) (keep source.1); k = k; strict = source.0;
       prior = accounted (rw (append-nil (take k response)) at prefix); current = accounted advanced;
       m = min n width; fits = omega; exact = part;
       together = ap (take k response ++◌) part ∙ sym (take-add k (min n width) response)

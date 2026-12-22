@@ -1,5 +1,5 @@
 use core::ops::ControlFlow::{self, Break, Continue};
-use crate::chat::{Decoder, prompt};
+use crate::chat::{Decoder, prompt, settled};
 use crate::json::Request;
 use crate::lookahead::Desk;
 use crate::provider::{Model, State};
@@ -7,6 +7,8 @@ use crate::tables::Tables;
 use crate::response;
 
 ghost { from Rattle.core.types use Break, Continue };
+ghost { from std.Bool use cond };
+ghost { from native.List use drop, take };
 
 #[derive(Drop)]
 pub struct Job {
@@ -16,7 +18,8 @@ pub struct Job {
     decoder: Decoder,
     ghost causal: {
         (0 < prompt_len) × (prompt_len ≤ length tokens) ×
-        (length tokens < prompt_len + request.budget) × (prompt_len + request.budget ≤ specs.context_limit)
+        (length tokens < prompt_len + request.budget) × (prompt_len + request.budget ≤ specs.context_limit) ×
+        specs.First decoder.text request.stop None
     },
 }
 
@@ -27,6 +30,7 @@ impl Job {
     {
         let tokens = prompt(t, request.content.as_bytes())?;
         let prompt_len = tokens.len();
+        let _ = request.stop.as_bytes();
         if prompt_len > crate::binding::CONTEXT_LIMIT || request.budget > crate::binding::CONTEXT_LIMIT - prompt_len {
             return None;
         }
@@ -39,30 +43,94 @@ impl Job {
     }
 
     #[total]
-    pub fn advance(self, model: &Model, desk: &mut Desk, state: &mut State, t: &Tables, id: u64, created: u64)
-        -> ControlFlow<Vec<u8>, Self>
+    pub fn advance(self, model: &Model, desk: &mut Desk, state: &mut State, t: &Tables, id: u64, created: u64,
+        wire: &mut Vec<u8>) -> ControlFlow<(), Self>
+        requires { wire.old ≡ specs.spoken id created self }
         ensures ownership { state.new.slot ≡ state.old.slot }
         ensures progression {
             elim result [
-                | Break wire ↦ specs.Finish t.now.bytes id created self state.new wire
-                | Continue j ↦ specs.More t.now.bytes self state.new j
+                | Break _ ↦ specs.Finish t.now.bytes id created self state.new wire.new
+                | Continue j ↦ specs.More t.now.bytes self state.new j × (wire.new ≡ specs.spoken id created j)
             ]
         }
+        ensures heard {
+            specs.Preserved wire.old wire.new ×
+            elim result [ | Break _ ↦ length wire.old < length wire.new | Continue _ ↦ ⊤ ]
+        }
     {
+        let (speaking, from) = self.mark();
         let Self { mut tokens, prompt_len, request, mut decoder } = self;
         let Some(token) = model.advance(desk, state, &tokens) else {
-            return Break(response::error(500));
+            fail(wire, speaking);
+            return Break(());
         };
         tokens.push(token);
         let count = tokens.len() - prompt_len;
         let last = count == request.budget;
         let Some(stopped) = decoder.step(t, token, request.stop.as_bytes(), last) else {
-            return Break(response::error(500));
+            fail(wire, speaking);
+            return Break(());
         };
-        if last || stopped {
-            return Break(response::success(id, created, request.stream, &decoder.text,
-                prompt_len, count, stopped));
+        let done = last || stopped;
+        if request.stream {
+            let to = reach(&decoder.text, request.stop.len(), done);
+            utter(wire, id, created, speaking, &decoder.text, from, to);
+            if done {
+                response::finish(wire, id, created, stopped);
+                return Break(());
+            }
+        } else if done {
+            *wire = response::success(id, created, &decoder.text, prompt_len, count, stopped);
+            return Break(());
         }
         Continue(Self { tokens, prompt_len, request, decoder })
+    }
+
+    #[total]
+    fn mark(&self) -> (bool, usize)
+        ensures {
+            (result.0 ≡ specs.speaks self.now) ×
+            (result.1 ≡ cond (specs.speaks self.now) (specs.settled self.now.decoder.text (length self.now.request.stop)) 0)
+        }
+    {
+        if self.request.stream && self.tokens.len() > self.prompt_len {
+            (true, settled(&self.decoder.text, self.request.stop.len()))
+        } else {
+            (false, 0)
+        }
+    }
+}
+
+#[total]
+fn reach(text: &[u8], stop: usize, done: bool) -> usize
+    ensures { result ≡ cond done (length text.now) (specs.settled text.now stop) }
+{
+    if done { text.len() } else { settled(text, stop) }
+}
+
+#[total]
+fn utter(wire: &mut Vec<u8>, id: u64, created: u64, speaking: bool, text: &[u8], from: usize, to: usize)
+    requires { (from ≤ to) × (to ≤ length text.now) }
+    ensures {
+        wire.new ≡ specs.frames true (specs.chunk id created) (cond speaking wire.old (specs.opening id created)) false
+            (drop from (take to text.now))
+    }
+{
+    if !speaking {
+        *wire = response::open(id, created);
+    }
+    response::say(wire, id, created, &text[from..to]);
+}
+
+#[total]
+fn fail(wire: &mut Vec<u8>, speaking: bool)
+    ensures {
+        cond speaking (wire.new ≡ specs.breakdown wire.old) (specs.Status 500 wire.new × (wire.new ≡ specs.failure 500))
+    }
+{
+    if speaking {
+        response::interrupt(wire);
+    } else {
+        *wire = response::error(500);
     }
 }
