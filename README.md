@@ -41,6 +41,16 @@ The first command proves and links the worker for that configuration. The second
 | `callable` | The library to load and the settings to pass to it |
 | `drafter` | Optional. A second callable whose guesses are added to a step. Wrong ones are discarded. |
 
+### On another machine
+
+The worker reads its files by the paths in the configuration at build time, so write them as they are on the node. `{root}` stands for this repository and `{assets}` for the tokenizer files, both where the build runs. A node needs Linux on x86-64-v3 with glibc and:
+
+* `offline.verdict`, `tokens.bin`, `callable.conf` and `case` from the build, in one directory
+* `serve` and the configuration
+* the callable's library and whatever it uses, such as the [torch](callables/torch) or [vllm](callables/vllm) files, Python packages and weights
+
+Run `build/callables/check` on the node first. It tests the callable with the hardware and data type you will serve with. The worker listens on 127.0.0.1, so put a proxy or a tunnel in front of it.
+
 The [lookahead](library/lookahead.rt) asks the callable for the next tokens of every live request in one step. A plan decides which requests take part, in which of the callable's modes and how far ahead. [EVOLVE selects it](#evolve-integration). It can choose anything: an answer is used only for exactly the tokens it was computed from.
 
 One worker owns an immutable model binding. Multiple workers can serve simultaneously on distinct endpoints. [Product](framework/law/specs/Product.antt) proves the rule for independent deployments indexed by any type. Shared resources require their joint obligations to be met. [The chat profile](CONTRACT.md#deterministic-chat-profile) defines marker handling, normalization, thinking channels, stopping and usage, including a budget exhausted before any visible answer.
