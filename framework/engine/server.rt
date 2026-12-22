@@ -18,7 +18,7 @@ struct Reply {
 struct Active {
     job: Job,
     state: State,
-    ghost aligned: { specs.Aligned state job.tokens job.cursor },
+    reply: Reply,
 }
 
 #[derive(Drop)]
@@ -40,6 +40,7 @@ struct Peer {
     created: u64,
     socket: Socket,
     phase: Phase,
+    ghost voice: { specs.Voiced id created phase },
 }
 
 #[derive(Drop)]
@@ -102,6 +103,7 @@ impl Engine {
         requires { elim job [ Some j ↦ specs.Staged self.old.tables.bytes j | None ↦ ⊤ ] }
         ensures choice { specs.Decision job (length self.old.available) result }
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
+        ensures voice { (id created : ℕ) → specs.Voiced id created result }
         ensures ownership {
             (f : ℕ → ℕ) → specs.pool f self.new.available + specs.weight f result ≡ specs.pool f self.old.available
         }
@@ -109,7 +111,7 @@ impl Engine {
         let Some(work) = job else { return writing(response::error(400), None); };
         let Some(state) = self.available.pop() else { return writing(response::error(429), None); };
         self.desk.begin(state.line(), work.tokens());
-        Phase::Running(Active { job: work, state })
+        Phase::Running(Active { job: work, state, reply: Reply { wire: Vec::new(), sent: 0 } })
     }
 
     #[total]
@@ -123,6 +125,7 @@ impl Engine {
     fn ingest(&mut self, bytes: Vec<u8>) -> Phase
         ensures { (n : ℕ) → specs.Input self.old.tables.bytes bytes (length self.old.available) n result }
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
+        ensures voice { (id created : ℕ) → specs.Voiced id created result }
         ensures ownership {
             (f : ℕ → ℕ) → specs.pool f self.new.available + specs.weight f result ≡ specs.pool f self.old.available
         }
@@ -137,6 +140,34 @@ impl Engine {
         }
     }
 
+    fn run(&mut self, id: u64, created: u64, socket: &Socket, work: Active, chunk: usize) -> (Phase, bool)
+        requires { (0 < chunk) × (work.reply.wire ≡ specs.spoken id created work.job) }
+        ensures constant {
+            (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) × (self.new.available ≡ self.old.available)
+        }
+        ensures voice { specs.Voiced id created result.0 }
+        ensures held { specs.lease result.0 ≡ Some work.state.slot.1 }
+        requires io { specs.Placed self.old.tables.bytes socket.now.fd id created chunk work io.old }
+        always io { specs.Own specs.Permitted io.log }
+        ensures io { specs.Ran self.old.tables.bytes id created socket.now.fd chunk work result.0 io.old io.new result.1 }
+    {
+        let Active { job, mut state, reply } = work;
+        let Reply { mut wire, mut sent } = reply;
+        let next = match job.advance(&self.model, &mut self.desk, &mut state, &self.tables, id, created, &mut wire) {
+            Break(()) => {
+                self.desk.end(state.line());
+                return (Phase::Writing(Reply { wire, sent }, Some(state)), true);
+            }
+            Continue(next) => next,
+        };
+        if sent == wire.len() {
+            return (Phase::Running(Active { job: next, state, reply: Reply { wire, sent } }), true);
+        }
+        let more = socket.flush(&wire, &mut sent, chunk);
+        let open = more || sent == wire.len();
+        (Phase::Running(Active { job: next, state, reply: Reply { wire, sent } }), open)
+    }
+
     fn tick(&mut self, mut peer: Peer, chunk: usize) -> (Peer, bool)
         requires { 0 < chunk }
         ensures route { specs.Route peer result.0 }
@@ -148,7 +179,7 @@ impl Engine {
             (slot : ℕ) → specs.lease peer.phase ≡ Some slot →
                 (specs.lease result.0.phase ≡ Some slot) × (self.new.available ≡ self.old.available)
         }
-        requires io { specs.Head peer chunk io.old }
+        requires io { specs.Head self.old.tables.bytes peer chunk io.old }
         always io { specs.Own specs.Permitted io.log }
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
         ensures io {
@@ -168,14 +199,10 @@ impl Engine {
                     self.ingest(bytes)
                 }
             }
-            Phase::Running(Active { job, mut state }) => {
-                match job.advance(&self.model, &mut self.desk, &mut state, &self.tables, peer.id, peer.created) {
-                    Break(wire) => {
-                        self.desk.end(state.line());
-                        writing(wire, Some(state))
-                    }
-                    Continue(next) => Phase::Running(Active { job: next, state }),
-                }
+            Phase::Running(work) => {
+                let (next, open) = self.run(peer.id, peer.created, &peer.socket, work, chunk);
+                keep = open;
+                next
             }
             Phase::Writing(mut reply, state) => {
                 keep = peer.socket.flush(&reply.wire, &mut reply.sent, chunk);
@@ -210,7 +237,7 @@ impl Engine {
         ensures count { length peers.new ≤ length peers.old }
         ensures constant { (self.new.model ≡ self.old.model) × (self.new.tables ≡ self.old.tables) }
         ensures capacity { specs.Conserved self.new.available peers.new }
-        requires io { specs.Pending peers.old chunk io.old }
+        requires io { specs.Pending self.old.tables.bytes peers.old chunk io.old }
         always io { specs.Own specs.Permitted io.log }
         ensures io { specs.Dispatch self.old.tables.bytes chunk peers.old io.old peers.new io.new }
     {

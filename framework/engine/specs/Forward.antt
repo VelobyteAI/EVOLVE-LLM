@@ -4,24 +4,24 @@ from Rattle.law.specs.Chat use Request
 from Rattle.law.specs.Endpoint use Generated as Prefix
 from Rattle.law.specs.Endpoint.Generated use begin, more
 from Rattle.offline.types use generate-Job as Job, provider-State as State
-from Rattle.offline.specs.Generation use More, Called, count
+from Rattle.offline.specs.Generation use More, Called, count, cursor
 from Rattle.offline.specs.Profile use parse, Data, request, contract, accepted
 from Rattle.offline.specs.Detokenize use Display, decoded
 from Rattle.offline.specs.Detokenize.Display use empty, add
 from Rattle.offline.specs.Origin use Generated
 from Rattle.offline.specs.Origin.Generated use start, advance
+from Rattle.offline.specs.Decode use IsUtf8
 from Rattle.offline.specs.Range use Valid, valid-append, valid-get, prompt-valid
-from Prim.Native.Nat use ℕ, max, ◌+◌, ◌<◌, ◌≤◌
-from native.Bool use eqb, leb
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
 from native.List use length, lengths, take
 from std.Bool use Bool, true, false
 from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
-from std.Logic use inl, inr
 from std.Option use none, some
 from std.Path use ◌≡◌, sym, subst, ap, ◌∙◌, refl
 
 abbrev pub Agrees : Terms → State → Type 0
-Agrees m s = s.sample.1 ≡ true → s.outcome.1 < vocabulary → s.outcome.1 ≡ m.next [] s.seen.1
+Agrees m s = s.outcome.1 < vocabulary → s.outcome.1 ≡ m.next [] s.seen.1
 
 abbrev pub Supplied : (m : Terms) {table raw : Bytes} {slot : ℕ} {job : Job} → Generated table raw slot job → Type 0
 Supplied _ (start _) = Unit {0}
@@ -37,9 +37,9 @@ mod _ (table : Bytes) (model : Terms) (raw : Bytes) where
     pub budget : job.request.budget ≡ q.budget
     pub stream : job.request.stream ≡ q.stream
     pub stop : job.request.stop ≡ q.stop
+    pub word : IsUtf8 q.stop
     pub plain : q.choice ≡ []
     pub sequence : job.tokens ≡ q.prompt ++ samples
-    pub shape : length job.tokens ≡ max job.prompt_len (job.cursor + 1)
     pub left : length samples < q.budget
     pub chosen : Prefix (contract table model) q samples
     pub shown : Display table q samples job.decoder.pending job.decoder.text job.decoder.concealed
@@ -49,53 +49,40 @@ mod _ (table : Bytes) (model : Terms) (raw : Bytes) where
     number = grind only (lengths, h.prompt, h.sequence)
 
     pub submitted : {s : State} → Called job s →
-        (s.width.1 ≡ job.cursor + 1) × (s.seen.1 ≡ job.tokens)
-    submitted call = call.3 (valid-get job.tokens job.cursor 0 h.typed call.1)
+        (s.width.1 ≡ length job.tokens) × (s.seen.1 ≡ job.tokens)
+    submitted call = call.2 (valid-get job.tokens (cursor job) 0 h.typed (omega only call.0))
 
-    pub prediction : {s : State} → Called job s → Agrees model s → job.prompt_len ≤ job.cursor + 1 →
+    pub prediction : {s : State} → Called job s → Agrees model s →
         s.outcome.1 < vocabulary → s.outcome.1 ≡ model.next h.q.choice (h.q.prompt ++ h.samples)
-    prediction {s} call law sample fits = law (grind only (call.0, sample)) fits ∙
+    prediction {s} call law fits = law fits ∙
         ap (model.next []) ((submitted {s = s} call).1 ∙ h.sequence) ∙
         ap (λ k. model.next k (h.q.prompt ++ h.samples)) (sym h.plain)
 
   mod _ {old next : Job} {state : State} (h : Cursor old) (step : More table old state next) where
-    prefill : next.cursor < old.prompt_len → next.tokens ≡ old.tokens → next.decoder ≡ old.decoder → Cursor next
-    prefill early same keep = record {
-      q = h.q; samples = h.samples; parsed = h.parsed; typed = rw same h.typed;
-      prompt = step.3 ∙ h.prompt;
-      budget = rw step.2 h.budget; stream = rw step.2 h.stream; stop = rw step.2 h.stop;
-      shape = grind only (h.shape, step.0, step.3, same, early);
-      plain = h.plain; sequence = same ∙ h.sequence; left = h.left; chosen = h.chosen; shown = rw keep h.shown
-    }
-
     pub advance_one : Agrees model state → Cursor next
-    advance_one law = elim step.7 [
-      | inl pre ↦ prefill pre.0 pre.1 pre.2
-      | inr generated ↦
-          let y = state.outcome.1 in
-          let zs = h.samples ++ [ y ] in
-          let left : length zs < h.q.budget = grind only (lengths, generated.2, number h, h.budget) in
-          let predicted = prediction h {s = state} step.5 law (omega only (generated.0, step.0)) step.6 in
-          let last : eqb (length zs) h.q.budget ≡ false = grind only left in
-          let cut = decoded table h.q h.samples old.decoder.pending old.decoder.text y
-              next.decoder.pending next.decoder.text false {prev = old.decoder.concealed} {next = next.decoder.concealed}
-              h.shown (omega only left)
-              (rw (sym h.stop, last) generated.3) in
-          let same : zs ≡ h.samples ++ [ model.next h.q.choice (h.q.prompt ++ h.samples) ] =
-              ap (λ t. h.samples ++ [ t ]) predicted in
-          record {
-            q = h.q; samples = zs; parsed = h.parsed;
-            typed = rw generated.1 (valid-append old.tokens [ y ] h.typed (step.6, tt));
-            prompt = step.3 ∙ h.prompt;
-            budget = rw step.2 h.budget; stream = rw step.2 h.stream; stop = rw step.2 h.stop;
-            shape = grind only (h.shape, step.0, step.3, generated.0, generated.1, lengths);
-            plain = h.plain;
-            sequence = generated.1 ∙ ap (◌++ [ y ]) h.sequence ∙ append_assoc h.q.prompt h.samples [ y ];
-            left = left;
-            chosen = rw same (more h.chosen (rw same at cut.0));
-            shown = add h.shown left (rw (sym h.stop) generated.3)
-          }
-    ]
+    advance_one law =
+        let y = state.outcome.1 in
+        let zs = h.samples ++ [ y ] in
+        let left : length zs < h.q.budget = grind only (lengths, step.6, number h, h.budget) in
+        let predicted = prediction h {s = state} step.2 law step.3 in
+        let last : eqb (length zs) h.q.budget ≡ false = grind only left in
+        let cut = decoded table h.q h.samples old.decoder.pending old.decoder.text y
+            next.decoder.pending next.decoder.text false {prev = old.decoder.concealed} {next = next.decoder.concealed}
+            h.shown (omega only left)
+            (rw (sym h.stop, last) step.7) in
+        let same : zs ≡ h.samples ++ [ model.next h.q.choice (h.q.prompt ++ h.samples) ] =
+            ap (λ t. h.samples ++ [ t ]) predicted in
+        record {
+          q = h.q; samples = zs; parsed = h.parsed;
+          typed = rw step.4 (valid-append old.tokens [ y ] h.typed (step.3, tt));
+          prompt = step.1 ∙ h.prompt;
+          budget = rw step.0 h.budget; stream = rw step.0 h.stream; stop = rw step.0 h.stop; word = h.word;
+          plain = h.plain;
+          sequence = step.4 ∙ ap (◌++ [ y ]) h.sequence ∙ append_assoc h.q.prompt h.samples [ y ];
+          left = left;
+          chosen = rw same (more h.chosen (rw same at cut.0));
+          shown = add h.shown left (rw (sym h.stop) step.7)
+        }
 
   pub forward : (tables : Data table) {slot : ℕ} {job : Job} (history : Generated table raw slot job) →
       Supplied model history → Cursor job
@@ -104,9 +91,8 @@ mod _ (table : Bytes) (model : Terms) (raw : Bytes) where
       record {
         q = request job.request job.tokens; samples = []; parsed = accepted tables admission;
         typed = prompt-valid tables.symbols tables.merges stage.1;
-        prompt = stage.0.1; budget = refl; stream = refl; stop = refl; plain = refl; sequence = sym (append-nil job.tokens);
-        shape = grind only (stage.0.0, stage.0.1, stage.0.4);
-        left = stage.0.5; chosen = begin; shown = rw (stage.0.2, stage.0.3, stage.0.8) empty
+        prompt = stage.0.0; budget = refl; stream = refl; stop = refl; word = stage.0.8; plain = refl; sequence = sym (append-nil job.tokens);
+        left = stage.0.4; chosen = begin; shown = rw (stage.0.1, stage.0.2, stage.0.7) empty
       }
   forward tables (advance {state = s} prev step _) laws =
       advance_one {state = s} (forward tables prev laws.0) step laws.1

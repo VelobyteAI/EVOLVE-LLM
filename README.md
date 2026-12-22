@@ -20,7 +20,7 @@ jq -nc --arg content "$PROMPT" '{
     "http://127.0.0.1:${PORT:?}/v1/chat/completions"
 ```
 
-Set `stream` to false for one JSON object with usage. Streaming renders the answer before sending any bytes, so it can return an HTTP error on a failed inference. It then sends a role event, one content delta per Unicode scalar, a finish event and a single `[DONE]`. This profile makes no first-token latency promise. The configuration fixes the limits. A fresh connection starts a new request.
+Set `stream` to false for one JSON object with usage. A stream starts with the first token: a role event, then one content delta per Unicode scalar as the text is settled, a finish event and a single `[DONE]`. With `stop`, the worker holds back the last bytes that could still begin that text. If inference fails before the first token, the answer is an HTTP error. After that the stream ends with an error event and no `[DONE]`. Writes never block. What a slow client has not taken waits in memory, up to the size of its reply. This profile makes no first-token latency promise. The configuration fixes the limits. A fresh connection starts a new request.
 
 ## Run it
 

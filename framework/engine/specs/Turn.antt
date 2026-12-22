@@ -17,6 +17,8 @@ from Rattle.offline.specs.Origin.Rendered use rejected, full, computed
 from Rattle.offline.specs.Ownership use lease
 from Rattle.offline.specs.Profile use contract, parse, Data, accepted, rejected as invalid
 from Rattle.offline.specs.Projection use pending
+from Rattle.offline.specs.Ahead use continuation
+from Rattle.offline.specs.Settled use short_front
 from Rattle.offline.specs.Resolution use Resolved, Corresponds, resolve_wire, refused, occupied, origin, begins
 from Rattle.offline.specs.Service use Move
 from native.Bool use ltb
@@ -58,7 +60,7 @@ mod _ (table : Bytes) (model : Terms) where
   abbrev pub Fits : ℕ → Phase → Account → Type 0
   Fits _ (Phase.Reading _) a = (a.phase ≡ fresh) × (a.fault ≡ healthy)
   Fits _ (Phase.Running work) a = (raw : Bytes) × (room : ℕ) × (a.origin ≡ origin raw room) ×
-      (a.phase ≡ serving a.origin []) × (a.fault ≡ healthy) × 0 < room ×
+      (a.phase ≡ serving a.origin (take work.reply.sent work.reply.wire)) × (a.fault ≡ healthy) × 0 < room ×
       (slot : ℕ) × (slot ≡ work.state.slot.1) × (g : Generated table raw slot work.job) × Supplied model g
   Fits id (Phase.Writing reply _) a = (raw : Bytes) × (room : ℕ) × (a.origin ≡ origin raw room) ×
       (a.phase ≡ serving a.origin (take reply.sent reply.wire)) × reply.sent < length reply.wire ×
@@ -82,7 +84,7 @@ mod _ (table : Bytes) (model : Terms) where
       ((raw : Bytes) × (input ≡ arrive raw []) × (old.phase ≡ fresh) × (now.origin ≡ origin raw room) ×
        (now.phase ≡ serving (origin raw room) []) × (now.fault ≡ healthy) × (lease a ≡ none) × Admits room raw b keep) ⊎
       (((raw seed : Bytes) → input ≡ arrive raw seed → ⊥) × (lease b ≡ lease a) × (now.origin ≡ old.origin) ×
-       ((now.fault ≡ old.fault) ⊎ (old.phase ≡ serving old.origin [])))
+       ((now.fault ≡ old.fault) ⊎ ((sent : Bytes) × (old.phase ≡ serving old.origin sent))))
 
   pub record Report (id room : ℕ) (a b : Phase) (keep : Bool) (old : Account) : Type 0 where
     pub input : Input
@@ -141,16 +143,17 @@ mod _ (table : Bytes) (model : Terms) where
         let raw = seen ++ take n block in
         let ok = m.2.1 in
         let parsed = accepted tables ok in
-        let preview = pending table model raw id 0 room _ m.2.0 parsed in
+        let preview = pending table model {job = work.job} tables ok id 0 room m.2.0 in
         let start_with = subst (λ f. Begins (contract table model) id f (origin raw room) []) preview.2
             (begins preview.1 [] preview.1.nonempty refl) in
+        let hushed : committed (Phase.Running work) ≡ [] = rw (m.2.2, m.2.3) refl in
         record {
           input = arrive raw []; sent = [];
           now = record { phase = serving (origin raw room) []; fault = healthy; origin = origin raw room };
           law = rw fits.0 (refl, refl); alive = still id healthy (origin raw room) [] start_with;
           blamed = λ _ bad. absurd (true≢false (sym bad));
-          fits = λ _. (raw, room, refl, refl, refl, m.2.0, work.state.slot.1, refl, start ok, tt);
-          closes = λ stop. absurd (true≢false (sym m.1 ∙ stop)); bytes = refl;
+          fits = λ _. (raw, room, refl, ap (serving (origin raw room)) (sym hushed), refl, m.2.0, work.state.slot.1, refl, start ok, tt);
+          closes = λ stop. absurd (true≢false (sym m.1 ∙ stop)); bytes = sym hushed;
           enters = inl (raw, refl, fits.0, refl, refl, refl, refl, inl (_, parsed, m.2.0, _, refl, m.1))
         }
     report (some n) (Phase.Reading seen) (Phase.Writing reply none) keep m _ fits _ _ =
@@ -174,35 +177,73 @@ mod _ (table : Bytes) (model : Terms) where
           enters = inl (raw, refl, fits.0, refl, refl, refl, refl, inr (why.2, refl))
         }
     report (some _) (Phase.Reading _) (Phase.Writing _ (some _)) _ m _ _ _ _ = absurd m.2
-    report (some _) (Phase.Running _) (Phase.Reading _) _ m _ _ _ _ = absurd m.2
+    report (some _) (Phase.Running _) (Phase.Reading _) _ m _ _ _ _ = absurd m
     report (some _) (Phase.Running a) (Phase.Running b) keep m honest fits alive blamed =
-        let slot = some_inj.0 m.3 ∙ sym fits.7 in
-        let more = alive old.origin [] fits.3 in
-        record {
-          input = quiet; sent = []; now = old; law = rw fits.3 (inl (refl, more.1)); alive = alive; blamed = blamed;
-          fits = λ _. (fits.0, fits.1, fits.2, fits.3, fits.4, fits.5, fits.6, sym slot,
-              advance {state = b.state} fits.8 m.2 slot, (fits.9, honest.0));
-          closes = λ stop. absurd (true≢false (sym m.1 ∙ stop)); bytes = refl;
-          enters = inr ((λ raw seed eq. grind only eq), m.3, refl, inl refl)
-        }
-    report (some _) (Phase.Running _) (Phase.Writing _ none) _ m _ _ _ _ = absurd m.2
+        let wire = b.reply.wire in
+        elim m.5 [
+          | inl idle ↦ goes_on (omega only (idle.0, idle.1)) idle.3 []
+              (append-nil _ ∙ sym m.3 ∙ ap (λ n. take n wire) (sym idle.1))
+          | inr (short, more, (none, _, (next, stop)), within, keeps) ↦
+              loss id room (Phase.Running a) (Phase.Running b) keep old fits blamed
+                (grind only (short, next, stop, keeps)) (ap some m.1) (sym m.3 ∙ ap (λ n. take n wire) (sym next))
+          | inr (short, more, (some k, _, (next, go)), within, keeps) ↦
+              goes_on within (grind only (within, go, keeps)) (take k (drop a.reply.sent wire))
+                (ap (◌++ take k (drop a.reply.sent wire)) (sym m.3) ∙ sym (take-add a.reply.sent k wire) ∙
+                  ap (λ n. take n wire) (sym next))
+        ]
+      where
+        goes_on : b.reply.sent ≤ length b.reply.wire → keep ≡ true → (part : Bytes) →
+            take a.reply.sent a.reply.wire ++ part ≡ take b.reply.sent b.reply.wire →
+            Report id room (Phase.Running a) (Phase.Running b) keep old
+        goes_on within go part total =
+            let raw = fits.0 in
+            let wire = b.reply.wire in
+            let slot : b.state.slot.1 ≡ fits.6 = m.1 ∙ sym fits.7 in
+            let made = advance {state = b.state} fits.8 m.0 slot in
+            let view = continuation table model (forward table model raw tables made (fits.9, honest.0)) id created
+                fits.1 fits.5 in
+            let whole : take (length wire) view.0 ≡ wire = rw (sym m.2) at view.4 in
+            let long : length wire < length view.0 = rw (sym m.2) at view.3 in
+            let size = length-take_of_le b.reply.sent wire within in
+            let begun : Begins (contract table model) id healthy (origin raw fits.1) (take b.reply.sent wire) =
+                subst (λ f. Begins (contract table model) id f (origin raw fits.1) (take b.reply.sent wire)) view.2
+                  (begins view.1 (take b.reply.sent wire) (rw size (omega only (within, long)))
+                    (rw size (short_front view.0 wire b.reply.sent whole within))) in
+            record {
+              input = quiet; sent = part;
+              now = record { phase = serving (origin raw fits.1) (take b.reply.sent wire); fault = healthy;
+                  origin = origin raw fits.1 };
+              law = rw (fits.3, fits.2, total) (inl (refl, begun));
+              alive = still id healthy (origin raw fits.1) (take b.reply.sent wire) begun;
+              blamed = λ _ bad. absurd (true≢false (sym bad));
+              fits = λ _. (raw, fits.1, refl, refl, refl, fits.5, fits.6, sym slot, made, (fits.9, honest.0));
+              closes = λ stop. absurd (true≢false (sym go ∙ stop)); bytes = total;
+              enters = inr ((λ raw seed eq. grind only eq), ap some m.1, sym fits.2, inl (sym fits.4))
+            }
+    report (some _) (Phase.Running _) (Phase.Writing _ none) _ m _ _ _ _ = absurd m
     report (some _) (Phase.Running a) (Phase.Writing reply (some state)) keep m honest fits _ _ =
         let raw = fits.0 in
-        let slot : fits.6 ≡ state.slot.1 = fits.7 ∙ sym (some_inj.0 m.3) in
+        let slot : fits.6 ≡ state.slot.1 = fits.7 ∙ sym m.3 in
         let made = subst (λ s. (g : Generated table raw s a.job) × Supplied model g) slot (fits.8, fits.9) in
         let z : Rendered table raw id created fits.1 reply.wire (some state.slot.1) =
-            computed {job = a.job} {state = state} fits.5 made.0 m.2.1 in
+            computed {job = a.job} {state = state} fits.5 made.0 m.2 in
         let r = resolve_wire table model tables valid z (made.1, honest.0, honest.1) in
         let here : ltb 0 fits.1 ≡ true = grind only fits.5 in
+        let same : take a.reply.sent a.reply.wire ≡ take reply.sent reply.wire =
+            sym m.5 ∙ ap (λ n. take n reply.wire) (sym m.4) in
+        let size = length-take_of_le reply.sent reply.wire (omega only m.6) in
+        let begun = begins r (take reply.sent reply.wire) (rw size m.6) (rw size refl) in
         record {
           input = quiet; sent = [];
-          now = record { phase = serving (origin raw fits.1) []; fault = r.fault; origin = origin raw fits.1 };
-          law = rw (fits.3, fits.2) (inl (refl, begins r [] r.nonempty refl));
-          alive = still id r.fault (origin raw fits.1) [] (begins r [] r.nonempty refl);
+          now = record { phase = serving (origin raw fits.1) (take reply.sent reply.wire); fault = r.fault;
+              origin = origin raw fits.1 };
+          law = rw (fits.3, fits.2, append-nil (take a.reply.sent a.reply.wire), same) (inl (refl, begun));
+          alive = still id r.fault (origin raw fits.1) (take reply.sent reply.wire) begun;
           blamed = λ k bad. (here, refl, r.reported k bad);
-          fits = λ _. (raw, fits.1, refl, rw m.2.0 refl, rw m.2.0 r.nonempty, r, refl);
-          closes = λ stop. absurd (true≢false (sym m.1 ∙ stop)); bytes = rw m.2.0 refl;
-          enters = inr ((λ raw seed eq. grind only eq), m.3, sym fits.2, inr fits.3)
+          fits = λ _. (raw, fits.1, refl, refl, m.6, r, refl);
+          closes = λ stop. absurd (true≢false (sym m.1 ∙ stop)); bytes = append-nil _ ∙ same;
+          enters = inr ((λ raw seed eq. grind only eq), ap some m.3, sym fits.2,
+              inr (take a.reply.sent a.reply.wire, fits.3))
         }
     report (some _) (Phase.Writing _ _) (Phase.Reading _) _ m _ _ _ _ = absurd m
     report (some _) (Phase.Writing _ _) (Phase.Running _) _ m _ _ _ _ = absurd m

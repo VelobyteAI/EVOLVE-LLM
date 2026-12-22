@@ -3,7 +3,7 @@ from native.Bool use eqb, leb, ltb
 from native.List use drop, length, length-drop, take, take-append-drop, take-append_of_le,
     take-length, take_of_length-le, take-take
 from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌, ◌++◌
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
@@ -11,7 +11,7 @@ from Rattle.core.specs.Text.Str use is_utf8
 pub from Rattle.core.specs.Text.Utf8 use IsUtf8
 from Rattle.core.specs.Text.Utf8 use IsScalar, encode
 from Rattle.core.specs.Text.Utf8Error use IsError, IsErrorLen, BeginsCharacter
-from Rattle.core.specs.Lemmas.Text.Utf8 use utf8_append, utf8_encode
+from Rattle.core.specs.Lemmas.Text.Utf8 use utf8_append, utf8_empty, utf8_encode
 from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
 from Rattle.core.specs.Traits.Cmp use text_eq
 from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
@@ -19,6 +19,12 @@ from Rattle.offline.specs.Bounded use bounded, hit, max_at, maximum
 
 abbrev pub Bytes : Type 0
 Bytes = List ℕ
+
+abbrev pub Grows : Bytes → Bytes → Type 0
+Grows prior text = (tail : Bytes) × (text ≡ prior ++ tail)
+
+pub longer : {a b c : Bytes} → Grows a b → Grows b c → Grows a c
+longer {a} (x, first) (y, second) = (x ++ y, second ∙ ap (◌++ y) first ∙ append_assoc a x y)
 
 abbrev pub replacement : Bytes
 replacement = [ 239, 191, 189 ]
@@ -156,3 +162,40 @@ reads _ _ _ _ _ (hold {rest} {n} prev err) =
 reads _ _ _ _ _ (flush {rest} {n} prev err) =
     let pos = position rest n none err in
     (consume true prev).2 ∙ rw (pos.0, pos.1, (possible (drop n rest)).1 err.2) refl
+
+abbrev Whole : Bytes → Bytes × Bytes → Type 0
+Whole prior result = IsUtf8 result.1 × Grows prior result.1
+
+choose : (prior : Bytes) (b : Bool) (c : Bool) → c ≡ b → (x y : Bytes × Bytes) →
+    (c ≡ true → Whole prior x) → Whole prior y → Whole prior (cond c x y)
+choose prior true c eq x y f _ = subst (λ b. Whole prior (cond b x y)) (sym eq) (f eq)
+choose prior false c eq x y _ g = subst (λ b. Whole prior (cond b x y)) (sym eq) g
+
+whole : (fuel : ℕ) (rest text : Bytes) (last : Bool) → IsUtf8 text → Whole text (go fuel rest text last)
+unfolding go
+whole zero rest text _ ok = (ok, ([], sym (append-nil text)))
+whole (suc fuel) rest text last ok =
+    let n = longest rest in
+    let prefix = text ++ take n rest in
+    let good : IsUtf8 (take n rest) =
+        test_out _ (hit (λ i. is_utf8 (take i rest)) (length rest) 0 omega (test_in utf8_empty)) in
+    let one : IsUtf8 prefix = utf8_append ok good in
+    let two : IsUtf8 (prefix ++ replacement) = utf8_append one scalar in
+    let first : Grows text prefix = (take n rest, refl) in
+    let second : Grows prefix (prefix ++ replacement) = (replacement, refl) in
+    let grow : Grows text (prefix ++ replacement) = longer first second in
+    let later = whole fuel (drop (n + width (drop n rest)) rest) (prefix ++ replacement) last two in
+    choose text (is_utf8 rest) (is_utf8 rest) refl _ _ (λ all_good. (utf8_append ok (test_out rest all_good), (rest, refl)))
+      (choose text (begins (drop n rest)) (begins (drop n rest)) refl _ _
+        (λ _. choose text last last refl _ _ (λ _. (two, grow)) (one, first))
+        (later.0, longer grow later.1))
+
+pub grown : (input prior : Bytes) (last : Bool) → IsUtf8 prior →
+    IsUtf8 (decode input prior last).1 × Grows prior (decode input prior last).1
+unfolding decode
+grown input prior last ok = whole (suc (length input)) input prior last ok
+
+pub follows : {input prior rest text : Bytes} {last : Bool} → Decoded input prior last rest text → IsUtf8 prior →
+    Grows prior text
+follows {input} {prior} {rest} {text} {last} done ok =
+    subst (λ r. Grows prior r.1) (reads input prior last rest text done) (grown input prior last ok).1

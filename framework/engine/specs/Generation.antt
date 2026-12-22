@@ -8,13 +8,14 @@ from Rattle.offline.types use generate-Job as Job, provider-State as State
 from Rattle.offline.specs.Output use Step
 from Rattle.offline.specs.Tokens use Readable
 from Rattle.offline.specs.Decode use Bytes, IsUtf8
-from Rattle.offline.specs.Render use completion, failure
+from Rattle.offline.specs.Render use completion, content, failure, interrupted
+from Rattle.offline.specs.Settled use settled
 from Rattle.offline.specs.Wire use Status
 from native.List use length, take
-from native.Bool use eqb, leb
-from std.Path use ◌≡◌
+from native.Bool use eqb, ltb
+from std.Path use ◌≡◌, refl
 from std.List use [], ◌∷◌, ◌++◌
-from std.Bool use Bool, true, false
+from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.Option use Option, none, some
 from std.Logic use ◌⊎◌
 
@@ -22,36 +23,50 @@ abbrev pub count : Job → ℕ
 count job = length job.tokens + 1 - job.prompt_len
 
 abbrev pub Prepared : Job → Type 0
-Prepared job = (job.cursor ≡ 0) × (job.prompt_len ≡ length job.tokens) ×
+Prepared job = (job.prompt_len ≡ length job.tokens) ×
     (job.decoder.pending ≡ []) × (job.decoder.text ≡ []) × (0 < job.prompt_len) ×
     (0 < job.request.budget) × (job.request.budget ≤ output_limit) × (job.prompt_len + job.request.budget ≤ context_limit) ×
-    (job.decoder.concealed ≡ concealed)
+    (job.decoder.concealed ≡ concealed) × IsUtf8 job.request.stop
+
+abbrev pub cursor : Job → ℕ
+cursor job = length job.tokens - 1
+
+abbrev pub speaks : Job → Bool
+speaks job = job.request.stream && ltb job.prompt_len (length job.tokens)
+
+abbrev pub uttered : Job → Bytes
+uttered job = take (settled job.decoder.text (length job.request.stop)) job.decoder.text
+
+unfoldable pub spoken : ℕ → ℕ → Job → Bytes
+spoken id created job = cond (speaks job) (content id created (uttered job)) []
+
+pub voiced : (id created : ℕ) (job : Job) → speaks job ≡ true → spoken id created job ≡ content id created (uttered job)
+unfolding spoken
+voiced _ _ _ on = rw on refl
+
+pub silent : (id created : ℕ) (job : Job) → speaks job ≡ false → spoken id created job ≡ []
+unfolding spoken
+silent _ _ _ off = rw off refl
 
 abbrev pub Called : Job → State → Type 0
 Called job state =
-    (state.sample.1 ≡ leb job.prompt_len (job.cursor + 1)) ×
-    (job.cursor < length job.tokens) × (job.cursor < context_limit) ×
-    (input_token job.tokens job.cursor < vocabulary →
-        (state.width.1 ≡ job.cursor + 1) × (state.seen.1 ≡ job.tokens)) ×
+    (0 < length job.tokens) × (length job.tokens ≤ context_limit) ×
+    (input_token job.tokens (cursor job) < vocabulary →
+        (state.width.1 ≡ length job.tokens) × (state.seen.1 ≡ job.tokens)) ×
     ((state.outcome.1 ≡ 4294967295) ⊎ (state.outcome.1 < vocabulary))
 
 abbrev pub More : Bytes → Job → State → Job → Type 0
 More table old state next =
-    (next.cursor ≡ old.cursor + 1) × (next.cursor ≤ context_limit) ×
-    (next.request ≡ old.request) × (next.prompt_len ≡ old.prompt_len) ×
-    (take next.cursor next.tokens ≡ take next.cursor old.tokens) × Called old state ×
-    (state.outcome.1 < vocabulary) ×
-    (((next.cursor < old.prompt_len) × (next.tokens ≡ old.tokens) × (next.decoder ≡ old.decoder)) ⊎
-     (old.prompt_len ≤ next.cursor × (next.tokens ≡ old.tokens ++ [ state.outcome.1 ]) ×
-      count old < old.request.budget ×
-      Step table state.outcome.1 old.request.stop false old.decoder.pending old.decoder.text
-          next.decoder.pending next.decoder.text old.decoder.concealed next.decoder.concealed (some false)))
+    (next.request ≡ old.request) × (next.prompt_len ≡ old.prompt_len) × Called old state ×
+    (state.outcome.1 < vocabulary) × (next.tokens ≡ old.tokens ++ [ state.outcome.1 ]) ×
+    (length next.tokens ≤ context_limit) × (count old < old.request.budget) ×
+    Step table state.outcome.1 old.request.stop false old.decoder.pending old.decoder.text
+        next.decoder.pending next.decoder.text old.decoder.concealed next.decoder.concealed (some false)
 
 abbrev pub Answer : Bytes → ℕ → ℕ → Job → State → Bytes → Type 0
 Answer table id created job state wire =
     let total = count job in
-    (job.prompt_len ≤ job.cursor + 1) × (state.outcome.1 < vocabulary) ×
-    (0 < total) × (total ≤ job.request.budget) ×
+    (state.outcome.1 < vocabulary) × (0 < total) × (total ≤ job.request.budget) ×
     (pending text : Bytes) × (stopped : Bool) × IsUtf8 text ×
     Step table state.outcome.1 job.request.stop (eqb total job.request.budget)
         job.decoder.pending job.decoder.text pending text job.decoder.concealed
@@ -59,16 +74,25 @@ Answer table id created job state wire =
     ((stopped ≡ true) ⊎ (total ≡ job.request.budget)) ×
     (wire ≡ completion id created job.request.stream text job.prompt_len total stopped)
 
+abbrev pub Broken : ℕ → ℕ → Job → Bytes → Type 0
+Broken id created job wire =
+    ((speaks job ≡ false) × Status 500 wire × (wire ≡ failure 500)) ⊎
+    ((speaks job ≡ true) × (wire ≡ interrupted id created (uttered job)))
+
 abbrev pub Finish : Bytes → ℕ → ℕ → Job → State → Bytes → Type 0
 Finish table id created job state wire =
     Called job state ×
     ((Status 200 wire × Answer table id created job state wire) ⊎
-      (Status 500 wire × (wire ≡ failure 500) ×
+      (Broken id created job wire ×
         ((state.outcome.1 ≡ 4294967295) ⊎
-          ((job.prompt_len ≤ job.cursor + 1) × ¬ (Readable table state.outcome.1)))))
+          ¬ (Readable table state.outcome.1))))
 
 abbrev pub Staged : Bytes → Job → Type 0
 Staged table job = Prepared job × Prompt table job.request.content (some job.tokens)
+
+pub unspoken : {table : Bytes} {job : Job} → Staged table job → (id created : ℕ) → spoken id created job ≡ []
+unspoken {job = job} stage id created =
+    silent id created job (grind only (stage.0.0))
 
 abbrev pub Preparation : Bytes → Request → Option Job → Type 0
 Preparation table req (some job) = Staged table job × (job.request ≡ req)
