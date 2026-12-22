@@ -129,6 +129,7 @@ def build(run, profile, files):
                   channels=[tokens.index(b"<think>"), tokens.index(b"</think>")],
                   literal_markers=profile.get("literal_markers", False),
                   lead=profile.get("lead", ""),
+                  request=run.get("request", 2**20),
                   **{key: run[key] for key in ("context", "max_tokens", "default_tokens", "capacity", "connections")})
     return layout, words(offsets) + b"".join(pieces)
 

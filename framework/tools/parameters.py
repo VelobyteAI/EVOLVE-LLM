@@ -25,6 +25,7 @@ def emit(profile, payload, directory):
                   merge_count=(profile["trie"] - 2780872) // 16,
                   edge_count=(profile["index"] - profile["trie"]) // 16,
                   capacity=profile["capacity"], connections=profile["connections"],
+                  request_limit=profile["request"],
                   payload_size=len(payload))
     prefix, suffix = profile["prefix"], profile["suffix"]
     ends, skip = profile["eos"], profile["skip"]
@@ -36,6 +37,8 @@ def emit(profile, payload, directory):
         raise ValueError("unsupported generation limits")
     if not 1 <= fields["capacity"] <= fields["connections"] <= 4096:
         raise ValueError("unsupported admission limits")
+    if not 1 <= fields["request_limit"] <= 2**30:
+        raise ValueError("unsupported request size")
     if not (fields["marker_start"] <= begin < end < fields["token_count"]):
         raise ValueError("invalid channel markers")
     closed = False
