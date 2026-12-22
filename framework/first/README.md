@@ -12,13 +12,14 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`log`](log) | Which one was chosen |
 | [`build`](build), [`link`](link) | Realizing the selection, and linking it with the connector and the callable's host |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
-| [`talk`](talk) | How requests are read and replies are written. [`assemble`](talk/assemble) builds it from the present worker's sources, and [`shelve`](talk/shelve) makes it a package. Both can go once `talk` is a plain crate. |
+| [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
+| [`site`](site), [`pairs`](pairs) | Contracts and proofs for a back that asks about several questions at once. Nothing uses them yet. |
 
 ## What is proved
 
-At every system call, the worker's log is explained by a run of some component that `Serves` the table it loaded. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
+At every system call, the worker's log is explained by a run of some component that `Serves` the dialect it opened, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
 
-[`Serves`](../../library/engine/serving/specs/Lib.antt) speaks of every model that accepts any history of valid tokens that fits the context. A model says what it accepts by a function to `Bool`, since EVOLVE's statements are in `Type 0`. A token outside the vocabulary counts as a failed call.
+[`Serves`](../../library/engine/serving/specs/Lib.antt) speaks of every model that accepts any history of valid tokens that fits the context. A model says what it accepts by a function to `Bool`, since EVOLVE's statements are in `Type 0`. An answer of the wrong shape, or with a token outside the vocabulary, counts as a failure that passes, and is asked for again. That every client gets an end also rests on `Patience`: the model does not let the same text go for ever.
 
 The four functions of the callable's host are axioms. They say only that the functions return.
 

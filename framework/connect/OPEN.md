@@ -10,12 +10,32 @@ It first hears of a client with the client's first bytes. A client that says not
 
 Until then the connector ignores what a component says to a client it has not heard from, `finish` included, and that client may still speak. `Closed` proves that nothing comes from a closed client for a component that `Serves`, since such a component finishes only clients it has heard. For any other component it could be false.
 
+## What is assumed of a callable
+
+`always_served` in `Replying` says that every whole request is closed in the end. It takes an `Endless` run of any component that `Serves`, true answers, a host that gives no descriptor twice, and `Returns`:
+
+> At each moment, for each port `k` and ticket `w`: if a question with ticket `w` waits at `k`, then at some later moment one more answer with that ticket has been told from `k`, or `k` has ended.
+
+That is all it assumes about time. It also takes `Patience`: the model does not fail the same text for ever. That is a fact about the model, so the connector cannot supply it. `replied` turns it into `Replied`, and the law turns that into `Prompt` for a `Plain` and `Ticketed` place. `Returns` holds if the callable hands back each batch it takes or its process dies, and the calls of `take` go on. Neither is proved: the foreign functions promise nothing about their answers.
+
 ## From a run of the program to an endless run
 
-`all_served` in `Endless` gives the live half of `Serves` for an `Endless` run: every whole request is closed in the end, if the answers are honest and the models are `Prompt`. That idle turns recur is proved. Two steps are missing.
+`grown` in `Growing` settles every finite run. If a transcript explains the calls up to some moment, then for each earlier moment of the serving loop it has a beginning that explains the calls up to there.
 
-* `always io` says of each moment that some transcript explains the calls so far. It does not say that the transcript of a later moment extends that of an earlier one, since answers of foreign functions leave no trace in the log. `Endless` assumes one growing transcript. Rattle would have to give a claim about a whole run, with its values, for the program itself to supply it. It would also have to say that a run goes on: that each `step`, each `poll` and each foreign call returns.
-* `Prompt` speaks of operations, and the connector of messages. It has at most one answer for each message, with the ticket of its question, and `ended` at most once for each port. Nothing shows that an answer comes, since the callable may never give one. To get `Prompt` from "every message is answered or its port is lost", a `Place` has to say that the answer to a message settles every operation the message asked for.
+For an endless run this is not enough, and no lemma about the claims can make it so. They say of each moment that some transcript exists, and the transcripts of different moments may have nothing in common. Suppose that a model tells a component a number, and the component speaks after that many idle turns. Take the endless log in which it never speaks. Up to each moment some large enough number explains it. No number explains all of it.
+
+What is missing is a statement about one run, for a loop whose invariant carries the ghost value `w`:
+
+```
+(run : Run program) → Starts program (main_call main) (run.state 0) → NeverHalts run → IsFair (λ _. false) run →
+  ∥ (time : ℕ → ℕ) × (w : ℕ → W) ×
+    ((n : ℕ) → Shows (w n) (calls_at run (time n)) × Step (w n) (w (suc n))) ×
+    ((n k : ℕ) → (m : ℕ) × (n ≤ m) × (k + length (calls_at run (time n)) ≤ length (calls_at run (time m)))) ∥₁
+```
+
+Here `W` is the state and the transcript of the component, `Shows` is `Kept` between two turns with nothing in hand, and `Step` says that the later transcript extends the earlier one by the component's answers to some events. The last line says that the calls go on, so it needs each `step` and each foreign call to return. `IsFair (λ _. false)` says that no system call blocks for ever. Rattle's `IsCorrect` has only `always`, which speaks of one trace at a time, and `terminates`, which is for programs that end.
+
+The other way is to let the log show the answers, as it would if the worker reached its callables by system calls. The transcript would then follow from the log, if the relation also fixed the order in which clients are visited.
 
 ## The foreign functions
 

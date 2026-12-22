@@ -1,0 +1,149 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Str use after_prefix, boundary_in_front, boundary_in_whole, test_cut, test_in, test_out
+from Rattle.core.specs.Text.Str use IsBoundary, is_utf8
+from Rattle.strings.specs.Decode use Bytes, IsUtf8, Grows
+from Rattle.strings.specs.Match use At, Clear, First, valid_cut
+from native.Bool use leb, ltb
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length, lengths, take, take-take, take_left
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use [], ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub inner : Bytes → ℕ → Bool
+inner text n = ltb n (length text) && (leb 128 (get_or text n 0) && ltb (get_or text n 0) 192)
+
+unfoldable pub back : Bytes → ℕ → ℕ
+back _ zero = zero
+back text (suc n) = cond (inner text (suc n)) (back text n) (suc n)
+
+pub back_none : (text : Bytes) → back text 0 ≡ 0
+unfolding back
+back_none _ = refl
+
+pub back_stop : (text : Bytes) (n : ℕ) → inner text n ≡ false → back text n ≡ n
+unfolding back
+back_stop _ zero _ = refl
+back_stop _ (suc _) edge = rw edge refl
+
+pub back_step : (text : Bytes) (n : ℕ) → 0 < n → inner text n ≡ true → back text n ≡ back text (n - 1)
+unfolding back
+back_step _ zero impossible _ = absurd (omega only impossible)
+back_step text (suc n) _ inside = rw inside (ap (back text) omega)
+
+abbrev pub settled : Bytes → ℕ → ℕ
+settled text stop = back text (length text - (stop - 1))
+
+within : (text : Bytes) (n : ℕ) → back text n ≤ n
+unfolding back
+within _ zero = omega
+within text (suc n) = go (inner text (suc n)) (within text n)
+  where
+    go : (b : Bool) → back text n ≤ n → cond b (back text n) (suc n) ≤ suc n
+    go true le = omega only le
+    go false _ = omega
+
+pub entry : (text : Bytes) (n byte : ℕ) → get_elem? text n ≡ some byte → (n < length text) × (get_or text n 0 ≡ byte)
+entry text n byte at =
+    let inside : n < length text = grind only (get_elem?-eq-none, at) in
+    (inside, some_inj.0 (sym (get_elem?-eq-get_or text 0 inside) ∙ at))
+
+lands : (text : Bytes) (n : ℕ) → n ≤ length text → IsBoundary text (back text n)
+unfolding back
+lands _ zero _ = (omega, λ _ pos _. absurd (omega only pos))
+lands text (suc n) fits = go (inner text (suc n)) refl (lands text n (omega only fits))
+  where
+    go : (b : Bool) → inner text (suc n) ≡ b → IsBoundary text (back text n) →
+        IsBoundary text (cond b (back text n) (suc n))
+    go true _ prev = prev
+    go false edge _ = (fits, λ byte _ at. grind only (edge, entry text (suc n) byte at))
+
+most : (text : Bytes) (n m : ℕ) → m ≤ n → IsBoundary text m → m ≤ back text n
+unfolding back
+most _ zero _ le _ = le
+most text (suc n) m le edge = go (inner text (suc n)) refl (most text n m)
+  where
+    go : (b : Bool) → inner text (suc n) ≡ b → (m ≤ n → IsBoundary text m → m ≤ back text n) →
+        m ≤ cond b (back text n) (suc n)
+    go false _ _ = le
+    go true inside prev =
+        let below : m ≤ n = elim (let split : (m ≤ n) ⊎ (m ≡ suc n) = omega only le in split) [
+              | inl lt ↦ lt
+              | inr same ↦ absurd (edge.1 (get_or text m 0) (omega only same)
+                  (get_elem?-eq-get_or text 0 (grind only (inside, same))) (grind only (inside, same)))
+            ] in
+        prev below edge
+
+pub settled_edge : (text : Bytes) (stop : ℕ) → IsBoundary text (settled text stop)
+settled_edge text stop = lands text (length text - (stop - 1)) omega
+
+pub settled_low : (text : Bytes) (stop : ℕ) → settled text stop ≤ length text - (stop - 1)
+settled_low text stop = within text (length text - (stop - 1))
+
+pub clip : (text : Bytes) (n : ℕ) → IsUtf8 text → IsBoundary text n → IsUtf8 (take n text) × IsUtf8 (drop n text)
+clip text n ok edge =
+    let cut = test_cut n text (test_in ok) edge in (test_out _ cut.0, test_out _ cut.1)
+
+abbrev pub Keeps : Bytes → Bytes → ℕ → Type 0
+Keeps prior text n = IsBoundary text n × (take n text ≡ take n prior)
+
+pub front : (prior tail : Bytes) (n : ℕ) → n ≤ length prior → take n (prior ++ tail) ≡ take n prior
+front prior tail n le =
+    let whole = take_left prior tail in
+    let short = take-take n (length prior) (prior ++ tail) in
+    grind only (whole, short, le)
+
+pub extends : (prior text : Bytes) (n : ℕ) → Grows prior text → IsUtf8 prior → IsUtf8 text →
+    IsBoundary prior n → Keeps prior text n
+extends prior text n (tail, eq) before after edge =
+    let whole : take (length prior) text ≡ prior = ap (take (length prior)) eq ∙ take_left prior tail in
+    let size : length prior ≤ length text = grind only (lengths, eq) in
+    let join = after_prefix text (length prior) size (test_in after) (ap is_utf8 whole ∙ test_in before) in
+    (boundary_in_whole text n (length prior) (subst (λ xs. IsBoundary xs n) (sym whole) edge) join,
+     ap (take n) eq ∙ front prior tail n edge.0)
+
+pub chain : (a b c : Bytes) (n m : ℕ) → n ≤ m → IsBoundary b m → Keeps a b n → Keeps b c m → Keeps a c n
+chain a b c n m le edge first second =
+    let inside : IsBoundary (take m c) n =
+        subst (λ xs. IsBoundary xs n) (sym second.1) (boundary_in_front b n m (le, first.0, edge)) in
+    let short : (xs : Bytes) → take n (take m xs) ≡ take n xs = λ xs. grind only (take-take n m xs, le) in
+    (boundary_in_whole c n m inside second.0,
+     sym (short c) ∙ ap (take n) second.1 ∙ short b ∙ first.1)
+
+mod _ (prior text stop : Bytes) (more : Grows prior text) (before : IsUtf8 prior) (after : IsUtf8 text) where
+  abbrev here : ℕ
+  here = settled prior (length stop)
+
+  pub kept : Keeps prior text here × (here ≤ settled text (length stop))
+  kept =
+      let keep = extends prior text here more before after (settled_edge prior (length stop)) in
+      let size : length prior ≤ length text = grind only (lengths, more.1) in
+      (keep, most text (length text - (length stop - 1)) here
+          (omega only (settled_low prior (length stop), size)) keep.0)
+
+  pub trimmed : IsUtf8 stop → First prior stop none → (i : ℕ) → At text stop i →
+      Keeps prior (take i text) here × IsUtf8 (take i text)
+  trimmed word clear i hit =
+      let size : length prior ≤ length text = grind only (lengths, more.1) in
+      let late : here ≤ i = elim (let split : (here ≤ i) ⊎ (i < here) = omega in split) [
+            | inl le ↦ le
+            | inr early ↦
+                let room : i + length stop ≤ length prior =
+                    omega only (early, settled_low prior (length stop), hit.0) in
+                let same : take (i + length stop) text ≡ take (i + length stop) prior =
+                    ap (take (i + length stop)) more.1 ∙ front prior more.0 (i + length stop) room in
+                absurd (clear i (hit.0, room, ap (drop i) (sym same) ∙ hit.2))
+          ] in
+      let good = valid_cut text stop i after word hit in
+      let end = after_prefix text i (omega only hit.1) (test_in after) (test_in good) in
+      let short : take here (take i text) ≡ take here text = grind only (take-take here i text, late) in
+      ((boundary_in_front text here i (late, kept.0.0, end), short ∙ kept.0.1), good)
+
+pub untouched : (prior text stop : Bytes) → Grows prior text → First prior stop none →
+    Clear text stop (length prior - length stop)
+untouched prior text stop (tail, eq) clear i early hit =
+    let room : i + length stop ≤ length prior = omega only early in
+    let same : take (i + length stop) text ≡ take (i + length stop) prior =
+        ap (take (i + length stop)) eq ∙ front prior tail (i + length stop) room in
+    clear i (hit.0, room, ap (drop i) (sym same) ∙ hit.2)

@@ -1,0 +1,82 @@
+use core::ops::ControlFlow::{Break, Continue};
+use crate::dialect::Dialect;
+use crate::generate::Job;
+use http::Body;
+
+#[derive(Drop)]
+pub struct Speaker {
+    job: Job,
+    wire: Vec<u8>,
+    id: u64,
+    created: u64,
+    ghost said: { wire ≡ specs.spoken id created job },
+}
+
+pub enum Heard {
+    Waits(usize),
+    Refused,
+    Asks(Speaker),
+}
+
+#[total]
+fn interpret(t: &Dialect, body: &[u8]) -> Option<Job>
+    requires { specs.Ready t.now }
+    ensures { specs.Interpreted t.now body.now result }
+{
+    Job::prepare(t, json::parse(&t.terms, body)?)
+}
+
+#[total]
+pub fn hear(t: &Dialect, bytes: &[u8], id: u64, created: u64) -> Heard
+    requires { specs.Ready t.now }
+    ensures { specs.Hears t.now bytes.now id created result }
+{
+    match http::body(t.request, bytes) {
+        Ok(Body::Wait(need)) => Heard::Waits(need),
+        Err(()) => Heard::Refused,
+        Ok(Body::Whole(body)) => match interpret(t, body) {
+            None => Heard::Refused,
+            Some(job) => Heard::Asks(Speaker { job, wire: Vec::new(), id, created }),
+        },
+    }
+}
+
+#[total]
+pub fn refuse() -> Vec<u8>
+    ensures { result ≡ specs.failure 400 }
+{
+    response::error(400)
+}
+
+#[total]
+pub fn regret() -> Vec<u8>
+    ensures { result ≡ specs.failure 500 }
+{
+    response::error(500)
+}
+
+impl Speaker {
+    #[total]
+    pub fn asks(&self) -> (&[u32], usize)
+        ensures { (result.0.now ≡ self.now.job.tokens) × (result.1 ≡ self.now.job.request.budget) }
+    {
+        self.job.asked()
+    }
+
+    #[total]
+    pub fn take(self, t: &Dialect, token: u32) -> (Option<Speaker>, Vec<u8>)
+        requires { specs.Ready t.now × specs.Shows t.now self.job }
+        ensures { specs.Takes t.now self token result }
+    {
+        let Self { job, mut wire, id, created } = self;
+        let sent = wire.len();
+        match job.advance(t, token, id, created, &mut wire) {
+            Break(()) => (None, wire.split_off(sent)),
+            Continue(job) => {
+                let mut out = Vec::new();
+                out.extend_from_bytes(&wire[sent..]);
+                (Some(Speaker { job, wire, id, created }), out)
+            }
+        }
+    }
+}

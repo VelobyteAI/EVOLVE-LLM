@@ -4,7 +4,7 @@ Use and inspect this project locally under [Apache 2.0](LICENSE). Local work nee
 
 ## Ownership
 
-* `framework/law` owns the caller's definitions. Review them before choosing an implementation.
+* `library/engine/law` owns the caller's definitions. Review them before choosing an implementation.
 * `framework/selection` owns the application policy and the EVOLVE dependency. `evolve` holds its repository, revision and content digest. Every directory is a selection saved by `evolve pin`, with its plan. A bind must name the authorized, installed artifact for the current snapshot, request, locks, target, environment and permissions.
 * `framework/engine` owns resource lifetimes, allowed effects, transport and the proofs for this build. `framework/vendor` owns the only foreign declarations and linkage inputs. `framework/tools` owns dependency checks, build and proof invocation.
 * `library` contains ordinary realizations. An EVOLVE package is a directory `library/programs/NAME` in the form that EVOLVE's own contribution guide describes. The build finds and proves every package there, so a new one requires no edit elsewhere. Only the saved selection names the packages it uses. An additive proposal introduces fresh packages, with explicit statements, dependencies and proofs. An edit to an existing entry, deletion, rename or mixed change is outside that scope. Never add a foreign declaration, custom effect, arbitrary entry point, verification exemption or publication logic through a library proposal.

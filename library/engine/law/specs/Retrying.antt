@@ -1,0 +1,95 @@
+from Rattle.law.specs.Component use Allowed, after, transcript, given, Event, Trace, Component, Assumption, Lawful
+from Rattle.law.specs.Component.Item use took
+from Rattle.law.specs.Component.Lawful use next
+from Rattle.law.specs.Course use held, seen, Course, trace_of, state_of
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ◌∙◌, subst
+
+mod _ {A W : Type 0} (c : Component A) (assume : Assumption A) (goal : Trace A → Type 0) (armed due : Trace A → W → Type 0) (again : Trace A → W → W → Type 0) where
+  pub record Tries : Type 1 where
+    pub Open : c.State → Trace A → ℕ → W → Type 0
+    pub kept : (t u : Trace A) → goal t → goal (t ++ u)
+    pub arms : (s : c.State) (t : Trace A) (r : ℕ) (w : W) → Open s t r w → armed t w
+    pub over : (s : c.State) (t : Trace A) (r : ℕ) (w : W) → Open s t r w → due t w → ⊥
+    pub moves : (s : c.State) (t : Trace A) (r : ℕ) (w : W) → Lawful c assume s t → Open s t r w → (e : Event A) → assume t e →
+        (let u = t ++ (took e ∷ given (c.step s e).1) in let z = (c.step s e).0 in
+          goal u ⊎ (Open z u r w ⊎ (((r2 : ℕ) × (w2 : W) × (r2 < r) × Open z u r2 w2) ⊎ ((w2 : W) × again u w w2 × Open z u r w2))))
+
+  mod _ (k : Course c assume) where
+    abbrev pub Reached : Trace A → Type 0
+    Reached u = (n : ℕ) × (rest : Trace A) × (trace_of k n ≡ u ++ rest)
+
+    pub data Hope : W → Type 0 where
+      hope : {w : W} → ((u : Trace A) (w2 : W) → Reached u → again u w w2 → Hope w2) → Hope w
+
+    data Leads : W → W → Type 0 where
+      stay : {w : W} → Leads w w
+      through : {w v x : W} (u : Trace A) → Reached u → again u w v → Leads v x → Leads w x
+
+    onward : {w v x : W} (u : Trace A) → Leads w v → Reached u → again u v x → Leads w x
+    onward u stay there tried = through u there tried stay
+    onward u (through u1 there1 tried1 more) there tried = through u1 there1 tried1 (onward u more there tried)
+
+    mod _ (rule : Tries) where
+      abbrev Still : ℕ → W → c.State → Trace A → Type 0
+      Still r w s t = goal t ⊎ (((v : W) × Leads w v × rule.Open s t r v) ⊎ ((r2 : ℕ) × (w2 : W) × (r2 < r) × rule.Open s t r2 w2))
+
+      one : (r : ℕ) (w : W) (s : c.State) (t : Trace A) → Lawful c assume s t → Still r w s t → (e : Event A) → assume t e → Reached (t ++ (took e ∷ given (c.step s e).1)) →
+          Still r w (c.step s e).0 (t ++ (took e ∷ given (c.step s e).1))
+      one r w s t run (inl done) e ok _ = inl (rule.kept t _ done)
+      one r w s t run (inr (inl (v, path, open_now))) e ok there = elim (rule.moves s t r v run open_now e ok) [
+          | inl done ↦ inl done
+          | inr (inl same) ↦ inr (inl (v, path, same))
+          | inr (inr (inl lower)) ↦ inr (inr lower)
+          | inr (inr (inr (x, tried, now))) ↦ inr (inl (x, onward _ path there tried, now)) ]
+      one r w s t run (inr (inr (r2, w2, less, open_now))) e ok _ = elim (rule.moves s t r2 w2 run open_now e ok) [
+          | inl done ↦ inl done
+          | inr (inl same) ↦ inr (inr (r2, w2, less, same))
+          | inr (inr (inl (r3, w3, lower, there))) ↦ inr (inr (r3, w3, omega only (less, lower), there))
+          | inr (inr (inr (x, _, now))) ↦ inr (inr (r2, x, less, now)) ]
+
+      many : (r : ℕ) (w : W) (es : List (Event A)) (s : c.State) (t : Trace A) → Lawful c assume s t → Allowed c assume s t es → Reached (t ++ transcript c s es) → Still r w s t →
+          Still r w (after c s es) (t ++ transcript c s es)
+      many r w [] s t _ _ _ v = subst (Still r w s) (sym (append-nil t)) v
+      many r w (e ∷ es) s t run (ok, oks) there v =
+          let cut = append_assoc t (took e ∷ given (c.step s e).1) (transcript c (c.step s e).0 es) in
+          let here_now = subst Reached (sym cut) there in
+          let near : Reached (t ++ (took e ∷ given (c.step s e).1)) =
+            (here_now.0, transcript c (c.step s e).0 es ++ here_now.1, here_now.2 ∙ append_assoc (t ++ (took e ∷ given (c.step s e).1)) (transcript c (c.step s e).0 es) here_now.1) in
+          subst (Still r w (after c (c.step s e).0 es)) cut
+            (many r w es (c.step s e).0 (t ++ (took e ∷ given (c.step s e).1)) (next run e ok) oks here_now (one r w s t run v e ok near))
+
+      on : (r : ℕ) (w : W) (n gap m : ℕ) → m ≡ n + gap → Still r w (state_of k n) (trace_of k n) → Still r w (state_of k m) (trace_of k m)
+      unfolding seen
+      on r w n zero m eq v = subst (λ m. Still r w (state_of k m) (trace_of k m)) (omega only eq) v
+      on r w n (suc gap) zero eq v = absurd (omega only eq)
+      on r w n (suc gap) (suc m) eq v = many r w (k.calls m) (state_of k m) (trace_of k m) (held k m) (k.permitted m) (suc m, [], sym (append-nil _)) (on r w n gap m (omega only eq) v)
+
+      abbrev Ends_from : ℕ → Type 0
+      Ends_from n = (m : ℕ) × (n ≤ m) × goal (trace_of k m)
+
+      mod _ (fair : (n : ℕ) (w : W) → armed (trace_of k n) w → (m : ℕ) × (n ≤ m) × due (trace_of k m) w) (hopeful : (w : W) → Hope w) where
+        abbrev Below : ℕ → Type 0
+        Below r = (r2 n : ℕ) (w : W) → r2 < r → rule.Open (state_of k n) (trace_of k n) r2 w → Ends_from n
+
+        follow : (r : ℕ) → Below r → {w : W} → Hope w → (n : ℕ) (v : W) → Leads w v → rule.Open (state_of k n) (trace_of k n) r v → Ends_from n
+        follow r below (hope later) n v (through {v = x} u there tried more) open_now = follow r below (later u x there tried) n v more open_now
+        follow r below (hope later) n w stay open_now =
+            let z = fair n w (rule.arms (state_of k n) (trace_of k n) r w open_now) in
+            go z (on r w n (z.0 - n) z.0 (omega only z.1) (inr (inl (w, stay, open_now)))) (λ u x there tried. follow r below (later u x there tried))
+          where
+            go : (z : (m : ℕ) × (n ≤ m) × due (trace_of k m) w) → Still r w (state_of k z.0) (trace_of k z.0) →
+                ((u : Trace A) (x : W) → Reached u → again u w x → (n : ℕ) (v : W) → Leads x v → rule.Open (state_of k n) (trace_of k n) r v → Ends_from n) → Ends_from n
+            go z (inl done) _ = (z.0, z.1, done)
+            go z (inr (inl (_, stay, same))) _ = absurd (rule.over (state_of k z.0) (trace_of k z.0) r w same z.2)
+            go z (inr (inl (v, through u there tried more, now))) next_one = let m = next_one u _ there tried z.0 v more now in (m.0, omega only (z.1, m.1), m.2)
+            go z (inr (inr (r2, w2, less, there))) _ = let m = below r2 z.0 w2 less there in (m.0, omega only (z.1, m.1), m.2)
+
+        ends_below : (g : ℕ) → Below g
+        ends_below zero r n w wrong _ = absurd (omega only wrong)
+        ends_below (suc g) r n w small open_now = follow r (λ r2 n2 w2 less. ends_below g r2 n2 w2 (omega only (small, less))) (hopeful w) n w stay open_now
+
+        pub tries_end : (n r : ℕ) (w : W) → rule.Open (state_of k n) (trace_of k n) r w → (m : ℕ) × (n ≤ m) × goal (trace_of k m)
+        tries_end n r w open_now = ends_below (suc r) r n w omega open_now

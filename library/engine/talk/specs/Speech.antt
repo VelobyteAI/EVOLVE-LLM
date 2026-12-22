@@ -1,0 +1,209 @@
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.talk.specs.Detokenize use Display, Check, cut, final_text, shown, displayed, decoded
+from Rattle.talk.specs.Detokenize.Display use add, empty
+from Rattle.http.specs.Open use pending, not_open, refused_shut
+from Rattle.talk.specs.Generation use speaks, spoken, uttered, voiced, silent, More, Finish, count, Staged
+from Rattle.talk.specs.Admission use Accepted, Rejected
+from Rattle.talk.specs.Profile use parse, request, accepted, rejected
+from Rattle.tokens.specs.Range use Valid
+from Rattle.chat.specs.Prompted use prompt-valid
+from Rattle.chat.specs.Format use conceal
+from Rattle.chat.specs.Output use Step
+from Rattle.talk.specs.Dialect use WellFormed, vocabulary
+from Rattle.response.specs.Render use completion, content, breakdown, failure
+from Rattle.strings.specs.Settled use settled
+from Rattle.http.specs.Waiting use Waits
+from Rattle.json.specs.Escape use bind
+from Rattle.talk.types use generate-Job as Job, speaker-Speaker as Speaker, speaker-Heard as Heard
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Lemmas.Text.Str use test_in
+from Rattle.law.specs.Chat use Request
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, lengths, take, drop, take-length, drop-length
+from std.Bool use Bool, true, false, cond, ◌&&◌, true≢false
+from std.List use [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+from Rattle.talk.types use dialect-Dialect as Dialect
+
+abbrev pub typed : ℕ → Bytes → Bool
+typed _ [] = true
+typed size (y ∷ ys) = ltb y size && typed size ys
+
+abbrev pub empty_choice : Bytes → Bool
+empty_choice [] = true
+empty_choice (_ ∷ _) = false
+
+abbrev pub fine : Dialect → Request → Bool
+fine dialect q = empty_choice q.choice && ((ltb 0 (length q.prompt) && (ltb 0 q.budget && leb (length q.prompt + q.budget) dialect.context)) && (typed (vocabulary dialect) q.prompt && is_utf8 q.stop))
+
+abbrev pub careful : Dialect → Bytes → Option Request
+careful dialect raw = bind (parse dialect raw) (λ q. cond (fine dialect q) (some q) none)
+
+abbrev pub question : Job → Request
+question job = request job.request (take job.prompt_len job.tokens)
+
+abbrev pub told : Job → Bytes
+told job = drop job.prompt_len job.tokens
+
+pub record Shows (dialect : Dialect) (job : Job) : Type 0 where
+  pub display : Display dialect (question job) (told job) job.decoder.pending job.decoder.text job.decoder.concealed
+  pub some_prompt : 0 < job.prompt_len
+  pub inside : job.prompt_len ≤ length job.tokens
+  pub left : length job.tokens < job.prompt_len + job.request.budget
+  pub room : job.prompt_len + job.request.budget ≤ dialect.context
+  pub named : job.name ≡ dialect.terms.model
+
+abbrev pub speaking : Request → Bytes → Bool
+speaking q ys = q.stream && ltb 0 (length ys)
+
+abbrev pub said : Dialect → ℕ → ℕ → Request → Bytes → Bytes
+said dialect id created q ys = cond (speaking q ys) (content dialect.terms.model id created (take (settled (shown dialect ys) (length q.stop)) (shown dialect ys))) []
+
+abbrev pub failed : Dialect → ℕ → ℕ → Request → Bytes → Bytes
+failed dialect id created q ys = cond (speaking q ys) (breakdown (said dialect id created q ys)) (failure 500)
+
+abbrev pub closing : Dialect → ℕ → ℕ → Request → Bytes → Bytes → Bool → Bytes
+closing dialect id created q zs text stopped = completion dialect.terms.model id created q.stream text (length q.prompt) (length zs) stopped
+
+abbrev pub end_of : Dialect → ℕ → ℕ → Request → Bytes → Option Bytes → Option Bytes
+end_of dialect id created q zs (some text) = some (closing dialect id created q zs text true)
+end_of dialect id created q zs none = cond (eqb (length zs) q.budget) (some (closing dialect id created q zs (final_text dialect zs) false)) none
+
+abbrev pub final : Dialect → ℕ → ℕ → Request → Bytes → ℕ → Option Bytes
+final dialect id created q ys y = cond (ltb y (vocabulary dialect)) (end_of dialect id created q (ys ++ [ y ]) (cut dialect q (ys ++ [ y ]))) (some (failed dialect id created q ys))
+
+abbrev pub rest_of : Bytes → Bytes → Bytes
+rest_of before whole = drop (length before) whole
+
+abbrev pub Goes : Dialect → Speaker → ℕ → Speaker → Bytes → Type 0
+Goes dialect s y next out = (final dialect s.id s.created (question s.job) (told s.job) y ≡ none) × (next.id ≡ s.id) × (next.created ≡ s.created) ×
+    (question next.job ≡ question s.job) × (told next.job ≡ told s.job ++ [ y ]) × Shows dialect next.job ×
+    (out ≡ rest_of (said dialect s.id s.created (question s.job) (told s.job)) (said dialect s.id s.created (question s.job) (told s.job ++ [ y ])))
+
+abbrev pub Takes : Dialect → Speaker → ℕ → Option Speaker × Bytes → Type 0
+Takes dialect s y (some next, out) = Goes dialect s y next out
+Takes dialect s y (none, out) = (wire : Bytes) × (final dialect s.id s.created (question s.job) (told s.job) y ≡ some wire) ×
+    (out ≡ rest_of (said dialect s.id s.created (question s.job) (told s.job)) wire)
+
+abbrev pub Hears : Dialect → Bytes → ℕ → ℕ → Heard → Type 0
+Hears dialect raw id created (Heard.Waits need) = (pending dialect.request raw ≡ true) × Waits dialect.request raw need
+Hears dialect raw id created Heard.Refused = (pending dialect.request raw ≡ false) × (careful dialect raw ≡ none)
+Hears dialect raw id created (Heard.Asks s) = (pending dialect.request raw ≡ false) × (careful dialect raw ≡ some (question s.job)) × (s.id ≡ id) × (s.created ≡ created) ×
+    (told s.job ≡ []) × (question s.job ≡ request s.job.request s.job.tokens) × Shows dialect s.job
+
+typed_true : (size : ℕ) (xs : Bytes) → Valid size xs → typed size xs ≡ true
+typed_true _ [] _ = refl
+typed_true size (x ∷ xs) (small, more) = let e : ltb x size ≡ true = grind only small in rw (e, typed_true size xs more) refl
+
+front_all : (xs : Bytes) (n : ℕ) → n ≡ length xs → (take n xs ≡ xs) × (drop n xs ≡ [])
+front_all xs n eq = (grind only (lengths, eq, take-length xs), grind only (lengths, eq, drop-length xs))
+
+mod _ (dialect : Dialect) (valid : WellFormed dialect) where
+  pub refuses : {raw : Bytes} → Rejected dialect raw → (pending dialect.request raw ≡ false) × (careful dialect raw ≡ none)
+  refuses {raw} bad = (shut bad, rw (rejected dialect valid.0.2 bad) refl)
+    where
+      shut : Rejected dialect raw → pending dialect.request raw ≡ false
+      shut (inl r) = refused_shut dialect.request raw r
+      shut (inr (body, framed, _)) = not_open dialect.request raw body framed
+
+  pub admits : {raw : Bytes} {job : Job} → Accepted dialect raw job → (id created : ℕ) → (s : Speaker) → s.job ≡ job → s.id ≡ id → s.created ≡ created →
+      Hears dialect raw id created (Heard.Asks s)
+  admits {raw} {job} ok id created s same a b = subst (λ j. (pending dialect.request raw ≡ false) × (careful dialect raw ≡ some (question j)) × (s.id ≡ id) × (s.created ≡ created) ×
+      (told j ≡ []) × (question j ≡ request j.request j.tokens) × Shows dialect j) (sym same) (not_open dialect.request raw ok.0 ok.1, cares ∙ ap some (sym whole), a, b, blank.1, whole, shows)
+    where
+      staged : Staged dialect job
+      staged = ok.2.1
+      blank : (take job.prompt_len job.tokens ≡ job.tokens) × (drop job.prompt_len job.tokens ≡ [])
+      blank = front_all job.tokens job.prompt_len staged.0.0
+      whole : question job ≡ request job.request job.tokens
+      whole = ap (request job.request) blank.0
+      good : fine dialect (request job.request job.tokens) ≡ true
+      good =
+          let p = staged.0 in
+          let one : ltb 0 (length job.tokens) ≡ true = grind only (p.0, p.3) in
+          let two : ltb 0 job.request.budget ≡ true = grind only p.4 in
+          let three : leb (length job.tokens + job.request.budget) dialect.context ≡ true = grind only (p.0, p.5) in
+          rw (one, two, three, typed_true (vocabulary dialect) job.tokens (prompt-valid dialect.tables.table dialect.template valid.1 valid.0.2.symbols valid.0.2.merges staged.1), test_in p.7) refl
+      cares : careful dialect raw ≡ some (request job.request job.tokens)
+      cares = rw (accepted dialect valid.0.2 ok, good) refl
+      shows : Shows dialect job
+      shows = let p = staged.0 in record {
+          display = subst (λ ys. Display dialect (question job) ys job.decoder.pending job.decoder.text job.decoder.concealed) (sym blank.1) (rw (p.1, p.2, p.6) empty);
+          some_prompt = p.3; inside = omega only p.0; left = omega only (p.0, p.4); room = p.5; named = p.8 }
+
+mod _ (dialect : Dialect) {job : Job} (h : Shows dialect job) (id created : ℕ) where
+  size : length (told job) ≡ length job.tokens - job.prompt_len
+  size = grind only (lengths)
+
+  same_voice : speaks job ≡ speaking (question job) (told job)
+  same_voice = ap (job.request.stream &&◌) (let e = size in let i = h.inside in grind only (e, i))
+
+  pub spoken_is : spoken id created job ≡ said dialect id created (question job) (told job)
+  spoken_is = go (speaks job) refl
+    where
+      go : (b : Bool) → speaks job ≡ b → spoken id created job ≡ said dialect id created (question job) (told job)
+      go true on = voiced id created job on ∙ ap (λ label. content label id created (uttered job)) h.named ∙ ap (λ t. content dialect.terms.model id created (take (settled t (length job.request.stop)) t)) (sym (displayed dialect h.display)) ∙
+          sym (ap (λ b. cond b (content dialect.terms.model id created (take (settled (shown dialect (told job)) (length job.request.stop)) (shown dialect (told job)))) []) (sym same_voice ∙ on))
+      go false off = silent id created job off ∙
+          sym (ap (λ b. cond b (content dialect.terms.model id created (take (settled (shown dialect (told job)) (length job.request.stop)) (shown dialect (told job)))) []) (sym same_voice ∙ off))
+
+  one_more : (y : ℕ) → count job ≡ length (told job ++ [ y ])
+  one_more y = let e = size in let i = h.inside in grind only (lengths, e, i)
+
+  mod _ (y : ℕ) where
+    pub goes : {next : Job} → More dialect job y next → (final dialect id created (question job) (told job) y ≡ none) ×
+        (question next ≡ question job) × (told next ≡ told job ++ [ y ]) × Shows dialect next
+    goes {next} m =
+        let zs = told job ++ [ y ] in
+        let few : length zs < job.request.budget = grind only (one_more y, m.5) in
+        let off : eqb (length zs) job.request.budget ≡ false = grind only few in
+        let test : ltb y (vocabulary dialect) ≡ true = grind only m.3 in
+        let tokens = m.4 in
+        let check = decoded dialect (question job) (told job) job.decoder.pending job.decoder.text y next.decoder.pending next.decoder.text false
+            {prev = job.decoder.concealed} {next = next.decoder.concealed} h.display (omega only few) (rw off m.6) in
+        let asked : question next ≡ question job = rw (m.0, m.1, tokens) (ap (request job.request) (shorter job.prompt_len job.tokens [ y ] h.inside).0) in
+        let heard : told next ≡ zs = rw (m.1, tokens) (shorter job.prompt_len job.tokens [ y ] h.inside).1 in
+        (rw (test, check.0, off) refl, asked, heard, record {
+          display = subst (λ q. Display dialect q (told next) next.decoder.pending next.decoder.text next.decoder.concealed) (sym asked)
+            (subst (λ ys. Display dialect (question job) ys next.decoder.pending next.decoder.text next.decoder.concealed) (sym heard) (add h.display few m.6));
+          some_prompt = rw m.1 h.some_prompt; inside = rw (m.1, tokens) (let i = h.inside in grind only (lengths, i));
+          left = rw (m.0, m.1, tokens) (let e = size in let i = h.inside in grind only (lengths, few, e, i)); room = rw (m.0, m.1) h.room; named = m.2 ∙ h.named })
+      where
+        shorter : (n : ℕ) (xs ys : Bytes) → n ≤ length xs → (take n (xs ++ ys) ≡ take n xs) × (drop n (xs ++ ys) ≡ drop n xs ++ ys)
+        shorter zero xs ys _ = (refl, refl)
+        shorter (suc n) [] ys wrong = absurd (omega only wrong)
+        shorter (suc n) (x ∷ xs) ys le = let r = shorter n xs ys (omega only le) in (ap (x ∷◌) r.0, r.1)
+
+    pub ends : {wire : Bytes} → WellFormed dialect → Finish dialect id created job y wire → final dialect id created (question job) (told job) y ≡ some wire
+    ends {wire} valid (inl (fits, _, within, pending, text, stopped, _, step, last, out)) =
+        let zs = told job ++ [ y ] in
+        let n = one_more y in
+        let test : ltb y (vocabulary dialect) ≡ true = grind only fits in
+        let step2 : Step dialect.template dialect.tables.table y job.request.stop (eqb (length zs) job.request.budget) job.decoder.pending job.decoder.text
+            pending text job.decoder.concealed (conceal dialect.template job.decoder.concealed y) (some stopped) = rw (sym n) step in
+        let check = decoded dialect (question job) (told job) job.decoder.pending job.decoder.text y pending text stopped
+            {prev = job.decoder.concealed} {next = conceal dialect.template job.decoder.concealed y} h.display (omega only (n, within)) step2 in
+        let length_is : length (take job.prompt_len job.tokens) ≡ job.prompt_len = let i = h.inside in grind only (lengths, i) in
+        let wire_is : wire ≡ closing dialect id created (question job) zs text stopped = out ∙ rw (h.named, length_is, n) refl in
+        rw test (over stopped check (elim last [ | inl e ↦ inl e | inr e ↦ inr (sym n ∙ e) ]) wire_is)
+      where
+        over : (stopped : Bool) {text : Bytes} → Check (question job) (told job ++ [ y ]) stopped text (cut dialect (question job) (told job ++ [ y ])) (final_text dialect (told job ++ [ y ])) →
+            ((stopped ≡ true) ⊎ (length (told job ++ [ y ]) ≡ job.request.budget)) → wire ≡ closing dialect id created (question job) (told job ++ [ y ]) text stopped →
+            end_of dialect id created (question job) (told job ++ [ y ]) (cut dialect (question job) (told job ++ [ y ])) ≡ some wire
+        over true check _ same = rw check (ap some (sym same))
+        over false _ (inl wrong) _ = absurd (true≢false (sym wrong))
+        over false check (inr full) same = let test : eqb (length (told job ++ [ y ])) job.request.budget ≡ true = grind only full in
+            rw (check.0, test, check.1 full) (ap some (sym same))
+    ends {wire} valid (inr (broken, why)) =
+        let large : ltb y (vocabulary dialect) ≡ false = elim why [
+          | inl over ↦ grind only over
+          | inr unreadable ↦ absurd (unreadable (valid.0.2.readable y))
+        ] in
+        rw large (ap some (elim broken [
+          | inl (off, _, same) ↦ ap (λ b. cond b (breakdown (said dialect id created (question job) (told job))) (failure 500)) (sym same_voice ∙ off) ∙ sym same
+          | inr (on, same) ↦ ap (λ b. cond b (breakdown (said dialect id created (question job) (told job))) (failure 500)) (sym same_voice ∙ on) ∙
+              ap breakdown (sym spoken_is ∙ voiced id created job on) ∙ sym same
+        ]))

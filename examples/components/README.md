@@ -1,6 +1,6 @@
 # Components as Rattle traits
 
-A component of the law (`framework/law/specs/Component.antt`) has a hidden state, a
+A component of the law (`library/engine/law/specs/Component.antt`) has a hidden state, a
 first state and a step. Here it is a Rattle trait, and the crates that use it are
 written as EVOLVE packages. Every crate is proved with the pinned toolchain. EVOLVE
 cannot take the packages yet, and this directory is the test case for that.

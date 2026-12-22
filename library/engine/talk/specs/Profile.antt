@@ -1,0 +1,101 @@
+from Rattle.law.specs.Chat use Contract, Request, Reason, Result
+from Rattle.law.specs.Chat.Reason use stop, limit
+from Rattle.law.specs.Chat.Result use reply, failure, malformed, overloaded
+from Rattle.law.specs.Callable use Terms, []
+from Rattle.strings.specs.Decode use Bytes, IsUtf8
+from Rattle.talk.specs.Detokenize use cut, final_text
+from Rattle.response.specs.Render use completion, interrupted, failure as error
+pub from Rattle.tokens.specs.Table use Data
+from Rattle.http.specs.Framing use frame, framed, refused
+from Rattle.http.specs.Frame use Framed, Refused
+from Rattle.json.specs.Escape use bind
+from Rattle.json.specs.Body use read_json, read
+from Rattle.chat.specs.Prepare use prompt, prepared
+from native.Bool use leb
+from Rattle.json.specs.Request use Json
+from Rattle.chat.specs.Template use Prompt
+from Rattle.talk.specs.Admission use Accepted, Rejected
+from Rattle.json.types use Request as Input
+from Rattle.talk.types use generate-Job as Job
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.List use length, take
+from std.Bool use Bool, true, false, cond
+from std.Option use Option, none, some
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl
+from Rattle.talk.types use dialect-Dialect as Dialect
+
+abbrev pub request : Input → Bytes → Request
+request r ids = record {
+    prompt = ids; budget = r.budget; stream = r.stream; stop = r.stop; choice = []
+}
+
+pub record Parsing (dialect : Dialect) (parse : Bytes → Option Request) : Type 0 where
+  pub frame : (xs : Bytes) → Refused dialect.request xs → parse xs ≡ none
+  pub syntax : (xs body : Bytes) → Framed dialect.request xs body → Json dialect.terms body none → parse xs ≡ none
+  pub invalid : (xs body : Bytes) (r : Input) → Framed dialect.request xs body → Json dialect.terms body (some r) →
+      Prompt dialect.template dialect.tables.table r.messages none → parse xs ≡ none
+  pub context : (xs body : Bytes) (r : Input) (ids : Bytes) → Framed dialect.request xs body → Json dialect.terms body (some r) →
+      Prompt dialect.template dialect.tables.table r.messages (some ids) → dialect.context < length ids + r.budget → parse xs ≡ none
+  pub chat : (xs body : Bytes) (r : Input) (ids : Bytes) → Framed dialect.request xs body → Json dialect.terms body (some r) →
+      Prompt dialect.template dialect.tables.table r.messages (some ids) → length ids + r.budget ≤ dialect.context → parse xs ≡ some (request r ids)
+
+pub parse : Dialect → Bytes → Option Request
+parse dialect xs =
+    bind (frame dialect.request xs) (λ body.
+    bind (read_json dialect.terms body) (λ r.
+    bind (prompt dialect.template dialect.tables.table r.messages) (λ ids.
+    cond (leb (length ids + r.budget) dialect.context) (some (request r ids)) none)))
+
+pub parsing : (dialect : Dialect) → Data dialect.tables.table → Parsing dialect (parse dialect)
+unfolding parse
+parsing dialect valid = record {
+    frame = λ xs bad. rw (refused dialect.request xs bad) refl;
+    syntax = λ xs body ok bad. rw (framed dialect.request xs body ok, read dialect.terms body none bad) refl;
+    invalid = λ xs body r ok msg bad.
+        rw (framed dialect.request xs body ok, read dialect.terms body (some r) msg, prepared dialect.template dialect.tables.table valid r.messages none bad) refl;
+    context = λ xs body r ids ok msg tokens large.
+        rw (framed dialect.request xs body ok, read dialect.terms body (some r) msg, prepared dialect.template dialect.tables.table valid r.messages (some ids) tokens)
+          (grind only large);
+    chat = λ xs body r ids ok msg tokens fits.
+        rw (framed dialect.request xs body ok, read dialect.terms body (some r) msg, prepared dialect.template dialect.tables.table valid r.messages (some ids) tokens)
+          (grind only fits)
+}
+
+abbrev pub stopped : Reason → Bool
+stopped stop = true
+stopped limit = false
+
+abbrev pub Interrupted : Dialect → ℕ → Request → Result → Bytes → Type 0
+Interrupted dialect id q (reply text _ _) wire =
+    (q.stream ≡ true) × (created : ℕ) × (shown : Bytes) × IsUtf8 shown ×
+    (shown ≡ take (length shown) text) × (wire ≡ interrupted dialect.terms.model id created shown)
+Interrupted _ _ _ _ _ = ⊥
+
+abbrev pub Reply : Dialect → ℕ → Option Request → Result → Result → Bytes → Type 0
+Reply _ _ none _ malformed wire = wire ≡ error 400
+Reply _ _ (some _) _ overloaded wire = wire ≡ error 429
+Reply dialect id (some q) ideal failure wire = (wire ≡ error 500) ⊎ Interrupted dialect id q ideal wire
+Reply dialect id (some q) _ (reply text n why) wire =
+    (created : ℕ) × (wire ≡ completion dialect.terms.model id created q.stream text (length q.prompt) n (stopped why))
+Reply _ _ _ _ _ _ = ⊥
+
+abbrev pub contract : Dialect → Terms → Contract
+contract dialect model = record {
+    parse = λ raw _. parse dialect raw; model = model; cut = cut dialect; final_text = final_text dialect;
+    render = Reply dialect
+}
+
+mod _ (dialect : Dialect) (valid : Data dialect.tables.table) where
+  pub accepted : {raw : Bytes} {job : Job} → Accepted dialect raw job →
+      parse dialect raw ≡ some (request job.request job.tokens)
+  accepted {raw} {job} (body, whole, (parsed, stage)) =
+      (parsing dialect valid).chat raw body job.request job.tokens whole parsed stage.1 (omega only (stage.0.0, stage.0.5))
+
+  pub rejected : {raw : Bytes} → Rejected dialect raw → parse dialect raw ≡ none
+  rejected {raw} (inl bad) = (parsing dialect valid).frame raw bad
+  rejected {raw} (inr (body, whole, inl bad)) = (parsing dialect valid).syntax raw body whole bad
+  rejected {raw} (inr (body, whole, inr (r, parsed, inl blocked))) =
+      (parsing dialect valid).invalid raw body r whole parsed blocked
+  rejected {raw} (inr (body, whole, inr (r, parsed, inr (ids, tokens, long)))) =
+      (parsing dialect valid).context raw body r ids whole parsed tokens long

@@ -1,0 +1,458 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from native.Bool use ltb
+from native.List use length, lengths, get_or, get_or-append, get_or-append_right, drop
+from std.Bool use Bool, true, false, cond
+from std.List use [], ◌∷◌, ◌++◌, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some, some_inj
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+from Rattle.tokens.specs.Bpe use Candidate, Choice, reduced
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tokens.specs.Lookup use Found, Hit, Sorted, unique
+
+abbrev pub Pair : Type 0
+Pair = ℕ × ℕ
+
+pub data Tree : Type 0 where
+  empty : Tree
+  one : ℕ → Tree
+  fork : Tree → Tree → Option Pair → Option Pair → Option Pair → Option ℕ → Tree
+
+abbrev pub flat : Tree → Bytes
+flat empty = []
+flat (one x) = [ x ]
+flat (fork l r _ _ _ _) = flat l ++ flat r
+
+abbrev pub count : Tree → ℕ
+count empty = 0
+count (one _) = 0
+count (fork l r _ _ _ _) = count l + count r + 1
+
+abbrev pub ends : Bytes → Option Pair
+ends [] = none
+ends (x ∷ xs) = some (x, get_or (x ∷ xs) (length xs) 0)
+
+abbrev pub span : Option Pair → Option Pair → Option Pair
+span none b = b
+span (some a) none = some a
+span (some a) (some b) = some (a.0, b.1)
+
+abbrev pub touch : Option Pair → Option Pair → Option Pair
+touch none _ = none
+touch (some _) none = none
+touch (some a) (some b) = some (a.1, b.0)
+
+abbrev pub rank : Option Pair → Option ℕ
+rank none = none
+rank (some p) = some p.0
+
+abbrev pub least : Option ℕ → Option ℕ → Option ℕ
+least none b = b
+least (some a) none = some a
+least (some a) (some b) = cond (ltb b a) (some b) (some a)
+
+abbrev pub Joined : Bytes → Option Pair → Option Pair → Type 0
+Joined _ none join = join ≡ none
+Joined rows (some p) join = Found rows p.0 p.1 join
+
+abbrev pub Ranks : Bytes → Bytes → ℕ → Type 0
+Ranks rows ids r = (j u : ℕ) × Candidate rows ids j r u
+
+abbrev pub Floor : (ℕ → Type 0) → Option ℕ → Type 0
+Floor P none = (r : ℕ) → P r → ⊥
+Floor P (some m) = P m × ((r : ℕ) → P r → m ≤ r)
+
+abbrev pub Low : Bytes → Bytes → Option ℕ → Type 0
+Low rows ids low = Sorted rows → Floor (Ranks rows ids) low
+
+abbrev pub Sound : Bytes → Tree → Type 0
+Sound _ empty = Unit {0}
+Sound _ (one _) = Unit {0}
+Sound rows (fork l r edge seam join low) = Sound rows l × Sound rows r ×
+    (edge ≡ ends (flat l ++ flat r)) × (seam ≡ touch (ends (flat l)) (ends (flat r))) ×
+    Joined rows seam join × Low rows (flat l ++ flat r) low
+
+abbrev pub edge : Tree → Option Pair
+edge empty = none
+edge (one x) = some (x, x)
+edge (fork _ _ e _ _ _) = e
+
+abbrev pub lowest : Tree → Option ℕ
+lowest empty = none
+lowest (one _) = none
+lowest (fork _ _ _ _ _ m) = m
+
+abbrev pub Merged : Bytes → Bytes → Bytes → Bool → Type 0
+Merged rows old next true = (i r id : ℕ) × Choice rows old (length old - 1) (some (i, r, id)) × (next ≡ reduced old i id)
+Merged rows old next false = Choice rows old (length old - 1) none × (next ≡ old)
+
+abbrev pub relast : ℕ → Bytes → Bytes
+relast _ [] = []
+relast id (_ ∷ []) = [ id ]
+relast id (x ∷ y ∷ ys) = x ∷ relast id (y ∷ ys)
+
+pub known_edge : (rows : Bytes) (t : Tree) → Sound rows t → edge t ≡ ends (flat t)
+known_edge _ empty _ = refl
+known_edge _ (one _) _ = refl
+known_edge _ (fork _ _ _ _ _ _) sound = sound.2
+
+pub bare : (rows x : Bytes) → length x ≤ 1 → Low rows x none
+bare _ _ short _ _ (_, _, c) = absurd (omega only (short, c.0))
+
+pub known_low : (rows : Bytes) (t : Tree) → Sound rows t → Low rows (flat t) (lowest t)
+known_low rows empty _ = bare rows [] omega
+known_low rows (one x) _ = bare rows [ x ] omega
+known_low _ (fork _ _ _ _ _ _) sound = sound.5
+
+pub ends-append : (xs ys : Bytes) → ends (xs ++ ys) ≡ span (ends xs) (ends ys)
+ends-append [] _ = refl
+ends-append (x ∷ xs) [] = rw (append-nil xs) refl
+ends-append (x ∷ xs) (y ∷ ys) =
+    let last : get_or ((x ∷ xs) ++ (y ∷ ys)) (length (xs ++ (y ∷ ys))) 0 ≡ get_or (y ∷ ys) (length ys) 0 =
+        let at : length (xs ++ (y ∷ ys)) - length (x ∷ xs) ≡ length ys = grind only lengths in
+        get_or-append_right (x ∷ xs) (y ∷ ys) 0 (length (xs ++ (y ∷ ys))) (grind only lengths)
+          ∙ ap (λ n. get_or (y ∷ ys) n 0) at in
+    ap (λ n. some (x, n)) last
+
+abbrev Crossing : Bytes → Option Pair → ℕ → Type 0
+Crossing _ none _ = ⊥
+Crossing rows (some p) r = (u : ℕ) × Hit rows p.0 p.1 r u
+
+abbrev seam_at : Bytes → Bytes → Option Pair
+seam_at xs ys = touch (ends xs) (ends ys)
+
+abbrev Inside : Bytes → Bytes → Bytes → ℕ → ℕ → ℕ → Type 0
+Inside rows xs ys j r u =
+    Candidate rows xs j r u ⊎
+    (((j + 1 ≡ length xs) × (0 < length ys) × Hit rows (get_or xs j 0) (get_or ys 0 0) r u) ⊎
+     ((k : ℕ) × (j ≡ length xs + k) × Candidate rows ys k r u))
+
+inside : (rows xs ys : Bytes) (j r u : ℕ) → Candidate rows (xs ++ ys) j r u → Inside rows xs ys j r u
+inside rows xs ys j r u (within, hit) =
+    let total : length (xs ++ ys) ≡ length xs + length ys = grind only lengths in
+    let place : (j + 1 < length xs) ⊎ ((j + 1 ≡ length xs) ⊎ (length xs ≤ j)) = omega in
+    elim place [
+      | inl left ↦ inl (left, rw (get_or-append xs ys 0 j (omega only left), get_or-append xs ys 0 (j + 1) left) at hit)
+      | inr (inl at_end) ↦
+          let next : get_or (xs ++ ys) (j + 1) 0 ≡ get_or ys 0 0 =
+              get_or-append_right xs ys 0 (j + 1) (omega only at_end) ∙
+                ap (λ n. get_or ys n 0) (omega only at_end) in
+          inr (inl (at_end, omega only (within, total, at_end),
+              rw (get_or-append xs ys 0 j (omega only at_end), next) at hit))
+      | inr (inr right) ↦
+          let next : get_or (xs ++ ys) (j + 1) 0 ≡ get_or ys (j - length xs + 1) 0 =
+              get_or-append_right xs ys 0 (j + 1) (omega only right) ∙
+                ap (λ n. get_or ys n 0) (omega only right) in
+          inr (inr (j - length xs, omega only right, (omega only (within, total, right),
+              rw (get_or-append_right xs ys 0 j right, next) at hit)))
+    ]
+
+within_left : (rows xs ys : Bytes) (j r u : ℕ) → Candidate rows xs j r u → Candidate rows (xs ++ ys) j r u
+within_left rows xs ys j r u (lt, hit) =
+    (grind only (lt, lengths),
+      rw (get_or-append xs ys 0 j (omega only lt), get_or-append xs ys 0 (j + 1) lt) hit)
+
+within_right : (rows xs ys : Bytes) (k r u : ℕ) → Candidate rows ys k r u → Candidate rows (xs ++ ys) (length xs + k) r u
+within_right rows xs ys k r u (lt, hit) =
+    let here : get_or (xs ++ ys) (length xs + k) 0 ≡ get_or ys k 0 =
+        get_or-append_right xs ys 0 (length xs + k) omega ∙ ap (λ n. get_or ys n 0) omega in
+    let next : get_or (xs ++ ys) (length xs + k + 1) 0 ≡ get_or ys (k + 1) 0 =
+        get_or-append_right xs ys 0 (length xs + k + 1) omega ∙ ap (λ n. get_or ys n 0) omega in
+    (grind only (lt, lengths), rw (here, next) hit)
+
+across : (rows xs ys : Bytes) (r u : ℕ) (p : Pair) → seam_at xs ys ≡ some p → Hit rows p.0 p.1 r u →
+    Candidate rows (xs ++ ys) (length xs - 1) r u
+across _ [] _ _ _ _ impossible _ = absurd (grind only impossible)
+across _ (_ ∷ _) [] _ _ _ impossible _ = absurd (grind only impossible)
+across rows (x ∷ xs) (y ∷ ys) r u p same hit =
+    let eq = some_inj.0 same in
+    let place : length (x ∷ xs) - 1 ≡ length xs = omega in
+    let first : get_or ((x ∷ xs) ++ (y ∷ ys)) (length xs) 0 ≡ p.0 =
+        get_or-append (x ∷ xs) (y ∷ ys) 0 (length xs) omega ∙ ap (λ q. q.0) eq in
+    let start : length xs + 1 - length (x ∷ xs) ≡ 0 = omega in
+    let next : get_or ((x ∷ xs) ++ (y ∷ ys)) (length xs + 1) 0 ≡ p.1 =
+        get_or-append_right (x ∷ xs) (y ∷ ys) 0 (length xs + 1) omega ∙
+          ap (λ n. get_or (y ∷ ys) n 0) start ∙ ap (λ q. q.1) eq in
+    rw place (grind only lengths, rw (first, next) hit)
+
+crossed : (rows xs ys : Bytes) (j r u : ℕ) → j + 1 ≡ length xs → 0 < length ys →
+    Hit rows (get_or xs j 0) (get_or ys 0 0) r u → Crossing rows (seam_at xs ys) r
+crossed _ [] _ _ _ _ impossible _ _ = absurd (omega only impossible)
+crossed _ (_ ∷ _) [] _ _ _ _ impossible _ = absurd (omega only impossible)
+crossed rows (x ∷ xs) (y ∷ ys) j r u at _ hit =
+    let same : j ≡ length xs = omega only at in (u, rw same at hit)
+
+crossing_floor : (rows : Bytes) → Sorted rows → (s join : Option Pair) → Joined rows s join →
+    Floor (Crossing rows s) (rank join)
+crossing_floor _ _ none _ eq = rw eq (λ _ impossible. impossible)
+crossing_floor _ sorted (some _) none missing = λ _ (_, hit). missing sorted hit.0 hit.1
+crossing_floor _ sorted (some p) (some v) found =
+    ((v.1, found), λ r (u, hit). let same = unique {t = r} {n = u} sorted found hit in omega only same.0)
+
+abbrev Either : (ℕ → Type 0) → (ℕ → Type 0) → ℕ → Type 0
+Either P Q r = P r ⊎ Q r
+
+union : (P Q : ℕ → Type 0) (a b : Option ℕ) → Floor P a → Floor Q b → Floor (Either P Q) (least a b)
+union _ _ none none no_p no_q = λ r. elim [ inl p ↦ no_p r p | inr q ↦ no_q r q ]
+union _ _ none (some _) no_p (q, le) = (inr q, λ r. elim [ inl p ↦ absurd (no_p r p) | inr q ↦ le r q ])
+union _ _ (some _) none (p, le) no_q = (inl p, λ r. elim [ inl p ↦ le r p | inr q ↦ absurd (no_q r q) ])
+union P Q (some a) (some b) (p, le) (q, above) =
+    let cases : (b < a) ⊎ (a ≤ b) = omega in
+    elim cases [
+      | inl lt ↦ let test : ltb b a ≡ true = grind only lt in
+          rw test (inr q, λ r. elim [ inl p ↦ omega only (lt, le r p) | inr q ↦ above r q ])
+      | inr ge ↦ let test : ltb b a ≡ false = grind only ge in
+          rw test (inl p, λ r. elim [ inl p ↦ le r p | inr q ↦ omega only (ge, above r q) ])
+    ]
+
+moved : (P Q : ℕ → Type 0) (o : Option ℕ) → ((r : ℕ) → P r → Q r) → ((r : ℕ) → Q r → P r) → Floor P o → Floor Q o
+moved _ _ none _ back floor = λ r q. floor r (back r q)
+moved _ _ (some m) there back floor = (there m floor.0, λ r q. floor.1 r (back r q))
+
+pub low-append : (rows xs ys : Bytes) (a b : Option ℕ) (join : Option Pair) → Low rows xs a → Low rows ys b →
+    Joined rows (seam_at xs ys) join → Low rows (xs ++ ys) (least (least a (rank join)) b)
+low-append rows xs ys a b join left right middle sorted =
+    let s = seam_at xs ys in
+    moved (Either (Either (Ranks rows xs) (Crossing rows s)) (Ranks rows ys)) (Ranks rows (xs ++ ys))
+        (least (least a (rank join)) b) there back
+        (union (Either (Ranks rows xs) (Crossing rows s)) (Ranks rows ys) (least a (rank join)) b
+          (union (Ranks rows xs) (Crossing rows s) a (rank join) (left sorted) (crossing_floor rows sorted s join middle))
+          (right sorted))
+  where
+    over : (s : Option Pair) → seam_at xs ys ≡ s → (r : ℕ) → Crossing rows s r → Ranks rows (xs ++ ys) r
+    over none _ _ impossible = absurd impossible
+    over (some p) eq r (u, hit) = (length xs - 1, u, across rows xs ys r u p eq hit)
+    there : (r : ℕ) → Either (Either (Ranks rows xs) (Crossing rows (seam_at xs ys))) (Ranks rows ys) r → Ranks rows (xs ++ ys) r
+    there r (inl (inl (j, u, c))) = (j, u, within_left rows xs ys j r u c)
+    there r (inl (inr c)) = over (seam_at xs ys) refl r c
+    there r (inr (k, u, c)) = (length xs + k, u, within_right rows xs ys k r u c)
+    back : (r : ℕ) → Ranks rows (xs ++ ys) r → Either (Either (Ranks rows xs) (Crossing rows (seam_at xs ys))) (Ranks rows ys) r
+    back r (j, u, c) = elim (inside rows xs ys j r u c) [
+      | inl l ↦ inl (inl (j, u, l))
+      | inr (inl m) ↦ inl (inr (crossed rows xs ys j r u m.0 m.1 m.2))
+      | inr (inr k) ↦ inr (k.0, u, k.2)
+    ]
+
+pub nothing : (rows ids : Bytes) → Low rows ids none → Choice rows ids (length ids - 1) none
+nothing _ _ low sorted j r u _ c = low sorted r (j, u, c)
+
+exhausted : (rows ids : Bytes) (m : ℕ) → Sorted rows → Floor (Ranks rows ids) (some m) →
+    Choice rows ids (length ids - 1) none → ⊥
+exhausted _ _ m sorted ((j, u, c), _) stuck = stuck sorted j m u (omega only c.0) c
+
+reached : (rows ids : Bytes) (m i r id : ℕ) → Sorted rows → Floor (Ranks rows ids) (some m) →
+    Choice rows ids (length ids - 1) (some (i, r, id)) → r ≡ m
+reached _ _ m i r id sorted ((j, u, c), le) choice =
+    let up = le r (i, id, choice.1) in
+    let down = choice.2 sorted j m u (omega only c.0) c in
+    grind only (up, down)
+
+absent : (P : ℕ → Type 0) (a : Option ℕ) (m : ℕ) → Floor P a → ¬ (a ≡ some m) → ((r : ℕ) → P r → m ≤ r) → P m → ⊥
+absent _ none m floor _ _ p = floor m p
+absent _ (some a) m (p, le) other above q =
+    let same : a ≡ m = omega only (le m q, above a p) in other (ap some same)
+
+mod _ (rows xs ys : Bytes) (a b : Option ℕ) (join : Option Pair) (m : ℕ)
+    (left : Low rows xs a) (right : Low rows ys b) (middle : Joined rows (seam_at xs ys) join)
+    (whole : Low rows (xs ++ ys) (some m)) where
+
+  from_left : Sorted rows → (r : ℕ) → Ranks rows xs r → m ≤ r
+  from_left sorted r (j, u, c) = (whole sorted).1 r (j, u, within_left rows xs ys j r u c)
+
+  over_seam : Sorted rows → (s : Option Pair) → seam_at xs ys ≡ s → (r : ℕ) → Crossing rows s r → m ≤ r
+  over_seam _ none _ _ impossible = absurd impossible
+  over_seam sorted (some p) eq r (u, hit) = (whole sorted).1 r (length xs - 1, u, across rows xs ys r u p eq hit)
+
+  pub choose_left : a ≡ some m → (i r id : ℕ) → Choice rows xs (length xs - 1) (some (i, r, id)) →
+      Choice rows (xs ++ ys) (length (xs ++ ys) - 1) (some (i, r, id))
+  choose_left here i r id choice =
+      (grind only (choice.1.0, lengths), within_left rows xs ys i r id choice.1, λ sorted j t u _ c.
+          let low = subst (Floor (Ranks rows xs)) here (left sorted) in
+          let same = reached rows xs m i r id sorted low choice in
+          let above = (whole sorted).1 t (j, u, c) in
+          elim (inside rows xs ys j t u c) [
+            | inl l ↦ choice.2 sorted j t u (omega only l.0) l
+            | inr (inl mid) ↦ let later : i ≤ j = omega only (choice.1.0, mid.0) in grind only (same, above, later)
+            | inr (inr k) ↦ let later : i ≤ j = omega only (choice.1.0, k.1) in grind only (same, above, later)
+          ])
+
+  pub none_left : a ≡ some m → Choice rows xs (length xs - 1) none → Choice rows (xs ++ ys) (length (xs ++ ys) - 1) none
+  none_left here stuck sorted _ _ _ _ _ =
+      exhausted rows xs m sorted (subst (Floor (Ranks rows xs)) here (left sorted)) stuck
+
+  pub choose_seam : ¬ (a ≡ some m) → (id : ℕ) → join ≡ some (m, id) →
+      Choice rows (xs ++ ys) (length (xs ++ ys) - 1) (some (length xs - 1, m, id))
+  choose_seam other id eq = found (seam_at xs ys) refl (rw eq at middle)
+    where
+      found : (s : Option Pair) → seam_at xs ys ≡ s → Joined rows s (some (m, id)) →
+          Choice rows (xs ++ ys) (length (xs ++ ys) - 1) (some (length xs - 1, m, id))
+      found none _ impossible = absurd (grind only impossible)
+      found (some p) same hit =
+          let here = across rows xs ys m id p same hit in
+          (omega only here.0, here, λ sorted j t u _ c.
+            let above = (whole sorted).1 t (j, u, c) in
+            elim (inside rows xs ys j t u c) [
+              | inl l ↦
+                  let cases : (m < t) ⊎ (m ≡ t) = omega only above in
+                  elim cases [
+                    | inl lt ↦ inl lt
+                    | inr at ↦ absurd (absent (Ranks rows xs) a m (left sorted) other (from_left sorted)
+                        (j, u, rw at l))
+                  ]
+              | inr (inl mid) ↦ let later : length xs - 1 ≤ j = omega only mid.0 in grind only (above, later)
+              | inr (inr k) ↦ let later : length xs - 1 ≤ j = omega only k.1 in grind only (above, later)
+            ])
+
+  mod _ (not_left : ¬ (a ≡ some m)) (not_seam : ¬ (rank join ≡ some m)) where
+    only_right : Sorted rows → (j u : ℕ) → Candidate rows (xs ++ ys) j m u →
+        (k : ℕ) × (j ≡ length xs + k) × Candidate rows ys k m u
+    only_right sorted j u c = elim (inside rows xs ys j m u c) [
+      | inl l ↦ absurd (absent (Ranks rows xs) a m (left sorted) not_left (from_left sorted) (j, u, l))
+      | inr (inl mid) ↦ absurd (absent (Crossing rows (seam_at xs ys)) (rank join) m
+          (crossing_floor rows sorted (seam_at xs ys) join middle) not_seam (over_seam sorted (seam_at xs ys) refl)
+          (crossed rows xs ys j m u mid.0 mid.1 mid.2))
+      | inr (inr k) ↦ k
+    ]
+
+    pub choose_right : (i r id : ℕ) → Choice rows ys (length ys - 1) (some (i, r, id)) →
+        Choice rows (xs ++ ys) (length (xs ++ ys) - 1) (some (length xs + i, r, id))
+    choose_right i r id choice =
+        (grind only (choice.1.0, lengths), within_right rows xs ys i r id choice.1, λ sorted j t u _ c.
+            let least_at = (whole sorted).0 in
+            let there = only_right sorted least_at.0 least_at.1 least_at.2 in
+            let down = choice.2 sorted there.0 m least_at.1 (omega only there.2.0) there.2 in
+            let up = (whole sorted).1 r (length xs + i, id, within_right rows xs ys i r id choice.1) in
+            let same : r ≡ m = grind only (up, down) in
+            let above = (whole sorted).1 t (j, u, c) in
+            let cases : (m < t) ⊎ (m ≡ t) = omega only above in
+            elim cases [
+              | inl lt ↦ inl (omega only (lt, same))
+              | inr at ↦
+                  let k = only_right sorted j u (rw at c) in
+                  let prior = choice.2 sorted k.0 m u (omega only k.2.0) k.2 in
+                  let later : i ≤ k.0 = grind only (prior, same) in
+                  inr (omega only (same, at), omega only (later, k.1))
+            ])
+
+    pub none_right : Choice rows ys (length ys - 1) none → Choice rows (xs ++ ys) (length (xs ++ ys) - 1) none
+    none_right stuck sorted _ _ _ _ _ =
+        let least_at = (whole sorted).0 in
+        let there = only_right sorted least_at.0 least_at.1 least_at.2 in
+        stuck sorted there.0 m least_at.1 (omega only there.2.0) there.2
+
+pub reduced_left : (xs ys : Bytes) (i id : ℕ) → i + 1 < length xs → reduced (xs ++ ys) i id ≡ reduced xs i id ++ ys
+reduced_left [] _ _ _ lt = absurd (omega only lt)
+reduced_left (_ ∷ []) _ _ _ lt = absurd (omega only lt)
+reduced_left (_ ∷ _ ∷ _) _ zero _ _ = refl
+reduced_left (x ∷ y ∷ xs) ys (suc i) id lt = ap (x ∷◌) (reduced_left (y ∷ xs) ys i id (omega only lt))
+
+pub reduced_right : (xs ys : Bytes) (i id : ℕ) → reduced (xs ++ ys) (length xs + i) id ≡ xs ++ reduced ys i id
+reduced_right [] ys i id = ap (λ n. reduced ys n id) omega
+reduced_right (x ∷ xs) ys i id =
+    let step : length (x ∷ xs) + i ≡ suc (length xs + i) = omega in
+    ap (λ n. reduced (x ∷ (xs ++ ys)) n id) step ∙ ap (x ∷◌) (reduced_right xs ys i id)
+
+pub reduced_seam : (xs ys : Bytes) (id : ℕ) → 0 < length xs → 0 < length ys →
+    reduced (xs ++ ys) (length xs - 1) id ≡ relast id xs ++ drop 1 ys
+reduced_seam [] _ _ impossible _ = absurd (omega only impossible)
+reduced_seam (_ ∷ _) [] _ _ impossible = absurd (omega only impossible)
+reduced_seam (_ ∷ []) (_ ∷ _) _ _ _ = refl
+reduced_seam (x ∷ y ∷ xs) (z ∷ ys) id _ _ =
+    let step : length (x ∷ y ∷ xs) - 1 ≡ suc (length (y ∷ xs) - 1) = omega in
+    ap (λ n. reduced (x ∷ ((y ∷ xs) ++ (z ∷ ys))) n id) step ∙
+      ap (x ∷◌) (reduced_seam (y ∷ xs) (z ∷ ys) id omega omega)
+
+pub relast_right : (id : ℕ) (xs : Bytes) (y : ℕ) (ys : Bytes) → relast id (xs ++ (y ∷ ys)) ≡ xs ++ relast id (y ∷ ys)
+relast_right _ [] _ _ = refl
+relast_right _ (_ ∷ []) _ _ = refl
+relast_right id (x ∷ z ∷ xs) y ys = ap (x ∷◌) (relast_right id (z ∷ xs) y ys)
+
+pub surveyed : (rows : Bytes) (l r : Tree) (e s j : Option Pair) (m : Option ℕ) → Sound rows l → Sound rows r →
+    e ≡ span (edge l) (edge r) → s ≡ touch (edge l) (edge r) → Joined rows s j →
+    m ≡ least (least (lowest l) (rank j)) (lowest r) → Sound rows (fork l r e s j m)
+surveyed rows l r e s j m left right eq_e eq_s join eq_m =
+    let a = known_edge rows l left in
+    let b = known_edge rows r right in
+    let seam : s ≡ seam_at (flat l) (flat r) = eq_s ∙ (λ i. touch (a i) (b i)) in
+    (left, right, eq_e ∙ (λ i. span (a i) (b i)) ∙ sym (ends-append (flat l) (flat r)), seam, join,
+      subst (Low rows (flat l ++ flat r)) (sym eq_m)
+        (low-append rows (flat l) (flat r) (lowest l) (lowest r) j (known_low rows l left) (known_low rows r right)
+          (subst (λ k. Joined rows k j) seam join)))
+
+vacant : (xs : Bytes) → ends xs ≡ none → xs ≡ []
+vacant [] _ = refl
+vacant (_ ∷ _) impossible = absurd (grind only impossible)
+
+pub relast_fork : (rows : Bytes) (l r : Tree) (id : ℕ) (p : Pair) → Sound rows r → edge r ≡ some p →
+    flat l ++ relast id (flat r) ≡ relast id (flat l ++ flat r)
+relast_fork rows l r id p sound at = found (flat r) (sym (known_edge rows r sound) ∙ at)
+  where
+    found : (ys : Bytes) → ends ys ≡ some p → flat l ++ relast id ys ≡ relast id (flat l ++ ys)
+    found [] impossible = absurd (grind only impossible)
+    found (y ∷ ys) _ = sym (relast_right id (flat l) y ys)
+
+pub relast_left : (rows : Bytes) (l r : Tree) (id : ℕ) → Sound rows r → edge r ≡ none →
+    relast id (flat l) ++ flat r ≡ relast id (flat l ++ flat r)
+relast_left rows l r id sound at =
+    let gone = vacant (flat r) (sym (known_edge rows r sound) ∙ at) in
+    rw (gone, append-nil (relast id (flat l)), append-nil (flat l)) refl
+
+pub behead_left : (rows : Bytes) (l r : Tree) (p : Pair) → Sound rows l → edge l ≡ some p →
+    drop 1 (flat l) ++ flat r ≡ drop 1 (flat l ++ flat r)
+behead_left rows l r p sound at = found (flat l) (sym (known_edge rows l sound) ∙ at)
+  where
+    found : (xs : Bytes) → ends xs ≡ some p → drop 1 xs ++ flat r ≡ drop 1 (xs ++ flat r)
+    found [] impossible = absurd (grind only impossible)
+    found (_ ∷ _) _ = refl
+
+pub behead_right : (rows : Bytes) (l r : Tree) → Sound rows l → edge l ≡ none →
+    flat l ++ drop 1 (flat r) ≡ drop 1 (flat l ++ flat r)
+behead_right rows l r sound at =
+    rw (vacant (flat l) (sym (known_edge rows l sound) ∙ at)) refl
+
+mod _ (rows : Bytes) (l r : Tree) (e s j : Option Pair) (m : ℕ) (sound : Sound rows (fork l r e s j (some m))) where
+  abbrev xs : Bytes
+  xs = flat l
+  abbrev ys : Bytes
+  ys = flat r
+
+  middle : Joined rows (seam_at xs ys) j
+  middle = subst (λ k. Joined rows k j) sound.3 sound.4
+
+  pub merged_left : lowest l ≡ some m → (d : Bool) (next : Bytes) → Merged rows xs next d →
+      Merged rows (xs ++ ys) (next ++ ys) d
+  merged_left at true _ (i, rk, id, choice, eq) = (i, rk, id,
+      choose_left rows xs ys (lowest l) (lowest r) j m (known_low rows l sound.0) (known_low rows r sound.1) middle sound.5
+        at i rk id choice,
+      ap (◌++ ys) eq ∙ sym (reduced_left xs ys i id (omega only choice.1.0)))
+  merged_left at false _ (stuck, eq) = (
+      none_left rows xs ys (lowest l) (lowest r) j m (known_low rows l sound.0) (known_low rows r sound.1) middle sound.5
+        at stuck,
+      ap (◌++ ys) eq)
+
+  pub merged_seam : ¬ (lowest l ≡ some m) → (id : ℕ) → j ≡ some (m, id) →
+      Merged rows (xs ++ ys) (relast id xs ++ drop 1 ys) true
+  merged_seam other id at =
+      let choice = choose_seam rows xs ys (lowest l) (lowest r) j m (known_low rows l sound.0) (known_low rows r sound.1)
+          middle sound.5 other id at in
+      let room = both xs ys (subst (Joined rows (seam_at xs ys)) at middle) in
+      (length xs - 1, m, id, choice, sym (reduced_seam xs ys id room.0 room.1))
+    where
+      both : (us vs : Bytes) → Joined rows (seam_at us vs) (some (m, id)) → 0 < length us × 0 < length vs
+      both [] _ impossible = absurd (grind only impossible)
+      both (_ ∷ _) [] impossible = absurd (grind only impossible)
+      both (_ ∷ _) (_ ∷ _) _ = (omega, omega)
+
+  pub merged_right : ¬ (lowest l ≡ some m) → ¬ (rank j ≡ some m) → (d : Bool) (next : Bytes) → Merged rows ys next d →
+      Merged rows (xs ++ ys) (xs ++ next) d
+  merged_right not_left not_seam true _ (i, rk, id, choice, eq) = (length xs + i, rk, id,
+      choose_right rows xs ys (lowest l) (lowest r) j m (known_low rows l sound.0) (known_low rows r sound.1) middle sound.5
+        not_left not_seam i rk id choice,
+      ap (xs ++◌) eq ∙ sym (reduced_right xs ys i id))
+  merged_right not_left not_seam false _ (stuck, eq) = (
+      none_right rows xs ys (lowest l) (lowest r) j m (known_low rows l sound.0) (known_low rows r sound.1) middle sound.5
+        not_left not_seam stuck,
+      ap (xs ++◌) eq)
+
+pub settled : (rows ids : Bytes) → length ids ≤ 1 → Merged rows ids ids false
+settled rows ids short = (nothing rows ids (bare rows ids short), refl)

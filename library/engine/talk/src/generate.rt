@@ -1,0 +1,137 @@
+use core::ops::ControlFlow::{self, Break, Continue};
+use crate::dialect::Dialect;
+use chat::{Decoder, prompt};
+use json::Request;
+use strings::settled;
+
+ghost { from Rattle.core.types use Break, Continue };
+ghost { from std.Bool use cond };
+ghost { from native.List use drop, take };
+
+#[derive(Drop)]
+pub struct Job {
+    name: Vec<u8>,
+    tokens: Vec<u32>,
+    prompt_len: usize,
+    request: Request,
+    decoder: Decoder,
+    ghost causal: {
+        (0 < prompt_len) × (prompt_len ≤ length tokens) ×
+        (length tokens < prompt_len + request.budget) × (prompt_len + request.budget ≤ 4294967295) ×
+        specs.First decoder.text request.stop None
+    },
+}
+
+impl Job {
+    #[total]
+    pub fn prepare(t: &Dialect, request: Request) -> Option<Self>
+        requires { specs.Ready t.now }
+        ensures { specs.Preparation t.now request result }
+    {
+        let tokens = prompt(&t.tables, &t.template, &request.messages)?;
+        let prompt_len = tokens.len();
+        let _ = request.stop.as_bytes();
+        let context = t.context() as usize;
+        if prompt_len > context || request.budget > context - prompt_len {
+            return None;
+        }
+        Some(Self { name: t.terms.model.clone(), tokens, prompt_len, request, decoder: Decoder::new(&t.template) })
+    }
+
+    #[total]
+    pub fn advance(self, t: &Dialect, token: u32, id: u64, created: u64, wire: &mut Vec<u8>) -> ControlFlow<(), Self>
+        requires { wire.old ≡ specs.spoken id created self }
+        ensures progression {
+            elim result [
+                | Break _ ↦ specs.Finish t.now id created self token wire.new
+                | Continue j ↦ specs.More t.now self token j × (wire.new ≡ specs.spoken id created j)
+            ]
+        }
+        ensures heard {
+            specs.Preserved wire.old wire.new ×
+            elim result [ | Break _ ↦ length wire.old < length wire.new | Continue _ ↦ ⊤ ]
+        }
+    {
+        let (speaking, from) = self.mark();
+        let Self { name, mut tokens, prompt_len, request, mut decoder } = self;
+        if token >= t.vocabulary() {
+            fail(wire, speaking);
+            return Break(());
+        }
+        tokens.push(token);
+        let count = tokens.len() - prompt_len;
+        let last = count == request.budget;
+        let Some(stopped) = decoder.step(&t.tables, &t.template, token, request.stop.as_bytes(), last) else {
+            fail(wire, speaking);
+            return Break(());
+        };
+        let done = last || stopped;
+        if request.stream {
+            let to = reach(&decoder.text, request.stop.len(), done);
+            utter(wire, &name, id, created, speaking, &decoder.text, from, to);
+            if done {
+                response::finish(wire, &name, id, created, stopped);
+                return Break(());
+            }
+        } else if done {
+            *wire = response::success(&name, id, created, &decoder.text, prompt_len, count, stopped);
+            return Break(());
+        }
+        Continue(Self { name, tokens, prompt_len, request, decoder })
+    }
+
+    #[total]
+    pub fn asked(&self) -> (&[u32], usize)
+        ensures { (result.0.now ≡ self.now.tokens) × (result.1 ≡ self.now.request.budget) }
+    {
+        (&self.tokens, self.request.budget)
+    }
+
+    #[total]
+    fn mark(&self) -> (bool, usize)
+        ensures {
+            (result.0 ≡ specs.speaks self.now) ×
+            (result.1 ≡ cond (specs.speaks self.now) (specs.settled self.now.decoder.text (length self.now.request.stop)) 0)
+        }
+    {
+        if self.request.stream && self.tokens.len() > self.prompt_len {
+            (true, settled(&self.decoder.text, self.request.stop.len()))
+        } else {
+            (false, 0)
+        }
+    }
+}
+
+#[total]
+fn reach(text: &[u8], stop: usize, done: bool) -> usize
+    ensures { result ≡ cond done (length text.now) (specs.settled text.now stop) }
+{
+    if done { text.len() } else { settled(text, stop) }
+}
+
+#[total]
+fn utter(wire: &mut Vec<u8>, name: &[u8], id: u64, created: u64, speaking: bool, text: &[u8], from: usize, to: usize)
+    requires { (from ≤ to) × (to ≤ length text.now) }
+    ensures {
+        wire.new ≡ specs.frames true (specs.chunk name.now id created) (cond speaking wire.old (specs.greeting name.now id created)) false
+            (drop from (take to text.now))
+    }
+{
+    if !speaking {
+        *wire = response::open(name, id, created);
+    }
+    response::say(wire, name, id, created, &text[from..to]);
+}
+
+#[total]
+fn fail(wire: &mut Vec<u8>, speaking: bool)
+    ensures {
+        cond speaking (wire.new ≡ specs.breakdown wire.old) (specs.Status 500 wire.new × (wire.new ≡ specs.failure 500))
+    }
+{
+    if speaking {
+        response::interrupt(wire);
+    } else {
+        *wire = response::error(500);
+    }
+}

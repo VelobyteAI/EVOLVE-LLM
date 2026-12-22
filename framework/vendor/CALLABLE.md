@@ -1,6 +1,6 @@
 # Supply a computation
 
-A callable is a shared library with the three functions in [callable.h](callable.h). The [law](../law/specs/Callable.antt) states what they owe. The worker loads the library that its configuration names. A drafter is a second callable with the same interface. Its answers may be wrong.
+A callable is a shared library with the three functions in [callable.h](callable.h). The [law](../../library/engine/law/specs/Callable.antt) states what they owe. The worker loads the library that its configuration names. A drafter is a second callable with the same interface. Its answers may be wrong.
 
 All words are 32-bit, unsigned and in the host's byte order. The worker makes one call at a time. [Work in flight](#work-in-flight) is optional.
 

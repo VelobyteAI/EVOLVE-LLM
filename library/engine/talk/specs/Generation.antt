@@ -1,0 +1,86 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.chat.specs.Format use conceal
+from Rattle.chat.specs.Output use Step
+from Rattle.chat.specs.Template use Prompt
+from Rattle.json.types use Request
+from Rattle.response.specs.Render use completion, content, failure, interrupted
+from Rattle.response.specs.Wire use Status
+from Rattle.strings.specs.Decode use Bytes, IsUtf8
+from Rattle.strings.specs.Settled use settled
+from Rattle.talk.specs.Dialect use vocabulary
+from Rattle.talk.types use dialect-Dialect as Dialect, generate-Job as Job
+from Rattle.tokens.specs.Tokens use Readable
+from native.Bool use eqb, ltb
+from native.List use length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl
+
+abbrev pub count : Job → ℕ
+count job = length job.tokens + 1 - job.prompt_len
+
+abbrev pub speaks : Job → Bool
+speaks job = job.request.stream && ltb job.prompt_len (length job.tokens)
+
+abbrev pub uttered : Job → Bytes
+uttered job = take (settled job.decoder.text (length job.request.stop)) job.decoder.text
+
+unfoldable pub spoken : ℕ → ℕ → Job → Bytes
+spoken id created job = cond (speaks job) (content job.name id created (uttered job)) []
+
+pub voiced : (id created : ℕ) (job : Job) → speaks job ≡ true → spoken id created job ≡ content job.name id created (uttered job)
+unfolding spoken
+voiced _ _ _ on = rw on refl
+
+pub silent : (id created : ℕ) (job : Job) → speaks job ≡ false → spoken id created job ≡ []
+unfolding spoken
+silent _ _ _ off = rw off refl
+
+abbrev pub Broken : ℕ → ℕ → Job → Bytes → Type 0
+Broken id created job wire =
+    ((speaks job ≡ false) × Status 500 wire × (wire ≡ failure 500)) ⊎
+    ((speaks job ≡ true) × (wire ≡ interrupted job.name id created (uttered job)))
+
+mod _ (dialect : Dialect) where
+  abbrev pub Prepared : Job → Type 0
+  Prepared job = (job.prompt_len ≡ length job.tokens) ×
+      (job.decoder.pending ≡ []) × (job.decoder.text ≡ []) × (0 < job.prompt_len) ×
+      (0 < job.request.budget) × (job.prompt_len + job.request.budget ≤ dialect.context) ×
+      (job.decoder.concealed ≡ dialect.template.concealed) × IsUtf8 job.request.stop × (job.name ≡ dialect.terms.model)
+
+  abbrev pub More : Job → ℕ → Job → Type 0
+  More old y next =
+      (next.request ≡ old.request) × (next.prompt_len ≡ old.prompt_len) × (next.name ≡ old.name) ×
+      (y < vocabulary dialect) × (next.tokens ≡ old.tokens ++ [ y ]) × (count old < old.request.budget) ×
+      Step dialect.template dialect.tables.table y old.request.stop false old.decoder.pending old.decoder.text
+          next.decoder.pending next.decoder.text old.decoder.concealed next.decoder.concealed (some false)
+
+  abbrev pub Answer : ℕ → ℕ → Job → ℕ → Bytes → Type 0
+  Answer id created job y wire =
+      let total = count job in
+      (y < vocabulary dialect) × (0 < total) × (total ≤ job.request.budget) ×
+      (pending text : Bytes) × (stopped : Bool) × IsUtf8 text ×
+      Step dialect.template dialect.tables.table y job.request.stop (eqb total job.request.budget)
+          job.decoder.pending job.decoder.text pending text job.decoder.concealed
+          (conceal dialect.template job.decoder.concealed y) (some stopped) ×
+      ((stopped ≡ true) ⊎ (total ≡ job.request.budget)) ×
+      (wire ≡ completion job.name id created job.request.stream text job.prompt_len total stopped)
+
+  abbrev pub Finish : ℕ → ℕ → Job → ℕ → Bytes → Type 0
+  Finish id created job y wire =
+      Answer id created job y wire ⊎
+        (Broken id created job wire × ((vocabulary dialect ≤ y) ⊎ ¬ (Readable dialect.tables.table y)))
+
+  abbrev pub Staged : Job → Type 0
+  Staged job = Prepared job × Prompt dialect.template dialect.tables.table job.request.messages (some job.tokens)
+
+  pub unspoken : {job : Job} → Staged job → (id created : ℕ) → spoken id created job ≡ []
+  unspoken {job = job} stage id created =
+      silent id created job (grind only (stage.0.0))
+
+  abbrev pub Preparation : Request → Option Job → Type 0
+  Preparation req (some job) = Staged job × (job.request ≡ req)
+  Preparation req none = Prompt dialect.template dialect.tables.table req.messages none ⊎
+      ((ids : Bytes) × Prompt dialect.template dialect.tables.table req.messages (some ids) × (dialect.context < length ids + req.budget))

@@ -1,0 +1,112 @@
+use crate::tables::{Table, word};
+
+#[total]
+fn scalar(cp: u32) -> bool
+    ensures { (result ≡ true) ↔ specs.IsScalar cp }
+{
+    cp < 0xd800 || (cp > 0xdfff && cp <= 0x10ffff)
+}
+
+#[total]
+fn ordered(rows: &[u8], i: usize) -> bool
+    ensures { (result ≡ true) ↔ specs.Adjacent rows.now i }
+{
+    if i == 0 || i >= rows.len() / 16 {
+        return true;
+    }
+    let prev = (i - 1) * 16;
+    let curr = i * 16;
+    let px = word(rows, prev);
+    let cx = word(rows, curr);
+    px < cx || (px == cx && word(rows, prev + 4) < word(rows, curr + 4))
+}
+
+#[total]
+pub fn shaped(table: &Table) -> bool
+    ensures { (result ≡ true) ↔ specs.Shaped table.now }
+{
+    let layout = &table.layout;
+    table.bytes.len() == layout.size && 2780872 <= layout.edges && layout.edges <= layout.index
+        && layout.index <= layout.texts && (layout.texts - layout.index) / 4 > layout.count as usize
+        && layout.texts <= layout.size && layout.ordinary <= layout.count && layout.count <= layout.vocabulary
+}
+
+#[total]
+fn entry(table: &Table, i: usize) -> bool
+    requires { specs.Shaped table.now }
+    ensures { (result ≡ true) ↔ specs.Entry table.now i }
+{
+    let bytes: &[u8] = &table.bytes;
+    let layout = &table.layout;
+    let boundaries = [36usize, 1060, 2229284, 2375368, 2587080, 2780872, layout.index,
+        layout.texts, layout.size];
+    if i < boundaries.len() && word(bytes, i * 4) as usize != boundaries[i] {
+        return false;
+    }
+    if i < 256 && word(bytes, 36 + i * 4) >= layout.vocabulary {
+        return false;
+    }
+    if i < layout.count as usize {
+        let index = layout.index + i * 4;
+        let start = word(bytes, index) as usize;
+        let end = word(bytes, index + 4) as usize;
+        if start > end || end > bytes[layout.texts..].len() {
+            return false;
+        }
+    }
+    if i < 36521 && !scalar(word(bytes, 2229284 + 4 * i)) {
+        return false;
+    }
+    let expansions = &bytes[2375368..2587080];
+    let compositions = &bytes[2587080..2780872];
+    let pairs = &bytes[2780872..layout.edges];
+    if i < pairs.len() / 16 && word(pairs, i * 16 + 12) >= layout.vocabulary {
+        return false;
+    }
+    if i < expansions.len() / 16 && word(expansions, i * 16 + 4) == 0 {
+        let start = word(expansions, i * 16 + 8) as u64;
+        let count = word(expansions, i * 16 + 12) as u64;
+        if 2229284 + 4 * start + 4 * count > 2375368 {
+            return false;
+        }
+    }
+    if i < compositions.len() / 16 && !scalar(word(compositions, i * 16 + 8)) {
+        return false;
+    }
+    ordered(pairs, i) && ordered(expansions, i) && ordered(compositions, i)
+        && ordered(&bytes[layout.edges..layout.index], i)
+}
+
+#[total]
+fn greater(a: usize, b: usize) -> usize
+    ensures { (a ≤ result) × (b ≤ result) }
+{
+    if a < b { b } else { a }
+}
+
+#[total]
+fn reach(table: &Table) -> usize
+    requires { specs.Shaped table.now }
+    ensures { specs.Covers table.now result }
+{
+    let layout = &table.layout;
+    let pairs = &table.bytes[2780872..layout.edges];
+    let edges = &table.bytes[layout.edges..layout.index];
+    greater(greater(36521, layout.count as usize), greater(pairs.len() / 16, edges.len() / 16))
+}
+
+#[total]
+pub fn valid(table: &Table) -> bool
+    requires { specs.Shaped table.now }
+    ensures { (result ≡ true) ↔ specs.WellFormed table.now }
+{
+    let end = reach(table);
+    let mut i = 0;
+    while i < end {
+        if !entry(table, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
