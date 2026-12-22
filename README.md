@@ -57,7 +57,7 @@ One worker owns an immutable model binding. Multiple workers can serve simultane
 | [Tokenizer table lookup](framework/engine/specs/Lookup.antt) | On strictly ordered keys, every implementation satisfying `Found` gives the same value or absence. The [default](library/text/search.rt) uses binary search. | Check the whole image containing the chosen implementation. |
 | [Detokenization](framework/engine/specs/Detokenize.antt) | Every successful incremental step agrees with the stop decision and final text computed from the token prefix and table. This includes split UTF-8, replacement, end tokens and a stop spanning tokens. | Establish the exact table identity. |
 | [Scheduling](framework/engine/specs/Schedule.antt) | Queued clients reach the head within 16 turns. Responsive clients settle and free a slot for the next accept attempt. Each admitted client keeps its own [state](framework/engine/specs/Ownership.antt) until the last turn. | Relate a continuing physical execution to the schedule and establish the environmental progress assumptions. |
-| [Callable](framework/vendor/CALLABLE.md) | The worker's [provider](framework/vendor/provider.rt) has three foreign functions with no assumed result. | The callable's answers, its effects and the host need independent trust. That the lookahead matches answers to tokens is checked by its code and not yet stated as a theorem. |
+| [Callable](framework/vendor/CALLABLE.md) | The worker's [provider](framework/vendor/provider.rt) has three foreign functions with no assumed result. | The callable's answers, its effects and the host need independent trust. [Lookahead](framework/engine/specs/Lookahead.antt) proves that an answer is used only for the tokens it was computed from. |
 
 ## EVOLVE integration
 

@@ -1,0 +1,31 @@
+# Check a callable
+
+```sh
+callables/build build/callables
+build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
+```
+
+`CONFIG` is a file with the bytes that the callable is given. Use at least 3 sequences and 16 tokens. The number of steps grows with both, so start small, such as 5 sequences of 48 tokens. The checker feeds random prompts, follows the callable's own choices one token at a time in fresh sequences, and takes those answers as the reference. It exits 0 if every check passes, 1 if any fails and 2 if it could not run.
+
+| Check | What must give the reference answers |
+| --- | --- |
+| `open` | It opens and writes its offers |
+| `chunks` | The same tokens in one call and in pieces |
+| `rollback` | Continuing after wrong guesses were forgotten |
+| `reuse` | A used sequence started afresh |
+| `idle` | A sequence that sat out while others ran |
+| `forks` | A fork, its source afterwards, and two sequences exchanged in one step |
+| `draws` | Tokens the callable draws itself. Skipped if it offers none. |
+| `wants` | The last few answers only, with draws and in changing modes |
+| `modes` | Every offered mode, alone and in turn |
+| `batches` | Random batches with guesses, forks and changing modes |
+| `illegal` | With `--illegal` only: a token outside the vocabulary or an unlawful `want` fails its entry and nothing else. The interface does not ask for this. |
+| `answered` | No lawful entry fails |
+| `form` | Answers are in range, an entry fails in all its words or none, and nothing else is written |
+| `close` | It closes and leaves no child process |
+
+`--allow COUNT` tolerates that many different answers in each check that compares them, and reports them as `near`. Use it only for a model whose arithmetic changes with the batch, and look at the count.
+
+The checker sees only choices. It cannot tell whether they are the right ones for the model, whether ties go to the lowest index, or whether a hang will end. Compare a model with another implementation for the first.
+
+[test](test) runs the checker on a [toy callable](toy.c) with one deliberate fault at a time and requires the matching check to fail. It also breaks the [process](../process/README.md) child in several ways.
