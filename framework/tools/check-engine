@@ -5,13 +5,16 @@ model=$(realpath "${MODEL_SNAPSHOT:?}")
 profile=$(realpath "${MODEL_PROFILE:?}")
 if [[ -n ${GGUF_SDK:-} ]]; then GGUF_SDK=$(realpath "$GGUF_SDK"); fi
 ASSET_PYTHON=${ASSET_PYTHON:-python3.14}
-evolve=$(realpath "${EVOLVE_SOURCE:?}")
+evolve=$(realpath "${EVOLVE_ROOT:?}")
+export EVOLVE_SOURCE
+EVOLVE_SOURCE=$(realpath "${EVOLVE_SOURCE:?}")
+export ANTT
+ANTT=$(realpath "${ANTT:?}")
 source framework/tools/law
-source "$root/framework/tools/component"
 contract=$bin/law/law
 "$sdk/rattle" bodies --crate-name law --threads 2 --output "$contract.rtb" "${imports[@]}" law/src/lib.rt
 use_crate law
-use_crate reply
+source "$root/framework/tools/component"
 mkdir "$bin/offline"
 cp "$driver" main.rt
 echo 'f4fb5dbfd17f0913e7ca2a259a9968fff780b701c4a830ce04cbc6bdecf0da56  main.rt' | sha256sum -c -
@@ -29,11 +32,21 @@ for file in "$root"/framework/engine/specs/*.antt; do proofs+=(--spec "${file##*
 "$sdk/rattle" bodies "${flags[@]}" --output "$base.rtb" "${imports[@]}" main.rt
 exports=()
 objects=()
-for k in "${crates[@]}" law reply offline; do
-    path=$lib/$k/$k
-    if [[ $k == law ]]; then path=$contract; fi
-    if [[ $k == reply ]]; then path=$framing; fi
-    if [[ $k == offline ]]; then path=$base; fi
+bodies=()
+theorems=()
+evidence=()
+units=()
+for k in "${crates[@]}"; do units+=("$lib/$k/$k"); done
+for k in law "${response[@]}" offline; do
+    path=$bin/$k/$k
+    units+=("$path")
+    evidence+=("$path".{rtb,theorem})
+    if [[ $k != offline ]]; then evidence+=("$path".{rti,rtc,contracts}); fi
+done
+for path in "${units[@]}"; do
+    k=${path##*/}
+    bodies+=(--bodies "$path.rtb")
+    theorems+=("$path.theorem")
     "$sdk/rattle" object --crate-name "$k" --threads 3 --output "$k.rts" "$path.rtb" "${exports[@]}"
     "$sdk/rattle" export --crate-name "$k" --output "$k.rtg" "$path.rtb"
     exports+=("$k.rtg")
@@ -42,17 +55,11 @@ done
 "$sdk/rattle" imports "${flags[@]}" --output imports.o "${objects[@]}"
 "${linker[@]}" -Wl,-z,now -o image imports.o model.o "${libs[@]}"
 mapfile -t linux < <(jq -r '.actions[2][7:95][]' "$sdk/release.json")
-bodies=()
-theorems=()
-for k in "${crates[@]}"; do
-    bodies+=(--bodies "$lib/$k/$k.rtb")
-    theorems+=("$lib/$k/$k.theorem")
-done
 "$sdk/rattle" verdict "${flags[@]}" --output "$base.verdict" --image image --foreign-stack 2097152 \
     --axiom offline::provider::llm_init --axiom offline::provider::llm_step --axiom offline::provider::llm_retire "${linux[@]}" \
-    "${bodies[@]}" --bodies "$contract.rtb" --bodies "$framing.rtb" --bodies "$base.rtb" "${theorems[@]}" "$contract.theorem" "$framing.theorem" "$base.theorem" 2>&1 | tee "$out/verdict.log"
+    "${bodies[@]}" "${theorems[@]}" 2>&1 | tee "$out/verdict.log"
 cp "$base.verdict.axioms" "$out/"
 echo "32b002fd540bbe1c361b88690e938698d33a0bd22e990f50d01bdaa29484a176  $base.verdict.axioms" | sha256sum -c -
 sha256sum *.rt tables/{search,validate}.rt "$root"/framework/engine/{proofs,specs}/*.antt "$profile" profile.json Parameters.antt "${inputs[@]}" \
-    "$contract".{theorem,rtb,rti,rtc,contracts} "$framing".{theorem,rtb,rti,rtc,contracts} model.o image imports.o "$base".{theorem,rtb,verdict,verdict.axioms} tokens.bin > "$out/identities"
+    "${evidence[@]}" model.o image imports.o "$base".{verdict,verdict.axioms} tokens.bin > "$out/identities"
 source "$root/framework/tools/identity"
