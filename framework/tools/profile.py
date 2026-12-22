@@ -102,10 +102,13 @@ def build(run, profile, files):
             if not skip or skip[-1][1] != i:
                 skip.append([i, i])
             skip[-1][1] += 1
-    prefix, suffix = profile["prefix"], profile["suffix"]
-    if not prefix or not suffix or not eos or len(tokens) > vocab:
+    template = profile["template"]
+    fixed = [*template["open"], *template["close"]]
+    for role in template["roles"].values():
+        fixed += role["before"] + role["after"]
+    if not template["close"] or not eos or len(tokens) > vocab:
         raise ValueError("incomplete profile")
-    if any(type(i) is not int or not 0 <= i < len(tokens) for i in prefix + suffix + eos):
+    if any(type(i) is not int or not 0 <= i < len(tokens) for i in fixed + eos):
         raise ValueError("unknown token")
     ends, raw = [0], bytearray()
     for token in tokens:
@@ -125,10 +128,10 @@ def build(run, profile, files):
     layout = dict(model=profile["model"], vocab=vocab, ordinary=ordinary, count=len(tokens),
                   trie=offsets[5] + len(merges), index=offsets[6], data=offsets[7], size=offsets[8],
                   scan=max(len(tokens), len(merges) // 16, len(trie) // 16),
-                  nfc=nfc, prefix=prefix, suffix=suffix, eos=eos, skip=skip,
+                  nfc=nfc, template=template, eos=eos, skip=skip,
                   channels=[tokens.index(b"<think>"), tokens.index(b"</think>")],
                   literal_markers=profile.get("literal_markers", False),
-                  lead=profile.get("lead", ""),
+                  request=run.get("request", 2**20),
                   **{key: run[key] for key in ("context", "max_tokens", "default_tokens", "capacity", "connections")})
     return layout, words(offsets) + b"".join(pieces)
 

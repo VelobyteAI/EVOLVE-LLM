@@ -1,12 +1,14 @@
-from Rattle.offline.specs.Parameters use marker_start, token_count, chat_lead, before_user, after_user
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from std.List use [], ◌∷◌, ◌++◌
+from Rattle.offline.specs.Parameters use marker_start, token_count, opening, closing, before, lead, after, first, follows, reasoning_end, stripped
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from native.List use length, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from Rattle.offline.types use json-Role as Role, json-Message as Message
+from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, sym, subst
-from text.TextBytes use bytes
 from Rattle.offline.specs.Decode use Bytes
-from Rattle.offline.specs.Match use At, First
+from Rattle.offline.specs.Match use At, First, find
 from Rattle.offline.specs.Tokens use Token, Readable
 from Rattle.offline.specs.Text use Tokenized, Invalid
 
@@ -29,14 +31,67 @@ LiteralMarker table content =
 abbrev pub Blocked : Bytes → Bytes → Type 0
 Blocked table content = UnreadableMarker table ⊎ LiteralMarker table content
 
-abbrev pub arrange : Bytes → Bytes
-arrange user = (before_user ++ user) ++ after_user
+abbrev pub stripped_front : Bytes → Bytes
+stripped_front [] = []
+stripped_front (b ∷ rest) = cond (stripped b) (stripped_front rest) (b ∷ rest)
 
-abbrev pub Prompt : Bytes → Bytes → Option Bytes → Type 0
-Prompt table content (some ids) =
-    Clean table content token_count ×
-    (user : Bytes) × Tokenized table (chat_lead ++ content) user × (ids ≡ arrange user)
-Prompt table content none = Blocked table content ⊎ Invalid table (chat_lead ++ content)
+abbrev pub beyond : ℕ → Bytes → Bytes
+beyond zero source = source
+beyond (suc n) source = elim (find source reasoning_end) [
+  | none ↦ source
+  | some i ↦ beyond n (drop (i + length reasoning_end) source)
+]
+
+abbrev pub answer : Bytes → Bytes
+answer source = elim (find source reasoning_end) [
+  | none ↦ source
+  | some i ↦ stripped_front (beyond (length source) (drop (i + length reasoning_end) source))
+]
+
+abbrev pub shown : Role → Bytes → Bytes
+shown Role.Assistant content = answer content
+shown Role.System content = content
+shown Role.User content = content
+
+abbrev pub text : Message → Bytes
+text m = shown m.role m.content
+
+abbrev pub Utterance : Bytes → Message → Bytes → Type 0
+Utterance table m ids = Clean table (text m) token_count ×
+    (inner : Bytes) × Tokenized table (lead m.role ++ text m) inner ×
+    (ids ≡ (before m.role ++ inner) ++ after m.role)
+
+abbrev pub Unspoken : Bytes → Message → Type 0
+Unspoken table m = Blocked table (text m) ⊎ Invalid table (lead m.role ++ text m)
+
+abbrev pub Utterances : Bytes → List Message → Bytes → Type 0
+Utterances _ [] ids = ids ≡ []
+Utterances table (m ∷ ms) ids = (one rest : Bytes) × Utterance table m one × Utterances table ms rest × (ids ≡ one ++ rest)
+
+abbrev pub Silent : Bytes → List Message → Type 0
+Silent _ [] = ⊥
+Silent table (m ∷ ms) = Unspoken table m ⊎ Silent table ms
+
+abbrev pub asks : Role → Bool
+asks Role.User = true
+asks Role.System = false
+asks Role.Assistant = false
+
+abbrev pub ordered : Role → List Message → Bool
+ordered last [] = asks last
+ordered last (m ∷ ms) = follows last m.role && ordered m.role ms
+
+abbrev pub conversation : List Message → Bool
+conversation [] = false
+conversation (m ∷ ms) = first m.role && ordered m.role ms
+
+abbrev pub arrange : Bytes → Bytes
+arrange turns = (opening ++ turns) ++ closing
+
+abbrev pub Prompt : Bytes → List Message → Option Bytes → Type 0
+Prompt table ms (some ids) =
+    (conversation ms ≡ true) × (turns : Bytes) × Utterances table ms turns × (ids ≡ arrange turns)
+Prompt table ms none = (conversation ms ≡ false) ⊎ Silent table ms
 
 pub clean_empty : {table content : Bytes} → Clean table content marker_start
 clean_empty _ lo hi = absurd omega

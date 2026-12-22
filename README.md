@@ -8,7 +8,7 @@ The worker runs in local qualification. [EVOLVE](framework/selection/evolve) sel
 
 Read [the caller law](CONTRACT.md) first. For every permitted continuation, the bound program must be able to receive it. Every execution must preserve legal response prefixes, resource ownership and generation. A supported request with capacity must run. Every obligation must settle under the stated environmental assumptions.
 
-For a private test already listening on a reserved port, send one user message. The example consumes one of the configured connections.
+For a private test already listening on a reserved port, send a conversation that ends with a user message. It can start with a system message and include earlier replies. The example consumes one of the configured connections.
 
 ```bash
 jq -nc --arg content "$PROMPT" '{
@@ -38,6 +38,7 @@ The first command proves and links the worker for that configuration. The second
 | `context`, `max_tokens`, `default_tokens` | The longest sequence, and the largest and the usual reply |
 | `capacity` | Requests computed at once. A further valid request gets status 429. |
 | `connections` | Connections held at once |
+| `request` | Optional. The largest request body in bytes, 1048576 if absent. A longer one gets status 400. |
 | `callable` | The library to load and the settings to pass to it |
 | `drafter` | Optional. A second callable whose guesses are added to a step. Wrong ones are discarded. |
 

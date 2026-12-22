@@ -4,7 +4,12 @@ from Rattle.offline.specs.Escape use skip, expected, Parsed, seq
 from Rattle.offline.specs.Values use StringToken
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ◌≡◌
+from std.Path use ◌≡◌, refl
+from native.Bool use eqb
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.offline.types use json-Role as Role, json-Message as Message
 from text.TextBytes use bytes
 
 abbrev pub Parser : Type 0 → Type 1
@@ -21,6 +26,16 @@ Return value input rest result = (rest ≡ input) × (result ≡ value)
 abbrev pub symbol : ℕ → Bytes → Option (Unit {0} × Bytes)
 symbol b input = seq (expected b (skip input)) (λ _ mid. some (tt, skip mid))
 
+pub exclusive : (close : ℕ) → ¬ (close ≡ 44) → (input rest : Bytes) →
+    symbol close input ≡ some (tt, rest) → symbol 44 input ≡ none
+exclusive close other input rest = distinct (skip input)
+  where
+    distinct : (xs : Bytes) →
+        seq {B = Unit {0}} (expected close xs) (λ _ mid. some (tt, skip mid)) ≡ some (tt, rest) →
+        seq {B = Unit {0}} (expected 44 xs) (λ _ mid. some (tt, skip mid)) ≡ none
+    distinct [] _ = refl
+    distinct (_ ∷ _) hit = grind only (hit, other)
+
 abbrev pub Before : {A : Type 0} → ℕ → Parser A → Parser A
 Before b next input rest result =
     elim (symbol b input) [ none ↦ result ≡ none | some mid ↦ next mid.1 rest result ]
@@ -34,18 +49,41 @@ Pair = Bytes × Bytes
 abbrev pub Attribute : Parser Pair
 Attribute = Then Key (λ k. Then StringToken (λ v. Return (some (k, v))))
 
-abbrev pub User : Pair → Pair → Option Bytes → Type 0
-User a b (some content) =
-    ((a ≡ (bytes "role", bytes "user")) × (b ≡ (bytes "content", content))) ⊎
-    ((b ≡ (bytes "role", bytes "user")) × (a ≡ (bytes "content", content)))
-User a b none =
-    ¬ ((a ≡ (bytes "role", bytes "user")) × (b.0 ≡ bytes "content")) ×
-    ¬ ((b ≡ (bytes "role", bytes "user")) × (a.0 ≡ bytes "content"))
+abbrev pub equal : Bytes → Bytes → Bool
+equal = list_eq eqb
 
-abbrev pub Message : Parser Bytes
-Message = Then Attribute (λ a. Before 44 (Then Attribute (λ b.
-    λ input rest result. (rest ≡ input) × User a b result)))
+abbrev pub speaker : Bytes → Option Role
+speaker name =
+    cond (equal name (bytes "system")) (some Role.System)
+    (cond (equal name (bytes "user")) (some Role.User)
+    (cond (equal name (bytes "assistant")) (some Role.Assistant) none))
 
-abbrev pub Messages : Parser Bytes
-Messages = Before 91 (Before 123 (Then Message (λ content.
-    Before 125 (Before 93 (Return (some content))))))
+abbrev pub spoken : Option Role → Bytes → Option Message
+spoken none _ = none
+spoken (some who) text = some (record { role = who; content = text })
+
+abbrev pub message : Pair → Pair → Option Message
+message a b =
+    cond (equal a.0 (bytes "role") && equal b.0 (bytes "content")) (spoken (speaker a.1) b.1)
+    (cond (equal b.0 (bytes "role") && equal a.0 (bytes "content")) (spoken (speaker b.1) a.1) none)
+
+abbrev pub Item : Parser Message
+Item = Before 123 (Then Attribute (λ a. Before 44 (Then Attribute (λ b.
+    Then (Return (message a b)) (λ m. Before 125 (Return (some m)))))))
+
+pub data Items (source : Bytes) : Bytes → List Message → Type 0 where
+  opened : {rest : Bytes} → symbol 91 source ≡ some (tt, rest) → Items source rest []
+  more : {rest mid next : Bytes} {ms : List Message} {m : Message} →
+      Items source rest ms → Item rest mid (some m) → symbol 44 mid ≡ some (tt, next) →
+      Items source next (ms ++ [ m ])
+
+abbrev pub Last : List Message → Parser (List Message)
+Last ms input rest (some all) = (symbol 93 input ≡ some (tt, rest)) × (all ≡ ms)
+Last _ input _ none = (symbol 93 input ≡ none) × (symbol 44 input ≡ none)
+
+abbrev pub Messages : Parser (List Message)
+Messages source rest result =
+    ((symbol 91 source ≡ none) × (result ≡ none)) ⊎
+    ((at : Bytes) × (ms : List Message) × Items source at ms ×
+      ((Item at rest none × (result ≡ none)) ⊎
+       ((m : Message) × (mid : Bytes) × Item at mid (some m) × Last (ms ++ [ m ]) mid rest result)))

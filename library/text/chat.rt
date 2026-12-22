@@ -1,5 +1,6 @@
 use crate::binding;
 use crate::encode::encode;
+use crate::json::{Message, Role};
 use crate::tables::Tables;
 
 #[total]
@@ -48,14 +49,70 @@ fn check_markers(t: &Tables, content: &[u8]) -> Option<()>
 }
 
 #[total]
-pub fn prompt(t: &Tables, content: &[u8]) -> Option<Vec<u32>>
-    ensures { specs.Prompt t.now.bytes content.now result }
+fn answer(content: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.answer content.now }
+{
+    let end = binding::reasoning_end();
+    let Some(at) = find(content, end) else { return content; };
+    let mut rest = &content[at + end.len()..];
+    while let Some(i) = find(rest, end) {
+        rest = &rest[i + end.len()..];
+    }
+    let mut text = rest;
+    while !text.is_empty() {
+        if !binding::stripped(text[0]) { break; }
+        text = &text[1..];
+    }
+    text
+}
+
+#[total]
+fn shown(m: &Message) -> &[u8]
+    ensures { result.now ≡ specs.spoken m.now }
+{
+    match m.role {
+        Role::Assistant => answer(m.content.as_bytes()),
+        Role::System | Role::User => m.content.as_bytes(),
+    }
+}
+
+#[total]
+fn turn(t: &Tables, m: &Message) -> Option<Vec<u32>>
+    ensures { elim result [ Some ids ↦ specs.Utterance t.now.bytes m.now ids | None ↦ specs.Unspoken t.now.bytes m.now ] }
+{
+    let text = shown(m);
+    check_markers(t, text)?;
+    let inner = encode(t, &binding::announce(&m.role, text))?;
+    Some(binding::wrap(&m.role, &inner))
+}
+
+#[total]
+fn conversation(messages: &[Message]) -> bool
+    ensures { result ≡ specs.conversation messages.now }
+{
+    if messages.is_empty() { return false; }
+    if !binding::first(&messages[0].role) { return false; }
+    let mut rest = messages;
+    while rest.len() > 1 {
+        if !binding::follows(&rest[0].role, &rest[1].role) { return false; }
+        rest = &rest[1..];
+    }
+    matches!(rest[0].role, Role::User)
+}
+
+#[total]
+pub fn prompt(t: &Tables, messages: &[Message]) -> Option<Vec<u32>>
+    ensures { specs.Prompt t.now.bytes messages.now result }
     ensures positive { elim result [ Some ids ↦ 0 < length ids | None ↦ ⊤ ] }
 {
-    check_markers(t, content)?;
-    let body = binding::body(content);
-    let user = encode(t, &body)?;
-    Some(binding::arrange(&user))
+    if !conversation(messages) { return None; }
+    let mut turns = Vec::new();
+    let mut rest = messages;
+    while !rest.is_empty() {
+        turns.extend_from_copies(&turn(t, &rest[0])?);
+        rest = &rest[1..];
+    }
+    Some(binding::arrange(&turns))
 }
 
 #[total]
