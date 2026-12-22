@@ -2,20 +2,52 @@
 
 use component::{Act, Component, Either, Event};
 
+ghost { from native.List use get_or };
+
 #[derive(Drop)]
 struct Asker<K> {
     port: K,
-    asked: Vec<(u64, u32)>,
+    asked: Vec<u64>,
 }
 
 #[total]
-fn question(first: u8) -> Vec<u8>
-    ensures { result ≡ specs.question first }
+fn question(id: u64, first: u8) -> Vec<u8>
+    ensures { result ≡ specs.question id first }
 {
     let mut out = Vec::new();
+    out.extend_from_bytes(&[first, (id % 256) as u8, (id / 256 % 256) as u8, (id / 65536 % 256) as u8]);
     out.extend_from_bytes(&[0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     out.extend_from_bytes(&[1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, first, 0, 0, 0]);
     out
+}
+
+#[total]
+fn at(bytes: &Vec<u8>, i: usize) -> u8
+    ensures { result ≡ get_or bytes.now i 0 }
+{
+    if i < bytes.len() { bytes[i] } else { 0 }
+}
+
+#[total]
+fn tail(bytes: &Vec<u8>) -> Vec<u8>
+    ensures { result ≡ drop 4 bytes.now }
+{
+    let mut out = Vec::new();
+    if bytes.len() > 4 {
+        out.extend_from_bytes(&bytes[4..]);
+    }
+    out
+}
+
+#[total]
+fn finishes<K: Drop>(asked: Vec<u64>) -> Vec<Act<Either<u64, K>>>
+    ensures { result ≡ specs.finishes K asked }
+{
+    let mut acts = Vec::new();
+    for id in asked {
+        acts.push(Act::Finish(Either::Left(id)));
+    }
+    acts
 }
 
 #[total]
@@ -29,7 +61,7 @@ fn copies(count: u32, message: &Vec<u8>) -> Vec<u8>
     out
 }
 
-impl<level l, K: Copy> Component<l, Either<u64, K>> for Asker<K> where l >= 1 {
+impl<level l, K: Copy + Drop<l>> Component<l, Either<u64, K>> for Asker<K> where l >= 1 {
     ghost meaning = { λ it. specs.asker_at K it.port it.asked };
 
     #[total]
@@ -37,21 +69,22 @@ impl<level l, K: Copy> Component<l, Either<u64, K>> for Asker<K> where l >= 1 {
         let mut acts = Vec::new();
         match event {
             Event::Heard(Either::Left(id), message) => {
-                let first = if message.is_empty() { 0 } else { message[0] };
+                let first = at(&message, 0);
                 if first == 0 {
                     acts.push(Act::Say(Either::Left(id), message));
                     acts.push(Act::Finish(Either::Left(id)));
                 } else {
-                    self.asked.push((id, first as u32 * 1024));
-                    acts.push(Act::Say(Either::Right(self.port), question(first)));
+                    self.asked.push(id);
+                    acts.push(Act::Say(Either::Right(self.port), question(id, first)));
                 }
             }
             Event::Heard(Either::Right(_), message) => {
-                if !self.asked.is_empty() {
-                    let (id, count) = self.asked.remove(0);
-                    acts.push(Act::Say(Either::Left(id), copies(count, &message)));
-                    acts.push(Act::Finish(Either::Left(id)));
-                }
+                let id = at(&message, 1) as u64 + 256 * at(&message, 2) as u64 + 65536 * at(&message, 3) as u64;
+                acts.push(Act::Say(Either::Left(id), copies(at(&message, 0) as u32 * 1024, &tail(&message))));
+                acts.push(Act::Finish(Either::Left(id)));
+            }
+            Event::Ended(Either::Right(_)) => {
+                return finishes::<K>(std::mem::take(&mut self.asked));
             }
             _ => {}
         }
@@ -81,6 +114,7 @@ impl<level l> Component<l, Either<u32, ()>> for Courier where l >= 1 {
         match event {
             Event::Heard(Either::Left(_), message) => acts.push(Act::Say(Either::Right(()), message)),
             Event::Heard(Either::Right(_), message) => acts.push(Act::Say(Either::Left(0), message)),
+            Event::Ended(Either::Left(_)) => acts.push(Act::Finish(Either::Right(()))),
             _ => {}
         }
         acts

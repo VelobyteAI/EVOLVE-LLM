@@ -3,8 +3,11 @@
 
 use connect::Models;
 
-const FAILED: u32 = 4294967295;
-const WIDEST: u32 = 1048576;
+ghost { from native.List use get_or };
+
+const ANSWERED: u32 = 1;
+const PORTS: usize = 2;
+const WIDEST: usize = 1048576;
 
 unsafe extern "C" {
     safe fn llm_open(config: &[u8], limits: &[u32], offers: &mut [u32]) -> u32
@@ -12,12 +15,17 @@ unsafe extern "C" {
             λ run. total (λ _ _ _ _. no_effects) (λ _ _ _ _. ⊤) run (λ _ _ _ _ _. ⊤)
         };
 
-    safe fn llm_step(draft: u32, mode: u32, batch: &[u32], next: &mut [u32]) -> u32
+    safe fn llm_submit(port: u32, work: &[u32]) -> u32
         spec {
-            λ run. total (λ _ _ _ _ _. no_effects) (λ _ _ _ _ _. ⊤) run (λ _ _ _ _ _ _. ⊤)
+            λ run. total (λ _ _ _. no_effects) (λ _ _ _. ⊤) run (λ _ _ _ _. ⊤)
         };
 
-    safe fn llm_close(sequences: u32) -> u32
+    safe fn llm_collect(head: &mut [u32], answers: &mut [u32]) -> u32
+        spec {
+            λ run. total (λ _ _ _. no_effects) (λ _ _ _. ⊤) run (λ _ _ _ _. ⊤)
+        };
+
+    safe fn llm_close(ports: u32) -> u32
         spec {
             λ run. total (λ _ _. no_effects) (λ _ _. ⊤) run (λ _ _ _. ⊤)
         };
@@ -26,14 +34,16 @@ unsafe extern "C" {
 pub struct Callables {
     waiting: Vec<(u32, Vec<u8>)>,
     lost: Vec<u32>,
-    ports: u32,
+    refused: Vec<u32>,
+    room: Vec<u32>,
+    wake: u32,
     ghost live: { specs.Live waiting lost },
 }
 
 impl Drop for Callables {
     #[total]
     fn drop(&mut self) {
-        let _ = llm_close(0);
+        let _ = llm_close(PORTS as u32);
     }
 }
 
@@ -59,61 +69,73 @@ fn except(port: u32, waiting: Vec<(u32, Vec<u8>)>) -> Vec<(u32, Vec<u8>)>
 }
 
 #[total]
-fn words(bytes: &Vec<u8>) -> Vec<u32> {
+fn at(bytes: &Vec<u8>, i: usize) -> u8
+    ensures { result ≡ get_or bytes.now i 0 }
+{
+    if i < bytes.len() { bytes[i] } else { 0 }
+}
+
+#[total]
+fn ticket(message: &Vec<u8>) -> u32 {
+    u32::from_le_bytes([at(message, 0), at(message, 1), at(message, 2), at(message, 3)])
+}
+
+#[total]
+fn words(message: &Vec<u8>) -> Vec<u32> {
     let mut out = Vec::new();
-    let mut at = 0;
-    while bytes.len() - at >= 4 {
-        out.push(u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]));
-        at += 4;
+    out.push(ticket(message));
+    let mut next = 4;
+    while next < message.len() && message.len() - next >= 4 {
+        out.push(u32::from_le_bytes([message[next], message[next + 1], message[next + 2], message[next + 3]]));
+        next += 4;
     }
     out
 }
 
 #[total]
-fn bytes(status: u32, words: &Vec<u32>) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_bytes(&status.to_le_bytes());
-    for &word in words {
-        out.extend_from_bytes(&word.to_le_bytes());
+fn reply(asked: &Vec<u8>, status: u32, answers: &[u32]) -> Vec<u8>
+    ensures { specs.ticket result ≡ specs.ticket asked.now }
+{
+    let mut rest = Vec::new();
+    rest.extend_from_bytes(&status.to_le_bytes());
+    for &word in answers {
+        rest.extend_from_bytes(&word.to_le_bytes());
     }
+    let mut out = Vec::new();
+    out.extend_from_bytes(&[at(asked, 0), at(asked, 1), at(asked, 2), at(asked, 3)]);
+    out.append(&mut rest);
     out
 }
 
 #[total]
-fn call(port: u32, message: &Vec<u8>) -> Vec<u8> {
-    let batch = words(message);
-    if batch.len() < 3 || batch[1] == 0 || batch[1] > WIDEST {
-        return bytes(FAILED, &Vec::new());
+fn find(waiting: &Vec<(u32, Vec<u8>)>, port: u32, wanted: u32) -> Option<usize>
+    ensures { elim result [ Some i ↦ specs.Asked waiting.now i port | None ↦ ⊤ ] }
+{
+    for i in 0..waiting.len() {
+        if waiting[i].0 == port && ticket(&waiting[i].1) == wanted {
+            return Some(i);
+        }
     }
-    let mut next = Vec::new();
-    for _ in 0..batch[1] {
-        next.push(FAILED);
-    }
-    let status = llm_step(port, batch[0], &batch[2..], &mut next);
-    bytes(status, &next)
+    None
 }
 
 impl Callables {
     #[total]
-    pub fn open(config: &[u8], limits: &[u32]) -> Option<(Callables, [u32; 3])>
+    pub fn open(config: &[u8], limits: &[u32]) -> Option<(Callables, [u32; 6])>
         ensures { elim result [ Some made ↦ specs.desk made.0 ≡ specs.empty | None ↦ ⊤ ] }
     {
-        let mut offers = [0u32; 3];
+        let mut offers = [0u32; 7];
         if llm_open(config, limits, &mut offers) != 0 { return None; }
-        let ports = if offers[2] > 0 { 2 } else { 1 };
-        Some((Callables { waiting: Vec::new(), lost: Vec::new(), ports }, offers))
+        let [wake, modes, draw, later, other_modes, other_draw, other_later] = offers;
+        let made = Callables { waiting: Vec::new(), lost: Vec::new(), refused: Vec::new(), room: Vec::new(), wake };
+        Some((made, [modes, draw, later, other_modes, other_draw, other_later]))
     }
 
     #[total]
-    pub fn answer(&mut self) -> Option<(u32, Option<Vec<u8>>)>
+    fn lose(&mut self, port: u32) -> Option<(u32, Option<Vec<u8>>)>
         ensures { specs.Taken (specs.desk self.old) result (specs.desk self.new) }
-        ensures prompt { result ≡ None → self.old.waiting ≡ [] }
     {
-        if self.waiting.is_empty() { return None; }
-        let (port, message) = self.waiting.remove(0);
-        if port < self.ports {
-            return Some((port, Some(call(port, &message))));
-        }
+        if among(port, &self.lost) { return None; }
         self.waiting = except(port, std::mem::take(&mut self.waiting));
         self.lost.insert(0, port);
         Some((port, None))
@@ -125,13 +147,32 @@ impl Models for Callables {
 
     #[total]
     fn submit(&mut self, port: u32, message: Vec<u8>) {
-        if !among(port, &self.lost) {
-            self.waiting.push((port, message));
+        if among(port, &self.lost) { return; }
+        let work = words(&message);
+        if work.len() >= 3 {
+            let wanted = (work[2] as usize).min(WIDEST);
+            if wanted > self.room.len() { self.room = vec![0u32; wanted]; }
         }
+        if llm_submit(port, &work) != 0 { self.refused.push(port); }
+        self.waiting.push((port, message));
     }
 
     #[total]
     fn take(&mut self) -> Option<(u32, Option<Vec<u8>>)> {
-        self.answer()
+        if let Some(port) = self.refused.pop() { return self.lose(port); }
+        let mut head = [0u32; 4];
+        let state = llm_collect(&mut head, &mut self.room);
+        if state == 0 { return None; }
+        let [port, wanted, status, count] = head;
+        if state != ANSWERED { return self.lose(port); }
+        let Some(i) = find(&self.waiting, port, wanted) else { return self.lose(port); };
+        let (_, asked) = self.waiting.remove(i);
+        let count = (count as usize).min(self.room.len());
+        Some((port, Some(reply(&asked, status, &self.room[..count]))))
+    }
+
+    #[total]
+    fn wakes(&self) -> u32 {
+        self.wake
     }
 }
