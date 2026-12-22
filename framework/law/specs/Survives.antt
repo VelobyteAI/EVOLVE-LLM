@@ -1,0 +1,97 @@
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Item, Trace, Assumption, Promise
+from Rattle.law.specs.Component.Event use heard, ended, idle
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Item use took, gave
+from Rattle.law.specs.Join use World, Stage, Possible
+from Rattle.law.specs.Engine use Port
+from Rattle.law.specs.Engine.Port use client, callable
+from Rattle.law.specs.Work use Desk
+from Rattle.law.specs.Conversation use Place, Talk, Runs
+from Rattle.law.specs.Conversation.Runs use aside, ask, reply, lost
+from Rattle.law.specs.Witness use Answered
+from Rattle.law.specs.Snoc use Last, last_of
+from Rattle.law.specs.Snoc.Last use by_others, by_ask, by_reply, by_loss
+from Rattle.law.specs.Carried use first_ports, last_ports, last_append, carried
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+data Built {A : Type 0} : List A → Type 0 where
+  bare : Built []
+  onto : {t : List A} → Built t → (x : A) → Built (t ++ [ x ])
+
+built : {A : Type 0} (t u : List A) → Built t → Built (t ++ u)
+built t [] b = subst Built (sym (append-nil t)) b
+built t (x ∷ u) b = subst Built (append_assoc t [ x ] u) (built (t ++ [ x ]) u (onto b x))
+
+abbrev pub relabelled : {A B : Type 0} → (A → B) → Item A → Item B
+relabelled f (took (heard a m)) = took (heard (f a) m)
+relabelled f (took (ended a)) = took (ended (f a))
+relabelled f (took (idle n)) = took (idle n)
+relabelled f (gave (say a m)) = gave (say (f a) m)
+relabelled f (gave (finish a)) = gave (finish (f a))
+
+abbrev pub relabel : {A B : Type 0} → (A → B) → Trace A → Trace B
+relabel f [] = []
+relabel f (x ∷ t) = relabelled f x ∷ relabel f t
+
+relabel_append : {A B : Type 0} (f : A → B) (t u : Trace A) → relabel f (t ++ u) ≡ relabel f t ++ relabel f u
+relabel_append f [] u = refl
+relabel_append f (x ∷ t) u = ap (relabelled f x ∷◌) (relabel_append f t u)
+
+abbrev pub port : {K : Type 0} → ℕ ⊎ K → Port K
+port (inl i) = client i
+port (inr k) = callable k
+
+mod _ (p : Place) where
+  abbrev pub calls : Trace p.Model → Talk p
+  calls t = relabel callable t
+
+  abbrev pub whole_talk : Trace (ℕ ⊎ p.Model) → Talk p
+  whole_talk t = relabel port t
+
+  again : (k : p.Model) (s t : Talk p) (x : Item (Port p.Model)) →
+      ((d : Desk) (o : Bool) → Runs p k s d o → Runs p k t d o) →
+      (d : Desk) (o : Bool) → Runs p k (s ++ [ x ]) d o → Runs p k (t ++ [ x ]) d o
+  again k s t x old d o run = go (last_of p k run s x refl)
+    where
+      go : {d : Desk} {o : Bool} → Last p k s x d o → Runs p k (t ++ [ x ]) d o
+      go (by_others {d} {o} r away) = aside (old d o r) x away
+      go (by_ask {d} r m os eq ok) = subst (λ x. Runs p k (t ++ [ x ]) _ false) (sym eq) (ask (old d false r) m os ok)
+      go (by_reply {d} r m rs eq ok told) = subst (λ x. Runs p k (t ++ [ x ]) _ false) (sym eq) (reply (old d false r) m rs ok told)
+      go (by_loss {d} r eq) = subst (λ x. Runs p k (t ++ [ x ]) _ true) (sym eq) (lost (old d false r))
+
+  abbrev Kept : p.Model → Trace (ℕ ⊎ p.Model) → Type 0
+  Kept k s = (d : Desk) (o : Bool) → Runs p k (calls (last_ports s)) d o → Runs p k (whole_talk s) d o
+
+  restored : (k : p.Model) {s : Trace (ℕ ⊎ p.Model)} → Built s → Kept k s
+  restored k bare d o run = run
+  restored k (onto {t} b x) d o run =
+      subst (λ l. Runs p k l d o) (sym (relabel_append port t [ x ]))
+        (go (restored k b) x (subst (λ l. Runs p k l d o) (ap (relabel callable) (last_append t [ x ]) ∙ relabel_append callable (last_ports t) (last_ports [ x ])) run))
+    where
+      same : Kept k t → Runs p k (calls (last_ports t) ++ []) d o → Runs p k (whole_talk t) d o
+      same old r = old d o (subst (λ l. Runs p k l d o) (append-nil _) r)
+      go : Kept k t → (x : Item (ℕ ⊎ p.Model)) → Runs p k (calls (last_ports t) ++ calls (last_ports [ x ])) d o → Runs p k (whole_talk t ++ [ relabelled port x ]) d o
+      go old (took (heard (inr j) m)) r = again k _ _ (took (heard (callable j) m)) old d o r
+      go old (took (ended (inr j))) r = again k _ _ (took (ended (callable j))) old d o r
+      go old (gave (say (inr j) m)) r = again k _ _ (gave (say (callable j) m)) old d o r
+      go old (gave (finish (inr j))) r = again k _ _ (gave (finish (callable j))) old d o r
+      go old (took (heard (inl i) m)) r = aside (same old r) (took (heard (client i) m)) tt
+      go old (took (ended (inl i))) r = aside (same old r) (took (ended (client i))) tt
+      go old (took (idle n)) r = aside (same old r) (took (idle n)) tt
+      go old (gave (say (inl i) m)) r = aside (same old r) (gave (say (client i) m)) tt
+      go old (gave (finish (inl i))) r = aside (same old r) (gave (finish (client i))) tt
+
+  pub survives : {S : Type 0} (assume : Assumption (ℕ ⊎ p.Model)) (owe_left : Promise (ℕ ⊎ S)) (owe_right : Promise (p.Model ⊎ S))
+      {k : Stage} {w : World ℕ p.Model S} → Possible assume owe_left owe_right k w → (settings h : Bytes) (y : ℕ) →
+      Answered p (calls (first_ports w.right)) settings h y → Answered p (whole_talk w.outer) settings h y
+  survives assume owe_left owe_right {w} possible settings h y a = record {
+      model = a.model; trusted = a.trusted; desk = a.desk; over = a.over; operation = a.operation; case = a.case; found = a.found;
+      seen = a.seen; told = a.told; same = a.same; possible = a.possible; certain = a.certain;
+      runs = restored a.model (built [] w.outer bare) a.desk a.over
+        (subst (λ l. Runs p a.model (calls l) a.desk a.over) (sym (carried assume owe_left owe_right possible)) a.runs)
+    }
