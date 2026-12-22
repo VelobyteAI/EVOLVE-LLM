@@ -2,7 +2,7 @@
 
 One [serving law](framework/law/specs/Serve.antt) for caller-defined inputs, outputs and obligations. The reference Rattle engine serves deterministic chat through a fixed in-process numerical callable on Linux x86-64-v3. It accepts one HTTP/1.1 request per loopback connection and supports JSON and server-sent events.
 
-The worker runs in local qualification. [EVOLVE](framework/selection/evolve.sha256) resolves the JSON response component at build time. A deployment still requires an authenticated service binding, current permissions and a lease covering all worker effects. No production controller or automatic activation is enabled here.
+The worker runs in local qualification. [EVOLVE](framework/selection/evolve) selects and proves the JSON response component at build time. A deployment still requires an authenticated service binding, current permissions and a lease covering all worker effects. No production controller or automatic activation is enabled here.
 
 ## Request contract
 
@@ -35,7 +35,7 @@ One worker owns an immutable model binding. Multiple workers can serve simultane
 | Boundary | Checked statement | Remaining obligation |
 | --- | --- | --- |
 | [Application law](framework/law/specs/Serve.antt) | Every supported continuation is possible. Every run satisfies every prefix, joint authorization and eventual settlement under fairness. [Causal](framework/law/specs/Causal.antt) and [Product](framework/law/specs/Product.antt) provide constructions. | Fix the independent caller and deployment parameters, including the support and fairness domain. |
-| [EVOLVE component](framework/tools/component) | EVOLVE checks the combined library, resolves the [original problem](framework/selection/response.problem), packs the selection and restores it. The worker imports the selected Rattle assembly with identical bodies and a checked allocation bound. | The [plan](framework/selection/response.plan) and [lock](framework/selection/response.sha256) constrain this component. Its process lease cannot authorize the native worker. |
+| [EVOLVE component](framework/tools/component) | EVOLVE proves the [application packages](library/programs), replays the [saved selection](framework/selection/response) and realizes its program for every body, with a promise to end without a panic. The worker links the same bodies, proved again under an allocation-only bound. | The saved selection constrains this component. It cannot authorize the native worker. |
 | [Engine](framework/engine/server.rt) | The [main guarantee](framework/engine/proofs/Guarantee.antt) constrains writes while running and accounts for accepted clients at exit. [Observation](framework/engine/specs/Observation.antt) and [Projection](framework/engine/specs/Projection.antt) connect a write and a client's terminal history to the caller law under the [stated premises](CONTRACT.md#what-the-engine-proof-establishes). | Authenticate the assets and discharge the native and host premises. Establish the physical driver and host premises of [Fulfillment](framework/engine/proofs/Fulfillment.antt), including coverage of actual executions. |
 | [Request interpretation](framework/engine/specs/Profile.antt) | The table and model determine the chat contract. Under the table conditions, the HTTP, JSON and prompt decisions agree with one total parser, including the context limit. | Authenticate the table, tokenizer and template against the model pin. |
 | [Table loading](library/text/tables.rt) | The [startup check](library/text/validate.rt) accepts exactly the expected length, header and [data conditions](framework/engine/specs/Validation.antt). It runs before initialization of the model. | A structurally valid table can contain different token values. Check the digest and keep the exact bytes pinned. |
@@ -46,13 +46,13 @@ One worker owns an immutable model binding. Multiple workers can serve simultane
 
 ## EVOLVE integration
 
-The [component build](framework/tools/component) uses EVOLVE revision `f1429428a0db7c5481ab3e2430703f09925249c3`. It gives the unmodified EVOLVE engine one installation containing the pinned library and the [application packages](library/programs). The same problem serves every model. The [worker](library/response.rt) calls the selected computation through [a total Rattle function](library/reply/src/lib.rt). No host process, search or serialization between tools is needed on a request.
+The [component build](framework/tools/component) uses the EVOLVE revision and content digest in [one pin](framework/selection/evolve). It searches EVOLVE's shared library and the [application packages](library/programs) together. The same [problem](framework/selection/response/problem) serves every model. The [worker](library/response.rt) calls the selected program through [a total Rattle function](library/reply/src/lib.rt). No host process, search or serialization between tools is needed on a request.
 
-* [HttpReply](library/programs/HttpReply/operation.antt) specifies the full HTTP success response for a JSON body. The default has one call and no required input facts. [The caller proof](library/reply/proofs/Lib.antt) recovers the original wire law from the selected program's guarantee.
-* [Expose](library/programs/Expose/rule.antt) gives a second implementation. It builds [the header](library/programs/HttpHead/operation.antt) and uses EVOLVE's existing `Concatenate` with the body in the second position.
-* [Reuse](library/programs/Reuse/rule.antt) proves two facts at once. A header for a different body is valid here if the [byte lengths agree](library/programs/SameLength/operation.antt). Appending this body to that header then yields the required response. [The proof](library/programs/Reuse/proof.antt) keeps the exact wires and their order.
+* The [reply package](library/programs) gives `reply` the meaning of the full HTTP success response for a JSON body, and `head` that of everything before the body. Each has a total implementation. [The caller proof](library/reply/proofs/Lib.antt) shows that the selected program returns the original encoding.
+* `expose` states that a reply is its head joined to its body, with the join of EVOLVE's shared `text` package. A selection can therefore build the two parts separately and use any other knowledge about joining.
+* `reuse` states that two bodies of the same length have the same head. With `expose`, a head built for one body completes the reply of the other.
 
-EVOLVE can prepare, switch, lease, retire, pack and recover its finite programs. The full worker also needs long-lived TCP and control descriptors, the model stream, native linkage, current generation authority and resources through physical retirement. See [the boundary](CONTRACT.md#greedy-selection).
+EVOLVE realizes, records, rebuilds, activates and rolls back finite programs from bytes to bytes. The full worker also needs long-lived TCP and control descriptors, the model stream, native linkage, current generation authority and resources through physical retirement. See [the boundary](CONTRACT.md#greedy-selection).
 
 ## Reproduce the checks
 
@@ -61,9 +61,9 @@ Work from the repository root. Set absolute paths for the protected inputs. Use 
 1. Run `framework/tools/lint`. The same structural checks run before compilation.
 2. Set `RATTLE_SDK` to the audited release bundle for revision `3237c1496bb7566637d2bacf51c67d8c984d4e56`. If the layout files are missing, set `RATTLE_SOURCE` to that source tree and run `framework/tools/layouts`. It compares all seven contracts with the release and checks the layout digests.
 3. Set `RATTLE_LAYOUTS` to those outputs and run `framework/tools/law` for the independent law.
-4. Use Node.js 22. Set `EVOLVE_ROOT` to a read-only export of the [pinned integrated EVOLVE files](framework/selection/evolve.sha256), `EVOLVE_SOURCE` to the pinned Rattle source root containing `antt/` and `rattle/`, and `ANTT` to the approved standalone checker. The [component build](framework/tools/component) fixes its digest. The build uses a fresh private EVOLVE store.
+4. Set `EVOLVE_ROOT` to the unpacked `git archive` of the [pinned EVOLVE revision](framework/selection/evolve) and nothing else. The build hashes every file of its private copy and uses a fresh EVOLVE home.
 5. Keep `RATTLE_SDK` and `RATTLE_LAYOUTS` set. Supply `MODEL_PROFILE` (the protected JSON file above), `MODEL_SNAPSHOT` (the pinned model assets), `NORMALIZATION_TABLES` (the pinned tables.rs), `ASSET_PYTHON` (CPython 3.14) and `OFFLINE_DRIVER` (the private, hash-checked main.rt). For GGUF, build the static library with `framework/tools/gguf-sdk` and supply `GGUF_SDK` as described in the [native contract](framework/vendor/GGUF.md).
-6. Run `framework/tools/check-engine`. It keeps the EVOLVE archive in `component/`, its digest in `digest`, the checked worker in `offline.verdict`, and a list of identifiers, dependencies and imported assumptions. It starts no server. For a restart, supply an absolute `EVOLVE_BUNDLE` path to the saved archive and its independently authenticated `EVOLVE_DIGEST`. A missing half of this pair, a changed selection or a failed restore stops the build.
+6. Run `framework/tools/check-engine`. It keeps the realized program with its sources and `record` of hashes in `component/`, the selection it replayed in `selection/`, the checked worker in `offline.verdict`, and a list of identifiers, dependencies and imported assumptions. It starts no server. A changed package, selection or plan stops the build. `evolve rebuild` proves a kept `component/` again from its own sources.
 
 ### Worker interface
 
