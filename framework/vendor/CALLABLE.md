@@ -2,7 +2,7 @@
 
 A callable is a shared library with the three functions in [callable.h](callable.h). The [law](../law/specs/Callable.antt) states what they owe. The worker loads the library that its configuration names. A drafter is a second callable with the same interface. Its answers may be wrong.
 
-All words are 32-bit, unsigned and in the host's byte order. The worker makes one call at a time.
+All words are 32-bit, unsigned and in the host's byte order. The worker makes one call at a time. [Work in flight](#work-in-flight) is optional.
 
 ## Open
 
@@ -35,6 +35,25 @@ A sequence that is only a `source` does not change. Nothing here says prefill or
 Return 0 if the batch was carried out, even if some entries failed. Any other value means that every entry failed.
 
 Batching, padding, caches, paging, placement and devices are the callable's own. Keep no pointer after a call returns.
+
+## Work in flight
+
+A callable needs only the three functions. The connector loads it into a process of its own and calls `callable_step` there, so a long step holds up nobody else, and a crash ends the port and not the worker. Calls to it wait in line.
+
+A library that can take work while it computes also exports these three. The connector then uses them in place of `callable_step`, in that same process.
+
+| Function | Meaning |
+| --- | --- |
+| `callable_begin(later)` | Called once after `callable_open`. Return a descriptor that `poll` finds readable when there may be something to collect, or -1 on failure. Write 1 to `later` if tokens may name answers that are still to come, else 0. |
+| `callable_submit(ticket, mode, batch, batch_words, next_words)` | Take a batch, laid out as for a step, without waiting for it. Copy what you need. Return 0, or any other value if the callable can take no more work, ever. |
+| `callable_collect(ticket, count, next, next_words)` | Hand back one finished batch without waiting: write its ticket, how many answers it has and the answers, and return `CALLABLE_ANSWER`. Return 0 if nothing is finished. Return `CALLABLE_FAILED` if the callable is dead. |
+
+* Batches may finish in any order. Each ticket that was taken is handed back once. A batch that failed is handed back with `CALLABLE_FAILED` in each of its words.
+* A batch sees every sequence as if the batches submitted before it had been carried out in turn, however they really run.
+* The caller collects until it gets 0 before it waits for the descriptor again. The descriptor may be an `epoll` one.
+* With `later`, the token `CALLABLE_LATER + p` stands for the choice that the source sequence has after its first `p` tokens. An earlier batch must have asked for that answer. So the next token can be computed before the last one has arrived. If there is no such answer, the entry fails.
+
+`process.so` exports all six, so a model written in Python has them [without doing anything](../../callables/process/README.md).
 
 ## What the answers depend on
 
