@@ -4,23 +4,36 @@ from itertools import accumulate
 from vllm.engine.arg_utils import EngineArgs
 from vllm.sampling_params import SamplingParams
 from vllm.v1.core.kv_cache_utils import KVCacheBlockCopy
-from vllm.v1.core.sched.output import NewRequestData, SchedulerOutput
+from vllm.v1.core.sched.output import CachedRequestData, NewRequestData, SchedulerOutput
 from vllm.v1.engine.core import EngineCore
 from vllm.v1.executor.abstract import Executor
 from vllm.v1.kv_cache_interface import is_full_attention_spec
 
 
-def choose(worker, output, wants, vocabulary, launched):
+def choose(worker, output, updates, wants, vocabulary, launched):
     import torch
 
     runner, finite, chosen = worker.model_runner, [], []
     with torch.inference_mode():
+        if updates:
+            states = runner.req_states
+            for name, start, tokens in updates:
+                index = states.req_id_to_index[name]
+                end = start + len(tokens)
+                states.all_token_ids.stage_write(index, start, tokens)
+                states.prefill_len.np[index] = end
+                states.total_len.stage_write_elem(index, end)
+                states.num_computed_tokens.stage_write_elem(index, start)
+            states.apply_staged_writes()
         runner.execute_model(output, is_profile=launched)
         state, runner.execute_model_state = runner.execute_model_state, None
         batch = state.input_batch
         reads = [max(1, wants[name]) for name in batch.req_ids]
         places = batch.logits_indices
-        if max(reads) > 1:
+        if len(places) != sum(reads) or any(
+            read > 1 and len(output.scheduled_spec_decode_tokens.get(name, ())) != read - 1
+            for name, read in zip(batch.req_ids, reads)
+        ):
             ends = batch.query_start_loc_np[1:].tolist()
             places = torch.cat([torch.arange(end - n, end) for end, n in zip(ends, reads)]).to(places.device)
         for part in state.hidden_states[places].split(1024):
@@ -38,9 +51,32 @@ def choose(worker, output, wants, vocabulary, launched):
 
 def open(config, limits, budget):
     count, length, vocabulary = limits
+    engine_args = dict(config.get("engine", {}))
+    compilation = dict(engine_args.get("compilation_config") or {})
+    size_keys = {
+        "cudagraph_capture_sizes",
+        "max_cudagraph_capture_size",
+        "prefill_cudagraph_capture_token_sizes",
+        "max_prefill_cudagraph_capture_tokens",
+    }
+    if (
+        not engine_args.get("enforce_eager")
+        and compilation.get("cudagraph_mode") != "NONE"
+        and not (size_keys & compilation.keys())
+    ):
+        compilation["max_prefill_cudagraph_capture_tokens"] = min(budget, max(count * 16, 128))
+        engine_args["compilation_config"] = compilation
+    drafts = int(config.get("drafts", 0))
+    if "speculative_config" not in engine_args and drafts > 0:
+        engine_args["speculative_config"] = {
+            "method": "ngram",
+            "num_speculative_tokens": drafts,
+            "prompt_lookup_min": 1,
+            "prompt_lookup_max": 1,
+        }
     ours = dict(model=config["model"], dtype=config["dtype"], max_model_len=length, max_num_seqs=count)
     ours |= dict(max_num_batched_tokens=budget, enable_prefix_caching=False, async_scheduling=False)
-    settings = EngineArgs(**config.get("engine", {}) | ours).create_engine_config()
+    settings = EngineArgs(**engine_args | ours).create_engine_config()
     parallel = settings.parallel_config
     if not getattr(settings, "use_v2_model_runner", True) or parallel.world_size_across_dp != parallel.tensor_parallel_size:
         raise ValueError("this callable needs model runner V2 and tensor parallelism only")
@@ -55,7 +91,8 @@ def open(config, limits, budget):
     if cache.num_blocks <= count * each:
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {count * each + 1} are needed")
     sampling = SamplingParams(temperature=0.0, max_tokens=1)
-    previous = set()
+    spec_limit = settings.num_speculative_tokens
+    resident = {}
 
     def blocks(sequence, tokens):
         first = 1 + sequence * each
@@ -68,18 +105,61 @@ def open(config, limits, budget):
         return NewRequestData(req_id=str(sequence), block_ids=(blocks(sequence, len(whole)),), **fixed)
 
     def forward(mode, moves, rows):
-        nonlocal previous
+        copied = {target for _, target, _ in moves}
+        finished = {str(seq) for seq in copied if seq in resident}
+        new_reqs, updates = [], []
+        cached_ids, cached_blocks, cached_computed, cached_outputs = [], [], [], []
+        spec, next_resident = {}, {}
+        for sequence, history, tokens, want in rows:
+            name = str(sequence)
+            start, end = len(history), len(history) + len(tokens)
+            need_blocks = -(-end // size)
+            held = resident.get(sequence)
+            if (
+                held is not None
+                and sequence not in copied
+                and start > 0
+                and start <= len(held[0])
+                and held[0][:start] == history
+            ):
+                prev_tokens, prev_blocks = held
+                extra = (blocks(sequence, end)[prev_blocks:],) if need_blocks > prev_blocks else None
+                cached_ids.append(name)
+                cached_blocks.append(extra)
+                cached_computed.append(start)
+                cached_outputs.append(0)
+                updates.append((name, start, tokens))
+                next_resident[sequence] = (history + tokens, max(prev_blocks, need_blocks))
+            else:
+                if sequence in resident:
+                    finished.add(name)
+                new_reqs.append(request(sequence, history, tokens))
+                next_resident[sequence] = (history + tokens, need_blocks)
+            if spec_limit and 1 < want <= len(tokens) and want - 1 <= spec_limit:
+                spec[name] = tokens[-(want - 1) :]
         output = SchedulerOutput.make_empty()
-        output.finished_req_ids = previous
-        output.scheduled_new_reqs = [request(*row[:3]) for row in rows]
+        output.finished_req_ids = finished
+        output.scheduled_new_reqs = new_reqs
+        output.scheduled_cached_reqs = CachedRequestData(
+            req_ids=cached_ids,
+            new_token_ids=[],
+            new_block_ids=cached_blocks,
+            num_computed_tokens=cached_computed,
+            num_output_tokens=cached_outputs,
+        )
+        output.scheduled_spec_decode_tokens = spec
         output.num_scheduled_tokens = {str(sequence): len(tokens) for sequence, _, tokens, _ in rows}
         output.total_num_scheduled_tokens = sum(output.num_scheduled_tokens.values())
         output.num_common_prefix_blocks = [0]
         pairs = [zip(blocks(source, keep), blocks(target, keep)) for source, target, keep in moves]
         output.kv_cache_block_copies = [KVCacheBlockCopy(*pair) for run in pairs for pair in run]
-        previous = set(output.num_scheduled_tokens)
         wants = {str(row[0]): row[3] for row in rows}
-        replies = engine.model_executor.collective_rpc(choose, args=(output, wants, vocabulary, bool(mode)))
+        replies = engine.model_executor.collective_rpc(
+            choose, args=(output, updates, wants, vocabulary, bool(mode))
+        )
+        for seq in copied:
+            resident.pop(seq, None)
+        resident.update(next_resident)
         answers = next(filter(None, replies))
         return [answers[str(row[0])] for row in rows]
 
