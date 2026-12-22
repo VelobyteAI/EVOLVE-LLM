@@ -8,7 +8,14 @@ clients ── connect ── join ── front ── letters ── back ─�
 
 | Crate | What it decides |
 | --- | --- |
-| [`talk`](talk) | How requests are read and replies are written. Built from the present worker's sources by [`assemble`](talk/assemble), without its engine or its model. |
+| [`strings`](strings) | How text is searched, and how much of a growing text is settled |
+| [`http`](http) | How a request is framed, up to a size limit |
+| [`json`](json) | What a chat request may say |
+| [`response`](response) | How replies and streams are written |
+| [`tokens`](tokens) | How the token table is laid out and used |
+| [`chat`](chat) | How messages become a prompt, and tokens become text |
+| [`talk`](talk) | What is asked and told for one request, given a [`Dialect`](talk/src/dialect.rt) |
+| [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
 | [`packing`](packing) | How letters between front and back are laid out, and [what each side promises](packing/specs/Promise.antt) |
 | [`front`](front) | What each client is told, and when a question is asked or let go |
 | [`back`](back) | Which sequence to resume, what to compute next, and how a call is written for the callable |
@@ -36,10 +43,10 @@ It keeps the text that each sequence of the callable holds. For the question at 
 
 ## Build and run
 
-`framework/first/build` proves and links the crates named, in order. `BUILT` names directories with crates that are already built.
+`framework/first/build` proves and links the crates named, in order. `BUILT` names directories with crates that are already built. A crate is proved against every crate before it, so `profile` comes last: what stands before it is the same for every model.
 
 ```bash
-SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build law reply talk packing component joint connect calling front back worker
+SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build law reply strings http json response tokens chat talk packing component joint connect calling front back profile worker
 ```
 
 It needs the same inputs as [the present worker's build](../tools/check-engine). The result has the same files as the present worker's, so `serve` and `measure` run it.
