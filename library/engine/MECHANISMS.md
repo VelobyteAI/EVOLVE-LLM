@@ -107,11 +107,11 @@ To check guesses in one pass, a back must read the answer at each guess. The fie
 
 ### The model's report of its room
 
-A port may add a report to an answer. [`Fact`](notes/specs/Lib.antt) has the places left in a store, what a place holds, and how long a call took. No callable here reports anything.
+A port may add a report to an answer. [`Fact`](notes/specs/Lib.antt) has the places left in a store, the tokens that still fit in it, what a place holds, and how long a call took. No callable here reports anything.
 
 | Mechanism | Where to read it | State |
 | --- | --- | --- |
-| Admitting by free memory: whole prompt, a reserve, or predicted length | [vLLM `config/scheduler.py`](https://github.com/vllm-project/vllm/blob/de6c57b/vllm/config/scheduler.py), [SGLang `managers/scheduler_components/new_token_ratio_tracker.py`](https://github.com/sgl-project/sglang/blob/c23de43/python/sglang/srt/managers/scheduler_components/new_token_ratio_tracker.py) | **Can be written.** The note `tell` and the fact `room`. Unsure: `room` counts places, not tokens or bytes. A `Keeper` hears reports but can't hold a question back, so it needs a back. No callable reports. |
+| Admitting by free memory: whole prompt, a reserve, or predicted length | [vLLM `config/scheduler.py`](https://github.com/vllm-project/vllm/blob/de6c57b/vllm/config/scheduler.py), [SGLang `managers/scheduler_components/new_token_ratio_tracker.py`](https://github.com/sgl-project/sglang/blob/c23de43/python/sglang/srt/managers/scheduler_components/new_token_ratio_tracker.py) | **Can be written.** The note `tell`, and the facts `room`, which counts places, and `free`, which counts tokens. A `Keeper` hears reports but can't hold a question back, so it needs a back. No callable reports. |
 
 ### Settings to the model, or probabilities back
 
