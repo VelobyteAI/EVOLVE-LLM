@@ -5,7 +5,6 @@ use coalesce_skip::{Held, Track, flight_shares};
 use coalesced::{Leg, Question, best, lesser, make_used, push_entry};
 use packing::Limits;
 use pieced::Picker;
-use serving::Room;
 
 #[total]
 fn bump_cap(v: usize) -> usize
@@ -98,14 +97,13 @@ fn can_full(
     wlen: usize,
     ew: usize,
     alen: usize,
-    ea: usize,
     in_tok: usize,
     rlen: usize,
     token_budget: usize,
     eff_chunk: usize,
     cold_dup: bool,
 ) -> bool
-    ensures { result ≡ specs.can_full has_any wlen ew alen ea in_tok rlen token_budget eff_chunk cold_dup }
+    ensures { result ≡ specs.can_full has_any wlen ew alen in_tok rlen token_budget eff_chunk cold_dup }
 {
     if !has_any {
         true
@@ -113,8 +111,7 @@ fn can_full(
         rlen <= eff_chunk
             && wlen <= 1048576
             && ew <= 1048576 - wlen
-            && alen <= 1048576
-            && ea <= 1048576 - alen
+            && alen < 1048576
             && in_tok <= token_budget
             && rlen <= token_budget - in_tok
             && !cold_dup
@@ -156,7 +153,6 @@ fn is_cold_dup(flight: &[Track], text: &[u32], keep: usize, dup_share: usize) ->
 fn pick_chunked(
     limits: &Limits,
     slots: &[Vec<u32>],
-    most: usize,
     token_budget: usize,
     chunk_size: usize,
     short_cut: usize,
@@ -166,7 +162,7 @@ fn pick_chunked(
 ) -> (Vec<usize>, Vec<u32>, usize, Vec<Track>)
     requires { (0 < length slots.now) × (length slots.now ≤ specs.widest) × specs.All_fit limits.now waiting }
     ensures {
-        let r = specs.step_chunked most token_budget chunk_size short_cut dup_share idle_in.now slots.now waiting in
+        let r = specs.step_chunked token_budget chunk_size short_cut dup_share idle_in.now slots.now waiting in
         (result.0 ≡ r.0) × (result.1 ≡ specs.words_of r.1.0) × (result.2 ≡ specs.answers_wanted r.1.0) × (result.3 ≡ r.1.1)
     }
     ensures sound { specs.Air_slots slots.now (specs.air_of result.3) × specs.All_fit_flight limits.now result.3 × (result.2 < 4294967296) }
@@ -186,25 +182,23 @@ fn pick_chunked(
         let keep = lesser(shared, q.text.len() - 1);
         let rlen = q.text.len() - keep;
         let is_dec = rlen <= short_cut;
-        let full_draw = if is_dec { lesser(most, q.left - 1) } else { 0 };
         let ew_full = 6 + rlen;
-        let ea_full = full_draw + 1;
         let cold_dup = is_cold_dup(&flight, &q.text, keep, dup_share);
         let eff_chunk = eff_chunk_size(chunk_size, decodes);
-        let do_full = can_full(has_any, words_len, ew_full, answers_len, ea_full, in_tokens, rlen, token_budget, eff_chunk, cold_dup);
+        let do_full = can_full(has_any, words_len, ew_full, answers_len, in_tokens, rlen, token_budget, eff_chunk, cold_dup);
         let clen = if do_full { 0 } else { chunk_len(has_any, words_len, answers_len, in_tokens, rlen, token_budget, eff_chunk, cold_dup) };
         let chosen = if do_full || clen > 0 { pick_lru_seat(slots, &used, &idle, source, shared) } else { None };
         if let Some(s) = chosen {
             if do_full {
                 used[s] = true;
                 idle[s] = 0;
-                push_entry(&mut words, s, source, keep, full_draw, &q.text[keep..]);
+                push_entry(&mut words, s, source, keep, 0, &q.text[keep..]);
                 words_len += ew_full;
-                answers_len += ea_full;
+                answers_len += 1;
                 in_tokens += rlen;
                 if decodes < 4 && is_dec { decodes += 1; }
                 has_any = true;
-                flight.push(Track::Air(Leg { slot: s, draw: full_draw, wanted: true, question: q }));
+                flight.push(Track::Air(Leg { slot: s, draw: 0, wanted: true, question: q }));
             } else {
                 used[s] = true;
                 idle[s] = 0;
@@ -229,7 +223,6 @@ fn pick_chunked(
 
 #[derive(Drop)]
 struct ChunkedPicker {
-    most: usize,
     token_budget: usize,
     chunk_size: usize,
     short_cut: usize,
@@ -241,12 +234,12 @@ impl<level l> Picker<l> for ChunkedPicker
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.picker_at (specs.chunked_picker_for it.most it.token_budget it.chunk_size it.short_cut it.dup_share) it.idle };
+    ghost meaning = { λ it. specs.picker_at (specs.chunked_picker it.token_budget it.chunk_size it.short_cut it.dup_share) it.idle };
 
     #[total]
     fn pick(&mut self, limits: &Limits, slots: &[Vec<u32>], waiting: Vec<Question>) -> (Vec<u32>, usize, Vec<Track>) {
         let (next_idle, words, answers_len, flight) = pick_chunked(
-            limits, slots, self.most, self.token_budget, self.chunk_size, self.short_cut, self.dup_share, &self.idle, waiting,
+            limits, slots, self.token_budget, self.chunk_size, self.short_cut, self.dup_share, &self.idle, waiting,
         );
         self.idle = next_idle;
         (words, answers_len, flight)
@@ -254,16 +247,14 @@ where
 }
 
 #[total]
-pub fn chunked_picker_open<level l>(room: Room, token_budget: u64, chunk_size: u64, short_cut: u64, dup_share: u64) -> impl Picker<l> + Drop<l>
+pub fn chunked_picker_open<level l>(token_budget: u64, chunk_size: u64, short_cut: u64, dup_share: u64) -> impl Picker<l> + Drop<l>
 where
     l >= 1,
     logic l
-    requires { specs.Usable room × specs.TokenBudget token_budget × specs.ChunkSize chunk_size × specs.ShortCut short_cut × specs.DupShare dup_share }
-    ensures { result-Picker.meaning result ≡ specs.chunked_picker room token_budget chunk_size short_cut dup_share }
+    requires { specs.TokenBudget token_budget × specs.ChunkSize chunk_size × specs.ShortCut short_cut × specs.DupShare dup_share }
+    ensures { result-Picker.meaning result ≡ specs.chunked_picker token_budget chunk_size short_cut dup_share }
 {
-    let Room { draws: most, .. } = room;
     ChunkedPicker {
-        most,
         token_budget: token_budget as usize,
         chunk_size: chunk_size as usize,
         short_cut: short_cut as usize,
