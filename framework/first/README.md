@@ -12,6 +12,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`log`](log) | Which one was chosen |
 | [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted |
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | The same for [ordinary clients](#an-engine-for-ordinary-clients), and its selection. **The worker is built for this one.** |
+| [`guessing-log`](guessing-log) | Another selection for `welcoming`: it guesses the next tokens from the text itself and has the callable check four at a time. Good where replies repeat what was said, such as edits to code. Slower than the default for new text on a GPU, where a callable can draw many tokens in one call. |
 | [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
