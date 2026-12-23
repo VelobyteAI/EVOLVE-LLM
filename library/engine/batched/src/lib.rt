@@ -1,0 +1,489 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use component::{Act, Component, Either, Event};
+use packing::{Channel, Limits, pack, pack_four, unpack, unpack_four};
+use serving::{Handle, Room};
+
+pub type Port = Either<Handle, Channel>;
+
+#[derive(Drop)]
+pub struct Question {
+    owner: u64,
+    text: Vec<u32>,
+    left: usize,
+}
+
+#[derive(Drop)]
+pub struct Leg {
+    slot: usize,
+    draw: usize,
+    wanted: bool,
+    question: Question,
+}
+
+#[derive(Drop)]
+pub struct Hands {
+    slots: Vec<Vec<u32>>,
+    turn: usize,
+    air: Vec<Leg>,
+    waiting: Vec<Question>,
+    gone: bool,
+}
+
+#[total]
+fn lesser(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.lesser a b }
+{
+    if a <= b { a } else { b }
+}
+
+#[total]
+fn typed(vocabulary: u32, tokens: &[u32]) -> bool
+    ensures { result ≡ specs.typed vocabulary tokens.now }
+{
+    let mut rest = tokens;
+    while !rest.is_empty() {
+        if rest[0] >= vocabulary { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn common(a: &[u32], b: &[u32]) -> usize
+    ensures { result ≡ specs.common a.now b.now }
+    ensures inside { result ≤ length a.now }
+{
+    let mut left = a;
+    let mut right = b;
+    let mut same = 0;
+    while !left.is_empty() {
+        if right.is_empty() || left[0] != right[0] { return same; }
+        left = &left[1..];
+        right = &right[1..];
+        same += 1;
+    }
+    same
+}
+
+#[total]
+fn best(slots: &[Vec<u32>], text: &[u32]) -> (usize, usize)
+    ensures { result ≡ specs.best_of slots.now text.now 0 (0, 0) }
+{
+    let mut source = 0;
+    let mut shared = 0;
+    let mut i = 0;
+    let mut rest = slots;
+    while !rest.is_empty() {
+        let same = common(&rest[0], text);
+        if shared < same {
+            source = i;
+            shared = same;
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    (source, shared)
+}
+
+#[total]
+fn make_used(n: usize) -> Vec<bool>
+    ensures { result ≡ specs.no_used n }
+{
+    let mut used = Vec::new();
+    while used.len() < n {
+        used.push(false);
+    }
+    used
+}
+
+#[total]
+fn find_free(used: &[bool], start: usize, count: usize) -> Option<usize>
+    requires { start + count ≤ length used.now }
+    ensures { result ≡ specs.find_free used.now start count }
+{
+    let mut i = start;
+    let mut left = count;
+    while left > 0 {
+        if !used[i] { return Some(i); }
+        i += 1;
+        left -= 1;
+    }
+    None
+}
+
+#[total]
+fn free_slot(used: &[bool], turn: usize) -> Option<usize>
+    requires { turn < length used.now }
+    ensures { result ≡ specs.free_slot used.now turn }
+{
+    if let Some(slot) = find_free(used, turn, used.len() - turn) {
+        return Some(slot);
+    }
+    find_free(used, 0, turn)
+}
+
+#[total]
+fn pick_slot(slots: &[Vec<u32>], used: &[bool], turn: usize, source: usize, shared: usize) -> Option<(usize, usize)>
+    requires { (length used.now ≡ length slots.now) × (turn < length slots.now) × (source < length slots.now) }
+    ensures { result ≡ specs.pick_slot slots.now used.now turn source shared }
+{
+    if !used[source] && shared == slots[source].len() {
+        return Some((source, turn));
+    }
+    let Some(slot) = free_slot(used, turn) else { return None; };
+    let next_turn = if slot + 1 < slots.len() { slot + 1 } else { 0 };
+    Some((slot, next_turn))
+}
+
+#[total]
+fn copy(text: &Vec<u32>) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn copy_slice(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn push_entry(words: &mut Vec<u32>, slot: usize, source: usize, keep: usize, draw: usize, rest: &[u32])
+    requires { (slot < 65536) × (source < 65536) × (keep < 4294967296) × (draw + 1 < 4294967296) × (length rest.now < 4294967296) }
+    ensures { words.new ≡ words.old ++ specs.entry_words (record { slot = slot; source = source; keep = keep; draw = draw; rest = rest.now }) }
+{
+    words.push(slot as u32);
+    words.push(source as u32);
+    words.push(keep as u32);
+    words.push(rest.len() as u32);
+    words.push(draw as u32);
+    words.push(draw as u32 + 1);
+    words.extend_from_slice(rest);
+}
+
+#[total]
+fn apply_slots(slots: &mut Vec<Vec<u32>>, air: &[Leg])
+    requires { specs.Air_slots slots.old air.now }
+    ensures { slots.new ≡ specs.apply_slots slots.old air.now }
+{
+    let mut rest = air;
+    while !rest.is_empty() {
+        let slot = rest[0].slot;
+        let text = copy(&rest[0].question.text);
+        slots[slot] = text;
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn pick_batch(
+    limits: &Limits,
+    slots: &[Vec<u32>],
+    most: usize,
+    turn: usize,
+    waiting: Vec<Question>,
+) -> (Vec<u32>, usize, Vec<Leg>, Vec<Question>, usize)
+    requires { (turn < length slots.now) × (length slots.now ≤ specs.widest) × specs.All_fit limits.now waiting }
+    ensures {
+        let r = specs.pick_batch limits.now slots.now most turn waiting in
+        (result.0 ≡ specs.words_of r.0) × (result.1 ≡ specs.answers_wanted r.0) × (result.2 ≡ r.1) × (result.3 ≡ r.2) × (result.4 ≡ r.3)
+    }
+    ensures sound {
+        specs.Air_slots slots.now result.2 × specs.All_fit_air limits.now result.2 × specs.All_fit limits.now result.3 × (result.4 < length slots.now) × (result.1 < 4294967296)
+    }
+{
+    let mut used = make_used(slots.len());
+    let mut cur_turn = turn;
+    let mut words = Vec::new();
+    let mut words_len: usize = 0;
+    let mut answers_len: usize = 0;
+    let mut air = Vec::new();
+    let mut kept = Vec::new();
+    let mut stopped = false;
+    for q in waiting {
+        if stopped {
+            kept.push(q);
+            continue;
+        }
+        let (source, shared) = best(slots, &q.text);
+        let picked = pick_slot(slots, &used, cur_turn, source, shared);
+        let keep = lesser(shared, q.text.len() - 1);
+        let rest_len = q.text.len() - keep;
+        let draw = lesser(most, q.left - 1);
+        let entry_words = 6 + rest_len;
+        let entry_ans = draw + 1;
+        let fits = air.is_empty() || (words_len + entry_words <= 1048576 && answers_len + entry_ans <= 1048576);
+        let chosen = if fits { picked } else { None };
+        if let Some((slot, next_turn)) = chosen {
+            used[slot] = true;
+            cur_turn = next_turn;
+            push_entry(&mut words, slot, source, keep, draw, &q.text[keep..]);
+            words_len += entry_words;
+            answers_len += entry_ans;
+            air.push(Leg { slot, draw, wanted: true, question: q });
+        } else {
+            stopped = true;
+            kept.push(q);
+        }
+    }
+    (words, answers_len, air, kept, cur_turn)
+}
+
+#[total]
+fn start(limits: &Limits, h: &mut Hands, most: usize) -> Vec<Act<Port>>
+    requires { specs.Sound limits.now h.old × (h.old.air ≡ []) }
+    ensures { (h.new, result) ≡ specs.start limits.now most h.old }
+    ensures sound { specs.Sound limits.now h.new }
+{
+    let mut acts = Vec::new();
+    if h.waiting.is_empty() { return acts; }
+    let waiting = std::mem::take(&mut h.waiting);
+    let (entry_words, answers_len, air, kept, next_turn) = pick_batch(limits, &h.slots, most, h.turn, waiting);
+    apply_slots(&mut h.slots, &air);
+    h.turn = next_turn;
+    h.air = air;
+    h.waiting = kept;
+    if h.air.is_empty() { return acts; }
+    let mut msg_words = Vec::new();
+    msg_words.push(0);
+    msg_words.push(0);
+    msg_words.push(answers_len as u32);
+    msg_words.extend_from_slice(&entry_words);
+    acts.push(Act::Say(Either::Left(0), pack_four(&msg_words)));
+    acts
+}
+
+#[total]
+fn sensible(limits: &Limits, raw: &[u64], left: u64) -> Option<Vec<u32>>
+    ensures {
+        elim result [
+            | Some text ↦ (text ≡ raw.now) × (specs.sensible limits.now raw.now left ≡ true)
+            | None ↦ specs.sensible limits.now raw.now left ≡ false
+        ]
+    }
+{
+    let most = limits.context as u64;
+    if raw.is_empty() || left == 0 || left > most || raw.len() as u64 > most - left { return None; }
+    let limit = limits.vocabulary as u64;
+    let mut text = Vec::new();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        if rest[0] >= limit { return None; }
+        text.push(rest[0] as u32);
+        rest = &rest[1..];
+    }
+    Some(text)
+}
+
+#[total]
+fn release_air(limits: &Limits, air: &mut Vec<Leg>, id: u64)
+    requires { specs.All_fit_air limits.now air.old }
+    ensures { air.new ≡ specs.release_air id air.old }
+    ensures sound { specs.All_fit_air limits.now air.new }
+{
+    let mut kept = Vec::new();
+    for leg in std::mem::take(air) {
+        let wanted = leg.wanted && leg.question.owner != id;
+        kept.push(Leg { slot: leg.slot, draw: leg.draw, wanted, question: leg.question });
+    }
+    *air = kept;
+}
+
+#[total]
+fn release_waiting(limits: &Limits, waiting: &mut Vec<Question>, id: u64)
+    requires { specs.All_fit limits.now waiting.old }
+    ensures { waiting.new ≡ specs.without id waiting.old }
+    ensures sound { specs.All_fit limits.now waiting.new }
+{
+    let mut kept = Vec::new();
+    for q in std::mem::take(waiting) {
+        if q.owner != id { kept.push(q); }
+    }
+    *waiting = kept;
+}
+
+#[total]
+fn release(limits: &Limits, h: &mut Hands, id: u64)
+    requires { specs.Sound limits.now h.old }
+    ensures { h.new ≡ specs.release id h.old }
+    ensures sound { specs.Sound limits.now h.new }
+{
+    release_air(limits, &mut h.air, id);
+    release_waiting(limits, &mut h.waiting, id);
+}
+
+#[total]
+fn take_letter(limits: &Limits, h: &mut Hands, most: usize, letter: &[u64]) -> Vec<Act<Port>>
+    requires { specs.Sound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.take_letter limits.now most letter.now h.old }
+    ensures sound { specs.Sound limits.now h.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release(limits, h, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some(text) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text, left: letter[1] as usize });
+    if h.air.is_empty() { start(limits, h, most) } else { Vec::new() }
+}
+
+#[total]
+fn letter_for(owner: u64, answer: &Option<Vec<u32>>) -> Act<Port>
+    ensures { result ≡ specs.say (specs.inr tt) (specs.pack (owner ∷ specs.tokens_in answer.now)) }
+{
+    let mut words = Vec::new();
+    words.push(owner);
+    if let Some(tokens) = answer {
+        let mut rest = &tokens[..];
+        while !rest.is_empty() {
+            words.push(rest[0] as u64);
+            rest = &rest[1..];
+        }
+    }
+    Act::Say(Either::Right(()), pack(&words))
+}
+
+#[total]
+fn judge_chunk(limits: &Limits, want: usize, chunk: &[u32]) -> (Option<Vec<u32>>, bool)
+    ensures { result ≡ (specs.said_by (specs.judge limits.now want chunk.now), specs.passes (specs.judge limits.now want chunk.now)) }
+{
+    if !chunk.is_empty() && chunk[0] == 4294967295 { return (None, false); }
+    if chunk.len() != want || !typed(limits.vocabulary, chunk) { return (None, true); }
+    (Some(copy_slice(chunk)), false)
+}
+
+#[total]
+fn land_air(
+    limits: &Limits,
+    slots: &mut Vec<Vec<u32>>,
+    air: Vec<Leg>,
+    words: &[u32],
+    short_msg: bool,
+    bad_status: bool,
+) -> (Vec<Act<Port>>, Vec<Question>)
+    requires { specs.Air_slots slots.old air × specs.All_fit_air limits.now air }
+    ensures {
+        let vs = specs.voices_from limits.now short_msg bad_status words.now air in
+        (slots.new ≡ specs.update_slots slots.old air vs) × (result.0 ≡ specs.batch_tells air vs) × (result.1 ≡ specs.batch_advance air vs)
+    }
+    ensures sound { (length slots.new ≡ length slots.old) × specs.All_fit limits.now result.1 }
+{
+    let mut payload = words;
+    let mut acts = Vec::new();
+    let mut continuing = Vec::new();
+    for leg in air {
+        let want = leg.draw + 1;
+        let (answer, passing) = if short_msg {
+            (None, true)
+        } else if bad_status {
+            (None, false)
+        } else {
+            let take_n = lesser(want, payload.len());
+            let chunk = &payload[..take_n];
+            payload = &payload[take_n..];
+            judge_chunk(limits, want, chunk)
+        };
+        match &answer {
+            None => slots[leg.slot] = Vec::new(),
+            Some(tokens) => {
+                let more = lesser(leg.draw, tokens.len());
+                slots[leg.slot].extend_from_slice(&tokens[..more]);
+            }
+        }
+        if leg.wanted {
+            if passing {
+                continuing.push(leg.question);
+            } else {
+                acts.push(letter_for(leg.question.owner, &answer));
+                if let Some(tokens) = answer {
+                    let mut q = leg.question;
+                    if tokens.len() < q.left {
+                        q.text.extend_from_slice(&tokens);
+                        q.left -= tokens.len();
+                        continuing.push(q);
+                    }
+                }
+            }
+        }
+    }
+    (acts, continuing)
+}
+
+#[total]
+fn land(limits: &Limits, h: &mut Hands, most: usize, message: &[u8]) -> Vec<Act<Port>>
+    requires { specs.Sound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.land limits.now most h.old.air (specs.voices limits.now message.now h.old.air) h.old }
+    ensures sound { specs.Sound limits.now h.new }
+{
+    if h.air.is_empty() { return Vec::new(); }
+    let air = std::mem::take(&mut h.air);
+    let words = unpack_four(message);
+    let short_msg = words.len() < 2;
+    let bad_status = !short_msg && words[1] != 0;
+    let payload = if short_msg { &words[..0] } else { &words[2..] };
+    let (mut acts, mut continuing) = land_air(limits, &mut h.slots, air, payload, short_msg, bad_status);
+    continuing.append(&mut h.waiting);
+    h.waiting = continuing;
+    let mut next = start(limits, h, most);
+    acts.append(&mut next);
+    acts
+}
+
+#[derive(Drop)]
+struct Batched {
+    limits: Limits,
+    hands: Hands,
+    most: usize,
+    ghost sound: { specs.Sound limits hands },
+}
+
+impl<level l> Component<l, Port> for Batched
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.hands it.limits it.most 0) it.hands };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &mut self.hands, self.most, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, &mut self.hands, self.most, &message),
+            Event::Ended(Either::Left(0)) => {
+                self.hands.air = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+pub fn batched_open<level l>(room: Room) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usable room }
+    ensures { result-Component.meaning result ≡ specs.batched room }
+{
+    let Room { limits, seats, draws: most } = room;
+    let mut slots = Vec::new();
+    while slots.len() < seats {
+        slots.push(Vec::new());
+    }
+    Batched { limits, hands: Hands { slots, turn: 0, air: Vec::new(), waiting: Vec::new(), gone: false }, most }
+}
