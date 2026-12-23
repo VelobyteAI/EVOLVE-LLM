@@ -1,0 +1,86 @@
+from Rattle.tokens.types use tables-Table as Table
+from Rattle.chat.specs.Template use Clean
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.strings.specs.Match use At, headed
+from Rattle.tokens.specs.Tokens use Token, bytes_at
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from native.List use get_elem?, get_or, length, set
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some
+from std.Path use ◌≡◌, refl, subst, sym, ◌∙◌
+
+abbrev pub Flags : Type 0
+Flags = List Bool
+
+abbrev pub Opened : Flags → Bytes → Type 0
+Opened flags piece = 0 < length piece → get_or flags (get_or piece 0 0) false ≡ true
+
+abbrev pub Headed : Table → Flags → ℕ → Type 0
+Headed table flags next = (length flags ≡ 256) × ((id : ℕ) → table.layout.ordinary ≤ id → id < next →
+    Token table id (bytes_at table id) × Opened flags (bytes_at table id))
+
+abbrev pub Absent : Table → Bytes → ℕ → ℕ → Type 0
+Absent table content i next = (id : ℕ) → table.layout.ordinary ≤ id → id < next → At content (bytes_at table id) i → ⊥
+
+abbrev pub Passed : Table → Bytes → ℕ → Type 0
+Passed table content i = (j : ℕ) → j < i → Absent table content j table.layout.count
+
+spelled : {table : Table} {piece : Bytes} {id : ℕ} → id < table.layout.count → Token table id piece → piece ≡ bytes_at table id
+spelled lt (inl (ge, _)) = absurd (omega only (lt, ge))
+spelled _ (inr (_, _, eq)) = eq
+
+split : (id next : ℕ) → id < next + 1 → (id < next) ⊎ (id ≡ next)
+split id next lt = omega only lt
+
+pub headed_next : (table : Table) (flags after : Flags) (next : ℕ) (piece : Bytes) → next < table.layout.count →
+    Headed table flags next → Token table next piece → length after ≡ 256 →
+    ((k : ℕ) → get_or flags k false ≡ true → get_or after k false ≡ true) → Opened after piece →
+    Headed table after (next + 1)
+headed_next table flags after next piece inside (_, before) token size keeps opened = (size, λ id lo hi.
+    elim (split id next hi) [
+      | inl lt ↦
+          let old = before id lo lt in
+          (old.0, λ some_text. keeps (get_or (bytes_at table id) 0 0) (old.1 some_text))
+      | inr eq ↦
+          let same = spelled inside token in
+          subst (λ k. Token table k (bytes_at table k) × Opened after (bytes_at table k)) (sym eq)
+            (subst (λ text. Token table next text × Opened after text) same (token, opened))
+    ])
+
+pub absent_next : (table : Table) (content piece : Bytes) (i next : ℕ) → next < table.layout.count →
+    Absent table content i next → Token table next piece → (At content piece i → ⊥) → Absent table content i (next + 1)
+absent_next table content piece i next inside before token missing id lo hi =
+    elim (split id next hi) [
+      | inl lt ↦ before id lo lt
+      | inr eq ↦ subst (λ k. At content (bytes_at table k) i → ⊥) (sym eq)
+          (subst (λ text. At content text i → ⊥) (spelled inside token) missing)
+    ]
+
+pub passed_next : (table : Table) (content : Bytes) (i : ℕ) → Passed table content i →
+    Absent table content i table.layout.count → Passed table content (i + 1)
+passed_next table content i before here j lt = elim (split j i lt) [
+      | inl less ↦ before j less
+      | inr eq ↦ subst (λ k. Absent table content k table.layout.count) (sym eq) here
+    ]
+
+filled : (piece : Bytes) → 0 < length piece → get_elem? piece 0 ≡ some (get_or piece 0 0)
+filled [] pos = absurd (omega only pos)
+filled (_ ∷ _) _ = refl
+
+pub unopened : (table : Table) (flags : Flags) (content : Bytes) (i c : ℕ) → Headed table flags table.layout.count →
+    get_elem? content i ≡ some c → get_or flags c false ≡ false → Absent table content i table.layout.count
+unopened table flags content i c (_, heads) here closed id lo hi at =
+    let piece = bytes_at table id in
+    let first = get_or piece 0 0 in
+    let cases : (c ≡ first) ⊎ ((c ≡ first) → ⊥) = grind in
+    elim cases [
+      | inl same ↦ absurd (grind only ((heads id lo hi).1 at.0, closed, same))
+      | inr other ↦ headed content piece i c first here (filled piece at.0) other at
+    ]
+
+pub cleared : (table : Table) (flags : Flags) (content : Bytes) (i : ℕ) → Headed table flags table.layout.count →
+    length content ≤ i → Passed table content i → Clean table content table.layout.count
+cleared table flags content i (_, heads) all passed id lo hi =
+    (bytes_at table id, (heads id lo hi).0, λ j at. passed j (omega only (at.0, at.1, all)) id lo hi at)
