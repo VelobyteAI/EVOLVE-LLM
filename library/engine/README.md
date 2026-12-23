@@ -14,7 +14,10 @@ EVOLVE packages for [the engine's problem](../../framework/first/problem). Each 
 | [`packing`](packing) | The letters that such a front and back exchange, and what each side promises of them |
 | [`front`](front) | A front. It asks one question for each client and tells the client the answer as it arrives. |
 | [`back`](back) | A back. It resumes the sequence with the longest common prefix, answers one question at a time, and draws as many tokens in a call as the callable offers. |
+| [`batched`](batched) | A back that answers up to as many questions in a call as there are sequences. [The selected engine](../../framework/first/log) uses it. |
 | [`pairs`](pairs) | No part of an engine: a proof that a back can batch the questions of two clients |
+
+Halves that EVOLVE merged since are not in this table. `candidates 3` lists every engine they make.
 
 ## Add a half
 
@@ -46,4 +49,13 @@ An engine need not have halves. A package that states `serving.Always_serves` of
 
 ## What the first halves do not do
 
-`back` compares the text of every sequence with the question's at each call, and a long reply delays every other client. It never refuses for lack of room, and `front` never closes a client that stops halfway through its request. The contract allows all of this.
+The contract allows all of this, so a proof does not show it:
+
+* Neither `front` nor a back refuses for lack of room. Every question waits its turn.
+* `front` never closes a client that stops halfway through its request.
+* `back` answers one question at a time, so a long reply delays every other client.
+* `batched` lets a question keep its sequence until it is answered. When every sequence is taken, a short question waits until one of the running ones ends.
+* `batched` starts no call before the last one is answered, so a question that arrives waits for the longest draw in the batch.
+* A call that fails as a whole ends every question in it with an error.
+* For each question in a call, both compare the text of every sequence with the question's. `batched` does so for every running question, so its time in each call grows with the square of the number of sequences and with the length of the shared text.
+* Two running questions with the same text make `batched` move sequences about. It gives one of them another sequence, which can be one that a third question holds, and then copies that question's text as well.
