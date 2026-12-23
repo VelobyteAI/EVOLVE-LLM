@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+image=${1:?usage: test IMAGE CONFIG} config=${2:?usage: test IMAGE CONFIG}
+work=$(mktemp -d)
+servers=()
+trap 'for s in "${servers[@]}"; do kill -INT "$s" 2> /dev/null || true; done; rm -rf "$work"' EXIT
+gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I "$here/../vendor" -shared -fPIC -o "$work/slow.so" "$here/slow.c"
+cp -r "$image" "$work/image"
+chmod +x "$work/image/offline.verdict"
+printf '%s\n\ntrusted' "$work/slow.so" > "$work/image/callable.conf"
+url=http://127.0.0.1:$(jq -r .port "$config")/v1/chat/completions
+tokens=100
+
+wrong() {
+    echo "FAIL $1"
+    tail -n 5 "$work"/*.said
+    exit 1
+}
+
+start() {
+    : > "$work/$1.ready"
+    "$here/../../serve" "$work/image" "$config" > "$work/$1.ready" 2> "$work/$1.said" &
+    servers+=($!)
+    for _ in $(seq 100); do
+        if grep -q '^ready' "$work/$1.ready"; then return; fi
+        sleep 0.1
+    done
+    wrong "the $1 server does not start"
+}
+
+ask() {
+    curl -s -o "$work/$1" -w '%{http_code}' --max-time 60 --data-binary "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"max_tokens\": $2}" "$url"
+}
+
+start first
+asked=()
+for i in 1 2 3; do
+    ask "long$i" "$tokens" > "$work/code$i" &
+    asked+=($!)
+done
+sleep 1
+kill -INT "${servers[0]}"
+sleep 0.5
+code=0
+timeout 5 curl -s -o /dev/null "$url" || code=$?
+[[ $code == 7 ]] || wrong "a new client is not refused while the server finishes: curl ends with $code"
+kill -0 "${servers[0]}" || wrong 'the server ended before its replies'
+echo 'ok   a new client is refused while the server finishes'
+start second
+kill -0 "${servers[0]}" || wrong 'the first server ended before the second started'
+[[ $(ask short 1) == 200 ]] || wrong 'the second server does not serve'
+echo 'ok   a second server takes the port and serves meanwhile'
+for i in 1 2 3; do
+    wait "${asked[i - 1]}" || wrong "client $i lost its reply"
+    [[ $(cat "$work/code$i") == 200 && $(jq .usage.completion_tokens "$work/long$i") == "$tokens" ]] || wrong "client $i got no whole reply"
+done
+echo 'ok   the clients before it get their whole replies'
+wait "${servers[0]}" || wrong "the first server ends with $?"
+echo 'ok   the first server ends by itself'

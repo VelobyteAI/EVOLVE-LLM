@@ -1,0 +1,163 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Guesser;
+use guessed::Question;
+
+#[total]
+fn clip(n: usize) -> usize
+    ensures { result ≡ specs.clip n }
+    ensures small { result ≤ 65535 }
+{
+    if n <= 65535 { n } else { 65535 }
+}
+
+#[total]
+fn clip_long(n: usize) -> usize
+    ensures { result ≡ specs.clip_long n }
+    ensures small { result ≤ 4294967295 }
+{
+    if n <= 4294967295 { n } else { 4294967295 }
+}
+
+#[total]
+fn passes(min_rate: usize, trial: usize, q: &Question) -> bool
+    ensures { result ≡ specs.passes min_rate trial q.now }
+{
+    q.tried < trial || clip(min_rate) * clip_long(q.tried) <= 100 * clip_long(q.right)
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn take_prefix(words: &[u32], limit: usize) -> Vec<u32>
+    ensures { result ≡ specs.take_prefix words.now limit }
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    let mut left = limit;
+    while !rest.is_empty() && left > 0 {
+        out.push(rest[0]);
+        rest = &rest[1..];
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn cap_whole(budget: usize, min_rate: usize, trial: usize, waiting: &[Question], guesses: &[Vec<u32>]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.cap_whole budget min_rate trial waiting.now guesses.now }
+{
+    let mut out = Vec::new();
+    let mut rem = budget;
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return out; }
+        let g = &left[0];
+        if !g.is_empty() && passes(min_rate, trial, &rest[0]) && g.len() <= rem {
+            rem -= g.len();
+            out.push(copied(g));
+        } else {
+            out.push(Vec::new());
+        }
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[total]
+fn cap_trim(budget: usize, min_rate: usize, trial: usize, waiting: &[Question], guesses: &[Vec<u32>]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.cap_trim budget min_rate trial waiting.now guesses.now }
+{
+    let mut out = Vec::new();
+    let mut rem = budget;
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return out; }
+        let g = &left[0];
+        if !g.is_empty() && rem > 0 && passes(min_rate, trial, &rest[0]) {
+            let n = if g.len() <= rem { g.len() } else { rem };
+            rem -= n;
+            out.push(take_prefix(g, n));
+        } else {
+            out.push(Vec::new());
+        }
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct BudgetWhole<G> {
+    budget: usize,
+    min_rate: usize,
+    trial: usize,
+    guesser: G,
+}
+
+impl<level l, G: Guesser<l>> Guesser<l> for BudgetWhole<G>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.budget_whole it.budget it.min_rate it.trial (G-Guesser.meaning it.guesser) };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let guesses = self.guesser.guess(slots, waiting, most);
+        cap_whole(self.budget, self.min_rate, self.trial, waiting, &guesses)
+    }
+}
+
+#[total]
+pub fn budget_whole_open<level l, G: Guesser<l> + Drop<l>>(budget: u64, min_rate: u64, trial: u64, guesser: G) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.TokenBudget budget × specs.MinRatePct min_rate × specs.Trial trial }
+    ensures { result-Guesser.meaning result ≡ specs.budget_whole budget min_rate trial (G-Guesser.meaning guesser) }
+{
+    BudgetWhole { budget: budget as usize, min_rate: min_rate as usize, trial: trial as usize, guesser }
+}
+
+#[derive(Drop)]
+struct BudgetTrim<G> {
+    budget: usize,
+    min_rate: usize,
+    trial: usize,
+    guesser: G,
+}
+
+impl<level l, G: Guesser<l>> Guesser<l> for BudgetTrim<G>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.budget_trim it.budget it.min_rate it.trial (G-Guesser.meaning it.guesser) };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let guesses = self.guesser.guess(slots, waiting, most);
+        cap_trim(self.budget, self.min_rate, self.trial, waiting, &guesses)
+    }
+}
+
+#[total]
+pub fn budget_trim_open<level l, G: Guesser<l> + Drop<l>>(budget: u64, min_rate: u64, trial: u64, guesser: G) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.TokenBudget budget × specs.MinRatePct min_rate × specs.Trial trial }
+    ensures { result-Guesser.meaning result ≡ specs.budget_trim budget min_rate trial (G-Guesser.meaning guesser) }
+{
+    BudgetTrim { budget: budget as usize, min_rate: min_rate as usize, trial: trial as usize, guesser }
+}
