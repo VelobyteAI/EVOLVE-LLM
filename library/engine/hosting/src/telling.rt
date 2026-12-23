@@ -1,16 +1,16 @@
 use channels::{answered, begins, finish};
 use chat::Decoder;
-use conversing::{Meant, Menu, Wanted, heard};
-use ordinary::Book;
+use conversing::{Meant, Reader, Wanted};
 use playing::{Opening, Plays, Question, Staged};
 use reply::push_u64;
 use strings::settled;
-use talk::{Dialect, Prompting};
+use talk::Dialect;
 
 #[derive(Drop)]
 pub struct Telling {
     created: u64,
     settings: Vec<u32>,
+    notes: Vec<u32>,
     text: Vec<u32>,
     budget: usize,
     stream: bool,
@@ -20,11 +20,9 @@ pub struct Telling {
 }
 
 #[derive(Drop)]
-pub struct Teller<P> {
+pub struct Teller<R> {
     pub dialect: Dialect,
-    pub book: Book,
-    pub menu: Menu,
-    pub how: P,
+    pub reader: R,
 }
 
 #[total]
@@ -97,14 +95,14 @@ fn step(t: &Dialect, line: Telling, token: u32) -> (Telling, bool)
     requires { specs.Ready t.now × specs.Follows t.now line × (token < specs.vocabulary t.now) }
     ensures { specs.Stepped t.now line token result.0 result.1 }
 {
-    let Telling { created, settings, text, budget, stream, stop, mut heard, mut decoder } = line;
+    let Telling { created, settings, notes, text, budget, stream, stop, mut heard, mut decoder } = line;
     heard.push(token);
     let full = heard.len() == budget;
     let stopped = match decoder.step(t.tables(), t.template(), token, stop.as_bytes(), full) {
         Some(stopped) => stopped,
         None => true,
     };
-    (Telling { created, settings, text, budget, stream, stop, heard, decoder }, stopped)
+    (Telling { created, settings, notes, text, budget, stream, stop, heard, decoder }, stopped)
 }
 
 #[total]
@@ -127,26 +125,26 @@ fn advance(t: &Dialect, line: Telling, token: u32) -> (Option<Telling>, Vec<u8>)
     (Some(line), out)
 }
 
-impl<level l, P: Prompting + Drop<l>> Plays<l, Telling> for Teller<P>
+impl<level l, R: Reader<l> + Drop<l>> Plays<l, Telling> for Teller<R>
 where
     l >= 1,
 {
     ghost Line = { specs.Reply };
     ghost view = { specs.reply_of };
-    ghost script = { λ it. specs.script it.dialect it.book it.menu };
-    ghost fits = { λ it. specs.Ready it.dialect × specs.Sensible it.menu × P-Prompting.holds it.how it.dialect.template it.dialect.tables.table };
+    ghost script = { λ it. specs.script it.dialect (R-Reader.meaning it.reader) };
+    ghost fits = { λ it. specs.Ready it.dialect × specs.Fine_wants it.dialect (R-Reader.meaning it.reader) };
     ghost sound = { λ it x. specs.Follows it.dialect x };
 
     #[total]
     fn hear(&mut self, id: u64, now: u64, raw: &[u8]) -> Opening<Telling> {
-        match heard(&self.dialect, &self.book, &self.menu, &mut self.how, id, raw) {
+        match self.reader.read(id, raw) {
             Meant::Waits(need) => Opening::Waits(need),
             Meant::Tells(wire) => Opening::Ends(paged(wire)),
             Meant::Wants(wanted) => {
-                let Wanted { settings, text, budget, stream, stop } = wanted;
-                let asked = Question { settings: copied(&settings), text: copied(&text), budget };
+                let Wanted { settings, notes, text, budget, stream, stop } = wanted;
+                let asked = Question { settings: copied(&settings), notes: copied(&notes), text: copied(&text), budget };
                 let decoder = Decoder::new(self.dialect.template());
-                Opening::Asks(asked, Telling { created: now, settings, text, budget, stream, stop, heard: Vec::new(), decoder })
+                Opening::Asks(asked, Telling { created: now, settings, notes, text, budget, stream, stop, heard: Vec::new(), decoder })
             }
         }
     }
@@ -162,7 +160,7 @@ where
     }
 }
 
-impl<level l, P: Prompting + Drop<l>> Staged<l> for Teller<P>
+impl<level l, R: Reader<l> + Drop<l>> Staged<l> for Teller<R>
 where
     l >= 1,
 {
