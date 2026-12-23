@@ -1,0 +1,448 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from native.List use length };
+
+use coalesced::common;
+use contract::{Ground, Store};
+use scoring::{Score, Stored};
+use serving::Handle;
+use storing::Keeper;
+
+#[derive(Drop)]
+pub struct Seen {
+    pub leaving: bool,
+    pub length: usize,
+    pub known: usize,
+}
+
+pub trait Plan<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Plan };
+
+    fn wants(&self, seen: &Seen) -> bool
+        ensures { result ≡ (meaning self.now).wants seen.now };
+}
+
+#[derive(Drop)]
+pub struct Part {
+    pub seat: u32,
+    pub source: u32,
+    pub keep: usize,
+    pub rest: Vec<u32>,
+}
+
+#[derive(Drop)]
+pub struct Line {
+    pub port: u32,
+    pub seat: u32,
+    pub text: Vec<u32>,
+}
+
+#[derive(Drop)]
+pub struct Place {
+    pub text: Vec<u32>,
+    pub last: usize,
+    pub made: usize,
+    pub uses: usize,
+}
+
+#[derive(Drop)]
+pub struct Shelf {
+    pub places: Vec<Place>,
+    pub clock: usize,
+}
+
+#[derive(Drop)]
+pub struct Job {
+    pub leaving: bool,
+    pub head: Vec<u32>,
+    pub text: Vec<u32>,
+}
+
+#[derive(Drop)]
+pub struct Best {
+    pub index: usize,
+    pub share: usize,
+    pub whole: bool,
+}
+
+#[total]
+fn word(n: usize) -> u32
+    ensures { result ≡ specs.word n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn tick(n: usize) -> usize
+    ensures { result ≡ specs.tick n }
+{
+    if n < 4611686018427387904 { n + 1 } else { n }
+}
+
+#[total]
+fn since(clock: usize, then: usize) -> usize
+    ensures { result ≡ specs.since clock then }
+{
+    if then < clock { clock - then } else { 0 }
+}
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn size_of(words: &[u32]) -> usize
+    requires { 6 ≤ length words.now }
+    ensures { result ≡ specs.size_of words.now }
+    ensures inside { 6 + result ≤ length words.now }
+{
+    let told = words[3] as usize;
+    if words.len() - 6 < told { words.len() - 6 } else { told }
+}
+
+#[total]
+fn parts(words: &[u32]) -> Vec<Part>
+    ensures { result ≡ specs.parts (length words.now) words.now }
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    let mut fuel = words.len();
+    while fuel > 0 {
+        if rest.len() < 6 { return out; }
+        if rest[0] == 4294967295 { return out; }
+        let size = size_of(rest);
+        out.push(Part { seat: rest[0], source: rest[1], keep: rest[2] as usize, rest: copied(&rest[6..6 + size]) });
+        rest = &rest[6 + size..];
+        fuel -= 1;
+    }
+    out
+}
+
+#[total]
+fn body(words: &[u32]) -> &[u32]
+    ensures { result.now ≡ specs.drop 3 words.now }
+{
+    if words.len() < 3 { &words[words.len()..] } else { &words[3..] }
+}
+
+#[total]
+fn held(lines: &[Line], port: u32, seat: u32) -> Vec<u32>
+    ensures { result ≡ specs.held lines.now port seat }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if rest[0].port == port && rest[0].seat == seat { return copied(&rest[0].text); }
+        rest = &rest[1..];
+    }
+    Vec::new()
+}
+
+#[total]
+fn text_of(lines: &[Line], port: u32, part: &Part) -> Vec<u32>
+    ensures { result ≡ specs.text_of lines.now port part.now }
+{
+    let old = held(lines, port, part.source);
+    if old.len() < part.keep { return old; }
+    let mut text = copied(&old[..part.keep]);
+    text.extend_from_slice(&part.rest);
+    text
+}
+
+#[total]
+fn others(lines: Vec<Line>, port: u32, seat: u32) -> Vec<Line>
+    ensures { result ≡ specs.others lines port seat }
+{
+    let mut out = Vec::new();
+    for line in lines {
+        if !(line.port == port && line.seat == seat) { out.push(line); }
+    }
+    out
+}
+
+#[total]
+fn texts(lines: &[Line], port: u32, asked: &[Part]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.texts lines.now port asked.now }
+{
+    let mut out = Vec::new();
+    let mut rest = asked;
+    while !rest.is_empty() {
+        out.push(text_of(lines, port, &rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn moved(lines: Vec<Line>, port: u32, asked: &[Part], news: Vec<Vec<u32>>) -> Vec<Line>
+    ensures { result ≡ specs.moved lines port asked.now news }
+{
+    let mut now = lines;
+    let mut rest = asked;
+    for text in news {
+        if rest.is_empty() { return now; }
+        now = others(now, port, rest[0].seat);
+        now.push(Line { port, seat: rest[0].seat, text });
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+fn leaving(lines: &[Line], port: u32, asked: &[Part], news: &[Vec<u32>]) -> Vec<Job>
+    ensures { result ≡ specs.leaving lines.now port asked.now news.now }
+{
+    let mut out = Vec::new();
+    let mut rest = asked;
+    let mut to = news;
+    while !rest.is_empty() {
+        if to.is_empty() { return out; }
+        let old = held(lines, port, rest[0].seat);
+        if common(&old, &to[0]) < old.len() {
+            let mut head = Vec::new();
+            head.push(1);
+            head.push(0);
+            head.push(rest[0].seat);
+            out.push(Job { leaving: true, head, text: old });
+        }
+        rest = &rest[1..];
+        to = &to[1..];
+    }
+    out
+}
+
+#[total]
+fn arriving(news: &[Vec<u32>]) -> Vec<Job>
+    ensures { result ≡ specs.arriving 0 news.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut rest = news;
+    while !rest.is_empty() {
+        let mut head = Vec::new();
+        head.push(3);
+        head.push(word(i));
+        out.push(Job { leaving: false, head, text: copied(&rest[0]) });
+        i += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn best(places: &[Place], text: &[u32]) -> Best
+    ensures { result ≡ specs.best places.now text.now 0 specs.nothing }
+{
+    let mut found = Best { index: 0, share: 0, whole: false };
+    let mut i = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        let share = common(&rest[0].text, text);
+        if found.share < share { found = Best { index: i, share, whole: share == rest[0].text.len() }; }
+        i += 1;
+        rest = &rest[1..];
+    }
+    found
+}
+
+#[total]
+fn touch(shelf: &mut Shelf, index: usize)
+    ensures { shelf.new ≡ specs.touched shelf.old index }
+{
+    if index < shelf.places.len() {
+        let clock = shelf.clock;
+        let place = &mut shelf.places[index];
+        place.uses = tick(place.uses);
+        place.last = clock;
+    }
+}
+
+#[total]
+fn finds(shelf: &mut Shelf, store: u32, asked: &[Part], news: &[Vec<u32>], out: &mut Vec<u32>)
+    ensures { (shelf.new, out.new) ≡ specs.finds store 0 asked.now news.now shelf.old out.old }
+{
+    let mut i = 0;
+    let mut rest = asked;
+    let mut to = news;
+    while !rest.is_empty() {
+        if to.is_empty() { return; }
+        let found = best(&shelf.places, &to[0]);
+        if rest[0].keep < found.share {
+            out.push(2);
+            out.push(word(i));
+            out.push(store);
+            out.push(word(found.index));
+            touch(shelf, found.index);
+        }
+        i += 1;
+        rest = &rest[1..];
+        to = &to[1..];
+    }
+}
+
+#[total]
+fn seen_all(shelf: &Shelf) -> Vec<Stored>
+    ensures { result ≡ specs.seen_all shelf.now.clock shelf.now.places }
+{
+    let mut out = Vec::new();
+    let mut rest = &shelf.places[..];
+    while !rest.is_empty() {
+        out.push(Stored { length: rest[0].text.len(), idle: since(shelf.clock, rest[0].last), age: since(shelf.clock, rest[0].made), uses: rest[0].uses, wanted: 0 });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn lowest(scores: &[u64]) -> usize
+    ensures { result ≡ (specs.lowest scores.now 0 (0, 18446744073709551615)).0 }
+{
+    let mut index = 0;
+    let mut least = 18446744073709551615;
+    let mut i = 0;
+    let mut rest = scores;
+    while !rest.is_empty() {
+        if rest[0] < least {
+            index = i;
+            least = rest[0];
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    index
+}
+
+#[total]
+fn write(shelf: &mut Shelf, index: usize, whole: bool, text: Vec<u32>)
+    ensures { shelf.new ≡ specs.written shelf.old index whole text }
+{
+    let clock = shelf.clock;
+    if index >= shelf.places.len() {
+        shelf.places.push(Place { text, last: clock, made: clock, uses: 0 });
+        return;
+    }
+    let place = &mut shelf.places[index];
+    place.text = text;
+    place.last = clock;
+    if !whole {
+        place.made = clock;
+        place.uses = 0;
+    }
+}
+
+#[total]
+fn choose<level l, W: Score<l, Stored>>(worth: &mut W, shelf: &Shelf, room: usize, found: &Best) -> usize
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, result) ≡ specs.chosen (W-Score.meaning worth.old) shelf.now room found.now }
+{
+    if found.whole { return found.index; }
+    if shelf.places.len() < room { return shelf.places.len(); }
+    lowest(&worth.score(&seen_all(shelf)))
+}
+
+#[total]
+fn stash<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, shelf: &mut Shelf, store: u32, room: usize, job: Job, out: &mut Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (shelf.new, out.new)) ≡ specs.stashed (P-Plan.meaning plan.now) store room (W-Score.meaning worth.old) (shelf.old, out.old) job }
+{
+    let Job { leaving, head, text } = job;
+    let found = best(&shelf.places, &text);
+    if room == 0 { return; }
+    if !plan.wants(&Seen { leaving, length: text.len(), known: found.share }) { return; }
+    let index = choose(worth, shelf, room, &found);
+    out.extend_from_slice(&head);
+    out.push(store);
+    out.push(word(index));
+    write(shelf, index, found.whole, text);
+}
+
+#[total]
+fn stash_all<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, shelf: &mut Shelf, store: u32, room: usize, jobs: Vec<Job>, out: &mut Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (shelf.new, out.new)) ≡ specs.all_stashed (P-Plan.meaning plan.now) store room (W-Score.meaning worth.old) (shelf.old, out.old) jobs }
+{
+    for job in jobs {
+        stash(plan, worth, shelf, store, room, job, out);
+    }
+}
+
+#[total]
+fn listed(stores: &[Store], name: u32) -> bool
+    ensures { result ≡ specs.listed stores.now name }
+{
+    let mut rest = stores;
+    while !rest.is_empty() {
+        if rest[0].name == name { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn offered(ground: &Ground, port: u32, name: u32) -> bool
+    ensures { result ≡ specs.offered ground.now port name }
+{
+    if port == 0 { return listed(&ground.first.stores, name); }
+    let at = port as usize - 1;
+    if at < ground.rest.len() { listed(&ground.rest[at].stores, name) } else { false }
+}
+
+#[derive(Drop)]
+struct Shelved<P, W> {
+    ground: Ground,
+    plan: P,
+    worth: W,
+    store: u32,
+    room: usize,
+    lines: Vec<Line>,
+    shelf: Shelf,
+}
+
+impl<level l, P: Plan<l>, W: Score<l, Stored>> Keeper<l> for Shelved<P, W>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.keeping it.ground (P-Plan.meaning it.plan) it.store it.room (W-Score.meaning it.worth) (it.lines, it.shelf) };
+
+    #[total]
+    fn hears(&mut self, port: Handle, words: &[u32]) {}
+
+    #[total]
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32> {
+        let mut out = Vec::new();
+        if !offered(&self.ground, port, self.store) { return out; }
+        let asked = parts(body(words));
+        let news = texts(&self.lines, port, &asked);
+        self.shelf.clock = tick(self.shelf.clock);
+        let going = leaving(&self.lines, port, &asked, &news);
+        stash_all(&self.plan, &mut self.worth, &mut self.shelf, self.store, self.room, going, &mut out);
+        finds(&mut self.shelf, self.store, &asked, &news, &mut out);
+        let coming = arriving(&news);
+        stash_all(&self.plan, &mut self.worth, &mut self.shelf, self.store, self.room, coming, &mut out);
+        let lines = std::mem::take(&mut self.lines);
+        self.lines = moved(lines, port, &asked, news);
+        out
+    }
+}
+
+#[total]
+pub fn shelved_open<level l, P: Plan<l> + Drop<l>, W: Score<l, Stored> + Drop<l>>(ground: Ground, plan: P, worth: W) -> impl Keeper<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Keeper.meaning result ≡ specs.shelved ground (P-Plan.meaning plan) (W-Score.meaning worth) }
+{
+    let (store, room) = if ground.first.stores.is_empty() { (0, 0) } else { (ground.first.stores[0].name, ground.first.stores[0].places as usize) };
+    Shelved { ground, plan, worth, store, room, lines: Vec::new(), shelf: Shelf { places: Vec::new(), clock: 0 } }
+}
