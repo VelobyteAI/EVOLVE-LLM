@@ -10,6 +10,18 @@ A front that serves any kind of request. What a kind of request has to supply is
 
 [`Post`](specs/Post.antt) says how a question is written to the back. The front is proved for every `Post`.
 
+## A play around a play
+
+[`Veil`](specs/Veil.antt) changes what a play tells its client, without knowing the play. It has three functions on the bytes that the inner play has told:
+
+* `show` says what the client may see of them so far.
+* `hide` says what becomes of a finished reply.
+* `stops` ends the reply early. It sees how the reply would end if the back were lost now, and may give another ending instead.
+
+`veiled` makes the same change to the rule, and `behind` to the play. [`veils`](specs/Veiling.antt) proves that they agree: if the play keeps its rule, the play behind the veil keeps the veiled rule. The veil has to be `Clear`: whatever was shown stays the start of all that may follow. The inner play has to be `Firm`, which is the same demand for every ending of its own rule. The play behind the veil is `Firm` again, so veils can stand behind each other. A veil may depend on the request.
+
+[`shortened`](specs/Shortened.antt) is a small one: at most so many bytes, and the reply ends when they are told.
+
 ## The program
 
 A program for a play implements the trait [`Plays`](src/lib.rt). `L` is what the program keeps for a reply. `view` says which line of the play that stands for, so a decoder or a cache can live in it unseen.
