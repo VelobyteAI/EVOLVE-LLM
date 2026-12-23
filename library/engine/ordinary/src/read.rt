@@ -1,0 +1,152 @@
+use crate::plain::{Book, Order, order};
+use http::Body;
+use reply::{json_response, push_u64};
+use strings::find;
+
+#[derive(Drop)]
+pub enum Reading {
+    Waits,
+    Tells(Vec<u8>),
+    Passes(Vec<u8>),
+}
+
+#[total]
+fn answer(status: &[u8], body: &[u8]) -> Reading
+    ensures { result ≡ specs.answer status.now body.now }
+{
+    Reading::Tells(json_response(status, body))
+}
+
+#[total]
+fn malformed() -> Reading
+    ensures { result ≡ specs.malformed }
+{
+    answer(b"HTTP/1.1 400 Bad Request\r\n", b"{\"error\":{\"message\":\"the request must be a POST to /v1/chat/completions whose body is a JSON object of at most the server's size\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}")
+}
+
+#[total]
+fn missing() -> Reading
+    ensures { result ≡ specs.missing }
+{
+    answer(b"HTTP/1.1 404 Not Found\r\n", b"{\"error\":{\"message\":\"this server has /v1/chat/completions, /v1/models and /health\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}")
+}
+
+#[total]
+fn stranger() -> Reading
+    ensures { result ≡ specs.stranger }
+{
+    answer(b"HTTP/1.1 404 Not Found\r\n", b"{\"error\":{\"message\":\"this server does not have that model; see /v1/models\",\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":\"model_not_found\"}}")
+}
+
+#[total]
+fn refused(name: &[u8]) -> Reading
+    ensures { result ≡ specs.refused name.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"error\":{\"message\":\"this server does not support the value given for the field in param\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    answer(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn models(book: &Book) -> Reading
+    ensures { result ≡ specs.models book.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"object\":\"list\",\"data\":[{\"id\":");
+    out.extend_from_bytes(&book.model);
+    out.extend_from_bytes(b",\"object\":\"model\",\"created\":0,\"owned_by\":\"server\"}]}");
+    answer(b"HTTP/1.1 200 OK\r\n", &out)
+}
+
+#[total]
+fn page(book: &Book, raw: &[u8]) -> Reading
+    ensures { result ≡ specs.page book.now raw.now }
+{
+    if raw.starts_with(b"GET /v1/models HTTP/1.1\r\n") { return models(book); }
+    if raw.starts_with(b"GET /health HTTP/1.1\r\n") { return answer(b"HTTP/1.1 200 OK\r\n", b"{\"status\":\"ok\"}"); }
+    missing()
+}
+
+#[total]
+fn marked(raw: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.find raw.now [ 13, 10, 13, 10 ] }
+{
+    find(raw, b"\r\n\r\n")
+}
+
+#[total]
+fn got(book: &Book, raw: &[u8]) -> Reading
+    ensures { result ≡ specs.got book.now raw.now }
+{
+    match marked(raw) {
+        None => if raw.len() < 8192 { Reading::Waits } else { missing() },
+        Some(_) => page(book, raw),
+    }
+}
+
+#[total]
+fn posted(plain: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.posted plain.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"POST /v1/chat/completions HTTP/1.1\r\nHost: a\r\nContent-Length: ");
+    push_u64(&mut out, plain.len() as u64);
+    out.extend_from_bytes(b"\r\n\r\n");
+    out.extend_from_bytes(plain);
+    out
+}
+
+#[total]
+fn short(limit: u32, whole: &[u8]) -> bool
+    ensures { result ≡ specs.pending limit whole.now }
+{
+    match http::body(limit, whole) {
+        Ok(Body::Wait(_)) => true,
+        Ok(Body::Whole(_)) => false,
+        Err(_) => false,
+    }
+}
+
+#[total]
+fn framed(limit: u32, raw: &[u8]) -> Option<&[u8]>
+    ensures { elim result [ | Some body ↦ specs.frame limit raw.now ≡ Some body.now | None ↦ specs.frame limit raw.now ≡ None ] }
+{
+    match http::body(limit, raw) {
+        Ok(Body::Wait(_)) => None,
+        Ok(Body::Whole(body)) => Some(body),
+        Err(_) => None,
+    }
+}
+
+#[total]
+fn passed(limit: u32, whole: Vec<u8>) -> Reading
+    ensures { result ≡ specs.passed limit whole }
+{
+    if short(limit, &whole) { malformed() } else { Reading::Passes(whole) }
+}
+
+#[total]
+fn judged(limit: u32, order: Order) -> Reading
+    ensures { result ≡ specs.judged limit order }
+{
+    match order {
+        Order::Bad => malformed(),
+        Order::Refused(name) => refused(&name),
+        Order::Stranger => stranger(),
+        Order::Plain(plain) => passed(limit, posted(&plain)),
+    }
+}
+
+#[total]
+pub fn read(book: &Book, raw: &[u8]) -> Reading
+    ensures { result ≡ specs.read book.now raw.now }
+{
+    if raw.starts_with(b"GET ") { return got(book, raw); }
+    if short(book.request, raw) { return Reading::Waits; }
+    match framed(book.request, raw) {
+        None => malformed(),
+        Some(body) => judged(book.request, order(book, body)),
+    }
+}

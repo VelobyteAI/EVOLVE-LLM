@@ -1,0 +1,68 @@
+from Rattle.ordinary.types use plain-Book as Book, plain-Order as Order, read-Reading as Reading
+from Rattle.ordinary.types.plain-Order use Bad, Refused, Stranger, Plain
+from Rattle.ordinary.types.read-Reading use Waits, Tells, Passes
+from Rattle.ordinary.specs.Plain use order
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Open use pending
+from Rattle.response.specs.Render use json
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.strings.specs.Match use find
+from Rattle.core.specs.Numbers.Decimal use of_natural as decimal
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb, ltb
+from native.List use length
+from Rattle.core.specs.Sequences.Search use starts_with
+from std.Bool use cond
+from std.List use [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub answer : Bytes → Bytes → Reading
+answer status body = Tells (json status body)
+
+abbrev pub malformed : Reading
+malformed = answer (bytes "HTTP/1.1 400 Bad Request\r\n") (bytes "{\"error\":{\"message\":\"the request must be a POST to /v1/chat/completions whose body is a JSON object of at most the server's size\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}")
+
+abbrev pub missing : Reading
+missing = answer (bytes "HTTP/1.1 404 Not Found\r\n") (bytes "{\"error\":{\"message\":\"this server has /v1/chat/completions, /v1/models and /health\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}")
+
+abbrev pub stranger : Reading
+stranger = answer (bytes "HTTP/1.1 404 Not Found\r\n") (bytes "{\"error\":{\"message\":\"this server does not have that model; see /v1/models\",\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":\"model_not_found\"}}")
+
+abbrev pub refused : Bytes → Reading
+refused name = answer (bytes "HTTP/1.1 400 Bad Request\r\n")
+    ((bytes "{\"error\":{\"message\":\"this server does not support the value given for the field in param\",\"type\":\"invalid_request_error\",\"param\":" ++ name) ++ bytes ",\"code\":\"unsupported_value\"}}")
+
+abbrev pub models : Book → Reading
+models book = answer (bytes "HTTP/1.1 200 OK\r\n") ((bytes "{\"object\":\"list\",\"data\":[{\"id\":" ++ book.model) ++ bytes ",\"object\":\"model\",\"created\":0,\"owned_by\":\"server\"}]}")
+
+abbrev pub page : Book → Bytes → Reading
+page book raw =
+    cond (starts_with eqb raw (bytes "GET /v1/models HTTP/1.1\r\n")) (models book)
+    (cond (starts_with eqb raw (bytes "GET /health HTTP/1.1\r\n")) (answer (bytes "HTTP/1.1 200 OK\r\n") (bytes "{\"status\":\"ok\"}")) missing)
+
+abbrev pub got_from : Book → Bytes → Option ℕ → Reading
+got_from book raw none = cond (ltb (length raw) 8192) Waits missing
+got_from book raw (some _) = page book raw
+
+abbrev pub got : Book → Bytes → Reading
+got book raw = got_from book raw (find raw [ 13, 10, 13, 10 ])
+
+abbrev pub posted : Bytes → Bytes
+posted plain = ((bytes "POST /v1/chat/completions HTTP/1.1\r\nHost: a\r\nContent-Length: " ++ decimal (length plain)) ++ bytes "\r\n\r\n") ++ plain
+
+abbrev pub passed : ℕ → Bytes → Reading
+passed limit whole = cond (pending limit whole) malformed (Passes whole)
+
+abbrev pub judged : ℕ → Order → Reading
+judged limit Bad = malformed
+judged limit (Refused name) = refused name
+judged limit Stranger = stranger
+judged limit (Plain plain) = passed limit (posted plain)
+
+abbrev pub taken : Book → Option Bytes → Reading
+taken book none = malformed
+taken book (some body) = judged book.request (order book body)
+
+abbrev pub read : Book → Bytes → Reading
+read book raw = cond (starts_with eqb raw (bytes "GET ")) (got book raw) (cond (pending book.request raw) Waits (taken book (frame book.request raw)))
