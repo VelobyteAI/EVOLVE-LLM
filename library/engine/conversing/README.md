@@ -28,7 +28,7 @@ The bytes are the JSON value as the client wrote it. Nobody between the client a
 
 ## Veils
 
-A reply is told as plain text first. [Veils](../playing#a-play-around-a-play) may change that text, for example to hide reasoning or to end it early, and the last one writes HTTP. `veils` in the promise are those between the two. Whoever chooses the engine chooses them, so the promise names what was chosen. If they change nothing, a client gets what [`Direct`](specs/Direct.antt) says, which has no veils in it: [`unveiled`](../hosting/specs/Unveiled.antt) proves that.
+A reply is told as plain text first. [Veils](../playing#a-play-around-a-play) may change that text, for example to hide reasoning or to end it early, and the last one writes HTTP. `veils` in the promise are those between the two. Whoever chooses the engine chooses them, so the promise names what was chosen. If they change nothing, an engine also keeps [`Always_direct`](specs/Direct.antt), which has no veils in it: [`keeps_direct`](../hosting/specs/Keeping.antt) proves that.
 
 ### What a veil sees
 
@@ -36,7 +36,7 @@ A reply is told as plain text first. [Veils](../playing#a-play-around-a-play) ma
 
 `stream, created, 32, tokens of the prompt, 252, text, 255, how it ended, tokens of the reply, 32`
 
-* `stream` is the byte 1 or 0. The three numbers are decimal.
+* `stream` is the byte 1 or 0. The three numbers are decimal. The HTTP veil reads `created` modulo 2^64 and the numbers of tokens modulo 2^32, which is what a program can hold.
 * How it ended is the byte 1 if it stopped by itself, 0 if it ran out of tokens, and 2 if the ports failed.
 * Before the first token nothing is told. If the ports fail then, only the end is.
 * The text comes as far as no stop text can take it back, whether or not the client wants a stream.
