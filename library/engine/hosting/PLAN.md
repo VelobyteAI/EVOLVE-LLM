@@ -13,9 +13,7 @@ Remove this page when the work is done.
 | What a reply has said starts every way it can end | `hosting`: `every_end` in `Prefix` |
 | A back can be moved to any hall with the same model | `hosting`: `back_moves` |
 | Marks that no UTF-8 text contains | `channels`: `unmarked` |
-| Pieces for the program: `pieces`, `fields`, the refusals; `prompted`, `Speaker::start` | `ordinary`, `talk`, on the branch `opened` |
-
-No program reads a request for `conversing` yet.
+| A program that reads a request for `conversing`, over any `Prompting`; `Named` settings; refusals that name the field | `conversing`: `heard`, `Means` |
 
 ## The design
 
@@ -48,16 +46,11 @@ For the equality of the rules: induction on the tokens left, with `fun_ext` for 
 ## Steps
 
 1. The text play, its rule and the HTTP veil in specification; the equality above; `Realized` and `Firm` for the text play. `Firm` asks about every answer, also a lost one, where `every_end` uses that it can't happen: use `before_failing` there.
-2. The programs. The reader belongs in `conversing`, beside `hear`:
-   `pub fn heard<P: Prompting>(dialect, book, menu, how: &mut P, id, now, raw) -> Opening<...>`, with `holds` required for the old `how`, and `Opens` and `holds` ensured for the new. Then `next` and `lost`, a play over any `Prompting` whose `fits` is `holds` and `WellFormed`, and the HTTP veil as a `Cover`.
-   * `http::body` gives a `need` of 0 while the headers are open, which is always allowed. For `GET`, and while fewer than 4 bytes have come, use one byte more than there is.
-   * The seed is `(menu.seed + client) % 4294967296`, and the sum can overflow in 64 bits: reduce `client` first.
+2. The programs. `conversing::heard` is the reader; `hear` of the play turns its result into an `Opening`. `next` and `lost`, a play over any `Prompting` whose `fits` is `holds` and `WellFormed`, and the HTTP veil as a `Cover` remain.
 3. The second join: backs of `halves.Always_backs` under this front. With an empty menu, `written` is already the plain text. State the front once more for the letters of `packing` (`Post` with `bare` as its body). `welcome_old` shows how such a back gets to the ground's ports (`one_port`, `back_widens`), and `back_moves` takes it to the hall of `conversing`. `back_then` in `mixed` goes the other way, from the wider letters to today's.
 4. One problem file for `Always_converses` in place of `problem`, `single`, `welcoming` and `several`. The old ones stay until it stands. The workflow asks `problem`, `single` and `welcoming` by name.
 
 ## Decided, to be written with it
 
 * **Veils in the top statement.** `Always_converses` gets the veils between the text play and HTTP as an argument. A clear one gives today's statement. In the problem file they are a parameter like the engine, with `Clears` as a premise, so that a person picks hiding, stops and limits by selection, and the promise names what was picked. Contributors: `Keeps cover veil` is what a cover has to show.
-* **The error names the field in its text.** `conversing` gets its own `refused`; the one in `ordinary` is part of what `welcome` promises.
-* **`model` as a setting** for LoRA adapters. Today a declared `model` would drop out of the check in `ordinary.fields`, and any name would pass. So `Form` gets a fourth kind, `Named names`: only the names in the list pass, and for `model` another name gets the 404 that an unknown model gets now. The operator lists the names in the menu, with the base model's own among them, each as it stands in JSON, quotes included. The callable gets the name as the setting. `/v1/models` still shows only the book's model.
 * **Several replies** come after this. They need a front with more than one letter for a line.
