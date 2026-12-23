@@ -1,0 +1,156 @@
+pub from Rattle.advised.specs use Adviser, Advice, advice_at, advance, answer, best_row, Question, common, lesser, no_used
+from Rattle.law.specs.Callable use Bytes
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, get_or, set, drop
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub FinishCut : ℕ → Type 0
+FinishCut _ = Unit {0}
+
+abbrev pub ShortCut : ℕ → Type 0
+ShortCut _ = Unit {0}
+
+abbrev pub DupShare : ℕ → Type 0
+DupShare _ = Unit {0}
+
+pub finish_cut_8 : FinishCut 8
+finish_cut_8 = tt
+
+pub finish_cut_16 : FinishCut 16
+finish_cut_16 = tt
+
+pub short_cut_16 : ShortCut 16
+short_cut_16 = tt
+
+pub dup_share_64 : DupShare 64
+dup_share_64 = tt
+
+abbrev pub cap_val : ℕ → ℕ
+cap_val v = cond (ltb v 1048576) v 1048576
+
+abbrev pub bump_cap : ℕ → ℕ
+bump_cap v = cond (ltb v 1048576) (v + 1) 1048576
+
+abbrev pub align_idle_from : List ℕ → ℕ → ℕ → List ℕ
+align_idle_from _ _ zero = []
+align_idle_from idle i (suc left) =
+    cond (ltb i (length idle)) (bump_cap (get_or idle i 0)) 0 ∷ align_idle_from idle (i + 1) left
+
+abbrev pub align_uses_from : List ℕ → ℕ → ℕ → List ℕ
+align_uses_from _ _ zero = []
+align_uses_from uses i (suc left) =
+    cond (ltb i (length uses)) (cap_val (get_or uses i 0)) 0 ∷ align_uses_from uses (i + 1) left
+
+abbrev pub max_wanted_from : List (List ℕ) → ℕ → ℕ → ℕ
+max_wanted_from [] _ best = best
+max_wanted_from (r ∷ rs) slot best =
+    let v = cond (ltb slot (length r)) (get_or r slot 0) 0 in
+    max_wanted_from rs slot (cond (ltb best v) v best)
+
+abbrev pub all_wanted_from : List (List ℕ) → ℕ → ℕ → List ℕ
+all_wanted_from _ _ zero = []
+all_wanted_from shares i (suc left) =
+    max_wanted_from shares i 0 ∷ all_wanted_from shares (i + 1) left
+
+abbrev pub any_finishing : List Question → ℕ → Bool
+any_finishing [] _ = false
+any_finishing (q ∷ qs) finish_cut = leb q.left finish_cut || any_finishing qs finish_cut
+
+abbrev pub has_peer_from : List Bytes → ℕ → ℕ → ℕ → ℕ → Bool
+has_peer_from _ _ _ _ zero = false
+has_peer_from slots idx dup_share j (suc left) =
+    (not (eqb j idx) && leb dup_share (common (get_or slots idx []) (get_or slots j []))) ||
+    has_peer_from slots idx dup_share (j + 1) left
+
+abbrev pub evict_score : ℕ → ℕ → ℕ → ℕ → ℕ
+evict_score idle_s uses_s wanted_s dup_share =
+    let ic = cap_val idle_s in
+    let uc = cap_val uses_s in
+    let unw = cond (ltb wanted_s dup_share) 1048576 0 in
+    ic + unw + (1048576 - uc)
+
+abbrev pub slot_score : List Bytes → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ
+slot_score slots idle uses wanted i dup_share =
+    cond (eqb (length (get_or slots i [])) 0)
+      8388608
+      (let base = evict_score (get_or idle i 0) (get_or uses i 0) (get_or wanted i 0) dup_share in
+       cond (has_peer_from slots i dup_share 0 (length slots)) (4194304 + base) base)
+
+abbrev pub scan_victim : List Bytes → List Bool → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ
+scan_victim _ _ _ _ _ _ _ zero best_slot _ _ = best_slot
+scan_victim slots used idle uses wanted dup_share i (suc left) best_slot best_score found =
+    cond (not (get_or used i true))
+      (let sc = slot_score slots idle uses wanted i dup_share in
+       cond (not found || ltb best_score sc)
+         (scan_victim slots used idle uses wanted dup_share (i + 1) left i sc true)
+         (scan_victim slots used idle uses wanted dup_share (i + 1) left best_slot best_score found))
+      (scan_victim slots used idle uses wanted dup_share (i + 1) left best_slot best_score found)
+
+abbrev pub pick_victim : List Bytes → List Bool → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ
+pick_victim slots used idle uses wanted source shared dup_share =
+    cond (ltb source (length slots) && not (get_or used source true) && eqb shared (length (get_or slots source [])))
+      source
+      (scan_victim slots used idle uses wanted dup_share 0 (length slots) 0 0 false)
+
+abbrev pub shares_with_chosen : List Question → List Bool → Bytes → ℕ → ℕ → Bool
+shares_with_chosen waiting chosen text dup_share j = go j (length chosen - j)
+  where
+    go : ℕ → ℕ → Bool
+    go _ zero = false
+    go k (suc left) =
+        (get_or chosen k false && leb dup_share (common (get_or waiting k (record { owner = 0; text = []; left = 0 })).text text)) ||
+        go (k + 1) left
+
+abbrev pub decide_one : ℕ → ℕ → ℕ → List Question → List (List ℕ) → List Bool → Bool → Bool → ℕ →
+    Bool × Bool × ℕ × ℕ × ℕ
+decide_one finish_cut short_cut dup_share waiting shares chosen urgent had_prefill i =
+    let q = get_or waiting i (record { owner = 0; text = []; left = 0 }) in
+    let br = cond (ltb i (length shares)) (best_row (get_or shares i []) 0 (0, 0)) (0, 0) in
+    let tlen = length q.text in
+    let keep = cond (ltb 0 tlen) (lesser br.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let is_pf = ltb short_cut rest_len in
+    let draw = cond is_pf 0 4294967295 in
+    let cold_dup = ltb keep dup_share && shares_with_chosen waiting chosen q.text dup_share 0 in
+    let preempted = urgent && ltb finish_cut q.left in
+    let want_go = eqb i 0 || (not preempted && not cold_dup && not (is_pf && had_prefill)) in
+    (want_go, is_pf, draw, br.0, br.1)
+
+abbrev pub step_one : ℕ → ℕ → ℕ → List Bytes → List Question → List (List ℕ) → List ℕ → Bool →
+    List Bool → List ℕ → List ℕ → List Bool → Bool → ℕ →
+    List Bool × List ℕ × List ℕ × List Bool × Advice × Bool
+step_one finish_cut short_cut dup_share slots waiting shares wanted urgent used idle uses chosen had_prefill i =
+    let d = decide_one finish_cut short_cut dup_share waiting shares chosen urgent had_prefill i in
+    cond d.0
+      (let seat = pick_victim slots used idle uses wanted d.3 d.4 dup_share in
+       cond (ltb seat (length slots) && not (get_or used seat true))
+         (set used seat true, set idle seat 0, set uses seat (bump_cap (get_or uses seat 0)),
+          chosen ++ [ true ], record { go = true; seat = seat; draw = d.2 }, cond d.1 true had_prefill)
+         (used, idle, uses, chosen ++ [ false ], record { go = false; seat = 0; draw = d.2 }, had_prefill))
+      (used, idle, uses, chosen ++ [ false ], record { go = false; seat = 0; draw = d.2 }, had_prefill)
+
+abbrev pub step_loop : ℕ → ℕ → ℕ → List Bytes → List Question → List (List ℕ) → List ℕ → Bool →
+    List Bool → List ℕ → List ℕ → List Bool → Bool → ℕ → ℕ → (List ℕ × List ℕ) × List Advice
+step_loop _ _ _ _ _ _ _ _ _ idle uses _ _ _ zero = ((idle, uses), [])
+step_loop finish_cut short_cut dup_share slots waiting shares wanted urgent used idle uses chosen had_prefill i (suc left) =
+    let s1 = step_one finish_cut short_cut dup_share slots waiting shares wanted urgent used idle uses chosen had_prefill i in
+    let r = step_loop finish_cut short_cut dup_share slots waiting shares wanted urgent s1.0 s1.1 s1.2 s1.3 s1.5 (i + 1) left in
+    (r.0, s1.4 ∷ r.1)
+
+abbrev pub step_pa : ℕ → ℕ → ℕ → (List ℕ × List ℕ) → List Bytes → List Question → List (List ℕ) → (List ℕ × List ℕ) × List Advice
+step_pa finish_cut short_cut dup_share st slots waiting shares =
+    let n = length slots in
+    let idle = align_idle_from st.0 0 n in
+    let uses = align_uses_from st.1 0 n in
+    let wanted = all_wanted_from shares 0 n in
+    let urgent = ltb 1 (length waiting) && any_finishing (drop 1 waiting) finish_cut in
+    step_loop finish_cut short_cut dup_share slots waiting shares wanted urgent (no_used n) idle uses [] false 0 (length waiting)
+
+abbrev pub preempt_adviser : ℕ → ℕ → ℕ → Adviser
+preempt_adviser finish_cut short_cut dup_share = record {
+    State = List ℕ × List ℕ;
+    first = ([], []);
+    step = step_pa finish_cut short_cut dup_share }
