@@ -71,7 +71,7 @@ Some clients send these by themselves, whatever the program asked for. The error
 | `Transfer-Encoding: chunked` | Programs that don't say how long the body is, such as Node's `http.request` without a length | 400 |
 | A header name twice, or bytes beyond ASCII in a value | Few | 400 |
 
-curl of today, Python's `openai` and `requests` and Node's `fetch` send none of them. `GET` requests are only refused for `HTTP/1.0`. [nginx with the right lines](../../START.md#3-serve) takes care of the first five.
+curl of today, Python's `openai` and `requests` and Node's `fetch` send none of them. `GET` requests are only refused for `HTTP/1.0`. [nginx with the right lines](../../PROXY.md#nginx) takes care of the first five.
 
 ## When the worker stops
 

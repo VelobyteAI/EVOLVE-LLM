@@ -28,6 +28,10 @@ So the front would have to tell the connector of each client whether its request
 
 `MOST` also bounds how many questions wait inside the engine. Several backs do work at each step for every waiting question, some of them more than in proportion. Raising it wants a back first that looks only at the first few hundred.
 
+## Long settings with many sequences
+
+The settings of a request go to the callable again with every step. Numbers cost next to nothing, even with a full house of a few hundred sequences. Long texts, such as a schema, do: if many requests bring one each, every reply slows down, though none breaks off. This matters once a callable takes such settings on a card with many sequences. Where the time goes then is not known yet. [`channel.h`](../vendor/channel.h) moves the rest of a message after each partial write, which is one suspect. Building, sending and reading the messages are the others. A smaller `request` in the run configuration limits it.
+
 ## What is assumed of a callable
 
 `always_served` in `Replying` says that every whole request is closed in the end. It takes an `Endless` run of any component that `Serves`, true answers, a host that gives no descriptor twice, and `Returns`:
