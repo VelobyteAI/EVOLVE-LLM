@@ -6,7 +6,7 @@ from Rattle.core.specs.Text.Utf8 use IsUtf8, encode
 from Rattle.json.specs.Escape use bind, escape, expected, hex4, hex_nibble, is_high_surrogate, is_low_surrogate, nibble, seq, skip, unicode, unicode_low
 from Rattle.json_value.specs.Good use All, Apart, Good, Own, Result_good, parse_good, unless, when
 from Rattle.json_value.specs.Number use kept, part, run, starts
-from Rattle.json_value.specs.Reading use Reader, Reading, a_list, a_number, a_string, after, an_object, any, as_members, as_values, ended, keyed, mapped, pairs, parse, printed, read, row, starting, then, tojson, turn
+from Rattle.json_value.specs.Reading use Pair, Reader, Reading, Row, a_list, a_number, a_string, after, an_object, any, as_members, as_values, ended, keyed, mapped, pairs, parse, printed, read, row, starting, then, tojson, too_deep, turn
 from Rattle.json_value.specs.Text use key, reads, string, within
 from Rattle.json_value.specs.Tree use Members, Value, Values, hex, letter, letters, more_members, more_values, print, quote
 from Rattle.json_value.specs.Tree.Members use member, no_more
@@ -187,10 +187,22 @@ more_there (value _ _) _ = omega
 abbrev Reads : Reader → Value → Type 0
 Reads one v = (rest : Bytes) → Stops rest → one (print v ++ rest) ≡ Ok (v, rest)
 
-abbrev row_next : Reader → ℕ → Value → Bytes → Reading (Value × Values)
+abbrev longer_row : Value → Reading Row → Reading Row
+longer_row v = mapped (λ more. (v, as_values more))
+
+abbrev longer_pair : Bytes → Value → Reading Pair → Reading Pair
+longer_pair k v = mapped (λ more. (k, v, as_members more))
+
+abbrev as_list : Reading Row → Reading Value
+as_list = mapped (λ more. list (as_values more))
+
+abbrev as_object : Reading Pair → Reading Value
+as_object = mapped (λ more. object (as_members more))
+
+abbrev row_next : Reader → ℕ → Value → Bytes → Reading Row
 row_next one n v rest = turn (v, none_left) (λ more. (v, as_values more)) (row one n) (after 93 rest)
 
-abbrev pair_next : Reader → ℕ → List Bytes → Bytes → Value → Bytes → Reading (Bytes × Value × Members)
+abbrev pair_next : Reader → ℕ → List Bytes → Bytes → Value → Bytes → Reading Pair
 pair_next one n seen k v rest = turn (k, v, no_more) (λ more. (k, v, as_members more)) (pairs one n seen) (after 125 rest)
 
 pair_text : (k : Bytes) (v : Value) (ms : Members) (rest : Bytes) →
@@ -215,8 +227,8 @@ mutual
   again (truth true) (suc _) _ _ _ = refl
   again (truth false) zero _ _ _ = refl
   again (truth false) (suc _) _ _ _ = refl
-  again (number n) zero own rest stop = through _ _ n rest own stop
-  again (number n) (suc _) own rest stop = through _ _ n rest own stop
+  again (number n) zero own rest stop = through too_deep too_deep n rest own stop
+  again (number n) (suc room) own rest stop = through (a_list (read room)) (an_object (read room)) n rest own stop
   again (Value.string s) zero ok rest _ = ap a_string (string_back s rest ok)
   again (Value.string s) (suc _) ok rest _ = ap a_string (string_back s rest ok)
   again (list _) zero fails _ _ = absurd fails
@@ -226,13 +238,13 @@ mutual
       ap (λ t. a_list (read room) (skip t)) (append_assoc (print v) (more_values vs) rest)
           ∙ ap (a_list (read room)) (firm v room good.0 (more_values vs ++ rest))
           ∙ unless (starting 93 body) _ _ (open_still v room good.0 (more_values vs ++ rest))
-          ∙ ap (mapped (λ more. list (as_values more)))
+          ∙ ap as_list
               (values_back vs room good.1 v (again v room good.0) (length body) rest omega)
   again (object _) zero fails _ _ = absurd fails
   again (object no_more) (suc _) _ _ _ = refl
   again (object (member k v ms)) (suc room) good rest _ =
       ap (λ t. an_object (read room) (skip t)) (pair_text k v ms rest)
-          ∙ ap (mapped (λ more. object (as_members more)))
+          ∙ ap as_object
               (members_back ms room [] k v good.0 good.1 good.2 good.3 (again v room good.2)
                   (length (quote k ++ (58 ∷ 32 ∷ (print v ++ (more_members ms ++ rest))))) rest omega)
 
@@ -249,9 +261,9 @@ mutual
       let same = append_assoc (print w) (more_values ws) rest in
       let fits : length body ≤ n = omega only (le, length-append (print v) (44 ∷ 32 ∷ text), ap length same) in
       ap (λ r. then r (row_next (read room) n)) (back (44 ∷ 32 ∷ text) refl)
-          ∙ ap (λ t. mapped (λ more. (v, as_values more)) (row (read room) n t))
+          ∙ ap (λ t. longer_row v (row (read room) n t))
               (ap skip same ∙ firm w room good.0 (more_values ws ++ rest))
-          ∙ ap (mapped (λ more. (v, as_values more)))
+          ∙ ap (longer_row v)
               (values_back ws room good.1 w (again w room good.0) n rest fits)
 
   members_back : (ms : Members) (room : ℕ) (seen : List Bytes) (k : Bytes) (v : Value) → IsUtf8 k → within k seen ≡ false →
@@ -268,8 +280,8 @@ mutual
       let fits : length body ≤ n = omega only (le, length-append (quote k) (58 ∷ 32 ∷ (print v ++ (44 ∷ 32 ∷ text))),
           length-append (print v) (44 ∷ 32 ∷ text), ap length same) in
       pair_start (read room) n seen k v (44 ∷ 32 ∷ text) ok new (firm v room fine (44 ∷ 32 ∷ text)) back refl
-          ∙ ap (λ t. mapped (λ more. (k, v, as_members more)) (pairs (read room) n (seen ++ [ k ]) (skip t))) same
-          ∙ ap (mapped (λ more. (k, v, as_members more)))
+          ∙ ap (λ t. longer_pair k v (pairs (read room) n (seen ++ [ k ]) (skip t))) same
+          ∙ ap (longer_pair k v)
               (members_back ms room (seen ++ [ k ]) l w good.0 good.1 good.2 good.3 (again w room good.2) n rest fits)
 
 pub reads_back : (room : ℕ) (v : Value) → Good v room → parse room (print v) ≡ Ok v
