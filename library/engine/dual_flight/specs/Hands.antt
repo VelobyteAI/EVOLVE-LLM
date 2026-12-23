@@ -1,0 +1,174 @@
+pub from Rattle.dual_flight.types use DualHands
+pub from Rattle.coalesced.types use Question, Leg
+pub from Rattle.coalesced.specs.Hands use Port, Acts
+from Rattle.coalesced.specs.Hands use common, lesser, no_used, pick_slot, entry_words, apply_slots, sensible, release_air, without, voices, voices_from, update_slots, batch_tells, batch_advance, active_of, filled
+from Rattle.site.specs.Layout use Entry, words_of, answers_wanted, wire, ticket
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Event, Component
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended
+from Rattle.law.specs.Packed use unpack
+from Rattle.packing.types use Limits
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, drop, set, get_or, replicate
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+
+abbrev pub pos_in : List ℕ → ℕ → ℕ
+pos_in [] _ = 0
+pos_in (x ∷ xs) id = cond (eqb x id) 0 (suc (pos_in xs id))
+
+abbrev pub insert_q : List ℕ → List Question → Question → List Question
+insert_q _ [] q = [ q ]
+insert_q order (w ∷ ws) q = cond (ltb (pos_in order q.owner) (pos_in order w.owner)) (q ∷ (w ∷ ws)) (w ∷ insert_q order ws q)
+
+abbrev pub merge_ordered : List ℕ → List Question → List Question → List Question
+merge_ordered _ [] b = b
+merge_ordered order (q ∷ qs) b = merge_ordered order qs (insert_q order b q)
+
+abbrev pub has_leg : List Leg → ℕ → Bool
+has_leg [] _ = false
+has_leg (l ∷ ls) id = eqb l.question.owner id || has_leg ls id
+
+abbrev pub has_wait : List Question → ℕ → Bool
+has_wait [] _ = false
+has_wait (q ∷ qs) id = eqb q.owner id || has_wait qs id
+
+abbrev pub prune_order : List Leg → List Leg → List Question → List ℕ → List ℕ
+prune_order _ _ _ [] = []
+prune_order air0 air1 waiting (id ∷ ids) =
+    cond (has_leg air0 id || has_leg air1 id || has_wait waiting id) (id ∷ prune_order air0 air1 waiting ids) (prune_order air0 air1 waiting ids)
+
+abbrev pub mark_busy : List Bool → List Leg → List Bool
+mark_busy used [] = used
+mark_busy used (l ∷ ls) = mark_busy (set used l.slot true) ls
+
+abbrev pub best_resting : List Bytes → List Bool → Bytes → ℕ → Option (ℕ × ℕ) → Option (ℕ × ℕ)
+best_resting [] _ _ _ acc = acc
+best_resting (_ ∷ _) [] _ _ acc = acc
+best_resting (s ∷ ss) (b ∷ bs) text i acc =
+    let next = cond b acc (let same = common s text in elim acc [
+        | none ↦ some (i, same)
+        | some p ↦ cond (ltb p.1 same) (some (i, same)) (some p) ]) in
+    best_resting ss bs text (suc i) next
+
+abbrev pub Dual_acc : Type 0
+Dual_acc = List Entry × List Leg × ℕ × List Question
+
+abbrev pub pick_step_d : List Bytes → List Bool → ℕ → ℕ → List Bool → ℕ → ℕ → ℕ → ℕ → Bool → List Question → Dual_acc
+pick_step_d _ _ _ _ _ turn _ _ _ _ [] = ([], [], turn, [])
+pick_step_d slots busy most max_batch used turn wl al cnt stopped (q ∷ qs) =
+    cond (stopped || leb max_batch cnt)
+      ([], [], turn, q ∷ qs)
+      (elim (best_resting slots busy q.text 0 none) [
+        | none ↦ ([], [], turn, q ∷ qs)
+        | some b ↦
+            let keep = lesser b.1 (length q.text - 1) in
+            let rest = drop keep q.text in
+            let rlen = length q.text - keep in
+            let draw = lesser most (q.left - 1) in
+            let ew = 6 + rlen in
+            let ea = suc draw in
+            let fits = not (ltb 0 cnt) || (leb (wl + ew) 1048576 && leb (al + ea) 1048576) in
+            elim (cond fits (pick_slot slots used turn b.0 b.1) none) [
+              | none ↦ ([], [], turn, q ∷ qs)
+              | some p ↦
+                  let e : Entry = record { slot = p.0; source = b.0; keep = keep; draw = draw; rest = rest } in
+                  let l : Leg = record { slot = p.0; draw = draw; wanted = true; question = q } in
+                  let more = pick_step_d slots busy most max_batch (set used p.0 true) p.1 (wl + ew) (al + ea) (suc cnt) false qs in
+                  (e ∷ more.0, l ∷ more.1, more.2, more.3) ] ])
+
+abbrev pub pick_dual : Limits → ℕ → ℕ → List Bytes → List Bool → ℕ → List Question → Dual_acc
+pick_dual _ most max_batch slots busy turn qs = pick_step_d slots busy most max_batch busy turn 0 0 0 false qs
+
+abbrev pub start_ticket0 : Limits → ℕ → ℕ → DualHands → DualHands × Acts
+start_ticket0 limits most max_batch h =
+    cond (not (eqb (length h.air0) 0) || eqb (length h.waiting) 0)
+      (h, [])
+      (let busy = mark_busy (no_used (length h.slots)) h.air1 in
+       let r = pick_dual limits most max_batch h.slots busy h.turn h.waiting in
+       let slots1 = apply_slots h.slots r.1 in
+       let h1 : DualHands = record { slots = slots1; turn = r.2; air0 = r.1; air1 = h.air1; waiting = r.3; order = h.order; gone = h.gone } in
+       let acts = cond (eqb (length r.1) 0) [] [ say (inl 0) (wire 0 0 r.0) ] in
+       (h1, acts))
+
+abbrev pub start_ticket1 : Limits → ℕ → ℕ → DualHands → DualHands × Acts
+start_ticket1 limits most max_batch h =
+    cond (not (eqb (length h.air1) 0) || eqb (length h.waiting) 0)
+      (h, [])
+      (let busy = mark_busy (no_used (length h.slots)) h.air0 in
+       let r = pick_dual limits most max_batch h.slots busy h.turn h.waiting in
+       let slots1 = apply_slots h.slots r.1 in
+       let h1 : DualHands = record { slots = slots1; turn = r.2; air0 = h.air0; air1 = r.1; waiting = r.3; order = h.order; gone = h.gone } in
+       let acts = cond (eqb (length r.1) 0) [] [ say (inl 0) (wire 1 0 r.0) ] in
+       (h1, acts))
+
+abbrev pub start_both : Limits → ℕ → ℕ → DualHands → DualHands × Acts
+start_both limits most max_batch h =
+    let r0 = start_ticket0 limits most max_batch h in
+    let r1 = start_ticket1 limits most max_batch r0.0 in
+    (r1.0, r0.1 ++ r1.1)
+
+abbrev pub release_d : ℕ → DualHands → DualHands
+release_d id h =
+    let a0 = release_air id h.air0 in
+    let a1 = release_air id h.air1 in
+    let w = without id h.waiting in
+    record { slots = h.slots; turn = h.turn; air0 = a0; air1 = a1; waiting = w; order = prune_order a0 a1 w h.order; gone = h.gone }
+
+abbrev pub take_letter_d : Limits → ℕ → ℕ → Bytes → DualHands → DualHands × Acts
+take_letter_d _ _ _ [] h = (h, [])
+take_letter_d _ _ _ (i ∷ []) h = (release_d i h, [])
+take_letter_d limits most max_batch (i ∷ (n ∷ raw)) h =
+    cond h.gone (h, [])
+      (cond (sensible limits raw n)
+        (start_both limits most max_batch (record { slots = h.slots; turn = h.turn; air0 = h.air0; air1 = h.air1; waiting = h.waiting ++ [ record { owner = i; text = raw; left = n } ]; order = h.order ++ [ i ]; gone = h.gone }))
+        (h, []))
+
+abbrev pub land_d : Limits → ℕ → ℕ → Bytes → DualHands → DualHands × Acts
+land_d limits most max_batch msg h =
+    let tk = ticket msg in
+    cond (eqb tk 0)
+      (cond (eqb (length h.air0) 0) (h, [])
+        (let vs = voices limits msg h.air0 in
+         let slots1 = update_slots h.slots h.air0 vs in
+         let tells = batch_tells h.air0 vs in
+         let adv = batch_advance h.air0 vs in
+         let w1 = merge_ordered h.order adv h.waiting in
+         let o1 = prune_order [] h.air1 w1 h.order in
+         let h1 : DualHands = record { slots = slots1; turn = h.turn; air0 = []; air1 = h.air1; waiting = w1; order = o1; gone = h.gone } in
+         let r = start_both limits most max_batch h1 in
+         (r.0, tells ++ r.1)))
+      (cond (eqb tk 1)
+        (cond (eqb (length h.air1) 0) (h, [])
+          (let vs = voices limits msg h.air1 in
+           let slots1 = update_slots h.slots h.air1 vs in
+           let tells = batch_tells h.air1 vs in
+           let adv = batch_advance h.air1 vs in
+           let w1 = merge_ordered h.order adv h.waiting in
+           let o1 = prune_order h.air0 [] w1 h.order in
+           let h1 : DualHands = record { slots = slots1; turn = h.turn; air0 = h.air0; air1 = []; waiting = w1; order = o1; gone = h.gone } in
+           let r = start_both limits most max_batch h1 in
+           (r.0, tells ++ r.1)))
+        (h, []))
+
+abbrev pub lost_d : DualHands → DualHands × Acts
+lost_d h = (record { slots = h.slots; turn = h.turn; air0 = []; air1 = []; waiting = []; order = []; gone = true }, [ finish (inr tt) ])
+
+abbrev pub handle_d : Limits → ℕ → ℕ → DualHands → Event Port → DualHands × Acts
+handle_d limits most max_batch h (heard (inr _) w) = take_letter_d limits most max_batch (unpack w) h
+handle_d limits most max_batch h (heard (inl zero) w) = land_d limits most max_batch w h
+handle_d _ _ _ h (ended (inl zero)) = lost_d h
+handle_d _ _ _ h _ = (h, [])
+
+abbrev pub empty_dual : ℕ → DualHands
+empty_dual n = record { slots = replicate n []; turn = 0; air0 = []; air1 = []; waiting = []; order = []; gone = false }
+
+abbrev pub dual_hands : Limits → ℕ → ℕ → ℕ → Component Port
+dual_hands limits most max_batch n = record { State = DualHands; first = empty_dual n; step = handle_d limits most max_batch }
+
+abbrev pub queue_dual : DualHands → List Question
+queue_dual h = active_of h.air0 ++ (active_of h.air1 ++ h.waiting)
