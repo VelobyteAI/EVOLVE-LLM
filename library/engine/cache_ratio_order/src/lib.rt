@@ -1,32 +1,62 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use scoring::{Asked, Rate, Score, clip, one_by_one};
+use scoring::{Asked, Rate, Score, fresh, one_by_one};
 
 #[derive(Drop)]
 struct CacheRatioOrder {
-    age_weight: u64,
+    ratio_weight: u64,
+    cache_weight: u64,
+    fresh_weight: u64,
+    age_step: u64,
+}
+
+#[total]
+fn cap_m(n: usize) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn hit_pct(cached: usize, length: usize) -> u64
+    ensures { result ≡ specs.hit_pct cached length }
+    ensures small { result ≤ 100 }
+{
+    let l = cap_m(length);
+    if l == 0 { return 100; }
+    let c0 = cap_m(cached);
+    let c = if c0 < l { c0 } else { l };
+    let r = (c * 100) / l;
+    if r <= 100 { r } else { 100 }
 }
 
 impl Rate<Asked> for CacheRatioOrder {
-    ghost meaning = { λ it. specs.rate it.age_weight };
+    ghost meaning = { λ it. specs.rate it.ratio_weight it.cache_weight it.fresh_weight it.age_step };
 
     #[total]
     fn rate(&self, seen: &Asked) -> u64 {
-        let c = clip(seen.cached);
-        let l = clip(seen.length);
-        let w = if seen.waited < 1048576 { seen.waited as u64 } else { 1048576 };
-        let aw = if self.age_weight < 1024 { self.age_weight } else { 1024 };
-        c * 4096 / (1 + l) + w * aw
+        let rw = if self.ratio_weight <= 1024 { self.ratio_weight } else { 1024 };
+        let cw = if self.cache_weight <= 16 { self.cache_weight } else { 16 };
+        let fw = if self.fresh_weight <= 16 { self.fresh_weight } else { 16 };
+        let ag = if self.age_step <= 4096 { self.age_step } else { 4096 };
+        let f_pen = cap_m(fresh(seen)) * fw;
+        let base = if f_pen < 4294967295 { 4294967295 - f_pen } else { 0 };
+        let r_term = hit_pct(seen.cached, seen.length) * rw;
+        let c_term = cap_m(seen.cached) * cw;
+        let a_term = cap_m(seen.waited) * ag;
+        base + r_term + c_term + a_term
     }
 }
 
 #[total]
-pub fn cache_ratio_order_open<level l>(age_weight: u64) -> impl Score<l, Asked> + Drop<l>
+pub fn cache_ratio_order_open<level l>(rw: u64, cw: u64, fw: u64, ag: u64) -> impl Score<l, Asked> + Drop<l>
 where
     l >= 1,
     logic l
-    ensures { result-Score.meaning result ≡ specs.cache_ratio_order age_weight }
+    requires { specs.RatioWeight rw × specs.CacheWeight cw × specs.FreshWeight fw × specs.AgeStep ag }
+    ensures { result-Score.meaning result ≡ specs.cache_ratio_order rw cw fw ag }
 {
-    one_by_one(CacheRatioOrder { age_weight })
+    one_by_one(CacheRatioOrder { ratio_weight: rw, cache_weight: cw, fresh_weight: fw, age_step: ag })
 }
