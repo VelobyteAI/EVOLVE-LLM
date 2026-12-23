@@ -1,5 +1,6 @@
 #include "callable.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static char menu[4096];
@@ -11,6 +12,10 @@ uint32_t callable_open(const uint8_t *config, size_t size, const uint32_t *limit
     memcpy(menu, config, size);
     bytes = (uint32_t)size;
     sequences = limits[0];
+    if (menu[0] == '#') {
+        sequences = (uint32_t)strtoul(menu + 1, NULL, 10);
+        bytes = 0;
+    }
     offers[0] = 1;
     offers[1] = 0;
     return 0;
