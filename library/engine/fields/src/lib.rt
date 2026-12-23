@@ -1,0 +1,668 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.List use ◌++◌, ◌∷◌, [] };
+ghost { from native.List use length };
+
+use bytewise::{Reader, retelling_open};
+use playing::Cover;
+use reply::{json_response, push_u64};
+
+#[derive(Drop)]
+pub enum Channel {
+    Answers,
+    Thinks,
+    Numbers,
+    Names(Vec<u8>),
+    Argues,
+}
+
+#[derive(Drop)]
+pub enum Piece {
+    Said(Vec<u8>),
+    Mused(Vec<u8>),
+    Calls(Vec<u8>),
+    Argued(Vec<u8>),
+}
+
+#[derive(Drop)]
+pub struct Sums {
+    pub count: Vec<u8>,
+    pub answer: Vec<u8>,
+    pub thought: Vec<u8>,
+    pub calls: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub struct Body {
+    pub stream: bool,
+    pub created: u64,
+    pub prompt: u32,
+    pub channel: Channel,
+    pub held: Vec<u8>,
+    pub need: u8,
+    pub sums: Sums,
+}
+
+#[derive(Drop)]
+pub enum Part {
+    Nothing,
+    Page(Vec<u8>),
+    Early,
+    Dates(bool, u64),
+    Counts(bool, u64, u32),
+    Text(Body),
+    Signs(Body, Vec<u8>),
+}
+
+#[derive(Drop)]
+pub struct Carried {
+    pub id: u64,
+    pub part: Part,
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn joined(mut one: Vec<u8>, more: &[u8]) -> Vec<u8>
+    ensures { result ≡ one ++ more.now }
+{
+    one.extend_from_bytes(more);
+    one
+}
+
+#[total]
+fn figure(b: u8) -> bool
+    ensures { result ≡ specs.figure b }
+{
+    b >= 48 && b <= 57
+}
+
+#[total]
+fn hex(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ specs.hex n }
+{
+    if n < 10 { b'0' + n } else { 87 + n }
+}
+
+#[total]
+fn quote(b: u8) -> Vec<u8>
+    ensures { result ≡ specs.quoted [] b }
+{
+    let mut out = Vec::new();
+    match b {
+        b'"' => out.extend_from_bytes(b"\\\""),
+        b'\\' => out.extend_from_bytes(b"\\\\"),
+        0x08 => out.extend_from_bytes(b"\\b"),
+        0x0C => out.extend_from_bytes(b"\\f"),
+        b'\n' => out.extend_from_bytes(b"\\n"),
+        b'\r' => out.extend_from_bytes(b"\\r"),
+        b'\t' => out.extend_from_bytes(b"\\t"),
+        0x00..=0x1F => {
+            out.extend_from_bytes(b"\\u00");
+            out.push(hex(b / 16));
+            out.push(hex(b % 16));
+        }
+        _ => out.push(b),
+    }
+    out
+}
+
+#[total]
+fn escaped(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.escaped text.now }
+{
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        out.extend_from_bytes(&quote(rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn call(id: u64, created: u64, index: usize, name: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.call id created index name.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"\"id\":\"");
+    out.extend_from_bytes(b"call_");
+    push_u64(&mut out, created);
+    out.extend_from_bytes(b"_");
+    push_u64(&mut out, id);
+    out.extend_from_bytes(b"_");
+    push_u64(&mut out, index as u64);
+    out.extend_from_bytes(b"\",\"type\":\"function\",\"function\":{\"name\":\"");
+    out.extend_from_bytes(&escaped(name));
+    out.extend_from_bytes(b"\",\"arguments\":\"");
+    out
+}
+
+#[total]
+fn delta(id: u64, created: u64, index: usize, piece: &Piece) -> Vec<u8>
+    ensures { result ≡ specs.delta id created index piece.now }
+{
+    let mut out = Vec::new();
+    match piece {
+        Piece::Said(c) => {
+            out.extend_from_bytes(b"\"content\":\"");
+            out.extend_from_bytes(&escaped(c));
+            out.extend_from_bytes(b"\"");
+        }
+        Piece::Mused(c) => {
+            out.extend_from_bytes(b"\"reasoning\":\"");
+            out.extend_from_bytes(&escaped(c));
+            out.extend_from_bytes(b"\"");
+        }
+        Piece::Calls(name) => {
+            out.extend_from_bytes(b"\"tool_calls\":[{\"index\":");
+            push_u64(&mut out, index as u64);
+            out.extend_from_bytes(b",");
+            out.extend_from_bytes(&call(id, created, index, name));
+            out.extend_from_bytes(b"\"}}]");
+        }
+        Piece::Argued(c) => {
+            let before = if index > 0 { index - 1 } else { 0 };
+            out.extend_from_bytes(b"\"tool_calls\":[{\"index\":");
+            push_u64(&mut out, before as u64);
+            out.extend_from_bytes(b",\"function\":{\"arguments\":\"");
+            out.extend_from_bytes(&escaped(c));
+            out.extend_from_bytes(b"\"}}]");
+        }
+    }
+    out
+}
+
+#[total]
+fn identify(mut out: Vec<u8>, name: &[u8], id: u64, created: u64, object: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.identify name.now out id created object.now }
+{
+    out.extend_from_bytes(b"{\"id\":\"chatcmpl-");
+    push_u64(&mut out, id);
+    out.extend_from_bytes(b"\",\"object\":\"");
+    out.extend_from_bytes(object);
+    out.extend_from_bytes(b"\",\"created\":");
+    push_u64(&mut out, created);
+    out.extend_from_bytes(b",\"model\":\"");
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(b"\",\"choices\":[{\"index\":0,");
+    out
+}
+
+#[total]
+fn chunk(name: &[u8], id: u64, created: u64) -> Vec<u8>
+    ensures { result ≡ specs.chunk name.now id created }
+{
+    let mut out = identify(copied(b"data: "), name, id, created, b"chat.completion.chunk");
+    out.extend_from_bytes(b"\"delta\":");
+    out
+}
+
+#[total]
+fn shown(name: &[u8], id: u64, stream: bool, created: u64, index: usize, piece: &Option<Piece>) -> Vec<u8>
+    ensures { result ≡ specs.shown name.now id stream created index (specs.listed_one piece.now) }
+{
+    if !stream { return Vec::new(); }
+    match piece {
+        None => Vec::new(),
+        Some(piece) => {
+            let mut out = chunk(name, id, created);
+            out.extend_from_bytes(b"{");
+            out.extend_from_bytes(&delta(id, created, index, piece));
+            out.extend_from_bytes(b"},\"finish_reason\":null}]}\n\n");
+            out
+        }
+    }
+}
+
+#[total]
+fn saved(stream: bool, old: Vec<u8>, new: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.saved stream old new.now }
+{
+    if stream { old } else { joined(old, new) }
+}
+
+#[total]
+fn opens_call(id: u64, created: u64, count: &[u8], name: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.opens_call id created count.now name.now }
+{
+    let mut out = Vec::new();
+    if !count.is_empty() { out.extend_from_bytes(b"\"}},"); }
+    out.extend_from_bytes(b"{");
+    out.extend_from_bytes(&call(id, created, count.len(), name));
+    out
+}
+
+#[total]
+fn one_more(count: &[u8]) -> Vec<u8>
+    ensures { result ≡ 1 ∷ count.now }
+{
+    let mut out = Vec::new();
+    out.push(1);
+    out.extend_from_bytes(count);
+    out
+}
+
+#[total]
+fn brings(stream: bool, id: u64, created: u64, sums: Sums, piece: &Option<Piece>) -> Sums
+    ensures { result ≡ specs.brings stream id created sums (specs.listed_one piece.now) }
+{
+    let Sums { count, answer, thought, calls } = sums;
+    match piece {
+        None => Sums { count, answer, thought, calls },
+        Some(Piece::Said(c)) => Sums { count, answer: saved(stream, answer, &escaped(c)), thought, calls },
+        Some(Piece::Mused(c)) => Sums { count, answer, thought: saved(stream, thought, &escaped(c)), calls },
+        Some(Piece::Argued(c)) => Sums { count, answer, thought, calls: saved(stream, calls, &escaped(c)) },
+        Some(Piece::Calls(name)) => {
+            let calls = saved(stream, calls, &opens_call(id, created, &count, name));
+            Sums { count: one_more(&count), answer, thought, calls }
+        }
+    }
+}
+
+#[total]
+fn alone(b: u8) -> Vec<u8>
+    ensures { result ≡ [ b ] }
+{
+    let mut out = Vec::new();
+    out.push(b);
+    out
+}
+
+#[total]
+fn starts(b: u8) -> (Vec<u8>, Vec<u8>, u8)
+    ensures { result ≡ ((specs.starts b).0, (specs.starts b).1.held, (specs.starts b).1.need) }
+{
+    if b < 128 { return (alone(b), Vec::new(), 0); }
+    if b < 192 { return (Vec::new(), Vec::new(), 0); }
+    if b < 224 { return (Vec::new(), alone(b), 1); }
+    if b < 240 { return (Vec::new(), alone(b), 2); }
+    if b < 248 { return (Vec::new(), alone(b), 3); }
+    (Vec::new(), Vec::new(), 0)
+}
+
+#[total]
+fn turn(mut held: Vec<u8>, need: u8, b: u8) -> (Vec<u8>, Vec<u8>, u8)
+    ensures { result ≡ ((specs.turn held need b).0, (specs.turn held need b).1.held, (specs.turn held need b).1.need) }
+{
+    if need == 0 || b < 128 || b >= 192 { return starts(b); }
+    held.push(b);
+    if need == 1 { (held, Vec::new(), 0) } else { (Vec::new(), held, need - 1) }
+}
+
+#[total]
+fn now(channel: &Channel, character: &[u8], b: u8) -> Option<Piece>
+    ensures { specs.listed_one result ≡ specs.now_of channel.now character.now b }
+{
+    if b >= 248 {
+        return match channel {
+            Channel::Names(name) => if b == 251 { Some(Piece::Calls(copied(name))) } else { None },
+            _ => None,
+        };
+    }
+    if character.is_empty() { return None; }
+    match channel {
+        Channel::Answers => Some(Piece::Said(copied(character))),
+        Channel::Thinks => Some(Piece::Mused(copied(character))),
+        Channel::Argues => Some(Piece::Argued(copied(character))),
+        Channel::Numbers => None,
+        Channel::Names(_) => None,
+    }
+}
+
+#[total]
+fn next(channel: Channel, character: &[u8], b: u8) -> Channel
+    ensures { result ≡ specs.next_of channel character.now b }
+{
+    if b >= 248 {
+        if b == 248 { return Channel::Answers; }
+        if b == 249 { return Channel::Thinks; }
+        if b == 250 { return Channel::Numbers; }
+        if b != 251 { return channel; }
+        return match channel {
+            Channel::Numbers => Channel::Names(Vec::new()),
+            Channel::Names(_) => Channel::Argues,
+            other => other,
+        };
+    }
+    match channel {
+        Channel::Names(name) => Channel::Names(joined(name, character)),
+        other => other,
+    }
+}
+
+#[total]
+fn begun(stream: bool, created: u64, prompt: u32) -> Body
+    ensures { result ≡ specs.begun stream created prompt }
+{
+    let sums = Sums { count: Vec::new(), answer: Vec::new(), thought: Vec::new(), calls: Vec::new() };
+    Body { stream, created, prompt, channel: Channel::Answers, held: Vec::new(), need: 0, sums }
+}
+
+#[total]
+fn goes_on(name: &[u8], id: u64, body: Body, b: u8) -> (Body, Vec<u8>)
+    ensures { result ≡ (specs.goes_on id body b, specs.shown name.now id body.stream body.created (length body.sums.count) (specs.now body.channel (specs.stage body) b)) }
+{
+    let Body { stream, created, prompt, channel, held, need, sums } = body;
+    let (character, held, need) = turn(held, need, b);
+    let piece = now(&channel, &character, b);
+    let out = shown(name, id, stream, created, sums.count.len(), &piece);
+    let sums = brings(stream, id, created, sums, &piece);
+    (Body { stream, created, prompt, channel: next(channel, &character, b), held, need, sums }, out)
+}
+
+#[total]
+fn amount(text: &[u8]) -> u32
+    ensures { result ≡ specs.first (specs.number specs.amounts 0 text.now) }
+{
+    let mut n = 0u32;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let b = rest[0];
+        rest = &rest[1..];
+        if !figure(b) { return n; }
+        n = n.wrapping_mul(10).wrapping_add((b - 48) as u32);
+    }
+    0
+}
+
+#[total]
+fn content_part(text: &[u8], thinks: bool, any: bool) -> Vec<u8>
+    ensures { result ≡ specs.content_part text.now thinks any }
+{
+    let mut out = Vec::new();
+    if text.is_empty() && (any || thinks) {
+        out.extend_from_bytes(b"null");
+        return out;
+    }
+    out.extend_from_bytes(b"\"");
+    out.extend_from_bytes(text);
+    out.extend_from_bytes(b"\"");
+    out
+}
+
+#[total]
+fn thought_part(musing: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.thought_part musing.now }
+{
+    let mut out = Vec::new();
+    if musing.is_empty() { return out; }
+    out.extend_from_bytes(b",\"reasoning\":\"");
+    out.extend_from_bytes(musing);
+    out.extend_from_bytes(b"\"");
+    out
+}
+
+#[total]
+fn calls_part(calls: &[u8], any: bool) -> Vec<u8>
+    ensures { result ≡ specs.calls_part calls.now any }
+{
+    let mut out = Vec::new();
+    if !any { return out; }
+    out.extend_from_bytes(b",\"tool_calls\":[");
+    out.extend_from_bytes(calls);
+    out.extend_from_bytes(b"]");
+    out
+}
+
+#[total]
+fn some_in(count: &[u8]) -> bool
+    ensures { result ≡ specs.some_in count.now }
+{
+    !count.is_empty()
+}
+
+#[total]
+fn shut_calls(calls: &[u8], any: bool) -> Vec<u8>
+    ensures { result ≡ specs.shut_calls calls.now any }
+{
+    let mut out = copied(calls);
+    if any { out.extend_from_bytes(b"\"}}"); }
+    out
+}
+
+#[total]
+fn message_of(text: &[u8], musing: &[u8], calls: &[u8], any: bool) -> Vec<u8>
+    ensures { result ≡ specs.message_of text.now musing.now calls.now any }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"role\":\"assistant\",\"content\":");
+    out.extend_from_bytes(&content_part(text, some_in(musing), any));
+    out.extend_from_bytes(&thought_part(musing));
+    out.extend_from_bytes(&calls_part(calls, any));
+    out.extend_from_bytes(b"}");
+    out
+}
+
+#[total]
+fn message(sums: &Sums) -> Vec<u8>
+    ensures { result ≡ specs.said_all sums.now }
+{
+    let any = some_in(&sums.count);
+    message_of(&sums.answer, &sums.thought, &shut_calls(&sums.calls, any), any)
+}
+
+#[total]
+fn reason(by_itself: bool, any: bool) -> Vec<u8>
+    ensures { result ≡ specs.reason by_itself any }
+{
+    if !by_itself { return copied(b"length"); }
+    if any { copied(b"tool_calls") } else { copied(b"stop") }
+}
+
+#[total]
+fn usage(mut out: Vec<u8>, prompt: u32, sampled: u32) -> Vec<u8>
+    ensures { result ≡ specs.usage out prompt sampled }
+{
+    out.extend_from_bytes(b",\"usage\":{\"prompt_tokens\":");
+    push_u64(&mut out, prompt as u64);
+    out.extend_from_bytes(b",\"completion_tokens\":");
+    push_u64(&mut out, sampled as u64);
+    out.extend_from_bytes(b",\"total_tokens\":");
+    push_u64(&mut out, prompt as u64 + sampled as u64);
+    out.extend_from_bytes(b"}");
+    out
+}
+
+#[total]
+fn concludes(name: &[u8], id: u64, created: u64, why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.concludes name.now id created why.now }
+{
+    let mut out = chunk(name, id, created);
+    out.extend_from_bytes(b"{},\"finish_reason\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\"}]");
+    out
+}
+
+#[total]
+fn encloses(name: &[u8], id: u64, created: u64, message: &[u8], why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.encloses name.now id created message.now why.now }
+{
+    let mut out = identify(Vec::new(), name, id, created, b"chat.completion");
+    out.extend_from_bytes(b"\"message\":");
+    out.extend_from_bytes(message);
+    out.extend_from_bytes(b",\"finish_reason\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\"}]");
+    out
+}
+
+#[total]
+fn completes(name: &[u8], id: u64, body: &Body, sampled: u32, by_itself: bool) -> Vec<u8>
+    ensures { result ≡ specs.completes name.now id body.now sampled by_itself }
+{
+    let why = reason(by_itself, some_in(&body.sums.count));
+    if body.stream {
+        let mut out = usage(concludes(name, id, body.created, &why), body.prompt, sampled);
+        out.extend_from_bytes(b"}\n\ndata: [DONE]\n\n");
+        return out;
+    }
+    let mut out = usage(encloses(name, id, body.created, &message(&body.sums), &why), body.prompt, sampled);
+    out.extend_from_bytes(b"}");
+    json_response(b"HTTP/1.1 200 OK\r\n", &out)
+}
+
+#[total]
+fn breaks(stream: bool) -> Vec<u8>
+    ensures { result ≡ specs.breaks stream }
+{
+    if !stream { return response::error(500); }
+    let mut out = Vec::new();
+    response::interrupt(&mut out);
+    out
+}
+
+#[total]
+fn ends(name: &[u8], id: u64, body: &Body, signs: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.ends name.now id body.now signs.now }
+{
+    if signs.is_empty() || signs[0] == 2 { return breaks(body.stream); }
+    completes(name, id, body, amount(&signs[1..]), signs[0] == 1)
+}
+
+#[total]
+fn step(name: &[u8], id: u64, part: Part, b: u8) -> (Part, Vec<u8>)
+    ensures { result ≡ specs.step_in name.now id part b }
+{
+    match part {
+        Part::Nothing => {
+            if b == 254 { return (Part::Page(Vec::new()), Vec::new()); }
+            if b <= 1 { return (Part::Dates(b == 1, 0), Vec::new()); }
+            (Part::Early, Vec::new())
+        }
+        Part::Page(mut wire) => {
+            wire.push(b);
+            (Part::Page(wire), Vec::new())
+        }
+        Part::Early => (Part::Early, Vec::new()),
+        Part::Dates(stream, n) => {
+            if figure(b) { return (Part::Dates(stream, n.wrapping_mul(10).wrapping_add((b - 48) as u64)), Vec::new()); }
+            (Part::Counts(stream, n, 0), Vec::new())
+        }
+        Part::Counts(stream, created, n) => {
+            if figure(b) { return (Part::Counts(stream, created, n.wrapping_mul(10).wrapping_add((b - 48) as u32)), Vec::new()); }
+            let out = if stream { response::open(name, id, created) } else { Vec::new() };
+            (Part::Text(begun(stream, created, n)), out)
+        }
+        Part::Text(body) => {
+            if b == 255 { return (Part::Signs(body, Vec::new()), Vec::new()); }
+            let (body, out) = goes_on(name, id, body, b);
+            (Part::Text(body), out)
+        }
+        Part::Signs(body, mut signs) => {
+            signs.push(b);
+            (Part::Signs(body, signs), Vec::new())
+        }
+    }
+}
+
+#[total]
+fn rest(name: &[u8], id: u64, part: &Part) -> Vec<u8>
+    ensures { result ≡ specs.rest_in name.now id part.now }
+{
+    match part {
+        Part::Nothing => Vec::new(),
+        Part::Page(wire) => copied(wire),
+        Part::Early => response::error(500),
+        Part::Dates(_, _) => response::error(500),
+        Part::Counts(_, _, _) => response::error(500),
+        Part::Text(body) => ends(name, id, body, b""),
+        Part::Signs(body, signs) => ends(name, id, body, signs),
+    }
+}
+
+#[total]
+fn twin_channel(channel: &Channel) -> Channel
+    ensures { result ≡ channel.now }
+{
+    match channel {
+        Channel::Answers => Channel::Answers,
+        Channel::Thinks => Channel::Thinks,
+        Channel::Numbers => Channel::Numbers,
+        Channel::Names(name) => Channel::Names(copied(name)),
+        Channel::Argues => Channel::Argues,
+    }
+}
+
+#[total]
+fn twin(body: &Body) -> Body
+    ensures { result ≡ body.now }
+{
+    let sums = Sums { count: copied(&body.sums.count), answer: copied(&body.sums.answer), thought: copied(&body.sums.thought), calls: copied(&body.sums.calls) };
+    Body { stream: body.stream, created: body.created, prompt: body.prompt, channel: twin_channel(&body.channel), held: copied(&body.held), need: body.need, sums }
+}
+
+#[total]
+fn twin_part(part: &Part) -> Part
+    ensures { result ≡ part.now }
+{
+    match part {
+        Part::Nothing => Part::Nothing,
+        Part::Page(wire) => Part::Page(copied(wire)),
+        Part::Early => Part::Early,
+        Part::Dates(stream, n) => Part::Dates(*stream, *n),
+        Part::Counts(stream, created, n) => Part::Counts(*stream, *created, *n),
+        Part::Text(body) => Part::Text(twin(body)),
+        Part::Signs(body, signs) => Part::Signs(twin(body), copied(signs)),
+    }
+}
+
+#[derive(Drop)]
+struct Fields {
+    name: Vec<u8>,
+}
+
+impl<level l> Reader<l> for Fields
+where
+    l >= 1,
+{
+    type Kept = Carried;
+    ghost State = { specs.Carried };
+    ghost view = { λ x. x };
+    ghost rules = { λ it. specs.rules it.name };
+    ghost meaning = { λ it. specs.reader it.name };
+    ghost whole = { λ it. refl };
+
+    #[total]
+    fn first(&self, id: u64, raw: &[u8]) -> Carried {
+        Carried { id, part: Part::Nothing }
+    }
+
+    #[total]
+    fn step(&self, kept: Carried, byte: u8, out: &mut Vec<u8>) -> Carried {
+        let Carried { id, part } = kept;
+        let (part, new) = step(&self.name, id, part, byte);
+        out.extend_from_bytes(&new);
+        Carried { id, part }
+    }
+
+    #[total]
+    fn copy(&self, kept: &Carried) -> Carried {
+        Carried { id: kept.id, part: twin_part(&kept.part) }
+    }
+
+    #[total]
+    fn rest(&self, kept: &Carried) -> Vec<u8> {
+        rest(&self.name, kept.id, &kept.part)
+    }
+}
+
+#[total]
+pub fn writing_open<level l>(name: Vec<u8>) -> impl Cover<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Cover.meaning result ≡ specs.writing name }
+{
+    retelling_open(Fields { name })
+}

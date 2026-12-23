@@ -1,0 +1,144 @@
+pub from Rattle.guarded_cuts.types use GuardPace
+from Rattle.feeding.types use Portion
+from Rattle.hearing_cuts.specs use is_report
+from Rattle.shared_budget.specs use hand_out, remaining
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub least : ℕ → ℕ → ℕ
+least a b = cond (ltb a b) a b
+
+abbrev pub most : ℕ → ℕ → ℕ
+most a b = cond (ltb a b) b a
+
+abbrev pub clip : ℕ → ℕ
+clip n = least n 1048576
+
+abbrev pub fitting : ℕ → ℕ → ℕ → ℕ
+fitting target sent took = clip ((clip sent * target) / cond (eqb took 0) 1 took)
+
+abbrev pub remade : GuardPace → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → GuardPace
+remade p budget good bad calm slows tried = record {
+    budget = budget; good = good; bad = bad; calm = calm; slows = slows; tried = tried;
+    planned = p.planned; beyond = p.beyond;
+    known_free = p.known_free; free_toks = p.free_toks;
+    known_room = p.known_room; free_places = p.free_places;
+    known_holds = p.known_holds; held_toks = p.held_toks }
+
+abbrev pub middle : ℕ → ℕ → ℕ
+middle good bad = cond (ltb (clip good + 4) (clip bad)) ((clip good + clip bad) / 2) good
+
+abbrev pub nearer : ℕ → GuardPace → ℕ → ℕ → ℕ
+nearer target p sent took = let fits = fitting target sent took in cond (eqb p.budget 0) fits ((clip p.budget + fits) / 2)
+
+abbrev pub fallen : GuardPace → ℕ → ℕ → GuardPace
+fallen p sent near =
+    cond (eqb p.slows 0) (remade p p.budget p.good p.bad 0 1 0)
+      (cond (eqb p.slows 1) (remade p (most (least near (middle (sent / 2) sent)) 16) (sent / 2) sent 0 2 0)
+        (remade p (most (least near (sent / 2)) 16) (sent / 2) sent 0 2 0))
+
+abbrev pub bound : GuardPace → ℕ → ℕ
+bound p sent =
+    cond (leb sent 16) p.bad
+      (let low = cond (eqb p.bad 0 || ltb sent p.bad) sent p.bad in cond (not (eqb p.tried 0) && ltb p.tried low) p.tried low)
+
+abbrev pub exceeded : GuardPace → ℕ → ℕ → GuardPace
+exceeded p sent near =
+    let bad = bound p sent in
+    let next = cond (ltb p.slows 2) (middle p.good bad) p.good in
+    remade p (most (cond (eqb bad 0) near (least near next)) 16) p.good bad 0 (cond (eqb p.slows 0) 1 2) 0
+
+abbrev pub open_bad : GuardPace → ℕ → ℕ
+open_bad p sent = cond (leb p.bad (most p.good sent) || (not (eqb p.tried 0) && leb p.tried sent)) 0 p.bad
+
+abbrev pub widened : ℕ → ℕ
+widened bad = clip bad + clip bad / 2
+
+abbrev pub calmer : GuardPace → ℕ → ℕ → ℕ → GuardPace
+calmer p good bad near =
+    cond (eqb bad 0) (remade p (most near 16) good 0 0 0 0)
+      (cond (ltb p.calm 63) (remade p (most (cond (eqb p.tried 0) (least near (middle good bad)) (middle good bad)) 16) good bad (p.calm + 1) 0 p.tried)
+        (remade p (most (middle good (widened bad)) 16) good (widened bad) 0 0 bad))
+
+abbrev pub quick : GuardPace → ℕ → ℕ → GuardPace
+quick p sent near =
+    let good = most p.good sent in let bad = open_bad p sent in
+    cond (ltb (clip sent + clip sent) p.budget) (remade p p.budget good bad p.calm 0 (cond (eqb bad 0) 0 p.tried)) (calmer p good bad near)
+
+abbrev pub learned : ℕ → GuardPace → ℕ → ℕ → GuardPace
+learned target p sent took =
+    let near = nearer target p sent took in
+    cond (ltb target took) (cond (leb sent p.good) (fallen p sent near) (exceeded p sent near)) (quick p sent near)
+
+abbrev pub heard : ℕ → GuardPace → ℕ → ℕ → GuardPace
+heard target p sent took =
+    cond (eqb sent 0) p
+      (learned target (record p { beyond = sent - p.planned }) sent took)
+
+abbrev pub taken : ℕ → GuardPace → ℕ → List Portion → GuardPace
+taken target p sent [] = p
+taken target p sent (f ∷ fs) =
+    let next = cond (eqb f.place 3) (heard target p sent f.fresh)
+      (cond (eqb f.place 4) (record p { known_free = true; free_toks = f.fresh })
+        (cond (eqb f.place 1) (record p { known_room = true; free_places = f.fresh })
+          (cond (eqb f.place 2) (record p { known_holds = true; held_toks = f.fresh }) p))) in
+    taken target next sent fs
+
+abbrev pub planning : GuardPace → ℕ → GuardPace
+planning p n = record p { planned = n }
+
+abbrev pub predicted_reserve : ℕ → ℕ → List Portion → ℕ
+predicted_reserve total _ [] = total
+predicted_reserve total pred_cap (v ∷ vs) = predicted_reserve (clip (total + clip (least v.allowance pred_cap))) pred_cap vs
+
+abbrev pub effective_reserve : GuardPace → ℕ → ℕ → List Portion → ℕ
+effective_reserve p base pred_cap seen =
+    let raw = predicted_reserve (clip base) pred_cap seen in
+    cond p.known_holds (raw - least p.held_toks base) raw
+
+abbrev pub clamp_mem : GuardPace → ℕ → ℕ → ℕ
+clamp_mem p reserve raw =
+    cond (p.known_room && eqb p.free_places 0)
+      (least raw 16)
+      (cond p.known_free (least raw (most (p.free_toks - reserve) 16)) raw)
+
+abbrev pub room_first : ℕ → ℕ → ℕ → GuardPace → List Portion → ℕ
+room_first start base pred_cap p seen =
+    let raw = cond (eqb p.budget 0) start (most (p.budget - p.beyond) 16) in
+    most (clamp_mem p (effective_reserve p base pred_cap seen) raw) 16
+
+abbrev pub room_all : ℕ → ℕ → ℕ → GuardPace → List Portion → ℕ
+room_all start base pred_cap p seen =
+    let raw = cond (eqb p.budget 0) (clip start + clip start) (p.budget - p.beyond) in
+    clamp_mem p (effective_reserve p base pred_cap seen) raw
+
+abbrev pub handed : ℕ → List Portion → List ℕ → ℕ
+handed sum (v ∷ vs) (n ∷ ns) = handed (clip sum + clip (least v.fresh n)) vs ns
+handed sum _ _ = sum
+
+abbrev pub size_first : ℕ → ℕ → ℕ → GuardPace → Portion → List Portion → GuardPace × List ℕ
+size_first start base pred_cap p v seen =
+    let r = room_first start base pred_cap p seen in
+    (planning p (least v.fresh r), [ r ])
+
+abbrev pub size_rest : ℕ → ℕ → ℕ → GuardPace → List Portion → GuardPace × List ℕ
+size_rest start base pred_cap p seen =
+    let sizes = hand_out (remaining (room_all start base pred_cap p seen) seen) seen in
+    (planning p (handed 0 seen sizes), sizes)
+
+abbrev pub blank : GuardPace
+blank = record {
+    budget = 0; good = 0; bad = 0; calm = 0; slows = 0; tried = 0; planned = 0; beyond = 0;
+    known_free = false; free_toks = 0; known_room = false; free_places = 0; known_holds = false; held_toks = 0 }
+
+abbrev pub first_step : ℕ → ℕ → ℕ → ℕ → GuardPace → List Portion → GuardPace × List ℕ
+first_step _ _ _ _ p [] = (p, [])
+first_step target start base pred_cap p (v ∷ vs) =
+    cond (is_report (v ∷ vs)) (taken target p v.fresh vs, []) (size_first start base pred_cap p v (v ∷ vs))
+
+abbrev pub rest_step : ℕ → ℕ → ℕ → ℕ → GuardPace → List Portion → GuardPace × List ℕ
+rest_step _ _ _ _ p [] = (p, [])
+rest_step target start base pred_cap p (v ∷ vs) =
+    cond (is_report (v ∷ vs)) (taken target p v.fresh vs, []) (size_rest start base pred_cap p (v ∷ vs))

@@ -14,3 +14,14 @@ Marks that divide a reply into channels. UTF-8 text never contains a byte from 2
 A veil that splits a reply writes these marks. The outermost veil, which writes HTTP, turns them into fields. A veil in between that knows no marks passes them on: they are bytes like any others. One that counts characters or cuts text has to leave them whole, or stand further in, before the veil that writes them.
 
 A play that tells text ends it with 255, also in its last words when the back is lost. So a veil can tell the text from what follows it. That matters for `stops`, which sees the reply as it would end if the back were lost now: look only at what stands before 255. [`conversing`](../conversing#what-a-veil-sees) says what stands before 252 and after 255. A stop text that the reply has only begun is then never completed by the last words.
+
+## The order of the veils
+
+From the inside out, between the play that tells text and the veil that writes HTTP, which is the one in [`conversing`](../conversing#what-a-veil-sees) or [`fields`](../fields):
+
+1. [`limit_thinking`](../limit_thinking) counts the reasoning, so it has to stand before the veil that may hide it.
+2. [`reasoning`](../reasoning) hides the reasoning, or lets it through.
+3. [`qwen_calls`](../qwen_calls), or a reader for another form, finds tool calls in the answer and marks them.
+4. [`stop_texts`](../stop_texts) searches only the answer. Outside the reader of tool calls it doesn't find a stop text in a call's arguments. Further in, where nothing is marked yet, it would search everything.
+
+[`stop_repeats`](../stop_repeats) can stand anywhere among them. It counts anew after each mark: outside the reader of tool calls it does so at each call, and inside it sees calls as the model wrote them.

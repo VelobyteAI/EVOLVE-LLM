@@ -285,6 +285,63 @@ fn encode_piece(t: &Tables, mut piece: &[u32]) -> Option<Vec<u32>>
 }
 
 #[total]
+fn slot(mut piece: &[u32]) -> usize {
+    let mut mixed = 0u32;
+    while !piece.is_empty() {
+        mixed = (mixed ^ piece[0]).wrapping_mul(0x9E3779B1);
+        mixed = mixed ^ (mixed >> 15);
+        piece = &piece[1..];
+    }
+    (mixed % 256) as usize
+}
+
+#[total]
+fn slots(size: usize) -> Vec<Option<(Vec<u32>, Vec<u32>)>>
+    ensures { (table : types.tables-Table) → specs.Known table result }
+{
+    let mut known = Vec::new();
+    if size < 128 { return known; }
+    while known.len() < 256 {
+        known.push(None);
+    }
+    known
+}
+
+#[total]
+fn recalled<'a>(t: &Tables, known: &'a [Option<(Vec<u32>, Vec<u32>)>], at: usize, piece: &[u32]) -> Option<&'a [u32]>
+    requires { specs.Known t.now.table known.now }
+    ensures { elim result [ Some ids ↦ specs.PieceTokens t.now.table piece.now ids.now | None ↦ ⊤ ] }
+{
+    if at >= known.len() { return None; }
+    let Some(pair) = &known[at] else { return None; };
+    if pair.0.as_slice() == piece { return Some(&pair.1); }
+    None
+}
+
+#[total]
+fn append_piece(t: &Tables, known: &mut Vec<Option<(Vec<u32>, Vec<u32>)>>, piece: &[u32], out: &mut Vec<u32>) -> Option<()>
+    requires { specs.Known t.now.table known.old }
+    ensures {
+        elim result [
+            | Some _ ↦ specs.Known t.now.table known.new ×
+                ((ids : List ℕ) × specs.PieceTokens t.now.table piece.now ids × (out.new ≡ out.old ++ ids))
+            | None ↦ ¬ (specs.AreScalars piece.now)
+        ]
+    }
+{
+    let at = slot(piece);
+    if let Some(ids) = recalled(t, known, at, piece) {
+        out.extend_from_copies(ids);
+        return Some(());
+    }
+    let ids = encode_piece(t, piece)?;
+    out.extend_from_copies(&ids);
+    if at >= known.len() || piece.len() > 32 { return Some(()); }
+    known[at] = Some((piece.to_vec(), ids));
+    Some(())
+}
+
+#[total]
 fn split(t: &Tables, cps: &[u32]) -> Option<Vec<u32>>
     ensures {
         elim result [
@@ -294,11 +351,11 @@ fn split(t: &Tables, cps: &[u32]) -> Option<Vec<u32>>
     }
 {
     let mut out: Vec<u32> = Vec::new();
+    let mut known = slots(cps.len());
     let mut pos: usize = 0;
     while pos < cps.len() {
         let end = next_piece_end(t, cps, pos);
-        let piece = encode_piece(t, &cps[pos..end])?;
-        out.extend_from_copies(&piece);
+        append_piece(t, &mut known, &cps[pos..end], &mut out)?;
         pos = end;
     }
     Some(out)

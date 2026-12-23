@@ -7,7 +7,7 @@ This branch is for timing and is never merged. Its worker is proved for [`Always
 | [`within-log`](within-log) | `guessing` | `Always_backs`, through `backs_within` or `welcomes_within` |
 | [`within-drawing-log`](within-drawing-log) | `batched` | `welcome_old`, then `welcomes_within` |
 | [`within-ahead-log`](within-ahead-log) | `async_ahead` with 16 questions in a call, which [`wider_batch`](../../library/engine/wider_batch) allows | `welcome_backs_within`. It claims only `Always_backs_within`. |
-| [`within-overlapped-log`](within-overlapped-log) | `overlapped`, from commit ab148ca | `welcome_backs_within`, from `overlapped_does` |
+| [`within-overlapped-log`](within-overlapped-log) | `overlapped`, as the default branch has it | `welcome_backs_within`, from `overlapped_does` |
 
 ## Put another `overlapped` in
 
@@ -15,18 +15,18 @@ The selection stays as it is while `package.evolve` keeps its `overlapped_does` 
 
 ```bash
 git fetch origin
-git checkout -b build/within-NAME origin/build/within-overlapped
+git checkout -b build/within-NAME origin/try/within-worker
 git rm -rq library/engine/overlapped
 git checkout COMMIT -- library/engine/overlapped
 git commit -m "Trial: another overlapped"
 git push origin build/within-NAME
 ```
 
-`build/within-overlapped-3` was made this way, from 03abacb. The run proves the package with the engine, links the worker for [the race](../../configs/qwen3-gpu-race.json) and keeps it for a week. That branch takes the facts of the model from `framework/first/profile/race.json` and not from the tokenizer, so the run doesn't depend on Hugging Face. They hold for this configuration only. For another back, change `SELECTION` in its `build.yml`. To admit the package too, push the change to a branch `try/NAME` made from this one. [`try.yml`](../../.github/workflows/try.yml) lists the selections that it links.
+The run proves the package with the engine, links the worker for [the race](../../configs/qwen3-gpu-race.json) and keeps it for a week. The build takes the facts of the model from `framework/first/profile/race.json` and not from the tokenizer, so the run doesn't depend on Hugging Face. They hold for this configuration only. For another back, change `SELECTION` in its `build.yml`. To admit the package too, push the change to a branch `try/NAME` made from this one. [`try.yml`](../../.github/workflows/try.yml) lists the selections that it links.
 
 ## Compare and time
 
-Fetch the new worker and one with `batched`, which starts no call before the last one is answered. Build both from the same commit of the default branch: `build/within-drawing-2` goes with `build/within-overlapped`. `RUN` is the number of a build run.
+Fetch the new worker and one with `batched`, which starts no call before the last one is answered. Build both from the same commit of the default branch. `RUN` is the number of a build run.
 
 ```bash
 callables/build build/callables
@@ -59,7 +59,7 @@ for round in 1 2; do for back in drawing overlapped; do ./measure "build/$back-r
 
 `WORKLOAD` is a file like those in [`workloads`](../../workloads). Take requests that all start at 0, with short prompts, long replies and texts that share nothing: 16 for full sequences and 64 for a queue. `async_ahead` sends a call ahead only while no question waits, so a queue shows little of it.
 
-* **Leave [the meter](../../callables/meter/README.md) out.** It doesn't pass on that the callable takes calls in flight, so nothing overlaps behind it. On this branch `measure` runs without its report and then prints times and the digest only.
+* **Leave [the meter](../../callables/meter/README.md) out.** It doesn't pass on that the callable takes calls in flight, so nothing overlaps behind it. `measure` runs without its report too, and then prints times and the digest only.
 * **A slow client hides the difference.** `measure` reads each stream in Python while the worker runs. For tokens per second, use a client that only reads bytes and parses them afterwards.
 * The card has to be free.
 * The callable has to overlap calls itself. The one for vLLM does so since #204, which this branch contains.
