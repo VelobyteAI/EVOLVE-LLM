@@ -10,7 +10,8 @@ clients ── connect ── the selected engine ── connect ── calling 
 | --- | --- |
 | [`problem`](problem) | What is asked for: any component that always serves |
 | [`log`](log) | Which one was chosen |
-| [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted. The worker is built for this one. |
+| [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted |
+| [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | The same for [ordinary clients](#an-engine-for-ordinary-clients), and its selection. **The worker is built for this one.** |
 | [`build`](build), [`link`](link) | Realizing the selection, and linking it with the connector and the callable's host |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, without a tokenizer. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin`, `case` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
@@ -18,7 +19,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 
 ## What is proved
 
-At every system call, the worker's log is explained by a run of some component that [`Always_serves`](../../library/engine/contract/specs/Halves.antt) the dialect it opened and the ground it describes, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
+At every system call, the worker's log is explained by a run of some component that serves ordinary clients ([`Always_welcomes`](../../library/engine/welcome)) with the dialect it opened, the ground it describes and the book of the configuration, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
 
 The component may be a different one at each moment, as far as the claim says. For a finite run that makes no difference: [`grown`](../connect/specs/Growing.antt) shows that what explains the run's last moment explains every earlier one. That every client gets an end [is not stated for the selected engine](../connect/OPEN.md#an-endless-run-of-a-selected-engine).
 
@@ -35,10 +36,22 @@ A request may have any field. What happens depends on its value:
 * `null`, `false`, `0`, `0.0`, `""`, `[]` and `{}` ask for nothing, so the field is ignored, whatever it is. `max_tokens` and `max_completion_tokens` are the exception: there only `null` is.
 * `model`, `messages`, `stream`, `stop`, `max_tokens` and `max_completion_tokens` are served. A message may have the role `developer`, and its content may be a list of text parts. `stop` may be a list of one.
 * `top_p`, `top_k`, `min_p`, `seed`, `user`, `metadata`, `store`, `service_tier`, `safety_identifier`, `prompt_cache_key`, `parallel_tool_calls` and `tool_choice` can't change a reply at temperature 0 without tools, so they are ignored.
-* `temperature` above 0 is refused, unless the operator sets `greedy`. Then such a request gets the most likely tokens, as at temperature 0.
+* `temperature` above 0 is refused, unless the operator sets `"always_greedy": true` in the run configuration, which is `greedy` in the book. Then such a request gets the most likely tokens, as at temperature 0.
 * Any other field is refused with an error that names it. For a field nobody here has heard of that is the honest side: we can't know what the client expects of it.
 
 A prompt that is too long for the model still gets the bare error of today's front.
+
+## When the worker stops
+
+| Exit | Why |
+| --- | --- |
+| 0 | It was asked to |
+| 2, 3 | `tokens.bin` can't be read, or doesn't fit the profile it was built for |
+| 4 | `callable.conf` can't be read |
+| 5 | A callable did not open. Its own message is above. |
+| 6 | Whatever started the worker didn't tell it to go on |
+| 7 | The first callable has fewer sequences than `capacity`, or `capacity` is above 65536 |
+| 8 | The first callable was lost while serving. Start the worker again. |
 
 ## Build and run
 
@@ -56,4 +69,4 @@ framework/first/build admit NAME
 framework/first/build ask -p "$PWD/framework/first/problem" candidates 3
 ```
 
-`candidates 3` lists every engine that two halves of the library can make, each as a complete log. To build another one, put its log in place of [`log`](log), or name the file in `SELECTION`.
+`candidates 3` lists every engine that two halves of the library can make, each as a complete log. These are engines for [`problem`](problem). The worker needs one for [`welcoming`](welcoming): put its log in place of [`welcoming-log`](welcoming-log), or name the file in `SELECTION`.
