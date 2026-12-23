@@ -1,0 +1,455 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesced::{Leg, Port, Question, apply_slots, common, land_air, lesser, make_used, pick_slot, push_entry, sensible};
+use component::{Act, Component, Either, Event};
+use packing::{Limits, pack_four, unpack, unpack_four};
+use serving::Room;
+
+#[derive(Drop)]
+pub struct DualHands {
+    pub slots: Vec<Vec<u32>>,
+    pub turn: usize,
+    pub air0: Vec<Leg>,
+    pub air1: Vec<Leg>,
+    pub waiting: Vec<Question>,
+    pub order: Vec<u64>,
+    pub gone: bool,
+}
+
+#[total]
+fn ticket_of(m: &[u8]) -> u32
+    ensures { result ≡ specs.ticket m.now }
+{
+    let b0: u32 = if m.len() > 0 { m[0] as u32 } else { 0 };
+    let b1: u32 = if m.len() > 1 { m[1] as u32 } else { 0 };
+    let b2: u32 = if m.len() > 2 { m[2] as u32 } else { 0 };
+    let b3: u32 = if m.len() > 3 { m[3] as u32 } else { 0 };
+    b0 + 256 * (b1 + 256 * (b2 + 256 * b3))
+}
+
+#[total]
+fn pos_in(order: &[u64], id: u64) -> usize
+    ensures { result ≡ specs.pos_in order.now id }
+{
+    let mut i: usize = 0;
+    let mut rest = order;
+    while !rest.is_empty() {
+        if rest[0] == id {
+            return i;
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    i
+}
+
+#[total]
+fn insert_q(order: &[u64], waiting: Vec<Question>, q: Question) -> Vec<Question>
+    ensures { result ≡ specs.insert_q order.now waiting q }
+{
+    let qp = pos_in(order, q.owner);
+    let mut out = Vec::new();
+    let mut pending: Option<Question> = Some(q);
+    for w in waiting {
+        pending = match pending {
+            None => None,
+            Some(item) => {
+                if qp < pos_in(order, w.owner) {
+                    out.push(item);
+                    None
+                } else {
+                    Some(item)
+                }
+            }
+        };
+        out.push(w);
+    }
+    if let Some(item) = pending {
+        out.push(item);
+    }
+    out
+}
+
+#[total]
+fn merge_ordered(order: &[u64], a: Vec<Question>, mut b: Vec<Question>) -> Vec<Question>
+    ensures { result ≡ specs.merge_ordered order.now a b }
+{
+    for q in a {
+        b = insert_q(order, b, q);
+    }
+    b
+}
+
+#[total]
+fn has_leg(air: &[Leg], id: u64) -> bool
+    ensures { result ≡ specs.has_leg air.now id }
+{
+    let mut rest = air;
+    while !rest.is_empty() {
+        if rest[0].question.owner == id {
+            return true;
+        }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn has_wait(waiting: &[Question], id: u64) -> bool
+    ensures { result ≡ specs.has_wait waiting.now id }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id {
+            return true;
+        }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn prune_order(air0: &[Leg], air1: &[Leg], waiting: &[Question], order: Vec<u64>) -> Vec<u64>
+    ensures { result ≡ specs.prune_order air0.now air1.now waiting.now order }
+{
+    let mut kept = Vec::new();
+    for id in order {
+        if has_leg(air0, id) || has_leg(air1, id) || has_wait(waiting, id) {
+            kept.push(id);
+        }
+    }
+    kept
+}
+
+#[total]
+fn mark_busy(n: usize, air: &[Leg]) -> Vec<bool>
+    requires { specs.Air_slots_n n air.now }
+    ensures { result ≡ specs.mark_busy (specs.no_used n) air.now }
+    ensures len { length result ≡ n }
+{
+    let mut used = make_used(n);
+    let mut rest = air;
+    while !rest.is_empty() {
+        let s = rest[0].slot;
+        used[s] = true;
+        rest = &rest[1..];
+    }
+    used
+}
+
+#[total]
+fn copy_bools(bs: &[bool]) -> Vec<bool>
+    ensures { result ≡ bs.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(bs);
+    out
+}
+
+#[total]
+fn best_resting(slots: &[Vec<u32>], busy: &[bool], text: &[u32]) -> Option<(usize, usize)>
+    requires { length busy.now ≡ length slots.now }
+    ensures { result ≡ specs.best_resting slots.now busy.now text.now 0 None }
+{
+    let mut best: Option<(usize, usize)> = None;
+    let mut i: usize = 0;
+    let mut rest = slots;
+    let mut brest = busy;
+    while !rest.is_empty() {
+        if !brest[0] {
+            let same = common(&rest[0], text);
+            best = match best {
+                None => Some((i, same)),
+                Some((src, sh)) => if sh < same { Some((i, same)) } else { Some((src, sh)) },
+            };
+        }
+        i += 1;
+        rest = &rest[1..];
+        brest = &brest[1..];
+    }
+    best
+}
+
+#[total]
+fn fits_dual(has_any: bool, words_len: usize, entry_words: usize, answers_len: usize, entry_ans: usize) -> bool
+    ensures { result ≡ (specs.not has_any || (specs.leb (words_len + entry_words) 1048576 && specs.leb (answers_len + entry_ans) 1048576)) }
+{
+    !has_any || (entry_words <= 1048576 && words_len <= 1048576 - entry_words && entry_ans <= 1048576 && answers_len <= 1048576 - entry_ans)
+}
+
+#[total]
+fn pick_dual(
+    limits: &Limits,
+    slots: &[Vec<u32>],
+    busy: &[bool],
+    most: usize,
+    max_batch: usize,
+    turn: usize,
+    waiting: Vec<Question>,
+) -> (Vec<u32>, usize, Vec<Leg>, usize, Vec<Question>)
+    requires { (length busy.now ≡ length slots.now) × (turn < length slots.now) × (length slots.now ≤ specs.widest) × specs.All_fit limits.now waiting }
+    ensures {
+        let r = specs.pick_dual limits.now most max_batch slots.now busy.now turn waiting in
+        (result.0 ≡ specs.words_of r.0) × (result.1 ≡ specs.answers_wanted r.0) × (result.2 ≡ r.1) × (result.3 ≡ r.2) × (result.4 ≡ r.3)
+    }
+    ensures sound {
+        specs.Air_slots slots.now result.2 × specs.All_fit_air limits.now result.2 × specs.All_fit limits.now result.4 × (result.3 < length slots.now) × (result.1 < 4294967296)
+    }
+{
+    let mut used = copy_bools(busy);
+    let mut cur_turn = turn;
+    let mut words = Vec::new();
+    let mut words_len: usize = 0;
+    let mut answers_len: usize = 0;
+    let mut count: usize = 0;
+    let mut air = Vec::new();
+    let mut rem = Vec::new();
+    let mut stopped = false;
+    for q in waiting {
+        if stopped || count >= max_batch {
+            stopped = true;
+            rem.push(q);
+        } else {
+            let found = best_resting(slots, busy, &q.text);
+            if let Some((source, shared)) = found {
+                let keep = lesser(shared, q.text.len() - 1);
+                let rest_len = q.text.len() - keep;
+                let draw = lesser(most, q.left - 1);
+                let entry_words = 6 + rest_len;
+                let entry_ans = draw + 1;
+                let chosen = if fits_dual(count > 0, words_len, entry_words, answers_len, entry_ans) {
+                    pick_slot(slots, &used, cur_turn, source, shared)
+                } else {
+                    None
+                };
+                if let Some((slot, next_turn)) = chosen {
+                    used[slot] = true;
+                    cur_turn = next_turn;
+                    push_entry(&mut words, slot, source, keep, draw, &q.text[keep..]);
+                    words_len += entry_words;
+                    answers_len += entry_ans;
+                    count += 1;
+                    air.push(Leg { slot, draw, wanted: true, question: q });
+                } else {
+                    stopped = true;
+                    rem.push(q);
+                }
+            } else {
+                stopped = true;
+                rem.push(q);
+            }
+        }
+    }
+    (words, answers_len, air, cur_turn, rem)
+}
+
+#[total]
+fn start_ticket0(limits: &Limits, h: &mut DualHands, most: usize, max_batch: usize) -> Vec<Act<Port>>
+    requires { specs.DualSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.start_ticket0 limits.now most max_batch h.old }
+    ensures sound { specs.DualSound limits.now h.new }
+{
+    let mut acts = Vec::new();
+    if !h.air0.is_empty() || h.waiting.is_empty() { return acts; }
+    let waiting = std::mem::take(&mut h.waiting);
+    let busy = mark_busy(h.slots.len(), &h.air1);
+    let (entry_words, answers_len, air, next_turn, rem) = pick_dual(limits, &h.slots, &busy, most, max_batch, h.turn, waiting);
+    apply_slots(&mut h.slots, &air);
+    h.turn = next_turn;
+    h.air0 = air;
+    h.waiting = rem;
+    if h.air0.is_empty() { return acts; }
+    let mut msg = Vec::new();
+    msg.push(0);
+    msg.push(0);
+    msg.push(answers_len as u32);
+    msg.extend_from_slice(&entry_words);
+    acts.push(Act::Say(Either::Left(0), pack_four(&msg)));
+    acts
+}
+
+#[total]
+fn start_ticket1(limits: &Limits, h: &mut DualHands, most: usize, max_batch: usize) -> Vec<Act<Port>>
+    requires { specs.DualSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.start_ticket1 limits.now most max_batch h.old }
+    ensures sound { specs.DualSound limits.now h.new }
+{
+    let mut acts = Vec::new();
+    if !h.air1.is_empty() || h.waiting.is_empty() { return acts; }
+    let waiting = std::mem::take(&mut h.waiting);
+    let busy = mark_busy(h.slots.len(), &h.air0);
+    let (entry_words, answers_len, air, next_turn, rem) = pick_dual(limits, &h.slots, &busy, most, max_batch, h.turn, waiting);
+    apply_slots(&mut h.slots, &air);
+    h.turn = next_turn;
+    h.air1 = air;
+    h.waiting = rem;
+    if h.air1.is_empty() { return acts; }
+    let mut msg = Vec::new();
+    msg.push(1);
+    msg.push(0);
+    msg.push(answers_len as u32);
+    msg.extend_from_slice(&entry_words);
+    acts.push(Act::Say(Either::Left(0), pack_four(&msg)));
+    acts
+}
+
+#[total]
+fn start_both(limits: &Limits, h: &mut DualHands, most: usize, max_batch: usize) -> Vec<Act<Port>>
+    requires { specs.DualSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.start_both limits.now most max_batch h.old }
+    ensures sound { specs.DualSound limits.now h.new }
+{
+    let mut acts = start_ticket0(limits, h, most, max_batch);
+    let mut more = start_ticket1(limits, h, most, max_batch);
+    acts.append(&mut more);
+    acts
+}
+
+#[total]
+fn release_legs(limits: &Limits, air: &mut Vec<Leg>, id: u64)
+    requires { specs.All_fit_air limits.now air.old }
+    ensures { air.new ≡ specs.release_air id air.old }
+    ensures sound { specs.All_fit_air limits.now air.new }
+{
+    let mut kept = Vec::new();
+    for leg in std::mem::take(air) {
+        let wanted = leg.wanted && leg.question.owner != id;
+        kept.push(Leg { slot: leg.slot, draw: leg.draw, wanted, question: leg.question });
+    }
+    *air = kept;
+}
+
+#[total]
+fn release_wait(limits: &Limits, waiting: &mut Vec<Question>, id: u64)
+    requires { specs.All_fit limits.now waiting.old }
+    ensures { waiting.new ≡ specs.without id waiting.old }
+    ensures sound { specs.All_fit limits.now waiting.new }
+{
+    let mut kept = Vec::new();
+    for q in std::mem::take(waiting) {
+        if q.owner != id { kept.push(q); }
+    }
+    *waiting = kept;
+}
+
+#[total]
+fn take_letter(limits: &Limits, h: &mut DualHands, most: usize, max_batch: usize, letter: &[u64]) -> Vec<Act<Port>>
+    requires { specs.DualSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.take_letter_d limits.now most max_batch letter.now h.old }
+    ensures sound { specs.DualSound limits.now h.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release_legs(limits, &mut h.air0, id);
+        release_legs(limits, &mut h.air1, id);
+        release_wait(limits, &mut h.waiting, id);
+        let old_order = std::mem::take(&mut h.order);
+        h.order = prune_order(&h.air0, &h.air1, &h.waiting, old_order);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some(text) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text, left: letter[1] as usize });
+    h.order.push(id);
+    start_both(limits, h, most, max_batch)
+}
+
+#[total]
+fn land(limits: &Limits, h: &mut DualHands, most: usize, max_batch: usize, message: &[u8]) -> Vec<Act<Port>>
+    requires { specs.DualSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.land_d limits.now most max_batch message.now h.old }
+    ensures sound { specs.DualSound limits.now h.new }
+{
+    let tk = ticket_of(message);
+    if tk == 0 {
+        if h.air0.is_empty() { return Vec::new(); }
+        let air = std::mem::take(&mut h.air0);
+        let words = unpack_four(message);
+        let short_msg = words.len() < 2;
+        let bad_status = !short_msg && words[1] != 0;
+        let payload = if short_msg { &words[..0] } else { &words[2..] };
+        let (mut acts, continuing) = land_air(limits, &mut h.slots, air, payload, short_msg, bad_status);
+        let old_wait = std::mem::take(&mut h.waiting);
+        h.waiting = merge_ordered(&h.order, continuing, old_wait);
+        let old_order = std::mem::take(&mut h.order);
+        h.order = prune_order(&h.air0, &h.air1, &h.waiting, old_order);
+        let mut next = start_both(limits, h, most, max_batch);
+        acts.append(&mut next);
+        return acts;
+    }
+    if tk == 1 {
+        if h.air1.is_empty() { return Vec::new(); }
+        let air = std::mem::take(&mut h.air1);
+        let words = unpack_four(message);
+        let short_msg = words.len() < 2;
+        let bad_status = !short_msg && words[1] != 0;
+        let payload = if short_msg { &words[..0] } else { &words[2..] };
+        let (mut acts, continuing) = land_air(limits, &mut h.slots, air, payload, short_msg, bad_status);
+        let old_wait = std::mem::take(&mut h.waiting);
+        h.waiting = merge_ordered(&h.order, continuing, old_wait);
+        let old_order = std::mem::take(&mut h.order);
+        h.order = prune_order(&h.air0, &h.air1, &h.waiting, old_order);
+        let mut next = start_both(limits, h, most, max_batch);
+        acts.append(&mut next);
+        return acts;
+    }
+    Vec::new()
+}
+
+#[derive(Drop)]
+struct DualFlight {
+    limits: Limits,
+    hands: DualHands,
+    most: usize,
+    max_batch: usize,
+    ghost sound: { specs.DualSound limits hands },
+}
+
+impl<level l> Component<l, Port> for DualFlight
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.dual_hands it.limits it.most it.max_batch 0) it.hands };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &mut self.hands, self.most, self.max_batch, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, &mut self.hands, self.most, self.max_batch, &message),
+            Event::Ended(Either::Left(0)) => {
+                self.hands.air0 = Vec::new();
+                self.hands.air1 = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.order = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+pub fn dual_flight_open<level l>(room: Room, max_batch: u64) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usable room × specs.MaxBatch max_batch }
+    ensures { result-Component.meaning result ≡ specs.dual_flight room max_batch }
+{
+    let Room { limits, seats, draws: most } = room;
+    let mut slots = Vec::new();
+    while slots.len() < seats {
+        slots.push(Vec::new());
+    }
+    DualFlight {
+        limits,
+        hands: DualHands { slots, turn: 0, air0: Vec::new(), air1: Vec::new(), waiting: Vec::new(), order: Vec::new(), gone: false },
+        most,
+        max_batch: max_batch as usize,
+    }
+}

@@ -19,7 +19,7 @@ What vLLM and SGLang have parts for is then a policy of a package: which port to
 
 ## What a part is told
 
-[`Ground`](src/lib.rt) replaces `Room`. It holds the model's limits, the longest settings, the number of clients and the ports. Each `Port` says whether it is trusted, how many sequences it has (`seats`), how many tokens it draws, its modes, whether a token may name an answer still to come (`later`), and its stores.
+[`Ground`](src/lib.rt) replaces `Room`. It holds the model's limits, the longest settings, the number of clients and the ports. Each `Port` says whether it is trusted, how many sequences it has (`seats`), how many tokens it draws, its modes, whether a token may name an answer still to come (`later`), and its stores. `Ground`, `Port` and `Store` can be cloned.
 
 * Every trusted port computes the same model, so a claim from any of them counts. A port that isn't trusted can be a drafter.
 * Port `k` of the list is `Handle` `k`. A port can be lost at any time and doesn't come back. A back may say that nothing can be answered only when every trusted port is lost.
@@ -45,7 +45,16 @@ After the queries come the notes. [`notes`](../notes/specs/Lib.antt) has four:
 
 A message may hold several `find` notes for one query: the longest text that agrees wins. `save` notes are carried out in the order written, all before the queries. No proof depends on either.
 
-A report is the words that follow the tokens of an answer. Today's reading of an answer already ignores them.
+A report is the words that follow the tokens of an answer. Today's reading of an answer already ignores them. [`notes`](../notes/specs/Lib.antt) has four facts:
+
+| Fact | Its words | It says |
+| --- | --- | --- |
+| `room` | 1, store, places | how many places of the store are empty. For store 0, how many of the port's own sequences. A place is always a whole text, never a block of memory |
+| `holds` | 2, store, place, tokens | how many tokens of its text the place holds |
+| `took` | 3, microseconds | how long the call took |
+| `free` | 4, store, tokens | how many more tokens the store can take without giving up a text it was asked to hold. Store 0 is the memory of the port's own sequences. A port that counts in blocks gives the free blocks times the tokens in a block |
+
+A reader ignores a report from the first kind it doesn't know. Facts claim nothing: they may be out of date when they are read, so no proof depends on them, and a call that runs out of memory all the same fails like any other.
 
 **A kept text is never trusted by its place.** The port knows the whole text of a query, since it knows the text of its own sequences. It compares the tokens, the settings that change the state, and the model with what it finds, reuses the part that agrees if that is longer than what the query keeps, and computes the rest. So a place may be reused, overwritten, empty or written by another machine or an earlier run, and no claim becomes false. A port that can't do it now lets the query pass, as today, and may not do so for ever.
 
@@ -59,6 +68,12 @@ That the bytes in a store are what was put there is part of trusting the port th
 
 A question from front to back is a number, a budget and the text, as today. If its first word is 4294967295, then the length of the settings, the settings, the length of the notes, the notes and the text follow.
 
+## Naming an answer still to come
+
+A call must be legal whatever the answer it names turns out to be. Models are quantified without a bound on `next`, so no back can name such an answer for every model. [`Always_backs_within`](specs/Within.antt) adds the premise that a model of a ground that has a port with `later` answers below the vocabulary. Without such a port the premise is empty. [`Always_converses`](../conversing/README.md) takes the same premise, so an engine for it may name answers to come. `Always_serves`, `Always_right` and `Always_welcomes` don't, so theirs may not. Every back for `Always_backs` is one for this statement (`backs_within`), and `halves_within` joins it with any front of `Always_fronts`.
+
+The premise is a promise of the callable that offers `later`. Nobody else can keep it: the model computes with the answer before anyone has read it.
+
 ## Refusing a request that waits
 
 A status 429 may come long after the request did. The promise asks for an explanation of each trace by itself, so a front needn't decide on arrival. Three things must hold when it refuses:
@@ -67,19 +82,20 @@ A status 429 may come long after the request did. The promise asks for an explan
 * None of the others counted for that has been refused by then. So a front has to remember who filled the house for whom, and may not refuse both.
 * Nothing has been sent to the client. After the first bytes of a reply the 429 is no longer possible.
 
-A front that has already asked its back releases the question. A request that found a free seat has to be answered, however long it waits. No package does this yet. `is_told` in [`refusing`](../refusing/specs/Refusing.antt) proves the step that sends the 429, after any trace in which the request is marked as refused.
+A front that has already asked its back releases the question. A request that found a free seat has to be answered, however long it waits. [`expiring`](../expiring/src/lib.rt) does this around [`front`](../front/src/lib.rt): a `Patience` says who gives up, and the proof holds for every `Patience`. [`deadline`](../deadline/src/lib.rt) is one, which gives up after a set number of seconds. `is_told` in [`refusing`](../refusing/specs/Refusing.antt) proves the step that sends the 429, after any trace in which the request is marked as refused.
 
 ## Firm and not
 
 | Definition | State |
 | --- | --- |
 | `Always_backs`, `Always_fronts`, `Always_serves`, `halves_serve` | firm |
+| `Always_backs_within`, `Always_serves_within`, `halves_within` | firm. Use these for new backs and engines. A proof of the line above is one of these. |
 | `Calls`, `Query`, the wire above | firm |
 | `letters`: a text with settings and notes | firm |
 | `Trusted`, `Offered`, `Fits_port`, `place` | firm |
 | `Ground`, `Port`, `Store` | firm, but fields may be added. Read the fields you need and never build one. |
 | `Told`, `Narrowed` | firm, with no new fields: packages prove them, and a new field would leave such a proof incomplete |
-| `notes`: the words of notes and reports | firm. More kinds may be added; a port ignores the notes from the first kind it doesn't know. |
+| `notes`: the words of notes and reports | firm. More kinds may be added; a port ignores the notes from the first kind it doesn't know, and a reader does the same with a report. |
 | How a client asks for settings, priority or a session | not defined yet. It needs a wider `Dialect`; a front has nothing to put there until then. |
 | The meaning of settings | open. To a proof they are words that the model's `next` depends on. |
 
