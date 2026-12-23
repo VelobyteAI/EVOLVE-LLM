@@ -250,7 +250,7 @@ def main():
         traceback.print_exc()
         return line.reply(1)
     sequences = Sequences(forward, limits, budget, line.reply, *stores)
-    menu = json.dumps(module.MENU).encode() if hasattr(module, "MENU") else b""
+    menu = json.dumps(module.MENU).encode() if config.get("menu", True) and hasattr(module, "MENU") else b""
     extras = [limits[0], 256 if menu else 0, len(menu), *menu, *(word for store in stores[:1] for word in sum(store, ()))]
     line.reply(0, [modes, config.get("draw", 16), 1, *extras])
     while True:
