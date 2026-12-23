@@ -15,18 +15,27 @@ while len(d) < size: d += line.recv(size - len(d))
 reply(0, [1, 0, 1])
 LATER, MARK = 1 << 31, 151644
 def h(*x): return zlib.crc32(repr(x).encode())
-class T:
-    __slots__ = ("t", "q", "start")
-def ident(t):
-    return min((i for i in range(len(t) - 1) if t[i] == MARK and t[i + 1] == 77091), default=None)
+def heads(t):
+    # where the replies in a text begin
+    out = []; i = -1
+    while True:
+        try: i = t.index(77091, i + 1)
+        except ValueError: return out
+        if i and t[i - 1] == MARK: out.append(i - 1)
+END, SPAN = map(int, os.environ.get("ENDS_AT", "20,260").split(","))
 def nxt(whole, n):
     # token chosen after the first n tokens
     m = None
     for i in range(n - 1, -1, -1):
         if whole[i] == MARK: m = i; break
     if m is None: return 1000
-    q = h(tuple(whole[:m])); k = n - m
-    if ENDS and k >= 20 + h(q, "end") % 260: return 151645
+    q = zlib.crc32(array.array("I", whole[:m]).tobytes()); k = n - m
+    if ENDS and k >= END + h(q, "end") % SPAN: return 151645
+    if kind in ("writers", "chats"):
+        name = asked(whole) or "0 0"; who = int(name.split()[0] or 0)
+        if kind == "chats" and who < 40: return 15 + (h(q, k // 12, k % 5) if h(q, k // 12) % 2 else h(q, k)) % 10
+        if kind == "writers" and who % 2 == 0: return 1000 + h(q, k % 9) % 3000
+        if kind == "writers": return 10000 + h(q, k) % 100000
     if kind == "edit" or (kind == "mix" and m > 200):
         base = [x for x in whole[:m] if x < 151643] or [1000]
         blk = k // 40
@@ -48,7 +57,7 @@ def asked(t):
     return " ".join(out)
 texts = {}; call = 0
 while True:
-    mode, size = words(2); b = words(size); at = 0; es = []
+    mode, size = words(2); b = words(size); due = time.time() + step; at = 0; es = []
     while at < len(b) and b[at] != 0xFFFFFFFF:
         s, src, keep, c, dr, w = b[at:at + 6]; es.append((s, src, keep, b[at + 6:at + 6 + c], w)); at += 6 + c
     old = {k: v for k, v in texts.items()}; ans = []; rec = []
@@ -57,8 +66,10 @@ while True:
         if keep > len(base): sys.exit(f"holds {len(base)} not {keep}")
         tk = [nxt(base, x - LATER) if x >= LATER else x for x in tk]
         whole = base[:keep] + tk; texts[s] = whole
-        ans += [nxt(whole, n) for n in range(len(whole) - w + 1, len(whole) + 1)]
-        m = ident(whole)
-        rec.append([s, src, keep, len(tk), w, asked(whole), len(whole) - m if m is not None else None, len(whole)])
+        said = [nxt(whole, n) for n in range(len(whole) - w + 1, len(whole) + 1)]; ans += said
+        right = 0
+        while right < w - 1 and whole[len(whole) - w + 1 + right] == said[right]: right += 1
+        m = heads(whole[:len(whole) - max(w, 1) + 1])
+        rec.append([s, src, keep, len(tk), w, asked(whole), len(whole) - m[-1] if m else 0, len(whole), len(m), right, int(151645 in said[:right + 1])])
     log.write(json.dumps([call, time.time(), rec]) + "\n"); call += 1
-    time.sleep(step); reply(0, ans)
+    time.sleep(max(0, due - time.time())); reply(0, ans)
