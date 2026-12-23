@@ -17,7 +17,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`admits`](admits) | For each problem, the check that the callables are what it assumes. Another problem needs one of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
-| [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
+| [`profile`](profile) | The facts of the model and the run. [`generate`](profile/generate) fills them into the files beside it. The only crate that differs between models. |
 
 ## What is proved
 

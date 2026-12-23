@@ -14,7 +14,7 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 | `rollback` | Continuing after wrong guesses were forgotten |
 | `reuse` | A used sequence started afresh |
 | `idle` | A sequence that sat out while others ran |
-| `forks` | A fork, the fork cut back into what was copied, its source afterwards, and two sequences exchanged in one step |
+| `forks` | A fork, its source afterwards, and two sequences exchanged in one step |
 | `draws` | Tokens the callable draws itself. Skipped if it offers none. |
 | `wants` | The last few answers only, with draws and in changing modes |
 | `modes` | Every offered mode, alone and in turn |
@@ -29,6 +29,6 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 
 The checker sees only choices. It cannot tell whether they are the right ones for the model, whether ties go to the lowest index, or whether a hang will end. Compare a model with another implementation for the first.
 
-[flight.py](flight.py) takes the same library, configuration and limits. It sends two hundred calls, first all at once and then with at most two unanswered, and compares the answers with those of one call at a time. Many entries name a token still to come, copy another sequence, are cut back or start afresh. The library has to offer both. A sixth argument says that some entries are meant to fail.
+`check --flight` takes the same library, configuration and limits, and checks only [work in flight](../../framework/vendor/CALLABLE.md#work-in-flight). It makes 200 random calls one at a time, then sends them all before it reads an answer, then keeps at most two unanswered, each time in a new process. Half of the entries that go on from a text name a token still to come. All answers have to agree. The library has to offer both ways. With `--failing`, some entry has to fail, and the same ones each time. The [toy](toy.py) can answer late, as a device does.
 
 [test](test) runs the checker on a [toy callable](toy.c) with one deliberate fault at a time and requires the matching check to fail. It also breaks the [process](../process/README.md) child in several ways.

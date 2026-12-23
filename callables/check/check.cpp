@@ -6,9 +6,12 @@
 #include <dlfcn.h>
 #include <fstream>
 #include <iterator>
+#include <poll.h>
 #include <random>
 #include <string>
+#include <sys/mman.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -38,25 +41,56 @@ struct Check {
     }
 };
 
+Words flat(const std::vector<Entry> &entries) {
+    Words batch;
+    for (auto &e : entries) {
+        batch.insert(batch.end(), {e.sequence, e.source, e.keep, static_cast<uint32_t>(e.tokens.size()), e.draw, e.wanted()});
+        batch.insert(batch.end(), e.tokens.begin(), e.tokens.end());
+    }
+    return batch;
+}
+
+size_t wanted(const std::vector<Entry> &entries) {
+    size_t total = 0;
+    for (auto &e : entries) total += e.wanted();
+    return total;
+}
+
 struct Supply {
-    decltype(&callable_open) open;
-    decltype(&callable_step) step;
-    decltype(&callable_close) close;
-    decltype(&callable_extras) extras;
     uint32_t sequences, length, vocabulary;
+    decltype(&callable_open) open = nullptr;
+    decltype(&callable_step) step = nullptr;
+    decltype(&callable_close) close = nullptr;
+    decltype(&callable_extras) extras = nullptr;
+    decltype(&callable_begin) begin = nullptr;
+    decltype(&callable_submit) submit = nullptr;
+    decltype(&callable_collect) collect = nullptr;
     uint32_t offers[2] = {unwritten, unwritten};
     Check form{"form", 0, 0, {}};
     Check answered{"answered", 0, 0, {}};
 
+    const char *load(const char *path) {
+        auto library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        if (!library) return dlerror();
+        auto find = [&](auto &function, const char *name) { function = reinterpret_cast<std::decay_t<decltype(function)>>(dlsym(library, name)); };
+        find(open, "callable_open");
+        find(step, "callable_step");
+        find(close, "callable_close");
+        find(extras, "callable_extras");
+        find(begin, "callable_begin");
+        find(submit, "callable_submit");
+        find(collect, "callable_collect");
+        return open && step && close ? nullptr : "the library lacks one of the three functions";
+    }
+
+    bool opens(const std::string &config) {
+        const uint32_t limits[3] = {sequences, length, vocabulary};
+        return !open(reinterpret_cast<const uint8_t *>(config.data()), config.size(), limits, 3, offers, 2);
+    }
+
     std::vector<Words> call(const std::vector<Entry> &entries, uint32_t mode = 0, bool lawful = true, const Words &notes = {}) {
-        Words batch;
-        size_t total = 0;
-        for (auto &e : entries) {
-            batch.insert(batch.end(), {e.sequence, e.source, e.keep, static_cast<uint32_t>(e.tokens.size()), e.draw,
-                                       e.wanted()});
-            batch.insert(batch.end(), e.tokens.begin(), e.tokens.end());
-            total += e.wanted();
-        }
+        Words batch = flat(entries);
+        size_t total = wanted(entries);
         if (!notes.empty()) {
             batch.push_back(UINT32_MAX);
             batch.insert(batch.end(), entries.size(), 0);
@@ -95,14 +129,17 @@ struct Text {
     uint32_t prompt;
 };
 
-struct Trial {
-    Supply &supply;
+struct Dice {
     std::mt19937 random{20260101};
-    std::vector<Text> texts;
-    std::vector<Check> checks;
 
     uint32_t below(uint32_t n) { return static_cast<uint32_t>(random() % n); }
     uint32_t between(uint32_t low, uint32_t high) { return low + below(high - low + 1); }
+};
+
+struct Trial : Dice {
+    Supply &supply;
+    std::vector<Text> texts;
+    std::vector<Check> checks;
 
     void same(Check &check, const Text &text, size_t from, const Words &got, const char *what) {
         for (size_t i = 0; i < got.size(); ++i)
@@ -390,18 +427,149 @@ struct Trial {
     }
 };
 
+struct Planned : Entry {
+    bool named = false;
+};
+
+[[noreturn]] void stop(const char *why) {
+    fprintf(stderr, "%s\n", why);
+    _exit(1);
+}
+
+struct Flight : Dice {
+    const char *library;
+    const std::string &config;
+    Supply supply;
+    std::vector<std::vector<Planned>> calls;
+    std::vector<size_t> starts{0};
+
+    void plan() {
+        constexpr uint32_t longest = 12;
+        const uint32_t sizes[] = {1, 1, 2, 3, longest};
+        Words held(supply.sequences), order(supply.sequences);
+        for (uint32_t s = 0; s < supply.sequences; ++s) order[s] = s;
+        for (int call = 0; call < 200; ++call) {
+            std::vector<Planned> entries;
+            const Words before = held;
+            for (uint32_t i = supply.sequences; i > 1; --i) std::swap(order[i - 1], order[below(i)]);
+            for (uint32_t i = 0, count = between(1, supply.sequences); i < count; ++i) {
+                Planned entry;
+                entry.sequence = order[i];
+                entry.source = below(4) ? order[i] : below(supply.sequences);
+                auto whole = before[entry.source];
+                const uint32_t keeps[] = {0, whole, whole, between(0, whole)};
+                entry.keep = keeps[below(4)];
+                if (entry.keep + longest > supply.length) entry.keep = 0;
+                for (auto n = sizes[below(5)]; n; --n) entry.tokens.push_back(below(supply.vocabulary));
+                entry.named = entry.keep && below(2);
+                held[entry.sequence] = entry.keep + entry.appended();
+                entries.push_back(entry);
+            }
+            starts.push_back(starts.back() + total(entries));
+            calls.push_back(entries);
+        }
+    }
+
+    static size_t total(const std::vector<Planned> &entries) { return wanted({entries.begin(), entries.end()}); }
+
+    void alone(uint32_t *answers) {
+        std::vector<Words> known(supply.sequences);
+        for (auto &call : calls) {
+            std::vector<Entry> entries(call.begin(), call.end());
+            for (size_t i = 0; i < call.size(); ++i)
+                if (call[i].named) entries[i].tokens[0] = known[call[i].source][call[i].keep - 1];
+            auto before = known;
+            auto got = supply.call(entries);
+            for (size_t i = 0; i < call.size(); ++i) {
+                auto &now = known[call[i].sequence] = slice(before[call[i].source], 0, call[i].keep);
+                now.insert(now.end(), got[i].begin(), got[i].end());
+                answers = std::copy(got[i].begin(), got[i].end(), answers);
+            }
+        }
+        if (supply.form.wrong) stop(supply.form.first.c_str());
+    }
+
+    void together(uint32_t *answers, size_t window) {
+        uint32_t later = 0;
+        if (!supply.begin || !supply.submit || !supply.collect) stop("the library has no functions for work in flight");
+        auto watch = supply.begin(&later);
+        if (watch < 0 || !later) stop("it cannot name later tokens");
+        std::vector<bool> seen(calls.size());
+        for (size_t sent = 0, done = 0; done < calls.size();) {
+            if (sent < std::min(calls.size(), done + window)) {
+                std::vector<Entry> entries(calls[sent].begin(), calls[sent].end());
+                for (size_t i = 0; i < entries.size(); ++i)
+                    if (calls[sent][i].named) entries[i].tokens[0] = CALLABLE_LATER + entries[i].keep;
+                auto batch = flat(entries);
+                if (supply.submit(static_cast<uint32_t>(sent), 0, batch.data(), batch.size(), wanted(entries))) stop("the callable died");
+                ++sent;
+                continue;
+            }
+            uint32_t ticket = 0, count = 0;
+            Words got(4096);
+            auto state = supply.collect(&ticket, &count, got.data(), got.size());
+            if (state == CALLABLE_ANSWER) {
+                if (ticket >= sent || seen[ticket]) stop("an answer to no open call");
+                if (count != starts[ticket + 1] - starts[ticket]) stop("a call with another number of answers");
+                std::copy_n(got.begin(), count, answers + starts[ticket]);
+                seen[ticket] = true;
+                ++done;
+            } else if (state) {
+                stop("the callable died");
+            } else {
+                pollfd event{watch, POLLIN, 0};
+                if (poll(&event, 1, 60000) <= 0) stop("no answer came");
+            }
+        }
+    }
+
+    template <class Work> bool apart(uint32_t *answers, Work work) {
+        std::fill_n(answers, starts.back(), unwritten);
+        fflush(stdout);
+        auto child = fork();
+        if (!child) {
+            alarm(300);
+            if (auto why = supply.load(library)) stop(why);
+            if (!supply.opens(config)) stop("it did not open");
+            work(answers);
+            _exit(supply.close() ? 1 : 0);
+        }
+        int status = 1;
+        return child > 0 && waitpid(child, &status, 0) == child && !status;
+    }
+
+    bool agrees(bool failing) {
+        plan();
+        auto size = starts.back();
+        auto room = mmap(nullptr, 2 * size * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (room == MAP_FAILED) return false;
+        auto one = static_cast<uint32_t *>(room), many = one + size;
+        bool good = apart(one, [&](auto answers) { alone(answers); });
+        good = good && failing == (std::find(one, one + size, CALLABLE_FAILED) != one + size);
+        for (size_t window : {calls.size(), size_t{2}}) {
+            bool same = apart(many, [&](auto answers) { together(answers, window); }) && good && std::equal(one, one + size, many);
+            printf("%-4s flight %zu calls, up to %zu at once\n", same ? "ok" : "FAIL", calls.size(), window);
+            good = good && same;
+        }
+        return good;
+    }
+};
+
 int usage() {
-    fprintf(stderr, "check [--allow COUNT] [--illegal] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n");
+    fprintf(stderr, "check [--allow COUNT] [--illegal] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
+                    "check --flight [--failing] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n");
     return 2;
 }
 }
 
 int main(int count, char **words) {
     size_t allowed = 0;
-    bool illegal = false;
+    bool illegal = false, flight = false, failing = false;
     int at = 1;
     for (; at < count && !strncmp(words[at], "--", 2); ++at) {
         if (!strcmp(words[at], "--illegal")) illegal = true;
+        else if (!strcmp(words[at], "--flight")) flight = true;
+        else if (!strcmp(words[at], "--failing")) failing = true;
         else if (!strcmp(words[at], "--allow") && at + 1 < count) allowed = strtoul(words[++at], nullptr, 10);
         else return usage();
     }
@@ -414,27 +582,21 @@ int main(int count, char **words) {
     }
     std::ifstream file(words[at + 1], std::ios::binary);
     std::string config{std::istreambuf_iterator<char>(file), {}};
-    auto library = dlopen(words[at], RTLD_NOW | RTLD_LOCAL);
-    if (!file || !library) {
-        fprintf(stderr, "%s\n", library ? "the configuration cannot be read" : dlerror());
+    if (!file) {
+        fprintf(stderr, "the configuration cannot be read\n");
         return 2;
     }
-    auto find = [&](const char *name) { return dlsym(library, name); };
-    Supply supply{reinterpret_cast<decltype(&callable_open)>(find("callable_open")),
-                  reinterpret_cast<decltype(&callable_step)>(find("callable_step")),
-                  reinterpret_cast<decltype(&callable_close)>(find("callable_close")),
-                  reinterpret_cast<decltype(&callable_extras)>(find("callable_extras")), limits[0], limits[1], limits[2]};
-    if (!supply.open || !supply.step || !supply.close) {
-        fprintf(stderr, "the library lacks one of the three functions\n");
+    Supply supply{limits[0], limits[1], limits[2]};
+    if (flight) return Flight{{}, words[at], config, supply, {}}.agrees(failing) ? 0 : 1;
+    if (auto why = supply.load(words[at])) {
+        fprintf(stderr, "%s\n", why);
         return 2;
     }
     Check open{"open", 0, 0, {}}, close{"close", 0, 0, {}};
-    auto bytes = reinterpret_cast<const uint8_t *>(config.data());
-    open.expect(!supply.open(bytes, config.size(), limits, 3, supply.offers, 2), "it did not open");
+    open.expect(supply.opens(config), "it did not open");
     if (!open.wrong) open.expect(supply.offers[0] && supply.offers[0] != unwritten && supply.offers[1] != unwritten,
                                  "the offers were not written");
-    Trial trial{supply, {}, {}, {}};
-    trial.random.seed(20260101);
+    Trial trial{{}, supply, {}, {}};
     trial.checks.reserve(16);
     if (!open.wrong) {
         printf("offers %u modes and %u drawn tokens\n", supply.offers[0], supply.offers[1]);

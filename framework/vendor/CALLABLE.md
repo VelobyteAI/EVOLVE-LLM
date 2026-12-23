@@ -51,7 +51,7 @@ A library that can take work while it computes also exports these three. The con
 * Batches may finish in any order. Each ticket that was taken is handed back once. A batch that failed is handed back with `CALLABLE_FAILED` in each of its words.
 * A batch sees every sequence as if the batches submitted before it had been carried out in turn, however they really run.
 * The caller collects until it gets 0 before it waits for the descriptor again. The descriptor may be an `epoll` one.
-* With `later`, the token `CALLABLE_LATER + p` stands for the choice that the source sequence has after its first `p` tokens. An earlier batch must have asked for that answer. So the next token can be computed before the last one has arrived. If there is no such answer, the entry fails.
+* With `later`, the token `CALLABLE_LATER + p` stands for the choice that the source sequence has after its first `p` tokens. An earlier batch must have asked for that answer. So the next token can be computed before the last one has arrived. If there is no such answer, the entry fails. A callable that writes 1 to `later` promises that every answer is below the vocabulary or `CALLABLE_FAILED`.
 
 `process.so` exports all six, so a model written in Python has them [without doing anything](../../callables/process/README.md).
 

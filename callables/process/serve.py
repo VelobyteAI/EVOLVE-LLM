@@ -105,10 +105,6 @@ class Entry:
         return self.answer if len(self.answer) == self.want else [FAILED] * self.want
 
 
-def agreed(one, other):
-    return next((i for i, (a, b) in enumerate(zip(one, other)) if a != b), min(len(one), len(other)))
-
-
 def asked(words):
     while words and len(words) >= NOTES.get(words[0], len(words) + 1):
         size = NOTES[words[0]]
@@ -191,7 +187,8 @@ class Sequences:
     def reuse(self, entry, moves):
         whole = entry.text.tokens + entry.tokens
         most = len(whole) - max(1, entry.want - entry.draw)
-        length, spot = max((min(most, agreed(whole, self.shelf.get(spot, []))), spot) for _, spot in entry.finds)
+        texts = ((os.path.commonprefix([whole, self.shelf.get(spot, [])]), spot) for _, spot in entry.finds)
+        length, spot = max((min(most, len(text)), spot) for text, spot in texts)
         if length <= len(entry.text.tokens):
             return moves
         entry.reach(whole, length if self.carried(spot, (0, entry.sequence), length) else 0)
