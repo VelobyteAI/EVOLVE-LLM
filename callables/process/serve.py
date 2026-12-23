@@ -134,8 +134,7 @@ class Sequences:
             for entry in pending:
                 entry.settle()
         self.unread = mode, entries, pending, notes, results
-        if not once or not callable(results):
-            self.finish()
+        self.finish(last=bool(notes) or not callable(results))
 
     def tend(self, after, notes):
         try:
@@ -175,8 +174,8 @@ class Sequences:
             self.tell([word for entry in entries for word in entry.words()] + self.tend(True, notes))
         return True
 
-    def finish(self):
-        while self.unread:
+    def finish(self, last=True):
+        while self.unread and (last or any(entry.tokens or entry.draw for entry in self.unread[2])):
             self.look() or time.sleep(PAUSE)
 
 

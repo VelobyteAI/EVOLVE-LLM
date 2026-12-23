@@ -40,7 +40,7 @@ The end of the stream means close. The child answers in the order of the steps. 
 
 If `forward` returns a function, two calls overlap: `serve.py` launches the next batch while the one before is computed, and answers in order. A name becomes `-1` only if it is the whole entry and means the last choice of its own sequence in the call before. For any other name of a choice that is still to come, that call is read first. If an entry fails, those that build on it fail too.
 
-Stores and overlap do not go together yet. A batch with notes waits for the call before it and is finished before the next is taken. So is a batch that needs more than one call, because of `draw` or `budget`.
+Stores and overlap do not go together yet. A batch with notes waits for the call before it and is finished before the next is taken. A batch that needs several calls, because of `draw` or `budget`, also waits for the one before it, but its own last call may overlap with the next batch.
 
 ## Failure
 

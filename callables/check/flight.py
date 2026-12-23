@@ -28,9 +28,9 @@ def plan(limits, seed):
         for sequence in random.sample(range(limits[0]), random.randint(1, limits[0])):
             source = random.choice([sequence, sequence, sequence, random.randrange(limits[0])])
             keep = random.choice([0, before[source], before[source], random.randint(0, before[source])])
-            if keep + 3 > limits[1]:
+            if keep + 12 > limits[1]:
                 keep = 0
-            tokens = [random.randrange(limits[2]) for _ in range(random.randint(1, 3))]
+            tokens = [random.randrange(limits[2]) for _ in range(random.choice([1, 1, 2, 3, 12]))]
             chosen = keep and random.random() < 0.5
             batch.append((sequence, source, keep, tokens, chosen))
             sizes[sequence] = keep + len(tokens)
