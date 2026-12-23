@@ -1,1 +1,85 @@
 #![targets("x86_64-linux")]
+#![never_panics]
+
+use component::{Act, Component, Either, Event};
+use joint::join_open;
+use packing::Channel;
+use serving::Handle;
+
+pub type Port = Either<Handle, Channel>;
+pub type Near = Either<Either<Channel, Channel>, Channel>;
+type Inner = Either<Either<Channel, Channel>, Handle>;
+
+#[derive(Drop)]
+struct Behind<J> {
+    joined: J,
+}
+
+#[total]
+fn port_in(port: Port) -> Inner
+    ensures { result ≡ specs.port_in port }
+{
+    match port {
+        Either::Left(place) => if place == 0 { Either::Left(Either::Left(())) } else { Either::Right(place - 1) },
+        Either::Right(channel) => Either::Left(Either::Right(channel)),
+    }
+}
+
+#[total]
+fn port_out(port: Inner) -> Port
+    ensures { result ≡ specs.port_out port }
+{
+    match port {
+        Either::Left(Either::Left(_)) => Either::Left(0),
+        Either::Left(Either::Right(channel)) => Either::Right(channel),
+        Either::Right(place) => if place < 4294967295 { Either::Left(place + 1) } else { Either::Left(0) },
+    }
+}
+
+#[total]
+fn event_in(event: Event<Port>) -> Event<Inner>
+    ensures { result ≡ specs.event_at specs.port_in event }
+{
+    match event {
+        Event::Heard(port, message) => Event::Heard(port_in(port), message),
+        Event::Ended(port) => Event::Ended(port_in(port)),
+        Event::Idle(time) => Event::Idle(time),
+    }
+}
+
+#[total]
+fn acts_out(acts: Vec<Act<Inner>>) -> Vec<Act<Port>>
+    ensures { result ≡ specs.rename specs.port_out acts }
+{
+    let mut out = Vec::new();
+    for act in acts {
+        match act {
+            Act::Say(port, message) => out.push(Act::Say(port_out(port), message)),
+            Act::Finish(port) => out.push(Act::Finish(port_out(port))),
+        }
+    }
+    out
+}
+
+impl<level l, J: Component<l, Inner>> Component<l, Port> for Behind<J>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.turned (J-Component.meaning it.joined) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        let acts = self.joined.step(event_in(event));
+        acts_out(acts)
+    }
+}
+
+#[total]
+pub fn behind_open<level l, N: Component<l, Near> + Drop<l>, F: Component<l, Port> + Drop<l>>(near: N, far: F) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.behind (N-Component.meaning near) (F-Component.meaning far) }
+{
+    Behind { joined: join_open(near, far) }
+}
