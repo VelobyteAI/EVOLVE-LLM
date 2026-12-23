@@ -10,13 +10,15 @@ clients ── connect ── the selected engine ── connect ── calling 
 | --- | --- |
 | [`problem`](problem) | What is asked for: any component that always serves |
 | [`log`](log) | Which one was chosen |
+| [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted. The worker is built for this one. |
 | [`build`](build), [`link`](link) | Realizing the selection, and linking it with the connector and the callable's host |
+| [`prove`](prove) | Proving the connector, the provider and the worker around a realized engine, without a tokenizer. The workflow for `try/` branches runs it, with [a sample profile](profile/sample.json). |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
 | [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
 
 ## What is proved
 
-At every system call, the worker's log is explained by a run of some component that `Always_serves` the dialect it opened, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
+At every system call, the worker's log is explained by a run of some component that [`Always_serves`](../../library/engine/contract/specs/Halves.antt) the dialect it opened and the ground it describes, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
 
 The component may be a different one at each moment, as far as the claim says. For a finite run that makes no difference: [`grown`](../connect/specs/Growing.antt) shows that what explains the run's last moment explains every earlier one. That every client gets an end [is not stated for the selected engine](../connect/OPEN.md#an-endless-run-of-a-selected-engine).
 
