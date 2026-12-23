@@ -1,0 +1,112 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.json.specs.Escape use Parsed, escape, expected
+from Rattle.json.specs.Quoted use escaped-length, quoted, recognized
+from Rattle.json.specs.Values use StringPrefix, StringToken
+from Rattle.json.specs.Values.StringPrefix use escaped, opened, raw
+from Rattle.json.specs.Whole use alone, read_whole, whole_text
+from Rattle.strings.specs.Decode use Bytes
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+test : (x k : ℕ) → (x ≡ k) ⊎ ¬ (x ≡ k)
+test x k =
+    let split : (x < k) ⊎ (x ≡ k) ⊎ (k < x) = omega in
+    elim split [
+      | inl less ↦ inr (λ e. absurd (omega only (less, e)))
+      | inr (inl same) ↦ inl same
+      | inr (inr more) ↦ inr (λ e. absurd (omega only (more, e)))
+    ]
+
+abbrev Token : Bytes → Type 0
+Token input = (rest : Bytes) × (result : Option Bytes) × StringToken input rest result
+
+from_here : (n : ℕ) (input xs out : Bytes) → length xs ≤ n → StringPrefix input xs out → Token input
+from_here _ input [] out _ before = ([], none, inr ([], out, before, tt))
+from_here zero _ (_ ∷ _) _ few _ = absurd (omega only few)
+from_here (suc n) input (b ∷ ys) out few before =
+    let small : (b < 32) ⊎ (32 ≤ b) = omega in
+    elim small [
+      | inl low ↦ ([], none, inr (b ∷ ys, out, before, inl low))
+      | inr fine ↦ elim (test b 34) [
+          | inl quote ↦ closes quote (is_utf8 out) refl
+          | inr no_quote ↦ elim (test b 92) [
+              | inl slash ↦ escapes (λ rest more short next. from_here n input rest more short next) slash (escape ys) refl
+              | inr no_slash ↦ from_here n input ys (out ++ [ b ]) (omega only few) (raw {b = b} {xs = ys} {out = out} before fine no_quote no_slash)
+            ]
+        ]
+    ]
+  where
+    closes : b ≡ 34 → (c : Bool) → is_utf8 out ≡ c → Token input
+    closes quote true ok = (ys, some out, (subst (λ x. StringPrefix input (x ∷ ys) out) quote before, test_out out ok))
+    closes quote false bad = ([], none, inr (b ∷ ys, out, before, inr (inr (quote, λ ok. absurd (cc only (test_in ok, bad))))))
+
+    escapes : ((rest more : Bytes) → length rest ≤ n → StringPrefix input rest more → Token input) → b ≡ 92 → (r : Option (ℕ × Bytes)) → escape ys ≡ r → Token input
+    escapes _ slash none bad = ([], none, inr (b ∷ ys, out, before, inr (inl (slash, bad))))
+    escapes again slash (some (c, rest)) read =
+        let shorter = rw read at (escaped-length ys) in
+        again rest _ (omega only (few, shorter)) (escaped {c = c} {xs = ys} {rest = rest} {out = out} (subst (λ x. StringPrefix input (x ∷ ys) out) slash before) read)
+
+token_of : (input : Bytes) → Token input
+token_of input = go (expected 34 input) refl
+  where
+    go : (r : Option (Unit {0} × Bytes)) → expected 34 input ≡ r → Token input
+    go none is = ([], none, inl is)
+    go (some (tt, rest)) is = from_here (length rest) input rest [] omega (opened {rest = rest} is)
+
+pub whole_token : (v text : Bytes) → whole_text v ≡ some text → StringToken v [] (some text)
+whole_token v text is = let t = token_of v in go t.0 t.1 t.2 (recognized v t.0 t.1 t.2)
+  where
+    ends : (rest found : Bytes) → StringToken v rest (some found) → cond (eqb (length rest) 0) (some found) none ≡ some text → StringToken v [] (some text)
+    ends [] found token same = let e : found ≡ text = cc only same in subst (λ t. StringToken v [] (some t)) e token
+    ends (_ ∷ _) _ _ wrong = absurd (cc only wrong)
+
+    go : (rest : Bytes) (result : Option Bytes) → StringToken v rest result → Parsed (quoted v) rest result → StringToken v [] (some text)
+    go rest none _ read = absurd (cc only (ap alone read, is))
+    go rest (some found) token read = ends rest found token (sym (ap alone read) ∙ is)
+
+pub token_whole : (v text : Bytes) → StringToken v [] (some text) → whole_text v ≡ some text
+token_whole v text token = ap alone (read_whole v [] (some text) token)
+
+begins : (input rest out : Bytes) → StringPrefix input rest out → (more : Bytes) × (input ≡ 34 ∷ more)
+begins [] _ _ (opened is) = absurd (cc only is)
+begins (x ∷ more) _ _ (opened is) = (more, go (eqb 34 x) refl is)
+  where
+    go : (c : Bool) → eqb 34 x ≡ c → cond c (some (tt, more)) none ≡ some (tt, _) → x ∷ more ≡ 34 ∷ more
+    go true same _ = let e : x ≡ 34 = grind only same in ap (λ y. y ∷ more) e
+    go false _ wrong = absurd (cc only wrong)
+begins input _ _ (raw {b} {xs} {out} before _ _ _) = begins input (b ∷ xs) out before
+begins input _ _ (escaped {c} {xs} {rest} {out} before _) = begins input (92 ∷ xs) out before
+
+pub token_begins : (v text : Bytes) → StringToken v [] (some text) → (more : Bytes) × (v ≡ 34 ∷ more)
+token_begins v text token = begins v (34 ∷ []) text token.0
+
+abbrev plain : ℕ → Bool
+plain b = leb 32 b && (not (eqb b 34) && not (eqb b 92))
+
+abbrev all_plain : Bytes → Bool
+all_plain [] = true
+all_plain (b ∷ rest) = plain b && all_plain rest
+
+goes_on : (input text rest out : Bytes) → all_plain text ≡ true → StringPrefix input (text ++ rest) out → StringPrefix input rest (out ++ text)
+goes_on input [] rest out _ before = subst (StringPrefix input rest) (sym (append-nil out)) before
+goes_on input (b ∷ text) rest out ok before =
+    let one : 32 ≤ b = grind only ok in
+    let two : ¬ (b ≡ 34) = grind only ok in
+    let three : ¬ (b ≡ 92) = grind only ok in
+    let later : all_plain text ≡ true = grind only ok in
+    subst (StringPrefix input rest) (append_assoc out [ b ] text)
+        (goes_on input text rest (out ++ [ b ]) later (raw {b = b} {xs = text ++ rest} {out = out} before one two three))
+
+abbrev pub Readable : Bytes → Type 0
+Readable why = (text : Bytes) × StringToken (34 ∷ (why ++ (34 ∷ []))) [] (some text)
+
+pub readable : (why : Bytes) → all_plain why ≡ true → is_utf8 why ≡ true → Readable why
+readable why ok text = (why, (goes_on (34 ∷ (why ++ (34 ∷ []))) why (34 ∷ []) [] ok (opened {rest = why ++ (34 ∷ [])} refl), test_out why text))
