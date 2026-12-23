@@ -9,12 +9,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { patience = 10000, nothing = 0, answered = 1, over = 2 };
+enum { patience = 10000, nothing = 0, answered = 1, over = 2, names = 1 << 16 };
 
 static struct port {
     pid_t pid;
     uint32_t trusted;
     struct channel channel;
+    struct store refused;
+    uint8_t unknown[names];
 } *port;
 
 static uint32_t ports;
@@ -122,6 +124,8 @@ static void stop(uint32_t i, int grace) {
     if (port[i].pid <= 0) return;
     close(port[i].channel.line);
     channel_close(&port[i].channel);
+    free(port[i].refused.data);
+    memset(&port[i].refused, 0, sizeof port[i].refused);
     int watch = grace ? (int)syscall(SYS_pidfd_open, port[i].pid, 0) : -1;
     if (watch >= 0) {
         struct pollfd event = {watch, POLLIN, 0};
@@ -191,8 +195,30 @@ failed:
     return 1;
 }
 
+static int lawful(uint32_t to, const uint32_t *work, size_t words) {
+    uint8_t *unknown = port[to].unknown;
+    int fine = words > 3 && words <= longest && work[2] <= widest;
+    if (!fine)
+        fprintf(stderr, "callable %u: a message of %zu words that wants %u answers is refused, so its requests fail; at most %d and %d are allowed\n",
+                to, words, words > 2 ? work[2] : 0, longest, widest);
+    const uint32_t *end = work + words, *batch = words > 3 ? work + 3 : end;
+    size_t size;
+    for (const uint32_t *entry = batch; (size = entry_words(entry, (size_t)(end - entry))); entry += size)
+        if (entry[2] && entry[1] < names && unknown[entry[1]]) fine = 0;
+    for (const uint32_t *entry = batch; (size = entry_words(entry, (size_t)(end - entry))); entry += size)
+        if (entry[0] < names) unknown[entry[0]] = !fine;
+    return fine;
+}
+
 uint32_t llm_submit(uint32_t to, const uint32_t *work, size_t words) {
-    if (to >= ports || port[to].pid <= 0 || words > 3 + widest) return 1;
+    if (to >= ports || port[to].pid <= 0 || !words) return 1;
+    if (!lawful(to, work, words)) {
+        uint8_t *ticket = store_room(&port[to].refused, sizeof *work);
+        if (!ticket) return 1;
+        memcpy(ticket, work, sizeof *work);
+        port[to].refused.size += sizeof *work;
+        return 0;
+    }
     uint32_t size = (uint32_t)words;
     channel_put(&port[to].channel, &size, 1);
     channel_put(&port[to].channel, work, words);
@@ -208,6 +234,13 @@ uint32_t llm_collect(uint32_t *head, size_t heads, uint32_t *answers, size_t roo
         if (port[i].pid <= 0) continue;
         channel_move(c);
         head[0] = i;
+        if (port[i].refused.size) {
+            memcpy(head + 1, port[i].refused.data, sizeof *head);
+            store_drop(&port[i].refused, sizeof *head);
+            head[2] = CALLABLE_FAILED;
+            head[3] = 0;
+            return answered;
+        }
         int full = channel_has(c, 3);
         if (full) channel_peek(c, frame, 3);
         if (full && frame[2] <= room && channel_has(c, 3 + (size_t)frame[2])) {
@@ -216,6 +249,7 @@ uint32_t llm_collect(uint32_t *head, size_t heads, uint32_t *answers, size_t roo
             return answered;
         }
         if (c->closed || (full && frame[2] > room)) {
+            if (full && frame[2] > room) fprintf(stderr, "callable %u is given up: it handed back %u words where at most %zu fit\n", i, frame[2], room);
             stop((int)i, 0);
             return over;
         }

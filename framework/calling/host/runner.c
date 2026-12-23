@@ -1,5 +1,4 @@
 #include "runner.h"
-#include "callable.h"
 #include <dlfcn.h>
 #include <poll.h>
 #include <stdio.h>
@@ -8,7 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { header = 6, took = 3, tell = 4 };
+enum { took = 3, tell = 4 };
 
 static struct {
     uint32_t (*open)(const uint8_t *, size_t, const uint32_t *, size_t, uint32_t *, size_t);
@@ -21,7 +20,7 @@ static struct {
 } callable;
 
 static int line;
-static uint32_t work[3 + widest], answers[3 + widest + 2];
+static uint32_t work[longest], answers[3 + widest + 2];
 
 static struct call {
     uint32_t ticket, wanted, tells;
@@ -93,10 +92,7 @@ static uint32_t tells(const uint32_t *more, size_t words, size_t entries) {
 static size_t noticed(size_t words) {
     const uint32_t *batch = work + 3;
     size_t at = 0, entries = 0;
-    while (words - at >= header && batch[at] != UINT32_MAX && batch[at + 3] <= words - at - header) {
-        at += header + (size_t)batch[at + 3];
-        ++entries;
-    }
+    for (size_t size; (size = entry_words(batch + at, words - at)); at += size) ++entries;
     int marked = at < words && batch[at] == UINT32_MAX;
     if (flying == seats) {
         struct call *more = realloc(calls, (2 * seats + 8) * sizeof *calls);
@@ -111,11 +107,9 @@ static size_t noticed(size_t words) {
 static size_t question(void) {
     uint32_t size;
     get(&size, sizeof size);
-    if (size < 1 || size > 3 + widest) end(1);
+    if (size <= 3 || size > longest) end(1);
     get(work, 4 * (size_t)size);
-    if (size > 3 && work[2] <= widest) return noticed(size - 3);
-    answer(work[0], CALLABLE_FAILED, 0);
-    return 0;
+    return noticed(size - 3);
 }
 
 static void one_at_a_time(void) {

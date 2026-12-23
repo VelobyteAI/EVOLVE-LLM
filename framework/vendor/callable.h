@@ -9,6 +9,7 @@ extern "C" {
 #define CALLABLE_FAILED UINT32_MAX
 #define CALLABLE_ANSWER 1u
 #define CALLABLE_LATER 0x80000000u
+#define CALLABLE_WORDS ((1u << 20) + 6 * 65536u + 1 + (1u << 20))
 
 uint32_t callable_open(const uint8_t *config, size_t config_bytes, const uint32_t *limits, size_t limit_count,
                        uint32_t *offers, size_t offer_count);

@@ -12,7 +12,7 @@ enum { header = 6, most = 64, longest = 256, widest = 1 << 20 };
 
 static uint32_t limit[4], held[most][longest], known[most][longest + 1], sizes[most];
 static uint32_t old_held[most][longest], old_known[most][longest + 1], old_sizes[most];
-static uint32_t batch[widest], reply[widest];
+static uint32_t batch[CALLABLE_WORDS], reply[widest];
 static const char *fault;
 static uint32_t when, calls;
 static int life;
@@ -152,7 +152,7 @@ int main(int count, char **args) {
     for (uint32_t call = 1;; ++call) {
         uint32_t head[2];
         get(head, sizeof head);
-        if (head[1] > widest) return 1;
+        if (head[1] > CALLABLE_WORDS) return 1;
         get(batch, 4 * (size_t)head[1]);
         int now = !lives && call == when && (life == 1 || is("always"));
         if (now && !is("half") && !is("after")) die(is("killed") ? SIGKILL : 0);

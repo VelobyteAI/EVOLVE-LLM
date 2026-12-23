@@ -8,7 +8,7 @@
 | `expiring_hosts` | The same for the gate that gives up waiting questions |
 | `gated_hosts_bare`, `expiring_hosts_bare` | Both for `Plain_hosts`, where the menu is empty |
 
-**The veils have to leave a refusal alone.** A gate writes the bare error 429 itself, so the rule may promise nothing else: `Leaves_answers` says that the veils turn the page of an answer into that answer. `outward_leaves` proves it for HTTP. `stack_leaves` proves it for veils behind HTTP that don't change such a page (`Keeps_pages`).
+**The veils have to leave a refusal alone.** A gate writes the bare error 429 itself, so the rule may promise nothing else: `Leaves_answers` says that the veils turn the page of an error into that error. `outward_leaves` proves it for HTTP. `stack_leaves` proves it for veils behind HTTP that don't change such a page (`Keeps_pages`). Both speak only of the server's own errors, `failure n`: a veil that hides reasoning may change a page with other bytes.
 
 **A door can't refuse too early.** The gate asks it only while at least as many questions are being answered as there are seats. The proof names those clients, which is what the promise asks for.
 
