@@ -1,0 +1,101 @@
+from Rattle.contract.types use Ground, Store
+from Rattle.law.specs.Callable use Bytes
+from Rattle.multi_stores.types use Tier
+from Rattle.scoring.specs use Score, Stored, Keeps, at
+from Rattle.shelved.types use Job, Line, Part, Shelf
+from Rattle.shelved.specs.Following use arriving, leaving, moved, parts, sures, texts
+from Rattle.shelved.specs.Keeping use offered
+from Rattle.shelved.specs.Shelving use Plan, Plans, finds, tick
+from Rattle.storing.specs.Keeping use Keeper, advance, answer
+from Rattle.storing.specs.Keeping use Keeps as Keeps_texts
+from Rattle.two_stores.specs.Handing use keep_all, kept_all
+from Rattle.two_stores.specs.Keeping use ticked
+from Prim.Native.Nat use ℕ
+from native.List use drop, length
+from std.Bool use true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+
+abbrev pub make_tiers : List Store → List Tier
+make_tiers [] = []
+make_tiers (s ∷ ss) = record { store = s.name; room = s.places; shelf = record { places = []; clock = 0 } } ∷ make_tiers ss
+
+mod _ (g : Ground) (plan : Plan) (w : Score Stored) where
+  abbrev pub step_tier : w.State → ℕ → List Part → List Bytes → Tier → List Job → w.State × (Tier × Bytes × List Job)
+  step_tier m port asked news tier carry =
+      cond (offered g port tier.store)
+        (let a = keep_all plan tier.store tier.room w m (ticked tier.shelf, ([], [])) carry in
+         let b = finds tier.store 0 asked news a.1.0 a.1.1.0 in
+         let c = keep_all plan tier.store tier.room w a.0 (b.0, (b.1, a.1.1.1)) (arriving 0 (sures asked news)) in
+         (c.0, (record { store = tier.store; room = tier.room; shelf = c.1.0 }, c.1.1.0, c.1.1.1)))
+        (m, (tier, [], carry))
+
+  abbrev pub run_tiers : w.State → ℕ → List Part → List Bytes → List Tier → List Job → Bytes → w.State × (List Tier × Bytes)
+  run_tiers m _ _ _ [] _ acc = (m, ([], acc))
+  run_tiers m port asked news (t ∷ ts) carry acc =
+      let r = step_tier m port asked news t carry in
+      let rest = run_tiers r.0 port asked news ts r.1.2 (r.1.1 ++ acc) in
+      (rest.0, (r.1.0 ∷ rest.1.0, rest.1.1))
+
+abbrev pub stepped_tier : Ground → Plan → Score Stored → ℕ → List Part → List Bytes → Tier → List Job → Score Stored × (Tier × Bytes × List Job)
+stepped_tier g plan w port asked news tier carry =
+    let z = step_tier g plan w w.first port asked news tier carry in (at w z.0, z.1)
+
+abbrev pub ran_tiers : Ground → Plan → Score Stored → ℕ → List Part → List Bytes → List Tier → List Job → Bytes → Score Stored × (List Tier × Bytes)
+ran_tiers g plan w port asked news tiers carry acc =
+    let z = run_tiers g plan w w.first port asked news tiers carry acc in (at w z.0, z.1)
+
+pub step_tier_off : (g : Ground) (plan : Plan) (w : Score Stored) (port : ℕ) (asked : List Part) (news : List Bytes) (tier : Tier) (carry : List Job) →
+    offered g port tier.store ≡ false → stepped_tier g plan w port asked news tier carry ≡ (w, (tier, [], carry))
+step_tier_off _ _ _ _ _ _ _ _ off = rw off refl
+
+pub step_tier_on : (g : Ground) (plan : Plan) (w w1 w2 : Score Stored) (port : ℕ) (asked : List Part) (news : List Bytes) (tier : Tier) (carry : List Job)
+    (sh1 sh2 sh3 : Shelf) (o1 o2 o3 : Bytes) (l1 l2 : List Job) →
+    offered g port tier.store ≡ true →
+    (w1, (sh1, (o1, l1))) ≡ kept_all plan tier.store tier.room w (ticked tier.shelf, ([], [])) carry →
+    (sh2, o2) ≡ finds tier.store 0 asked news sh1 o1 →
+    (w2, (sh3, (o3, l2))) ≡ kept_all plan tier.store tier.room w1 (sh2, (o2, l1)) (arriving 0 (sures asked news)) →
+    (w2, (record { store = tier.store; room = tier.room; shelf = sh3 }, o3, l2)) ≡ stepped_tier g plan w port asked news tier carry
+step_tier_on g plan w w1 w2 port asked news tier carry sh1 sh2 sh3 o1 o2 o3 l1 l2 on e1 e2 e3 =
+    let a = kept_all plan tier.store tier.room w (ticked tier.shelf, ([], [])) carry in
+    let f = finds tier.store 0 asked news a.1.0 a.1.1.0 in
+    let found : (sh2, o2) ≡ f = e2 ∙ ap (λ z. finds tier.store 0 asked news z.1.0 z.1.1.0) e1 in
+    let last : (w2, (sh3, (o3, l2))) ≡ kept_all plan tier.store tier.room a.0 (f.0, (f.1, a.1.1.1)) (arriving 0 (sures asked news)) =
+        e3 ∙ ap (λ z. kept_all plan tier.store tier.room z.0 (sh2, (o2, z.1.1.1)) (arriving 0 (sures asked news))) e1 ∙
+        ap (λ r. kept_all plan tier.store tier.room a.0 (r.0, (r.1, a.1.1.1)) (arriving 0 (sures asked news))) found in
+    ap (λ z. (z.0, (record { store = tier.store; room = tier.room; shelf = z.1.0 }, z.1.1.0, z.1.1.1))) last ∙ sym (rw on refl)
+
+abbrev pub Memory : Type 0
+Memory = List Line × List Tier
+
+mod _ (g : Ground) (plan : Plan) (w : Score Stored) where
+  abbrev pub State : Type 0
+  State = w.State × Memory
+
+  abbrev pub noting : State → ℕ → Bytes → State × Bytes
+  noting s port ws =
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.1.0 port asked in
+      let going = leaving s.1.0 port asked news in
+      let r = run_tiers g plan w s.0 port asked news s.1.1 going [] in
+      ((r.0, (moved s.1.0 port asked news, r.1.0)), r.1.1)
+
+  abbrev pub keeping : Memory → Keeper
+  keeping s = record { State = State; first = (w.first, s); hears = λ z _ _. z; notes = noting }
+
+pub noted_all : (g : Ground) (plan : Plan) (w w2 : Score Stored) (s : Memory) (port : ℕ) (ws : Bytes) (ts2 : List Tier) (out : Bytes) →
+    let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+    let news = texts s.0 port asked in
+    (w2, (ts2, out)) ≡ ran_tiers g plan w port asked news s.1 (leaving s.0 port asked news) [] →
+    (keeping g plan w2 (moved s.0 port asked news, ts2) ≡ advance (keeping g plan w s) port ws) ×
+    (out ≡ answer (keeping g plan w s) port ws)
+noted_all g plan w w2 s port ws ts2 out eq =
+    let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+    let news = texts s.0 port asked in
+    (ap (λ z. keeping g plan z.0 (moved s.0 port asked news, z.1.0)) eq, ap (λ z. z.1.1) eq)
+
+abbrev pub multi_stores : Ground → Plan → Score Stored → Keeper
+multi_stores g plan w = keeping g plan w ([], make_tiers g.first.stores)
+
+pub multi_stores_keeps : (g : Ground) (plan : Plan) (w : Score Stored) → Plans plan → Keeps w → Keeps_texts (multi_stores g plan w)
+multi_stores_keeps _ _ _ _ _ = tt
