@@ -1,6 +1,6 @@
 # vLLM
 
-**[model.py](model.py) has been verified on vLLM 0.34.0 (`Qwen/Qwen3-0.6B`, `bfloat16`, RTX 3080 Ti, `gpu_memory_utilization: 0.28`, ~3.26 GiB VRAM).** It uses internal interfaces, which change between versions. Run the [checker](../check/README.md) on your node before you serve with it. On `Qwen3-0.6B` `bfloat16` (`5` sequences of `64` tokens, `--allow 50`), all 13 checks passed (`forks` 0/400, `draws` 0/208, `wants` 0/106, `answered` 0/520, `form` 0/1824, `close` 0/2; `bfloat16` rounding diffs `0.9%–3.1%` across `chunks`/`rollback`/`reuse`/`idle`/`modes`/`batches`).
+**[model.py](model.py) has been verified on vLLM 0.34.0 (`Qwen/Qwen3-0.6B`, `bfloat16`, RTX 3080 Ti, `gpu_memory_utilization: 0.28`, ~3.26 GiB VRAM).** It uses internal interfaces, which change between versions. Run the [checker](../check/README.md) on your node before you serve with it. On `Qwen3-0.6B` `bfloat16` (`5` sequences of `64` tokens, `--allow 50`), all 13 checks passed on both default `FLASH_ATTN` (`forks` 0/400, `draws` 0/208, `wants` 0/106, `answered` 0/520, `form` 0/1824, `close` 0/2) and `TRITON_ATTN` with `cudagraph_mode: "FULL"` (`draws` 0/208, `answered` 0/520, `form` 0/1824, `close` 0/2; `bfloat16` rounding diffs `1–15` across `chunks`/`rollback`/`reuse`/`idle`/`forks`/`wants`/`modes`/`batches`).
 
 ```json
 {"command": ["python3", "callables/process/serve.py", "callables/vllm/model.py"], "model": "deepseek-ai/DeepSeek-V3", "dtype": "auto", "budget": 8192, "engine": {"tensor_parallel_size": 8}}
@@ -8,7 +8,16 @@
 
 `engine` holds any other field of vLLM's `EngineArgs`. `budget` is the most tokens in one forward pass.
 
-For workers that verify `K` drafted guesses per step (for example `K = 4`), pass `speculative_config` and a prefill/mixed graph ceiling in `engine` so uniform `1 + K`-token verification batches hit `FULL` CUDA graphs (and medium prefills or mixed batches stay on piecewise graphs rather than falling back to eager mode):
+For workers that mix undrafted, fixed-draft, and variable-draft batches (such as n-gram drafting where each row guesses `0..K` tokens), `TRITON_ATTN` supports `CUDAGraphMode.FULL` for arbitrary batch shapes (`AttentionCGSupport.ALWAYS`), giving `FULL` CUDA graphs for `q = 1`, `q = 1 + K`, mixed query lengths, and small prefills without needing a fixed `speculative_config`:
+
+```json
+"engine": {
+  "attention_backend": "TRITON_ATTN",
+  "compilation_config": {"cudagraph_mode": "FULL", "max_prefill_cudagraph_capture_tokens": 128}
+}
+```
+
+If using `FLASH_ATTN` on GPUs where it only supports uniform-batch full graphs (such as SM86), pass `speculative_config` for a fixed draft count `K` (for example `K = 4`) and a prefill/mixed graph ceiling so uniform `1 + K`-token verification batches hit `FULL` CUDA graphs (leave `speculative_config` unset for undrafted workers so `1`-token decode keeps `FULL` CUDA graphs):
 
 ```json
 "engine": {
@@ -17,13 +26,11 @@ For workers that verify `K` drafted guesses per step (for example `K = 4`), pass
 }
 ```
 
-Leave `speculative_config` unset for undrafted workers so `1`-token decode keeps `FULL` CUDA graphs (a static `num_speculative_tokens > 0` captures `FULL` decode graphs only for `1 + K` tokens).
-
 ## How it runs
 
 It builds vLLM's `EngineCore`, which loads the model, sizes the cache and compiles, and then never uses its scheduler. Each sequence owns a fixed range of cache blocks, so a kept history stays resident without vLLM's prefix cache, and a fork uses vLLM's own block copies. Sequences whose history matches or rolls back within their resident tokens stay in vLLM's worker state and update incrementally via `CachedRequestData` and staged token writes; fresh starts, fork targets and diverged histories recreate their `NewRequestData`.
 
-A function sent to the workers runs the forward pass and takes the hidden states before vLLM samples. When `num_speculative_tokens` covers a row's extra answers (`1 < want <= len(tokens)`), `forward` passes those trailing tokens in `scheduled_spec_decode_tokens` so vLLM treats uniform extensions as decode-graph eligible and computes `batch.logits_indices` on the GPU. Otherwise, if any row wants more positions than vLLM selected, the function selects the wanted positions from the same hidden states.
+A function sent to the workers runs the forward pass and takes the hidden states before vLLM samples. When every scheduled token in the batch needs a logit (true for decode and drafted verification batches), it slices `state.hidden_states[: total_num_scheduled_tokens]` directly without building index tensors or copying hidden states; otherwise it reuses GPU `batch.logits_indices` when `scheduled_spec_decode_tokens` covers each row's extra answers or selects the wanted positions from the same hidden states. Non-finite checks and argmax indices are transferred in a single fused device-to-host pass.
 
 | Mode | vLLM's choice |
 | --- | --- |
