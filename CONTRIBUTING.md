@@ -39,7 +39,7 @@ SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/buil
 
 The replies have to have the same digest as those of the present selection.
 
-With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and realizes the present selection. It merges nothing.
+With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and realizes the present selection. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. Its last line names the commit of `main`. It merges nothing.
 
 ### Show that a new statement can be met
 

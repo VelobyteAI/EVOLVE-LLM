@@ -1,0 +1,222 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Guesser;
+use guessed::Question;
+
+#[total]
+fn cap_num(v: usize) -> u64
+    ensures { result ≡ specs.cap_num v }
+    ensures bound { result ≤ 1048576 }
+{
+    if v < 1048576 { v as u64 } else { 1048576 }
+}
+
+#[total]
+fn add_cap(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.add_cap a b }
+    ensures bound { result ≤ 1048576 }
+{
+    let ca = if a < 1048576 { a } else { 1048576 };
+    let cb = if b < 1048576 { b } else { 1048576 };
+    let s = ca + cb;
+    if s < 1048576 { s } else { 1048576 }
+}
+
+#[total]
+fn sum_tried(waiting: &[Question]) -> u64
+    ensures { result ≡ specs.sum_tried 0 waiting.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let mut acc: u64 = 0;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        acc = add_cap(acc, cap_num(rest[0].tried));
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn sum_right(waiting: &[Question]) -> u64
+    ensures { result ≡ specs.sum_right 0 waiting.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let mut acc: u64 = 0;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        acc = add_cap(acc, cap_num(rest[0].right));
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn next_ewma(alpha: u64, prev: u64, waiting: &[Question]) -> u64
+    requires { (alpha ≤ 100) × (prev ≤ 100) }
+    ensures { result ≡ specs.next_ewma alpha prev waiting.now }
+    ensures bound { result ≤ 100 }
+{
+    let tried = sum_tried(waiting);
+    if tried == 0 {
+        return prev;
+    }
+    let right = sum_right(waiting);
+    let r = if right < tried { right } else { tried };
+    let sample_raw = (r * 100) / tried;
+    let sample = if sample_raw <= 100 { sample_raw } else { 100 };
+    let raw = (prev * alpha + sample * (100 - alpha)) / 100;
+    if raw <= 100 { raw } else { 100 }
+}
+
+#[total]
+fn eff_budget(min_b: usize, max_b: usize, ewma: u64) -> usize
+    requires { (1 ≤ min_b) × (min_b ≤ 65535) × (1 ≤ max_b) × (max_b ≤ 65535) × (ewma ≤ 100) }
+    ensures { result ≡ specs.eff_budget min_b max_b ewma }
+    ensures bound { result ≤ 65535 }
+{
+    if max_b <= min_b {
+        min_b
+    } else {
+        let span = (max_b - min_b) as u64;
+        let v = min_b + ((span * ewma) / 100) as usize;
+        if v <= 65535 { v } else { 65535 }
+    }
+}
+
+#[total]
+fn weight_of(min_rate: u64, probe_w: u64, trial: usize, q: &Question) -> u64
+    requires { (min_rate ≤ 100) × (probe_w ≤ 100) }
+    ensures { result ≡ specs.weight_of min_rate probe_w trial q.now }
+    ensures bound { result ≤ 100 }
+{
+    if q.tried == 0 || q.tried < trial {
+        return probe_w;
+    }
+    let tried = cap_num(q.tried);
+    let right = cap_num(q.right);
+    let r = if right < tried { right } else { tried };
+    let raw = (r * 100) / tried;
+    let rate = if raw <= 100 { raw } else { 100 };
+    if rate < min_rate {
+        0
+    } else if rate == 0 {
+        1
+    } else {
+        rate
+    }
+}
+
+#[total]
+fn sum_weights(min_rate: u64, probe_w: u64, trial: usize, waiting: &[Question], guesses: &[Vec<u32>]) -> u64
+    requires { (min_rate ≤ 100) × (probe_w ≤ 100) }
+    ensures { result ≡ specs.sum_weights min_rate probe_w trial 0 waiting.now guesses.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let mut acc: u64 = 0;
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return acc; }
+        if !left[0].is_empty() {
+            acc = add_cap(acc, weight_of(min_rate, probe_w, trial, &rest[0]));
+        }
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    acc
+}
+
+#[total]
+fn take_prefix(words: &[u32], limit: usize) -> Vec<u32>
+    ensures { result ≡ specs.take_prefix words.now limit }
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    let mut left = limit;
+    while !rest.is_empty() && left > 0 {
+        out.push(rest[0]);
+        rest = &rest[1..];
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn alloc_prop(budget: usize, total_w: u64, min_rate: u64, probe_w: u64, trial: usize, waiting: &[Question], guesses: &[Vec<u32>]) -> Vec<Vec<u32>>
+    requires { (budget ≤ 65535) × (min_rate ≤ 100) × (probe_w ≤ 100) }
+    ensures { result ≡ specs.alloc_prop budget budget total_w min_rate probe_w trial waiting.now guesses.now }
+{
+    let mut out = Vec::new();
+    let mut rem = budget;
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return out; }
+        let g = &left[0];
+        let w = if g.is_empty() { 0 } else { weight_of(min_rate, probe_w, trial, &rest[0]) };
+        if w > 0 && rem > 0 && total_w > 0 {
+            let share = (((budget as u64) * w) / total_w) as usize;
+            let want = if share == 0 { 1 } else { share };
+            let cap_g = if want <= g.len() { want } else { g.len() };
+            let take = if cap_g <= rem { cap_g } else { rem };
+            rem -= take;
+            out.push(take_prefix(g, take));
+        } else {
+            out.push(Vec::new());
+        }
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct GainEwma<G> {
+    min_b: usize,
+    max_b: usize,
+    alpha: u64,
+    min_rate: u64,
+    probe_w: u64,
+    trial: usize,
+    ewma: u64,
+    guesser: G,
+    ghost small: { (ewma ≤ 100) × specs.MinBudget min_b × specs.MaxBudget max_b × specs.AlphaPct alpha × specs.MinRatePct min_rate × specs.ProbeWeight probe_w × specs.Trial trial },
+}
+
+impl<level l, G: Guesser<l>> Guesser<l> for GainEwma<G>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.gain_ewma_from it.min_b it.max_b it.alpha it.min_rate it.probe_w it.trial it.ewma (G-Guesser.meaning it.guesser) };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let guesses = self.guesser.guess(slots, waiting, most);
+        let ne = next_ewma(self.alpha, self.ewma, waiting);
+        self.ewma = ne;
+        let b = eff_budget(self.min_b, self.max_b, ne);
+        let tw = sum_weights(self.min_rate, self.probe_w, self.trial, waiting, &guesses);
+        alloc_prop(b, tw, self.min_rate, self.probe_w, self.trial, waiting, &guesses)
+    }
+}
+
+#[total]
+pub fn gain_ewma_open<level l, G: Guesser<l> + Drop<l>>(min_b: u64, max_b: u64, alpha: u64, mr: u64, pw: u64, tr: u64, guesser: G) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MinBudget min_b × specs.MaxBudget max_b × specs.AlphaPct alpha × specs.MinRatePct mr × specs.ProbeWeight pw × specs.Trial tr }
+    ensures { result-Guesser.meaning result ≡ specs.gain_ewma min_b max_b alpha mr pw tr (G-Guesser.meaning guesser) }
+{
+    GainEwma {
+        min_b: min_b as usize,
+        max_b: max_b as usize,
+        alpha,
+        min_rate: mr,
+        probe_w: pw,
+        trial: tr as usize,
+        ewma: 50,
+        guesser,
+    }
+}
