@@ -1,0 +1,110 @@
+pub from Rattle.two_calls.types use Lane, Lanes
+from Rattle.two_calls.specs.Seats use owned, placed, mask_from, masked, busy_from
+from Rattle.advised.specs.Advising use Advice
+from Rattle.advised.specs.Walking use walk
+from Rattle.coalesce_skip.specs.Hands use Track, Question, Skip_acc, Port, Acts, air_of, queue_flight, release_flight, flight_advance, apply_slots, update_slots, batch_tells, without, sensible, voices
+from Rattle.site.specs.Layout use wire, ticket
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Event
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended
+from Rattle.law.specs.Packed use unpack
+from Rattle.law.specs.Work use Verdict
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from native.Bool use eqb, ltb
+from native.List use length, replicate
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from Rattle.packing.types use Limits
+
+abbrev pub Tell : Type 0
+Tell = List Bytes → List Question → List Advice
+
+abbrev pub number : Bool → ℕ
+number false = 0
+number true = 1
+
+abbrev pub turned : Lanes → Lanes
+turned s = record { slots = s.slots; one = s.two; two = s.one; gone = s.gone }
+
+abbrev pub back_round : Lanes × Acts → Lanes × Acts
+back_round z = (turned z.0, z.1)
+
+abbrev pub queue_in : Lane → List Question
+queue_in l = queue_flight l.flight ++ l.waiting
+
+abbrev pub everyone_in : Lanes → List Question
+everyone_in s = queue_in s.two ++ queue_in s.one
+
+abbrev pub let_go_in : ℕ → Lane → Lane
+let_go_in i l = record { flight = release_flight i l.flight; waiting = without i l.waiting }
+
+abbrev pub released_all : ℕ → Lanes → Lanes
+released_all i s = record { slots = s.slots; one = let_go_in i s.one; two = let_go_in i s.two; gone = s.gone }
+
+abbrev pub queued_one : Lanes → Question → Lanes
+queued_one s q = record { slots = s.slots; one = record { flight = s.one.flight; waiting = s.one.waiting ++ [ q ] }; two = s.two; gone = s.gone }
+
+abbrev pub landed : List Track → List Verdict → Lanes → Lanes
+landed fl vs s = record { slots = update_slots s.slots (air_of fl) vs; one = record { flight = []; waiting = flight_advance fl vs ++ s.one.waiting }; two = s.two; gone = s.gone }
+
+abbrev pub nobody : Lane
+nobody = record { flight = []; waiting = [] }
+
+abbrev pub all_gone : Lanes → Lanes × Acts
+all_gone s = (record { slots = s.slots; one = nobody; two = nobody; gone = true }, [ finish (inr tt) ])
+
+abbrev pub at_start : ℕ → Lanes
+at_start n = record { slots = replicate n []; one = nobody; two = nobody; gone = false }
+
+abbrev pub load : Lane → ℕ
+load l = length l.flight + length l.waiting
+
+abbrev pub goes_second : ℕ → Lanes → Bool
+goes_second half s = ltb half (length s.slots) && ltb (load s.two) (load s.one)
+
+mod _ (most half : ℕ) (k : Bool) (tell : Tell) where
+  abbrev pub chosen : Lanes → List Question → Skip_acc
+  chosen s qs = walk (masked s.slots (busy_from s.two.flight 0 s.slots)) most (placed k half (tell (owned k half s.slots) qs)) (mask_from k half 0 s.slots) 0 0 0 false qs
+
+  abbrev pub started : List Question → Lanes → Lanes × Acts
+  started [] s = (s, [])
+  started (q ∷ qs) s =
+      let r = chosen s (q ∷ qs) in
+      (record { slots = apply_slots s.slots (air_of r.1); one = record { flight = r.1; waiting = [] }; two = s.two; gone = s.gone },
+       cond (eqb (length r.1) 0) [] [ say (inl 0) (wire (number k) 0 r.0) ])
+
+  abbrev pub start : Lanes → Lanes × Acts
+  start s = started s.one.waiting s
+
+  abbrev pub unless_busy : List Track → Lanes → Lanes × Acts
+  unless_busy [] s = start s
+  unless_busy (_ ∷ _) s = (s, [])
+
+  abbrev pub asked_one : Question → Lanes → Lanes × Acts
+  asked_one q s = unless_busy s.one.flight (queued_one s q)
+
+  abbrev pub land : List Track → List Verdict → Lanes → Lanes × Acts
+  land [] vs s = (s, [])
+  land (x ∷ xs) vs s = let z = start (landed (x ∷ xs) vs s) in (z.0, batch_tells (air_of (x ∷ xs)) vs ++ z.1)
+
+mod _ (limits : Limits) (most half : ℕ) (tells : Bool → Tell) where
+  abbrev pub asked : Question → Lanes → Lanes × Acts
+  asked q s = cond (goes_second half s) (back_round (asked_one most half true (tells true) q (turned s))) (asked_one most half false (tells false) q s)
+
+  abbrev pub take_letter : Bytes → Lanes → Lanes × Acts
+  take_letter [] s = (s, [])
+  take_letter (i ∷ []) s = (released_all i s, [])
+  take_letter (i ∷ (n ∷ raw)) s = cond (not s.gone && sensible limits raw n) (asked (record { owner = i; text = raw; left = n }) s) (s, [])
+
+  abbrev pub lands : ℕ → Bytes → Lanes → Lanes × Acts
+  lands zero m s = land most half false (tells false) s.one.flight (voices limits m (air_of s.one.flight)) s
+  lands (suc zero) m s = back_round (land most half true (tells true) s.two.flight (voices limits m (air_of s.two.flight)) (turned s))
+  lands (suc (suc _)) m s = (s, [])
+
+  abbrev pub handle : Lanes → Event Port → Lanes × Acts
+  handle s (heard (inr _) m) = take_letter (unpack m) s
+  handle s (heard (inl zero) m) = lands (ticket m) m s
+  handle s (ended (inl zero)) = all_gone s
+  handle s _ = (s, [])
