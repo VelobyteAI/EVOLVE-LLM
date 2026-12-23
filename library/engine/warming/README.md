@@ -21,5 +21,5 @@ Each new largest size is learned from its second call. On a warm engine the piec
 * If the same size is slow more than once, the second time counts.
 * A smaller size that is slow at its first use counts too.
 * A pause later on counts, such as a restart of the model. `timed_cuts` gets over one by itself.
-* It isn't for `paced`, `mem_guarded` or `predicted_guard`: they aren't feeds. They recover within some ten to twenty-five calls.
+* It isn't for `paced`, `mem_guarded` or `predicted_guard`: they aren't feeds. They get over a slow call sooner.
 * It hasn't run with a model yet.
