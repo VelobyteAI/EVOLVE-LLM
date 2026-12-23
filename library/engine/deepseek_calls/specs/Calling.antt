@@ -1,0 +1,219 @@
+from Rattle.bytewise.specs.Reading use Rules
+from Rattle.channels.specs use answer, begins, called, marks
+from Rattle.deepseek_calls.specs.Tags use Tags, block_goes, block_opens, call_goes, kept, key_ends, name_ends, value_ends, white, whole
+from Rattle.deepseek_calls.specs.Values use begins_open, begins_simple, escaped, told_simple
+from Rattle.law.specs.Callable use Bytes
+from Prim.Native.Nat use ℕ, suc
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+
+pub data Place : Type 0 where
+  block : Place
+  call : Place
+  name : Bytes → Place
+  body : Bool → Place
+  key : Bool → Bytes → Place
+
+pub data Mode : Type 0 where
+  aside : Mode
+  text : Bytes → Mode
+  hunts : Place → Bytes → Bool → Tags → Mode
+  names : Bytes → Bytes → Mode
+  keys : Bool → Bytes → Bytes → Mode
+  value : Bytes → Mode
+  scalar : Bytes → Bytes → Tags → Mode
+  streams : Bool → Bytes → Tags → Mode
+
+pub record Caller : Type 0 where
+  pub offered : Bool
+  pub index : ℕ
+  pub told : Bool
+  pub mode : Mode
+
+abbrev pub with_mode : Caller → Mode → Caller
+with_mode s m = record { offered = s.offered; index = s.index; told = s.told; mode = m }
+
+abbrev pub begun : Bool → Caller
+begun offered = record { offered = offered; index = 0; told = false; mode = aside }
+
+abbrev pub lead : Bool → Bytes → Bytes
+lead _ [] = []
+lead told (x ∷ xs) = cond told (answer ∷ (x ∷ xs)) (x ∷ xs)
+
+abbrev pub says : Caller → Bytes → ℕ → Caller × Bytes
+says s held x = (record { offered = s.offered; index = s.index; told = false; mode = text [] }, lead s.told (held ++ (x ∷ [])))
+
+abbrev pub feeds : Caller → Bytes → Caller × Bytes
+feeds s [] = (with_mode s (text (10 ∷ [])), [])
+feeds s (_ ∷ []) = (with_mode s (text (10 ∷ 10 ∷ [])), [])
+feeds s (_ ∷ (_ ∷ _)) = (record { offered = s.offered; index = s.index; told = false; mode = text (10 ∷ 10 ∷ []) }, lead s.told (10 ∷ []))
+
+abbrev pub in_text : Caller → Bytes → ℕ → Caller × Bytes
+in_text s held x =
+    cond (eqb x 10) (feeds s held)
+      (cond (eqb x 60) (with_mode s (hunts block (held ++ (x ∷ [])) false (kept x block_opens)), []) (says s held x))
+
+abbrev pub spills : Caller → Bytes → ℕ → Caller × Bytes
+spills s held x =
+    let r = in_text (record { offered = s.offered; index = s.index; told = false; mode = text [] }) [] x in (r.0, lead s.told held ++ r.1)
+
+abbrev pub ends_call : Caller → Caller
+ends_call s = record { offered = s.offered; index = suc s.index; told = true; mode = s.mode }
+
+abbrev pub gives_up : Caller → Place → Bytes → ℕ → Caller × Bytes
+gives_up s block held x = spills s held x
+gives_up s call held x = spills s held x
+gives_up s (name _) held x = spills s held x
+gives_up s (body _) held x = let r = spills (ends_call s) held x in (r.0, 125 ∷ r.1)
+gives_up s (key _ _) held x = let r = spills (ends_call s) held x in (r.0, 125 ∷ r.1)
+
+abbrev pub comma : Bool → Bytes
+comma true = []
+comma false = 44 ∷ 32 ∷ []
+
+abbrev pub opens_value : ℕ → Mode
+opens_value 0 = streams false [] value_ends
+opens_value (suc _) = value []
+
+abbrev pub opens_with : ℕ → Bytes
+opens_with 0 = 34 ∷ []
+opens_with (suc _) = []
+
+abbrev pub is_empty : Bytes → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+abbrev pub reaches : Caller → Place → Bytes → ℕ → ℕ → Caller × Bytes
+reaches s block held tag x = (with_mode s (hunts call held true block_goes), [])
+reaches s call held 0 x = (with_mode s (names held []), [])
+reaches s call held (suc _) x = cond s.told (with_mode s (text []), []) (says s (cond (is_empty held) [] held) x)
+reaches s (name n) held tag x = (with_mode s (hunts (body true) [] true call_goes), called s.index n ++ (123 ∷ []))
+reaches s (body first) held 0 x = (with_mode s (keys first held []), [])
+reaches s (body first) held (suc _) x = (with_mode (ends_call s) (hunts call [] true block_goes), 125 ∷ [])
+reaches s (key first k) held tag x = (with_mode s (opens_value tag), comma first ++ (34 ∷ (escaped k ++ (34 ∷ 58 ∷ 32 ∷ opens_with tag))))
+
+abbrev pub no_tags : Tags → Bool
+no_tags [] = true
+no_tags (_ ∷ _) = false
+
+abbrev pub may_wait : Place → Bool
+may_wait call = true
+may_wait (body _) = true
+may_wait block = false
+may_wait (name _) = false
+may_wait (key _ _) = false
+
+abbrev pub if_reached : Caller → Place → Bytes → Tags → ℕ → Option ℕ → Caller × Bytes
+if_reached s p held left x (some tag) = reaches s p (held ++ (x ∷ [])) tag x
+if_reached s p held left x none = (with_mode s (hunts p (held ++ (x ∷ [])) false left), [])
+
+abbrev pub ends_white : ℕ → Bytes → Bool
+ends_white n [] = ltb n 16
+ends_white n (x ∷ xs) = ends_white (cond (white x) (suc n) 0) xs
+
+abbrev pub hunting : Caller → Place → Bytes → Bool → Tags → ℕ → Caller × Bytes
+hunting s p held fresh left x =
+    let now = kept x left in
+    cond (no_tags now)
+      (cond ((fresh && may_wait p) && (white x && ends_white 0 held)) (with_mode s (hunts p (held ++ (x ∷ [])) true left), []) (gives_up s p held x))
+      (if_reached s p held now x (whole now))
+
+abbrev pub fits_name : Bytes → ℕ → Bool
+fits_name n x = ltb (length n) 64 && (leb 32 x && (cond (eqb x 60) false true && cond (eqb x 92) false true))
+
+abbrev pub naming : Caller → Bytes → Bytes → ℕ → Caller × Bytes
+naming s held n x =
+    cond (eqb x 34 && cond (is_empty n) false true) (with_mode s (hunts (name n) (held ++ (x ∷ [])) false name_ends), [])
+      (cond (fits_name n x && cond (eqb x 34) false true) (with_mode s (names (held ++ (x ∷ [])) (n ++ (x ∷ []))), []) (gives_up s call held x))
+
+abbrev pub keying : Caller → Bool → Bytes → Bytes → ℕ → Caller × Bytes
+keying s first held k x =
+    cond (eqb x 34 && cond (is_empty k) false true) (with_mode s (hunts (key first k) (held ++ (x ∷ [])) false key_ends), [])
+      (cond (fits_name k x && cond (eqb x 34) false true) (with_mode s (keys first (held ++ (x ∷ [])) (k ++ (x ∷ []))), []) (gives_up s (body first) held x))
+
+abbrev pub written : Bool → Bytes → Bytes
+written true text = text
+written false text = escaped text
+
+abbrev pub after_value : Mode
+after_value = hunts (body false) [] true call_goes
+
+abbrev pub streamed : Bool → Bytes → ℕ → Mode × Bytes
+streamed raw held x =
+    cond (eqb x 60) (streams raw (x ∷ []) (kept x value_ends), written raw held) (streams raw [] value_ends, written raw (held ++ (x ∷ [])))
+
+abbrev pub streaming : Bool → Bytes → Tags → ℕ → Mode × Bytes
+streaming raw held left x =
+    let now = kept x left in
+    cond (no_tags now) (streamed raw held x) (reached (whole now) now)
+  where
+    reached : Option ℕ → Tags → Mode × Bytes
+    reached (some _) _ = (after_value, cond raw [] (34 ∷ []))
+    reached none now = (streams raw (held ++ (x ∷ [])) now, [])
+
+abbrev pub scaled : Bytes → Bytes → ℕ → Mode × Bytes
+scaled v held x =
+    let longer = v ++ (held ++ (x ∷ [])) in
+    cond (eqb x 60) (scalar (v ++ held) (x ∷ []) (kept x value_ends), [])
+      (cond (ltb (length longer) 65) (scalar longer [] value_ends, []) (streams false [] value_ends, 34 ∷ escaped longer))
+
+abbrev pub scaling : Bytes → Bytes → Tags → ℕ → Mode × Bytes
+scaling v held left x =
+    let now = kept x left in
+    cond (no_tags now) (scaled v held x) (reached (whole now) now)
+  where
+    reached : Option ℕ → Tags → Mode × Bytes
+    reached (some _) _ = (after_value, told_simple v)
+    reached none now = (scalar v (held ++ (x ∷ [])) now, [])
+
+abbrev pub valued : Bytes → ℕ → Mode × Bytes
+valued held x =
+    cond (white x && ltb (length held) 16) (value (held ++ (x ∷ [])), [])
+      (cond (begins_simple x) (scalar (held ++ (x ∷ [])) [] value_ends, [])
+        (cond (begins_open x) (streams true [] value_ends, held ++ (x ∷ []))
+          (let r = streamed false held x in (r.0, 34 ∷ r.1))))
+
+abbrev pub moved : Caller → Mode × Bytes → Caller × Bytes
+moved s r = (with_mode s r.0, r.1)
+
+abbrev pub goes_on : Caller → Mode → ℕ → Caller × Bytes
+goes_on s aside x = (s, x ∷ [])
+goes_on s (text held) x = in_text s held x
+goes_on s (hunts p held fresh left) x = hunting s p held fresh left x
+goes_on s (names held n) x = naming s held n x
+goes_on s (keys first held k) x = keying s first held k x
+goes_on s (value held) x = moved s (valued held x)
+goes_on s (scalar v held left) x = moved s (scaling v held left x)
+goes_on s (streams raw held left) x = moved s (streaming raw held left x)
+
+abbrev pub held_place : Bool → Place → Bytes → Bytes
+held_place told block held = lead told held
+held_place told call held = lead told held
+held_place told (name _) held = lead told held
+held_place _ (body _) _ = []
+held_place _ (key _ _) _ = []
+
+abbrev pub held_mode : Bool → Mode → Bytes
+held_mode _ aside = []
+held_mode told (text held) = lead told held
+held_mode told (hunts p held _ _) = held_place told p held
+held_mode told (names held _) = lead told held
+held_mode _ (keys _ _ _) = []
+held_mode _ (value _) = []
+held_mode _ (scalar v _ _) = v
+held_mode _ (streams raw held _) = written raw held
+
+abbrev pub rest : Caller → Bytes
+rest s = held_mode s.told s.mode
+
+abbrev pub step : Caller → ℕ → Caller × Bytes
+step s x =
+    cond (marks x)
+      (record { offered = s.offered; index = s.index; told = false; mode = cond (s.offered && (eqb x answer || eqb x begins)) (text []) aside }, rest s ++ (x ∷ []))
+      (goes_on s s.mode x)
+
+abbrev pub rules : (ℕ → Bytes → Bool) → Rules Caller
+rules offers = record { first = λ id raw. begun (offers id raw); step = step; rest = rest }
