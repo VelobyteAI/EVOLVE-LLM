@@ -1,0 +1,279 @@
+pub from Rattle.async_ahead.types use ProbeData, FrontLeg, AheadLeg, AheadHands
+from Rattle.async_ahead.specs.Place use wire_t
+from Rattle.coalesced.specs.Hands use Port, Acts, common, best_of, lesser, no_used, find_free, pick_slot
+from Rattle.guessed.specs.Hands use Question, sensible
+from Rattle.guessed.specs.Place use Probe, names_later
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Event, Component
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended
+from Rattle.law.specs.Packed use pack, unpack, unpack_four
+from Rattle.site.specs.Layout use ticket
+from Rattle.site.specs.Place use most_words
+from Rattle.packing.types use Limits
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, drop, set, replicate
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub flip_ticket : ℕ → ℕ
+flip_ticket tk = cond (eqb tk 0) 1 0
+
+abbrev pub to_probe : ProbeData → Probe
+to_probe p = record { slot = p.slot; source = p.source; keep = p.keep; draw = 0; rest = p.rest; settings = p.settings }
+
+abbrev pub to_probes : List ProbeData → List Probe
+to_probes [] = []
+to_probes (p ∷ ps) = to_probe p ∷ to_probes ps
+
+abbrev pub all_bare_data : List ProbeData → Bool
+all_bare_data [] = true
+all_bare_data (p ∷ ps) = eqb (length p.settings) 0 && all_bare_data ps
+
+abbrev pub fits_batch : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+fits_batch has_any words_len entry_words ans_len notes_len entry_notes =
+    not has_any || (leb (words_len + entry_words) most_words && ltb ans_len most_words && leb (notes_len + entry_notes) most_words)
+
+abbrev pub FrontAcc : Type 0
+FrontAcc = List Probe × List FrontLeg × ℕ × List Question
+
+abbrev pub pick_step : (limits : Limits) → ℕ → List Bytes → List Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → List Question → FrontAcc
+pick_step _ _ _ _ _ _ _ _ _ _ [] = ([], [], 0, [])
+pick_step limits max_batch slots used turn words_len ans_len notes_len count stopped (q ∷ qs) =
+    cond (stopped || leb max_batch count)
+      (let r = pick_step limits max_batch slots used turn words_len ans_len notes_len count true qs in (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3))
+      (let best = best_of slots q.text 0 (0, 0) in
+       let keep = lesser best.1 (length q.text - 1) in
+       let rest_len = length q.text - keep in
+       let entry_words = 6 + rest_len in
+       let entry_notes = 1 + length q.settings in
+       let chosen = cond (fits_batch (ltb 0 count) words_len entry_words ans_len notes_len entry_notes)
+                      (pick_slot slots used turn best.0 best.1) none in
+       elim chosen [
+         | none ↦
+             let r = pick_step limits max_batch slots used turn words_len ans_len notes_len count true qs in
+             (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3)
+         | some p ↦
+             let probe : Probe = record { slot = p.0; source = best.0; keep = keep; draw = 0; rest = drop keep q.text; settings = q.settings } in
+             let leg : FrontLeg = record { slot = p.0; wanted = true; known = true; dirty = false; buffered = none; question = q } in
+             let r = pick_step limits max_batch slots (set used p.0 true) p.1 (words_len + entry_words) (suc ans_len) (notes_len + entry_notes) (suc count) false qs in
+             (probe ∷ r.0, leg ∷ r.1, cond (eqb (length qs) 0) p.1 r.2, r.3) ])
+
+abbrev pub pick_front : (limits : Limits) → ℕ → List Bytes → ℕ → List Question → FrontAcc
+pick_front limits max_batch slots turn [] = ([], [], turn, [])
+pick_front limits max_batch slots turn (q ∷ qs) = pick_step limits max_batch slots (no_used (length slots)) turn 0 0 0 0 false (q ∷ qs)
+
+abbrev pub apply_front_slots : List Bytes → List FrontLeg → List Bytes
+apply_front_slots slots [] = slots
+apply_front_slots slots (fl ∷ fls) = apply_front_slots (set slots fl.slot fl.question.text) fls
+
+abbrev pub head_careful_front : List FrontLeg → Bool
+head_careful_front [] = false
+head_careful_front (fl ∷ fls) = (fl.wanted && fl.question.careful) || head_careful_front fls
+
+abbrev pub can_ahead : FrontLeg → Bool
+can_ahead fl =
+    fl.known && fl.wanted &&
+    elim fl.buffered [ | none ↦ true | some _ ↦ false ] &&
+    not fl.dirty && not fl.question.careful && leb 2 fl.question.left && ltb (length fl.question.text) names_later
+
+abbrev pub build_ahead : List FrontLeg → List Probe × List AheadLeg
+build_ahead [] = ([], [])
+build_ahead (fl ∷ fls) =
+    let r = build_ahead fls in
+    cond (can_ahead fl)
+      (let pos = length fl.question.text in
+       let p : Probe = record { slot = fl.slot; source = fl.slot; keep = pos; draw = 0; rest = [ names_later + pos ]; settings = fl.question.settings } in
+       let a : AheadLeg = record { slot = fl.slot; pos = pos; owner = fl.question.owner; wanted = true; settings = fl.question.settings } in
+       (p ∷ r.0, a ∷ r.1))
+      r
+
+abbrev pub start_ahead : Bool → AheadHands → AheadHands × Acts
+start_ahead later h =
+    cond (not later || not (eqb (length h.ahead) 0) || eqb (length h.front) 0 || not (eqb (length h.waiting) 0) || h.gone || head_careful_front h.front)
+      (h, [])
+      (let built = build_ahead h.front in
+       cond (eqb (length built.0) 0) (h, [])
+         (record h { ahead = built.1 }, [ say (inl 0) (wire_t (flip_ticket h.ticket) built.0) ]))
+
+abbrev pub start_front : (limits : Limits) → Bool → ℕ → AheadHands → AheadHands × Acts
+start_front limits later max_batch h =
+    cond (not (eqb (length h.front) 0) || eqb (length h.waiting) 0 || h.gone)
+      (h, [])
+      (let r = pick_front limits max_batch h.slots h.turn h.waiting in
+       cond (eqb (length r.0) 0)
+         (record h { turn = r.2; waiting = r.3 }, [])
+         (let h1 : AheadHands = record h { slots = apply_front_slots h.slots r.1; turn = r.2; front = r.1; waiting = r.3 } in
+          let a1 = say (inl 0) (wire_t h.ticket r.0) in
+          let r2 = start_ahead later h1 in
+          (r2.0, a1 ∷ r2.1)))
+
+abbrev pub judge_one : (limits : Limits) → Bool → Bool → Bytes → Option ℕ × Bool × Bytes
+judge_one _ true _ payload = (none, true, payload)
+judge_one _ false true payload = (none, false, payload)
+judge_one _ false false [] = (none, true, [])
+judge_one limits false false (w ∷ rest) =
+    cond (eqb w 4294967295) (none, false, rest)
+      (cond (ltb w limits.vocabulary) (some w, false, rest) (none, true, rest))
+
+abbrev pub land_ahead_loop : (limits : Limits) → Bool → Bool → Bytes → List AheadLeg → List FrontLeg → List FrontLeg
+land_ahead_loop _ _ _ _ _ [] = []
+land_ahead_loop limits short bad payload [] (fl ∷ fls) = fl ∷ land_ahead_loop limits short bad payload [] fls
+land_ahead_loop limits short bad payload (al ∷ als) (fl ∷ fls) =
+    cond (eqb al.slot fl.slot)
+      (let j = judge_one limits short bad payload in
+       let fl2 : FrontLeg = elim j.0 [
+           | some t2 ↦ cond (not j.1 && fl.known) (record fl { buffered = some t2 }) (record fl { buffered = none; dirty = true })
+           | none ↦ record fl { buffered = none; dirty = true } ] in
+       fl2 ∷ land_ahead_loop limits short bad j.2 als fls)
+      (fl ∷ land_ahead_loop limits short bad payload (al ∷ als) fls)
+
+abbrev pub land_ahead : (limits : Limits) → Bytes → AheadHands → AheadHands
+land_ahead limits msg h =
+    let words = unpack_four msg in
+    let short = ltb (length words) 2 in
+    let bad = not short && elim words [ | _ ∷ (st ∷ _) ↦ not (eqb st 0) | _ ↦ false ] in
+    let payload = cond short [] (drop 2 words) in
+    record h { front = land_ahead_loop limits short bad payload h.ahead h.front; ahead = [] }
+
+abbrev pub LandAcc : Type 0
+LandAcc = List Bytes × Acts × List FrontLeg × List Question × List Question
+
+abbrev pub land_front_loop : (limits : Limits) → Bool → Bool → Bytes → List AheadLeg → List Bytes → List FrontLeg → LandAcc
+land_front_loop _ _ _ _ _ slots [] = (slots, [], [], [], [])
+land_front_loop limits short bad payload als slots (fl ∷ fls) =
+    let j = judge_one limits short bad payload in
+    let has_a : Bool = elim als [ | [] ↦ false | al ∷ _ ↦ eqb al.slot fl.slot ] in
+    let al_wanted : Bool = elim als [ | [] ↦ false | al ∷ _ ↦ al.wanted ] in
+    let next_als = cond has_a (drop 1 als) als in
+    cond has_a
+      (cond (not fl.known)
+        (let nf : FrontLeg = record { slot = fl.slot; wanted = false; known = false; dirty = true; buffered = none; question = fl.question } in
+         let r = land_front_loop limits short bad j.2 next_als (set slots fl.slot []) fls in
+         (r.0, r.1, nf ∷ r.2, r.3, r.4))
+        (elim j.0 [
+          | some t1 ↦
+              let tell = cond fl.wanted [ say (inr tt) (pack [ fl.question.owner, t1 ]) ] [] in
+              let next_text = fl.question.text ++ [ t1 ] in
+              let next_left = fl.question.left - 1 in
+              let keep_alive = fl.wanted && al_wanted && ltb 0 next_left in
+              let nf : FrontLeg = cond (ltb 0 next_left)
+                  (record { slot = fl.slot; wanted = keep_alive; known = true; dirty = false; buffered = none;
+                            question = record fl.question { text = next_text; left = next_left; tried = 0; right = 0; careful = false } })
+                  (record { slot = fl.slot; wanted = false; known = false; dirty = true; buffered = none; question = fl.question }) in
+              let r = land_front_loop limits short bad j.2 next_als (set slots fl.slot next_text) fls in
+              (r.0, tell ++ r.1, nf ∷ r.2, r.3, r.4)
+          | none ↦
+              cond j.1
+                (let retry = cond fl.wanted [ record fl.question { tried = 0; right = 0; careful = true } ] [] in
+                 let nf : FrontLeg = record { slot = fl.slot; wanted = false; known = false; dirty = true; buffered = none;
+                     question = record fl.question { tried = 0; right = 0; careful = false } } in
+                 let r = land_front_loop limits short bad j.2 next_als (set slots fl.slot []) fls in
+                 (r.0, r.1, nf ∷ r.2, retry ++ r.3, r.4))
+                (let tell = cond fl.wanted [ say (inr tt) (pack [ fl.question.owner ]) ] [] in
+                 let nf : FrontLeg = record { slot = fl.slot; wanted = false; known = false; dirty = true; buffered = none; question = fl.question } in
+                 let r = land_front_loop limits short bad j.2 next_als (set slots fl.slot []) fls in
+                 (r.0, tell ++ r.1, nf ∷ r.2, r.3, r.4)) ]))
+      (cond (not fl.known)
+        (land_front_loop limits short bad j.2 next_als (set slots fl.slot []) fls)
+        (elim j.0 [
+          | some t1 ↦
+              elim fl.buffered [
+                | some t2 ↦
+                    let tell = cond fl.wanted [ say (inr tt) (pack [ fl.question.owner, t1, t2 ]) ] [] in
+                    let cont = cond (fl.wanted && ltb 2 fl.question.left)
+                        [ record fl.question { text = fl.question.text ++ [ t1, t2 ]; left = fl.question.left - 2; tried = 0; right = 0; careful = false } ] [] in
+                    let r = land_front_loop limits short bad j.2 next_als (set slots fl.slot (fl.question.text ++ [ t1 ])) fls in
+                    (r.0, tell ++ r.1, r.2, r.3, cont ++ r.4)
+                | none ↦
+                    let tell = cond fl.wanted [ say (inr tt) (pack [ fl.question.owner, t1 ]) ] [] in
+                    let sl = cond fl.dirty [] fl.question.text in
+                    let cont = cond (fl.wanted && ltb 1 fl.question.left)
+                        [ record fl.question { text = fl.question.text ++ [ t1 ]; left = fl.question.left - 1; tried = 0; right = 0; careful = false } ] [] in
+                    let r = land_front_loop limits short bad j.2 next_als (set slots fl.slot sl) fls in
+                    (r.0, tell ++ r.1, r.2, r.3, cont ++ r.4) ]
+          | none ↦
+              cond j.1
+                (let retry = cond fl.wanted [ record fl.question { tried = 0; right = 0; careful = true } ] [] in
+                 let r = land_front_loop limits short bad j.2 next_als (set slots fl.slot []) fls in
+                 (r.0, r.1, r.2, retry ++ r.3, r.4))
+                (let tell = cond fl.wanted [ say (inr tt) (pack [ fl.question.owner ]) ] [] in
+                 let r = land_front_loop limits short bad j.2 next_als (set slots fl.slot []) fls in
+                 (r.0, tell ++ r.1, r.2, r.3, r.4)) ]))
+
+abbrev pub land_front : (limits : Limits) → Bool → ℕ → Bytes → AheadHands → AheadHands × Acts
+land_front limits later max_batch msg h =
+    let words = unpack_four msg in
+    let short = ltb (length words) 2 in
+    let bad = not short && elim words [ | _ ∷ (st ∷ _) ↦ not (eqb st 0) | _ ↦ false ] in
+    let payload = cond short [] (drop 2 words) in
+    let r = land_front_loop limits short bad payload h.ahead h.slots h.front in
+    let wait2 = r.3 ++ (r.4 ++ h.waiting) in
+    cond (not (eqb (length r.2) 0))
+      (let h1 : AheadHands = record h { slots = r.0; ticket = flip_ticket h.ticket; front = r.2; ahead = []; waiting = wait2 } in
+       let more = start_ahead later h1 in
+       (more.0, r.1 ++ more.1))
+      (let h1 : AheadHands = record h { slots = r.0; front = []; ahead = []; waiting = wait2 } in
+       let more = start_front limits later max_batch h1 in
+       (more.0, r.1 ++ more.1))
+
+abbrev pub release_front : ℕ → List FrontLeg → List FrontLeg
+release_front _ [] = []
+release_front id (fl ∷ fls) =
+    record fl { wanted = fl.wanted && not (eqb fl.question.owner id) } ∷ release_front id fls
+
+abbrev pub release_als : ℕ → List AheadLeg → List AheadLeg
+release_als _ [] = []
+release_als id (al ∷ als) =
+    record al { wanted = al.wanted && not (eqb al.owner id) } ∷ release_als id als
+
+abbrev pub release_wait : ℕ → List Question → List Question
+release_wait _ [] = []
+release_wait id (q ∷ qs) = cond (eqb q.owner id) (release_wait id qs) (q ∷ release_wait id qs)
+
+abbrev pub release_ahead : ℕ → AheadHands → AheadHands
+release_ahead id h = record h { front = release_front id h.front; ahead = release_als id h.ahead; waiting = release_wait id h.waiting }
+
+abbrev pub take_letter : (limits : Limits) → Bool → ℕ → Bytes → AheadHands → AheadHands × Acts
+take_letter _ _ _ [] h = (h, [])
+take_letter _ _ _ (id ∷ []) h = (release_ahead id h, [])
+take_letter limits later max_batch (id ∷ (n ∷ raw)) h =
+    cond (h.gone || not (sensible limits raw n)) (h, [])
+      (let q : Question = record { owner = id; text = Rattle.contract.specs.Letters.text_in raw; left = n; settings = Rattle.contract.specs.Letters.settings_in raw; tried = 0; right = 0; careful = false } in
+       let h1 : AheadHands = record h { waiting = h.waiting ++ [ q ] } in
+       cond (eqb (length h.front) 0) (start_front limits later max_batch h1) (h1, []))
+
+abbrev pub drop_all : AheadHands → AheadHands × Acts
+drop_all h = (record h { front = []; ahead = []; waiting = []; gone = true }, [ finish (inr tt) ])
+
+abbrev pub handle_ahead : (limits : Limits) → Bool → ℕ → AheadHands → Event Port → AheadHands × Acts
+handle_ahead _ _ _ h (Rattle.law.specs.Component.Event.idle _) = (h, [])
+handle_ahead _ _ _ h (ended (inr _)) = (h, [])
+handle_ahead _ _ _ h (ended (inl k)) = cond (eqb k 0 && not h.gone) (drop_all h) (h, [])
+handle_ahead limits later max_batch h (heard (inr _) bs) = take_letter limits later max_batch (unpack bs) h
+handle_ahead limits later max_batch h (heard (inl k) bs) =
+    cond (not (eqb k 0) || h.gone) (h, [])
+      (let tk = ticket bs in
+       cond (not (eqb (length h.front) 0) && eqb tk h.ticket)
+         (land_front limits later max_batch bs h)
+         (cond (not (eqb (length h.ahead) 0) && eqb tk (flip_ticket h.ticket))
+           (land_ahead limits bs h, [])
+           (h, [])))
+
+abbrev pub active_front : List FrontLeg → List Question
+active_front [] = []
+active_front (fl ∷ fls) = cond fl.wanted [ fl.question ] [] ++ active_front fls
+
+abbrev pub queue_ahead : AheadHands → List Question
+queue_ahead h = active_front h.front ++ h.waiting
+
+abbrev pub ahead_at : (limits : Limits) → Bool → ℕ → AheadHands → Component Port
+ahead_at limits later max_batch h = record { State = AheadHands; first = h; step = handle_ahead limits later max_batch }
+
+abbrev pub ahead_hands : (limits : Limits) → Bool → ℕ → ℕ → Component Port
+ahead_hands limits later max_batch seats =
+    ahead_at limits later max_batch (record { slots = replicate seats []; turn = 0; ticket = 0; front = []; ahead = []; waiting = []; gone = false })
