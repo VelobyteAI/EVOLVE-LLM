@@ -24,6 +24,7 @@ struct Entry {
     Words tokens;
     uint32_t draw = 0;
     uint32_t want = 0;
+    Words settings{};
 
     uint32_t appended() const { return static_cast<uint32_t>(tokens.size()) + draw; }
     uint32_t wanted() const { return want ? want : appended(); }
@@ -41,12 +42,19 @@ struct Check {
     }
 };
 
-Words flat(const std::vector<Entry> &entries) {
+Words flat(const std::vector<Entry> &entries, const Words &notes = {}) {
     Words batch;
     for (auto &e : entries) {
         batch.insert(batch.end(), {e.sequence, e.source, e.keep, static_cast<uint32_t>(e.tokens.size()), e.draw, e.wanted()});
         batch.insert(batch.end(), e.tokens.begin(), e.tokens.end());
     }
+    if (notes.empty() && std::all_of(entries.begin(), entries.end(), [](auto &e) { return e.settings.empty(); })) return batch;
+    batch.push_back(UINT32_MAX);
+    for (auto &e : entries) {
+        batch.push_back(static_cast<uint32_t>(e.settings.size()));
+        batch.insert(batch.end(), e.settings.begin(), e.settings.end());
+    }
+    batch.insert(batch.end(), notes.begin(), notes.end());
     return batch;
 }
 
@@ -89,13 +97,8 @@ struct Supply {
     }
 
     std::vector<Words> call(const std::vector<Entry> &entries, uint32_t mode = 0, bool lawful = true, const Words &notes = {}) {
-        Words batch = flat(entries);
+        Words batch = flat(entries, notes);
         size_t total = wanted(entries);
-        if (!notes.empty()) {
-            batch.push_back(UINT32_MAX);
-            batch.insert(batch.end(), entries.size(), 0);
-            batch.insert(batch.end(), notes.begin(), notes.end());
-        }
         Words sent = batch, next(total + margin, unwritten);
         auto status = step(mode, sent.data(), sent.size(), next.data(), total);
         form.expect(sent == batch, "the batch was changed");
@@ -438,7 +441,7 @@ struct Planned : Entry {
 
 struct Flight : Dice {
     const char *library;
-    const std::string &config;
+    const std::string &config, &reference;
     Supply supply;
     std::vector<std::vector<Planned>> calls;
     std::vector<size_t> starts{0};
@@ -462,6 +465,7 @@ struct Flight : Dice {
                 if (entry.keep + longest > supply.length) entry.keep = 0;
                 for (auto n = sizes[below(5)]; n; --n) entry.tokens.push_back(below(supply.vocabulary));
                 entry.named = entry.keep && below(2);
+                if (below(2)) entry.settings = {below(1000)};
                 held[entry.sequence] = entry.keep + entry.appended();
                 entries.push_back(entry);
             }
@@ -523,7 +527,7 @@ struct Flight : Dice {
         }
     }
 
-    template <class Work> bool apart(uint32_t *answers, Work work) {
+    template <class Work> bool apart(const std::string &config, uint32_t *answers, Work work) {
         std::fill_n(answers, starts.back(), unwritten);
         fflush(stdout);
         auto child = fork();
@@ -531,11 +535,34 @@ struct Flight : Dice {
             alarm(300);
             if (auto why = supply.load(library)) stop(why);
             if (!supply.opens(config)) stop("it did not open");
+            Words facts(1024);
+            if (!supply.extras || supply.extras(facts.data(), facts.size()) < 2 || !facts[1])
+                for (auto &call : calls)
+                    for (auto &entry : call) entry.settings.clear();
             work(answers);
             _exit(supply.close() ? 1 : 0);
         }
         int status = 1;
         return child > 0 && waitpid(child, &status, 0) == child && !status;
+    }
+
+    bool leaves() {
+        plan();
+        Words unread(starts.back());
+        return apart(config, unread.data(), [&](uint32_t *) {
+            uint32_t later = 0, ticket = 0, count = 0;
+            auto batch = flat({calls[0].begin(), calls[0].begin() + 1});
+            Words got(4096);
+            auto watch = supply.begin(&later);
+            for (uint32_t i = 0; i < 2; ++i)
+                if (supply.submit(i, 0, batch.data(), batch.size(), calls[0][0].wanted())) stop("the callable died");
+            for (int i = 0; i < 20; ++i) {
+                pollfd event{watch, POLLIN, 0};
+                poll(&event, 1, 50);
+                if (supply.collect(&ticket, &count, got.data(), got.size())) stop("an answer or an end came while it starts");
+            }
+            alarm(2);
+        });
     }
 
     bool agrees(bool failing) {
@@ -544,10 +571,10 @@ struct Flight : Dice {
         auto room = mmap(nullptr, 2 * size * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
         if (room == MAP_FAILED) return false;
         auto one = static_cast<uint32_t *>(room), many = one + size;
-        bool good = apart(one, [&](auto answers) { alone(answers); });
+        bool good = apart(reference, one, [&](auto answers) { alone(answers); });
         good = good && failing == (std::find(one, one + size, CALLABLE_FAILED) != one + size);
         for (size_t window : {calls.size(), size_t{2}}) {
-            bool same = apart(many, [&](auto answers) { together(answers, window); }) && good && std::equal(one, one + size, many);
+            bool same = apart(config, many, [&](auto answers) { together(answers, window); }) && good && std::equal(one, one + size, many);
             printf("%-4s flight %zu calls, up to %zu at once\n", same ? "ok" : "FAIL", calls.size(), window);
             good = good && same;
         }
@@ -557,19 +584,23 @@ struct Flight : Dice {
 
 int usage() {
     fprintf(stderr, "check [--allow COUNT] [--illegal] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
-                    "check --flight [--failing] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n");
+                    "check --flight [--failing] [--against CONFIG] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
+                    "check --leave LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n");
     return 2;
 }
 }
 
 int main(int count, char **words) {
     size_t allowed = 0;
-    bool illegal = false, flight = false, failing = false;
+    bool illegal = false, flight = false, failing = false, leave = false;
+    const char *against = nullptr;
     int at = 1;
     for (; at < count && !strncmp(words[at], "--", 2); ++at) {
         if (!strcmp(words[at], "--illegal")) illegal = true;
         else if (!strcmp(words[at], "--flight")) flight = true;
         else if (!strcmp(words[at], "--failing")) failing = true;
+        else if (!strcmp(words[at], "--leave")) leave = true;
+        else if (!strcmp(words[at], "--against") && at + 1 < count) against = words[++at];
         else if (!strcmp(words[at], "--allow") && at + 1 < count) allowed = strtoul(words[++at], nullptr, 10);
         else return usage();
     }
@@ -580,14 +611,15 @@ int main(int count, char **words) {
         fprintf(stderr, "use at least 3 sequences, 16 tokens and a vocabulary of 2\n");
         return 2;
     }
-    std::ifstream file(words[at + 1], std::ios::binary);
-    std::string config{std::istreambuf_iterator<char>(file), {}};
-    if (!file) {
+    std::ifstream file(words[at + 1], std::ios::binary), other(against ? against : words[at + 1], std::ios::binary);
+    std::string config{std::istreambuf_iterator<char>(file), {}}, reference{std::istreambuf_iterator<char>(other), {}};
+    if (!file || !other) {
         fprintf(stderr, "the configuration cannot be read\n");
         return 2;
     }
     Supply supply{limits[0], limits[1], limits[2]};
-    if (flight) return Flight{{}, words[at], config, supply, {}}.agrees(failing) ? 0 : 1;
+    if (flight) return Flight{{}, words[at], config, reference, supply, {}}.agrees(failing) ? 0 : 1;
+    if (leave) return Flight{{}, words[at], config, reference, supply, {}}.leaves() ? 0 : 1;
     if (auto why = supply.load(words[at])) {
         fprintf(stderr, "%s\n", why);
         return 2;

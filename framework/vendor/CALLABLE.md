@@ -6,7 +6,7 @@ All words are 32-bit, unsigned and in the host's byte order. The worker makes on
 
 ## Open
 
-`callable_open(config, config_bytes, limits, 3, offers, 2)` prepares the computation. `config` holds the bytes that the operator wrote for this callable, which the worker does not read. The limits are the number of sequences, the longest sequence in tokens and the size of the vocabulary. There may be more sequences than requests in progress. Return 0 when ready and any other value on failure. Every sequence starts empty.
+`callable_open(config, config_bytes, limits, 3, offers, 2)` prepares the computation. `config` holds the bytes that the operator wrote for this callable, which the worker does not read. The limits are the number of sequences, the longest sequence in tokens and the size of the vocabulary. There may be more sequences than requests in progress. Return 0 when ready and any other value on failure. Compile and warm up before you return: a slow first call misleads an engine that goes by time. Every sequence starts empty.
 
 The callable writes two offers.
 
@@ -30,7 +30,7 @@ The callable writes two offers.
 
 A sequence that is only a `source` does not change. Nothing here says prefill or decode: those are ways to carry out an entry.
 
-`next` has `want` words for every entry, in the order of the batch and of the positions. Write there the token that the model chooses after the history up to and including the token at each of those positions. The other positions need no logits. The choice is the lowest index with the greatest logit. If an entry fails, write `CALLABLE_FAILED` in all of its `want` words. That sequence's history is then unknown, and the worker uses it again only with `keep` zero. Sequences that are not in the batch do not change.
+`next` has `want` words for every entry, in the order of the batch and of the positions. Write there the token that the model chooses after the history up to and including the token at each of those positions. The other positions need no logits. The choice is the lowest index with the greatest logit. If an entry fails, write `CALLABLE_FAILED` in all of its `want` words. That is final: the engine gives the request up and does not ask again. That sequence's history is then unknown, and the worker uses it again only with `keep` zero. Sequences that are not in the batch do not change.
 
 Return 0 if the batch was carried out, even if some entries failed. Any other value means that every entry failed.
 
@@ -63,7 +63,7 @@ A callable needs none of this. One that has it exports `callable_extras(words, r
 | --- | --- |
 | `sequences` | How many it really has. Without this function it is the first limit. |
 | `settings` | The most words of settings that an entry may have |
-| `name, places, lasting` for each store | A store keeps computed texts outside the sequences. Two callables that give the same name promise that each finds there what the other stored. A store of one process alone needs a name that no other callable gives, such as the number of the process. `lasting` is 1 if it outlives the process. |
+| `name, places, lasting` for each store | A store keeps computed texts outside the sequences. Two callables that give the same name promise that each finds there what the other stored. A store of one process alone needs a name that no other callable gives, such as the number of the process that loads the library. `lasting` is 1 if it outlives the process. |
 
 A batch may then have more after its entries: the word 4294967295, for each entry the length of its settings and the settings, and then notes up to the end of the batch. The connector passes all of it on. A callable without `callable_extras` never gets that word: the connector cuts the batch there, so an engine may always send notes.
 

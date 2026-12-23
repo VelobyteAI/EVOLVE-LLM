@@ -10,7 +10,7 @@ Relative paths start at the worker's working directory.
 
 ## What a Python file provides
 
-[serve.py](serve.py) loads the file named after it and calls `open(config, limits, budget)`, which returns a function and the number of modes. The function is `forward(mode, moves, rows)`.
+[serve.py](serve.py) loads the file named after it and calls `open(config, limits, budget)`, which returns a function and the number of modes. Compile and warm up everything before `open` returns: no request comes before that, and a slow first call misleads an engine that goes by time. The function is `forward(mode, moves, rows)`.
 
 * `moves` lists `(source, target, keep)`. Copy that much state between sequences, all as it was before the call, before anything else.
 * `rows` lists `(sequence, history, tokens, want)`. The state of `sequence` already covers `history`, which is always all that the sequence holds after the moves and any `carry`, or a start of it. Discard anything beyond it. A sequence that failed starts again with an empty `history`. `history` is the one list that `serve.py` keeps for the sequence, not a copy: do not change it, and copy what you need after returning, because it grows. Work that depends only on its length then costs the same for a long text as for a short one.
@@ -18,7 +18,7 @@ Relative paths start at the worker's working directory.
 
 `forward` may also return a function, once the computation is launched. `serve.py` calls it until it gives something other than `None`: the lists. It must not wait. Such a file is given one more call before it has given its lists. A row of that call may have the tokens `[-1]`, which stands for the last choice of its own sequence in the call before, not yet told. A file that returns lists never sees `-1` and never has two calls at once.
 
-A file that can keep computed state outside the sequences returns two more values: a list of its [stores](../../framework/vendor/CALLABLE.md#settings-stores-and-reports) as `(name, places, lasting)`, and a function `carry(source, target, length)`. It copies the first `length` tokens' state from one place to another. A place is a pair of a store and a number in it, and store 0 is the sequences. [torch](../torch/README.md) is an example. Two callables that give a store the same name promise to share it, so name a store of this process alone `os.getpid()`.
+A file that can keep computed state outside the sequences returns two more values: a list of its [stores](../../framework/vendor/CALLABLE.md#settings-stores-and-reports) as `(name, places, lasting)`, and a function `carry(source, target, length)`. It copies the first `length` tokens' state from one place to another. A place is a pair of a store and a number in it, and store 0 is the sequences. [torch](../torch/README.md) is an example. Two callables that give a store the same name promise to share it, so name a store of this process alone `os.getppid()`: the number of the process that started it stays the same when it is started again.
 
 `serve.py` does the rest. It remembers which text is where, carries out `save`, `find` and `keep`, compares tokens, takes the longest text that agrees if that is more than the entry keeps, and computes the remainder. If `carry` raises, that place counts as empty and nothing is lost but time. An entry whose sequence another entry of the batch starts from does not use a store. Settings are not offered yet, and `tell` is ignored.
 
@@ -46,6 +46,16 @@ Stores and overlap do not go together yet. A batch with `save`, `find` or `keep`
 
 ## Failure
 
-If the child exits, closes the socket or sends a malformed reply, the call fails, the child's process group is killed and the child is reaped. Every later step fails. The library does not start a new child. Descriptors other than the first three are not inherited.
+If the child ends or closes its line, `process.so` starts it again. The engine only sees a call that takes long.
 
-A child that is alive but silent blocks the call for as long as it lives, because a model can take minutes to load. Put a time limit around the worker if you need one. Close gives the child ten seconds and then kills its group.
+* **What is kept.** `process.so` keeps the tokens of every sequence and the choices it has told, 8 bytes a token. It adds to them when a call is answered, so the work of a call depends on the tokens fed. A new child knows no sequence. The first entry that goes on with one, or copies it, is sent with `keep` zero and the whole text. Choices already told do not change.
+* **What is asked again.** Every call that was out, in order and one at a time. New calls wait until these are done.
+* **Who fails.** If the child ends twice with the same call, its entries are given to the new child one by one. The entry with which it ends again is answered with `CALLABLE_FAILED`, and the others get their answers. Entries asked one by one bring no report, and their notes are left out.
+* **When it gives up.** After five starts in a row without an answer to any call, the callable is lost, as it is after a reply that breaks the protocol, an answer outside the vocabulary, or a new child that offers something else than the first. A start that fails counts.
+* **What is said.** Each start is a line on standard error with the reason, the number of the start and the calls that wait, and so is giving up.
+
+The old child's process group is killed and waited for before the next start, because a process that is left may hold the memory of a device. A process that left the group is not found. Descriptors other than the first three are not inherited.
+
+While a child starts, every request waits, for as long as the model takes to load. A limit on waiting, such as the one of [`deadline`](../../library/engine/deadline), goes on counting and refuses requests meanwhile. A `find` finds nothing in a store that ended with the child.
+
+A child that is alive but silent blocks the call for as long as it lives, because a model can take minutes to load. Put a time limit around the worker if you need one. Close gives a child ten seconds and then kills its group. One that is still starting is killed at once.
