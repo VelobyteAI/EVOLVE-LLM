@@ -1,0 +1,207 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use contract::{Ground, Store};
+use scoring::{Score, Stored};
+use serving::Handle;
+use shelved::{Job, Line, Part, Place, Plan, Seen, Shelf, best, choose, coming, finds, leaving, moved, offered, parts, texts, tick, write};
+use storing::Keeper;
+
+#[derive(Drop)]
+pub struct Tier {
+    pub store: u32,
+    pub room: usize,
+    pub shelf: Shelf,
+}
+
+#[total]
+fn word(n: usize) -> u32
+    ensures { result ≡ specs.word n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn body(words: &[u32]) -> &[u32]
+    ensures { result.now ≡ specs.drop 3 words.now }
+{
+    if words.len() < 3 { &words[words.len()..] } else { &words[3..] }
+}
+
+#[total]
+fn down(store: u32, index: usize, clock: usize, place: &Place) -> Vec<Job>
+    ensures { result ≡ specs.down store index clock place.now }
+{
+    let mut out = Vec::new();
+    if place.last < clock {
+        let mut head = Vec::new();
+        head.push(1);
+        head.push(store);
+        head.push(word(index));
+        out.push(Job { leaving: true, head, text: copied(&place.text) });
+    }
+    out
+}
+
+#[total]
+fn given_up(store: u32, shelf: &Shelf, index: usize, whole: bool) -> Vec<Job>
+    ensures { result ≡ specs.given_up store shelf.now index whole }
+{
+    if whole { return Vec::new(); }
+    if index < shelf.places.len() { down(store, index, shelf.clock, &shelf.places[index]) } else { Vec::new() }
+}
+
+#[total]
+fn keep_one<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, shelf: &mut Shelf, store: u32, room: usize, job: Job, out: &mut Vec<u32>, lost: &mut Vec<Job>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (shelf.new, (out.new, lost.new))) ≡ specs.kept_one (P-Plan.meaning plan.now) store room (W-Score.meaning worth.old) (shelf.old, (out.old, lost.old)) job }
+{
+    let Job { leaving, head, text } = job;
+    let found = best(&shelf.places, &text);
+    if room == 0 { return; }
+    if !plan.wants(&Seen { leaving, length: text.len(), known: found.share }) { return; }
+    let index = choose(worth, shelf, room, &found);
+    out.extend_from_slice(&head);
+    out.push(store);
+    out.push(word(index));
+    let mut gone = given_up(store, shelf, index, found.whole);
+    lost.append(&mut gone);
+    write(shelf, index, found.whole, text);
+}
+
+#[total]
+fn keep_all<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, shelf: &mut Shelf, store: u32, room: usize, jobs: Vec<Job>, out: &mut Vec<u32>, lost: &mut Vec<Job>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (shelf.new, (out.new, lost.new))) ≡ specs.kept_all (P-Plan.meaning plan.now) store room (W-Score.meaning worth.old) (shelf.old, (out.old, lost.old)) jobs }
+{
+    for job in jobs {
+        keep_one(plan, worth, shelf, store, room, job, out, lost);
+    }
+}
+
+#[total]
+fn step_tier<level l, W: Score<l, Stored>, P: Plan<l>>(
+    ground: &Ground,
+    plan: &P,
+    worth: &mut W,
+    port: Handle,
+    asked: &[Part],
+    news: &[Vec<u32>],
+    mut tier: Tier,
+    carry: Vec<Job>,
+) -> (Tier, Vec<u32>, Vec<Job>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, result) ≡ specs.stepped_tier ground.now (P-Plan.meaning plan.now) (W-Score.meaning worth.old) port asked.now news.now tier carry }
+{
+    if !offered(ground, port, tier.store) {
+        return (tier, Vec::new(), carry);
+    }
+    let mut out = Vec::new();
+    let mut lost = Vec::new();
+    tier.shelf.clock = tick(tier.shelf.clock);
+    keep_all(plan, worth, &mut tier.shelf, tier.store, tier.room, carry, &mut out, &mut lost);
+    finds(&mut tier.shelf, tier.store, asked, news, &mut out);
+    let fresh = coming(asked, news);
+    keep_all(plan, worth, &mut tier.shelf, tier.store, tier.room, fresh, &mut out, &mut lost);
+    (tier, out, lost)
+}
+
+#[total]
+fn run_tiers<level l, W: Score<l, Stored>, P: Plan<l>>(
+    ground: &Ground,
+    plan: &P,
+    worth: &mut W,
+    port: Handle,
+    asked: &[Part],
+    news: &[Vec<u32>],
+    tiers: Vec<Tier>,
+    jobs: Vec<Job>,
+) -> (Vec<Tier>, Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, result) ≡ specs.ran_tiers ground.now (P-Plan.meaning plan.now) (W-Score.meaning worth.old) port asked.now news.now tiers jobs [] }
+{
+    let mut next_tiers = Vec::new();
+    let mut acc_out = Vec::new();
+    let mut carry = jobs;
+    for tier in tiers {
+        let (t2, mut tier_out, next_lost) = step_tier(ground, plan, worth, port, asked, news, tier, carry);
+        tier_out.append(&mut acc_out);
+        acc_out = tier_out;
+        carry = next_lost;
+        next_tiers.push(t2);
+    }
+    (next_tiers, acc_out)
+}
+
+#[total]
+fn make_tiers(stores: &[Store]) -> Vec<Tier>
+    ensures { result ≡ specs.make_tiers stores.now }
+{
+    let mut out = Vec::new();
+    let mut rest = stores;
+    while !rest.is_empty() {
+        out.push(Tier { store: rest[0].name, room: rest[0].places as usize, shelf: Shelf { places: Vec::new(), clock: 0 } });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct MultiStores<P, W> {
+    ground: Ground,
+    plan: P,
+    worth: W,
+    lines: Vec<Line>,
+    tiers: Vec<Tier>,
+}
+
+impl<level l, P: Plan<l>, W: Score<l, Stored>> Keeper<l> for MultiStores<P, W>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.keeping it.ground (P-Plan.meaning it.plan) (W-Score.meaning it.worth) (it.lines, it.tiers) };
+
+    #[total]
+    fn hears(&mut self, port: Handle, words: &[u32]) {}
+
+    #[total]
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32> {
+        let asked = parts(body(words));
+        let news = texts(&self.lines, port, &asked);
+        let going = leaving(&self.lines, port, &asked, &news);
+        let tiers = std::mem::take(&mut self.tiers);
+        let (next_tiers, out) = run_tiers(&self.ground, &self.plan, &mut self.worth, port, &asked, &news, tiers, going);
+        self.tiers = next_tiers;
+        let lines = std::mem::take(&mut self.lines);
+        self.lines = moved(lines, port, &asked, news);
+        out
+    }
+}
+
+#[total]
+pub fn multi_stores_open<level l, P: Plan<l> + Drop<l>, W: Score<l, Stored> + Drop<l>>(ground: Ground, plan: P, worth: W) -> impl Keeper<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Keeper.meaning result ≡ specs.multi_stores ground (P-Plan.meaning plan) (W-Score.meaning worth) }
+{
+    let tiers = make_tiers(&ground.first.stores);
+    MultiStores { ground, plan, worth, lines: Vec::new(), tiers }
+}
