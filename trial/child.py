@@ -7,12 +7,14 @@ def words(n):
         g = line.recv(4 * n - len(d))
         if not g: log.flush(); sys.exit(0)
         d += g
-    return array.array("I", bytes(d)).tolist()
+    return array.array("I", bytes(d))
 def reply(s, a): line.sendall(array.array("I", [s, len(a), *a]).tobytes())
 seqs, longest, vocab, size = words(4)
 d = b""
 while len(d) < size: d += line.recv(size - len(d))
-reply(0, [1, 0, 1])
+MENU = json.dumps({"tag": {"form": "text", "state": "same"}}).encode() if kind == "full" else b""
+reply(0, [1, 0, 1, *([seqs, 65536, len(MENU), *MENU] if MENU else [])])
+kind = {"full": "fresh", "same": "fresh", "twice": "chats"}.get(kind, kind)
 LATER, MARK = 1 << 31, 151644
 def h(*x): return zlib.crc32(repr(x).encode())
 def heads(t):
@@ -31,6 +33,7 @@ def nxt(whole, n):
     if m is None: return 1000
     q = zlib.crc32(array.array("I", whole[:m]).tobytes()); k = n - m
     if ENDS and k >= END + h(q, "end") % SPAN: return 151645
+    if kind == "guessers": return 1000 + h(q, k % 9) % 3000
     if kind in ("writers", "chats"):
         name = asked(whole) or "0 0"; who = int(name.split()[0] or 0)
         if kind == "chats" and who < 40: return 15 + (h(q, k // 12, k % 5) if h(q, k // 12) % 2 else h(q, k)) % 10
@@ -59,7 +62,7 @@ texts = {}; call = 0
 while True:
     mode, size = words(2); b = words(size); due = time.time() + step; at = 0; es = []
     while at < len(b) and b[at] != 0xFFFFFFFF:
-        s, src, keep, c, dr, w = b[at:at + 6]; es.append((s, src, keep, b[at + 6:at + 6 + c], w)); at += 6 + c
+        s, src, keep, c, dr, w = b[at:at + 6]; es.append((s, src, keep, b[at + 6:at + 6 + c].tolist(), w)); at += 6 + c
     old = {k: v for k, v in texts.items()}; ans = []; rec = []
     for s, src, keep, tk, w in es:
         base = old.get(src, []); 

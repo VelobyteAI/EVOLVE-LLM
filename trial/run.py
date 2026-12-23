@@ -2,26 +2,27 @@
 import bisect, collections, http.client, json, os, random, shutil, signal, statistics, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 image, load, clients, secs = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
-kind = {"silent": "fresh", "stops": "fresh"}.get(load, load); PORT = 18377; CHATS = 0 if load != "chats" else int(os.environ.get("CHATS", 40)); PAUSE = float(os.environ.get("PAUSE", 0)); HEAD = 3 if load == "chats" else 7
+kind = {"silent": "fresh", "stops": "fresh"}.get(load, load); PORT = 18377; CHATS = 0 if load != "chats" else int(os.environ.get("CHATS", 40)); PAUSE = float(os.environ.get("PAUSE", 0)); HEAD = 3 if load in ("chats", "twice") else 7
 here = Path(__file__).resolve().parent; root = here.parent
 f = Path(tempfile.mkdtemp()) / "image"; shutil.copytree(image, f); (f / "offline.verdict").chmod(0o755); log = f / "calls"
 (f / "callable.conf").write_text("\n".join([str(root / "build/callables/process.so"), json.dumps({"command": ["python3", str(here / "child.py"), str(log), "0.003", kind]}), "trusted"]))
 (f / "conf.json").write_text(json.dumps({"port": PORT}))
-if load == "chats":
+if load in ("chats", "twice"):
     profile = json.loads((f / "profile.json").read_text()); profile["template"]["close"] = profile["template"]["close"][:3]; (f / "profile.json").write_text(json.dumps(profile))
 env = {**os.environ, "ENDS": "1", **({"PLAIN": "1"} if load == "silent" else {}), **({"ENDS_AT": "9,30"} if load == "stops" else {})}
 p = subprocess.Popen([root / "serve", f, f / "conf.json"], stdout=subprocess.PIPE, stderr=open(f / "err", "w"), text=True, env=env)
 if "ready" not in p.stdout.readline(): print(load, "did not start:", (f / "err").read_text()[-600:]); sys.exit(1)
 begin = time.time(); end = begin + secs; came, done, first, bad = collections.defaultdict(list), {}, {}, []
 def words(r, n): return "".join(f" w{r.randrange(9999)}" for _ in range(n))
-def ask(name, messages, most):
-    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=300); came[name].append(time.time()); key = (name, len(came[name])); text = ""
-    c.request("POST", "/v1/chat/completions", json.dumps({"messages": messages, "max_tokens": most, "stream": True})); a = c.getresponse()
+told = {}
+def ask(name, messages, most, tag=None):
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=300); came[name].append(time.time()); key = (name, len(came[name])); said = told[key] = []; text = ""
+    c.request("POST", "/v1/chat/completions", json.dumps({"messages": messages, "max_tokens": most, "stream": True, **({"tag": tag} if tag else {})})); a = c.getresponse()
     if a.status != 200: bad.append((a.status, a.read()[:200]))
     for l in a:
         if l.startswith(b"data: {"):
             new = json.loads(l[6:])["choices"][0]["delta"].get("content")
-            if new: text += new; first.setdefault(key, time.time())
+            if new: text += new; said.append(time.time()); first.setdefault(key, time.time())
     done[key] = time.time(); return text
 long_ones = set()
 def client(i):
@@ -33,7 +34,18 @@ def client(i):
             for turn in range(4):
                 said.append({"role": "user", "content": (name if turn == 0 else "") + words(r, 6)}); said.append({"role": "assistant", "content": ask(name, said, 340)}); time.sleep(PAUSE)
             continue
-        if load == "long": size, most = r.randrange(160, 250), 340
+        if load == "same":
+            # three clients ask the same question, one shortly after the other
+            r = random.Random(i // 3 * 1000 + n); name = f"{i // 3} {n}"; time.sleep(0.02 * (i % 3))
+            ask(name, [{"role": "user", "content": name + words(r, r.choice([8, 12, 20]))}], 340); continue
+        if load == "twice" and i < 24:
+            # an older question that goes on from the whole reply, and then the reply's own question once more
+            q = {"role": "user", "content": name + words(r, 8)}; text = ask(name, [q], 340)
+            older = threading.Thread(target=ask, args=(name, [q, {"role": "assistant", "content": text}, {"role": "user", "content": words(r, 6)}], 340))
+            older.start(); time.sleep(0.005); ask(name, [q], 340); older.join(); continue
+        if load == "full": ask(name, [{"role": "user", "content": name + words(r, 12)}], 340, "x" * r.randrange(50000, 64000)); continue
+        if load == "guessers": size, most = (r.randrange(265, 330) if i % 3 == 0 else r.choice([8, 12, 20])), 340
+        elif load == "long": size, most = r.randrange(160, 250), 340
         elif load == "beside": size, most = (r.randrange(265, 330) if i % 3 == 0 else r.choice([8, 12, 20])), 340
         elif load == "writers": size, most = (r.randrange(265, 330) if i >= 12 else 8), 340
         else: size, most = (120 if kind == "edit" or (kind == "mix" and r.random() < .3) else r.choice([8, 12, 20, 40])), 900
@@ -61,6 +73,7 @@ for k, v in where.items():
         # what is known to be right once the entry's guess is checked
         sure = a[LEN] - (max(a[WANT], 1) - 1); again = sure - b[KEEP]
         if again > 8: lost.append((again, k, n, a, m, b))
+seen = [c[1] for c in calls]; pauses = sorted(((bisect.bisect(seen, b) - bisect.bisect(seen, a), k, a, b) for k, v in told.items() for a, b in zip(v, v[1:])), key=lambda x: -x[0])
 rows.sort(key=lambda r: -r[0]); stood = [r for r in rows if r[0] > 20]
 tokens = sum(max([e[REPLY] for _, at, e in v if at < end and writes(k, e)] or [HEAD]) - HEAD for k, v in where.items())
 def what(k, n):
@@ -87,6 +100,14 @@ def ways(x):
     at = lambda v, p: v[min(len(v) - 1, int(p * len(v)))]
     return "s " + "/".join(f"{at(x[0], p):.2f}" for p in (.5, .95, 1)) + " calls " + "/".join(str(at(x[1], p)) for p in (.5, .95, 1)) if x[0] else "-"
 print(f"{load} {clients}: replies {len(done)} refused {len(bad)} | in {secs:.0f} s: calls {len(inside)} entries/call {sum(len(c[2]) for c in inside) / len(inside):.2f} reply tokens {tokens} fed {sum(e[FED] for c in inside for e in c[2])} begun but resting/call {idle / len(inside):.2f} | writing: longest run {rows[0][0]}, over 2: {sum(r[0] > 2 for r in rows)} of {len(rows)}, over 20: {len(stood)} | calls with a finished one in the other {sum(ghost(c) for c in range(2, len(inside))) / len(inside):.0%} | lost {len(lost)} writing {sum(writes(x[1], x[3]) for x in lost)} tokens again {sum(x[0] for x in lost)} moved {moved} | first token median/95%/longest: short {ways(wait(False))} long {ways(wait(True))}")
+if load == "twice": print(f"    replies written while an older question that begins with them waited: {sum((n, 3) in first and (n, 2) in first and came[n][1] < came[n][2] < done[(n, 3)] < first[(n, 2)] for n in came)}")
+if load == "same": print(f"    questions asked again while a copy was writing: {sum(first.get((n, j), 9e18) < came[n][j] < done[(n, j)] for n in came for j in range(1, len(came[n])))}")
+print(f"    at the client: longest pause in calls {[x[0] for x in pauses[:5]]}, over 20: {sum(x[0] > 20 for x in pauses)}, over 4: {sum(x[0] > 4 for x in pauses)} of {len(pauses)}")
+if load in ("same", "twice", "full"):
+    for d, k, a, b in pauses[:int(os.environ.get("SHOW", 4))]:
+        lo, hi = bisect.bisect(seen, a), bisect.bisect(seen, b)
+        print(f"    ^ {k}: {d} calls, {lo}..{hi}: " + " | ".join(f"{x - lo}: " + " ".join(f"s{e[S]}<{e[SRC]} {e[KEEP]}+{e[FED]}w{e[WANT]}" for e in calls[x][2] if e[NAME] == k[0]) for x in range(max(0, lo - 3), min(len(calls), hi + 1)) if any(e[NAME] == k[0] for e in calls[x][2]))[:700])
+if load in ("same", "twice"): kinds.clear(); lost.clear(); rows.clear()
 for r, x in kinds.most_common(): print(f"    {x} x {', '.join(r)}")
 for again, k, n, a, m, b in sorted(lost, key=lambda x: (not writes(x[1], x[3]), x[2] - x[4]))[:int(os.environ.get("SHOW", 4))]:
     t = taker(n, a, m, k)
