@@ -32,6 +32,16 @@ The component may be a different one at each moment, as far as the claim says. F
 
 The four functions of the callable's host are axioms. They say only that the functions return.
 
+## Which problem to take
+
+| You have | Take | Clients get |
+| --- | --- | --- |
+| one card | [`answering`](answering) | the most: chat, with [five kinds of request](#an-engine-that-answers-five-more-kinds-of-request) that the others refuse |
+| several cards or copies of the model | [`spreading`](spreading) | what `conversing` gives |
+| one card, as before | [`welcoming`](welcoming), the default, or [`conversing`](conversing) | less than `answering` |
+
+`answering` is to take the place of `welcoming` and `conversing`, and `spreading` is to make the same promise. Until then each has its own.
+
 ## An engine for ordinary clients
 
 [`welcoming`](welcoming) asks for an engine that `welcome.Always_welcomes`, and [`welcoming-log`](welcoming-log) selects one. The host passes a `welcome::Book` beside the dialect and the ground: the model's name as a quoted JSON string, the most tokens a request may ask for, the largest request, and `greedy`.
