@@ -56,8 +56,7 @@ A question from front to back is a number, a budget and the text, as today. If i
 | `Calls`, `Query`, the wire above | firm |
 | `letters`: a text with settings and notes | firm |
 | `Trusted`, `Offered`, `Fits_port`, `place` | firm |
-| `Ground`, `Port`, `Told` | firm, but fields may be added. Read the fields you need and never build one. |
-| `Store` | may still change: what else a part should know about a store |
+| `Ground`, `Port`, `Store`, `Told`, `Narrowed` | firm, but fields may be added. Read the fields you need and never build one. |
 | `notes`: the words of notes and reports | may still change. No proof depends on them. |
 | How a client asks for settings, priority or a session | not defined yet. It needs a wider `Dialect`; a front has nothing to put there until then. |
 | The meaning of settings | open. To a proof they are words that the model's `next` depends on. |
