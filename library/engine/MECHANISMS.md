@@ -6,7 +6,7 @@ What vLLM and SGLang do to serve faster, and whether a package can do it here to
 | --- | --- |
 | [Can be written now](#can-be-written-now) | 29: 10 covered, 11 in part, 8 open |
 | [Needs something first](#needs-something-first) | 67 |
-| [Lives inside the callable](#lives-inside-the-callable) | 31 |
+| [Out of scope](#out-of-scope): inside the model | 31 |
 
 The states are our judgement of [the contract](serving), [`site`](site) and [the law](law) as they stand. Nobody has written most of these, so a proof may show otherwise. Rows that say "unsure" are the least certain. What packages cover was read from their code.
 
@@ -182,7 +182,9 @@ The contract is about one engine and its callables on one host.
 | Several equal engines and a coordinator | [vLLM `v1/engine/coordinator.py`](https://github.com/vllm-project/vllm/blob/de6c57b/vllm/v1/engine/coordinator.py), [SGLang `managers/data_parallel_controller.py`](https://github.com/sgl-project/sglang/blob/c23de43/python/sglang/srt/managers/data_parallel_controller.py) |  |
 | Adding and losing engines while serving | [vLLM `distributed/elastic_ep`](https://github.com/vllm-project/vllm/tree/de6c57b/vllm/distributed/elastic_ep), [vLLM `v1/fault_tolerance`](https://github.com/vllm-project/vllm/tree/de6c57b/vllm/v1/fault_tolerance), [SGLang `elastic_ep`](https://github.com/sgl-project/sglang/tree/c23de43/python/sglang/srt/elastic_ep) |  |
 
-## Lives inside the callable
+## Out of scope
+
+**Not wanted here.** Kernels, layers, attention, quantization, compiled graphs and everything else that happens inside the model's computation belong to whoever supplies the [callable](../../framework/vendor/CALLABLE.md). This project ends at that boundary: it decides what to ask of a model and when, and never how the model computes it. The list only shows what was left out.
 
 A [callable](../../framework/vendor/CALLABLE.md) may do all of this today, and no package has to know. Its answers must depend on the text alone. A callable that guesses by itself offers the tokens as `draw`, and every back but `lone` uses them.
 
