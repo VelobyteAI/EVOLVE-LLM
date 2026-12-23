@@ -91,6 +91,7 @@ The settings of an entry are words: for each one given, its place in the menu fr
 * Every value of a declared form gets an answer. Move one you cannot use to the nearest you can, or treat it as not given. A value never fails a batch.
 * The answer depends only on the text and its settings. Take all chance from the seed, the position in the text and the token, never from a generator that runs on from call to call. A repeated or split call then gives the same token.
 * A callable that takes `temperature` should also take `top_p`, `top_k`, `min_p` and `seed`.
+* A callable that keeps separate caches for separate clients calls that setting exactly `cache_salt`, with the form `"text"`. Do not make the name configurable: an engine finds the setting by it.
 
 ## What the answers depend on
 
