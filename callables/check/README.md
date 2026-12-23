@@ -19,6 +19,7 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 | `wants` | The last few answers only, with draws and in changing modes |
 | `modes` | Every offered mode, alone and in turn |
 | `batches` | Random batches with guesses, forks and changing modes |
+| `stores` | The same texts beside random `save`, `find` and `keep` notes, also for places that do not exist. Skipped if no store is offered. |
 | `illegal` | With `--illegal` only: a token outside the vocabulary or an unlawful `want` fails its entry and nothing else. The interface does not ask for this. |
 | `answered` | No lawful entry fails |
 | `form` | Answers are in range, an entry fails in all its words or none, and nothing else is written |
@@ -28,6 +29,6 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 
 The checker sees only choices. It cannot tell whether they are the right ones for the model, whether ties go to the lowest index, or whether a hang will end. Compare a model with another implementation for the first.
 
-[flight.py](flight.py) takes the same library, configuration and limits. It sends sixty calls before it reads an answer, half of their entries naming a token still to come, and compares the answers with those of one call at a time. The library has to offer both.
+`check --flight` takes the same library, configuration and limits, and checks only [work in flight](../../framework/vendor/CALLABLE.md#work-in-flight). It makes 200 random calls one at a time, then sends them all before it reads an answer, then keeps at most two unanswered, each time in a new process. Half of the entries that go on from a text name a token still to come. All answers have to agree. The library has to offer both ways. With `--failing`, some entry has to fail, and the same ones each time. The [toy](toy.py) can answer late, as a device does.
 
 [test](test) runs the checker on a [toy callable](toy.c) with one deliberate fault at a time and requires the matching check to fail. It also breaks the [process](../process/README.md) child in several ways.

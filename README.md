@@ -24,6 +24,8 @@ clients ── connect ── the selected engine ── connect ── calling 
 
 One [file](configs) names the [model](models), its tokenizer files, the limits, the port and the callable.
 
+A model's profile also says how a prompt ends. [`qwen3.json`](models/qwen3.json) ends it with an empty think block, so the model answers without thinking first, as with `enable_thinking=false` in Qwen's own template. That template and vLLM leave thinking on by default.
+
 | Setting | Meaning |
 | --- | --- |
 | `context`, `max_tokens`, `default_tokens` | The longest sequence, and the largest and the usual reply |

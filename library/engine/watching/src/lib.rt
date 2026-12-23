@@ -1,0 +1,123 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use component::{Act, Component, Either, Event};
+use packing::{Channel, unpack, unpack_four};
+use serving::Handle;
+use storing::{Keeper, Port, noted};
+
+pub trait Watcher<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Watcher };
+
+    fn waits(&mut self, letter: &[u64])
+        ensures state { meaning self.new ≡ specs.learns (meaning self.old) letter.now };
+
+    fn hears(&mut self, port: Handle, words: &[u32])
+        ensures state { meaning self.new ≡ specs.listens (meaning self.old) port words.now };
+
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32>
+        ensures state { meaning self.new ≡ specs.advance (meaning self.old) port words.now }
+        ensures answer { result ≡ specs.answer (meaning self.old) port words.now };
+}
+
+#[derive(Drop)]
+struct Kept<K> {
+    keeper: K,
+}
+
+impl<level l, K: Keeper<l>> Watcher<l> for Kept<K>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.kept (K-Keeper.meaning it.keeper) };
+
+    #[total]
+    fn waits(&mut self, letter: &[u64]) {}
+
+    #[total]
+    fn hears(&mut self, port: Handle, words: &[u32]) {
+        self.keeper.hears(port, words);
+    }
+
+    #[total]
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32> {
+        self.keeper.notes(port, words)
+    }
+}
+
+#[total]
+pub fn kept_open<level l, K: Keeper<l> + Drop<l>>(keeper: K) -> impl Watcher<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Watcher.meaning result ≡ specs.kept (K-Keeper.meaning keeper) }
+{
+    Kept { keeper }
+}
+
+#[total]
+fn hear<level l, W: Watcher<l>>(watcher: &mut W, event: &Event<Port>)
+where
+    l >= 1,
+    logic l
+    ensures { W-Watcher.meaning watcher.new ≡ specs.heard_by (W-Watcher.meaning watcher.old) event.now }
+{
+    if let Event::Heard(from, message) = event {
+        match from {
+            Either::Left(port) => watcher.hears(*port, &unpack_four(message)),
+            Either::Right(_) => watcher.waits(&unpack(message)),
+        }
+    }
+}
+
+#[total]
+fn speak<level l, W: Watcher<l>>(watcher: &mut W, acts: Vec<Act<Port>>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures { (W-Watcher.meaning watcher.new, result) ≡ specs.spoken (W-Watcher.meaning watcher.old) acts }
+{
+    let mut out = Vec::new();
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(port), message) => {
+                let words = unpack_four(&message);
+                let notes = watcher.notes(port, &words);
+                out.push(Act::Say(Either::Left(port), noted(message, words, notes)));
+            }
+            Act::Say(Either::Right(channel), message) => out.push(Act::Say(Either::Right(channel), message)),
+            Act::Finish(port) => out.push(Act::Finish(port)),
+        }
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Watched<C, W> {
+    inner: C,
+    watcher: W,
+}
+
+impl<level l, C: Component<l, Port>, W: Watcher<l>> Component<l, Port> for Watched<C, W>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.watching (C-Component.meaning it.inner) (W-Watcher.meaning it.watcher) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        hear(&mut self.watcher, &event);
+        let acts = self.inner.step(event);
+        speak(&mut self.watcher, acts)
+    }
+}
+
+#[total]
+pub fn watching_open<level l, C: Component<l, Port> + Drop<l>, W: Watcher<l> + Drop<l>>(back: C, watcher: W) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.watching (C-Component.meaning back) (W-Watcher.meaning watcher) }
+{
+    Watched { inner: back, watcher }
+}

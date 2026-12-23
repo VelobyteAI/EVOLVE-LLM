@@ -1,0 +1,123 @@
+from Rattle.conversing.specs.Tale use Head, Tale, amounts, counted, dated, head, number, read, sign_of, stamps, text_of
+from Rattle.conversing.specs.Tale.Tale use answer, early, reply
+from Rattle.core.specs.Numbers.Decimal use AreDigits, digits_within, value_after
+from Rattle.core.specs.Numbers.Decimal use of_natural as decimal
+from Rattle.law.specs.Chat use Request
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tokens.specs.Range use Valid
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use [], ◌∷◌, ◌++◌, append_assoc
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+
+abbrev Wraps : ℕ → Type 0
+Wraps size = (n d : ℕ) → (n % size * 10 + d) % size ≡ (n * 10 + d) % size
+
+wraps_stamps : Wraps stamps
+wraps_stamps n d = omega
+
+wraps_amounts : Wraps amounts
+wraps_amounts n d = omega
+
+spells : (size : ℕ) → Wraps size → (n : ℕ) (ds : Bytes) → AreDigits ds → (s : ℕ) (rest : Bytes) → (leb 48 s && leb s 57) ≡ false →
+    number size (n % size) (ds ++ (s ∷ rest)) ≡ some (value_after n ds % size, rest)
+spells size wraps n [] _ s rest off = rw off refl
+spells size wraps n (d ∷ ds) (ok, more) s rest off =
+    let on : (leb 48 d && leb d 57) ≡ true = grind only ok in
+    rw on (ap (λ k. number size k (ds ++ (s ∷ rest))) (wraps n (d - 48)) ∙ spells size wraps (n * 10 + (d - 48)) ds more s rest off)
+
+value_snoc : (n : ℕ) (xs : Bytes) (d : ℕ) → value_after n (xs ++ [ d ]) ≡ value_after n xs * 10 + (d - 48)
+value_snoc n [] d = refl
+value_snoc n (x ∷ xs) d = value_snoc (n * 10 + (x - 48)) xs d
+
+digits_snoc : (xs : Bytes) (d : ℕ) → AreDigits xs → 48 ≤ d → d ≤ 57 → AreDigits (xs ++ [ d ])
+digits_snoc [] d _ low high = ((low, high), tt)
+digits_snoc (x ∷ xs) d (ok, more) low high = (ok, digits_snoc xs d more low high)
+
+spelled : (f n : ℕ) → n ≤ f → AreDigits (digits_within f n) × (value_after 0 (digits_within f n) ≡ n)
+spelled zero n le = (((omega, omega only le), tt), omega only le)
+spelled (suc f) n le = go (ltb n 10) refl (spelled f (n / 10) (omega only le))
+  where
+    go : (b : Bool) → ltb n 10 ≡ b → AreDigits (digits_within f (n / 10)) × (value_after 0 (digits_within f (n / 10)) ≡ n / 10) →
+        AreDigits (cond b [] (digits_within f (n / 10)) ++ [ 48 + n % 10 ]) × (value_after 0 (cond b [] (digits_within f (n / 10)) ++ [ 48 + n % 10 ]) ≡ n)
+    go true small _ = (((omega, omega), tt), grind only small)
+    go false _ (digits, value) =
+        (digits_snoc (digits_within f (n / 10)) (48 + n % 10) digits omega omega,
+          value_snoc 0 (digits_within f (n / 10)) (48 + n % 10) ∙ ap (λ v. v * 10 + ((48 + n % 10) - 48)) value ∙ omega)
+
+reads_back : (size : ℕ) → Wraps size → 0 % size ≡ 0 → (n s : ℕ) (rest : Bytes) → (leb 48 s && leb s 57) ≡ false → number size 0 (decimal n ++ (s ∷ rest)) ≡ some (n % size, rest)
+reads_back size wraps nil n s rest off =
+    let d = spelled n n omega in ap (λ k. number size k (decimal n ++ (s ∷ rest))) (sym nil) ∙ spells size wraps 0 (decimal n) d.0 s rest off ∙ ap (λ v. some (v % size, rest)) d.1
+
+pub counts : (n s : ℕ) (rest : Bytes) → (leb 48 s && leb s 57) ≡ false → number amounts 0 (decimal n ++ (s ∷ rest)) ≡ some (n % amounts, rest)
+counts = reads_back amounts wraps_amounts refl
+
+dates : (n s : ℕ) (rest : Bytes) → (leb 48 s && leb s 57) ≡ false → number stamps 0 (decimal n ++ (s ∷ rest)) ≡ some (n % stamps, rest)
+dates = reads_back stamps wraps_stamps refl
+
+abbrev pub Head_of : ℕ → Request → Head
+Head_of created q = record { stream = q.stream; created = created % stamps; prompt = length q.prompt % amounts }
+
+pub read_head : (created : ℕ) (q : Request) (t : Bytes) → read (head created q ++ t) ≡ reply (Head_of created q) t
+read_head created q t =
+    flag q.stream ((decimal created ++ (32 ∷ (decimal (length q.prompt) ++ [ 252 ]))) ++ t) ∙ ap (λ z. dated q.stream (number stamps 0 z)) shift ∙
+      ap (dated q.stream) (dates created 32 (decimal (length q.prompt) ++ (252 ∷ t)) refl) ∙ ap (counted q.stream (created % stamps)) (counts (length q.prompt) 252 t refl)
+  where
+    flag : (b : Bool) (rest : Bytes) → read (cond b 1 0 ∷ rest) ≡ dated b (number stamps 0 rest)
+    flag true rest = refl
+    flag false rest = refl
+    shift : (decimal created ++ (32 ∷ (decimal (length q.prompt) ++ [ 252 ]))) ++ t ≡ decimal created ++ (32 ∷ (decimal (length q.prompt) ++ (252 ∷ t)))
+    shift = append_assoc (decimal created) (32 ∷ (decimal (length q.prompt) ++ [ 252 ])) t ∙ ap (λ z. decimal created ++ (32 ∷ z)) (append_assoc (decimal (length q.prompt)) [ 252 ] t)
+
+pub text_split : (text rest : Bytes) → Valid 248 text → (text_of (text ++ (255 ∷ rest)) ≡ text) × (sign_of (text ++ (255 ∷ rest)) ≡ rest)
+text_split [] rest _ = (refl, refl)
+text_split (b ∷ text) rest (small, more) =
+    let off : eqb b 255 ≡ false = grind only small in let r = text_split text rest more in (rw off (ap (b ∷◌) r.0), rw off r.1)
+
+mod _ (more : Bytes) where
+  abbrev Later : Option (ℕ × Bytes) → Option (ℕ × Bytes) → Type 0
+  Later none after = Unit {0}
+  Later (some r) after = after ≡ some (r.0, r.1 ++ more)
+
+  number_on : (size n : ℕ) (t : Bytes) → Later (number size n t) (number size n (t ++ more))
+  number_on size n [] = tt
+  number_on size n (b ∷ t) = go (leb 48 b && leb b 57) (number_on size ((n * 10 + (b - 48)) % size) t)
+    where
+      go : (c : Bool) → Later (number size ((n * 10 + (b - 48)) % size) t) (number size ((n * 10 + (b - 48)) % size) (t ++ more)) →
+          Later (cond c (number size ((n * 10 + (b - 48)) % size) t) (some (n, t))) (cond c (number size ((n * 10 + (b - 48)) % size) (t ++ more)) (some (n, t ++ more)))
+      go true ih = ih
+      go false _ = refl
+
+  abbrev pub Further : Tale → Tale → Type 0
+  Further early after = Unit {0}
+  Further (answer wire) after = after ≡ answer (wire ++ more)
+  Further (reply h rest) after = after ≡ reply h (rest ++ more)
+
+  counted_on : (s : Bool) (c : ℕ) (x y : Option (ℕ × Bytes)) → Later x y → Further (counted s c x) (counted s c y)
+  counted_on s c none y _ = tt
+  counted_on s c (some r) y is = ap (counted s c) is
+
+  dated_on : (s : Bool) (x y : Option (ℕ × Bytes)) → Later x y → Further (dated s x) (dated s y)
+  dated_on s none y _ = tt
+  dated_on s (some r) y is = subst (λ y. Further (dated s (some r)) (dated s y)) (sym is) (counted_on s r.0 (number amounts 0 r.1) (number amounts 0 (r.1 ++ more)) (number_on amounts 0 r.1))
+
+  pub read_on : (t : Bytes) → Further (read t) (read (t ++ more))
+  read_on [] = tt
+  read_on (b ∷ t) = go (eqb b 254) (leb b 1) (dated_on (eqb b 1) (number stamps 0 t) (number stamps 0 (t ++ more)) (number_on stamps 0 t))
+    where
+      go : (x y : Bool) → Further (dated (eqb b 1) (number stamps 0 t)) (dated (eqb b 1) (number stamps 0 (t ++ more))) →
+          Further (cond x (answer t) (cond y (dated (eqb b 1) (number stamps 0 t)) early)) (cond x (answer (t ++ more)) (cond y (dated (eqb b 1) (number stamps 0 (t ++ more))) early))
+      go true _ _ = refl
+      go false true ih = ih
+      go false false _ = tt
+
+  pub text_on : (t : Bytes) → (r : Bytes) × (text_of (t ++ more) ≡ text_of t ++ r)
+  text_on [] = (text_of more, refl)
+  text_on (b ∷ t) = go (eqb b 255) (text_on t)
+    where
+      go : (c : Bool) → (r : Bytes) × (text_of (t ++ more) ≡ text_of t ++ r) → (r : Bytes) × (cond c [] (b ∷ text_of (t ++ more)) ≡ cond c [] (b ∷ text_of t) ++ r)
+      go true _ = ([], refl)
+      go false (r, is) = (r, ap (b ∷◌) is)

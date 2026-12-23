@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+build=${1:?usage: test BUILD CONFIG SEQUENCES LENGTH VOCABULARY} config=$2 limits=("${@:3}")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+once='if updates and not output.scheduled_new_reqs:'
+clear='staged.clear_staged_writes()'
+begin='    for staged in (states'
+load='[torch.rand(4096, 4096, device="cuda") @ torch.rand(4096, 4096, device="cuda") for _ in range(4)]'
+
+change() {
+    if [[ $(grep -cF "$3" "$work/$1.py") != 1 ]]; then
+        echo "FAIL the test does not fit model.py: $3"
+        exit 1
+    fi
+    awk -v old="$3" -v new="$4" 'at = index($0, old) { $0 = substr($0, 1, at - 1) new substr($0, at + length(old)) } { print }' "$work/$1.py" > "$work/$2.py"
+}
+
+flight() {
+    sed "s|[^\"]*callables/vllm/model.py|$work/$1.py|" "$config" > "$work/config"
+    grep -qF "$work/$1.py" "$work/config"
+    "$build/check" --flight "${@:2}" "$build/process.so" "$work/config" "${limits[@]}" 2> "$work/errors" | tee "$work/report"
+}
+
+passes() {
+    if ! flight "$@"; then
+        tail -n 20 "$work/errors"
+        exit 1
+    fi
+}
+
+fails() {
+    if flight "$@" || ! grep -q '^FAIL flight' "$work/report"; then
+        echo "FAIL $1 should give wrong answers"
+        tail -n 20 "$work/errors"
+        exit 1
+    fi
+    echo "ok   $1 gives wrong answers"
+}
+
+cp "$here/model.py" "$work/model.py"
+change model loaded 'with torch.inference_mode():' "with torch.inference_mode():\n        $load"
+change loaded applied-twice "$once" 'if updates:'
+passes loaded
+fails applied-twice
+
+change model counted "$begin" "    worker.calls = getattr(worker, 'calls', -1) + 1\n    bad, alone = worker.calls % 13 == 7, getattr(worker, 'told', 1 - turn) == 1 - turn\n    if bad and alone:\n        raise RuntimeError('before vLLM')\n$begin"
+change counted told 'chosen = copy.tolist()' 'chosen, worker.told = copy.tolist(), turn'
+change told raising 'runner.execute_model(output, is_profile=plain)' "if bad:\n            raise RuntimeError('after staging')\n        runner.execute_model(output, is_profile=plain)"
+change raising leftovers-kept "$clear" 'pass'
+passes raising --failing
+if ! grep -q 'RuntimeError: after staging' "$work/errors"; then
+    echo 'FAIL no call failed after staging'
+    exit 1
+fi
+fails leftovers-kept --failing
