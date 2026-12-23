@@ -89,4 +89,4 @@ A back can see to it that the oldest question always goes on, however many there
 
 ## Engines of today
 
-A back proved for the contract keeps its proof if the port is opened with full ranges: the number of sequences offered, times the rounded full length, is at most the size told (`todays_backs_with_full_ranges`).
+A back proved for the contract keeps its proof if the port is opened with full ranges: the number of sequences offered, times the rounded full length, is at most the size told (`todays_backs_with_full_ranges`). That holds also for a back that is proved only for models that answer within the vocabulary (`Always_backs_within`). Every back for this statement may assume that, if a port takes names for tokens to come.
