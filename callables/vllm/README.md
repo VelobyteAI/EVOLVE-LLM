@@ -49,6 +49,12 @@ Before it reports that it is ready, it makes one call with as many tokens as one
 
 It refuses to open with a model that has more than one kind of cache or a window, with pipeline or data parallelism, with the older model runner, or with too few blocks for all sequences at full length. Lower the limits, or raise `gpu_memory_utilization` in `engine`.
 
+## Settings
+
+It takes `temperature`, `top_p`, `top_k`, `min_p` and `seed`, and vLLM's own sampler draws the token. vLLM makes its noise from the seed, the position in the text and the token, so the same text under the same settings gives the same token as far as the arithmetic is the same. Without a temperature, or with 0, the reply is the most likely token, chosen as without settings. A value beyond vLLM's limits is moved to the nearest one, and one that is no number counts as not given.
+
+vLLM compiles the kernels of its sampler at the first start on a machine, with or without settings, and keeps them in the user's cache. That start takes longer and loads every core.
+
 ## What to expect
 
 Resident sequences update only their new tokens rather than resending the whole history on every step, and drafted verification batches hit captured graphs (piecewise by default, or `FULL` when `drafts` matches the worker's guess count). Batches change the arithmetic, as they do in vLLM itself.

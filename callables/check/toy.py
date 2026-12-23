@@ -1,7 +1,7 @@
 import atexit
 import os
 
-MENU = {"seed": "number"}
+MENU = {"seed": {"form": "number", "state": "same"}}
 
 
 def open(config, limits, budget):

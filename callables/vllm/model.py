@@ -12,7 +12,7 @@ from vllm.v1.executor.abstract import Executor
 from vllm.v1.kv_cache_interface import is_full_attention_spec
 
 
-MENU = dict.fromkeys(("temperature", "top_p", "top_k", "min_p", "seed"), "number")
+MENU = dict.fromkeys(("temperature", "top_p", "top_k", "min_p", "seed"), {"form": "number", "state": "same"})
 
 
 def sampling(words, vocabulary):
@@ -20,7 +20,9 @@ def sampling(words, vocabulary):
     while words:
         place, size = words[:2]
         with suppress(ValueError):
-            given[names[place]] = float(bytes(words[2 : 2 + size]))
+            value = float(bytes(words[2 : 2 + size]))
+            if value == value:
+                given[names[place]] = value
         words = words[2 + size :]
 
     def within(name, usual, low, high):
@@ -73,7 +75,7 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn):
             value, index = logits.max(-1)
             if warm.np[batch.idx_mapping_np].any():
                 drawn, _ = runner.sampler.sample(logits, row, batch.idx_mapping, batch.idx_mapping_np, spot, None, None, None)
-                index = torch.where(warm.gpu[row] == 0, index, drawn)
+                index = torch.where((warm.gpu[row] == 0) | ~value.isfinite(), index, drawn)
             parts.append((value, index))
         finite, index = torch.cat([value.isfinite() for value, _ in parts]), torch.cat([index for _, index in parts])
         last = index if len(index) == len(ends) else index[async_tensor_h2d([end - 1 for end in ends], device=index.device)]
