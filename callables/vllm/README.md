@@ -38,6 +38,16 @@ The list is worth measuring for your own card, model and `dtype`:
 
 The table also tells a drafter how many guesses cost nothing: those that fit under the next rise. Compare no replies between two lists, since another size changes the arithmetic slightly.
 
+## Copies between sequences
+
+Set `VLLM_KV_CACHE_LAYOUT=BLNHC` in the environment of the server, or in the command, if your attention backend takes it:
+
+```json
+"command": ["env", "VLLM_KV_CACHE_LAYOUT=BLNHC", "python3", "callables/process/serve.py", "callables/vllm/model.py"]
+```
+
+vLLM usually keeps the cache of each layer in one piece and copies blocks layer by layer. The host launches every step of that, so a call that copies a few tokens can take longer than one that computes them. With this layout the blocks of all layers lie together, and vLLM copies them in one step. It reads all sources before it writes, so a sequence can be source and target in the same call. The other steps took no longer with `TRITON_ATTN`. No other backend was tried. vLLM refuses to start with a layout that a backend does not support.
+
 ## How it runs
 
 It builds vLLM's `EngineCore`, which loads the model, sizes the cache and compiles, and then never uses its scheduler. Each sequence owns a fixed range of cache blocks, so a kept history stays resident without vLLM's prefix cache, and a fork uses vLLM's own block copies. Sequences that go on or roll back stay in vLLM's worker state and update incrementally via `CachedRequestData` and staged token writes; fresh starts and fork targets recreate their `NewRequestData`.
@@ -46,7 +56,7 @@ A function sent to the workers runs the forward pass and takes the hidden states
 
 `forward` returns once the pass is launched, so [two calls overlap](../process/README.md#work-in-flight). The choices are written to vLLM's `last_sampled_tokens` on the device, and a row with the tokens `[-1]` has its length set above `prefill_len`, so that vLLM takes its input from there. A choice that is not finite reaches the host as -1 and fails its entry. vLLM's host buffers for staged writes have two slots, so each call applies its writes once. If vLLM raises in the middle of a pass, writes that were staged and not applied are dropped before the next one, and every sequence is given to vLLM anew. The call is then [asked again in parts](../process/README.md#failure).
 
-[test](test) needs a card. Its own limits fit Qwen3-0.6B. Give it no fewer sequences and no shorter ones: with fewer it can miss a fault. Use `float32` with `TRITON_F32_DEFAULT=ieee`, since Triton otherwise multiplies less exactly. It keeps the device behind the host and requires equal answers, and wrong ones from a copy of `model.py` that applies twice. It also makes calls of several rows raise, before and after their writes were staged, and requires that every entry is still answered as if nothing had happened. After an error whole texts are fed again, which changes the arithmetic of shorter formats, so this part fails with `bfloat16`. A copy that does not drop the staged writes must give wrong answers. Run it after every change of vLLM's version.
+[test](test) needs a card. Its own limits fit Qwen3-0.6B. Give it no fewer sequences and no shorter ones: with fewer it can miss a fault. Use `float32` with `TRITON_F32_DEFAULT=ieee`, since Triton otherwise multiplies less exactly. It keeps the device behind the host and requires equal answers, and wrong ones from a copy of `model.py` that applies twice. In many of its calls one sequence is source and target of copies, so one that carries out copies in turn must give wrong answers too. It also makes calls of several rows raise, before and after their writes were staged, and requires that every entry is still answered as if nothing had happened. After an error whole texts are fed again, which changes the arithmetic of shorter formats, so this part fails with `bfloat16`. A copy that does not drop the staged writes must give wrong answers. Run it after every change of vLLM's version.
 
 Two calls in flight are not tested with tensor parallelism.
 
