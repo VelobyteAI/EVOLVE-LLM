@@ -19,7 +19,7 @@ What vLLM and SGLang have parts for is then a policy of a package: which port to
 
 ## What a part is told
 
-[`Ground`](src/lib.rt) replaces `Room`. It holds the model's limits, the longest settings, the number of clients and the ports. Each `Port` says whether it is trusted, how many sequences it has (`seats`), how many tokens it draws, its modes, whether a token may name an answer still to come (`later`), and its stores.
+[`Ground`](src/lib.rt) replaces `Room`. It holds the model's limits, the longest settings, the number of clients and the ports. Each `Port` says whether it is trusted, how many sequences it has (`seats`), how many tokens it draws, its modes, whether a token may name an answer still to come (`later`), and its stores. `Ground`, `Port` and `Store` can be cloned.
 
 * Every trusted port computes the same model, so a claim from any of them counts. A port that isn't trusted can be a drafter.
 * Port `k` of the list is `Handle` `k`. A port can be lost at any time and doesn't come back. A back may say that nothing can be answered only when every trusted port is lost.
@@ -67,7 +67,7 @@ A status 429 may come long after the request did. The promise asks for an explan
 * None of the others counted for that has been refused by then. So a front has to remember who filled the house for whom, and may not refuse both.
 * Nothing has been sent to the client. After the first bytes of a reply the 429 is no longer possible.
 
-A front that has already asked its back releases the question. A request that found a free seat has to be answered, however long it waits. No package does this yet. `is_told` in [`refusing`](../refusing/specs/Refusing.antt) proves the step that sends the 429, after any trace in which the request is marked as refused.
+A front that has already asked its back releases the question. A request that found a free seat has to be answered, however long it waits. [`expiring`](../expiring/src/lib.rt) does this around [`front`](../front/src/lib.rt): a `Patience` says who gives up, and the proof holds for every `Patience`. [`deadline`](../deadline/src/lib.rt) is one, which gives up after a set number of seconds. `is_told` in [`refusing`](../refusing/specs/Refusing.antt) proves the step that sends the 429, after any trace in which the request is marked as refused.
 
 ## Firm and not
 
