@@ -10,4 +10,4 @@ It's the first back that meets the [statement for shared memory](../shared_memor
 
 `Example` runs through it: three questions run where one would fit at full length, the youngest gives way and is computed again, and all three finish.
 
-`pooled_backs` says that every question gets its answer. It asks for a first port that shares, with room for one text of full length, and for no other port that's trusted.
+The program is `pooled_open`. It takes what every port tells and the `Memory` of the first port, and is proved to do exactly what `pooled` defines. `pooled_does` says that every question gets its answer. It asks for a first port that shares, with room for one text of full length, and for no other port that's trusted.

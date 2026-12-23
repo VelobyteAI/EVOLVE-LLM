@@ -1,6 +1,6 @@
 # Sequences that share memory
 
-This is a statement and its theorems. It has no program. It widens the [contract](../contract/README.md) to ports whose sequences share one pool of memory, and today's fixed ranges are one case of it.
+This is a statement and its theorems. Its only code is `Memory`, the type of what a port tells. It widens the [contract](../contract/README.md) to ports whose sequences share one pool of memory, and today's fixed ranges are one case of it.
 
 ## What a back may ask
 
@@ -16,7 +16,7 @@ Who gives way is a policy of the back, and the port never learns of it. A back c
 
 ## What a port promises
 
-`Keeps_room` says it for the proofs:
+`Keeps_room` says it for the proofs, for each port that has told its memory (`Memories`, in the order of the ports). A port that hasn't told promises nothing, and gets no message that needs room:
 
 * it has at least the size it tells;
 * it never counts more than the plain sum of the rounded texts, so it may count a common beginning once;
@@ -34,7 +34,7 @@ A port that needs memory for either takes it off the size it tells. The size tol
 
 ## What a port tells
 
-Once, at the start, beside what every port tells:
+Once, at the start, beside what every port tells. `Memory` holds it as `shares`, `whole` and `step`:
 
 | It tells | Meaning |
 | --- | --- |
