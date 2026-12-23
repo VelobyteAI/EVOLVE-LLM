@@ -19,4 +19,3 @@ This list comes from reading their code. No example was computed for them.
 
 * **They choose source and seat themselves:** `back`, `coalesced`, `coalesce_skip`, `decode_first`, `draw_scaled`, `phase_draw`, `piggyback_decode`, `prefill_iso`, `prefix_grouped`, `prefix_lru`, `prefix_resume`, `priority_skip`, `full_policy`, `mega_policy`, `skip_mega`, `slot_pinned`, `chunked_picker`, `dual_flight`.
 * **They choose the seat, as advisers:** `apex_adviser`, `smart_apex_adviser`, `hrrn_adviser`, `preempt_adviser`, `wave_adviser`.
-* **They can ask for a load from a store that saves only the last token:** `shelved`, `stocked`, `two_stores`.
