@@ -31,6 +31,30 @@ static uint32_t ask(uint32_t port, const uint32_t *words, size_t count) {
     return llm_submit(port, words, count) ? 0 : next();
 }
 
+static void refusals(uint32_t port, uint32_t *long_one, size_t words) {
+    uint32_t plain[] = {30, 0, 2, 0, 0, 0, 2, 0, 2, 11, 12}, more[] = {31, 0, 1, 0, 0, 2, 1, 0, 1, 13}, good = 0, failed = 0;
+    if (getenv("SUM")) return;
+    llm_submit(port, plain, 11);
+    long_one[3] = long_one[4] = 1;
+    llm_submit(port, long_one, words);
+    llm_submit(port, more, 10);
+    for (int k = 0; k < 3; ++k) {
+        if (next() != 1) break;
+        if (head[1] == 21) failed += head[2] == CALLABLE_FAILED && !head[3];
+        else good += !head[2] && head[3] == (head[1] == 30 ? 2u : 1u) && got[0] < 1000;
+    }
+    expect(failed == 1 && good == 2, "a message that is one word longer fails alone, amid others");
+    more[3] = 2;
+    more[4] = 1;
+    expect(ask(port, more, 10) == 1 && head[1] == 31 && head[2] == CALLABLE_FAILED, "what builds on it fails too");
+    plain[3] = plain[4] = 2;
+    expect(ask(port, plain, 11) == 1 && !head[2] && got[0] < 1000, "its sequences serve again once they start afresh");
+    more[4] = 2;
+    expect(ask(port, more, 10) == 1 && !head[2] && got[0] < 1000, "and can be built on again");
+    plain[2] = most + 1;
+    expect(ask(port, plain, 11) == 1 && head[2] == CALLABLE_FAILED, "a message that wants too many answers fails");
+}
+
 static void lengths(uint32_t ports, size_t longest) {
     uint32_t *long_one = calloc(longest + 1, sizeof *long_one), sum = 0;
     if (!long_one) exit(1);
@@ -51,7 +75,7 @@ static void lengths(uint32_t ports, size_t longest) {
     memcpy(long_one, (uint32_t[]){21, 0, 2, 0, 0, 0, 2, 0, 2, 11, 12, UINT32_MAX, 0, 9}, 56);
     for (uint32_t port = 0; port < ports; ++port) {
         if (!getenv("SUM")) expect(ask(port, long_one, longest) == 1 && head[1] == 21 && !head[2] && head[3] == 2 && got[0] < 1000, "the longest message");
-        expect(llm_submit(port, long_one, longest + 1), "no message that is one word longer");
+        refusals(port, long_one, longest + 1);
     }
     free(long_one);
 }

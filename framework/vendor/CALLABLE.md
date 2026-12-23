@@ -73,7 +73,7 @@ A batch may then have more after its entries: the word 4294967295, for each entr
 * An entry that hopes to use a stored text spells out its whole text with `keep` zero. Reuse only the part whose tokens, settings and model agree with what you find, and compute the rest. A copy that is missing, was overwritten or cannot be read is no failure.
 * The same holds for a sequence. The engine chooses which one to continue by its text alone. Continue its state only if it was computed under settings that give the same state, and compute the text anew otherwise. A temperature or a seed leaves the state as it is, an adapter changes it. Do not offer a setting that changes the state unless you keep to this.
 * `want` may be zero if `draw` is zero. The entry is then computed and answers nothing.
-* A **report** is any words after the answers that `callable_collect` hands back. `count` includes them. `callable_step` has no room for one. If the notes have a `tell`, the connector itself puts `3, microseconds` before the report, for every callable: the time from the call, or from the answer before it if that came later, to the answer. A call that failed has no report.
+* A **report** is any words after the answers that `callable_collect` hands back. `count` includes them. `callable_step` has no room for one. If the notes have a `tell`, the connector itself puts `3, microseconds` before the report, for every callable: the time from the call, or from the answer before it if that came later, to the answer. A call that failed has no report. A callable's own report has at most 4,094 words. With a longer one the connector gives the callable up.
 
 ### The menu
 
