@@ -65,9 +65,11 @@ Replied t: for every n and every message m said to a model k in t n, some later 
 
 It also needs that the trace is `Orderly` and `Honest`, which `Serves` and the site already give, and that no two runs explain one trace differently (`Plain`). The first engine's place has all of this in `prompt_here`, so for that engine a connector has only `Replied` to prove. That still rests on the callable: nothing makes it answer.
 
-## One call at a time
+## Several calls at a time
 
-The first engine's `Place` reads an answer as the answer to the only operation that waits. An engine with several calls in flight needs a place that finds the operation by its ticket. `Asks` already names sequences by the desk, so only `Answers` would change.
+A place may read several orders from one message, and nothing stops an engine from having several messages in flight. The first engine's [site](../site) offers both: a message is a ticket and any number of entries, and an answer gives a verdict for each entry of its ticket. A token may name an answer that is still to come, if the callable offers it.
+
+[`pairs`](../pairs) shows that a back can use this. It sends the questions of two clients in one message, takes the two verdicts apart, asks again for what was let go, and meets `Back` (`pairs_meet`). It keeps to one message in flight, and its private port has one-token questions, not `Stores`.
 
 ## What EVOLVE cannot say yet
 

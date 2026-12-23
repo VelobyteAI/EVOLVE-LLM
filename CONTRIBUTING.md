@@ -16,7 +16,7 @@ Use the pinned EVOLVE with a private `EVOLVE_HOME` and `-L library/programs`. Ru
 
 ## Contribute a part of the engine
 
-The new worker serves whatever [its problem](framework/first/problem) asks for: a component that `Serves`, as [the contract](library/engine/serving/specs/Lib.antt) defines it. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
+The new worker serves whatever [its problem](framework/first/problem) asks for: a component that `Always_serves`, as [the contract](library/engine/serving/specs/Lib.antt) defines it. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
 
 [EVOLVE says](evolve/README.md#see-it-on-a-program-of-your-own) how to fetch the Rattle toolchain. To check a part you need nothing else:
 

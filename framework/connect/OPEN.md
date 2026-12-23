@@ -37,6 +37,10 @@ Here `W` is the state and the transcript of the component, `Shows` is `Kept` bet
 
 The other way is to let the log show the answers, as it would if the worker reached its callables by system calls. The transcript would then follow from the log, if the relation also fixed the order in which clients are visited.
 
+## An endless run of a selected engine
+
+`serve` takes a property of its component. Given `λ c. c ≡ start` it speaks of one component, as in [`framework/trial`](../trial). [The worker](../first/worker) gives it what the selected engine is proved to do, since it must not name the engine's parts, and EVOLVE's function promises that and nothing about which component it returns. So for each moment the claim gives some component that serves, and `grown` gives the same one for every earlier moment. `always_served` takes an endless run of one fixed component, which the claim does not provide. It would, if the function that EVOLVE writes also said that its result is a component with a name of its own.
+
 ## The foreign functions
 
 The callables run in processes of their own, and the worker reaches them over sockets. It could do so with the system calls that Rattle already describes, as it does for clients. Then no foreign function would be left, and a run's log would show every answer. `serve` would have to be given the sockets in place of `Models`, and whatever starts the worker would start the callables.
