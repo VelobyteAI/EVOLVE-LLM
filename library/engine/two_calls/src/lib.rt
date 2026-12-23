@@ -1,0 +1,536 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, Adviser, best_row, later};
+use coalesce_skip::{Held, Track, apply_slots_flight, land_flight};
+use coalesced::{Leg, Port, Question, common, find_free, lesser, push_entry, sensible};
+use component::{Act, Component, Either, Event};
+use packing::{Limits, pack_four, unpack, unpack_four};
+use serving::Room;
+
+#[derive(Drop)]
+pub struct Lane {
+    pub flight: Vec<Track>,
+    pub waiting: Vec<Question>,
+}
+
+#[derive(Drop)]
+pub struct Lanes {
+    pub slots: Vec<Vec<u32>>,
+    pub one: Lane,
+    pub two: Lane,
+    pub gone: bool,
+}
+
+#[total]
+fn row(slots: &[Vec<u32>], text: &[u32]) -> Vec<usize>
+    ensures { result ≡ specs.row slots.now text.now }
+{
+    let mut out = Vec::new();
+    let mut rest = slots;
+    while !rest.is_empty() {
+        out.push(common(&rest[0], text));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn table(slots: &[Vec<u32>], waiting: &[Question]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.table slots.now waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push(row(slots, &rest[0].text));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn flying_at(flight: &[Track], seat: usize) -> bool
+    ensures { result ≡ specs.flying_at flight.now seat }
+{
+    let mut rest = flight;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Track::Air(leg) => {
+                if leg.slot == seat { return true; }
+            }
+            Track::Kept(_) => {}
+        }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn seen_common(away: &[Track], seat: usize, slot: &[u32], text: &[u32]) -> usize
+    ensures { result ≡ specs.seen_common (specs.flying_at away.now seat) slot.now text.now }
+{
+    if flying_at(away, seat) { 0 } else { common(slot, text) }
+}
+
+#[total]
+fn seen_row(slots: &[Vec<u32>], away: &[Track], text: &[u32]) -> Vec<usize>
+    ensures { result ≡ specs.row (specs.masked slots.now (specs.busy_from away.now 0 slots.now)) text.now }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    let mut rest = slots;
+    while !rest.is_empty() {
+        out.push(seen_common(away, i, &rest[0], text));
+        i += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn seen_table(slots: &[Vec<u32>], away: &[Track], waiting: &[Question]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.table (specs.masked slots.now (specs.busy_from away.now 0 slots.now)) waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push(seen_row(slots, away, &rest[0].text));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn foreign(second: bool, half: usize, seat: usize) -> bool
+    ensures { result ≡ specs.foreign second half seat }
+{
+    if second { seat < half } else { !(seat < half) }
+}
+
+#[total]
+fn mask(slots: &[Vec<u32>], second: bool, half: usize) -> Vec<bool>
+    ensures { result ≡ specs.mask_from second half 0 slots.now }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    let mut rest = slots;
+    while !rest.is_empty() {
+        out.push(foreign(second, half, i));
+        i += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn seat_at(second: bool, half: usize, hint: usize) -> usize
+    requires { half ≤ specs.widest }
+    ensures { result ≡ specs.seat_at second half hint }
+{
+    if second {
+        if hint < 4294967296 { half + hint } else { half }
+    } else {
+        hint
+    }
+}
+
+#[total]
+fn place(second: bool, half: usize, told: &[Advice]) -> Vec<Advice>
+    requires { half ≤ specs.widest }
+    ensures { result ≡ specs.placed second half told.now }
+{
+    let mut out = Vec::new();
+    let mut rest = told;
+    while !rest.is_empty() {
+        out.push(Advice { go: rest[0].go, seat: seat_at(second, half, rest[0].seat), draw: rest[0].draw });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn next_best(shares: &[Vec<usize>]) -> (usize, usize)
+    ensures { result ≡ specs.best_row (specs.next_row shares.now) 0 (0, 0) }
+{
+    if shares.is_empty() { (0, 0) } else { best_row(&shares[0]) }
+}
+
+#[total]
+fn next_advice(told: &[Advice]) -> Advice
+    ensures { result ≡ specs.next_advice told.now }
+{
+    if told.is_empty() {
+        Advice { go: false, seat: 0, draw: 0 }
+    } else {
+        Advice { go: told[0].go, seat: told[0].seat, draw: told[0].draw }
+    }
+}
+
+#[total]
+fn settle(used: &[bool], hint: usize) -> Option<usize>
+    ensures { result ≡ specs.settle used.now hint }
+{
+    if hint < used.len() && !used[hint] { return Some(hint); }
+    find_free(used, 0, used.len())
+}
+
+#[total]
+fn fits(has_any: bool, go: bool, words_len: usize, entry_words: usize, answers_len: usize, entry_answers: usize) -> bool
+    ensures { result ≡ (specs.not has_any || (go && specs.leb (words_len + entry_words) 1048576 && specs.leb (answers_len + entry_answers) 1048576)) }
+{
+    if !has_any { return true; }
+    go && words_len <= 1048576
+        && entry_words <= 1048576 - words_len
+        && answers_len <= 1048576
+        && entry_answers <= 1048576 - answers_len
+}
+
+#[total]
+fn walk(
+    limits: &Limits,
+    slots: &[Vec<u32>],
+    away: &[Track],
+    most: usize,
+    free: Vec<bool>,
+    waiting: Vec<Question>,
+    shares: &[Vec<usize>],
+    advice: &[Advice],
+) -> (Vec<u32>, usize, Vec<Track>)
+    requires {
+        let seen = specs.masked slots.now (specs.busy_from away.now 0 slots.now) in
+        (0 < length seen) × (length seen ≤ specs.widest) × specs.All_fit limits.now waiting × (shares.now ≡ specs.table seen waiting) × (length free ≡ length seen)
+    }
+    ensures {
+        let r = specs.walk (specs.masked slots.now (specs.busy_from away.now 0 slots.now)) most advice.now free 0 0 0 false waiting in
+        (result.0 ≡ specs.words_of r.0) × (result.1 ≡ specs.answers_wanted r.0) × (result.2 ≡ r.1)
+    }
+    ensures sound {
+        specs.Air_slots (specs.masked slots.now (specs.busy_from away.now 0 slots.now)) (specs.air_of result.2) × specs.All_fit_flight limits.now result.2 × (result.1 < 4294967296)
+    }
+{
+    let mut used = free;
+    let mut words = Vec::new();
+    let mut words_len: usize = 0;
+    let mut answers_len: usize = 0;
+    let mut flight = Vec::new();
+    let mut has_any = false;
+    let mut rows = shares;
+    let mut told = advice;
+    for q in waiting {
+        let (source, shared) = next_best(rows);
+        let hint = next_advice(told);
+        let picked = settle(&used, hint.seat);
+        let keep = lesser(shared, q.text.len() - 1);
+        let rest_len = q.text.len() - keep;
+        let draw = lesser(lesser(most, hint.draw), q.left - 1);
+        let entry_words = 6 + rest_len;
+        let entry_answers = draw + 1;
+        let chosen = if fits(has_any, hint.go, words_len, entry_words, answers_len, entry_answers) { picked } else { None };
+        if let Some(slot) = chosen {
+            used[slot] = true;
+            push_entry(&mut words, slot, source, keep, draw, &q.text[keep..]);
+            words_len += entry_words;
+            answers_len += entry_answers;
+            has_any = true;
+            flight.push(Track::Air(Leg { slot, draw, wanted: true, question: q }));
+        } else {
+            flight.push(Track::Kept(Held { wanted: true, question: q }));
+        }
+        rows = later(rows);
+        told = later(told);
+    }
+    (words, answers_len, flight)
+}
+
+#[total]
+fn turn(limits: &Limits, h: &mut Lanes, half: usize)
+    requires { specs.Sound limits.now half h.old }
+    ensures { h.new ≡ specs.turned h.old }
+    ensures sound { specs.Sound limits.now half h.new }
+{
+    let flight = std::mem::take(&mut h.one.flight);
+    h.one.flight = std::mem::take(&mut h.two.flight);
+    h.two.flight = flight;
+    let waiting = std::mem::take(&mut h.one.waiting);
+    h.one.waiting = std::mem::take(&mut h.two.waiting);
+    h.two.waiting = waiting;
+}
+
+#[total]
+fn owned(slots: &[Vec<u32>], second: bool, half: usize) -> &[Vec<u32>]
+    requires { half ≤ length slots.now }
+    ensures { result.now ≡ specs.owned second half slots.now }
+{
+    if second { &slots[half..] } else { &slots[..half] }
+}
+
+#[total]
+fn start<level l, A: Adviser<l>>(limits: &Limits, h: &mut Lanes, mind: &mut A, most: usize, half: usize, second: bool) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sound limits.now half h.old × (h.old.one.flight ≡ []) }
+    ensures { (h.new, result) ≡ specs.start most half second (specs.telling (A-Adviser.meaning mind.old)) h.old }
+    ensures thought { A-Adviser.meaning mind.new ≡ specs.minded (A-Adviser.meaning mind.old) (specs.case_start second half h.old) }
+    ensures sound { specs.Sound limits.now half h.new }
+{
+    let mut acts = Vec::new();
+    if h.one.waiting.is_empty() { return acts; }
+    let waiting = std::mem::take(&mut h.one.waiting);
+    let mine = owned(&h.slots, second, half);
+    let shares = table(mine, &waiting);
+    let told = mind.advise(mine, &waiting, &shares);
+    let advice = place(second, half, &told);
+    let seen = seen_table(&h.slots, &h.two.flight, &waiting);
+    let free = mask(&h.slots, second, half);
+    let (entries, answers_len, flight) = walk(limits, &h.slots, &h.two.flight, most, free, waiting, &seen, &advice);
+    apply_slots_flight(&mut h.slots, &flight);
+    h.one.flight = flight;
+    if h.one.flight.is_empty() { return acts; }
+    let mut words = Vec::new();
+    words.push(if second { 1 } else { 0 });
+    words.push(0);
+    words.push(answers_len as u32);
+    words.extend_from_slice(&entries);
+    acts.push(Act::Say(Either::Left(0), pack_four(&words)));
+    acts
+}
+
+#[total]
+fn release_flight(limits: &Limits, flight: &mut Vec<Track>, id: u64)
+    requires { specs.All_fit_flight limits.now flight.old }
+    ensures { flight.new ≡ specs.release_flight id flight.old }
+    ensures sound { specs.All_fit_flight limits.now flight.new }
+{
+    let mut kept = Vec::new();
+    for item in std::mem::take(flight) {
+        match item {
+            Track::Air(leg) => {
+                let wanted = leg.wanted && leg.question.owner != id;
+                kept.push(Track::Air(Leg { slot: leg.slot, draw: leg.draw, wanted, question: leg.question }));
+            }
+            Track::Kept(h) => {
+                let wanted = h.wanted && h.question.owner != id;
+                kept.push(Track::Kept(Held { wanted, question: h.question }));
+            }
+        }
+    }
+    *flight = kept;
+}
+
+#[total]
+fn release_waiting(limits: &Limits, waiting: &mut Vec<Question>, id: u64)
+    requires { specs.All_fit limits.now waiting.old }
+    ensures { waiting.new ≡ specs.without id waiting.old }
+    ensures sound { specs.All_fit limits.now waiting.new }
+{
+    let mut kept = Vec::new();
+    for q in std::mem::take(waiting) {
+        if q.owner != id { kept.push(q); }
+    }
+    *waiting = kept;
+}
+
+#[total]
+fn release(limits: &Limits, h: &mut Lanes, half: usize, id: u64)
+    requires { specs.Sound limits.now half h.old }
+    ensures { h.new ≡ specs.released_all id h.old }
+    ensures sound { specs.Sound limits.now half h.new }
+{
+    release_flight(limits, &mut h.one.flight, id);
+    release_waiting(limits, &mut h.one.waiting, id);
+    release_flight(limits, &mut h.two.flight, id);
+    release_waiting(limits, &mut h.two.waiting, id);
+}
+
+#[total]
+fn goes_second(h: &Lanes, half: usize) -> bool
+    ensures { result ≡ specs.goes_second half h.now }
+{
+    if half < h.slots.len() {
+        h.two.flight.len() + h.two.waiting.len() < h.one.flight.len() + h.one.waiting.len()
+    } else {
+        false
+    }
+}
+
+#[total]
+fn ask_one<level l, A: Adviser<l>>(limits: &Limits, h: &mut Lanes, mind: &mut A, most: usize, half: usize, second: bool, question: Question) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sound limits.now half h.old × specs.All_fit limits.now [ question ] }
+    ensures { (h.new, result) ≡ specs.asked_one most half second (specs.telling (A-Adviser.meaning mind.old)) question h.old }
+    ensures thought { A-Adviser.meaning mind.new ≡ specs.minded (A-Adviser.meaning mind.old) (specs.case_ask second half question h.old) }
+    ensures sound { specs.Sound limits.now half h.new }
+{
+    h.one.waiting.push(question);
+    if h.one.flight.is_empty() { start(limits, h, mind, most, half, second) } else { Vec::new() }
+}
+
+#[total]
+fn take_letter<level l, A: Adviser<l>, B: Adviser<l>>(limits: &Limits, h: &mut Lanes, first: &mut A, second: &mut B, most: usize, half: usize, letter: &[u64]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sound limits.now half h.old }
+    ensures { (h.new, result) ≡ specs.take_letter limits.now most half (specs.both (A-Adviser.meaning first.old) (B-Adviser.meaning second.old)) letter.now h.old }
+    ensures one { A-Adviser.meaning first.new ≡ specs.minded (A-Adviser.meaning first.old) (specs.letter_first limits.now half letter.now h.old) }
+    ensures two { B-Adviser.meaning second.new ≡ specs.minded (B-Adviser.meaning second.old) (specs.letter_second limits.now half letter.now h.old) }
+    ensures sound { specs.Sound limits.now half h.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release(limits, h, half, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some(text) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    let question = Question { owner: id, text, left: letter[1] as usize };
+    if goes_second(h, half) {
+        turn(limits, h, half);
+        let acts = ask_one(limits, h, second, most, half, true, question);
+        turn(limits, h, half);
+        acts
+    } else {
+        ask_one(limits, h, first, most, half, false, question)
+    }
+}
+
+#[total]
+fn land_one<level l, A: Adviser<l>>(limits: &Limits, h: &mut Lanes, mind: &mut A, most: usize, half: usize, second: bool, message: &[u8]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sound limits.now half h.old }
+    ensures { (h.new, result) ≡ specs.land most half second (specs.telling (A-Adviser.meaning mind.old)) h.old.one.flight (specs.voices limits.now message.now (specs.air_of h.old.one.flight)) h.old }
+    ensures thought { A-Adviser.meaning mind.new ≡ specs.minded (A-Adviser.meaning mind.old) (specs.case_land second half h.old.one.flight (specs.voices limits.now message.now (specs.air_of h.old.one.flight)) h.old) }
+    ensures sound { specs.Sound limits.now half h.new }
+{
+    if h.one.flight.is_empty() { return Vec::new(); }
+    let flight = std::mem::take(&mut h.one.flight);
+    let words = unpack_four(message);
+    let short_msg = words.len() < 2;
+    let bad_status = !short_msg && words[1] != 0;
+    let payload = if short_msg { &words[..0] } else { &words[2..] };
+    let (mut acts, mut continuing) = land_flight(limits, &mut h.slots, flight, payload, short_msg, bad_status);
+    continuing.append(&mut h.one.waiting);
+    h.one.waiting = continuing;
+    let mut next = start(limits, h, mind, most, half, second);
+    acts.append(&mut next);
+    acts
+}
+
+#[total]
+fn byte(message: &[u8], i: usize) -> usize
+    ensures { result ≡ specs.get_or message.now i 0 }
+    ensures small { result < 256 }
+{
+    if i < message.len() { message[i] as usize } else { 0 }
+}
+
+#[total]
+fn ticket(message: &[u8]) -> usize
+    ensures { result ≡ specs.ticket message.now }
+{
+    byte(message, 0) + 256 * (byte(message, 1) + 256 * (byte(message, 2) + 256 * byte(message, 3)))
+}
+
+#[total]
+fn land<level l, A: Adviser<l>, B: Adviser<l>>(limits: &Limits, h: &mut Lanes, first: &mut A, second: &mut B, most: usize, half: usize, message: &[u8]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sound limits.now half h.old }
+    ensures { (h.new, result) ≡ specs.lands limits.now most half (specs.both (A-Adviser.meaning first.old) (B-Adviser.meaning second.old)) (specs.ticket message.now) message.now h.old }
+    ensures one { A-Adviser.meaning first.new ≡ specs.minded (A-Adviser.meaning first.old) (specs.lands_first limits.now half (specs.ticket message.now) message.now h.old) }
+    ensures two { B-Adviser.meaning second.new ≡ specs.minded (B-Adviser.meaning second.old) (specs.lands_second limits.now half (specs.ticket message.now) message.now h.old) }
+    ensures sound { specs.Sound limits.now half h.new }
+{
+    match ticket(message) {
+        0 => land_one(limits, h, first, most, half, false, message),
+        1 => {
+            turn(limits, h, half);
+            let acts = land_one(limits, h, second, most, half, true, message);
+            turn(limits, h, half);
+            acts
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[derive(Drop)]
+struct TwoCalls<A, B> {
+    limits: Limits,
+    hands: Lanes,
+    first: A,
+    second: B,
+    most: usize,
+    half: usize,
+    ghost sound: { specs.Sound limits half hands },
+}
+
+impl<level l, A: Adviser<l>, B: Adviser<l>> Component<l, Port> for TwoCalls<A, B>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.lanes_at it.limits it.most it.half it.hands (A-Adviser.meaning it.first) (B-Adviser.meaning it.second) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &mut self.hands, &mut self.first, &mut self.second, self.most, self.half, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, &mut self.hands, &mut self.first, &mut self.second, self.most, self.half, &message),
+            Event::Ended(Either::Left(0)) => {
+                self.hands.one.flight = Vec::new();
+                self.hands.one.waiting = Vec::new();
+                self.hands.two.flight = Vec::new();
+                self.hands.two.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+fn half_of(seats: usize) -> usize
+    ensures { result ≡ specs.half_of seats }
+{
+    let mut half: usize = 0;
+    let mut left = seats;
+    while left > 1 {
+        half += 1;
+        left -= 2;
+    }
+    half + left
+}
+
+#[total]
+pub fn two_calls_open<level l, A: Adviser<l> + Drop<l>, B: Adviser<l> + Drop<l>>(room: Room, first: A, second: B) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usable room }
+    ensures { result-Component.meaning result ≡ specs.two_calls room (A-Adviser.meaning first) (B-Adviser.meaning second) }
+{
+    let Room { limits, seats, draws: most } = room;
+    let mut slots = Vec::new();
+    while slots.len() < seats {
+        slots.push(Vec::new());
+    }
+    let one = Lane { flight: Vec::new(), waiting: Vec::new() };
+    let two = Lane { flight: Vec::new(), waiting: Vec::new() };
+    TwoCalls {
+        limits,
+        hands: Lanes { slots, one, two, gone: false },
+        first,
+        second,
+        most,
+        half: half_of(seats),
+    }
+}
