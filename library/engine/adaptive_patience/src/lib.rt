@@ -1,0 +1,93 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use expiring::{Asker, Patience};
+
+#[total]
+fn cap_p(n: usize) -> u64
+    ensures { result ≡ specs.cap_p n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn waited_of(now: u64, since: u64) -> u64
+    ensures { result ≡ specs.waited_of now since }
+{
+    if since < now { now - since } else { 0 }
+}
+
+#[total]
+fn budget_of(base: u64, tps: u64, prompt: usize) -> u64
+    requires { (base ≤ 86400) × (1 ≤ tps) × (tps ≤ 65535) }
+    ensures { result ≡ specs.budget_of base tps prompt }
+{
+    base + cap_p(prompt) / tps
+}
+
+#[total]
+fn pick_worst(base: u64, tps: u64, now: u64, askers: &[Asker]) -> Option<usize>
+    requires { (base ≤ 86400) × (1 ≤ tps) × (tps ≤ 65535) }
+    ensures { result ≡ specs.pick_worst base tps now false 0 0 0 askers.now }
+{
+    let mut has = false;
+    let mut best_idx: usize = 0;
+    let mut best_over: u64 = 0;
+    let mut place: usize = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        let a = &rest[0];
+        let w = waited_of(now, a.since);
+        let b = budget_of(base, tps, a.prompt);
+        if a.free && b <= w {
+            let over = w - b;
+            if !has || best_over < over {
+                has = true;
+                best_idx = place;
+                best_over = over;
+            }
+        }
+        place += 1;
+        rest = &rest[1..];
+    }
+    if has { Some(best_idx) } else { None }
+}
+
+#[derive(Drop)]
+struct AdaptivePatience {
+    base_sec: u64,
+    tight_sec: u64,
+    high_q: usize,
+    tps: u64,
+    ghost small: { specs.BaseSec base_sec × specs.TightSec tight_sec × specs.TokPerSec tps },
+}
+
+impl<level l> Patience<l> for AdaptivePatience
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.adaptive_patience it.base_sec it.tight_sec it.high_q it.tps };
+
+    #[total]
+    fn gives_up(&mut self, now: u64, askers: &[Asker]) -> Option<usize> {
+        let eff_base = if self.high_q <= askers.len() { self.tight_sec } else { self.base_sec };
+        pick_worst(eff_base, self.tps, now, askers)
+    }
+}
+
+#[total]
+pub fn adaptive_patience_open<level l>(bs: u64, ts: u64, hq: u64, tps: u64) -> impl Patience<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.BaseSec bs × specs.TightSec ts × specs.HighQueue hq × specs.TokPerSec tps }
+    ensures { result-Patience.meaning result ≡ specs.adaptive_patience bs ts hq tps }
+{
+    AdaptivePatience {
+        base_sec: bs,
+        tight_sec: ts,
+        high_q: hq as usize,
+        tps,
+    }
+}
