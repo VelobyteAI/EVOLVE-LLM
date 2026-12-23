@@ -1,0 +1,94 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.chat.specs.Format use Eos, conceal, hidden
+from Rattle.chat.specs.Output use Cut, Step, Visible
+from Rattle.chat.specs.Output.Cut use keep, trim
+from Rattle.law.specs.Chat use Request
+from Rattle.stopped_chat.specs.Decoding use decodes
+from Rattle.stopped_chat.specs.Finding use first_of
+from Rattle.strings.specs.Decode use Bytes, Decoded, IsUtf8, correct
+from Rattle.strings.specs.Match use First
+from Rattle.talk.specs.Detokenize use Check, Display, cut, decoded, final_text
+from Rattle.talk.specs.Detokenize.Display use add
+from Rattle.talk.specs.Dialect use WellFormed
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Rattle.tokens.specs.Tokens use bytes_at
+from native.Bool use eqb, ltb
+from native.List use length, take
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+
+abbrev pub unstopped : Request → Request
+unstopped q = record { prompt = q.prompt; budget = q.budget; stream = q.stream; stop = []; choice = q.choice }
+
+abbrev pub cut_at : Option ℕ → Bytes → Bytes
+cut_at none text = text
+cut_at (some i) text = take i text
+
+abbrev pub is_cut : Option ℕ → Bool → Bool
+is_cut none over = over
+is_cut (some _) _ = true
+
+cut_so : (text stop : Bytes) (over : Bool) (place : Option ℕ) → First text stop place → Cut text stop over (cut_at place text) (is_cut place over)
+cut_so text stop over none first = keep first
+cut_so text stop over (some i) first = trim first
+
+nowhere : (text : Bytes) → First text [] none
+nowhere text i at = absurd (omega only at.0)
+
+mod _ (dialect : Dialect) (valid : WellFormed dialect) where
+  seen : (y : ℕ) (hush : Bool) → (part : Bytes) × Visible dialect.template dialect.tables.table y hush part
+  seen y hush = go (hush || hidden dialect.template y) refl
+    where
+      go : (b : Bool) → (hush || hidden dialect.template y) ≡ b → (part : Bytes) × Visible dialect.template dialect.tables.table y hush part
+      go true is = ([], inl (is, refl))
+      go false is = by (ltb y dialect.tables.table.layout.count) refl
+        where
+          by : (b : Bool) → ltb y dialect.tables.table.layout.count ≡ b → (part : Bytes) × Visible dialect.template dialect.tables.table y hush part
+          by true small = (bytes_at dialect.tables.table y, inr (is, inr (grind only small, valid.0.2.readable y, refl)))
+          by false big = ([], inr (is, inl (grind only big, refl)))
+
+  pub record Told (q : Request) (ys : Bytes) (prior : Bytes) : Type 0 where
+    pub pending : Bytes
+    pub mask : Bool
+    pub wide : Display dialect (unstopped q) ys pending prior mask
+    pub narrow : Display dialect q ys pending prior mask
+    pub good : IsUtf8 prior
+
+  pub record Next (q : Request) (ys : Bytes) (y : ℕ) : Type 0 where
+    pub raw : Bytes
+    pub place : Option ℕ
+    pub over : Bool
+    pub good : IsUtf8 raw
+    pub first : First raw q.stop place
+    pub wide : Check (unstopped q) (ys ++ [ y ]) over raw (cut dialect (unstopped q) (ys ++ [ y ])) (final_text dialect (ys ++ [ y ]))
+    pub narrow : Check q (ys ++ [ y ]) (is_cut place over) (cut_at place raw) (cut dialect q (ys ++ [ y ])) (final_text dialect (ys ++ [ y ]))
+    pub longer : over ≡ false → length (ys ++ [ y ]) < q.budget → (pending : Bytes) × (mask : Bool) × Display dialect (unstopped q) (ys ++ [ y ]) pending raw mask
+    pub further : over ≡ false → place ≡ none → length (ys ++ [ y ]) < q.budget → Told q (ys ++ [ y ]) raw
+
+  pub next_of : (q : Request) (ys prior : Bytes) (y : ℕ) → Told q ys prior → length (ys ++ [ y ]) ≤ q.budget → Next q ys y
+  next_of q ys prior y t few =
+      let last : Bool = eqb (length (ys ++ [ y ])) q.budget in
+      let over : Bool = Eos dialect.template y in
+      let p = seen y t.mask in
+      let d = decodes (t.pending ++ p.0) prior (last || over) in
+      let raw : Bytes = d.1 in
+      let f = first_of raw q.stop in
+      let step_wide : (l : Bool) → last ≡ l → Step dialect.template dialect.tables.table y [] l t.pending prior d.0 raw t.mask (conceal dialect.template t.mask y) (some over) =
+          λ l is. (p.0, p.1, raw, subst (λ l. Decoded (t.pending ++ p.0) prior (l || over) d.0 raw) is d.2, keep (nowhere raw), refl) in
+      let good : IsUtf8 raw = correct d.2 t.good in
+      let short : length (ys ++ [ y ]) < q.budget → last ≡ false = λ less. grind only less in
+      let on_wide : over ≡ false → length (ys ++ [ y ]) < q.budget → Display dialect (unstopped q) (ys ++ [ y ]) d.0 raw (conceal dialect.template t.mask y) =
+          λ going less. add t.wide less (subst (λ o. Step dialect.template dialect.tables.table y [] false t.pending prior d.0 raw t.mask (conceal dialect.template t.mask y) (some o)) going (step_wide false (short less))) in
+      record {
+        raw = raw; place = f.0; over = over; good = good; first = f.1;
+        wide = decoded dialect (unstopped q) ys t.pending prior y d.0 raw over {prev = t.mask} {next = conceal dialect.template t.mask y} t.wide few (step_wide last refl);
+        narrow = decoded dialect q ys t.pending prior y d.0 (cut_at f.0 raw) (is_cut f.0 over) {prev = t.mask} {next = conceal dialect.template t.mask y} t.narrow few
+          (p.0, p.1, raw, d.2, cut_so raw q.stop over f.0 f.1, refl);
+        longer = λ going less. (d.0, conceal dialect.template t.mask y, on_wide going less);
+        further = λ going absent less. record {
+          pending = d.0; mask = conceal dialect.template t.mask y; wide = on_wide going less; good = good;
+          narrow = add t.narrow less (p.0, p.1, raw, subst (λ l. Decoded (t.pending ++ p.0) prior (l || over) d.0 raw) (short less) d.2,
+            subst (λ o. Cut raw q.stop over raw o) going (keep (subst (First raw q.stop) absent f.1)), refl) } }
