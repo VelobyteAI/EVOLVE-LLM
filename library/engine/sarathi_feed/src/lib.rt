@@ -1,0 +1,89 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use feeding::Portion;
+use scoring::Score;
+
+#[total]
+fn is_prio(short_cut: u64, seen: &Portion) -> bool
+    ensures { result ≡ specs.is_prio short_cut seen.now }
+{
+    seen.place == 0 || (seen.goes && (seen.fresh as u64) <= short_cut)
+}
+
+#[total]
+fn prio_tokens(short_cut: u64, seen: &[Portion]) -> u64
+    ensures { result ≡ specs.prio_tokens_acc short_cut 0 seen.now }
+{
+    let mut acc: u64 = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        if is_prio(short_cut, &rest[0]) {
+            let add = if (rest[0].fresh as u64) < 65535 { rest[0].fresh as u64 } else { 65535 };
+            let next = if acc < 1048576 { acc + add } else { acc };
+            acc = if next < 1048576 { next } else { 1048576 };
+        }
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn alloc_all(rem0: u64, min_chunk: u64, short_cut: u64, seen: &[Portion]) -> Vec<u64>
+    ensures { result ≡ specs.alloc_all rem0 min_chunk short_cut seen.now }
+{
+    let mut out = Vec::new();
+    let mut rem = rem0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        let p = &rest[0];
+        let fr = p.fresh as u64;
+        if is_prio(short_cut, p) {
+            out.push(fr);
+        } else if !p.goes {
+            out.push(0);
+        } else if fr <= rem {
+            out.push(fr);
+            rem -= fr;
+        } else if rem >= min_chunk {
+            out.push(rem);
+            rem = 0;
+        } else {
+            out.push(0);
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct SarathiFeed {
+    budget: u64,
+    min_chunk: u64,
+    short_cut: u64,
+}
+
+impl<level l> Score<l, Portion> for SarathiFeed
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.sarathi_feed it.budget it.min_chunk it.short_cut };
+
+    #[total]
+    fn score(&mut self, seen: &[Portion]) -> Vec<u64> {
+        let used = prio_tokens(self.short_cut, seen);
+        let rem = if used < self.budget { self.budget - used } else { 0 };
+        alloc_all(rem, self.min_chunk, self.short_cut, seen)
+    }
+}
+
+#[total]
+pub fn sarathi_feed_open<level l>(budget: u64, min_chunk: u64, short_cut: u64) -> impl Score<l, Portion> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Budget budget × specs.MinChunk min_chunk × specs.ShortCut short_cut }
+    ensures { result-Score.meaning result ≡ specs.sarathi_feed budget min_chunk short_cut }
+{
+    SarathiFeed { budget, min_chunk, short_cut }
+}
