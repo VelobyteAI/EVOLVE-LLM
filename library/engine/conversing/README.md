@@ -21,7 +21,7 @@ The bytes are the JSON value as the client wrote it. Nobody between the client a
 ## What a client gets
 
 * A reply under its settings, with token counts. In a stream they come in the last chunk.
-* `/v1/models` and `/health`; status 400 for a request that can't be read 404 for another path or model, all as `ordinary` words them. A field that isn't supported gets status 400 with its name in the message.
+* `/v1/models` and `/health`; status 400 for a request that can't be read, 404 for another path or model, all as `ordinary` words them. A field that isn't supported gets status 400 with its name in the message.
 * `context_length_exceeded` with the limit and both sizes, if the prompt and the tokens asked for don't fit. Without `max_tokens`, a reply is only as long as fits.
 * Status 429 only if the house was full when the request arrived.
 * If the ports fail, status 500, or in a stream what the reply has said so far and then an error. Nothing is shown that this client's own reply didn't hold.
