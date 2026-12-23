@@ -23,7 +23,8 @@ The two 8s in the [log](log), after `timed_first` and `timed_rest`, are the targ
 ## What it doesn't do
 
 * It doesn't keep every call within the target. It learns from calls that have ended, so the first ones and those after a sudden change can take longer.
-* It doesn't recover at once from a slow start. If the very first calls are slow, for example because the model still compiles, the pieces stay small for some sixty calls and then grow. So send a few requests before you serve or measure. `measure` starts the engine afresh each time, so there they have to stand at the beginning of the load, with a later `at` for all others, and their times count too.
+* It doesn't use the time of a call that is larger than every call before it, because the model may still have to compile for that size. [`warming`](../../../../library/engine/warming/package.evolve) leaves that time out. So `smooth` learns a new largest size only from the next call that is no larger. A slow call at a size it has already seen does count, and the pieces get smaller for a while.
+* It doesn't make those first calls faster. When you compare engines, put a few requests at the beginning of the load, with a later `at` for all others. `measure` starts the engine afresh each time, and the times of these first requests are in its result too.
 * It doesn't make documents faster. With documents and nobody reading beside them, take the default.
 * It sends one call at a time.
 * A text that comes back is computed again if its sequence has been given to someone else.
