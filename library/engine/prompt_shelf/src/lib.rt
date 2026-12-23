@@ -1,0 +1,191 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use awaited::{Waiting, arrived, put_all, served_all, starts};
+use coalesced::common;
+use contract::Ground;
+use scoring::{Score, Stored};
+use serving::Handle;
+use shelved::{Line, Part, Plan, Shelf, coming, finds, leaving, moved, offered, parts, reach, texts, tick};
+use watching::Watcher;
+
+#[total]
+fn queries(words: &[u32]) -> &[u32]
+    ensures { result.now ≡ specs.drop 3 words.now }
+{
+    if words.len() < 3 { &words[words.len()..] } else { &words[3..] }
+}
+
+#[total]
+fn started(part: &Part, text: &[u32], waiting: &[Waiting]) -> usize
+    ensures { result ≡ specs.started part.now text.now waiting.now 0 }
+{
+    let mut most = 0;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if starts(part, text, &rest[0].text) && most < rest[0].text.len() { most = rest[0].text.len(); }
+        rest = &rest[1..];
+    }
+    most
+}
+
+#[total]
+fn begins(text: &[u32], waiting: &[Waiting]) -> bool
+    ensures { result ≡ specs.begins text.now waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if common(text, &rest[0].text) == text.len() { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn counted_at(lines: &[Line], port: u32, seat: u32) -> usize
+    ensures { result ≡ specs.counted_at lines.now port seat }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if rest[0].port == port && rest[0].seat == seat { return rest[0].sure; }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn least(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.least a b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn less_of(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn counts(waiting: &[Waiting], lines: &[Line], port: u32, less: usize, part: &Part, text: &[u32]) -> usize
+    ensures { result ≡ specs.counts waiting.now lines.now port less part.now text.now }
+{
+    let sure = reach(part, text.len()).0;
+    let own = started(part, text, waiting);
+    let old = counted_at(lines, port, part.source);
+    if 0 < own { return least(sure, less_of(own, less)); }
+    if begins(text, waiting) || (part.keep == 0 || part.keep < old) { return sure; }
+    least(sure, old)
+}
+
+#[total]
+fn up_to(part: &Part, whole: usize, count: usize) -> Part
+    requires { whole < 9223372036854775808 }
+    ensures { result ≡ specs.up_to part.now whole count }
+{
+    Part { seat: part.seat, source: part.source, keep: part.keep, rest: Vec::new(), draw: 0, want: less_of(whole, count) + 1 }
+}
+
+#[total]
+fn counted(waiting: &[Waiting], lines: &[Line], port: u32, less: usize, asked: &[Part], news: &[Vec<u32>]) -> Vec<Part>
+    ensures { result ≡ specs.counted waiting.now lines.now port less asked.now news.now }
+{
+    let mut out = Vec::new();
+    let mut rest = asked;
+    let mut to = news;
+    while !rest.is_empty() {
+        if to.is_empty() { return out; }
+        out.push(up_to(&rest[0], to[0].len(), counts(waiting, lines, port, less, &rest[0], &to[0])));
+        rest = &rest[1..];
+        to = &to[1..];
+    }
+    out
+}
+
+#[total]
+fn farther(keep: usize, gain: usize) -> usize
+    ensures { result ≡ specs.farther keep gain }
+{
+    if keep < 4294967296 && gain < 4294967296 { keep + gain } else { keep }
+}
+
+#[total]
+fn beyond(gain: usize, asked: &[Part]) -> Vec<Part>
+    ensures { result ≡ specs.beyond gain asked.now }
+{
+    let mut out = Vec::new();
+    let mut rest = asked;
+    while !rest.is_empty() {
+        out.push(Part { seat: rest[0].seat, source: rest[0].source, keep: farther(rest[0].keep, gain), rest: Vec::new(), draw: rest[0].draw, want: rest[0].want });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct PromptShelf<P, W> {
+    ground: Ground,
+    plan: P,
+    worth: W,
+    store: u32,
+    room: usize,
+    lines: Vec<Line>,
+    shelf: Shelf,
+    waiting: Vec<Waiting>,
+    less: u64,
+    gain: u64,
+}
+
+impl<level l, P: Plan<l>, W: Score<l, Stored>> Watcher<l> for PromptShelf<P, W>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.keeping it.ground (P-Plan.meaning it.plan) it.store it.room it.less it.gain (W-Score.meaning it.worth) (it.lines, (it.shelf, it.waiting)) };
+
+    #[total]
+    fn waits(&mut self, letter: &[u64]) {
+        let waiting = std::mem::take(&mut self.waiting);
+        self.waiting = arrived(waiting, letter);
+    }
+
+    #[total]
+    fn hears(&mut self, port: Handle, words: &[u32]) {}
+
+    #[total]
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32> {
+        let mut out = Vec::new();
+        let asked = parts(queries(words));
+        let news = texts(&self.lines, port, &asked);
+        let marks = counted(&self.waiting, &self.lines, port, self.less as usize, &asked, &news);
+        if !offered(&self.ground, port, self.store) {
+            let waiting = std::mem::take(&mut self.waiting);
+            self.waiting = served_all(&asked, &news, waiting);
+            let lines = std::mem::take(&mut self.lines);
+            self.lines = moved(lines, port, &marks, news);
+            return out;
+        }
+        self.shelf.clock = tick(self.shelf.clock);
+        let going = leaving(&self.lines, port, &asked, &news);
+        put_all(&self.waiting, &self.plan, &mut self.worth, &mut self.shelf, self.store, self.room, going, &mut out);
+        finds(&mut self.shelf, self.store, &beyond(self.gain as usize, &asked), &news, &mut out);
+        let waiting = std::mem::take(&mut self.waiting);
+        self.waiting = served_all(&asked, &news, waiting);
+        let fresh = coming(&marks, &news);
+        put_all(&self.waiting, &self.plan, &mut self.worth, &mut self.shelf, self.store, self.room, fresh, &mut out);
+        let lines = std::mem::take(&mut self.lines);
+        self.lines = moved(lines, port, &marks, news);
+        out
+    }
+}
+
+#[total]
+pub fn prompt_shelf_open<level l, P: Plan<l> + Drop<l>, W: Score<l, Stored> + Drop<l>>(ground: Ground, plan: P, worth: W, less: u64, gain: u64) -> impl Watcher<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Watcher.meaning result ≡ specs.prompt_shelf ground (P-Plan.meaning plan) (W-Score.meaning worth) less gain }
+{
+    let (store, room) = if ground.first.stores.is_empty() { (0, 0) } else { (ground.first.stores[0].name, ground.first.stores[0].places as usize) };
+    PromptShelf { ground, plan, worth, store, room, lines: Vec::new(), shelf: Shelf { places: Vec::new(), clock: 0 }, waiting: Vec::new(), less, gain }
+}
