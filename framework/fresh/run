@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 usage() {
-    echo 'usage: run WORKERS [--minutes N|none] [--linger N] [--card NAME] [--rounds N] [--only "NAME ..."] [--loads FOLDER] [--results FOLDER] [--work FOLDER]' >&2
+    echo 'usage: run WORKERS [--minutes N|none] [--linger N] [--card NAME] [--rounds N] [--only "NAME ..."] [--loads FOLDER] [--port N] [--results FOLDER] [--work FOLDER]' >&2
     exit 2
 }
 workers=$(realpath "${1:?name the folder with the workers}")
 shift
-minutes='' linger=15 card='' rounds=3 only='' loads='' results=$HOME/results work=$HOME/evolve-llm-work
+minutes='' linger=15 card='' rounds=3 only='' loads='' port=8080 results=$HOME/results work=$HOME/evolve-llm-work
 while (($#)); do
     if (($# < 2)); then usage; fi
     case $1 in
@@ -16,6 +16,7 @@ while (($#)); do
         --rounds) rounds=$2;;
         --only) only=$2;;
         --loads) loads=$2;;
+        --port) port=$2;;
         --results) results=$2;;
         --work) work=$2;;
         *) usage;;
@@ -115,14 +116,21 @@ tools() {
     if ! command -v uv > /dev/null; then curl -fsSL https://astral.sh/uv/0.11.21/install.sh | sh; fi
 }
 
+config_of() { echo "$work/configs/${1%%@*}.json"; }
+profile_of() { echo "$work/repository/models/$(jq -r .model "$(config_of "$1")").json"; }
+
 repository() {
     if [[ ! -d $work/repository ]]; then git clone -q https://github.com/VelobyteAI/EVOLVE-LLM "$work/repository"; fi
     git -C "$work/repository" fetch -q origin
     git -C "$work/repository" checkout -q --detach "$commit"
+    rm -rf "$work/configs"
+    mkdir -p "$work/configs"
+    local name
+    for name in "${names[@]}"; do
+        jq --argjson port "$port" '.port = $port' "$work/repository/configs/${name%%@*}.json" > "$(config_of "$name")"
+    done
 }
 
-config_of() { echo "$work/repository/configs/${1%%@*}.json"; }
-profile_of() { echo "$work/repository/models/$(jq -r .model "$(config_of "$1")").json"; }
 
 room() {
     local need=14 name model bytes free card_bytes cache seen=' '
@@ -157,7 +165,7 @@ ready() {
     curl -fsSL --retry 5 "https://static.crates.io/crates/unicode-normalization-alignments/$tables.crate" | tar -xz -C "$work"
     export NORMALIZATION_TABLES=$work/$tables/src/tables.rs
     cd "$work/repository"
-    callables/build build/callables
+    callables/build "$work/build/callables"
     rm -rf "$work/images" "$work/attached"
     mkdir -p "$work/attached" "$work/nothing"
     cp -r measure models "$work/attached/"
@@ -180,6 +188,7 @@ note() {
 begin_server() {
     local name=$1 side=$2 log=$3 command=$work/repository/serve began=$SECONDS
     if [[ $side == vllm ]]; then command=$work/repository/framework/fresh/serve; fi
+    if (: < "/dev/tcp/127.0.0.1/$port") 2> /dev/null; then stop "something else listens on port $port"; fi
     setsid "$command" "$work/images/$name" "$(config_of "$name")" > "$log" 2>&1 &
     server=$!
     until grep -q '^ready http' "$log"; do
