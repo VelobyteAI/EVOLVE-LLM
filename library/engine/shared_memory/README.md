@@ -29,9 +29,10 @@ Who gives way is a policy of the back, and the port never learns of it. A back c
 The count is taken after a message. A back can't see what happens in between, so this is the port's duty:
 
 * **While a message is carried out.** One entry may start from a text that another entry of the same message replaces. A port that copies needs room for both for a moment. A port that hands its blocks over doesn't.
-* **While the call before is still out.** That call may still read blocks that a new message frees. The port keeps them until that call has landed, or the new one waits for it.
+* **While the call before is still out.** That call may still read blocks that a new message frees. The port keeps them until that call has landed, or the new one waits for it. If the calls run in order on one card, the new message may fill that memory without waiting, as long as nothing on the host reads it. Such a port needs no spare memory for this.
+* **When a text gets shorter.** A sequence counts with its latest text. After a rejected guess, or an entry that keeps less, what lies beyond is free for other entries of the same message. A port whose list of blocks only grows, as vLLM's does for a running sequence, needs a spare. For guesses, one step per sequence is enough as long as a question never guesses more than a step. For a larger cut, it opens the sequence anew.
 
-A port that needs memory for either takes it off the size it tells. The size told is what the texts may fill, not all the memory there is.
+A port that needs memory for any of these takes it off the size it tells. The size told is what the texts may fill, not all the memory there is.
 
 ## What a port tells
 
@@ -44,6 +45,8 @@ Once, at the start, beside what every port tells. `Memory` holds it as `shares`,
 | its step, in tokens, at least 1 | a text takes whole steps. For a port with blocks it's the length of a block |
 
 The number of sequences is told as before. It's a number of names now, up to 65,536, so a port shouldn't take memory for a name before it holds a text.
+
+**An example, not tried yet:** for vLLM, the step is the size of a block, and the size of the pool is the number of blocks less one, times the size of a block. vLLM keeps block 0 for itself. What it needs as a spare comes off too.
 
 ## What a port has to accept
 
@@ -86,4 +89,4 @@ A back can see to it that the oldest question always goes on, however many there
 
 ## Engines of today
 
-A back proved for the contract keeps its proof if the port is opened with full ranges: the number of sequences offered, times the rounded full length, is at most the size told (`todays_backs_with_full_ranges`). Fronts don't change (`halves_share`).
+A back proved for the contract keeps its proof if the port is opened with full ranges: the number of sequences offered, times the rounded full length, is at most the size told (`todays_backs_with_full_ranges`).
