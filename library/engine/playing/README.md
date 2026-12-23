@@ -22,9 +22,17 @@ A front that serves any kind of request. What a kind of request has to supply is
 
 [`shortened`](specs/Shortened.antt) is a small one: at most so many bytes, and the reply ends when they are told.
 
+### With state
+
+A veil that read the whole text again at every token would take time that grows with the square of the reply. A [`Cover`](specs/Covering.antt) does the same work step by step: `enter` for a new request, `pass` for more bytes, `close` for the last ones. `Keeps cover veil` says that it does what the veil says in every state it can reach. To prove it, give an invariant ([`Tracks`](specs/Covering.antt)) and use `tracks_keeps`. [`alike`](specs/Alike.antt) carries the promise from the plain play to the one with state: two plays that always answer the same keep the same rule.
+
+[`stack`](specs/Stack.antt) puts one veil behind another, and `stacked` does so for covers. Both keep what their parts keep.
+
 ## The program
 
-A program for a play implements the trait [`Plays`](src/lib.rt). `L` is what the program keeps for a reply. `view` says which line of the play that stands for, so a decoder or a cache can live in it unseen.
+A program for a play implements the trait [`Plays`](src/lib.rt). `L` is what the program keeps for a reply. `view` says which line of the play that stands for, so a decoder or a cache can live in it unseen. `fits` says what must hold of the play itself. `hear` gives a question's settings, text and budget apart; the front writes them as the letters want them.
+
+A program for a veil implements the trait [`Cover`](src/cover.rt), and `Behind { cover, play }` is again a play. `pass` gets the last words of the inner play as well, since a veil may end the reply on seeing them.
 
 ```
 pub fn perform<level l, L: Drop, P: Plays<l, L>>(play: &mut P, hall: &mut Hall<L>, event: Event<Port>) -> Vec<Act<Port>>
