@@ -1,0 +1,233 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from native.List use length };
+
+use marks::{seek, signed, turn};
+use playing::Cover;
+use stop_texts::{Going, Wished};
+
+#[total]
+fn longest(texts: &[Vec<u8>]) -> usize
+    ensures { result ≡ specs.longest texts.now }
+{
+    let mut most: usize = 0;
+    let mut rest = texts;
+    while !rest.is_empty() {
+        let size = rest[0].len();
+        if most < size { most = size; }
+        rest = &rest[1..];
+    }
+    most
+}
+
+#[total]
+fn run(text: &[u8]) -> usize
+    ensures { result ≡ specs.run text.now }
+    ensures inside { result ≤ length text.now }
+{
+    let mut count: usize = 0;
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest[0] >= 254 { return count; }
+        count += 1;
+        rest = &rest[1..];
+    }
+    count
+}
+
+#[total]
+fn middle(text: &[u8]) -> bool
+    ensures { result ≡ specs.middle text.now }
+{
+    if text.is_empty() { return false; }
+    text[0] >= 128 && text[0] < 192
+}
+
+#[total]
+fn edge(wait: usize, on: bool, byte: u8, left: usize, rest: &[u8]) -> bool
+    requires { left ≡ specs.run rest.now }
+    ensures { result ≡ specs.edge wait on byte rest.now }
+{
+    if byte >= 248 || !on || wait == 0 { return true; }
+    wait <= left && !middle(rest)
+}
+
+#[total]
+fn reach(wait: usize, on: bool, text: &[u8]) -> usize
+    ensures { result ≡ specs.reach wait on text.now }
+    ensures inside { result ≤ length text.now }
+{
+    let mut rest = text;
+    let mut here = on;
+    let mut left = run(text);
+    let mut at: usize = 0;
+    let mut best: usize = 0;
+    while !rest.is_empty() {
+        let byte = rest[0];
+        if byte >= 254 { return best; }
+        rest = &rest[1..];
+        here = turn(here, byte);
+        left -= 1;
+        at += 1;
+        if edge(wait, here, byte, left, rest) { best = at; }
+    }
+    best
+}
+
+#[total]
+fn turned(on: bool, text: &[u8]) -> bool
+    ensures { result ≡ specs.turned on text.now }
+{
+    let mut rest = text;
+    let mut here = on;
+    while !rest.is_empty() {
+        here = turn(here, rest[0]);
+        rest = &rest[1..];
+    }
+    here
+}
+
+#[total]
+fn keep(texts: &[Vec<u8>], on: bool, text: &[u8]) -> usize
+    ensures { result ≡ specs.keep texts.now on text.now }
+    ensures inside { result ≤ length text.now }
+{
+    let most = longest(texts);
+    let wait = if most == 0 { 0 } else { most - 1 };
+    let far = reach(wait, on, text);
+    let (before, _, _) = seek(texts, on, text, false);
+    if far < before { far } else { before }
+}
+
+#[total]
+fn pass(kept: Going, more: &[u8], lost: &[u8]) -> (Option<Going>, Vec<u8>)
+    ensures { result ≡ specs.passing kept more.now lost.now }
+{
+    let Going { texts, held, on } = kept;
+    let mut text = held;
+    text.extend_from_bytes(more);
+    let mut whole = Vec::new();
+    whole.extend_from_bytes(&text);
+    whole.extend_from_bytes(lost);
+    let (size, _, found) = seek(&texts, on, &whole, false);
+    let mut out = Vec::new();
+    if found {
+        out.extend_from_bytes(&whole[..size]);
+        out.extend_from_bytes(&signed(&whole));
+        return (None, out);
+    }
+    let sure = keep(&texts, on, &text);
+    out.extend_from_bytes(&text[..sure]);
+    let mut rest = Vec::new();
+    rest.extend_from_bytes(&text[sure..]);
+    let there = turned(on, &out);
+    (Some(Going { texts, held: rest, on: there }), out)
+}
+
+#[total]
+fn ending(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.ending text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest[0] >= 254 { break; }
+        rest = &rest[1..];
+    }
+    let mut out = Vec::new();
+    out.extend_from_bytes(rest);
+    out
+}
+
+#[total]
+fn breaks(end: &[u8]) -> bool
+    ensures { result ≡ specs.breaks end.now }
+{
+    if end.len() < 2 { return false; }
+    end[0] == 255 && end[1] == 2
+}
+
+#[total]
+fn finish(kept: &Going, text: Vec<u8>) -> Vec<u8>
+    ensures { result ≡ specs.finishing kept.now text }
+{
+    let (size, _, found) = seek(&kept.texts, kept.on, &text, true);
+    if !found { return text; }
+    let mut out = Vec::new();
+    out.extend_from_bytes(&text[..size]);
+    out.extend_from_bytes(&signed(&text));
+    out
+}
+
+#[total]
+fn broken(kept: &Going, text: &[u8], end: &[u8]) -> Vec<u8>
+    requires { end.now ≡ specs.ending text.now }
+    ensures { result ≡ specs.breaking kept.now text.now }
+{
+    let (size, _, found) = seek(&kept.texts, kept.on, text, false);
+    let mut out = Vec::new();
+    if found {
+        out.extend_from_bytes(&text[..size]);
+        out.extend_from_bytes(&signed(text));
+        return out;
+    }
+    let sure = keep(&kept.texts, kept.on, text);
+    out.extend_from_bytes(&text[..sure]);
+    out.extend_from_bytes(end);
+    out
+}
+
+#[total]
+fn close(kept: &Going, more: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.closing kept.now more.now }
+{
+    let mut text = Vec::new();
+    text.extend_from_bytes(&kept.held);
+    text.extend_from_bytes(more);
+    let end = ending(&text);
+    if breaks(&end) { broken(kept, &text, &end) } else { finish(kept, text) }
+}
+
+#[derive(Drop)]
+struct Surely<W> {
+    wished: W,
+}
+
+impl<level l, W: Wished<l>> Cover<l> for Surely<W>
+where
+    l >= 1,
+{
+    type Kept = Going;
+    ghost State = { specs.Going };
+    ghost view = { λ x. x };
+    ghost steps = { λ it. specs.entering (W-Wished.meaning it.wished) };
+    ghost sound = { λ it x. Unit {0} };
+    ghost meaning = { λ it. specs.stopping_surely (W-Wished.meaning it.wished) };
+    ghost whole = { λ it. refl };
+
+    #[total]
+    fn enter(&self, id: u64, raw: &[u8]) -> Going {
+        Going { texts: self.wished.wish(id, raw), held: Vec::new(), on: false }
+    }
+
+    #[total]
+    fn pass(&self, kept: Going, more: Vec<u8>, lost: &[u8]) -> (Option<Going>, Vec<u8>) {
+        pass(kept, &more, lost)
+    }
+
+    #[total]
+    fn close(&self, kept: &Going, more: &[u8]) -> Vec<u8> {
+        close(kept, more)
+    }
+}
+
+#[total]
+pub fn stopping_surely_open<level l, W: Wished<l> + Drop<l>>(wished: W) -> impl Cover<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Cover.meaning result ≡ specs.stopping_surely (W-Wished.meaning wished) }
+{
+    Surely { wished }
+}
+
