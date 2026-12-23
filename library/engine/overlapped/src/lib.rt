@@ -489,13 +489,61 @@ fn rides_of(loads: Vec<Load>) -> Vec<Ride>
 }
 
 #[total]
+fn any_free(seats: &[Seat]) -> bool
+    ensures { result ≡ specs.any_free seats.now }
+{
+    let mut rest = seats;
+    while !rest.is_empty() {
+        if is_free(&rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn holds(id: u64, waiting: &[Question]) -> bool
+    ensures { result ≡ specs.has_some (specs.pulled id waiting.now) }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn pulled(id: u64, waiting: Vec<Question>) -> (Option<Question>, Vec<Question>)
+    ensures { specs.Pulls (specs.pulled id waiting) waiting result }
+{
+    let mut found = None;
+    let mut others = Vec::new();
+    for q in waiting {
+        if found.is_none() && q.owner == id { found = Some(q); } else { others.push(q); }
+    }
+    (found, others)
+}
+
+#[total]
 fn choices_for(later: bool, second: bool, h: &mut Flights) -> Vec<Choice>
     requires { specs.Steady h.old }
     ensures { result ≡ specs.choices later second h.old }
-    ensures taken { h.new ≡ specs.waiting_now h.old [] }
+    ensures taken { h.new ≡ specs.waiting_after result h.old }
 {
-    let mut out = if !later { Vec::new() } else if second { goers(false, &h.seats, &h.one) } else { goers(true, &h.seats, &h.two) };
-    for q in std::mem::take(&mut h.waiting) {
+    let mut out = Vec::new();
+    let eldest = !h.turns.is_empty() && holds(h.turns[0], &h.waiting);
+    if eldest && !any_free(&h.seats) { return out; }
+    let mut waiting = std::mem::take(&mut h.waiting);
+    if eldest {
+        let (first, others) = pulled(h.turns[0], waiting);
+        waiting = others;
+        if let Some(q) = first { out.push(Choice::Fresh(q)); }
+    }
+    if later {
+        let mut on = if second { goers(false, &h.seats, &h.one) } else { goers(true, &h.seats, &h.two) };
+        out.append(&mut on);
+    }
+    for q in waiting {
         out.push(Choice::Fresh(q));
     }
     out
@@ -802,6 +850,7 @@ where
     let rides = if second { std::mem::take(&mut h.two) } else { std::mem::take(&mut h.one) };
     if rides.is_empty() { return Vec::new(); }
     let heard = voices(limits, message, &rides);
+    turns_after(&rides, &heard, &mut h.turns);
     let mut acts = Vec::new();
     let mut waiting = conclude(second, rides, &heard, if second { &h.one } else { &h.two }, &mut acts);
     seats_after(second, &heard, &mut h.seats);
@@ -811,6 +860,37 @@ where
     let mut more = start_both(limits, h, mind, most, later, second);
     acts.append(&mut more);
     acts
+}
+
+#[total]
+fn strike(turns: &mut Vec<u64>, id: u64)
+    ensures { turns.new ≡ specs.no_longer id turns.old }
+{
+    let mut kept = Vec::new();
+    for i in std::mem::take(turns) {
+        if i != id { kept.push(i); }
+    }
+    *turns = kept;
+}
+
+#[total]
+fn turns_after(rides: &[Ride], heard: &[Heard], turns: &mut Vec<u64>)
+    ensures { turns.new ≡ specs.turns_after rides.now (specs.verdicts heard.now) turns.old }
+{
+    let mut rest = rides;
+    let mut said = heard;
+    while !rest.is_empty() && !said.is_empty() {
+        let ride = &rest[0];
+        if !said[0].refused && ride.wanted && ride.before.is_empty() {
+            let over = match &said[0].answer {
+                None => true,
+                Some(tokens) => ride.question.left <= tokens.len(),
+            };
+            if over { strike(turns, ride.question.owner); }
+        }
+        rest = &rest[1..];
+        said = &said[1..];
+    }
 }
 
 #[total]
@@ -835,6 +915,7 @@ fn release(h: &mut Flights, id: u64)
         if q.owner != id { kept.push(q); }
     }
     h.waiting = kept;
+    strike(&mut h.turns, id);
 }
 
 #[total]
@@ -931,6 +1012,7 @@ where
     if h.gone { return Vec::new(); }
     let Some((text, settings)) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
     h.waiting.push(Question { owner: id, text, left: letter[1] as usize, settings, tried: 0, right: 0, careful: false });
+    h.turns.push(id);
     start_both(limits, h, mind, most, later, false)
 }
 
@@ -977,6 +1059,7 @@ where
                 self.hands.one = Vec::new();
                 self.hands.two = Vec::new();
                 self.hands.waiting = Vec::new();
+                self.hands.turns = Vec::new();
                 self.hands.gone = true;
                 let mut acts = Vec::new();
                 acts.push(Act::Finish(Either::Right(())));
@@ -1004,7 +1087,7 @@ where
         limits,
         most: first.draws,
         later: first.later,
-        hands: Flights { seats, one: Vec::new(), two: Vec::new(), waiting: Vec::new(), gone: false },
+        hands: Flights { seats, one: Vec::new(), two: Vec::new(), waiting: Vec::new(), turns: Vec::new(), gone: false },
         mind: adviser,
     }
 }
