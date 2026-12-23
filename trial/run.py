@@ -26,6 +26,9 @@ def ask(name, messages, most, tag=None):
     done[key] = time.time(); return text
 long_ones = set()
 def client(i):
+    try: plays(i)
+    except (OSError, http.client.HTTPException, KeyError) as e: bad.append((0, type(e).__name__))
+def plays(i):
     r = random.Random(i); n = 0; time.sleep(0.01 * i)
     while time.time() < end:
         n += 1; name = f"{i} {n}"
@@ -43,7 +46,7 @@ def client(i):
             q = {"role": "user", "content": name + words(r, 8)}; text = ask(name, [q], 340)
             older = threading.Thread(target=ask, args=(name, [q, {"role": "assistant", "content": text}, {"role": "user", "content": words(r, 6)}], 340))
             older.start(); time.sleep(0.005); ask(name, [q], 340); older.join(); continue
-        if load == "full": ask(name, [{"role": "user", "content": name + words(r, 12)}], 340, "x" * r.randrange(50000, 64000)); continue
+        if load == "full": ask(name, [{"role": "user", "content": name + words(r, 12)}], 340, "x" * r.randrange(*map(int, os.environ.get("TAG", "50000,64000").split(",")))); continue
         if load == "guessers": size, most = (r.randrange(265, 330) if i % 3 == 0 else r.choice([8, 12, 20])), 340
         elif load == "long": size, most = r.randrange(160, 250), 340
         elif load == "beside": size, most = (r.randrange(265, 330) if i % 3 == 0 else r.choice([8, 12, 20])), 340
@@ -52,7 +55,8 @@ def client(i):
         if size > 100: long_ones.add(name)
         ask(name, [{"role": "user", "content": name + words(r, size)}], most)
 T = [threading.Thread(target=client, args=(i,)) for i in range(clients)]
-[t.start() for t in T]; [t.join() for t in T]; p.send_signal(signal.SIGINT); p.wait(30)
+[t.start() for t in T]; [t.join() for t in T]; early = p.poll(); p.send_signal(signal.SIGINT); p.wait(30)
+print(f"    the worker {'lived through the play' if early is None else f'ENDED BY ITSELF with exit {early}'}, over {time.time() - begin:.0f} s; largest call {max([int(x) for x in open(str(log) + ".sizes")] or [0])} words")
 S, SRC, KEEP, FED, WANT, NAME, REPLY, LEN, HEADS, RIGHT, STOP, NAMED = range(12)
 calls = [json.loads(l) for l in open(log)]; where = collections.defaultdict(list); inside = [c for c in calls if c[1] < end]
 def whose(e, at):

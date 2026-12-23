@@ -60,9 +60,10 @@ def asked(t):
         elif x == 220 and len(out) == 1: out.append("")
         else: break
     return " ".join(out)
+sizes = open(sys.argv[1] + ".sizes", "w")
 texts = {}; call = 0
 while True:
-    mode, size = words(2); b = words(size); due = time.time() + step; at = 0; es = []
+    mode, size = words(2); b = words(size); sizes.write(f"{size}\n"); sizes.flush(); due = time.time() + step; at = 0; es = []
     while at < len(b) and b[at] != 0xFFFFFFFF:
         s, src, keep, c, dr, w = b[at:at + 6]; es.append((s, src, keep, b[at + 6:at + 6 + c].tolist(), w)); at += 6 + c
     old = {k: v for k, v in texts.items()}; ans = []; rec = []
