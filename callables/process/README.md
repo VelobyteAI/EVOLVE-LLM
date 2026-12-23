@@ -14,7 +14,7 @@ Relative paths start at the worker's working directory.
 
 * `moves` lists `(source, target, keep)`. Copy that much state between sequences, all as it was before the call, before anything else.
 * `rows` lists `(sequence, history, tokens, want, settings)`. `settings` are the words of the settings, empty if there are none. A file that takes some says so with a dictionary `MENU` in the form of [the menu](../../framework/vendor/CALLABLE.md#the-menu). The state of `sequence` already covers `history`, which is always all that the sequence holds after the moves and any `carry`, or a start of it. Discard anything beyond it. A sequence that failed starts again with an empty `history`. `history` is the one list that `serve.py` keeps for the sequence, not a copy: do not change it, and copy what you need after returning, because it grows. Work that depends only on its length then costs the same for a long text as for a short one.
-* Return one list per row with the choices after its last `want` tokens, or `None` for a row that failed. `want` can be zero when a long entry is split. An exception fails every row in that call.
+* Return one list per row with the choices after its last `want` tokens, or `None` for a row that failed. `want` can be zero when a long entry is split. An exception means that the call could not be carried out: [its rows are asked again in parts](#failure). Return `None` for a row that is itself at fault, because that is final.
 
 `forward` may also return a function, once the computation is launched. `serve.py` calls it until it gives something other than `None`: the lists. It must not wait. Such a file is given one more call before it has given its lists. A row of that call may have the tokens `[-1]`, which stands for the last choice of its own sequence in the call before, not yet told. A file that returns lists never sees `-1` and never has two calls at once.
 
@@ -32,7 +32,7 @@ All words are 32-bit in the host's byte order. The socket is the child's standar
 | --- | --- |
 | Open | The three limits, the size of the configuration in bytes, the configuration |
 | Step | The mode, the number of words in the batch, the batch |
-| Reply | A status, the number of words that follow, the words: the offers, or the answers and a report. None follow a status other than zero. The offers are the two of `callable_open` and, if the child has them, the one of `callable_begin` and the words of `callable_extras`. |
+| Reply | A status, the number of words that follow, the words: the offers, or the answers and a report. None follow a status other than zero, which says that the call raised an error. The offers are the two of `callable_open` and, if the child has them, the one of `callable_begin` and the words of `callable_extras`. |
 
 The end of the stream means close. The child answers in the order of the steps. It may be sent more steps before it has answered.
 
@@ -51,8 +51,9 @@ If the child ends or closes its line, `process.so` starts it again. The engine o
 * **What is kept.** `process.so` keeps the tokens of every sequence and the choices it has told, 8 bytes a token. It adds to them when a call is answered, so the work of a call depends on the tokens fed. A new child knows no sequence. The first entry that goes on with one, or copies it, is sent with `keep` zero and the whole text. Choices already told do not change.
 * **What is asked again.** Every call that was out, in order and one at a time. New calls wait until these are done.
 * **Who fails.** If the child ends twice with the same call, its entries are given to the new child one by one. The entry with which it ends again is answered with `CALLABLE_FAILED`, and the others get their answers. Entries asked one by one bring no report, and their notes are left out.
-* **When it gives up.** After five starts in a row without an answer to any call, the callable is lost, as it is after a reply that breaks the protocol, an answer outside the vocabulary, or a new child that offers something else than the first. A start that fails counts.
-* **What is no crash.** If `forward` raises, the child lives on and every entry of that call fails, for example when a device runs out of memory.
+* **When it gives up.** After five starts in a row without an answer to any call, where an error is no answer, the callable is lost, as it is after a reply that breaks the protocol, an answer outside the vocabulary, or a new child that offers something else than the first. A start that fails counts.
+* **When `forward` raises,** for example because a device runs out of memory, the child lives on. The call is asked again in halves, and their halves, until the entry that raises is alone. That one is answered with `CALLABLE_FAILED`, the others get their answers. Nothing that the child still holds is used after an error: every sequence is sent with its whole text again, and so are the calls that were out. If memory stays short, every call is divided again, which is slow, but each one ends.
+* **When everything raises,** the child is asked for one entry with a single token. If it answers, the entries were at fault. If not, the child is replaced and the call asked again. So a bad request that comes again and again costs no start.
 * **What is said.** Each start is a line on standard error with the reason, the number of the start and the calls that wait, and so is the reason for giving up.
 
 The old child's process group is killed and waited for before the next start, because a process that is left may hold the memory of a device. A process that left the group is not found. Descriptors other than the first three are not inherited.
