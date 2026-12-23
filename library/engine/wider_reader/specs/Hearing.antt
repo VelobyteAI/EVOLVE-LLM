@@ -1,0 +1,133 @@
+from Prim.Native.Nat use ℕ
+from Rattle.conversing.specs.Hearing use Heard, allowance, bounded, refused, sized, told_by
+from Rattle.conversing.specs.Hearing.Heard use tells, waits, wants
+from Rattle.conversing.specs.Meaning use Judges, Means, gets
+from Rattle.conversing.specs.Readers use Reader
+from Rattle.conversing.specs.Wishes use ignored, others, wishes
+from Rattle.conversing.types use Menu, hearing-Meant as Meant, hearing-Wanted as Wanted, wishing-Wishes as Wishes
+from Rattle.conversing.types.wishing-Wishes use Denied, Granted, Unlisted
+from Rattle.field_parts.specs.Parts use Part, asks, left
+from Rattle.field_parts.types use Answer, Fault
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Open use pending
+from Rattle.json.specs.Body use read_json
+from Rattle.json.types use Request as Input
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use begun, fields
+from Rattle.ordinary.specs.Read use got, malformed, stranger, unread
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book, plain-Order as Order
+from Rattle.ordinary.types.plain-Order use Bad, Plain, Refused
+from Rattle.ordinary.types.plain-Order use Stranger as Unknown
+from Rattle.response.specs.Render use json
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Rattle.wider_reader.types use Opened, Told
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+pub record Spoken : Type 0 where
+  pub heard : Heard
+  pub stops : List Bytes
+  pub reasoning : Bool
+
+pub record Teller : Type 1 where
+  pub tell : ℕ → Bytes → Spoken
+
+abbrev pub yes : Bool
+yes = true
+
+abbrev pub no : Bool
+no = false
+
+abbrev pub reader_of : Teller → Reader
+reader_of t = record { hear = λ client raw. (t.tell client raw).heard; notes = λ _ _. [] }
+
+abbrev pub Tells : Teller → ℕ → Bytes → Told → Type 0
+Tells t client raw r = Means (reader_of t) client raw r.meant × (r.stops ≡ (t.tell client raw).stops) × (r.reasoning ≡ (t.tell client raw).reasoning)
+
+abbrev pub Opens : Spoken → Opened → Type 0
+Opens s r = Judges s.heard r.wanted × (r.stops ≡ s.stops) × (r.reasoning ≡ s.reasoning)
+
+abbrev pub meant_by : Result Wanted Bytes → Meant
+meant_by (Ok w) = Meant.Wants w
+meant_by (Err wire) = Meant.Tells wire
+
+abbrev pub plainly : Heard → Spoken
+plainly h = record { heard = h; stops = []; reasoning = true }
+
+abbrev pub explained : Bytes → Bytes → Bytes
+explained name reason = json (bytes "HTTP/1.1 400 Bad Request\r\n")
+    ((((bytes "{\"error\":{\"message\":\"" ++ reason) ++ bytes "\",\"type\":\"invalid_request_error\",\"param\":") ++ name) ++ bytes ",\"code\":\"unsupported_value\"}}")
+
+abbrev pub said_why : Bytes → Bytes → Bytes
+said_why name [] = refused name
+said_why name (b ∷ reason) = explained name (b ∷ reason)
+
+abbrev pub faulted : Fault → Bytes
+faulted f = said_why f.name f.reason
+
+abbrev pub stand_in : Piece
+stand_in = record { name = bytes "\"messages\""; value = bytes "[{\"role\":\"user\",\"content\":\"a\"}]" }
+
+abbrev pub order_of : Book → List Piece → Order
+order_of book rest = fields book false (begun book) (stand_in ∷ rest)
+
+abbrev pub or_none : Option (List Bytes) → List Bytes
+or_none none = []
+or_none (some all) = all
+
+abbrev pub or_shown : Option Bool → Bool
+or_shown none = true
+or_shown (some shown) = shown
+
+mod _ (dialect : Dialect) where
+  abbrev pub prompted : Bytes → Bool → Option Bytes → Input → Heard
+  prompted _ _ none _ = tells (refused (bytes "\"messages\""))
+  prompted settings limited (some ids) r = sized dialect settings r.stream [] ids (allowance dialect.context limited r.budget (length ids))
+
+  abbrev pub asked : Bytes → Bool → Option Bytes → Option Input → Heard
+  asked _ _ _ none = told_by malformed
+  asked settings limited prompt (some r) = prompted settings limited prompt r
+
+  abbrev pub ordered : Bytes → Bool → Option Bytes → Order → Heard
+  ordered _ _ _ Bad = told_by malformed
+  ordered _ _ _ (Refused name) = tells (refused name)
+  ordered _ _ _ Unknown = told_by stranger
+  ordered settings limited prompt (Plain body) = asked settings limited prompt (read_json dialect.terms body)
+
+  abbrev pub granted : Book → Bytes → Bool → Option Fault → Option Bytes → List Piece → Heard
+  granted _ _ _ (some fault) _ _ = tells (faulted fault)
+  granted book settings limited none prompt rest = ordered settings limited prompt (order_of book rest)
+
+  abbrev pub settled : Book → Option Bytes → Wishes → Bool → Option Fault → Option Bytes → List Piece → Heard
+  settled _ (some name) _ _ _ _ _ = tells (refused name)
+  settled _ none (Denied name) _ _ _ _ = tells (refused name)
+  settled _ none Unlisted _ _ _ _ = told_by stranger
+  settled book none (Granted settings) limited fault prompt rest = granted book settings limited fault prompt rest
+
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) (part : Part) where
+  abbrev pub answer_to : List Piece → Answer
+  answer_to all = asks part dialect.tables.table (others menu.settings all)
+
+  abbrev pub opened : ℕ → Option (List Piece) → Spoken
+  opened _ none = plainly (told_by malformed)
+  opened client (some all) = record {
+      heard = settled dialect book (ignored menu.settings (others menu.settings all)) (wishes menu client 0 menu.settings all []) (bounded all)
+          (answer_to all).fault (answer_to all).share.prompt (left part.names (others menu.settings all));
+      stops = or_none (answer_to all).share.stops;
+      reasoning = or_shown (answer_to all).share.reasoning }
+
+  abbrev pub framed : ℕ → Bytes → Option Bytes → Spoken
+  framed _ raw none = plainly (told_by (unread raw))
+  framed client _ (some body) = opened client (pieces true body)
+
+  abbrev pub tell : ℕ → Bytes → Spoken
+  tell client raw = cond (gets raw) (plainly (told_by (got book raw))) (cond (pending book.request raw) (plainly waits) (framed client raw (frame book.request raw)))
+
+  abbrev pub teller : Teller
+  teller = record { tell = tell }
