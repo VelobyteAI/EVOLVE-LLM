@@ -9,7 +9,7 @@ use contract::Ground;
 use drafting::{Count, Guesser};
 use feeding::Portion;
 use guessed::{Hands, Held, Leg, Question, Track};
-use guessing::{land_flight, plainly, release, sensible, shown, table};
+use guessing::{land_flight, lent, mended, release, returned, sensible, table, trimmed};
 use packing::{Limits, unpack, unpack_four};
 use portioned::list_portions;
 use scoring::Score;
@@ -144,18 +144,33 @@ fn cut_by(cut: Option<usize>, q: &Question) -> Question
 }
 
 #[total]
-fn cut_all(cuts: &[Option<usize>], waiting: &[Question]) -> Vec<Question>
-    ensures { result ≡ specs.cut_all cuts.now waiting.now }
+fn kept_one(cut: Option<usize>, q: &Question) -> Question
+    requires { cut ≡ specs.none }
+    ensures { specs.kept_one cut q.now ≡ result ∷ [] }
 {
-    let mut out = Vec::new();
+    Question { owner: q.owner, text: Vec::new(), left: q.left, settings: copied(&q.settings), tried: q.tried, right: q.right, careful: q.careful }
+}
+
+#[total]
+fn divided(cuts: &[Option<usize>], waiting: Vec<Question>) -> (Vec<Question>, Vec<Question>)
+    ensures asks { result.0 ≡ specs.cut_all cuts.now waiting }
+    ensures kept { result.1 ≡ specs.kept_for cuts.now waiting }
+{
+    let mut asks = Vec::new();
+    let mut kept = Vec::new();
     let mut left = cuts;
-    let mut rest = waiting;
-    while !rest.is_empty() {
-        out.push(cut_by(next_cut(left), &rest[0]));
+    for q in waiting {
+        let cut = next_cut(left);
+        if cut.is_none() {
+            kept.push(kept_one(cut, &q));
+            asks.push(q);
+        } else {
+            asks.push(cut_by(cut, &q));
+            kept.push(q);
+        }
         left = later(left);
-        rest = &rest[1..];
     }
-    out
+    (asks, kept)
 }
 
 #[total]
@@ -263,29 +278,45 @@ where
 }
 
 #[total]
-fn plain_lead(cut: &Option<usize>, waiting: &[Question]) -> Vec<Plain>
-    ensures { result ≡ specs.plain_lead cut.now waiting.now }
+fn led(cut: &Option<usize>, plain: Vec<Plain>) -> (Plain, Vec<Plain>)
+    requires { 0 < length plain }
+    ensures led { result.1 ≡ specs.led cut.now plain }
+    ensures whole { result.0 ∷ specs.later result.1 ≡ plain }
 {
-    if waiting.is_empty() { return Vec::new(); }
-    let q = &waiting[0];
+    let mut tail = plain;
+    let head = tail.remove(0);
     let mut out = Vec::new();
     match cut {
-        None => out.push(Plain { owner: q.owner, text: copied(&q.text), left: q.left }),
-        Some(k) => out.push(Plain { owner: q.owner, text: first_tokens(&q.text, *k), left: 1 }),
+        None => out.push(Plain { owner: head.owner, text: copied(&head.text), left: head.left }),
+        Some(k) => out.push(Plain { owner: head.owner, text: first_tokens(&head.text, *k), left: 1 }),
     }
-    out.append(&mut plainly(&waiting[1..]));
+    out.append(&mut tail);
+    (head, out)
+}
+
+#[total]
+fn unled(head: Plain, plain: Vec<Plain>) -> Vec<Plain>
+    ensures { result ≡ head ∷ specs.later plain }
+{
+    let mut tail = plain;
+    if !tail.is_empty() { let _ = tail.remove(0); }
+    let mut out = Vec::new();
+    out.push(head);
+    out.append(&mut tail);
     out
 }
 
 #[total]
-fn prepare<level l, A: Adviser<l>, F: Score<l, Portion>, D: Score<l, Portion>>(slots: &[Vec<u32>], waiting: &[Question], hold: &Hold, adviser: &mut A, first: &mut F, feed: &mut D) -> (Vec<Option<usize>>, Vec<Advice>)
+fn prepare<level l, A: Adviser<l>, F: Score<l, Portion>, D: Score<l, Portion>>(slots: &mut Vec<Vec<u32>>, waiting: &mut Vec<Question>, hold: &Hold, adviser: &mut A, first: &mut F, feed: &mut D) -> (Vec<Option<usize>>, Vec<Advice>)
 where
     l >= 1,
     logic l
-    ensures { result ≡ specs.prepared (A-Adviser.meaning adviser.old) (F-Score.meaning first.old) (D-Score.meaning feed.old) hold.now slots.now waiting.now }
-    ensures advised { A-Adviser.meaning adviser.new ≡ specs.adviser_later (A-Adviser.meaning adviser.old) (F-Score.meaning first.old) (D-Score.meaning feed.old) hold.now slots.now waiting.now }
-    ensures led { F-Score.meaning first.new ≡ specs.first_later (F-Score.meaning first.old) slots.now waiting.now }
-    ensures fed { D-Score.meaning feed.new ≡ specs.feed_later (A-Adviser.meaning adviser.old) (F-Score.meaning first.old) (D-Score.meaning feed.old) hold.now slots.now waiting.now }
+    ensures { result ≡ specs.prepared (A-Adviser.meaning adviser.old) (F-Score.meaning first.old) (D-Score.meaning feed.old) hold.now slots.old waiting.old }
+    ensures advised { A-Adviser.meaning adviser.new ≡ specs.adviser_later (A-Adviser.meaning adviser.old) (F-Score.meaning first.old) (D-Score.meaning feed.old) hold.now slots.old waiting.old }
+    ensures led { F-Score.meaning first.new ≡ specs.first_later (F-Score.meaning first.old) slots.old waiting.old }
+    ensures fed { D-Score.meaning feed.new ≡ specs.feed_later (A-Adviser.meaning adviser.old) (F-Score.meaning first.old) (D-Score.meaning feed.old) hold.now slots.old waiting.old }
+    ensures held { slots.new ≡ slots.old }
+    ensures asked { waiting.new ≡ waiting.old }
 {
     if waiting.is_empty() { return (Vec::new(), Vec::new()); }
     let q = &waiting[0];
@@ -295,11 +326,14 @@ where
     seen.push(Portion { place: 0, goes: true, fresh: if length < shared { 0 } else { length - shared }, cached: shared, allowance: q.left });
     let size = first_size(&first.score(&seen));
     let cut = cut_to(hold, shared, size, length);
-    let plain = plain_lead(&cut, waiting);
+    let (loan, bare) = lent(std::mem::take(waiting));
+    let (head, plain) = led(&cut, loan);
     let rows = table(slots, &plain);
-    let view = shown(slots, &rows);
+    let (view, tails) = trimmed(std::mem::take(slots), &rows);
     let told = adviser.advise(&view, &plain, &rows);
     let sizes = feed.score(&list_portions(&plain, &rows, &told));
+    *slots = mended(view, &tails);
+    *waiting = returned(unled(head, plain), &bare);
     let mut cuts = Vec::new();
     cuts.push(cut);
     cuts.append(&mut cuts_for(later(&rows), later(&sizes), &waiting[1..]));
@@ -322,13 +356,14 @@ where
     ensures sound { specs.Sound limits.now h.new }
 {
     if h.waiting.is_empty() { return Vec::new(); }
-    let waiting = std::mem::take(&mut h.waiting);
-    let (cuts, told) = prepare(&h.slots, &waiting, hold, adviser, first, feed);
-    h.waiting = cut_all(&cuts, &waiting);
+    let mut waiting = std::mem::take(&mut h.waiting);
+    let (cuts, told) = prepare(&mut h.slots, &mut waiting, hold, adviser, first, feed);
+    let (asks, kept) = divided(&cuts, waiting);
+    h.waiting = asks;
     let mut said = Saying { told };
     let acts = guessing::start(limits, h, &mut said, guesser, count);
     let flight = std::mem::take(&mut h.flight);
-    h.flight = restored(&cuts, waiting, flight);
+    h.flight = restored(&cuts, kept, flight);
     acts
 }
 
