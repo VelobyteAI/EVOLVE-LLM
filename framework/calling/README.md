@@ -15,4 +15,6 @@ The worker never loads a callable. [host.c](host/host.c) forks a process for eac
 | `llm_collect` | Gives one answer, or says that a callable is gone. Never waits. |
 | `llm_close` | Ends the processes, by force after ten seconds |
 
+If the first port is lost, nothing more can be computed. The connector then takes no new clients, lets the engine tell those it has, and returns, and [the worker](../first/worker) exits with 8. Whatever supervises it can start it again.
+
 Each is an axiom that says only that it returns and makes no call of the program's own. [The provider](src/lib.rt) keeps the questions itself. An answer without a waiting question, or a port that `llm_collect` calls gone, ends the port. So whatever these functions return, no answer is invented and none is given twice.
