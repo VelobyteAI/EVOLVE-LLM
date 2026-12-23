@@ -1,0 +1,117 @@
+from Rattle.chat.specs.Dialogue use continues
+from Rattle.chat.specs.Format use follows
+from Rattle.chat.specs.Template use Silent, Unspoken, Utterance, Utterances, answer, asks, beyond, conversation, ordered, stripped_front, text
+from Rattle.chat.types use Template, Turn
+from Rattle.json.types use Message, Role
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.strings.specs.Match use find
+from Rattle.chat.specs.Format use stripped
+from Rattle.tokens.types use tables-Table as Table
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from native.Bool use eqb
+from native.List use length, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌, true≢false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+
+abbrev pub loosen_turn : Turn → Turn
+loosen_turn one = record {
+    before = one.before; lead = one.lead; after = one.after; first = true; system = true; user = true; assistant = true }
+
+abbrev pub loosen : Template → Template
+loosen form = record {
+    opening = []; system = loosen_turn form.system; user = loosen_turn form.user; assistant = loosen_turn form.assistant;
+    closing = [ 0 ]; end = form.end; stripped = form.stripped; conceal = 0; reveal = 0; concealed = false; hidden = []; stops = [] }
+
+abbrev pub ending : Role → List Message → Bool
+ending last [] = asks last
+ending last (m ∷ ms) = ending m.role ms
+
+abbrev pub ends : List Message → Bool
+ends [] = true
+ends (m ∷ ms) = ending m.role ms
+
+right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+right true _ sure = sure
+right false _ wrong = absurd (true≢false (sym wrong))
+
+mod _ (form : Template) where
+  pub ordered_ends : (last : Role) (ms : List Message) → ordered form last ms ≡ true → ending last ms ≡ true
+  ordered_ends last [] sure = sure
+  ordered_ends last (m ∷ ms) sure = ordered_ends m.role ms (right (follows form last m.role) (ordered form m.role ms) sure)
+
+  pub closes : (ms : List Message) → conversation form ms ≡ true → ends ms ≡ true
+  closes [] wrong = refl
+  closes (m ∷ ms) sure = ordered_ends m.role ms (right _ (ordered form m.role ms) sure)
+
+  any_follows : (last next : Role) → follows (loosen form) last next ≡ true
+  any_follows Role.System Role.System = refl
+  any_follows Role.System Role.User = refl
+  any_follows Role.System Role.Assistant = refl
+  any_follows Role.User Role.System = refl
+  any_follows Role.User Role.User = refl
+  any_follows Role.User Role.Assistant = refl
+  any_follows Role.Assistant Role.System = refl
+  any_follows Role.Assistant Role.User = refl
+  any_follows Role.Assistant Role.Assistant = refl
+
+  loose_ordered : (last : Role) (ms : List Message) → ending last ms ≡ true → ordered (loosen form) last ms ≡ true
+  loose_ordered last [] sure = sure
+  loose_ordered last (m ∷ ms) sure = rw (any_follows last m.role) (loose_ordered m.role ms sure)
+
+  loose_starts : (r : Role) (ms : List Message) (c : Bytes) → ordered (loosen form) r ms ≡ true → conversation (loosen form) (record { role = r; content = c } ∷ ms) ≡ true
+  loose_starts Role.System ms _ sure = sure
+  loose_starts Role.User ms _ sure = sure
+  loose_starts Role.Assistant ms _ sure = sure
+
+  pub loose_conversation : (m : Message) (ms : List Message) → ends (m ∷ ms) ≡ true → conversation (loosen form) (m ∷ ms) ≡ true
+  loose_conversation m ms sure = loose_starts m.role ms m.content (loose_ordered m.role ms sure)
+
+  pub loose_again : (ms : List Message) → eqb (length ms) 0 ≡ false → ends ms ≡ true → conversation (loosen form) ms ≡ true
+  loose_again [] wrong _ = absurd (true≢false wrong)
+  loose_again (m ∷ ms) _ sure = loose_conversation m ms sure
+
+  same_front : (l : Bytes) → stripped_front (loosen form) l ≡ stripped_front form l
+  same_front [] = refl
+  same_front (b ∷ l) = ap (λ r. cond (stripped form b) r (b ∷ l)) (same_front l)
+
+  same_beyond : (n : ℕ) (l : Bytes) → beyond (loosen form) n l ≡ beyond form n l
+  same_beyond zero l = refl
+  same_beyond (suc n) l = go (find l form.end) (same_beyond n)
+    where
+      go : (o : Option ℕ) → ((k : Bytes) → beyond (loosen form) n k ≡ beyond form n k) →
+          elim o [ | none ↦ l | some i ↦ beyond (loosen form) n (drop (i + length form.end) l) ] ≡
+          elim o [ | none ↦ l | some i ↦ beyond form n (drop (i + length form.end) l) ]
+      go none _ = refl
+      go (some i) shorter = shorter (drop (i + length form.end) l)
+
+  same_answer : (l : Bytes) → answer (loosen form) l ≡ answer form l
+  same_answer l = go (find l form.end)
+    where
+      go : (o : Option ℕ) → elim o [ | none ↦ l | some i ↦ stripped_front (loosen form) (beyond (loosen form) (length l) (drop (i + length form.end) l)) ] ≡
+          elim o [ | none ↦ l | some i ↦ stripped_front form (beyond form (length l) (drop (i + length form.end) l)) ]
+      go none = refl
+      go (some i) = same_front (beyond (loosen form) (length l) (drop (i + length form.end) l)) ∙
+          ap (stripped_front form) (same_beyond (length l) (drop (i + length form.end) l))
+
+  mod _ (table : Table) where
+    speaks : (r : Role) (c : Bytes) (ids : Bytes) → Utterance (loosen form) table (record { role = r; content = c }) ids → Utterance form table (record { role = r; content = c }) ids
+    speaks Role.System c ids said = said
+    speaks Role.User c ids said = said
+    speaks Role.Assistant c ids said = rw (same_answer c) at said
+
+    stays : (r : Role) (c : Bytes) → Unspoken (loosen form) table (record { role = r; content = c }) → Unspoken form table (record { role = r; content = c })
+    stays Role.System c bad = bad
+    stays Role.User c bad = bad
+    stays Role.Assistant c bad = rw (same_answer c) at bad
+
+    pub tight : (ms : List Message) (ids : Bytes) → Utterances (loosen form) table ms ids → Utterances form table ms ids
+    tight [] _ said = said
+    tight (m ∷ ms) _ (one, rest, here, later, eq) = (one, rest, speaks m.role m.content one here, tight ms rest later, eq)
+
+    pub tight_silent : (ms : List Message) → Silent (loosen form) table ms → Silent form table ms
+    tight_silent [] bad = bad
+    tight_silent (m ∷ ms) (inl bad) = inl (stays m.role m.content bad)
+    tight_silent (m ∷ ms) (inr bad) = inr (tight_silent ms bad)
