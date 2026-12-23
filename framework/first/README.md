@@ -67,3 +67,11 @@ framework/first/build ask -p "$PWD/framework/first/problem" candidates 4 '(engin
 3. To build it, put the log in place of [`log`](log), or name the file in `SELECTION`.
 
 Without a `TERM`, `candidates` lists whole engines. That list has a limit and may be cut, so an engine that is missing from it may still exist.
+
+To use a part that is proved equal to another one, choose the engine with the other one first and exchange it afterwards. `remembering`, for example, is equal to `front`. The refusal gate is proved around `front`, so an engine that names `remembering` inside the gate from the start is refused. With `front` in the log, one more line exchanges it:
+
+```
+(rewrite SITE remembering.front_remembers 0 forth (pieces 256))
+```
+
+`SITE` is the place of `front` in the engine. `offers` lists the places where a part can be exchanged.
