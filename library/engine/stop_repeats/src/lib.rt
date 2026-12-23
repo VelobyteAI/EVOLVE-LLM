@@ -1,0 +1,200 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.List use ◌∷◌ };
+
+use ending::Watching;
+
+#[derive(Drop)]
+pub struct Wish {
+    pub shortest: u32,
+    pub longest: u32,
+    pub times: u32,
+    pub words: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub struct Rows {
+    pub shortest: u32,
+    pub longest: u32,
+    pub times: u32,
+    pub recent: Vec<u8>,
+    pub runs: Vec<u64>,
+}
+
+pub trait Wished<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Wished };
+
+    fn wish(&self, id: u64, raw: &[u8]) -> Wish
+        ensures { result ≡ (meaning self.now).wish id raw.now };
+}
+
+#[total]
+fn tick(n: u64) -> u64
+    ensures { result ≡ specs.tick n }
+{
+    if n < 4611686018427387904 { n + 1 } else { n }
+}
+
+#[total]
+fn zeros(n: u32) -> Vec<u64>
+    ensures { result ≡ specs.zeros n }
+{
+    let mut out = Vec::new();
+    let mut left = n;
+    while left > 0 {
+        out.push(0);
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn fresh(shortest: u32, longest: u32, times: u32) -> Rows
+    ensures { result ≡ specs.fresh shortest longest times }
+{
+    Rows { shortest, longest, times, recent: Vec::new(), runs: zeros(longest) }
+}
+
+#[total]
+fn renewed(byte: u8, runs: &[u64], recent: &[u8]) -> Vec<u64>
+    ensures { result ≡ specs.renewed byte runs.now recent.now }
+{
+    let mut out = Vec::new();
+    let mut left = runs;
+    let mut old = recent;
+    while !left.is_empty() {
+        if old.is_empty() {
+            out.push(0);
+        } else {
+            out.push(if old[0] == byte { tick(left[0]) } else { 0 });
+            old = &old[1..];
+        }
+        left = &left[1..];
+    }
+    out
+}
+
+#[total]
+fn newest(byte: u8, recent: &[u8], longest: usize) -> Vec<u8>
+    ensures { result ≡ specs.take longest (byte ∷ recent.now) }
+{
+    let mut out = Vec::new();
+    if longest == 0 { return out; }
+    out.push(byte);
+    if recent.len() < longest {
+        out.extend_from_bytes(recent);
+    } else {
+        out.extend_from_bytes(&recent[..longest - 1]);
+    }
+    out
+}
+
+#[total]
+fn some_run(shortest: u32, times: u32, runs: &[u64]) -> bool
+    requires { 1 < times }
+    ensures { result ≡ specs.some_run shortest times 1 runs.now }
+{
+    let mut size: usize = 0;
+    let mut rest = runs;
+    while !rest.is_empty() {
+        size += 1;
+        if shortest as usize <= size && (times - 1) as u64 <= rest[0] / (size as u64) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[derive(Drop)]
+struct StopRepeats<W> {
+    wished: W,
+}
+
+impl<level l, W: Wished<l>> Watching<l> for StopRepeats<W>
+where
+    l >= 1,
+{
+    type Kept = Rows;
+    ghost State = { specs.Rows };
+    ghost view = { λ x. x };
+    ghost watch = { λ it. specs.watch (W-Wished.meaning it.wished) };
+    ghost meaning = { λ it. specs.stop_repeats (W-Wished.meaning it.wished) };
+    ghost whole = { λ it. refl };
+
+    #[total]
+    fn first(&self, id: u64, raw: &[u8]) -> Rows {
+        let wish = self.wished.wish(id, raw);
+        fresh(wish.shortest, wish.longest, wish.times)
+    }
+
+    #[total]
+    fn step(&self, kept: Rows, byte: u8) -> Rows {
+        if byte >= 248 { return fresh(kept.shortest, kept.longest, kept.times); }
+        let runs = renewed(byte, &kept.runs, &kept.recent);
+        let recent = newest(byte, &kept.recent, kept.longest as usize);
+        Rows { shortest: kept.shortest, longest: kept.longest, times: kept.times, recent, runs }
+    }
+
+    #[total]
+    fn enough(&self, kept: &Rows) -> bool {
+        kept.times > 1 && some_run(kept.shortest, kept.times, &kept.runs)
+    }
+
+    #[total]
+    fn copy(&self, kept: &Rows) -> Rows {
+        let mut recent = Vec::new();
+        recent.extend_from_bytes(&kept.recent);
+        let mut runs = Vec::new();
+        runs.extend_from_slice(&kept.runs);
+        Rows { shortest: kept.shortest, longest: kept.longest, times: kept.times, recent, runs }
+    }
+
+    #[total]
+    fn words(&self, id: u64, raw: &[u8]) -> Vec<u8> {
+        let wish = self.wished.wish(id, raw);
+        wish.words
+    }
+}
+
+#[total]
+pub fn stop_repeats_open<level l, W: Wished<l> + Drop<l>>(wished: W) -> impl Watching<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Watching.meaning result ≡ specs.stop_repeats (W-Wished.meaning wished) }
+{
+    StopRepeats { wished }
+}
+
+#[derive(Drop)]
+struct Always {
+    shortest: u32,
+    longest: u32,
+    times: u32,
+    words: Vec<u8>,
+}
+
+impl<level l> Wished<l> for Always
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.always it.shortest it.longest it.times it.words };
+
+    #[total]
+    fn wish(&self, id: u64, raw: &[u8]) -> Wish {
+        let mut words = Vec::new();
+        words.extend_from_bytes(&self.words);
+        Wish { shortest: self.shortest, longest: self.longest, times: self.times, words }
+    }
+}
+
+#[total]
+pub fn always_open<level l>(shortest: u64, longest: u64, times: u64, words: Vec<u8>) -> impl Wished<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Shortest shortest × specs.Longest longest × specs.Times times }
+    ensures { result-Wished.meaning result ≡ specs.always shortest longest times words }
+{
+    Always { shortest: shortest as u32, longest: longest as u32, times: times as u32, words }
+}
