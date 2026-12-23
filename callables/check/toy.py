@@ -30,4 +30,4 @@ def open(config, limits, budget):
         shelf.update({target: text}) if target[0] else state.update({target[1]: text})
 
     atexit.register(lambda: print(len(seen), "open tokens", flush=True))
-    return forward, 1, [(os.getpid(), config.get("places", 0), 0)], carry
+    return forward, 1, [(os.getppid(), config.get("places", 0), 0)], carry
