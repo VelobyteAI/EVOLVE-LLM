@@ -1,0 +1,118 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.conversation_part.specs.Conversation use Known_to, conversation
+from Rattle.field_parts.specs.Parts use Part
+from Rattle.json_value.specs.Tree use Value
+from Rattle.rendering.specs.Pieces use Piece
+from Rattle.rendering.specs.Pieces.Piece use fixed, given, said
+from Rattle.rendering.specs.Qwen use Marks, answer, asked, begins, by, calls, empty, ends, first_system, front_off, gap, head, is, listed, next, offered, qwen, ready, reasoning, replies, results, thinking, calls_named, undeveloped
+from Rattle.rendering.specs.Shape use Call, Message, Speaker, render, turns
+from Rattle.rendering.specs.Shape.Speaker use assistant, developer, system, tool, user
+from Rattle.rendering.specs.Within use All_known, Known
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tokens.specs.Range use Valid
+from Rattle.tokens.specs.Table use Data
+from Rattle.tokens.types use tables-Table as Table
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from text.TextBytes use bytes
+
+pub record Within (vocabulary : ℕ) (marks : Marks) (closing : Bytes) : Type 0 where
+  pub start : marks.start < vocabulary
+  pub stop : marks.stop < vocabulary
+  pub call : marks.call < vocabulary
+  pub called : marks.called < vocabulary
+  pub reply : marks.reply < vocabulary
+  pub replied : marks.replied < vocabulary
+  pub think : marks.think < vocabulary
+  pub thought : marks.thought < vocabulary
+  pub closes : Valid vocabulary closing
+
+app : (vocabulary : ℕ) (a b : List Piece) → Known vocabulary a → Known vocabulary b → Known vocabulary (a ++ b)
+app _ [] _ _ ok = ok
+app v (given _ ∷ a) b (one, more) ok = (one, app v a b more ok)
+app v (fixed _ ∷ a) b more ok = app v a b more ok
+app v (said _ ∷ a) b more ok = app v a b more ok
+
+pick : (vocabulary : ℕ) (c : Bool) (a b : List Piece) → Known vocabulary a → Known vocabulary b → Known vocabulary (cond c a b)
+pick _ true _ _ one _ = one
+pick _ false _ _ _ two = two
+
+mod _ (v : ℕ) (marks : Marks) (closing : Bytes) (m : Within v marks closing) where
+  ends_k : Known v (ends marks)
+  ends_k = ((m.stop, tt), tt)
+
+  listed_k : (tools : List Value) → Known v (listed marks tools)
+  listed_k [] = tt
+  listed_k (_ ∷ rest) = listed_k rest
+
+  rest_k : Known v (fixed (bytes "\n</tools>\n\nFor each function call, return a json object with function name and arguments within ") ∷ given [ marks.call ] ∷ given [ marks.called ] ∷
+        fixed (bytes " XML tags:\n") ∷ given [ marks.call ] ∷ fixed (bytes "\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n") ∷ given [ marks.called ] ∷ ends marks)
+  rest_k = ((m.call, tt), ((m.called, tt), ((m.call, tt), ((m.called, tt), ends_k))))
+
+  offered_k : (tools : List Value) → Known v (offered marks tools)
+  offered_k tools = app v (listed marks tools) _ (listed_k tools) rest_k
+
+  first_k : (ms : List Message) → Known v (first_system marks ms [ fixed (bytes "\n\n") ])
+  first_k [] = tt
+  first_k (one ∷ _) = pick v (is (some one.speaker) system) (said one.text ∷ [ fixed (bytes "\n\n") ]) [] tt tt
+
+  head_k : (tools : List Value) (ms : List Message) → Known v (head marks tools ms)
+  head_k [] [] = tt
+  head_k [] (one ∷ _) = pick v (is (some one.speaker) system) (begins marks (bytes "system\n") ++ (said one.text ∷ ends marks)) [] ((m.start, tt), ends_k) tt
+  head_k (one ∷ rest) ms = ((m.start, tt), app v (first_system marks ms [ fixed (bytes "\n\n") ]) (offered marks (one ∷ rest)) (first_k ms) (offered_k (one ∷ rest)))
+
+  gap_k : (c : Bool) → Known v (gap marks c)
+  gap_k true = tt
+  gap_k false = tt
+
+  calls_k : (parted : Bool) (all : List Call) → Known v (calls marks parted all)
+  calls_k _ [] = tt
+  calls_k parted (c ∷ rest) = app v (gap marks parted) (given [ marks.call ] ∷ fixed (bytes "\n{\"name\": \"") ∷ said c.name ∷ fixed (bytes "\", \"arguments\": ") ∷
+      said c.arguments ∷ fixed (bytes "}\n") ∷ given [ marks.called ] ∷ calls marks true rest) (gap_k parted) ((m.call, tt), ((m.called, tt), calls_k true rest))
+
+  thinking_k : (thoughts rest : Bytes) → Known v (thinking marks thoughts rest)
+  thinking_k _ _ = ((m.think, tt), ((m.thought, tt), tt))
+
+  replies_k : (earlier : List Message) (one : Message) (later : List Message) → Known v (replies marks earlier one later)
+  replies_k earlier one later =
+      let fresh = asked earlier && (not (asked later) && (empty later || not (empty (reasoning one)))) in
+      let made = calls marks (not (empty (answer one))) one.calls in
+      ((m.start, tt), app v (cond fresh (thinking marks (reasoning one) (answer one)) [ said (answer one) ]) (made ++ ends marks)
+          (pick v fresh (thinking marks (reasoning one) (answer one)) [ said (answer one) ] (thinking_k (reasoning one) (answer one)) tt)
+          (app v made (ends marks) (calls_k (not (empty (answer one))) one.calls) ends_k))
+
+  results_k : (earlier : List Message) (one : Message) (later : List Message) → Known v (results marks earlier one later)
+  results_k earlier one later =
+      let ending = cond (is (next later) tool) [] (ends marks) in
+      app v (cond (is (next earlier) tool) [] (begins marks (bytes "user")))
+          (fixed [ 10 ] ∷ given [ marks.reply ] ∷ fixed [ 10 ] ∷ said one.text ∷ fixed [ 10 ] ∷ given [ marks.replied ] ∷ ending)
+          (pick v (is (next earlier) tool) [] (begins marks (bytes "user")) tt ((m.start, tt), tt))
+          ((m.reply, tt), ((m.replied, tt), pick v (is (next later) tool) [] (ends marks) tt ends_k))
+
+  by_k : (s : Speaker) (earlier : List Message) (one : Message) (later : List Message) → Known v (by marks s earlier one later)
+  by_k system earlier one _ = pick v (empty earlier) [] (begins marks (bytes "system\n") ++ (said one.text ∷ ends marks)) tt ((m.start, tt), ends_k)
+  by_k developer _ _ _ = tt
+  by_k user _ _ _ = ((m.start, tt), ends_k)
+  by_k assistant earlier one later = replies_k earlier one later
+  by_k tool earlier one later = results_k earlier one later
+
+  turns_k : (tools : List Value) (earlier ms : List Message) → Known v (turns (qwen marks closing) tools earlier ms)
+  turns_k _ _ [] = tt
+  turns_k tools earlier (one ∷ later) = app v (by marks one.speaker earlier one later) (turns (qwen marks closing) tools (one ∷ earlier) later)
+      (by_k one.speaker earlier one later) (turns_k tools (one ∷ earlier) later)
+
+  render_k : (tools : List Value) (ms : List Message) → All_known v (render (qwen marks closing) tools ms)
+  render_k tools ms = go (ready ms && (undeveloped ms && calls_named ms))
+    where
+      whole : List Piece
+      whole = head marks tools ms ++ (turns (qwen marks closing) tools [] ms ++ [ given closing ])
+
+      go : (c : Bool) → All_known v (cond c (some whole) none)
+      go true = app v (head marks tools ms) (turns (qwen marks closing) tools [] ms ++ [ given closing ]) (head_k tools ms)
+          (app v (turns (qwen marks closing) tools [] ms) [ given closing ] (turns_k tools [] ms) (m.closes, tt))
+      go false = tt
+
+pub qwen_suits : (marks : Marks) (closing : Bytes) (table : Table) → Data table → Within table.layout.vocabulary marks closing →
+    (conversation (qwen marks closing)).suits table
+qwen_suits marks closing table valid within = (valid, render_k table.layout.vocabulary marks closing within)
