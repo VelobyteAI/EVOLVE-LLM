@@ -37,7 +37,7 @@ With arguments, `build` passes them to EVOLVE with the same libraries:
 
 ```bash
 framework/first/build admit NAME
-framework/first/build ask -p "$PWD/framework/first/problem" candidates 3
+framework/first/build ask --budget 512 -p "$PWD/framework/first/problem" candidates 3
 ```
 
 `candidates 3` lists every engine that two halves of the library can make, each as a complete log. To build another one, put its log in place of [`log`](log), or name the file in `SELECTION`.
