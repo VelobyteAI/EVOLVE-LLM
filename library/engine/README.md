@@ -19,6 +19,10 @@ EVOLVE packages for [the engine's problem](../../framework/first/problem). Each 
 
 Halves that EVOLVE merged since are not in this table. `candidates 3` lists every engine they make.
 
+* To add only a policy, start from [`scoring`](scoring), [`advised`](advised) and [`ranked`](ranked): a back that takes any advice, and one that orders questions and gives up texts by two scores.
+* [`refusing`](refusing) is a front that can refuse a request with status 429. A rule such as [`waiting_limit`](waiting_limit) decides when.
+* [`prompt_memory`](prompt_memory) keeps the tokens of earlier turns. It needs a front that takes it. If clients share one memory, a client can tell from the time of a reply that someone sent the same text before, as with stored prefixes.
+
 [Mechanisms to pick from](MECHANISMS.md) lists what vLLM and SGLang do, and which of it a package can do here today.
 
 A wider contract, with several ports, stores, settings and checked guesses, is stated in [`contract`](contract/README.md). It stands beside this one, and no package here has to change.
@@ -55,7 +59,7 @@ An engine need not have halves. A package that states `serving.Always_serves` of
 
 The contract allows all of this, so a proof does not show it:
 
-* Neither `front` nor a back refuses for lack of room. Every question waits its turn.
+* Neither `front` nor a back refuses for lack of room. Every question waits its turn. [`refusing`](refusing) does refuse.
 * `front` never closes a client that stops halfway through its request.
 * `back` answers one question at a time, so a long reply delays every other client.
 * `batched` lets a question keep its sequence until it is answered. When every sequence is taken, a short question waits until one of the running ones ends.
