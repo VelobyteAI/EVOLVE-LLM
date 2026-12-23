@@ -1,0 +1,88 @@
+from Rattle.component.specs use Component, advance as component_advance, answer as component_answer
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Event
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard
+from Rattle.law.specs.Packed use unpack, unpack_four
+from Rattle.storing.specs use Keeper, Keeps, noted
+from Rattle.storing.specs.Keeping use Port
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+
+pub record Watcher : Type 1 where
+  pub State : Type 0
+  pub first : State
+  pub waits : State → Bytes → State
+  pub hears : State → ℕ → Bytes → State
+  pub notes : State → ℕ → Bytes → State × Bytes
+
+abbrev pub at : (w : Watcher) → w.State → Watcher
+at w s = record { State = w.State; first = s; waits = w.waits; hears = w.hears; notes = w.notes }
+
+abbrev pub learns : Watcher → Bytes → Watcher
+learns w letter = at w (w.waits w.first letter)
+
+abbrev pub listens : Watcher → ℕ → Bytes → Watcher
+listens w port words = at w (w.hears w.first port words)
+
+abbrev pub advance : Watcher → ℕ → Bytes → Watcher
+advance w port words = at w (w.notes w.first port words).0
+
+abbrev pub answer : Watcher → ℕ → Bytes → Bytes
+answer w port words = (w.notes w.first port words).1
+
+abbrev pub Watches : Watcher → Type 0
+Watches _ = Unit {0}
+
+abbrev pub kept : Keeper → Watcher
+kept k = record { State = k.State; first = k.first; waits = λ s _. s; hears = k.hears; notes = k.notes }
+
+pub kept_watches : (k : Keeper) → Keeps k → Watches (kept k)
+kept_watches _ _ = tt
+
+mod _ (w : Watcher) where
+  abbrev pub hear : w.State → Event Port → w.State
+  hear s (heard (inl port) m) = w.hears s port (unpack_four m)
+  hear s (heard (inr _) m) = w.waits s (unpack m)
+  hear s _ = s
+
+  abbrev pub speak : w.State → List (Act Port) → w.State × List (Act Port)
+  speak s [] = (s, [])
+  speak s (say (inl port) m ∷ acts) =
+      let z = w.notes s port (unpack_four m) in
+      ((speak z.0 acts).0, say (inl port) (noted m z.1) ∷ (speak z.0 acts).1)
+  speak s (say (inr c) m ∷ acts) = ((speak s acts).0, say (inr c) m ∷ (speak s acts).1)
+  speak s (finish port ∷ acts) = ((speak s acts).0, finish port ∷ (speak s acts).1)
+
+abbrev pub heard_by : Watcher → Event Port → Watcher
+heard_by w e = at w (hear w w.first e)
+
+abbrev pub spoken : Watcher → List (Act Port) → Watcher × List (Act Port)
+spoken w acts = (at w (speak w w.first acts).0, (speak w w.first acts).1)
+
+abbrev pub watching : Component Port → Watcher → Component Port
+watching c w = record {
+    State = c.State × w.State; first = (c.first, w.first);
+    step = λ s e. (((c.step s.0 e).0, (speak w (hear w s.1 e) (c.step s.0 e).1).0), (speak w (hear w s.1 e) (c.step s.0 e).1).1) }
+
+pub watching_step : (c : Component Port) (w : Watcher) (e : Event Port) →
+    (component_advance (watching c w) e ≡ watching (component_advance c e) (spoken (heard_by w e) (component_answer c e)).0) ×
+    (component_answer (watching c w) e ≡ (spoken (heard_by w e) (component_answer c e)).1)
+watching_step c w e = (refl, refl)
+
+abbrev pub turn : Watcher → Act Port → Watcher × Act Port
+turn w (say (inl port) m) = (advance w port (unpack_four m), say (inl port) (noted m (answer w port (unpack_four m))))
+turn w (say (inr c) m) = (w, say (inr c) m)
+turn w (finish port) = (w, finish port)
+
+pub one_turn : (w z : Watcher) (a : Act Port) (rest out more : List (Act Port)) (total : Watcher × List (Act Port)) → z ≡ (turn w a).0 → more ≡ out ++ [ (turn w a).1 ] →
+    ((spoken w (a ∷ rest)).0, out ++ (spoken w (a ∷ rest)).1) ≡ total → ((spoken z rest).0, more ++ (spoken z rest).1) ≡ total
+one_turn w z a rest out more total state grown so_far = rw (state, grown) (joined a so_far)
+  where
+    joined : (a : Act Port) → ((spoken w (a ∷ rest)).0, out ++ (spoken w (a ∷ rest)).1) ≡ total →
+        ((spoken (turn w a).0 rest).0, (out ++ [ (turn w a).1 ]) ++ (spoken (turn w a).0 rest).1) ≡ total
+    joined (say (inl port) m) is = let z = turn w (say (inl port) m) in ap (λ l. ((spoken z.0 rest).0, l)) (append_assoc out [ z.1 ] (spoken z.0 rest).1) ∙ is
+    joined (say (inr c) m) is = ap (λ l. ((spoken w rest).0, l)) (append_assoc out [ say (inr c) m ] (spoken w rest).1) ∙ is
+    joined (finish port) is = ap (λ l. ((spoken w rest).0, l)) (append_assoc out [ finish port ] (spoken w rest).1) ∙ is
