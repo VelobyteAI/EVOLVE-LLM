@@ -13,7 +13,7 @@ So a rule for questions gives **few points to whoever should go soon**, as [`sho
 
 ## What to look at in a rule for questions
 
-* **A reply that is being written** has one token to compute. Let it score below every new question, or it stands still while others start.
+* **A reply that is being written** has one token to compute. Let it score below every new question, or it stands still while others start. [`begun_first`](../begun_first) does that around any order.
 * **`waited`** counts how often the rule was asked without the question getting a place. It starts again at 0 when the question gets one, even if the engine then has no room to send it.
 
 A short computed example shows whether a rule is the right way round: one reply in the middle of writing beside one new long prompt.
