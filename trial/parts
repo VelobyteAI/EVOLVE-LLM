@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# parts BASE NAME[:low|high[:first|feed]]...: builds the engine in BASE with each part in its place, and checks it.
+# The first one is the reference; `today` is BASE as it is. ONE=1 builds each engine for one sequence, too.
+# BEFORE=COMMIT takes the reference from the engine of that commit instead.
+set -uo pipefail
+base=$1; shift
+export ASSET_PYTHON=$(uv python find 3.14) NORMALIZATION_TABLES="$RUNNER_TEMP/unicode-normalization-alignments-0.1.12/src/tables.rs"
+export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_SDK_DIR="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve" PROBLEM=conversing
+[ -f "$RUNNER_TEMP/kept-proofs" ] && evolve/evolve kept "$RUNNER_TEMP/kept-proofs"
+callables/build build/callables
+build() { # DIR COUNT
+    mkdir -p "$1"; jq ".capacity = $2" trial/config.json > "$1.config"
+    if ! RUN_RESULTS_DIR=$1 SERVE_CONFIG=$1.config framework/first/build > "$RUNNER_TEMP/build.txt" 2>&1; then echo "WORDS NOT BUILT $what"; tail -5 "$RUNNER_TEMP/build.txt" | cut -c1-900; return 1; fi
+    cp "$SELECTION" "$1/log"
+}
+check() { # PLACE WHAT
+    export SELECTION=$1; what=$2; local out=$RUNNER_TEMP/worker-$RANDOM one=; SECONDS=0
+    build "$out" 16 || return
+    if [ -n "${ONE:-}" ]; then build "$out-1" 1 || return; one=$out-1; fi
+    echo "built in $SECONDS s: $what"; SECONDS=0
+    python3 trial/check.py "$out" "$what" "$RUNNER_TEMP/reference.json" $one; echo "played in $SECONDS s"
+    rm -r "$out" ${one:+"$one"}
+}
+if [ -n "${BEFORE:-}" ]; then
+    here=$PWD; git fetch -q --depth 1 origin "$BEFORE" && git worktree add -q "$RUNNER_TEMP/before" FETCH_HEAD || exit 1
+    cd "$RUNNER_TEMP/before"; rm -rf evolve trial; cp -r "$here/evolve" evolve; echo "gitdir: $(git -C "$here/evolve" rev-parse --absolute-git-dir)" > evolve/.git; cp -r "$here/trial" trial; mkdir -p build; cp -r "$here/build/callables" build/callables
+    cp framework/first/selections/running_ahead/log trial/ahead-90
+    check "$PWD/$base" "the engine before"; cd "$here"
+    if [ ! -f "$RUNNER_TEMP/reference.json" ]; then echo "WORDS NO REFERENCE: the engine before was not built, so nothing was compared"; exit 1; fi
+fi
+for part in "$@"; do
+    IFS=: read -r name value place <<< "$part"
+    selection=$RUNNER_TEMP/log-$name-${value:-high}
+    if ! python3 trial/place.py "$base" "$name" "${value:-high}" $place > "$selection"; then echo "WORDS NOT TRIED $name"; continue; fi
+    check "$selection" "$name${value:+ $value} in $(basename "$base")"
+done
