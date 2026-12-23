@@ -1,0 +1,200 @@
+#![targets("x86_64-linux")]
+
+use component::{Act, Component, Either, Event};
+pub use ordinary::Book;
+use ordinary::{Reading, read};
+use packing::Channel;
+use serving::Client;
+
+pub type Port = Either<Client, Channel>;
+
+#[derive(Drop)]
+pub enum Held {
+    Gathering(Vec<u8>),
+    Handed,
+}
+
+#[derive(Drop)]
+pub struct Seat {
+    id: u64,
+    held: Held,
+}
+
+#[total]
+fn part(seats: Vec<Seat>, id: u64) -> (Held, Vec<Seat>)
+    ensures { result ≡ (specs.first_of id seats, specs.others id seats) }
+{
+    let mut kept = Vec::new();
+    let mut mine = None;
+    for seat in seats {
+        if seat.id != id {
+            kept.push(seat);
+        } else if mine.is_none() {
+            mine = Some(seat.held);
+        }
+    }
+    match mine {
+        Some(held) => (held, kept),
+        None => (Held::Gathering(Vec::new()), kept),
+    }
+}
+
+#[total]
+fn dismiss(seats: Vec<Seat>, id: u64) -> Vec<Seat>
+    ensures { result ≡ specs.others id seats }
+{
+    let (_, kept) = part(seats, id);
+    kept
+}
+
+#[total]
+fn release(mut seats: Vec<Seat>, acts: &[Act<Port>]) -> Vec<Seat>
+    ensures { result ≡ specs.let_go acts.now seats }
+{
+    let mut rest = acts;
+    while !rest.is_empty() {
+        if let Act::Finish(Either::Left(id)) = &rest[0] {
+            seats = dismiss(seats, *id);
+        }
+        rest = &rest[1..];
+    }
+    seats
+}
+
+#[derive(Drop)]
+struct Porter<C> {
+    book: Book,
+    seats: Vec<Seat>,
+    inner: C,
+}
+
+#[total]
+fn through<level l, C: Component<l, Port>>(it: &mut Porter<C>, event: Event<Port>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures book { it.new.book ≡ it.old.book }
+    ensures inner { C-Component.meaning it.new.inner ≡ specs.advance (C-Component.meaning it.old.inner) event }
+    ensures seats { it.new.seats ≡ specs.let_go (specs.answer (C-Component.meaning it.old.inner) event) it.old.seats }
+    ensures acts { result ≡ specs.answer (C-Component.meaning it.old.inner) event }
+{
+    let acts = it.inner.step(event);
+    it.seats = release(std::mem::take(&mut it.seats), &acts);
+    acts
+}
+
+#[total]
+fn shut(id: u64, wire: Vec<u8>) -> Vec<Act<Port>>
+    ensures { result ≡ [ specs.say (inl id) wire, specs.finish (inl id) ] }
+{
+    let mut acts = Vec::new();
+    acts.push(Act::Say(Either::Left(id), wire));
+    acts.push(Act::Finish(Either::Left(id)));
+    acts
+}
+
+#[total]
+fn answer<level l, C: Component<l, Port>>(it: &mut Porter<C>, id: u64, raw: Vec<u8>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures book { it.new.book ≡ it.old.book }
+    ensures inner { C-Component.meaning it.new.inner ≡ (specs.answered (C-Component.meaning it.old.inner, it.old.seats) id raw (specs.read it.old.book raw)).0.0 }
+    ensures seats { it.new.seats ≡ (specs.answered (C-Component.meaning it.old.inner, it.old.seats) id raw (specs.read it.old.book raw)).0.1 }
+    ensures acts { result ≡ (specs.answered (C-Component.meaning it.old.inner, it.old.seats) id raw (specs.read it.old.book raw)).1 }
+{
+    match read(&it.book, &raw) {
+        Reading::Waits => {
+            it.seats.push(Seat { id, held: Held::Gathering(raw) });
+            Vec::new()
+        }
+        Reading::Tells(wire) => shut(id, wire),
+        Reading::Passes(plain) => {
+            it.seats.push(Seat { id, held: Held::Handed });
+            through(it, Event::Heard(Either::Left(id), plain))
+        }
+    }
+}
+
+#[total]
+fn hear<level l, C: Component<l, Port>>(it: &mut Porter<C>, id: u64, mut message: Vec<u8>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures book { it.new.book ≡ it.old.book }
+    ensures inner { C-Component.meaning it.new.inner ≡ (specs.hears it.old.book (C-Component.meaning it.old.inner, it.old.seats) id message (specs.first_of id it.old.seats)).0.0 }
+    ensures seats { it.new.seats ≡ (specs.hears it.old.book (C-Component.meaning it.old.inner, it.old.seats) id message (specs.first_of id it.old.seats)).0.1 }
+    ensures acts { result ≡ (specs.hears it.old.book (C-Component.meaning it.old.inner, it.old.seats) id message (specs.first_of id it.old.seats)).1 }
+{
+    let (held, rest) = part(std::mem::take(&mut it.seats), id);
+    it.seats = rest;
+    match held {
+        Held::Handed => {
+            it.seats.push(Seat { id, held: Held::Handed });
+            through(it, Event::Heard(Either::Left(id), Vec::new()))
+        }
+        Held::Gathering(mut raw) => {
+            raw.append(&mut message);
+            answer(it, id, raw)
+        }
+    }
+}
+
+#[total]
+fn quit<level l, C: Component<l, Port>>(it: &mut Porter<C>, id: u64) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures book { it.new.book ≡ it.old.book }
+    ensures inner { C-Component.meaning it.new.inner ≡ (specs.quits (C-Component.meaning it.old.inner, it.old.seats) id (specs.first_of id it.old.seats)).0.0 }
+    ensures seats { it.new.seats ≡ (specs.quits (C-Component.meaning it.old.inner, it.old.seats) id (specs.first_of id it.old.seats)).0.1 }
+    ensures acts { result ≡ (specs.quits (C-Component.meaning it.old.inner, it.old.seats) id (specs.first_of id it.old.seats)).1 }
+{
+    let (held, rest) = part(std::mem::take(&mut it.seats), id);
+    it.seats = rest;
+    match held {
+        Held::Handed => through(it, Event::Ended(Either::Left(id))),
+        Held::Gathering(_) => Vec::new(),
+    }
+}
+
+#[total]
+fn turn<level l, C: Component<l, Port>>(it: &mut Porter<C>, event: Event<Port>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures book { it.new.book ≡ it.old.book }
+    ensures inner { C-Component.meaning it.new.inner ≡ (specs.turn it.old.book (C-Component.meaning it.old.inner, it.old.seats) event).0.0 }
+    ensures seats { it.new.seats ≡ (specs.turn it.old.book (C-Component.meaning it.old.inner, it.old.seats) event).0.1 }
+    ensures acts { result ≡ (specs.turn it.old.book (C-Component.meaning it.old.inner, it.old.seats) event).1 }
+{
+    match event {
+        Event::Heard(Either::Left(id), message) => hear(it, id, message),
+        Event::Ended(Either::Left(id)) => quit(it, id),
+        Event::Heard(Either::Right(port), message) => through(it, Event::Heard(Either::Right(port), message)),
+        Event::Ended(Either::Right(port)) => through(it, Event::Ended(Either::Right(port))),
+        Event::Idle(time) => through(it, Event::Idle(time)),
+    }
+}
+
+impl<level l, C: Component<l, Port>> Component<l, Port> for Porter<C>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.worn it.book (C-Component.meaning it.inner, it.seats) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        turn(self, event)
+    }
+}
+
+#[total]
+pub fn welcome_open<level l, C: Component<l, Port> + Drop<l>>(book: Book, front: C) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.welcome book (C-Component.meaning front) }
+{
+    Porter { book, seats: Vec::new(), inner: front }
+}
