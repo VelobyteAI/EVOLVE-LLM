@@ -53,7 +53,7 @@ while True:
             chosen[setting[i]] = bytes(setting[i + 2:i + 2 + setting[i + 1]])
             i += 2 + setting[i + 1]
         way = repr(sorted(chosen.items())) if 0 in chosen else ""
-        answers += [zlib.crc32(repr((way, whole[max(0, end - 3):end])).encode()) % 2000 + 1000 for end in range(len(whole) - want + 1, len(whole) + 1)]
+        answers += [zlib.crc32(repr((way, whole[:min(end, 150)], whole[max(0, end - 3):end])).encode()) % 2000 + 1000 for end in range(len(whole) - want + 1, len(whole) + 1)]
         texts[sequence] = whole
     time.sleep(0.012)
     print(len(entries), file=steps, flush=True)

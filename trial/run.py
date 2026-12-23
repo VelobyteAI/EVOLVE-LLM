@@ -122,6 +122,7 @@ first, more = load(), load(100)
 server = Server(1)
 wanted, wanted_more = server.replies(first), server.replies(more)
 print("one copy:", Counter((w[0], w[2], w[3]) for w in wanted + wanted_more), "distinct replies", len({w[1] for w in wanted + wanted_more}))
+check("every question has its own reply", len({w[1] for w in wanted + wanted_more}) == 48)
 check("one copy answers all", all(w[0] == 200 and w[2] and not w[3] and w[1] for w in wanted + wanted_more))
 print(server.stop())
 
