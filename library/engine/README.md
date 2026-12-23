@@ -19,6 +19,8 @@ EVOLVE packages for [the engine's problem](../../framework/first/problem). Each 
 
 Halves that EVOLVE merged since are not in this table. `candidates 3` lists every engine they make.
 
+[Mechanisms to pick from](MECHANISMS.md) lists what vLLM and SGLang do, and which of it a package can do here today.
+
 ## Add a half
 
 Add a directory `NAME` with a `package.evolve`, an implementation and its proof. A back declares three things:
