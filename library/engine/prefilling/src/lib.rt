@@ -1,10 +1,14 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+use behind::behind_open;
 use component::{Act, Component, Either, Event};
+use contract::{Ground, Port as Gate, Store};
 use packing::{Channel, pack_four, unpack};
 use routing::{Question, Router, Side};
+use serving::Handle;
 
+pub type Port = Either<Handle, Channel>;
 pub type Near = Either<Either<Channel, Channel>, Channel>;
 
 #[derive(Drop)]
@@ -358,11 +362,88 @@ where
 }
 
 #[total]
-pub fn near_open<level l, R: Router<l> + Drop<l>>(dark: bool, router: R) -> impl Component<l, Near> + Drop<l>
+fn near_open<level l, R: Router<l> + Drop<l>>(dark: bool, router: R) -> impl Component<l, Near> + Drop<l>
 where
     l >= 1,
     logic l
     ensures { result-Component.meaning result ≡ specs.part (R-Router.meaning router) dark types.Air.Resting [] [] 0 }
 {
     Prefilling { dark, air: Air::Resting, held: Vec::new(), gone: Vec::new(), router, now: 0 }
+}
+
+#[total]
+fn lists(name: u32, stores: &[Store]) -> bool
+    ensures { result ≡ specs.lists name stores.now }
+{
+    let mut rest = stores;
+    while !rest.is_empty() {
+        if rest[0].name == name { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn usable(name: u32, port: &Gate) -> bool
+    ensures { result ≡ specs.usable name port.now }
+{
+    !port.trusted && port.seats > 0 && lists(name, &port.stores)
+}
+
+#[total]
+fn find(name: u32, ports: &[Gate]) -> usize
+    ensures { result ≡ specs.find name ports.now }
+    ensures within { result ≤ length ports.now }
+{
+    let mut at = 0;
+    let mut rest = ports;
+    while !rest.is_empty() {
+        if usable(name, &rest[0]) { return at; }
+        at += 1;
+        rest = &rest[1..];
+    }
+    at
+}
+
+#[total]
+fn spot(ground: &Ground) -> usize
+    ensures { result ≡ specs.spot ground.now }
+    ensures within { result ≤ length ground.now.rest }
+{
+    if ground.first.stores.is_empty() { ground.rest.len() } else { find(ground.first.stores[0].name, &ground.rest) }
+}
+
+#[total]
+fn dropped_at(at: usize, ports: Vec<Gate>) -> Vec<Gate>
+    ensures { result ≡ specs.apart_from 0 at ports }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    for port in ports {
+        if i != at { out.push(port); }
+        i += 1;
+    }
+    out
+}
+
+#[total]
+pub fn lacking_open(ground: Ground) -> Ground
+    ensures { result ≡ specs.lacking ground }
+{
+    let at = spot(&ground);
+    let Ground { limits, settings, clients, first, rest } = ground;
+    Ground { limits, settings, clients, first, rest: dropped_at(at, rest) }
+}
+
+#[total]
+pub fn prefilling_open<level l, R: Router<l> + Drop<l>, B: Component<l, Port> + Drop<l>>(ground: Ground, router: R, back: B) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Few_ports ground }
+    ensures { result-Component.meaning result ≡ specs.prefilling ground (R-Router.meaning router) (B-Component.meaning back) }
+{
+    let at = spot(&ground);
+    let dark = at >= ground.rest.len();
+    behind_open((at + 1) as u64, near_open(dark, router), back)
 }
