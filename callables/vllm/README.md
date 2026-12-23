@@ -59,6 +59,8 @@ vLLM compiles the kernels of its sampler at the first start on a machine, with o
 
 Resident sequences update only their new tokens rather than resending the whole history on every step, and drafted verification batches hit captured graphs (piecewise by default, or `FULL` when `drafts` matches the worker's guess count). Batches change the arithmetic, as they do in vLLM itself.
 
+To compare replies, `"dtype": "float32"` is not enough with `TRITON_ATTN`. Triton multiplies `float32` matrices in the shorter TF32 format where the device has it, so the same text can still part between two runs where two tokens are almost level. Set `TRITON_F32_DEFAULT=ieee` in the environment of the server as well.
+
 ## SGLang
 
 There is no SGLang callable. To write one, provide `open` and `forward` as [process](../process/README.md) describes. Inside, build SGLang's model runner without its scheduler and give each sequence a fixed range of token slots in its memory pool. For every call, build a forward batch whose tokens, positions and slots cover the new tokens of each row, run it, and take the logits at all positions rather than the last. For `moves`, copy the slots. The radix cache is not needed, since the worker decides what stays resident. None of this has been checked against SGLang's source.
