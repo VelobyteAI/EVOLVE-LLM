@@ -73,6 +73,7 @@ Every reply is the model's most likely one. A `temperature` above 0 is refused, 
 | `port`, and everything under `callable` | No proof. Make the files that carry them again, as below. |
 | `capacity`, `context`, `max_tokens`, `default_tokens` | The last line of step 2 again, into an empty directory. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. |
 | Another model | A profile in [`models`](models) |
+| Another engine | A name from [`framework/first/selections`](framework/first/selections), where a page says what each is for and how to compare it with this one |
 
 ```bash
 mkdir "$WORK/other"
