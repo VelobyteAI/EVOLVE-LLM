@@ -80,11 +80,11 @@ def open(config, limits, budget):
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {count * each + 1} are needed")
 
     def blocks(sequence, tokens):
-        return list(range(1 + sequence * each, 1 + sequence * each - (-tokens // size)))
+        return range(1 + sequence * each, 1 + sequence * each - (-tokens // size))
 
     def request(sequence, history, tokens):
         whole = history + tokens
-        return NewRequestData(req_id=str(sequence), block_ids=(blocks(sequence, len(whole)),), mm_features=[],
+        return NewRequestData(req_id=str(sequence), block_ids=(list(blocks(sequence, len(whole))),), mm_features=[],
                               sampling_params=sampling, pooling_params=None, lora_request=None,
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
 
@@ -95,7 +95,7 @@ def open(config, limits, budget):
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
             need, held = -(-end // size), resident.get(sequence, 0)
             if held and start and sequence not in copied:
-                cached.append((name, (blocks(sequence, end)[held:],) if need > held else None, start, 0))
+                cached.append((name, (list(blocks(sequence, end)[held:]),) if need > held else None, start, 0))
                 updates.append((name, start, tokens))
                 need = max(held, need)
             else:

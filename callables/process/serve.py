@@ -42,7 +42,7 @@ class Line:
 
 class Text:
     def __init__(self, tokens, chosen):
-        self.tokens, self.chosen, self.lost = tokens, chosen, False
+        self.tokens, self.chosen, self.unread, self.lost = tokens, chosen, 0, False
 
     def known(self):
         return [] if self.lost else self.tokens
@@ -61,8 +61,9 @@ class Entry:
         self.skip, self.answer, self.finds, self.text = len(tokens) + draw - want, [], [], None
 
     def ready(self):
-        last = self.source == self.sequence and self.keep == len(self.base.tokens) and self.tokens == [LATER + self.keep]
-        return last or all(token < LATER or self.base.choice(token) != OPEN for token in self.tokens)
+        last = self.source == self.sequence and self.keep == len(self.base.tokens)
+        plain = (last or not self.keep) and max(self.tokens) < LATER
+        return not self.base.unread or plain or (last and self.tokens == [LATER + self.keep])
 
     def start(self, count, length, vocabulary):
         base = self.base = EMPTY if self.base.lost else self.base
@@ -70,12 +71,16 @@ class Entry:
         fed = len(self.tokens) + self.draw
         legal = self.sequence < count and self.keep <= len(base.tokens) and self.keep + fed <= length
         if legal and (self.draw < self.want <= fed or self.want == self.draw == 0) and max(self.tokens) < vocabulary:
-            self.text = Text(base.tokens[: self.keep], base.chosen[: self.keep + 1])
-        return self.text
+            own = self.keep and self.source == self.sequence
+            self.text = base if own else Text(base.tokens[: self.keep], base.chosen[: self.keep + 1])
+
+    def cut(self):
+        del self.text.tokens[self.keep :], self.text.chosen[self.keep + 1 :]
 
     def feed(self, tokens, asked):
         self.text.tokens += tokens
         self.text.chosen += [FAILED] * (len(tokens) - asked) + [OPEN] * asked
+        self.text.unread, self.end = self.text.unread + 1, len(self.text.tokens)
         self.tokens, self.skip = self.tokens[len(tokens) :], max(0, self.skip - len(tokens))
 
     def reach(self, whole, length):
@@ -83,17 +88,14 @@ class Entry:
         self.text = Text(whole[:length], self.text.chosen[: length + 1] + [FAILED] * (length - len(self.text.tokens)))
         self.tokens = whole[length:]
 
-    def settle(self):
-        self.text.lost = self.keep > 0 and self.base.lost
-        self.text.chosen[: self.keep + 1] = self.base.chosen[: self.keep + 1]
-        if self.text.tokens[self.keep] == OPEN:
-            self.text.tokens[self.keep] = self.base.chosen[self.keep]
-
     def take(self, chosen):
+        self.text.unread -= 1
         if chosen is None or self.text.lost:
             self.text.lost, self.tokens, self.answer = True, [], []
             return
-        self.text.chosen[len(self.text.chosen) - len(chosen) :] = chosen
+        self.text.chosen[self.end + 1 - len(chosen) : self.end + 1] = chosen
+        if self.text.tokens[self.end : self.end + 1] == [OPEN]:
+            self.text.tokens[self.end] = chosen[-1]
         self.answer += chosen
         if not self.tokens and self.draw:
             self.tokens = self.answer[-1:]
@@ -144,30 +146,30 @@ class Sequences:
         once = not notes and not any(e.draw for e in entries) and sum(len(e.tokens) for e in entries) <= self.budget
         if not once or not all(entry.ready() for entry in entries):
             self.finish()
-        before = dict(self.texts)
+        keeps = self.read(notes, entries)
         for entry in entries:
-            self.texts[entry.sequence] = entry.start(*self.limits) or EMPTY
-            if entry.text and entry.keep and entry.source != entry.sequence:
-                moves.append((entry.source, entry.sequence, entry.keep))
+            entry.start(*self.limits)
         pending = [entry for entry in entries if entry.text]
-        keeps = self.read(notes, entries, before)
+        for entry in entries:
+            self.texts[entry.sequence] = entry.text or EMPTY
+        for entry in pending:
+            entry.cut()
+            if entry.keep and entry.source != entry.sequence:
+                moves.append((entry.source, entry.sequence, entry.keep))
         for entry in pending:
             if entry.finds and all(source != entry.sequence for source, _, _ in moves):
                 moves = self.reuse(entry, moves)
         results = self.launch(mode, moves, pending)
-        if self.unread:
-            self.finish()
-            for entry in pending:
-                entry.settle()
+        self.finish()
         self.unread = mode, entries, pending, keeps, results
         self.finish(last=bool(notes) or not callable(results))
 
-    def read(self, notes, entries, before):
+    def read(self, notes, entries):
         keeps = []
         for kind, *words, store, place in notes:
             if kind == 1:
                 source = tuple(words)
-                text = self.shelf.get(source, []) if words[0] else before.get(words[1], EMPTY).known()
+                text = self.shelf.get(source, []) if words[0] else self.texts.get(words[1], EMPTY).known()
                 self.store(source, text, (store, place))
             elif words[0] < len(entries):
                 (keeps if kind == 3 else entries[words[0]].finds).append((words[0], (store, place)))
