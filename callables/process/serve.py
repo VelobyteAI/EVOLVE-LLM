@@ -49,10 +49,6 @@ class Entry:
         return self.answer if len(self.answer) == self.want else [FAILED] * self.want
 
 
-def agreed(one, other):
-    return next((i for i, (a, b) in enumerate(zip(one, other)) if a != b), min(len(one), len(other)))
-
-
 def shares(sizes, budget):
     result = [0] * len(sizes)
     for done, row in enumerate(sorted(range(len(sizes)), key=sizes.__getitem__)):
@@ -141,7 +137,7 @@ class Sequences:
         kept = len(self.history[entry.sequence])
         whole = self.history[entry.sequence] + entry.tokens
         most = len(whole) - max(1, entry.want - entry.draw)
-        length, spot = max((min(most, agreed(whole, self.shelf.get(spot, []))), spot) for spot in entry.finds)
+        length, spot = max((min(most, len(os.path.commonprefix([whole, self.shelf.get(spot, [])]))), spot) for spot in entry.finds)
         if length <= kept:
             return moves
         if not self.carried(spot, (0, entry.sequence), length):
