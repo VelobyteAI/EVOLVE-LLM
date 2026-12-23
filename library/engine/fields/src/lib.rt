@@ -376,32 +376,79 @@ fn amount(text: &[u8]) -> u32
 }
 
 #[total]
+fn content_part(text: &[u8], thinks: bool, any: bool) -> Vec<u8>
+    ensures { result ≡ specs.content_part text.now thinks any }
+{
+    let mut out = Vec::new();
+    if text.is_empty() && (any || thinks) {
+        out.extend_from_bytes(b"null");
+        return out;
+    }
+    out.extend_from_bytes(b"\"");
+    out.extend_from_bytes(text);
+    out.extend_from_bytes(b"\"");
+    out
+}
+
+#[total]
+fn thought_part(musing: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.thought_part musing.now }
+{
+    let mut out = Vec::new();
+    if musing.is_empty() { return out; }
+    out.extend_from_bytes(b",\"reasoning\":\"");
+    out.extend_from_bytes(musing);
+    out.extend_from_bytes(b"\"");
+    out
+}
+
+#[total]
+fn calls_part(calls: &[u8], any: bool) -> Vec<u8>
+    ensures { result ≡ specs.calls_part calls.now any }
+{
+    let mut out = Vec::new();
+    if !any { return out; }
+    out.extend_from_bytes(b",\"tool_calls\":[");
+    out.extend_from_bytes(calls);
+    out.extend_from_bytes(b"]");
+    out
+}
+
+#[total]
+fn some_in(count: &[u8]) -> bool
+    ensures { result ≡ specs.some_in count.now }
+{
+    !count.is_empty()
+}
+
+#[total]
+fn shut_calls(calls: &[u8], any: bool) -> Vec<u8>
+    ensures { result ≡ specs.shut_calls calls.now any }
+{
+    let mut out = copied(calls);
+    if any { out.extend_from_bytes(b"\"}}"); }
+    out
+}
+
+#[total]
+fn message_of(text: &[u8], musing: &[u8], calls: &[u8], any: bool) -> Vec<u8>
+    ensures { result ≡ specs.message_of text.now musing.now calls.now any }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"role\":\"assistant\",\"content\":");
+    out.extend_from_bytes(&content_part(text, some_in(musing), any));
+    out.extend_from_bytes(&thought_part(musing));
+    out.extend_from_bytes(&calls_part(calls, any));
+    out.extend_from_bytes(b"}");
+    out
+}
+
+#[total]
 fn message(sums: &Sums) -> Vec<u8>
     ensures { result ≡ specs.said_all sums.now }
 {
-    let any = !sums.count.is_empty();
-    let mut out = Vec::new();
-    out.extend_from_bytes(b"{\"role\":\"assistant\",\"content\":");
-    if sums.answer.is_empty() && (any || !sums.thought.is_empty()) {
-        out.extend_from_bytes(b"null");
-    } else {
-        out.extend_from_bytes(b"\"");
-        out.extend_from_bytes(&sums.answer);
-        out.extend_from_bytes(b"\"");
-    }
-    if !sums.thought.is_empty() {
-        out.extend_from_bytes(b",\"reasoning\":\"");
-        out.extend_from_bytes(&sums.thought);
-        out.extend_from_bytes(b"\"");
-    }
-    if any {
-        out.extend_from_bytes(b",\"tool_calls\":[");
-        out.extend_from_bytes(&sums.calls);
-        out.extend_from_bytes(b"\"}}");
-        out.extend_from_bytes(b"]");
-    }
-    out.extend_from_bytes(b"}");
-    out
+    let any = some_in(&sums.count);
+    message_of(&sums.answer, &sums.thought, &shut_calls(&sums.calls, any), any)
 }
 
 #[total]
@@ -427,26 +474,40 @@ fn usage(mut out: Vec<u8>, prompt: u32, sampled: u32) -> Vec<u8>
 }
 
 #[total]
+fn concludes(name: &[u8], id: u64, created: u64, why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.concludes name.now id created why.now }
+{
+    let mut out = chunk(name, id, created);
+    out.extend_from_bytes(b"{},\"finish_reason\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\"}]");
+    out
+}
+
+#[total]
+fn encloses(name: &[u8], id: u64, created: u64, message: &[u8], why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.encloses name.now id created message.now why.now }
+{
+    let mut out = identify(Vec::new(), name, id, created, b"chat.completion");
+    out.extend_from_bytes(b"\"message\":");
+    out.extend_from_bytes(message);
+    out.extend_from_bytes(b",\"finish_reason\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\"}]");
+    out
+}
+
+#[total]
 fn completes(name: &[u8], id: u64, body: &Body, sampled: u32, by_itself: bool) -> Vec<u8>
     ensures { result ≡ specs.completes name.now id body.now sampled by_itself }
 {
-    let why = reason(by_itself, !body.sums.count.is_empty());
+    let why = reason(by_itself, some_in(&body.sums.count));
     if body.stream {
-        let mut out = chunk(name, id, body.created);
-        out.extend_from_bytes(b"{},\"finish_reason\":\"");
-        out.extend_from_bytes(&why);
-        out.extend_from_bytes(b"\"}]");
-        let mut out = usage(out, body.prompt, sampled);
+        let mut out = usage(concludes(name, id, body.created, &why), body.prompt, sampled);
         out.extend_from_bytes(b"}\n\ndata: [DONE]\n\n");
         return out;
     }
-    let mut out = identify(Vec::new(), name, id, body.created, b"chat.completion");
-    out.extend_from_bytes(b"\"message\":");
-    out.extend_from_bytes(&message(&body.sums));
-    out.extend_from_bytes(b",\"finish_reason\":\"");
-    out.extend_from_bytes(&why);
-    out.extend_from_bytes(b"\"}]");
-    let mut out = usage(out, body.prompt, sampled);
+    let mut out = usage(encloses(name, id, body.created, &message(&body.sums), &why), body.prompt, sampled);
     out.extend_from_bytes(b"}");
     json_response(b"HTTP/1.1 200 OK\r\n", &out)
 }
