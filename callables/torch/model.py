@@ -6,7 +6,7 @@ class Slots(Cache):
     def __init__(self, count, length):
         super().__init__(layers=[])
         self.shape = count, length
-        self.store = {}
+        self.store, self.shelf = {}, {}
 
     def place(self, rows, starts, sizes):
         self.rows = torch.tensor(rows)
@@ -32,6 +32,18 @@ class Slots(Cache):
         sources, targets, keeps = zip(*moves)
         for held in (held for pair in self.store.values() for held in pair):
             held[list(targets), :, : max(keeps)] = held[list(sources), :, : max(keeps)]
+
+    def carry(self, source, target, length):
+        rows = [held for pair in self.store.values() for held in pair]
+        if source[0]:
+            text = self.shelf[source]
+        else:
+            text = [held[source[1]] for held in rows]
+        if target[0]:
+            self.shelf[target] = [part[:, :length].to("cpu", copy=True) for part in text]
+        else:
+            for held, part in zip(rows, text, strict=True):
+                held[target[1], :, :length] = part[:, :length].to(held.device)
 
 
 def choose(logits, wants, vocabulary):
@@ -85,7 +97,14 @@ def cached(model, limits, budget):
                 results[place] = chosen
         return results
 
-    return forward, 2
+    @torch.inference_mode()
+    def carry(source, target, length):
+        if not target[0]:
+            slots.clear([target[1]])
+            dirty.discard(target[1])
+        slots.carry(source, target, length)
+
+    return forward, 2, carry
 
 
 def recomputed(model, limits):
@@ -97,7 +116,7 @@ def recomputed(model, limits):
 
         return [run(*row) if row[-1] else [] for _, *row in rows]
 
-    return forward, 1
+    return forward, 1, None
 
 
 def open(config, limits, budget):
@@ -109,11 +128,12 @@ def open(config, limits, budget):
         raise ValueError(f"the model has {shape.max_position_embeddings} positions")
     whole = set(getattr(shape, "layer_types", None) or ["full_attention"]) == {"full_attention"}
     if not config.get("cache", True):
-        forward, modes = recomputed(model, limits)
+        forward, modes, carry = recomputed(model, limits)
     elif whole and not getattr(shape, "sliding_window", None):
-        forward, modes = cached(model, limits, budget)
+        forward, modes, carry = cached(model, limits, budget)
     else:
         raise ValueError("this model does not use full attention throughout: set cache to false")
     if forward(0, [], [(0, [], [0], 1)]) == [None]:
         raise ValueError("the model has no finite answer")
-    return forward, modes
+    places = config.get("places", 0) if carry else 0
+    return (forward, modes, [(1, places, 0)], carry) if places else (forward, modes)

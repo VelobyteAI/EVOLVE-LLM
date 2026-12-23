@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdio.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -12,6 +13,7 @@ enum { patience = 10000, nothing = 0, answered = 1, over = 2 };
 
 static struct port {
     pid_t pid;
+    uint32_t trusted;
     struct channel channel;
 } *port;
 
@@ -32,6 +34,10 @@ static struct text next_line(struct text *rest) {
     rest->data += used;
     rest->size -= used;
     return head;
+}
+
+static int is(struct text line, const char *word) {
+    return line.size == strlen(word) && !memcmp(line.data, word, line.size);
 }
 
 static int start(uint32_t i, struct text name, struct text config, const uint32_t *limits, size_t count) {
@@ -71,9 +77,10 @@ static int get(uint32_t i, void *data, size_t bytes) {
 
 static size_t ready(uint32_t i, uint32_t *said, size_t room) {
     uint32_t head[2];
-    if (!room || !get(i, head, sizeof head) || head[0] || head[1] > facts || head[1] > room - 1) return 0;
-    said[0] = head[1];
-    return get(i, said + 1, 4 * (size_t)head[1]) ? 1 + (size_t)head[1] : 0;
+    if (room < 2 || !get(i, head, sizeof head) || head[0] || head[1] > facts || head[1] > room - 2) return 0;
+    said[0] = 1 + head[1];
+    said[1] = port[i].trusted;
+    return get(i, said + 2, 4 * (size_t)head[1]) ? 2 + (size_t)head[1] : 0;
 }
 
 static void stop(uint32_t i, int grace) {
@@ -108,12 +115,17 @@ uint32_t llm_open(const uint8_t *config, size_t size, const uint32_t *limits, si
     size_t used = 2;
     if (room < used || port || (wake = epoll_create1(EPOLL_CLOEXEC)) < 0) return 1;
     for (;;) {
-        struct text name = next_line(&rest), settings = next_line(&rest);
+        struct text name = next_line(&rest), settings = next_line(&rest), trust = next_line(&rest);
         if (!name.size) break;
+        if (!is(trust, "trusted") && !is(trust, "untrusted")) {
+            fprintf(stderr, "%.*s is neither trusted nor untrusted\n", (int)name.size, (const char *)name.data);
+            goto failed;
+        }
         struct port *more = realloc(port, (ports + 1) * sizeof *port);
         if (!more) goto failed;
         port = more;
         memset(port + ports, 0, sizeof *port);
+        port[ports].trusted = is(trust, "trusted");
         if (!start(ports, name, settings, limits, count)) goto failed;
         ++ports;
     }
