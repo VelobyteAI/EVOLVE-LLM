@@ -1,0 +1,242 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use component::{Act, Component, Either, Event};
+use front::Port;
+use packing::unpack;
+
+#[derive(Drop)]
+pub struct Asker {
+    pub id: u64,
+    pub since: u64,
+    pub prompt: usize,
+    pub allowance: u64,
+    pub crowd: Vec<u64>,
+    pub free: bool,
+}
+
+pub trait Patience<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Patience };
+
+    fn gives_up(&mut self, now: u64, askers: &[Asker]) -> Option<usize>
+        ensures state { meaning self.new ≡ specs.on (meaning self.old) now askers.now }
+        ensures answer { result ≡ specs.says (meaning self.old) now askers.now };
+}
+
+#[total]
+fn lacks(id: u64, crowd: &[u64]) -> bool
+    ensures { result ≡ specs.lacks id crowd.now }
+{
+    let mut rest = crowd;
+    while !rest.is_empty() {
+        if id == rest[0] { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn held(keep: bool, a: Asker) -> Asker
+    ensures { result ≡ specs.held keep a }
+{
+    let Asker { id, since, prompt, allowance, crowd, free } = a;
+    Asker { id, since, prompt, allowance, crowd, free: free && keep }
+}
+
+#[total]
+fn without(id: u64, askers: Vec<Asker>) -> Vec<Asker>
+    ensures { result ≡ specs.without id askers }
+{
+    let mut kept = Vec::new();
+    for a in askers {
+        if id != a.id { kept.push(a); }
+    }
+    kept
+}
+
+#[total]
+fn begun(id: u64, askers: Vec<Asker>) -> Vec<Asker>
+    ensures { result ≡ specs.begun id askers }
+{
+    let mut kept = Vec::new();
+    for a in askers {
+        let other = id != a.id;
+        kept.push(held(other, a));
+    }
+    kept
+}
+
+#[total]
+fn answered(words: &[u64], askers: Vec<Asker>) -> Vec<Asker>
+    ensures { result ≡ specs.answered words.now askers }
+{
+    if words.is_empty() { askers } else { begun(words[0], askers) }
+}
+
+#[total]
+fn cleared(askers: Vec<Asker>, acts: &[Act<Port>]) -> Vec<Asker>
+    ensures { result ≡ specs.cleared askers acts.now }
+{
+    let mut kept = askers;
+    let mut rest = acts;
+    while !rest.is_empty() {
+        if let Act::Finish(Either::Left(id)) = &rest[0] { kept = without(*id, kept); }
+        rest = &rest[1..];
+    }
+    kept
+}
+
+#[total]
+fn spared(gone: &Asker, askers: Vec<Asker>) -> Vec<Asker>
+    ensures { result ≡ specs.spared gone.now askers }
+{
+    let mut kept = Vec::new();
+    for a in askers {
+        if gone.id != a.id {
+            let apart = lacks(gone.id, &a.crowd) && lacks(a.id, &gone.crowd);
+            kept.push(held(apart, a));
+        }
+    }
+    kept
+}
+
+#[total]
+fn crowd_of(seats: usize, askers: &[Asker]) -> Vec<u64>
+    ensures { result ≡ specs.ids (specs.take seats askers.now) }
+{
+    let mut out = Vec::new();
+    let mut rest = askers;
+    let mut left = seats;
+    while left > 0 {
+        if rest.is_empty() { return out; }
+        out.push(rest[0].id);
+        rest = &rest[1..];
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn asks(acts: &[Act<Port>]) -> bool
+    ensures { result ≡ specs.asks acts.now }
+{
+    if acts.is_empty() { return false; }
+    match &acts[0] {
+        Act::Say(Either::Right(_), _) => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn words(acts: &[Act<Port>]) -> Vec<u64>
+    ensures { result ≡ specs.words acts.now }
+{
+    if acts.is_empty() { return Vec::new(); }
+    match &acts[0] {
+        Act::Say(Either::Right(_), letter) => unpack(letter),
+        _ => Vec::new(),
+    }
+}
+
+#[total]
+fn asker(seats: usize, id: u64, now: u64, askers: &[Asker], words: &[u64]) -> Asker
+    ensures { result ≡ specs.fresh_asker seats id now askers.now words.now }
+{
+    let (prompt, allowance) = if words.len() < 2 { (0, 0) } else { (words.len() - 2, words[1]) };
+    Asker { id, since: now, prompt, allowance, crowd: crowd_of(seats, askers), free: seats <= askers.len() }
+}
+
+#[total]
+fn picked(askers: &[Asker], choice: Option<usize>) -> Option<Asker>
+    ensures { result ≡ specs.pick_from askers.now choice }
+{
+    let Some(k) = choice else { return None; };
+    if k >= askers.len() { return None; }
+    let a = &askers[k];
+    if !a.free { return None; }
+    Some(Asker { id: a.id, since: a.since, prompt: a.prompt, allowance: a.allowance, crowd: a.crowd.clone(), free: true })
+}
+
+#[total]
+fn shut(id: u64) -> Vec<Act<Port>>
+    ensures { result ≡ specs.shut id (specs.failure 429) }
+{
+    let mut acts = Vec::new();
+    acts.push(Act::Say(Either::Left(id), response::error(429)));
+    acts.push(Act::Finish(Either::Left(id)));
+    acts
+}
+
+#[derive(Drop)]
+struct Gate<C, P> {
+    inner: C,
+    patience: P,
+    seats: usize,
+    now: u64,
+    askers: Vec<Asker>,
+}
+
+impl<level l, C: Component<l, Port>, P: Patience<l>> Component<l, Port> for Gate<C, P>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.gate it.seats (P-Patience.meaning it.patience) it.now it.askers (C-Component.meaning it.inner) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Left(id), message) => {
+                let acts = self.inner.step(Event::Heard(Either::Left(id), message));
+                let mut askers = cleared(std::mem::take(&mut self.askers), &acts);
+                if asks(&acts) {
+                    let one = asker(self.seats, id, self.now, &askers, &words(&acts));
+                    askers.push(one);
+                }
+                self.askers = askers;
+                acts
+            }
+            Event::Ended(Either::Left(id)) => {
+                let acts = self.inner.step(Event::Ended(Either::Left(id)));
+                self.askers = cleared(without(id, std::mem::take(&mut self.askers)), &acts);
+                acts
+            }
+            Event::Heard(Either::Right(port), message) => {
+                let begun = answered(&unpack(&message), std::mem::take(&mut self.askers));
+                let acts = self.inner.step(Event::Heard(Either::Right(port), message));
+                self.askers = cleared(begun, &acts);
+                acts
+            }
+            Event::Ended(Either::Right(port)) => {
+                let acts = self.inner.step(Event::Ended(Either::Right(port)));
+                self.askers = Vec::new();
+                acts
+            }
+            Event::Idle(time) => {
+                let mut acts = self.inner.step(Event::Idle(time));
+                let askers = cleared(std::mem::take(&mut self.askers), &acts);
+                self.now = time;
+                let choice = self.patience.gives_up(time, &askers);
+                match picked(&askers, choice) {
+                    None => self.askers = askers,
+                    Some(gone) => {
+                        let mut more = self.inner.step(Event::Ended(Either::Left(gone.id)));
+                        self.askers = spared(&gone, askers);
+                        acts.append(&mut shut(gone.id));
+                        acts.append(&mut more);
+                    }
+                }
+                acts
+            }
+        }
+    }
+}
+
+#[total]
+pub fn expiring_open<level l, C: Component<l, Port> + Drop<l>, P: Patience<l> + Drop<l>>(seats: u64, front: C, patience: P) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.expiring seats (C-Component.meaning front) (P-Patience.meaning patience) }
+{
+    Gate { inner: front, patience, seats: seats as usize, now: 0, askers: Vec::new() }
+}
