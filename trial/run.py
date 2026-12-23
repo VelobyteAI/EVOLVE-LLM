@@ -161,7 +161,13 @@ def watch():
 
 
 gone = []
-found = server.replies(first, watch)
+late = [{**r, "at": 1.2 + 0.7 * i, "max_tokens": 40} for i, r in enumerate(more[:12])]
+found = server.replies(first + late, watch)
+lost_at = killed[-1][0]
+print("asked after the kill, while the others finished:")
+for r, f in zip(late, found[len(first):]):
+    print("  ", r["at"], "->", f[0], f[2], f[3], len(f[1]), "characters")
+found = found[:len(first)]
 cut_short("first given up")
 print("the server ended", round(gone[0] - killed[-1][0], 2), "s after the kill")
 print("the first copy given up, what the clients see:")
