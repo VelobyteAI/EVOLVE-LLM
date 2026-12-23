@@ -93,7 +93,7 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
 }
 
 uint32_t callable_extras(uint32_t *words, size_t room) {
-    const char *menu = "{\"seed\": \"number\"}";
+    const char *menu = "{\"seed\": {\"form\": \"number\", \"state\": \"same\"}}";
     uint32_t size = (uint32_t)strlen(menu);
     if (room < 3 + size) return 0;
     words[0] = limit[0];

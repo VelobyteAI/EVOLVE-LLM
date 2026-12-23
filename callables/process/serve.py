@@ -136,8 +136,9 @@ class Sequences:
             tokens = batch[place - count : place].tolist()
             entries.append(Entry(sequence, source, self.texts.get(source, EMPTY), keep, tokens, draw, want))
         words = batch[place + 1 :].tolist()
-        for _ in entries:
-            words = words[1 + words[0] :] if words else []
+        for entry in entries:
+            size = words[0] if words else 0
+            entry.settings, words = words[1 : 1 + size], words[1 + size :]
         notes = list(asked(words))
         once = not notes and not any(e.draw for e in entries) and sum(len(e.tokens) for e in entries) <= self.budget
         if not once or not all(entry.ready() for entry in entries):
@@ -197,13 +198,13 @@ class Sequences:
 
     def launch(self, mode, moves, pending):
         sizes = shares([len(entry.tokens) for entry in pending], self.budget)
-        rows = [(e.sequence, e.text.tokens, e.tokens[:n], max(0, n - e.skip)) for e, n in zip(pending, sizes)]
+        rows = [(e.sequence, e.text.tokens, e.tokens[:n], max(0, n - e.skip), e.settings) for e, n in zip(pending, sizes)]
         try:
             results = self.forward(mode, moves, rows) if rows else []
         except Exception:
             traceback.print_exc()
             results = [None] * len(rows)
-        for entry, (_, _, tokens, wanted) in zip(pending, rows):
+        for entry, (_, _, tokens, wanted, _) in zip(pending, rows):
             entry.feed(tokens, wanted)
         return results
 
@@ -248,7 +249,8 @@ def main():
         traceback.print_exc()
         return line.reply(1)
     sequences = Sequences(forward, limits, budget, lambda words: line.reply(0, words), *stores)
-    extras = [limits[0], 0, 0, *(word for store in stores[0] for word in store)] if stores else []
+    menu = json.dumps(module.MENU).encode() if hasattr(module, "MENU") else b""
+    extras = [limits[0], 256 if menu else 0, len(menu), *menu, *(word for store in stores[:1] for word in sum(store, ()))]
     line.reply(0, [modes, config.get("draw", 16), 1, *extras])
     while True:
         while sequences.unread and not sequences.look() and not line.waiting():
