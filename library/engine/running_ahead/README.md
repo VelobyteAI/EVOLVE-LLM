@@ -37,6 +37,8 @@ A question that waited for the check of its guess isn't in any call for a moment
 
 A question can still lose its sequence after a failure, because then nobody knows what is stored there.
 
+That a question gets the sequence it keeps is proved, as `keeps_its_own_here`. Whenever a call is put together, a question that keeps a free sequence finds it still free when its turn comes, for any adviser, any guesser and any rules. If it goes, it goes there. The only one to lose a sequence is the last in line, as said above. A new question that repeats a stored text lacks at most one token as well, so it counts as a reply in the middle of writing.
+
 ## One group or two
 
 A question that guesses waits for the call that is out. The others don't. So the questions can fall into two groups whose calls take turns, each of them half empty, and that may take longer than one full call.
