@@ -1,0 +1,333 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use json_level::{Level, level};
+use json_value::{Refusal, tojson};
+use tooled::{Call, Message, Speaker};
+
+#[derive(Drop)]
+pub enum Which {
+    Messages,
+    Tools,
+}
+
+#[derive(Drop)]
+pub enum Fault {
+    Json(Which, Refusal),
+    Messages,
+    Role,
+    Content,
+    Calls,
+    Arguments,
+    Tools,
+}
+
+#[derive(Drop)]
+pub struct Chat {
+    pub messages: Vec<Message>,
+    pub tools: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Place {
+    Part,
+    Call,
+    Function,
+    Asking,
+    Answering,
+    Tool,
+}
+
+#[total]
+fn expected(place: Place, name: &[u8]) -> bool
+    ensures { result ≡ specs.expected place name.now }
+{
+    match place {
+        Place::Part => name == b"type" || name == b"text",
+        Place::Call => name == b"id" || name == b"type" || name == b"function",
+        Place::Function => name == b"name" || name == b"arguments",
+        Place::Asking => name == b"role" || name == b"content",
+        Place::Answering => name == b"role" || name == b"content" || name == b"reasoning_content" || name == b"tool_calls",
+        Place::Tool => name == b"role" || name == b"content" || name == b"tool_call_id" || name == b"name",
+    }
+}
+
+#[total]
+fn many(text: &[u8], room: u8, most: u16) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.as_many (specs.look most room text.now) }
+{
+    match level(text, room, most) {
+        Ok(Level::Items(all)) => Some(all),
+        _ => None,
+    }
+}
+
+#[total]
+fn named(text: &[u8], room: u8, most: u16) -> Option<Vec<(Vec<u8>, Vec<u8>)>>
+    ensures { result ≡ specs.as_named (specs.look most room text.now) }
+{
+    match level(text, room, most) {
+        Ok(Level::Fields(all)) => Some(all),
+        _ => None,
+    }
+}
+
+#[total]
+fn words(text: &[u8], room: u8, most: u16) -> Option<String>
+    ensures { result ≡ specs.as_words (specs.look most room text.now) }
+{
+    match level(text, room, most) {
+        Ok(Level::Text(all)) => String::from_utf8(all).ok(),
+        _ => None,
+    }
+}
+
+#[total]
+fn null(text: &[u8], room: u8, most: u16) -> bool
+    ensures { result ≡ specs.is_null (specs.look most room text.now) }
+{
+    match level(text, room, most) {
+        Ok(Level::Plain(all)) => all.as_slice() == b"null",
+        _ => false,
+    }
+}
+
+#[total]
+fn nothing(text: &[u8], room: u8, most: u16) -> bool
+    ensures { result ≡ specs.nothing (specs.look most room text.now) }
+{
+    match level(text, room, most) {
+        Ok(Level::Items(all)) => all.is_empty(),
+        Ok(Level::Fields(all)) => all.is_empty(),
+        Ok(Level::Text(all)) => all.is_empty(),
+        Ok(Level::Plain(all)) => all.as_slice() == b"null" || all.as_slice() == b"false" || all.as_slice() == b"0" || all.as_slice() == b"0.0",
+        Err(_) => false,
+    }
+}
+
+#[total]
+fn find<'a>(name: &[u8], fields: &'a [(Vec<u8>, Vec<u8>)]) -> Option<&'a [u8]>
+    ensures { elim result [ | Some r ↦ specs.find name.now fields.now ≡ Some r.now | None ↦ specs.find name.now fields.now ≡ None ] }
+{
+    let mut rest = fields;
+    while !rest.is_empty() {
+        if rest[0].0.as_slice() == name { return Some(rest[0].1.as_slice()); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn clean(place: Place, fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> bool
+    ensures { result ≡ specs.clean (specs.look most room) place fields.now }
+{
+    let mut rest = fields;
+    while !rest.is_empty() {
+        if !expected(place, &rest[0].0) && !nothing(&rest[0].1, room, most) { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn required(name: &[u8], fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> Option<String>
+    ensures { result ≡ specs.required (specs.look most room) name.now fields.now }
+{
+    match find(name, fields) {
+        Some(text) => words(text, room, most),
+        None => None,
+    }
+}
+
+#[total]
+fn optional(name: &[u8], fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> Option<Option<String>>
+    ensures { result ≡ specs.optional (specs.look most room) name.now fields.now }
+{
+    let Some(text) = find(name, fields) else { return Some(None); };
+    if null(text, room, most) { return Some(None); }
+    match words(text, room, most) {
+        Some(all) => Some(Some(all)),
+        None => None,
+    }
+}
+
+#[total]
+fn part(text: &[u8], room: u8, most: u16) -> Option<String>
+    ensures { result ≡ specs.part (specs.look most room) text.now }
+{
+    let Some(fields) = named(text, room, most) else { return None; };
+    if !clean(Place::Part, &fields, room, most) { return None; }
+    let Some(kind) = required(b"type", &fields, room, most) else { return None; };
+    if kind.as_bytes() != b"text" { return None; }
+    required(b"text", &fields, room, most)
+}
+
+#[total]
+fn parts(all: &[Vec<u8>], room: u8, most: u16) -> Option<String>
+    ensures { result ≡ specs.parts (specs.look most room) [] all.now }
+{
+    let mut out = String::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        let Some(more) = part(&rest[0], room, most) else { return None; };
+        out.push_str(&more);
+        rest = &rest[1..];
+    }
+    Some(out)
+}
+
+#[total]
+fn content(silent: bool, fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> Option<String>
+    ensures { result ≡ specs.content (specs.look most room) silent fields.now }
+{
+    let Some(text) = find(b"content", fields) else { return if silent { Some(String::new()) } else { None }; };
+    if null(text, room, most) { return if silent { Some(String::new()) } else { None }; }
+    if let Some(all) = many(text, room, most) { return parts(&all, room, most); }
+    words(text, room, most)
+}
+
+#[total]
+fn object(text: &[u8], room: u8, most: u16) -> bool
+    ensures { result ≡ specs.object most room text.now }
+{
+    matches!(level(text, room, most), Ok(Level::Fields(_)))
+}
+
+#[total]
+fn call(text: &[u8], room: u8, most: u16) -> Result<Call, Fault>
+    ensures { result ≡ specs.call (specs.look most room) (specs.object most room) text.now }
+{
+    let Some(fields) = named(text, room, most) else { return Err(Fault::Calls); };
+    if !clean(Place::Call, &fields, room, most) { return Err(Fault::Calls); }
+    let Some(kind) = optional(b"type", &fields, room, most) else { return Err(Fault::Calls); };
+    if let Some(kind) = kind {
+        if kind.as_bytes() != b"function" { return Err(Fault::Calls); }
+    }
+    let Some(id) = optional(b"id", &fields, room, most) else { return Err(Fault::Calls); };
+    let Some(inner) = find(b"function", &fields) else { return Err(Fault::Calls); };
+    let Some(function) = named(inner, room, most) else { return Err(Fault::Calls); };
+    if !clean(Place::Function, &function, room, most) { return Err(Fault::Calls); }
+    let Some(name) = required(b"name", &function, room, most) else { return Err(Fault::Calls); };
+    let Some(arguments) = required(b"arguments", &function, room, most) else { return Err(Fault::Calls); };
+    if !object(arguments.as_bytes(), room, most) { return Err(Fault::Arguments); }
+    Ok(Call { id, name, arguments })
+}
+
+#[total]
+fn calls(fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> Result<Vec<Call>, Fault>
+    ensures { result ≡ specs.calls (specs.look most room) (specs.object most room) fields.now }
+{
+    let Some(text) = find(b"tool_calls", fields) else { return Ok(Vec::new()); };
+    if null(text, room, most) { return Ok(Vec::new()); }
+    let Some(all) = many(text, room, most) else { return Err(Fault::Calls); };
+    let mut out = Vec::new();
+    let mut rest = all.as_slice();
+    while !rest.is_empty() {
+        match call(&rest[0], room, most) {
+            Ok(one) => out.push(one),
+            Err(fault) => return Err(fault),
+        }
+        rest = &rest[1..];
+    }
+    Ok(out)
+}
+
+#[total]
+fn speaker(name: &[u8]) -> Option<(Speaker, Place)>
+    ensures { result ≡ specs.speaker name.now }
+{
+    if name == b"system" || name == b"developer" { return Some((Speaker::System, Place::Asking)); }
+    if name == b"user" { return Some((Speaker::User, Place::Asking)); }
+    if name == b"assistant" { return Some((Speaker::Assistant, Place::Answering)); }
+    if name == b"tool" { return Some((Speaker::Tool, Place::Tool)); }
+    None
+}
+
+#[total]
+fn message(text: &[u8], room: u8, most: u16) -> Result<Message, Fault>
+    ensures { result ≡ specs.message (specs.look most room) (specs.object most room) text.now }
+{
+    let Some(fields) = named(text, room, most) else { return Err(Fault::Messages); };
+    let Some(role) = required(b"role", &fields, room, most) else { return Err(Fault::Role); };
+    let Some((speaker, place)) = speaker(role.as_bytes()) else { return Err(Fault::Role); };
+    if !clean(place, &fields, room, most) { return Err(Fault::Messages); }
+    let answering = matches!(place, Place::Answering);
+    let Some(text) = content(answering, &fields, room, most) else { return Err(Fault::Content); };
+    if answering {
+        let Some(reasoning) = optional(b"reasoning_content", &fields, room, most) else { return Err(Fault::Messages); };
+        return match calls(&fields, room, most) {
+            Ok(calls) => Ok(Message { speaker, text, reasoning, calls, answers: None }),
+            Err(fault) => Err(fault),
+        };
+    }
+    if matches!(place, Place::Tool) {
+        let Some(answers) = optional(b"tool_call_id", &fields, room, most) else { return Err(Fault::Messages); };
+        return Ok(Message { speaker, text, reasoning: None, calls: Vec::new(), answers });
+    }
+    Ok(Message { speaker, text, reasoning: None, calls: Vec::new(), answers: None })
+}
+
+#[total]
+fn messages(text: &[u8], room: u8, most: u16) -> Result<Vec<Message>, Fault>
+    ensures { result ≡ specs.messages (specs.look most room) (specs.object most room) text.now }
+{
+    let Some(all) = many(text, room, most) else { return Err(Fault::Messages); };
+    let mut out = Vec::new();
+    let mut rest = all.as_slice();
+    while !rest.is_empty() {
+        match message(&rest[0], room, most) {
+            Ok(one) => out.push(one),
+            Err(fault) => return Err(fault),
+        }
+        rest = &rest[1..];
+    }
+    Ok(out)
+}
+
+#[total]
+fn tool(text: &[u8], room: u8, most: u16) -> bool
+    ensures { result ≡ specs.tool (specs.look most room) text.now }
+{
+    let Some(fields) = named(text, room, most) else { return false; };
+    let Some(kind) = required(b"type", &fields, room, most) else { return false; };
+    if kind.as_bytes() != b"function" { return false; }
+    let Some(inner) = find(b"function", &fields) else { return false; };
+    let Some(function) = named(inner, room, most) else { return false; };
+    required(b"name", &function, room, most).is_some()
+}
+
+#[total]
+fn tools(text: &[u8], room: u8, most: u16) -> Result<Vec<Vec<u8>>, Fault>
+    ensures { result ≡ specs.tools (specs.look most room) text.now }
+{
+    if null(text, room, most) { return Ok(Vec::new()); }
+    let Some(all) = many(text, room, most) else { return Err(Fault::Tools); };
+    let mut rest = all.as_slice();
+    while !rest.is_empty() {
+        if !tool(&rest[0], room, most) { return Err(Fault::Tools); }
+        rest = &rest[1..];
+    }
+    Ok(all)
+}
+
+#[total]
+pub fn read(messages_text: &[u8], tools_text: &[u8], room: u8, most: u16) -> Result<Chat, Fault>
+    ensures { result ≡ specs.meaning (specs.object most room) (specs.parse most room messages_text.now) (specs.parse most room tools_text.now) }
+{
+    let said = match tojson(messages_text, room, most) {
+        Ok(said) => said,
+        Err(refusal) => return Err(Fault::Json(Which::Messages, refusal)),
+    };
+    let offered = match tojson(tools_text, room, most) {
+        Ok(offered) => offered,
+        Err(refusal) => return Err(Fault::Json(Which::Tools, refusal)),
+    };
+    let messages = match messages(&said, room, most) {
+        Ok(messages) => messages,
+        Err(fault) => return Err(fault),
+    };
+    match tools(&offered, room, most) {
+        Ok(tools) => Ok(Chat { messages, tools }),
+        Err(fault) => Err(fault),
+    }
+}
