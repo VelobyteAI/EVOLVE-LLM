@@ -15,7 +15,7 @@ from Rattle.law.specs.Work.Verdict use passing, settled
 from Rattle.overlapped.specs.Arriving use ride_after
 from Rattle.overlapped.specs.Codes use code
 from Rattle.overlapped.specs.Leaving use loaded, rides_of
-from Rattle.overlapped.specs.Offering use freshly, goers, rows_for, used_in
+from Rattle.overlapped.specs.Offering use freshly, goers, is_free, rows_for, used_in
 from Rattle.overlapped.specs.Orders use wire
 from Rattle.overlapped.specs.Owing use Owed
 from Rattle.overlapped.specs.Seeing use seen_text
@@ -27,12 +27,12 @@ from Rattle.packing.specs use pack, unpack
 from Rattle.packing.types use Limits
 from Rattle.site.specs.Layout use ticket
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
-from native.Bool use eqb, ltb
+from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length, replicate
 from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use inl, inr
-from std.Option use none, some
+from std.Option use Option, none, some
 
 abbrev pub flight : Bool → Flights → List Ride
 flight false s = s.one
@@ -58,8 +58,29 @@ abbrev pub shown_questions : List Choice → List Plain
 shown_questions [] = []
 shown_questions (c ∷ cs) = shown_question c ∷ shown_questions cs
 
+abbrev pub any_free : List Seat → Bool
+any_free [] = false
+any_free (s ∷ ss) = is_free s || any_free ss
+
+abbrev pub pulled : ℕ → List Question → Option (Question × List Question)
+pulled i [] = none
+pulled i (q ∷ qs) = cond (eqb q.owner i) (some (q, qs)) (elim (pulled i qs) [ | none ↦ none | some r ↦ some (r.0, q ∷ r.1) ])
+
+abbrev pub eldest_waiting : List ℕ → List Question → Option (Question × List Question)
+eldest_waiting [] qs = none
+eldest_waiting (i ∷ _) qs = pulled i qs
+
+abbrev pub going_on : Bool → Bool → Flights → List Choice
+going_on later b s = cond later (goers (not b) s.seats 0 (flight (not b) s)) []
+
 abbrev pub choices : Bool → Bool → Flights → List Choice
-choices later b s = cond later (goers (not b) s.seats 0 (flight (not b) s)) [] ++ freshly s.waiting
+choices later b s = elim (eldest_waiting s.turns s.waiting) [
+    | none ↦ going_on later b s ++ freshly s.waiting
+    | some r ↦ cond (any_free s.seats) (Fresh r.0 ∷ (going_on later b s ++ freshly r.1)) [] ]
+
+abbrev pub no_longer : ℕ → List ℕ → List ℕ
+no_longer i [] = []
+no_longer i (j ∷ js) = cond (eqb j i) (no_longer i js) (j ∷ no_longer i js)
 
 abbrev pub message_of : Bool → List Load → Acts
 message_of b [] = []
@@ -94,10 +115,10 @@ mod _ (limits : Limits) (most : ℕ) (later : Bool) (a : Adviser) where
   dropped_by i (r ∷ rs) = record { slot = r.slot; draw = r.draw; before = r.before; wanted = r.wanted && not (eqb r.question.owner i); question = r.question } ∷ dropped_by i rs
 
   abbrev pub released : ℕ → Flights → Flights
-  released i s = record { seats = s.seats; one = dropped_by i s.one; two = dropped_by i s.two; waiting = without i s.waiting; gone = s.gone }
+  released i s = record { seats = s.seats; one = dropped_by i s.one; two = dropped_by i s.two; waiting = without i s.waiting; turns = no_longer i s.turns; gone = s.gone }
 
   abbrev pub asked : ℕ → ℕ → Bytes → Now → Now × Acts
-  asked i n raw x = cond (not x.0.gone && sensible limits raw n) (start_both false (record x.0 { waiting = x.0.waiting ++ [ asked_as i n raw ] }, x.1)) (x, [])
+  asked i n raw x = cond (not x.0.gone && sensible limits raw n) (start_both false (record x.0 { waiting = x.0.waiting ++ [ asked_as i n raw ]; turns = x.0.turns ++ [ i ] }, x.1)) (x, [])
 
   abbrev pub take_letter : Bytes → Now → Now × Acts
   take_letter [] x = (x, [])
@@ -131,6 +152,15 @@ mod _ (limits : Limits) (most : ℕ) (later : Bool) (a : Adviser) where
   ride_goes_on has_next r passing = cond (is_first r) [ r.question ] []
   ride_goes_on has_next r (settled y) = cond (is_first r && not has_next) (onward_q 0 r.question y) []
 
+  abbrev pub is_over : Ride → Verdict → Bool
+  is_over r passing = false
+  is_over r (settled none) = is_first r
+  is_over r (settled (some ys)) = is_first r && leb r.question.left (length ys)
+
+  abbrev pub turns_after : List Ride → List Verdict → List ℕ → List ℕ
+  turns_after (r ∷ rs) (v ∷ vs) turns = turns_after rs vs (cond (is_over r v) (no_longer r.question.owner turns) turns)
+  turns_after _ _ turns = turns
+
   abbrev pub all_tell : List Ride → List Verdict → Acts
   all_tell (r ∷ rs) (v ∷ vs) = ride_tells r v ++ all_tell rs vs
   all_tell _ _ = []
@@ -151,7 +181,7 @@ mod _ (limits : Limits) (most : ℕ) (later : Bool) (a : Adviser) where
   landed b vs s =
       let near = near_of b vs in let away = flight (not b) s in
       with_flight b [] (with_flight (not b) (rides_after near away)
-        (record s { seats = seats_after near s.seats; waiting = all_go_on b 0 away (flight b s) vs ++ s.waiting }))
+        (record s { seats = seats_after near s.seats; waiting = all_go_on b 0 away (flight b s) vs ++ s.waiting; turns = turns_after (flight b s) vs s.turns }))
 
   abbrev pub lands : Bool → Bytes → Now → Now × Acts
   lands b m x =
@@ -167,11 +197,11 @@ mod _ (limits : Limits) (most : ℕ) (later : Bool) (a : Adviser) where
   abbrev pub handle : Now → Event Port → Now × Acts
   handle x (heard (inr _) m) = take_letter (unpack m) x
   handle x (heard (inl zero) m) = take_reply (ticket m) m x
-  handle x (ended (inl zero)) = ((record { seats = x.0.seats; one = []; two = []; waiting = []; gone = true }, x.1), [ finish (inr tt) ])
+  handle x (ended (inl zero)) = ((record { seats = x.0.seats; one = []; two = []; waiting = []; turns = []; gone = true }, x.1), [ finish (inr tt) ])
   handle x _ = (x, [])
 
   abbrev pub empty_flights : ℕ → Flights
-  empty_flights n = record { seats = replicate n (bare_seat none); one = []; two = []; waiting = []; gone = false }
+  empty_flights n = record { seats = replicate n (bare_seat none); one = []; two = []; waiting = []; turns = []; gone = false }
 
   abbrev pub flights_of : ℕ → Component Port
   flights_of n = record { State = Now; first = (empty_flights n, a.first); step = handle }
