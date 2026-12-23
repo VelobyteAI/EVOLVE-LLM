@@ -16,7 +16,7 @@ Who gives way is a policy of the back, and the port never learns of it. A back c
 
 ## What a port promises
 
-`Keeps_room` says it for the proofs, for each port that has told its memory (`Memories`, in the order of the ports). A port that hasn't told promises nothing, and gets no message that needs room:
+`Keeps_room` says it for the proofs, for each port that has told its memory (`Memories`, in the order of the ports). A port that hasn't told promises nothing, and a back that shares sends it nothing. For each port that has told:
 
 * it has at least the size it tells;
 * it never counts more than the plain sum of the rounded texts, so it may count a common beginning once;
