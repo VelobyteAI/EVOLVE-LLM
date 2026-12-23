@@ -16,6 +16,8 @@ def launch(worker, output, updates, wants, vocabulary, plain, turn):
 
     runner = worker.model_runner
     states = runner.req_states
+    for staged in (states.all_token_ids, states.total_len, states.num_computed_tokens, *runner.block_tables.block_tables):
+        staged.clear_staged_writes()
     with torch.inference_mode():
         for name, start, tokens in updates:
             index, end = states.req_id_to_index[name], start + len(tokens)
@@ -112,6 +114,8 @@ def open(config, limits, budget):
         output.num_scheduled_tokens = {str(sequence): len(tokens) for sequence, _, tokens, _ in rows}
         output.total_num_scheduled_tokens, output.num_common_prefix_blocks = sum(output.num_scheduled_tokens.values()), [0]
         output.kv_cache_block_copies = [KVCacheBlockCopy(*p) for s, t, k in moves for p in zip(blocks(s, k), blocks(t, k))]
+        needs = {**resident, **needs}
+        resident.clear()
         engine.model_executor.collective_rpc(launch, args=(output, updates, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn))
         resident.update(needs)
         names = list(output.num_scheduled_tokens)
