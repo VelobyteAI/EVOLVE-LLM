@@ -1,6 +1,6 @@
 # Chat with settings
 
-A [`Side`](../rules) for chat: what a client of this server is promised. `Always_converses dialect book menu veils ground engine` says that an engine keeps it, for every model and every offer of the ports. If a port has `later`, the model must answer below the vocabulary ([`Answers_within`](../contract/README.md#naming-an-answer-still-to-come)). No program meets it yet.
+A [`Side`](../rules) for chat: what a client of this server is promised. `Always_converses dialect book menu veils ground engine` says that an engine keeps it, for every model and every offer of the ports. If a port has `later`, the model must answer below the vocabulary ([`Answers_within`](../contract/README.md#naming-an-answer-still-to-come)). [`hosting`](../hosting) has a front for it.
 
 ## Settings
 
@@ -39,12 +39,21 @@ A reply is told as plain text first. [Veils](../playing#a-play-around-a-play) ma
 * `stream` is the byte 1 or 0. The three numbers are decimal. The HTTP veil reads `created` modulo 2^64 and the numbers of tokens modulo 2^32, which is what a program can hold.
 * How it ended is the byte 1 if it stopped by itself, 0 if it ran out of tokens, and 2 if the ports failed.
 * Before the first token nothing is told. If the ports fail then, only the end is.
-* The text comes as far as no stop text can take it back, whether or not the client wants a stream.
+* The text comes whole, whether or not the client wants a stream. Nothing has been cut at a stop text.
 * An answer without a reply is 254 and then the finished HTTP. A veil has to leave it alone.
 
 A veil that wants to end a reply sees it in `stops` as it would end if the ports failed now, with the right number of tokens. So it cuts the text and writes 1 in place of 2.
 
 The HTTP veil is right for any bytes, whatever the veils before it do. It drops what can't be part of a character, holds back a character until it is whole, and takes what it can't read for a failure.
+
+### What a client asks of the veils
+
+[`wish_of menu book raw`](specs/Asking.antt) reads it from a whole request, and `wish_of` in the program returns it:
+
+* `stops`: `stop` is `null`, a text or a list of up to 32 texts, each of 1 to 64 bytes. An empty text alone counts as none.
+* `reasoning`: `include_reasoning`, true if it is missing or `null`.
+
+The reader refuses by name whatever isn't one of these, and does nothing else with them. So **a promise whose veils don't cut at `stops` says that `stop` has no effect**, and the same goes for `include_reasoning`. `chat_template_kwargs` may only be `null`, `{}` or `{"enable_thinking": false}`.
 
 ## The reader
 
@@ -52,6 +61,6 @@ The HTTP veil is right for any bytes, whatever the veils before it do. It drops 
 pub fn heard<P: Prompting>(dialect: &Dialect, book: &Book, menu: &Menu, how: &mut P, id: u64, raw: &[u8]) -> Meant
 ```
 
-It reads what a client has sent so far, and `Means` says that it does so exactly as the promise does. `Waits` carries the number of bytes before which asking again is useless. `Wants` has the settings as words, the prompt as tokens, the budget, the stop text and whether the client wants a stream.
+It reads what a client has sent so far, and `Means` says that it does so exactly as the promise does. `Waits` carries the number of bytes before which asking again is useless. `Wants` has the settings as words, the prompt as tokens, the budget and whether the client wants a stream.
 
 `how` turns the messages into tokens. Any [`Prompting`](../talk/src/prompting.rt) will do, so a memory of earlier prompts can be put there.
