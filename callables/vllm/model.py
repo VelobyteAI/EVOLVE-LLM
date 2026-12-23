@@ -1,4 +1,5 @@
 import atexit
+from contextlib import suppress
 from itertools import accumulate, cycle
 
 from vllm.engine.arg_utils import EngineArgs
@@ -11,7 +12,27 @@ from vllm.v1.executor.abstract import Executor
 from vllm.v1.kv_cache_interface import is_full_attention_spec
 
 
-def launch(worker, output, updates, wants, vocabulary, plain, turn):
+MENU = dict.fromkeys(("temperature", "top_p", "top_k", "min_p", "seed"), {"form": "number", "state": "same"})
+
+
+def sampling(words, vocabulary):
+    given, names = {}, list(MENU)
+    while words:
+        place, size = words[:2]
+        with suppress(ValueError):
+            value = float(bytes(words[2 : 2 + size]))
+            if value == value:
+                given[names[place]] = value
+        words = words[2 + size :]
+
+    def within(name, usual, low, high):
+        return min(max(given.get(name, usual), low), high)
+
+    return SamplingParams(temperature=within("temperature", 0, 0, 2), top_p=within("top_p", 1, 1e-6, 1), min_p=within("min_p", 0, 0, 1),
+                          top_k=int(within("top_k", 0, -1, vocabulary)), seed=int(within("seed", 0, -(2**53), 2**53)), max_tokens=1)
+
+
+def launch(worker, output, updates, changes, wants, vocabulary, plain, turn):
     import torch
 
     runner = worker.model_runner
@@ -30,23 +51,32 @@ def launch(worker, output, updates, wants, vocabulary, plain, turn):
             states.num_computed_tokens.stage_write_elem(index, start)
         if updates and not output.scheduled_new_reqs:
             states.apply_staged_writes()
+        for name, params in changes.items():
+            runner.sampler.add_request(states.req_id_to_index[name], params)
+        if changes and not output.scheduled_new_reqs:
+            runner.sampler.apply_staged_writes()
         runner.execute_model(output, is_profile=plain)
         state, runner.execute_model_state = runner.execute_model_state, None
         batch = state.input_batch
         reads = [max(1, wants[name]) for name in batch.req_ids]
         ends = list(accumulate(reads))
-        hidden = state.hidden_states[: output.total_num_scheduled_tokens]
+        places = slice(output.total_num_scheduled_tokens)
         if ends[-1] != output.total_num_scheduled_tokens:
             places, spec = batch.logits_indices, output.scheduled_spec_decode_tokens
             if len(places) != ends[-1] or any(r > 1 and len(spec.get(n, ())) != r - 1 for n, r in zip(batch.req_ids, reads)):
                 places = torch.cat([torch.arange(end - n, end) for end, n in zip(batch.query_start_loc_np[1:].tolist(), reads)]).to(places.device)
-            hidden = state.hidden_states[places]
+        rows = batch.idx_mapping.repeat_interleave(async_tensor_h2d(reads, device=batch.idx_mapping.device), output_size=ends[-1])
+        warm = runner.sampler.sampling_states.temperature
         parts = []
-        for part in hidden.split(1024):
+        for part, row, spot in zip(*(whole.split(1024) for whole in (state.hidden_states[places], rows, batch.positions[places]))):
             logits = runner.model.compute_logits(part)
             if logits.shape[-1] != vocabulary:
                 raise ValueError(f"the model has {logits.shape[-1]} tokens and the worker expects {vocabulary}")
-            parts.append(logits.max(-1))
+            value, index = logits.max(-1)
+            if warm.np[batch.idx_mapping_np].any():
+                drawn, _ = runner.sampler.sample(logits, row, batch.idx_mapping, batch.idx_mapping_np, spot, None, None, None)
+                index = torch.where((warm.gpu[row] == 0) | ~value.isfinite(), index, drawn)
+            parts.append((value, index))
         finite, index = torch.cat([value.isfinite() for value, _ in parts]), torch.cat([index for _, index in parts])
         last = index if len(index) == len(ends) else index[async_tensor_h2d([end - 1 for end in ends], device=index.device)]
         states.last_sampled_tokens[batch.idx_mapping, 0] = last
@@ -76,7 +106,7 @@ def open(config, limits, budget):
     specs = [group.kv_cache_spec for group in cache.kv_cache_groups]
     if len(specs) != 1 or not is_full_attention_spec(specs[0]):
         raise ValueError("this callable needs a model with one kind of full attention")
-    size, sampling = specs[0].block_size, SamplingParams(temperature=0.0, max_tokens=1)
+    size = specs[0].block_size
     each, spec_limit, resident, turns = -(-length // size), settings.num_speculative_tokens, {}, cycle(range(2))
     if cache.num_blocks <= count * each:
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {count * each + 1} are needed")
@@ -84,26 +114,28 @@ def open(config, limits, budget):
     def blocks(sequence, tokens):
         return range(1 + sequence * each, 1 + sequence * each - (-tokens // size))
 
-    def request(sequence, history, tokens):
+    def request(sequence, history, tokens, settings):
         whole = history + tokens
         return NewRequestData(req_id=str(sequence), block_ids=(list(blocks(sequence, len(whole))),), mm_features=[],
-                              sampling_params=sampling, pooling_params=None, lora_request=None,
+                              sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=None,
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
 
     def forward(mode, moves, rows):
         copied, needs, turn = {target for _, target, _ in moves}, {}, next(turns)
-        finished, new_reqs, cached, updates, spec = {str(s) for s in copied if s in resident}, [], [], [], {}
-        for sequence, history, tokens, want in rows:
+        finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if s in resident}, [], [], [], {}, {}
+        for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
-            need, held = -(-end // size), resident.get(sequence, 0)
+            need, (held, under) = -(-end // size), resident.get(sequence, (0, []))
             if held and start and sequence not in copied:
                 cached.append((name, (list(blocks(sequence, end)[held:]),) if need > held else None, start, 0))
                 updates.append((name, start, tokens))
+                if under != settings:
+                    changes[name] = sampling(settings, vocabulary)
                 need = max(held, need)
             else:
                 sequence in resident and finished.add(name)
-                new_reqs.append(request(sequence, history, tokens))
-            needs[sequence] = need
+                new_reqs.append(request(sequence, history, tokens, settings))
+            needs[sequence] = need, settings
             if spec_limit and 1 < want <= len(tokens) and want - 1 <= spec_limit:
                 spec[name] = tokens[-(want - 1) :]
         output = SchedulerOutput.make_empty()
@@ -111,12 +143,12 @@ def open(config, limits, budget):
         if cached:
             ids, new_blocks, computed, outs = map(list, zip(*cached))
             output.scheduled_cached_reqs = CachedRequestData(ids, [], new_blocks, computed, outs)
-        output.num_scheduled_tokens = {str(sequence): len(tokens) for sequence, _, tokens, _ in rows}
+        output.num_scheduled_tokens = {str(sequence): len(tokens) for sequence, _, tokens, *_ in rows}
         output.total_num_scheduled_tokens, output.num_common_prefix_blocks = sum(output.num_scheduled_tokens.values()), [0]
         output.kv_cache_block_copies = [KVCacheBlockCopy(*p) for s, t, k in moves for p in zip(blocks(s, k), blocks(t, k))]
         needs = {**resident, **needs}
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn))
         resident.update(needs)
         names = list(output.num_scheduled_tokens)
 
@@ -126,7 +158,7 @@ def open(config, limits, budget):
 
         return read
 
-    first = forward(0, [], [(0, [], [0] * min(length, budget), 1)])
+    first = forward(0, [], [(0, [], [0] * min(length, budget), 1, [0, 3, *b"0.5", 1, 3, *b"0.5"])])
     while (answers := first()) is None:
         pass
     if answers == [None]:
