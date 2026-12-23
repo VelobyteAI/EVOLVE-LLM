@@ -1,0 +1,302 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Str use test_in
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use IsUtf8, encode
+from Rattle.json.specs.Escape use bind, escape, expected, hex4, hex_nibble, is_high_surrogate, is_low_surrogate, nibble, seq, skip, unicode_low
+from Rattle.json_value.specs.Good use All, Apart, Good, Own, Result_good, parse_good, unless, when
+from Rattle.json_value.specs.Number use kept, part, run, starts
+from Rattle.json_value.specs.Reading use Pair, Reader, Reading, Row, a_list, a_number, a_string, after, an_object, any, as_members, as_values, ended, keyed, mapped, pairs, parse, printed, read, row, starting, then, tojson, too_deep, turn
+from Rattle.json_value.specs.Text use key, reads, string, within
+from Rattle.json_value.specs.Tree use Members, Value, Values, hex, letter, letters, more_members, more_values, print, quote
+from Rattle.json_value.specs.Tree.Members use member, no_more
+from Rattle.json_value.specs.Tree.Value use list, null, number, object, truth
+from Rattle.json_value.specs.Tree.Values use none_left, value
+from Rattle.json_value.types use Refusal
+from Rattle.strings.specs.Decode use Bytes
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb, ltb
+from native.List use drop, drop_left, length, length-append, take, take_left
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌∷◌, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+test : (x k : ℕ) → (x ≡ k) ⊎ ¬ (x ≡ k)
+test x k =
+    let split : (x < k) ⊎ (x ≡ k) ⊎ (k < x) = omega in
+    elim split [
+      | inl less ↦ inr (λ e. absurd (omega only (less, e)))
+      | inr (inl same) ↦ inl same
+      | inr (inr more) ↦ inr (λ e. absurd (omega only (more, e)))
+    ]
+
+digit_back : (d : ℕ) → d < 16 → hex_nibble (hex d) ≡ some d
+digit_back d small = grind only small
+
+four : (p q a b : ℕ) (tail : Bytes) → hex_nibble p ≡ some a → hex_nibble q ≡ some b →
+    hex4 (48 ∷ 48 ∷ p ∷ q ∷ tail) ≡ some (0 * 4096 + 0 * 256 + a * 16 + b, tail)
+four p q a b tail one two =
+    ap (λ u. seq (bind u (λ d. some (d, q ∷ tail))) (λ c t. seq (nibble t) (λ d rest. some (0 * 4096 + 0 * 256 + c * 16 + d, rest)))) one
+    ∙ ap (λ u. seq (bind u (λ d. some (d, tail))) (λ d rest. some (0 * 4096 + 0 * 256 + a * 16 + d, rest))) two
+
+plain_scalar : (x : ℕ) (rest : Bytes) → x < 32 →
+    cond (is_low_surrogate x) none (cond (is_high_surrogate x) (unicode_low x rest) (some (x, rest))) ≡ some (x, rest)
+plain_scalar x rest small =
+    let low : is_low_surrogate x ≡ false = grind only small in
+    let high : is_high_surrogate x ≡ false = grind only small in
+    unless (is_low_surrogate x) none (cond (is_high_surrogate x) (unicode_low x rest) (some (x, rest))) low
+        ∙ unless (is_high_surrogate x) (unicode_low x rest) (some (x, rest)) high
+
+control : (x : ℕ) (tail : Bytes) → x < 32 →
+    escape (117 ∷ 48 ∷ 48 ∷ hex (x / 16) ∷ hex (x % 16) ∷ tail) ≡ some (x, tail)
+control x tail small =
+    let up : x / 16 < 16 = omega only small in
+    let down : x % 16 < 16 = omega in
+    let same : 0 * 4096 + 0 * 256 + x / 16 * 16 + x % 16 ≡ x = omega in
+    ap (λ h. seq h (λ u rest. cond (is_low_surrogate u) none (cond (is_high_surrogate u) (unicode_low u rest) (some (u, rest)))))
+        (four (hex (x / 16)) (hex (x % 16)) (x / 16) (x % 16) tail (digit_back (x / 16) up) (digit_back (x % 16) down)
+            ∙ ap (λ u. some (u, tail)) same)
+        ∙ plain_scalar x tail small
+
+abbrev Step : ℕ → Bytes → Bytes → ℕ → Type 0
+Step n out tail x = reads (suc n) out (letter x ++ tail) ≡ reads n (out ++ [ x ]) tail
+
+spelled : (n : ℕ) (out tail : Bytes) (x : ℕ) (w : Bytes) → letter x ≡ w →
+    reads (suc n) out (w ++ tail) ≡ reads n (out ++ [ x ]) tail → Step n out tail x
+spelled n out tail x w shape step = subst (λ v. reads (suc n) out (v ++ tail) ≡ reads n (out ++ [ x ]) tail) (sym shape) step
+
+one_letter : (n : ℕ) (out tail : Bytes) (x : ℕ) → Step n out tail x
+one_letter n out tail x =
+    let P = Step n out tail in
+    elim (test x 34) [ inl e ↦ subst P (sym e) refl | inr n1 ↦
+    elim (test x 92) [ inl e ↦ subst P (sym e) refl | inr n2 ↦
+    elim (test x 8) [ inl e ↦ subst P (sym e) refl | inr n3 ↦
+    elim (test x 12) [ inl e ↦ subst P (sym e) refl | inr n4 ↦
+    elim (test x 10) [ inl e ↦ subst P (sym e) refl | inr n5 ↦
+    elim (test x 13) [ inl e ↦ subst P (sym e) refl | inr n6 ↦
+    elim (test x 9) [ inl e ↦ subst P (sym e) refl | inr n7 ↦
+    let size : (x < 32) ⊎ (32 ≤ x) = omega in
+    elim size [
+      | inl small ↦ spelled n out tail x (92 ∷ 117 ∷ 48 ∷ 48 ∷ hex (x / 16) ∷ hex (x % 16) ∷ [])
+            (grind only (n1, n2, n3, n4, n5, n6, n7, small))
+            (ap (λ e. seq e (λ c more. reads n (out ++ encode c) more)) (control x tail small)
+                ∙ ap (λ w. reads n (out ++ w) tail) (encode_ascii (omega only small)))
+      | inr big ↦
+            let quote_no : eqb x 34 ≡ false = grind only n1 in
+            let slash_no : eqb x 92 ≡ false = grind only n2 in
+            let small_no : ltb x 32 ≡ false = grind only big in
+            spelled n out tail x [ x ] (grind only (n1, n2, n3, n4, n5, n6, n7, big))
+              (unless (eqb x 34) _ _ quote_no ∙ unless (ltb x 32) _ _ small_no ∙ unless (eqb x 92) _ _ slash_no)
+    ] ] ] ] ] ] ] ]
+
+some_letter : (x : ℕ) → 1 ≤ length (letter x)
+some_letter x = grind
+
+letters_back : (s : Bytes) (n : ℕ) (out rest : Bytes) → length (letters s ++ (34 ∷ rest)) ≤ n →
+    is_utf8 (out ++ s) ≡ true → reads n out (letters s ++ (34 ∷ rest)) ≡ some (out ++ s, rest)
+letters_back [] zero _ _ le _ = absurd (omega only le)
+letters_back [] (suc n) out rest _ ok =
+    let same = append-nil out in
+    when (is_utf8 out) (some (out, rest)) none (subst (λ o. is_utf8 o ≡ true) same ok) ∙ ap (λ o. some (o, rest)) (sym same)
+letters_back (x ∷ s) zero _ rest le _ =
+    absurd (omega only (le, length-append (letter x ++ letters s) (34 ∷ rest), length-append (letter x) (letters s), some_letter x))
+letters_back (x ∷ s) (suc n) out rest le ok =
+    let tail = letters s ++ (34 ∷ rest) in
+    let same = append_assoc out [ x ] s in
+    let fits : length tail ≤ n = omega only (le, ap length (append_assoc (letter x) (letters s) (34 ∷ rest)),
+        length-append (letter x) tail, some_letter x) in
+    ap (reads (suc n) out) (append_assoc (letter x) (letters s) (34 ∷ rest))
+        ∙ one_letter n out tail x
+        ∙ letters_back s n (out ++ [ x ]) rest fits (subst (λ o. is_utf8 o ≡ true) (sym same) ok)
+        ∙ ap (λ o. some (o, rest)) same
+
+string_back : (s rest : Bytes) → IsUtf8 s → string (quote s ++ rest) ≡ some (s, rest)
+string_back s rest ok = ap (λ t. string (34 ∷ t)) (append_assoc (letters s) [ 34 ] rest)
+    ∙ letters_back s (length (letters s ++ (34 ∷ rest))) [] rest omega (test_in ok)
+
+key_back : (k more : Bytes) → IsUtf8 k → skip more ≡ more → key (quote k ++ (58 ∷ 32 ∷ more)) ≡ some (k, more)
+key_back k more ok firm =
+    ap (λ o. seq o (λ k rest. seq (expected 58 (skip rest)) (λ _ more. some (k, skip more)))) (string_back k (58 ∷ 32 ∷ more) ok)
+        ∙ ap (λ m. some (k, m)) firm
+
+abbrev pub Stops : Bytes → Type 0
+Stops [] = Unit {0}
+Stops (b ∷ _) = part b ≡ false
+
+split : (c : Bool) (m k : ℕ) → cond c (suc m) 0 ≡ suc k → (c ≡ true) × (m ≡ k)
+split true _ _ e = (refl, omega only e)
+split false _ _ e = absurd (omega only e)
+
+run_back : (t rest : Bytes) → run t ≡ length t → Stops rest → run (t ++ rest) ≡ length t
+run_back [] [] _ _ = refl
+run_back [] (b ∷ rest) _ stop = unless (part b) (suc (run rest)) 0 stop
+run_back (b ∷ t) rest all stop =
+    let both = split (part b) (run t) (length t) all in
+    when (part b) (suc (run (t ++ rest))) 0 both.0 ∙ ap suc (run_back t rest both.1 stop)
+
+pub number_back : (n rest : Bytes) → run n ≡ length n → kept n ≡ true → Stops rest → a_number (n ++ rest) ≡ Ok (number n, rest)
+number_back n rest all good stop =
+    let text = n ++ rest in
+    ap (λ m. cond (kept (take m text)) (Ok (number (take m text), drop m text)) (Err Refusal.Number)) (run_back n rest all stop)
+    ∙ ap (λ w. cond (kept w) (Ok (number w, drop (length n) text)) (Err Refusal.Number)) (take_left n rest)
+    ∙ when (kept n) (Ok (number n, drop (length n) text)) (Err Refusal.Number) good
+    ∙ ap (λ w. Ok (number n, w)) (drop_left n rest)
+
+through : (a b : Reader) (n rest : Bytes) → Own n → Stops rest → any a b (n ++ rest) ≡ Ok (number n, rest)
+through _ _ [] _ own _ = absurd own
+through a b (x ∷ n) rest own stop =
+    let first = own.0 in
+    let quote_no : eqb x 34 ≡ false = grind only first in
+    let list_no : eqb x 91 ≡ false = grind only first in
+    let object_no : eqb x 123 ≡ false = grind only first in
+    unless (eqb x 34) _ _ quote_no ∙ unless (eqb x 91) _ _ list_no ∙ unless (eqb x 123) _ _ object_no
+        ∙ when (starts x) _ _ first ∙ number_back (x ∷ n) rest own.1 own.2 stop
+
+mod _ (most : ℕ) where
+  firm : (v : Value) (room : ℕ) → Good most v room → (rest : Bytes) → skip (print v ++ rest) ≡ print v ++ rest
+  firm null _ _ _ = refl
+  firm (truth true) _ _ _ = refl
+  firm (truth false) _ _ _ = refl
+  firm (number []) _ own _ = absurd own
+  firm (number (x ∷ n)) _ own rest =
+      let space_no : (eqb x 32 || eqb x 9 || eqb x 10 || eqb x 13) ≡ false = grind only own.0 in
+      unless (eqb x 32 || eqb x 9 || eqb x 10 || eqb x 13) (skip (n ++ rest)) (x ∷ (n ++ rest)) space_no
+  firm (Value.string _) _ _ _ = refl
+  firm (list none_left) _ _ _ = refl
+  firm (list (value _ _)) _ _ _ = refl
+  firm (object no_more) _ _ _ = refl
+  firm (object (member _ _ _)) _ _ _ = refl
+
+  open_still : (v : Value) (room : ℕ) → Good most v room → (rest : Bytes) → starting 93 (print v ++ rest) ≡ false
+  open_still null _ _ _ = refl
+  open_still (truth true) _ _ _ = refl
+  open_still (truth false) _ _ _ = refl
+  open_still (number []) _ own _ = absurd own
+  open_still (number (x ∷ n)) _ own _ = grind only own.0
+  open_still (Value.string _) _ _ _ = refl
+  open_still (list none_left) _ _ _ = refl
+  open_still (list (value _ _)) _ _ _ = refl
+  open_still (object no_more) _ _ _ = refl
+  open_still (object (member _ _ _)) _ _ _ = refl
+
+  more_there : (vs : Values) (rest : Bytes) → 1 ≤ length (more_values vs ++ rest)
+  more_there none_left _ = omega
+  more_there (value _ _) _ = omega
+
+  abbrev Reads : Reader → Value → Type 0
+  Reads one v = (rest : Bytes) → Stops rest → one (print v ++ rest) ≡ Ok (v, rest)
+
+  abbrev longer_row : Value → Reading Row → Reading Row
+  longer_row v = mapped (λ more. (v, as_values more))
+
+  abbrev longer_pair : Bytes → Value → Reading Pair → Reading Pair
+  longer_pair k v = mapped (λ more. (k, v, as_members more))
+
+  abbrev as_list : Reading Row → Reading Value
+  as_list = mapped (λ more. list (as_values more))
+
+  abbrev as_object : Reading Pair → Reading Value
+  as_object = mapped (λ more. object (as_members more))
+
+  abbrev row_next : Reader → ℕ → Value → Bytes → Reading Row
+  row_next one n v rest = turn (v, none_left) (λ more. (v, as_values more)) (row one n) (after 93 rest)
+
+  abbrev pair_next : Reader → ℕ → List Bytes → Bytes → Value → Bytes → Reading Pair
+  pair_next one n seen k v rest = turn (k, v, no_more) (λ more. (k, v, as_members more)) (pairs most one n seen) (after 125 rest)
+
+  pair_text : (k : Bytes) (v : Value) (ms : Members) (rest : Bytes) →
+      (quote k ++ (58 ∷ 32 ∷ (print v ++ more_members ms))) ++ rest ≡ quote k ++ (58 ∷ 32 ∷ (print v ++ (more_members ms ++ rest)))
+  pair_text k v ms rest = append_assoc (quote k) (58 ∷ 32 ∷ (print v ++ more_members ms)) rest
+      ∙ ap (λ t. quote k ++ (58 ∷ 32 ∷ t)) (append_assoc (print v) (more_members ms) rest)
+
+  pair_start : (one : Reader) (n : ℕ) (seen : List Bytes) (k : Bytes) (v : Value) (more : Bytes) →
+      length seen < most → IsUtf8 k → within k seen ≡ false → skip (print v ++ more) ≡ print v ++ more → Reads one v → Stops more →
+      pairs most one (suc n) seen (quote k ++ (58 ∷ 32 ∷ (print v ++ more))) ≡ pair_next one n (seen ++ [ k ]) k v more
+  pair_start one n seen k v more few ok new still back stop =
+      let next = λ (k start : Bytes). then (one start) (pair_next one n (seen ++ [ k ]) k) in
+      ap (λ o. keyed most seen o next) (key_back k (print v ++ more) ok still)
+          ∙ unless (leb most (length seen)) (Err Refusal.Crowded) _ (grind only few)
+          ∙ unless (within k seen) (Err Refusal.Repeated) (next k (print v ++ more)) new
+          ∙ ap (λ r. then r (pair_next one n (seen ++ [ k ]) k)) (back more stop)
+
+  mutual
+    pub again : (v : Value) (room : ℕ) → Good most v room → Reads (read most room) v
+    again null zero _ _ _ = refl
+    again null (suc _) _ _ _ = refl
+    again (truth true) zero _ _ _ = refl
+    again (truth true) (suc _) _ _ _ = refl
+    again (truth false) zero _ _ _ = refl
+    again (truth false) (suc _) _ _ _ = refl
+    again (number n) zero own rest stop = through too_deep too_deep n rest own stop
+    again (number n) (suc room) own rest stop = through (a_list (read most room)) (an_object most (read most room)) n rest own stop
+    again (Value.string s) zero ok rest _ = ap a_string (string_back s rest ok)
+    again (Value.string s) (suc _) ok rest _ = ap a_string (string_back s rest ok)
+    again (list _) zero fails _ _ = absurd fails
+    again (list none_left) (suc _) _ _ _ = refl
+    again (list (value v vs)) (suc room) good rest _ =
+        let body = print v ++ (more_values vs ++ rest) in
+        ap (λ t. a_list (read most room) (skip t)) (append_assoc (print v) (more_values vs) rest)
+            ∙ ap (a_list (read most room)) (firm v room good.0 (more_values vs ++ rest))
+            ∙ unless (starting 93 body) _ _ (open_still v room good.0 (more_values vs ++ rest))
+            ∙ ap as_list
+                (values_back vs room good.1 v (again v room good.0) (length body) rest omega)
+    again (object _) zero fails _ _ = absurd fails
+    again (object no_more) (suc _) _ _ _ = refl
+    again (object (member k v ms)) (suc room) good rest _ =
+        ap (λ t. an_object most (read most room) (skip t)) (pair_text k v ms rest)
+            ∙ ap as_object
+                (members_back ms room [] k v good.0 good.1 good.2 good.3 good.4 (again v room good.3)
+                    (length (quote k ++ (58 ∷ 32 ∷ (print v ++ (more_members ms ++ rest))))) rest omega)
+
+    values_back : (vs : Values) (room : ℕ) → All most vs room → (v : Value) → Reads (read most room) v → (n : ℕ) (rest : Bytes) →
+        length (print v ++ (more_values vs ++ rest)) ≤ n →
+        row (read most room) n (print v ++ (more_values vs ++ rest)) ≡ Ok ((v, vs), rest)
+    values_back vs _ _ v _ zero rest le =
+        absurd (omega only (le, length-append (print v) (more_values vs ++ rest), more_there vs rest))
+    values_back none_left room _ v back (suc n) rest _ =
+        ap (λ r. then r (row_next (read most room) n)) (back (93 ∷ rest) refl)
+    values_back (value w ws) room good v back (suc n) rest le =
+        let text = (print w ++ more_values ws) ++ rest in
+        let body = print w ++ (more_values ws ++ rest) in
+        let same = append_assoc (print w) (more_values ws) rest in
+        let fits : length body ≤ n = omega only (le, length-append (print v) (44 ∷ 32 ∷ text), ap length same) in
+        ap (λ r. then r (row_next (read most room) n)) (back (44 ∷ 32 ∷ text) refl)
+            ∙ ap (λ t. longer_row v (row (read most room) n t))
+                (ap skip same ∙ firm w room good.0 (more_values ws ++ rest))
+            ∙ ap (longer_row v)
+                (values_back ws room good.1 w (again w room good.0) n rest fits)
+
+    members_back : (ms : Members) (room : ℕ) (seen : List Bytes) (k : Bytes) (v : Value) → length seen < most → IsUtf8 k → within k seen ≡ false →
+        Good most v room → Apart most ms room (seen ++ [ k ]) → Reads (read most room) v → (n : ℕ) (rest : Bytes) →
+        length (quote k ++ (58 ∷ 32 ∷ (print v ++ (more_members ms ++ rest)))) ≤ n →
+        pairs most (read most room) n seen (quote k ++ (58 ∷ 32 ∷ (print v ++ (more_members ms ++ rest)))) ≡ Ok ((k, v, ms), rest)
+    members_back _ _ _ _ _ _ _ _ _ _ _ zero _ le = absurd (omega only le)
+    members_back no_more room seen k v few ok new fine _ back (suc n) rest _ =
+        pair_start (read most room) n seen k v (125 ∷ rest) few ok new (firm v room fine (125 ∷ rest)) back refl
+    members_back (member l w ms) room seen k v few ok new fine good back (suc n) rest le =
+        let text = (quote l ++ (58 ∷ 32 ∷ (print w ++ more_members ms))) ++ rest in
+        let body = quote l ++ (58 ∷ 32 ∷ (print w ++ (more_members ms ++ rest))) in
+        let same = pair_text l w ms rest in
+        let fits : length body ≤ n = omega only (le, length-append (quote k) (58 ∷ 32 ∷ (print v ++ (44 ∷ 32 ∷ text))),
+            length-append (print v) (44 ∷ 32 ∷ text), ap length same) in
+        pair_start (read most room) n seen k v (44 ∷ 32 ∷ text) few ok new (firm v room fine (44 ∷ 32 ∷ text)) back refl
+            ∙ ap (λ t. longer_pair k v (pairs most (read most room) n (seen ++ [ k ]) (skip t))) same
+            ∙ ap (longer_pair k v)
+                (members_back ms room (seen ++ [ k ]) l w good.0 good.1 good.2 good.3 good.4 (again w room good.3) n rest fits)
+
+  pub reads_back : (room : ℕ) (v : Value) → Good most v room → parse most room (print v) ≡ Ok v
+  reads_back room v good =
+      ap (λ t. ended (read most room (skip t))) (sym (append-nil (print v)))
+          ∙ ap (λ t. ended (read most room t)) (firm v room good [])
+          ∙ ap ended (again v room good [] tt)
+
+  pub twice : (room : ℕ) (text out : Bytes) → tojson most room text ≡ Ok out → tojson most room out ≡ Ok out
+  twice room text out = go (parse most room text) (parse_good most room text)
+    where
+      go : (r : Result Value Refusal) → Result_good most room r → printed r ≡ Ok out → tojson most room out ≡ Ok out
+      go (Err _) _ fails = absurd (cc only fails)
+      go (Ok v) good same =
+          let is : print v ≡ out = cc only same in
+          subst (λ o. tojson most room o ≡ Ok o) is (ap printed (reads_back room v good))

@@ -26,7 +26,7 @@ The language-model head runs only at the positions whose answers are wanted, thr
 
 A row fails if the greatest logit at a wanted position is not finite, and its stored state is cleared.
 
-With `places`, the callable offers one store, named 1, that ends with the process. The state of a text is copied to host memory and back, and the engine decides which texts are worth it. With `cache` false there is no store.
+With `places`, the callable offers one store that ends with the process. Its name is the number of the process, because no other callable can use it. The state of a text is copied to host memory and back, and the engine decides which texts are worth it. With `cache` false there is no store.
 
 ## Floating point
 

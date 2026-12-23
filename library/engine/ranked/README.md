@@ -6,6 +6,10 @@
 
 A running question has one token that is not computed yet. So `shortest_prefill` ranks it ahead of any new question, however short. As long as the running questions fill every place, a new one waits until one of them ends. `take_turns` ranks by how many calls a question has waited, so a new one comes in soon, and a running one gives up its sequence for it and is computed again.
 
+## When a prompt is stored whole
+
+A score sees how many tokens of a question are stored, and that may be all of them, for instance when the same prompt is asked again. The length less the stored part is then 0, although a call always computes at least one token. Rank by it, but never take 0 for "nothing to do".
+
 ## The budget, and long prompts
 
 `budget` bounds the tokens that a call has to compute. A question joins only if all its tokens that aren't stored yet still fit. Only the oldest question goes in whatever its length.
