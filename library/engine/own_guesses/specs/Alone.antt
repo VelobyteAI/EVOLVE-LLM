@@ -2,8 +2,9 @@ from Rattle.drafting.specs use Bytes, Guesser, each_guess, guess_all, guesser_sa
 from Rattle.earning.specs use earning
 from Rattle.guessed.types use Question
 from Rattle.worthwhile.specs use pays, sifted, worthwhile
-from Prim.Native.Nat use ℕ, suc
+from Prim.Native.Nat use ℕ, zero, suc
 from native.Bool use eqb, leb
+from native.List use length
 from std.Bool use Bool, false, cond, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
@@ -12,13 +13,18 @@ abbrev pub answers : (Question → ℕ → Bytes) → List Question → List ℕ
 answers rule (q ∷ qs) (n ∷ most) = rule q n ∷ answers rule qs most
 answers rule _ _ = []
 
-pub record Own_question (g : Guesser) : Type 1 where
-  pub Clock : Type 0
-  pub now : g.State → Clock
-  pub tick : Clock → Clock
-  pub rule : Clock → Question → ℕ → Bytes
-  pub on : (s : g.State) (slots : List Bytes) (qs : List Question) (most : List ℕ) → now (g.step s slots qs most).0 ≡ tick (now s)
-  pub each : (s : g.State) (slots : List Bytes) (qs : List Question) (most : List ℕ) → (g.step s slots qs most).1 ≡ answers (rule (now s)) qs most
+pub record Call : Type 0 where
+  pub slots : List Bytes
+  pub questions : List Question
+  pub most : List ℕ
+
+abbrev pub state_after : (g : Guesser) → List Call → g.State
+state_after g [] = g.first
+state_after g (c ∷ before) = (g.step (state_after g before) c.slots c.questions c.most).0
+
+pub record Own_question (g : Guesser) : Type 0 where
+  pub rule : ℕ → Question → ℕ → Bytes
+  pub each : (before : List Call) (c : Call) → (g.step (state_after g before) c.slots c.questions c.most).1 ≡ answers (rule (length before)) c.questions c.most
 
 all_alone : (rule : Bytes → ℕ → Bytes) (qs : List Question) (most : List ℕ) → guess_all rule qs most ≡ answers (λ q n. cond (eqb n 0) [] (rule q.text n)) qs most
 all_alone rule (q ∷ qs) (n ∷ most) = ap (cond (eqb n 0) [] (rule q.text n) ∷◌) (all_alone rule qs most)
@@ -26,9 +32,7 @@ all_alone rule [] _ = refl
 all_alone rule (_ ∷ _) [] = refl
 
 pub each_is_alone : (rule : Bytes → ℕ → Bytes) → Own_question (each_guess rule)
-each_is_alone rule = record {
-    Clock = Unit {0}; now = λ s. s; tick = λ c. c; rule = λ _ q n. cond (eqb n 0) [] (rule q.text n);
-    on = λ _ _ _ _. refl; each = λ _ _ qs most. all_alone rule qs most }
+each_is_alone rule = record { rule = λ _ q n. cond (eqb n 0) [] (rule q.text n); each = λ _ c. all_alone rule c.questions c.most }
 
 abbrev pub sift : ℕ → ℕ → Bool → Question → Bytes → Bytes
 sift gain trial all q guess = cond (all || pays gain trial q guess) guess []
@@ -39,15 +43,21 @@ sifted_alone gain trial all rule (q ∷ qs) (n ∷ most) = ap (sift gain trial a
 sifted_alone gain trial all rule [] _ = refl
 sifted_alone gain trial all rule (_ ∷ _) [] = refl
 
+abbrev pub quiet : ℕ → ℕ → ℕ
+quiet often zero = 0
+quiet often (suc calls) = cond (leb often (quiet often calls)) 0 (suc (quiet often calls))
+
+two_states : (gain trial often : ℕ) (g : Guesser) (before : List Call) → state_after (worthwhile gain trial often g) before ≡ (state_after g before, quiet often (length before))
+two_states gain trial often g [] = refl
+two_states gain trial often g (c ∷ before) = ap (λ s. ((worthwhile gain trial often g).step s c.slots c.questions c.most).0) (two_states gain trial often g before)
+
 pub worthwhile_is_alone : (gain trial often : ℕ) (g : Guesser) → Own_question g → Own_question (worthwhile gain trial often g)
 worthwhile_is_alone gain trial often g own = record {
-    Clock = own.Clock × ℕ;
-    now = λ s. (own.now s.0, s.1);
-    tick = λ c. (own.tick c.0, cond (leb often c.1) 0 (suc c.1));
-    rule = λ c q n. sift gain trial (leb often c.1) q (own.rule c.0 q n);
-    on = λ s slots qs most. ap (λ c. (c, cond (leb often s.1) 0 (suc s.1))) (own.on s.0 slots qs most);
-    each = λ s slots qs most. ap (sifted gain trial (leb often s.1) qs) (own.each s.0 slots qs most) ∙
-      sifted_alone gain trial (leb often s.1) (own.rule (own.now s.0)) qs most }
+    rule = λ calls q n. sift gain trial (leb often (quiet often calls)) q (own.rule calls q n);
+    each = λ before c.
+      let all = leb often (quiet often (length before)) in
+      ap (λ s. ((worthwhile gain trial often g).step s c.slots c.questions c.most).1) (two_states gain trial often g before) ∙
+        ap (sifted gain trial all c.questions) (own.each before c) ∙ sifted_alone gain trial all (own.rule (length before)) c.questions c.most }
 
 abbrev asked : ℕ → Question
 asked right = record { owner = 7; text = [ 1 ]; left = 100; settings = []; tried = 80; right = right; careful = false }
@@ -67,6 +77,6 @@ first_of (guess ∷ _) = guess
 
 pub earning_is_not : Own_question weighs → ⊥
 earning_is_not own =
-    let good : [ 5 ] ≡ own.rule (own.now weighs.first) (asked 40) 1 = ap first_of (sym beside_a_good_one ∙ own.each weighs.first [] (asked 40 ∷ asked 80 ∷ []) (1 ∷ 1 ∷ [])) in
-    let poor : [] ≡ own.rule (own.now weighs.first) (asked 40) 1 = ap first_of (sym beside_a_poor_one ∙ own.each weighs.first [] (asked 40 ∷ asked 0 ∷ []) (1 ∷ 1 ∷ [])) in
+    let good : [ 5 ] ≡ own.rule 0 (asked 40) 1 = ap first_of (sym beside_a_good_one ∙ own.each [] (record { slots = []; questions = asked 40 ∷ asked 80 ∷ []; most = 1 ∷ 1 ∷ [] })) in
+    let poor : [] ≡ own.rule 0 (asked 40) 1 = ap first_of (sym beside_a_poor_one ∙ own.each [] (record { slots = []; questions = asked 40 ∷ asked 0 ∷ []; most = 1 ∷ 1 ∷ [] })) in
     let wrong : [ 5 ] ≡ [] = good ∙ sym poor in cc wrong
