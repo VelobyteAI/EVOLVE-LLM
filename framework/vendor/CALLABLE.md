@@ -57,12 +57,13 @@ A library that can take work while it computes also exports these three. The con
 
 ## Settings, stores and reports
 
-A callable needs none of this. One that has it exports `callable_extras(words, room)`, which is called once after `callable_open`, writes these words and returns how many there are, at most `room`. Zero means failure.
+A callable needs none of this. One that has it exports `callable_extras(words, room)`, which is called once after `callable_open`, writes these words in this order and returns how many there are, at most `room`. Zero means failure.
 
 | Words | Meaning |
 | --- | --- |
 | `sequences` | How many it really has. Without this function it is the first limit. |
 | `settings` | The most words of settings that an entry may have |
+| `bytes`, and as many words | The menu, one byte in each word: a JSON object that names every setting the callable takes. The value is `"number"`, `"text"`, `"anything"` or a list of the only values allowed, such as `{"temperature": "number", "model": ["base", "adapter"]}`. Zero bytes if it takes none. |
 | `name, places, lasting` for each store | A store keeps computed texts outside the sequences. Two callables that give the same name promise that each finds there what the other stored. A store of one process alone needs a name that no other callable gives, such as the number of the process that loads the library. `lasting` is 1 if it outlives the process. |
 
 A batch may then have more after its entries: the word 4294967295, for each entry the length of its settings and the settings, and then notes up to the end of the batch. The connector passes all of it on. A callable without `callable_extras` never gets that word: the connector cuts the batch there, so an engine may always send notes.

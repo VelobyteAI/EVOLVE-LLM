@@ -21,7 +21,7 @@ extern char **environ;
 
 namespace {
 constexpr int patience = 10000, moment = 200, most_starts = 5;
-constexpr size_t header = 6, most_offers = 1024;
+constexpr size_t header = 6, most_offers = 8192;
 
 struct Reader {
     const char *at;
@@ -421,6 +421,11 @@ bool again() {
 
 enum class Heard { nothing, reply, wrong };
 
+Heard wrong(const char *what) {
+    fprintf(stderr, "%s: %s, so it is given up\n", command.back().c_str(), what);
+    return Heard::wrong;
+}
+
 Heard hear() {
     uint32_t head[2];
     if (!channel_has(&flight, 2)) return Heard::nothing;
@@ -428,23 +433,23 @@ Heard hear() {
     if (starting) {
         if (head[0]) flight.closed = 1;
         if (head[0]) return Heard::nothing;
-        if (head[1] != offer.size()) return Heard::wrong;
+        if (head[1] != offer.size()) return wrong("it offers something else than before");
         std::vector<uint32_t> words(2 + offer.size());
         if (!channel_has(&flight, words.size())) return Heard::nothing;
         channel_take(&flight, words.data(), words.size());
         starting = false;
-        return std::equal(offer.begin(), offer.end(), words.begin() + 2) ? Heard::reply : Heard::wrong;
+        return std::equal(offer.begin(), offer.end(), words.begin() + 2) ? Heard::reply : wrong("it offers something else than before");
     }
-    if (calls.empty() || !calls[0].sent) return Heard::wrong;
+    if (calls.empty() || !calls[0].sent) return wrong("its reply breaks the protocol");
     auto &call = calls[0];
     uint32_t wanted = call.apart ? call.entries[call.tried].want : call.wanted;
-    if (head[0] ? head[1] != 0 : head[1] < wanted) return Heard::wrong;
+    if (head[0] ? head[1] != 0 : head[1] < wanted) return wrong("its reply breaks the protocol");
     if (!channel_has(&flight, 2 + size_t{head[1]})) return Heard::nothing;
     channel_take(&flight, head, 2);
     size_t had = call.answers.size();
     call.answers.resize(had + (head[0] ? wanted : head[1]), CALLABLE_FAILED);
     if (!head[0]) channel_take(&flight, &call.answers[had], head[1]);
-    if (!ranged(&call.answers[had], wanted)) return Heard::wrong;
+    if (!ranged(&call.answers[had], wanted)) return wrong("it answers outside the vocabulary");
     starts = 0;
     if (call.apart) call.answers.resize(had + wanted);
     else call.status = head[0];
@@ -494,7 +499,7 @@ extern "C" uint32_t callable_open(const uint8_t *config, size_t bytes, const uin
     opening.assign(reinterpret_cast<const char *>(head), reinterpret_cast<const char *>(head) + sizeof head);
     opening.insert(opening.end(), text, text + bytes);
     vocabulary = limits[2];
-    extras = {limits[0], 0};
+    extras = {limits[0], 0, 0};
     prctl(PR_SET_CHILD_SUBREAPER, 1);
     if (child.start(command) && child.move(true, opening.data(), opening.size()) && offered(offers)) {
         flight.watch = epoll_create1(EPOLL_CLOEXEC);

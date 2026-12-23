@@ -118,7 +118,10 @@ int main(int count, char **args) {
     for (uint32_t s = 0; s < most; ++s) known[s][0] = CALLABLE_FAILED;
     if (is("starts") && life > 1 && life <= (int)when + 1) return 4;
     if (is("slow") && life > 1) sleep(7654);
-    put((uint32_t[]){0, 5, 1, is("other") && life > 1 ? 3 : 4, 1, limit[0], 1}, 7);
+    const char *menu = is("menu") && life > 1 ? "{\"send\": \"number\"}" : "{\"seed\": \"number\"}";
+    uint32_t size = (uint32_t)strlen(menu);
+    put((uint32_t[]){0, 6 + size, 1, is("other") && life > 1 ? 3 : 4, 1, limit[0], 1, size}, 8);
+    for (uint32_t i = 0; i < size; ++i) put((uint32_t[]){(uint8_t)menu[i]}, 1);
     for (uint32_t call = 1;; ++call) {
         uint32_t head[2];
         get(head, sizeof head);

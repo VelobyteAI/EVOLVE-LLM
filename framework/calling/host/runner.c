@@ -141,7 +141,7 @@ static void many(int watch) {
 }
 
 void run(const char *library, const uint8_t *config, size_t size, const uint32_t *limits, size_t count, int to) {
-    uint32_t offers[2 + facts] = {1, 5, 0, 0, 0, limits[0], 0};
+    uint32_t offers[2 + facts] = {1, 6, 0, 0, 0, limits[0], 0, 0};
     void *code = dlopen(library, RTLD_NOW | RTLD_LOCAL);
     line = to;
     if (!code) {
@@ -165,7 +165,7 @@ void run(const char *library, const uint8_t *config, size_t size, const uint32_t
     if (async && watch < 0) end(1);
     if (callable.extras) {
         uint32_t more = callable.extras(offers + 5, facts - 3);
-        if (more < 2 || more > facts - 3) end(1);
+        if (more < 3 || more > facts - 3 || offers[7] > more - 3) end(1);
         offers[1] = 3 + more;
     }
     offers[0] = 0;

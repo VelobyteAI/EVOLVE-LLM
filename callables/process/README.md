@@ -52,7 +52,7 @@ If the child ends or closes its line, `process.so` starts it again. The engine o
 * **What is asked again.** Every call that was out, in order and one at a time. New calls wait until these are done.
 * **Who fails.** If the child ends twice with the same call, its entries are given to the new child one by one. The entry with which it ends again is answered with `CALLABLE_FAILED`, and the others get their answers. Entries asked one by one bring no report, and their notes are left out.
 * **When it gives up.** After five starts in a row without an answer to any call, the callable is lost, as it is after a reply that breaks the protocol, an answer outside the vocabulary, or a new child that offers something else than the first. A start that fails counts.
-* **What is said.** Each start is a line on standard error with the reason, the number of the start and the calls that wait, and so is giving up.
+* **What is said.** Each start is a line on standard error with the reason, the number of the start and the calls that wait, and so is the reason for giving up.
 
 The old child's process group is killed and waited for before the next start, because a process that is left may hold the memory of a device. A process that left the group is not found. Descriptors other than the first three are not inherited.
 
