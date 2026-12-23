@@ -15,6 +15,8 @@ It sees two sides. Place 0 is "straight to the back" and always looks empty. Pla
 
 One that takes a prompt whole. A back that cuts prompts into pieces still needs a call for each piece, even if the store has them all. `stocked` doesn't help either: it knows only what it has stored itself.
 
+Give its `ranking` or `ranked` the open budget, 4294967295. The back doesn't know what the store holds, so a prompt that the other port has just computed still counts as new tokens. With a budget of 512 such prompts would be answered one after another. The router bounds a call instead: what goes straight to the back is at most 1,024 tokens a question.
+
 As the plan for `shelved`, take `write_steps`. `write_through` also writes at every step of a reply.
 
 ## Two engines
@@ -23,11 +25,11 @@ For [`several`](../../../framework/first/several): more than one decoding port, 
 
 ```
 (log
-  (name back_for ((own contract.Ground)) (guessing.guessing own (ranking.ranking (guessing.places own) first_come.first_come least_recent.least_recent 512 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1)))
+  (name back_for ((own contract.Ground)) (guessing.guessing own (ranking.ranking (guessing.places own) first_come.first_come least_recent.least_recent 4294967295 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1)))
   (state (spread.Makes_noted_backs dialect back_for) (own)
     (state (guessing.Alone own))
     (state (advising.Places (guessing.places own)))
-    (state (advising.Advises (ranking.ranking (guessing.places own) first_come.first_come least_recent.least_recent 512 64))))
+    (state (advising.Advises (ranking.ranking (guessing.places own) first_come.first_come least_recent.least_recent 4294967295 64))))
   (state (spread.Makes_backs dialect back_for))
   (state (contract.Told dialect (prefilling.lacking ground)))
   (state (roomy.Roomy (prefilling.lacking ground)))
@@ -44,7 +46,26 @@ For [`welcoming`](../../../framework/first/welcoming), with one decoding port:
   (state (narrowed.Plain (prefilling.lacking ground)))
   (state (serving.Told dialect (narrowed.narrowed (prefilling.lacking ground))))
   (state (contract.Narrowed (prefilling.lacking ground) (narrowed.narrowed (prefilling.lacking ground))))
-  (bind engine (joint.together serving.Client serving.Handle packing.Channel (welcome.welcome book (front.front dialect)) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (ranked.ranked (narrowed.narrowed (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 512 64)) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
+  (bind engine (joint.together serving.Client serving.Handle packing.Channel (welcome.welcome book (front.front dialect)) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (ranked.ranked (narrowed.narrowed (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 4294967295 64)) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
 ```
 
-Both were assembled on 2026-12-23. Neither has run with a second port or a store.
+Around a back that guesses, the log has to spell out the steps between, and [`now_plain`](../now_plain) supplies one of them. With `guessing`:
+
+```
+(log
+  (state (contract.Told dialect (prefilling.lacking ground)))
+  (state (narrowed.Plain (prefilling.lacking ground)))
+  (state (guessing.Alone (prefilling.lacking ground)))
+  (state (advising.Places (guessing.places (prefilling.lacking ground))))
+  (state (advising.Advises (ranking.ranking (guessing.places (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 4294967295 64)))
+  (state (drafting.Guesses (last_match.last_match 3 4096)))
+  (state (drafting.Counts (fixed_count.fixed_count 4 1)))
+  (state (contract.Always_backs dialect (prefilling.lacking ground) (guessing.guessing (prefilling.lacking ground) (ranking.ranking (guessing.places (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 4294967295 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1))))
+  (state (plain.Plain_backs dialect (prefilling.lacking ground) (guessing.guessing (prefilling.lacking ground) (ranking.ranking (guessing.places (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 4294967295 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1))))
+  (state (plain.Plain_backs dialect ground (prefilling.prefilling ground (by_length.by_length 1024 1) (guessing.guessing (prefilling.lacking ground) (ranking.ranking (guessing.places (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 4294967295 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1)))))
+  (bind engine (joint.together serving.Client serving.Handle packing.Channel (welcome.welcome book (front.front dialect)) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (guessing.guessing (prefilling.lacking ground) (ranking.ranking (guessing.places (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 4294967295 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1))) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
+```
+
+`cut_guessing` goes the same way, with a `(state (feeding.Feeds …))` for each of its two feeds. But it cuts prompts into pieces, and loads a stored prompt piece by piece, so `guessing` suits a prefill port better.
+
+All were assembled on 2026-12-23. None has run with a second port or a store.
