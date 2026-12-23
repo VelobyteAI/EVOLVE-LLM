@@ -48,6 +48,16 @@ To restart without refusing anybody, start the new server as soon as the old one
 
 The server listens on this machine only and sets no time limit for its clients while it serves. 512 clients who send half a request keep everybody else out. If others than yourself are to reach it, put a proxy in front that passes on whole requests only and limits how long a client may take.
 
+nginx passes on whole requests by itself. It needs these lines beside `proxy_pass`:
+
+```nginx
+proxy_http_version 1.1;
+proxy_buffering off;
+proxy_read_timeout 1h;
+```
+
+Without the first, nginx before 1.29.7 speaks HTTP/1.0, and every request gets status 404. Without the second, a stream may arrive in lumps. Without the third, nginx gives up a request that waits a minute for its first token. If `proxy_pass` names an `upstream`, its name must have no underscore, or every chat request gets status 400: the server takes only letters, digits, hyphens and dots in `Host`.
+
 ## 4. Ask
 
 In another shell, with the same `WORK`:
