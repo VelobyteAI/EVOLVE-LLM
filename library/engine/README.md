@@ -19,6 +19,8 @@ EVOLVE packages for [the engine's problem](../../framework/first/problem). Each 
 
 Halves that EVOLVE merged since are not in this table. `candidates 3` lists every engine they make.
 
+A wider contract, with several ports, stores, settings and checked guesses, is stated in [`contract`](contract/README.md). It stands beside this one, and no package here has to change.
+
 ## Add a half
 
 Add a directory `NAME` with a `package.evolve`, an implementation and its proof. A back declares three things:

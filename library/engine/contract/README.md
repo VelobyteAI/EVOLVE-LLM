@@ -1,0 +1,96 @@
+# The contract for an engine's parts
+
+An engine is a front, which talks to clients, and a back, which talks to ports. A **port** computes: it is a callable on this machine or on another one. Both boundaries carry the same thing:
+
+* a **text**, with its **settings**. The answer is a claim about that text under those settings, and the proof is about it.
+* **notes**, which are any words at all. They claim nothing. A receiver may ignore them, so no proof depends on them.
+
+What vLLM and SGLang have parts for is then a policy of a package: which port to ask, what to ask ahead or guess, what to keep where, whom to serve first.
+
+## What to prove
+
+| For | Prove | From |
+| --- | --- | --- |
+| a back | `contract.Always_backs dialect ground back` | `contract.Told dialect ground` |
+| a front | `contract.Always_fronts dialect ground front` | the same |
+| a whole engine | `contract.Always_serves dialect ground engine` | the same |
+
+`halves_serve` joins a front and a back. It is proved.
+
+## What a part is told
+
+[`Ground`](src/lib.rt) replaces `Room`. It holds the model's limits, the longest settings, the number of clients and the ports. Each `Port` says whether it is trusted, how many sequences it has (`seats`), how many tokens it draws, its modes, whether a token may name an answer still to come (`later`), and its stores.
+
+* Every trusted port computes the same model, so a claim from any of them counts. A port that isn't trusted can be a drafter.
+* Port `k` of the list is `Handle` `k`. A port can be lost at any time and doesn't come back. A back may say that nothing can be answered only when every trusted port is lost.
+* A **store** keeps computed texts and gives them back: host memory, a disk, another machine. It has a name, a number of places, and may outlast the process (`lasting`). Two ports that list the same name share the store.
+
+## What a part can ask of a port
+
+A message is `Calls`: a list of `Query`, each an entry as before with two more fields.
+
+| Field | Meaning |
+| --- | --- |
+| `want` | How many answers to read, for the last `want` positions. With guesses fed as input, that checks them all in one call. With `want` and `draw` zero, the port computes the text and tells nothing but that it has. |
+| `settings` | What the answer depends on besides the text: temperature, seed, adapter, grammar. The claim names them. |
+
+After the queries come the notes. [`notes`](../notes/specs/Lib.antt) has two: `copy` moves a computed text between two places, before or after the queries, and `tell` asks for a report. A report is the words that follow the tokens of an answer. Today's reading of an answer already ignores them.
+
+**A kept text is never trusted by its place.** A query that hopes to use one spells out its whole text from an empty start and has it copied to its sequence first. The port compares the tokens, the settings that change the state, and the model with what it finds, reuses the part that agrees and computes the rest. So a place may be reused, overwritten, empty or written by another machine or an earlier run, and no claim becomes false. A port that can't do it now lets the query pass, as today, and may not do so for ever.
+
+A note never changes what a query means. The port ignores a copy into a sequence unless the same message starts that sequence afresh, and nothing is copied over a sequence that another query of the message reads from.
+
+That the bytes in a store are what was put there is part of trusting the port that reads them.
+
+## On the wire
+
+`ticket, mode, answers wanted`, then for each query `sequence, source, keep, count, draw, want` and its tokens. If any query has settings or there are notes, the word 4294967295 follows, then for each query the length of its settings and the settings, then the notes. Without that word the message is today's. A callable that knows neither settings nor notes gets a ground with `settings` zero and no stores.
+
+A question from front to back is a number, a budget and the text, as today. If its first word is 4294967295, then the length of the settings, the settings, the length of the notes, the notes and the text follow.
+
+## Firm and not
+
+| Definition | State |
+| --- | --- |
+| `Always_backs`, `Always_fronts`, `Always_serves`, `halves_serve` | firm |
+| `Calls`, `Query`, the wire above | firm |
+| `letters`: a text with settings and notes | firm |
+| `Trusted`, `Offered`, `Fits_port`, `place` | firm |
+| `Ground`, `Port`, `Told` | firm, but fields may be added. Read the fields you need and never build one. |
+| `Store` | may still change: what else a part should know about a store |
+| `notes`: the words of notes and reports | may still change. No proof depends on them. |
+| How a client asks for settings, priority or a session | not defined yet. It needs a wider `Dialect`; a front has nothing to put there until then. |
+| The meaning of settings | open. To a proof they are words that the model's `next` depends on. |
+
+Not proved yet: that an engine for today's contract meets this one where a single port is trusted, that today's fronts are fronts here, and that a message has only one reading.
+
+## What it opens
+
+Of the 67 host-side mechanisms that need something first, 37 could be written as packages.
+
+| Idea | Mechanisms | Count |
+| --- | --- | --- |
+| Several ports | scheduling ahead, more steps in flight, routing, equal engines, engines for long and short requests, losing engines and taking up spare ones | 6 |
+| Several answers | guesses from earlier text, trees as entries that share a source; with a second port, a draft model beside the large one or on its own machine | 4 |
+| Stores | tiers in host memory, on disk and elsewhere, keeping what the device gives up, loading while waiting or computing, joining loads, recomputing what failed, compression without loss | 8 |
+| Stores shared by ports | prefill and decoding apart (fetched or sent), reading another engine's state, leases, changing roles, short prefills on the decoder | 6 |
+| Settings | sampling, grammars, scores for allowed tokens only, custom scores, watermarks, adapters. The callable carries them out. | 6 |
+| Reports | admission by free memory, telling what is cached and how busy a port is | 2 |
+| Notes on a question | caches apart for each client, sessions, hints on what to keep, priorities, predicted lengths | 5 |
+
+The last five and most of the settings also wait for a wider `Dialect`.
+
+30 stay out:
+
+| Mechanism | Why | What would open it |
+| --- | --- | --- |
+| Reusing text at another position, cutting old turns | They change answers | Nothing, unless named as another model |
+| Rejection sampling, relaxed acceptance | The law doesn't say how often a token comes, or which are good enough | A law about distributions |
+| Compiling grammars, filling masks in parallel, jumping over forced text, limits on thinking | A package can't know what a grammar allows. Filling in parallel also needs threads. | A meaning for grammars in the contract |
+| Log-probabilities, beam search, embeddings and rewards as results, hidden states | An answer is a token | Answers of other kinds |
+| Images, embeddings as prompts, an engine for images | A text is a list of tokens | A symbol that names stored content |
+| Late refusal of a waiting request | The law allows a refusal only when the request arrives | A new case in what a client is promised |
+| Tool-call parsers, several replies, requests in parts | They change the client's format | A wider `Dialect` |
+| Block diffusion | A token depends on later ones | Another law |
+| Nine changes to the host: sleeping, draining, processes, threads, shared memory, snapshots, sleep and wake, new weights, new code | They belong to the connector or the operator | Not a package |
+| Attention and feed-forward apart | Inside the model's computation | Out of scope |
