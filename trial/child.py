@@ -14,7 +14,7 @@ d = b""
 while len(d) < size: d += line.recv(size - len(d))
 MENU = json.dumps({"tag": {"form": "text", "state": "same"}}).encode() if kind == "full" else b""
 reply(0, [1, 0, 1, *([seqs, 65536, len(MENU), *MENU] if MENU else [])])
-kind = {"full": "fresh", "same": "fresh", "twice": "chats"}.get(kind, kind)
+kind = {"full": "fresh", "same": "fresh", "twice": "chats", "even": "guessers", "leave": "mix"}.get(kind, kind)
 LATER, MARK = 1 << 31, 151644
 def h(*x): return zlib.crc32(repr(x).encode())
 def heads(t):
