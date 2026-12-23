@@ -1,0 +1,143 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use expiring::{Asker, Patience};
+
+#[total]
+fn cap_p(n: usize) -> u64
+    ensures { result ≡ specs.cap_p n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn cap_sec(n: u64) -> u64
+    ensures { result ≡ specs.cap_sec n }
+    ensures small { result ≤ 1073741824 }
+{
+    if n < 1073741824 { n } else { 1073741824 }
+}
+
+#[total]
+fn add_cap(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.add_cap a b }
+    ensures small { result ≤ 1073741824 }
+{
+    let ca = cap_sec(a);
+    let cb = cap_sec(b);
+    let s = ca + cb;
+    if s < 1073741824 { s } else { 1073741824 }
+}
+
+#[total]
+fn waited_of(now: u64, since: u64) -> u64
+    ensures { result ≡ specs.waited_of now since }
+{
+    if since < now { now - since } else { 0 }
+}
+
+#[total]
+fn sla_of(short_sec: u64, long_sec: u64, short_cut: usize, prompt: usize) -> u64
+    ensures { result ≡ specs.sla_of short_sec long_sec short_cut prompt }
+{
+    if prompt <= short_cut { short_sec } else { long_sec }
+}
+
+#[total]
+fn queued_tokens(askers: &[Asker]) -> u64
+    ensures { result ≡ specs.queued_tokens 0 askers.now }
+    ensures small { result ≤ 1073741824 }
+{
+    let mut total: u64 = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        if rest[0].free {
+            total = add_cap(total, cap_p(rest[0].prompt));
+        }
+        rest = &rest[1..];
+    }
+    total
+}
+
+#[total]
+fn pick_victim(short_sec: u64, long_sec: u64, short_cut: usize, est_wait: u64, now: u64, askers: &[Asker]) -> Option<usize>
+    requires { est_wait ≤ 1073741824 }
+    ensures { result ≡ specs.pick_victim short_sec long_sec short_cut est_wait now 0 0 0 0 askers.now }
+{
+    let mut best_tier: u64 = 0;
+    let mut best_idx: usize = 0;
+    let mut best_over: u64 = 0;
+    let mut place: usize = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        let a = &rest[0];
+        if a.free {
+            let w = waited_of(now, a.since);
+            let sla = sla_of(short_sec, long_sec, short_cut, a.prompt);
+            let pred = cap_sec(w) + est_wait;
+            let tier: u64 = if sla <= w {
+                2
+            } else if sla < pred {
+                1
+            } else {
+                0
+            };
+            let over: u64 = if sla <= w {
+                w - sla
+            } else if sla < pred {
+                pred - sla
+            } else {
+                0
+            };
+            if tier > 0 && (best_tier < tier || (best_tier == tier && best_over < over)) {
+                best_tier = tier;
+                best_idx = place;
+                best_over = over;
+            }
+        }
+        place += 1;
+        rest = &rest[1..];
+    }
+    if best_tier > 0 { Some(best_idx) } else { None }
+}
+
+#[derive(Drop)]
+struct SlaTierPatience {
+    short_sec: u64,
+    long_sec: u64,
+    short_cut: usize,
+    tps: u64,
+    ghost small: { specs.ShortSec short_sec × specs.LongSec long_sec × specs.TokPerSec tps },
+}
+
+impl<level l> Patience<l> for SlaTierPatience
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.sla_tier_patience it.short_sec it.long_sec it.short_cut it.tps };
+
+    #[total]
+    fn gives_up(&mut self, now: u64, askers: &[Asker]) -> Option<usize> {
+        let qtok = queued_tokens(askers);
+        let est = qtok / self.tps;
+        let est_c = cap_sec(est);
+        pick_victim(self.short_sec, self.long_sec, self.short_cut, est_c, now, askers)
+    }
+}
+
+#[total]
+pub fn sla_tier_patience_open<level l>(ssec: u64, lsec: u64, scut: u64, tps: u64) -> impl Patience<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.ShortSec ssec × specs.LongSec lsec × specs.ShortCut scut × specs.TokPerSec tps }
+    ensures { result-Patience.meaning result ≡ specs.sla_tier_patience ssec lsec scut tps }
+{
+    SlaTierPatience {
+        short_sec: ssec,
+        long_sec: lsec,
+        short_cut: scut as usize,
+        tps,
+    }
+}
