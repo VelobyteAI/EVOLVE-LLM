@@ -10,6 +10,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | --- | --- |
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it. **The worker is built for this one by default.** |
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection |
+| [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers five more kinds of request](#an-engine-that-answers-five-more-kinds-of-request), and its selection |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the workers for `welcoming` (`worker`) and `conversing` (`worker-conversing`) for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
@@ -56,6 +57,22 @@ A prompt that is too long for the model still gets the bare error of today's fro
 * If a port has `later`, the promise holds for a model that answers within the vocabulary. The worker doesn't check that.
 
 Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. So a `temperature` in the menu is always taken, and `always_greedy` changes nothing about it. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. In `bfloat16` even that doesn't always give the same reply, because another batch rounds differently. A value beyond what the callable can use, such as a temperature of 5, is moved to the nearest that it can, without an error. [vLLM's callable](../../callables/vllm/README.md#settings) does so. HTTP is the only veil. So the approved promise, [`Always_direct`](../../library/engine/conversing/specs/Direct.antt), [follows](../../library/engine/hosting/specs/Keeping.antt). It has served a real model through vLLM, with temperatures and seeds too.
+
+## An engine that answers five more kinds of request
+
+[`answering`](answering) asks for [`Always_answers`](../../library/engine/today_first). Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`. What `conversing` accepts gets the same reply here. Of the requests that `conversing` refuses, it answers these:
+
+* `stop` with 2 to 32 texts, each of 1 to 64 bytes
+* `stop` with one text of more than 66 bytes as written, quotes and escapes included, and at most 64 as read
+* `stop` as an empty list with white space in it, which stops nothing
+* `include_reasoning: true`. No reasoning is shown: the reply is the one without the field.
+* `chat_template_kwargs` with `{"enable_thinking": false}`, or an empty object with white space in it
+
+With several stop texts, the reply ends where the first of them begins, and that text isn't part of it. If two overlap in the reply, the one that begins first counts, even if the other is complete before it.
+
+If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Tools are not served, and thinking can't be switched on. Every other refusal is the same as in `conversing`.
+
+The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
 
 ## When the worker stops
 
