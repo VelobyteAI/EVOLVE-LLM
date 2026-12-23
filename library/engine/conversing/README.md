@@ -1,6 +1,6 @@
 # Chat with settings
 
-A [`Side`](../rules) for chat: what a client of this server is promised. `Always_converses dialect book menu ground engine` says that an engine keeps it, for every model and every offer of the ports. No front meets it yet.
+A [`Side`](../rules) for chat: what a client of this server is promised. `Always_converses dialect book menu ground engine` says that an engine keeps it, for every model and every offer of the ports. If a port has `later`, the model must answer below the vocabulary ([`Answers_within`](../contract/README.md#naming-an-answer-still-to-come)). No front meets it yet.
 
 ## Settings
 
