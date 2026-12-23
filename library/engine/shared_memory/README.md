@@ -72,7 +72,7 @@ A message that isn't lawful is promised nothing. Its entries fail.
 
 ## That it can be met
 
-`Witness` proves all premises together for a small case: a dialect, a model that always says the same token, and a port that shares. It does so once with that port alone, and once with a second port that has told nothing. [`pooled`](../pooled/README.md) applies its theorem to both.
+`Witness` proves all premises together for a small case: a dialect, a model that always says the same token, and a port that shares. It does so once with that port alone, and once with a second port that has told nothing. A back proved for this statement answers in both cases (`backs_on_real_ports`).
 
 ## How many sequences to open
 
