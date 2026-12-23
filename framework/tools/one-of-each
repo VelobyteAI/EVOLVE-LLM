@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage='one-of-each PROBLEM PLACE OUT [PART]     DEPTH=4 CLOCK=60 LOG=FILE'
+[ $# -ge 3 ] || { echo "$usage" >&2; exit 2; }
+root=$(cd "$(dirname "$0")/../.." && pwd)
+problem=$(realpath "$1") place=$2 out=$3 part=${4:-.}
+begun=()
+[ -z "${LOG:-}" ] || begun=(-l "$(realpath "$LOG")")
+mkdir -p "$out"
+
+ask() {
+    timeout -k 5 "$1" "$root/evolve/evolve" ask -p "$problem" "${begun[@]}" "${@:2}"
+}
+
+heads() {
+    awk -v name=" $place)" '/^  \(place / { on = index($0, name) } on && /^    \((fit|values) /' |
+        sed -E 's/^    \(fit \([a-z_0-9]+ \(?([a-z_0-9]+\.).*/\1/; t; /^    \(fit /d; s/^    \(values (.*[^)])\)*$/\1/; :a; s/\(([^() ]+)[^()]*\)?/\1/; ta' |
+        grep -oE '[a-z_0-9]+\.' | tr -d . | awk '!seen[$0]++' | grep -E "$part"
+}
+
+first_log() {
+    tr -s '\n ' ' ' < "$1" | awk '{ i = index($0, "(log "); if (!i) exit 1
+        for (k = i; k <= length($0); k++) { c = substr($0, k, 1); d += (c == "(") - (c == ")"); if (!d) break }
+        print substr($0, i, k - i + 1) }'
+}
+
+export EVOLVE_SDK_DIR=$(realpath "${RATTLE_SDK:?}") EVOLVE_HOST=$root
+parts=$(ask 300 parts "${DEPTH:-4}")
+said=$(mktemp)
+trap 'rm -f "$said"' EXIT
+for kind in $(heads <<< "$parts"); do
+    for budget in 1 64; do
+        status=0
+        ask "${CLOCK:-60}" --budget "$budget" resting "$kind" "${DEPTH:-4}" > "$said" 2>&1 || status=$?
+        if first_log "$said" > "$out/$kind"; then echo "$kind: $out/$kind"; continue 2; fi
+        rm "$out/$kind"
+        [ "$status" -eq 0 ] && grep -q '(stopped goals)' "$said" || break
+    done
+    case "$status" in
+        0) echo "$kind: nothing found $(grep -oE '\(stopped [a-z]+\)' "$said" | tr '\n' ' ')" ;;
+        124 | 137) echo "$kind: nothing found in ${CLOCK:-60} seconds" ;;
+        *) echo "$kind: $(head -c 300 "$said")" ;;
+    esac
+done
