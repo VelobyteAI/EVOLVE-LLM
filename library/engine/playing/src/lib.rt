@@ -54,3 +54,137 @@ fn clamp(word: u64) -> u32
 {
     if word < 4294967295 { word as u32 } else { u32::MAX }
 }
+
+#[total]
+fn remove<L: Drop>(guests: Vec<Guest<L>>, id: u64) -> (Option<State<L>>, Vec<Guest<L>>)
+    ensures { result ≡ specs.pulled id guests }
+{
+    let mut kept = Vec::new();
+    let mut found = None;
+    let mut open = true;
+    for guest in guests {
+        let Guest { id: own, state } = guest;
+        if open && own == id {
+            found = Some(state);
+            open = false;
+        } else {
+            kept.push(Guest { id: own, state });
+        }
+    }
+    (found, kept)
+}
+
+#[total]
+fn tell<level l, L: Drop, P: Plays<l, L>>(play: &P, line: L, words: &[u64]) -> (Option<L>, Vec<u8>)
+where
+    l >= 1,
+    logic l
+    requires { P-Plays.sound play.now line }
+    ensures { (specs.seen_if P-Plays.view result.0, result.1) ≡ specs.tells (specs.played (P-Plays.script play.now)) (P-Plays.view line) words.now }
+    ensures kept { specs.Sound_if (P-Plays.sound play.now) result.0 }
+{
+    let mut now = line;
+    let mut out = Vec::new();
+    let mut rest = words;
+    while !rest.is_empty() {
+        let (next, mut part) = play.next(now, clamp(rest[0]));
+        out.append(&mut part);
+        match next {
+            None => return (None, out),
+            Some(line) => now = line,
+        }
+        rest = &rest[1..];
+    }
+    (Some(now), out)
+}
+
+#[total]
+fn shut(acts: &mut Vec<Act<Port>>, id: u64, part: Vec<u8>)
+    ensures { acts.new ≡ acts.old ++ specs.shut id part }
+{
+    acts.push(Act::Say(Either::Left(id), part));
+    acts.push(Act::Finish(Either::Left(id)));
+}
+
+#[total]
+fn ask(acts: &mut Vec<Act<Port>>, words: &[u64])
+    ensures { acts.new ≡ acts.old ++ [ specs.to_back words.now ] }
+{
+    acts.push(Act::Say(Either::Right(()), pack(words)));
+}
+
+#[total]
+fn question(id: u64, mut words: Vec<u64>) -> Vec<u64>
+    ensures { result ≡ id ∷ words }
+{
+    let mut all = Vec::new();
+    all.push(id);
+    all.append(&mut words);
+    all
+}
+
+#[total]
+fn weigh<level l, L: Drop, P: Plays<l, L>>(play: &mut P, now: u64, gone: bool, guests: &mut Vec<Guest<L>>, id: u64, raw: Vec<u8>, need: usize) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.All_sound (P-Plays.script play.old) (P-Plays.sound play.old) guests.old × specs.Waiting (P-Plays.script play.old) id raw need }
+    ensures {
+        (specs.room_of P-Plays.view guests.new now gone, result) ≡
+            specs.weighed (specs.played (P-Plays.script play.old)) P-Plays.write id raw (specs.room_of P-Plays.view guests.old now gone) (specs.seats P-Plays.view guests.old)
+    }
+    ensures steady { P-Plays.script play.new ≡ P-Plays.script play.old }
+    ensures sound { specs.All_sound (P-Plays.script play.new) (P-Plays.sound play.new) guests.new }
+{
+    let mut acts = Vec::new();
+    if raw.len() < need {
+        guests.push(Guest { id, state: State::Reading(raw, need) });
+        return acts;
+    }
+    match play.hear(id, now, &raw) {
+        Opening::Waits(more) => guests.push(Guest { id, state: State::Reading(raw, more) }),
+        Opening::Ends(wire) => shut(&mut acts, id, wire),
+        Opening::Asks(words, line) => {
+            if gone {
+                shut(&mut acts, id, play.lost(line));
+            } else {
+                ask(&mut acts, &question(id, words));
+                guests.push(Guest { id, state: State::Going(line) });
+            }
+        }
+    }
+    acts
+}
+
+#[total]
+fn answer<level l, L: Drop, P: Plays<l, L>>(play: &P, guests: &mut Vec<Guest<L>>, id: u64, line: L, words: &[u64]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests.old × P-Plays.sound play.now line }
+    ensures {
+        (now : ℕ) → (gone : Bool) → (specs.room_of P-Plays.view guests.new now gone, result) ≡
+            specs.spoken_to (specs.played (P-Plays.script play.now)) P-Plays.write id words.now (specs.room_of P-Plays.view guests.old now gone)
+                (Some (specs.stage_of P-Plays.view (types.State.Going line)), specs.seats P-Plays.view guests.old)
+    }
+    ensures sound { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests.new }
+{
+    let mut acts = Vec::new();
+    if words.is_empty() {
+        shut(&mut acts, id, play.lost(line));
+        return acts;
+    }
+    match tell(play, line, words) {
+        (None, part) => {
+            shut(&mut acts, id, part);
+            ask(&mut acts, &[id]);
+        }
+        (Some(line), part) => {
+            if !part.is_empty() {
+                acts.push(Act::Say(Either::Left(id), part));
+            }
+            guests.push(Guest { id, state: State::Going(line) });
+        }
+    }
+    acts
+}
