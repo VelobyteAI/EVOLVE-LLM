@@ -1,0 +1,480 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+#[derive(Drop)]
+pub enum Refusal {
+    Malformed,
+    Number,
+    Repeated,
+    Deep,
+}
+
+#[derive(Drop)]
+struct Cursor<'a> {
+    rest: &'a [u8],
+}
+
+#[total]
+pub fn tojson(text: &[u8], room: u8) -> Result<Vec<u8>, Refusal>
+    ensures { result ≡ specs.tojson room text.now }
+{
+    let mut cursor = Cursor { rest: text };
+    cursor.skip_ws();
+    let mut out = Vec::new();
+    if let Err(refusal) = cursor.value(&mut out, room) { return Err(refusal); }
+    cursor.skip_ws();
+    if cursor.rest.is_empty() { Ok(out) } else { Err(Refusal::Malformed) }
+}
+
+#[total]
+fn starts(b: u8) -> bool
+    ensures { result ≡ specs.starts b }
+{
+    b == b'-' || (b >= b'0' && b <= b'9')
+}
+
+#[total]
+fn run(text: &[u8]) -> usize
+    ensures { result ≡ specs.run text.now }
+    ensures size { result ≤ length text.now }
+{
+    let mut n = 0usize;
+    let mut rest = text;
+    while !rest.is_empty() {
+        if !matches!(rest[0], b'0'..=b'9' | b'-' | b'.' | b'+' | b'e' | b'E') { return n; }
+        n += 1;
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
+fn point(text: &[u8]) -> usize
+    ensures { result ≡ specs.point text.now }
+    ensures size { result ≤ length text.now }
+{
+    let mut n = 0usize;
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest[0] == b'.' { return n; }
+        n += 1;
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
+fn digits(text: &[u8]) -> bool
+    ensures { result ≡ specs.digits text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest[0] < b'0' || rest[0] > b'9' { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn whole(a: &[u8]) -> bool
+    ensures { result ≡ specs.whole a.now }
+{
+    digits(a) && (a == b"0" || (a.len() > 0 && !a.starts_with(b"0")))
+}
+
+#[total]
+fn decimal(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.decimal a.now b.now }
+{
+    if !whole(a) || !digits(b) || a.len() > 15 || b.len() > 15 { return false; }
+    if a.len() + b.len() > 15 { return false; }
+    if b == b"0" { return true; }
+    if b.is_empty() { return false; }
+    if &b[b.len() - 1..] == b"0" { return false; }
+    !(a == b"0" && b.starts_with(b"0000"))
+}
+
+#[total]
+fn unsigned(minus: bool, a: &[u8]) -> bool
+    ensures { result ≡ specs.unsigned minus a.now }
+{
+    let n = point(a);
+    if n == a.len() { return whole(a) && !(minus && a == b"0"); }
+    decimal(&a[..n], &a[n + 1..])
+}
+
+#[total]
+fn kept(text: &[u8]) -> bool
+    ensures { result ≡ specs.kept text.now }
+{
+    if text.is_empty() { return false; }
+    if text[0] == b'-' { unsigned(true, &text[1..]) } else { unsigned(false, text) }
+}
+
+#[total]
+fn hex(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ specs.hex n }
+{
+    if n < 10 { b'0' + n } else { 87 + n }
+}
+
+#[total]
+fn push_letter(out: &mut Vec<u8>, b: u8)
+    ensures { out.new ≡ out.old ++ specs.letter b }
+{
+    match b {
+        b'"' => out.extend_from_bytes(b"\\\""),
+        b'\\' => out.extend_from_bytes(b"\\\\"),
+        0x08 => out.extend_from_bytes(b"\\b"),
+        0x0C => out.extend_from_bytes(b"\\f"),
+        b'\n' => out.extend_from_bytes(b"\\n"),
+        b'\r' => out.extend_from_bytes(b"\\r"),
+        b'\t' => out.extend_from_bytes(b"\\t"),
+        0x00..=0x1F => {
+            out.extend_from_bytes(b"\\u00");
+            out.push(hex(b / 16));
+            out.push(hex(b % 16));
+        }
+        _ => out.push(b),
+    }
+}
+
+#[total]
+fn push_quoted(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ specs.quote text.now }
+{
+    out.push(b'"');
+    let mut rest = text;
+    while !rest.is_empty() {
+        push_letter(out, rest[0]);
+        rest = &rest[1..];
+    }
+    out.push(b'"');
+}
+
+#[total]
+fn readable(text: &[u8]) -> bool
+    ensures { result ≡ specs.is_utf8 text.now }
+{
+    std::str::from_utf8(text).is_ok()
+}
+
+#[total]
+fn within(key: &[u8], seen: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.within key.now seen.now }
+{
+    let mut rest = seen;
+    while !rest.is_empty() {
+        if rest[0].as_slice() == key { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn decode_hex_nibble(b: u8) -> Option<u32>
+    ensures { result ≡ specs.hex_nibble b }
+    ensures size { elim result [ Some d ↦ d < 16 | None ↦ ⊤ ] }
+{
+    if b >= b'0' && b <= b'9' {
+        Some((b - b'0') as u32)
+    } else if b >= b'a' && b <= b'f' {
+        Some((b - b'a' + 10) as u32)
+    } else if b >= b'A' && b <= b'F' {
+        Some((b - b'A' + 10) as u32)
+    } else {
+        None
+    }
+}
+
+#[total]
+fn decode_simple_escape(b: u8) -> Option<char>
+    ensures { result ≡ specs.simple_escape b }
+{
+    match b {
+        b'"' => Some('"'),
+        b'\\' => Some('\\'),
+        b'/' => Some('/'),
+        b'b' => Some('\x08'),
+        b'f' => Some('\x0C'),
+        b'n' => Some('\n'),
+        b'r' => Some('\r'),
+        b't' => Some('\t'),
+        _ => None,
+    }
+}
+
+#[total]
+fn to_scalar(cp: u32) -> Option<char>
+    requires { specs.IsScalar cp }
+    ensures { result ≡ Some cp }
+{
+    char::from_u32(cp)
+}
+
+impl<'a> Cursor<'a> {
+    #[total]
+    fn peek(&self) -> Option<u8>
+        ensures { elim result [ Some b ↦ self.now.rest.now ≡ b ∷ drop 1 self.now.rest.now | None ↦ self.now.rest.now ≡ [] ] }
+    {
+        if self.rest.is_empty() { None } else { Some(self.rest[0]) }
+    }
+
+    #[total]
+    fn next(&mut self) -> Option<u8>
+        ensures { elim result [ Some b ↦ self.old.rest.now ≡ b ∷ self.new.rest.now | None ↦ self.old.rest.now ≡ [] ] }
+    {
+        if self.rest.is_empty() { return None; }
+        let b = self.rest[0];
+        self.rest = &self.rest[1..];
+        Some(b)
+    }
+
+    #[total]
+    fn expect_byte(&mut self, b: u8) -> Option<()>
+        ensures { specs.Parsed (specs.expected b self.old.rest.now) self.new.rest.now result }
+    {
+        if self.next()? == b { Some(()) } else { None }
+    }
+
+    #[total]
+    fn expect_bytes(&mut self, word: &[u8]) -> Option<()>
+        ensures { specs.Parsed (specs.literal word.now self.old.rest.now) self.new.rest.now result }
+        ensures size { elim result [ Some _ ↦ length self.new.rest.now ≤ length self.old.rest.now | None ↦ ⊤ ] }
+    {
+        if !self.rest.starts_with(word) { return None; }
+        self.rest = &self.rest[word.len()..];
+        Some(())
+    }
+
+    #[total]
+    fn skip_ws(&mut self)
+        ensures { self.new.rest.now ≡ specs.skip self.old.rest.now }
+    {
+        while !self.rest.is_empty() {
+            if !matches!(self.rest[0], b' ' | b'\t' | b'\n' | b'\r') { break; }
+            self.rest = &self.rest[1..];
+        }
+    }
+
+    #[total]
+    fn parse_hex_nibble(&mut self) -> Option<u32>
+        ensures { specs.Parsed (specs.nibble self.old.rest.now) self.new.rest.now result }
+        ensures bound { elim result [ Some d ↦ d < 16 | None ↦ ⊤ ] }
+    {
+        let b = self.next()?;
+        decode_hex_nibble(b)
+    }
+
+    #[total]
+    fn parse_hex4(&mut self) -> Option<u32>
+        ensures { specs.Parsed (specs.hex4 self.old.rest.now) self.new.rest.now result }
+        ensures bound { elim result [ Some d ↦ d < 65536 | None ↦ ⊤ ] }
+    {
+        let d0 = self.parse_hex_nibble()?;
+        let d1 = self.parse_hex_nibble()?;
+        let d2 = self.parse_hex_nibble()?;
+        let d3 = self.parse_hex_nibble()?;
+        Some(d0 * 4096 + d1 * 256 + d2 * 16 + d3)
+    }
+
+    #[total]
+    fn parse_unicode(&mut self) -> Option<char>
+        ensures { specs.Parsed (specs.unicode self.old.rest.now) self.new.rest.now result }
+    {
+        let u1 = self.parse_hex4()?;
+        if u1 >= 0xDC00 && u1 <= 0xDFFF {
+            return None;
+        }
+        if u1 >= 0xD800 && u1 <= 0xDBFF {
+            self.expect_bytes(b"\\u")?;
+            let u2 = self.parse_hex4()?;
+            if u2 < 0xDC00 || u2 > 0xDFFF {
+                return None;
+            }
+            to_scalar(0x10000 + (u1 - 0xD800) * 1024 + (u2 - 0xDC00))
+        } else {
+            to_scalar(u1)
+        }
+    }
+
+    #[total]
+    fn parse_escape(&mut self) -> Option<char>
+        ensures { specs.Parsed (specs.escape self.old.rest.now) self.new.rest.now result }
+    {
+        let b = self.next()?;
+        if b == b'u' {
+            self.parse_unicode()
+        } else {
+            decode_simple_escape(b)
+        }
+    }
+
+    #[total]
+    fn string(&mut self) -> Option<Vec<u8>>
+        ensures { specs.Parsed (specs.string self.old.rest.now) self.new.rest.now result }
+    {
+        self.expect_byte(b'"')?;
+        let mut fuel = self.rest.len();
+        let mut out = Vec::new();
+        while fuel > 0 {
+            fuel -= 1;
+            let b = self.next()?;
+            if b == b'"' { return if readable(&out) { Some(out) } else { None }; }
+            if b < 0x20 { return None; }
+            if b == b'\\' {
+                let c = self.parse_escape()?;
+                out.extend_from_bytes(c.encode_utf8(&mut [0; 4]).as_bytes());
+            } else {
+                out.push(b);
+            }
+        }
+        None
+    }
+
+    #[total]
+    fn key(&mut self) -> Option<Vec<u8>>
+        ensures { specs.Parsed (specs.key self.old.rest.now) self.new.rest.now result }
+    {
+        let key = self.string()?;
+        self.skip_ws();
+        self.expect_byte(b':')?;
+        self.skip_ws();
+        Some(key)
+    }
+
+    #[total]
+    fn after(&mut self, close: u8) -> Option<bool>
+        ensures { specs.Parsed (specs.after close self.old.rest.now) self.new.rest.now result }
+    {
+        self.skip_ws();
+        let b = self.next()?;
+        if b == close { return Some(true); }
+        if b != b',' { return None; }
+        self.skip_ws();
+        Some(false)
+    }
+
+    #[total]
+    fn shut(&mut self, close: u8) -> bool
+        ensures { specs.shut close self.old.rest.now ≡ (result, self.new.rest.now) }
+    {
+        if self.rest.is_empty() { return false; }
+        if self.rest[0] != close { return false; }
+        self.rest = &self.rest[1..];
+        true
+    }
+
+    #[total]
+    fn number(&mut self, out: &mut Vec<u8>) -> Result<(), Refusal>
+        ensures { specs.Wrote (specs.number out.old self.old.rest.now) out.new self.new.rest.now result }
+    {
+        let n = run(self.rest);
+        if !kept(&self.rest[..n]) { return Err(Refusal::Number); }
+        out.extend_from_bytes(&self.rest[..n]);
+        self.rest = &self.rest[n..];
+        Ok(())
+    }
+
+    #[total]
+    fn word(&mut self, out: &mut Vec<u8>, word: &[u8]) -> Result<(), Refusal>
+        ensures { specs.Wrote (specs.word word.now out.old self.old.rest.now) out.new self.new.rest.now result }
+    {
+        match self.expect_bytes(word) {
+            None => Err(Refusal::Malformed),
+            Some(_) => {
+                out.extend_from_bytes(word);
+                Ok(())
+            }
+        }
+    }
+
+    #[total]
+    fn quoted(&mut self, out: &mut Vec<u8>) -> Result<(), Refusal>
+        ensures { specs.Wrote (specs.string_out out.old (specs.string self.old.rest.now)) out.new self.new.rest.now result }
+    {
+        match self.string() {
+            None => Err(Refusal::Malformed),
+            Some(text) => {
+                push_quoted(out, &text);
+                Ok(())
+            }
+        }
+    }
+
+    #[total]
+    fn value(&mut self, out: &mut Vec<u8>, room: u8) -> Result<(), Refusal>
+        ensures { specs.Wrote (specs.write room out.old self.old.rest.now) out.new self.new.rest.now result }
+    {
+        let Some(b) = self.peek() else { return Err(Refusal::Malformed); };
+        if b == b'"' { return self.quoted(out); }
+        if b == b'[' || b == b'{' {
+            if room == 0 { return Err(Refusal::Deep); }
+            self.next();
+            self.skip_ws();
+            return if b == b'[' { self.list(out, room - 1) } else { self.object(out, room - 1) };
+        }
+        if starts(b) { return self.number(out); }
+        if b == b't' { return self.word(out, b"true"); }
+        if b == b'f' { return self.word(out, b"false"); }
+        if b == b'n' { return self.word(out, b"null"); }
+        Err(Refusal::Malformed)
+    }
+
+    #[total]
+    fn list(&mut self, out: &mut Vec<u8>, room: u8) -> Result<(), Refusal>
+        ensures { specs.Wrote (specs.listed (specs.write room) out.old self.old.rest.now) out.new self.new.rest.now result }
+    {
+        out.push(b'[');
+        if self.shut(b']') {
+            out.push(b']');
+            return Ok(());
+        }
+        let mut fuel = self.rest.len();
+        while fuel > 0 {
+            fuel -= 1;
+            if let Err(refusal) = self.value(out, room) { return Err(refusal); }
+            match self.after(b']') {
+                None => return Err(Refusal::Malformed),
+                Some(true) => {
+                    out.push(b']');
+                    return Ok(());
+                }
+                Some(false) => out.extend_from_bytes(b", "),
+            }
+        }
+        Err(Refusal::Malformed)
+    }
+
+    #[total]
+    fn object(&mut self, out: &mut Vec<u8>, room: u8) -> Result<(), Refusal>
+        ensures { specs.Wrote (specs.mapped_out (specs.write room) out.old self.old.rest.now) out.new self.new.rest.now result }
+    {
+        out.push(b'{');
+        if self.shut(b'}') {
+            out.push(b'}');
+            return Ok(());
+        }
+        let mut fuel = self.rest.len();
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        while fuel > 0 {
+            fuel -= 1;
+            let Some(key) = self.key() else { return Err(Refusal::Malformed); };
+            if within(&key, &seen) { return Err(Refusal::Repeated); }
+            push_quoted(out, &key);
+            out.extend_from_bytes(b": ");
+            seen.push(key);
+            if let Err(refusal) = self.value(out, room) { return Err(refusal); }
+            match self.after(b'}') {
+                None => return Err(Refusal::Malformed),
+                Some(true) => {
+                    out.push(b'}');
+                    return Ok(());
+                }
+                Some(false) => out.extend_from_bytes(b", "),
+            }
+        }
+        Err(Refusal::Malformed)
+    }
+}
