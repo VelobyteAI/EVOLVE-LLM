@@ -7,6 +7,7 @@ pub enum Refusal {
     Number,
     Repeated,
     Deep,
+    Crowded,
 }
 
 #[derive(Drop)]
@@ -15,15 +16,26 @@ struct Cursor<'a> {
 }
 
 #[total]
-pub fn tojson(text: &[u8], room: u8) -> Result<Vec<u8>, Refusal>
-    ensures { result ≡ specs.tojson room text.now }
+pub fn tojson(text: &[u8], room: u8, most: u16) -> Result<Vec<u8>, Refusal>
+    ensures { result ≡ specs.tojson most room text.now }
 {
     let mut cursor = Cursor { rest: text };
     cursor.skip_ws();
     let mut out = Vec::new();
-    if let Err(refusal) = cursor.value(&mut out, room) { return Err(refusal); }
+    if let Err(refusal) = cursor.value(&mut out, room, most) { return Err(refusal); }
     cursor.skip_ws();
     if cursor.rest.is_empty() { Ok(out) } else { Err(Refusal::Malformed) }
+}
+
+#[total]
+pub fn tojson_at(text: &[u8], room: u8, most: u16) -> Result<(Vec<u8>, usize), Refusal>
+    ensures { result ≡ specs.tojson_at most room text.now }
+{
+    let mut cursor = Cursor { rest: text };
+    cursor.skip_ws();
+    let mut out = Vec::new();
+    if let Err(refusal) = cursor.value(&mut out, room, most) { return Err(refusal); }
+    Ok((out, text.len().saturating_sub(cursor.rest.len())))
 }
 
 #[total]
@@ -407,8 +419,8 @@ impl<'a> Cursor<'a> {
     }
 
     #[total]
-    fn value(&mut self, out: &mut Vec<u8>, room: u8) -> Result<(), Refusal>
-        ensures { specs.Wrote (specs.write room out.old self.old.rest.now) out.new self.new.rest.now result }
+    fn value(&mut self, out: &mut Vec<u8>, room: u8, most: u16) -> Result<(), Refusal>
+        ensures { specs.Wrote (specs.write most room out.old self.old.rest.now) out.new self.new.rest.now result }
     {
         let Some(b) = self.peek() else { return Err(Refusal::Malformed); };
         if b == b'"' { return self.quoted(out); }
@@ -416,7 +428,7 @@ impl<'a> Cursor<'a> {
             if room == 0 { return Err(Refusal::Deep); }
             self.next();
             self.skip_ws();
-            return if b == b'[' { self.list(out, room - 1) } else { self.object(out, room - 1) };
+            return if b == b'[' { self.list(out, room - 1, most) } else { self.object(out, room - 1, most) };
         }
         if starts(b) { return self.number(out); }
         if b == b't' { return self.word(out, b"true"); }
@@ -426,8 +438,8 @@ impl<'a> Cursor<'a> {
     }
 
     #[total]
-    fn list(&mut self, out: &mut Vec<u8>, room: u8) -> Result<(), Refusal>
-        ensures { specs.Wrote (specs.listed (specs.write room) out.old self.old.rest.now) out.new self.new.rest.now result }
+    fn list(&mut self, out: &mut Vec<u8>, room: u8, most: u16) -> Result<(), Refusal>
+        ensures { specs.Wrote (specs.listed (specs.write most room) out.old self.old.rest.now) out.new self.new.rest.now result }
     {
         out.push(b'[');
         if self.shut(b']') {
@@ -437,7 +449,7 @@ impl<'a> Cursor<'a> {
         let mut fuel = self.rest.len();
         while fuel > 0 {
             fuel -= 1;
-            if let Err(refusal) = self.value(out, room) { return Err(refusal); }
+            if let Err(refusal) = self.value(out, room, most) { return Err(refusal); }
             match self.after(b']') {
                 None => return Err(Refusal::Malformed),
                 Some(true) => {
@@ -451,8 +463,8 @@ impl<'a> Cursor<'a> {
     }
 
     #[total]
-    fn object(&mut self, out: &mut Vec<u8>, room: u8) -> Result<(), Refusal>
-        ensures { specs.Wrote (specs.mapped_out (specs.write room) out.old self.old.rest.now) out.new self.new.rest.now result }
+    fn object(&mut self, out: &mut Vec<u8>, room: u8, most: u16) -> Result<(), Refusal>
+        ensures { specs.Wrote (specs.mapped_out most (specs.write most room) out.old self.old.rest.now) out.new self.new.rest.now result }
     {
         out.push(b'{');
         if self.shut(b'}') {
@@ -464,11 +476,12 @@ impl<'a> Cursor<'a> {
         while fuel > 0 {
             fuel -= 1;
             let Some(key) = self.key() else { return Err(Refusal::Malformed); };
+            if seen.len() >= most as usize { return Err(Refusal::Crowded); }
             if within(&key, &seen) { return Err(Refusal::Repeated); }
             push_quoted(out, &key);
             out.extend_from_bytes(b": ");
             seen.push(key);
-            if let Err(refusal) = self.value(out, room) { return Err(refusal); }
+            if let Err(refusal) = self.value(out, room, most) { return Err(refusal); }
             match self.after(b'}') {
                 None => return Err(Refusal::Malformed),
                 Some(true) => {
