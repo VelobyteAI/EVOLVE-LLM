@@ -1,0 +1,232 @@
+use crate::pieces::{Piece, copied, pieces};
+
+#[derive(Drop)]
+pub struct Book {
+    pub model: Vec<u8>,
+    pub most: u32,
+    pub request: u32,
+    pub greedy: bool,
+}
+
+#[derive(Drop)]
+pub enum Field {
+    Skip,
+    Refuse,
+    Stranger,
+    Write(Vec<u8>),
+}
+
+#[derive(Drop)]
+pub enum Order {
+    Bad,
+    Refused(Vec<u8>),
+    Stranger,
+    Plain(Vec<u8>),
+}
+
+#[total]
+fn nothing(v: &[u8]) -> bool
+    ensures { result ≡ specs.nothing v.now }
+{
+    v == b"null" || v == b"false" || v == b"0" || v == b"0.0" || v == b"\"\"" || v == b"[]" || v == b"{}"
+}
+
+#[total]
+fn harmless(k: &[u8]) -> bool
+    ensures { result ≡ specs.harmless k.now }
+{
+    k == b"\"top_p\"" || k == b"\"top_k\"" || k == b"\"min_p\"" || k == b"\"seed\"" || k == b"\"user\"" || k == b"\"metadata\""
+        || k == b"\"store\"" || k == b"\"service_tier\"" || k == b"\"safety_identifier\"" || k == b"\"prompt_cache_key\""
+        || k == b"\"parallel_tool_calls\"" || k == b"\"tool_choice\""
+}
+
+#[total]
+fn quotes(v: &[u8]) -> bool
+    ensures { result ≡ specs.quotes v.now }
+{
+    v.len() > 1 && v[0] == b'"' && v[v.len() - 1] == b'"'
+}
+
+#[total]
+fn joined(a: &[u8], b: &[u8]) -> Vec<u8>
+    ensures { result ≡ a.now ++ b.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(a);
+    out.extend_from_bytes(b);
+    out
+}
+
+#[total]
+fn amount(v: &[u8], most: u32) -> bool
+    ensures { result ≡ specs.amount most v.now }
+{
+    if v.is_empty() { return false; }
+    let mut rest = v;
+    let mut n = 0u64;
+    while !rest.is_empty() {
+        let b = rest[0];
+        if b < b'0' || b > b'9' { return false; }
+        n = n * 10 + (b - b'0') as u64;
+        if n == 0 || n > most as u64 { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn part(v: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.part v.now }
+{
+    let all = pieces(true, v)?;
+    let mut typed = false;
+    let mut text = Vec::new();
+    for piece in all {
+        let Piece { name, value } = piece;
+        if name.as_slice() == b"\"type\"" {
+            if value.as_slice() != b"\"text\"" { return None; }
+            typed = true;
+        } else if name.as_slice() == b"\"text\"" {
+            if !quotes(&value) { return None; }
+            text = value;
+        } else if !nothing(&value) {
+            return None;
+        }
+    }
+    if typed && text.len() > 1 { Some(copied(&text[1..text.len() - 1])) } else { None }
+}
+
+#[total]
+fn content(v: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.content v.now }
+{
+    if quotes(v) { return Some(copied(v)); }
+    let mut out = Vec::new();
+    out.push(b'"');
+    for piece in pieces(false, v)? {
+        let text = part(&piece.value)?;
+        out.extend_from_bytes(&text);
+    }
+    out.push(b'"');
+    Some(out)
+}
+
+#[total]
+fn role(v: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.role v.now }
+{
+    if v == b"\"system\"" || v == b"\"user\"" || v == b"\"assistant\"" { return Some(copied(v)); }
+    if v == b"\"developer\"" { return Some(copied(b"\"system\"")); }
+    None
+}
+
+#[total]
+fn message(v: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.message v.now }
+{
+    let mut who = Vec::new();
+    let mut said = Vec::new();
+    for piece in pieces(true, v)? {
+        let Piece { name, value } = piece;
+        if name.as_slice() == b"\"role\"" {
+            who = role(&value)?;
+        } else if name.as_slice() == b"\"content\"" {
+            said = content(&value)?;
+        } else if !nothing(&value) {
+            return None;
+        }
+    }
+    if who.is_empty() || said.is_empty() { return None; }
+    let mut out = copied(b"{\"role\":");
+    out.extend_from_bytes(&who);
+    out.extend_from_bytes(b",\"content\":");
+    out.extend_from_bytes(&said);
+    out.push(b'}');
+    Some(out)
+}
+
+#[total]
+fn messages(v: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.messages v.now }
+{
+    let mut out = Vec::new();
+    for piece in pieces(false, v)? {
+        let one = message(&piece.value)?;
+        if !out.is_empty() { out.push(b','); }
+        out.extend_from_bytes(&one);
+    }
+    let mut all = copied(b"\"messages\":[");
+    all.extend_from_bytes(&out);
+    all.push(b']');
+    Some(all)
+}
+
+#[total]
+fn stop(v: &[u8]) -> Field
+    ensures { result ≡ specs.stop v.now }
+{
+    if quotes(v) {
+        return if v.len() <= 66 { Field::Write(joined(b"\"stop\":", v)) } else { Field::Refuse };
+    }
+    let Some(all) = pieces(false, v) else { return Field::Refuse; };
+    if all.len() != 1 { return Field::Refuse; }
+    let one = &all[0].value;
+    if quotes(one) && one.len() <= 66 { Field::Write(joined(b"\"stop\":", one)) } else { Field::Refuse }
+}
+
+#[total]
+fn when(good: bool) -> Field
+    ensures { result ≡ specs.when good }
+{
+    if good { Field::Skip } else { Field::Refuse }
+}
+
+#[total]
+fn field(book: &Book, k: &[u8], v: &[u8]) -> Field
+    ensures { result ≡ specs.field book.now k.now v.now }
+{
+    if k == b"\"model\"" { return if v == book.model.as_slice() { Field::Skip } else { Field::Stranger }; }
+    if k == b"\"messages\"" {
+        return match messages(v) {
+            Some(all) => Field::Write(all),
+            None => Field::Refuse,
+        };
+    }
+    if k == b"\"max_tokens\"" || k == b"\"max_completion_tokens\"" {
+        if v == b"null" { return Field::Skip; }
+        return if amount(v, book.most) { Field::Write(joined(b"\"max_tokens\":", v)) } else { Field::Refuse };
+    }
+    if nothing(v) { return Field::Skip; }
+    if k == b"\"stream\"" { return if v == b"true" { Field::Write(copied(b"\"stream\":true")) } else { Field::Refuse }; }
+    if k == b"\"stop\"" { return stop(v); }
+    if k == b"\"temperature\"" { return when(book.greedy); }
+    if k == b"\"n\"" || k == b"\"repetition_penalty\"" { return when(v == b"1" || v == b"1.0"); }
+    if k == b"\"response_format\"" { return when(v == b"{\"type\":\"text\"}" || v == b"{\"type\": \"text\"}"); }
+    when(harmless(k))
+}
+
+#[total]
+pub fn order(book: &Book, body: &[u8]) -> Order
+    ensures { result ≡ specs.order book.now body.now }
+{
+    let Some(all) = pieces(true, body) else { return Order::Bad; };
+    let mut out = joined(b"{\"model\":", &book.model);
+    let mut spoken = false;
+    for piece in all {
+        let Piece { name, value } = piece;
+        if !quotes(&name) { return Order::Bad; }
+        match field(book, &name, &value) {
+            Field::Skip => {}
+            Field::Refuse => return Order::Refused(name),
+            Field::Stranger => return Order::Stranger,
+            Field::Write(part) => {
+                if name.as_slice() == b"\"messages\"" { spoken = true; }
+                out.push(b',');
+                out.extend_from_bytes(&part);
+            }
+        }
+    }
+    if !spoken { return Order::Refused(copied(b"\"messages\"")); }
+    out.push(b'}');
+    Order::Plain(out)
+}

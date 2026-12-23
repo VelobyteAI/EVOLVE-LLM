@@ -1,0 +1,206 @@
+from Rattle.porter.specs.Asked use from_then, in_two, more_read, or_else, request_of, request_next, request_stays
+from Rattle.porter.specs.Hall use Reading, waits, tells, passes
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Item, Trace
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended, idle
+from Rattle.law.specs.Component.Item use took, gave
+from Rattle.law.specs.Engine use Port, Closes, collect, message
+from Rattle.law.specs.Ports use last_ports, last_append
+from Rattle.law.specs.Snoc use collect_append, split
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond
+from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some, some_inj
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+mod _ (read : Bytes → Reading) {S : Type 0} where
+  abbrev Net : Type 0
+  Net = Trace (Port S)
+
+  abbrev pub Handed : ℕ → Net → Type 0
+  Handed i t = (raw plain : Bytes) × (request_of read i t ≡ some raw) × (read raw ≡ passes plain)
+
+  abbrev pub Shared : Net → Item (Port S) → Type 0
+  Shared t (took (heard (inl i) _)) = ⊥
+  Shared t (took (ended (inl i))) = Handed i t
+  Shared _ _ = Unit {0}
+
+  pub data Aligned : Net → Net → Type 0 where
+    nothing_yet : Aligned [] []
+    gathers : {t u : Net} → Aligned t u → (i : ℕ) (m : Bytes) → request_of read i t ≡ none → read (collect (message i) t ++ m) ≡ waits → Aligned (t ++ [ took (heard (inl i) m) ]) u
+    hands : {t u : Net} → Aligned t u → (i : ℕ) (m plain : Bytes) → request_of read i t ≡ none → (Closes i t → ⊥) → read (collect (message i) t ++ m) ≡ passes plain →
+        Aligned (t ++ [ took (heard (inl i) m) ]) (u ++ [ took (heard (inl i) plain) ])
+    replies : {t u : Net} → Aligned t u → (i : ℕ) (m wire : Bytes) → request_of read i t ≡ none → (Closes i t → ⊥) → read (collect (message i) t ++ m) ≡ tells wire →
+        Aligned (((t ++ [ took (heard (inl i) m) ]) ++ [ gave (say (inl i) wire) ]) ++ [ gave (finish (inl i)) ]) u
+    quits : {t u : Net} → Aligned t u → (i : ℕ) → request_of read i t ≡ none → Aligned (t ++ [ took (ended (inl i)) ]) u
+    late : {t u : Net} → Aligned t u → (i : ℕ) (m : Bytes) → Handed i t → Aligned (t ++ [ took (heard (inl i) m) ]) (u ++ [ took (heard (inl i) []) ])
+    both : {t u : Net} → Aligned t u → (x : Item (Port S)) → Shared t x → Aligned (t ++ [ x ]) (u ++ [ x ])
+
+  pub same_letters : {t u : Net} → Aligned t u → last_ports t ≡ last_ports u
+  same_letters nothing_yet = refl
+  same_letters (gathers {t} a i m _ _) = last_append t [ took (heard (inl i) m) ] ∙ append-nil (last_ports t) ∙ same_letters a
+  same_letters (hands {t} {u} a i m plain _ _ _) = last_append t [ took (heard (inl i) m) ] ∙ append-nil (last_ports t) ∙ same_letters a ∙
+      sym (last_append u [ took (heard (inl i) plain) ] ∙ append-nil (last_ports u))
+  same_letters (replies {t} a i m wire _ _ _) =
+      let t1 = t ++ [ took (heard (inl i) m) ] in let t2 = t1 ++ [ gave (say (inl i) wire) ] in
+      last_append t2 [ gave (finish (inl i)) ] ∙ append-nil (last_ports t2) ∙ last_append t1 [ gave (say (inl i) wire) ] ∙ append-nil (last_ports t1) ∙
+        last_append t [ took (heard (inl i) m) ] ∙ append-nil (last_ports t) ∙ same_letters a
+  same_letters (quits {t} a i _) = last_append t [ took (ended (inl i)) ] ∙ append-nil (last_ports t) ∙ same_letters a
+  same_letters (late {t} {u} a i m _) = last_append t [ took (heard (inl i) m) ] ∙ append-nil (last_ports t) ∙ same_letters a ∙
+      sym (last_append u [ took (heard (inl i) []) ] ∙ append-nil (last_ports u))
+  same_letters (both {t} {u} a x _) = last_append t [ x ] ∙ ap (◌++ last_ports [ x ]) (same_letters a) ∙ sym (last_append u [ x ])
+
+  pub record Once (i : ℕ) (t u : Net) : Type 0 where
+    pub raw : Bytes
+    pub plain : Bytes
+    pub more : Bytes
+    pub asked : request_of read i t ≡ some raw
+    pub reads : read raw ≡ passes plain
+    pub came : collect (message i) t ≡ raw ++ more
+    pub handed : collect (message i) u ≡ plain
+
+  once_later : (i : ℕ) (t u v w : Net) → collect (message i) w ≡ [] → Once i t u → Once i (t ++ v) (u ++ w)
+  once_later i t u v w mute o = record {
+      raw = o.raw; plain = o.plain; more = o.more ++ collect (message i) v;
+      asked = request_stays read i t v o.raw o.asked; reads = o.reads;
+      came = collect_append (message i) t v ∙ ap (◌++ collect (message i) v) o.came ∙ append_assoc o.raw o.more (collect (message i) v);
+      handed = collect_append (message i) u w ∙ ap (collect (message i) u ++◌) mute ∙ append-nil (collect (message i) u) ∙ o.handed }
+
+  once_outside : (i : ℕ) (t u v : Net) → Once i t u → Once i (t ++ v) u
+  once_outside i t u v o = subst (Once i (t ++ v)) (append-nil u) (once_later i t u v [] refl o)
+
+  abbrev pub Unhanded : ℕ → Net → Net → Type 0
+  Unhanded i t u = (collect (message i) u ≡ []) × (Handed i t → ⊥)
+
+  abbrev pub Settles_nothing : ℕ → Net → Net → Type 0
+  Settles_nothing i t v = (r c : Bytes) → from_then read i (collect (message i) t) v ≡ some r → read r ≡ passes c → ⊥
+
+  pub still : (i : ℕ) (t v : Net) → (Handed i t → ⊥) → Settles_nothing i t v → Handed i (t ++ v) → ⊥
+  still i t v free quiet (raw, plain, at, reads) = go (request_of read i t) refl (sym (in_two read i t v []) ∙ at)
+    where
+      go : (o : Option Bytes) → request_of read i t ≡ o → or_else read o (from_then read i (collect (message i) t) v) ≡ some raw → ⊥
+      go (some r) known same = free (raw, plain, known ∙ same, reads)
+      go none known same = quiet raw plain same reads
+
+  outside : (i : ℕ) (t u v : Net) → Settles_nothing i t v → Unhanded i t u ⊎ Once i t u → Unhanded i (t ++ v) u ⊎ Once i (t ++ v) u
+  outside i t u v quiet (inl (nil, free)) = inl (nil, still i t v free quiet)
+  outside i t u v quiet (inr o) = inr (once_outside i t u v o)
+
+  pub heard_waits : (i j : ℕ) (t : Net) (m : Bytes) → read (collect (message j) t ++ m) ≡ waits → Settles_nothing i t [ took (heard (inl j) m) ]
+  heard_waits i j t m reads r c = go (eqb j i) refl
+    where
+      go : (b : Bool) → eqb j i ≡ b → cond b (more_read read (collect (message i) t ++ m) none) none ≡ some r → read r ≡ passes c → ⊥
+      go false _ wrong _ = cc wrong
+      go true on at _ = let same : j ≡ i = grind only on in
+          let e = subst (λ i. more_read read (collect (message i) t ++ m) none ≡ some r) (sym same) at in let gone : none ≡ some r = rw reads at e in cc gone
+
+  pub heard_tells : (i j : ℕ) (t : Net) (m wire : Bytes) → read (collect (message j) t ++ m) ≡ tells wire → Settles_nothing i t [ took (heard (inl j) m) ]
+  heard_tells i j t m wire reads r c = go (eqb j i) refl
+    where
+      go : (b : Bool) → eqb j i ≡ b → cond b (more_read read (collect (message i) t ++ m) none) none ≡ some r → read r ≡ passes c → ⊥
+      go false _ wrong _ = cc wrong
+      go true on at plain = let same : j ≡ i = grind only on in
+          let e = subst (λ i. more_read read (collect (message i) t ++ m) none ≡ some r) (sym same) at in
+          let whole : more_read read (collect (message j) t ++ m) none ≡ some (collect (message j) t ++ m) = rw reads refl in
+          let is : collect (message j) t ++ m ≡ r = some_inj.0 (sym whole ∙ e) in
+          cc (sym reads ∙ ap read is ∙ plain)
+
+  pub front_heard : {t u : Net} → Aligned t u → (i : ℕ) → Unhanded i t u ⊎ Once i t u
+  front_heard nothing_yet i = inl (refl, λ (_, _, wrong, _). cc wrong)
+  front_heard (gathers {t} {u} a j m _ reads) i = outside i t u _ (heard_waits i j t m reads) (front_heard a i)
+  front_heard (replies {t} {u} a j m wire _ _ reads) i =
+      outside i _ u [ gave (finish (inl j)) ] (λ _ _ wrong _. cc wrong) (outside i _ u [ gave (say (inl j) wire) ] (λ _ _ wrong _. cc wrong) (outside i t u _ (heard_tells i j t m wire reads) (front_heard a i)))
+  front_heard (quits {t} {u} a j _) i = outside i t u _ (λ _ _ wrong _. cc wrong) (front_heard a i)
+  front_heard (hands {t} {u} a j m plain none_yet _ reads) i = elim (front_heard a i) [
+      | inr o ↦ handed_before (eqb j i) refl o
+      | inl (nil, free) ↦ go (eqb j i) refl nil free ]
+    where
+      handed_before : (b : Bool) → eqb j i ≡ b → Once i t u → Unhanded i (t ++ [ took (heard (inl j) m) ]) (u ++ [ took (heard (inl j) plain) ]) ⊎ Once i (t ++ [ took (heard (inl j) m) ]) (u ++ [ took (heard (inl j) plain) ])
+      handed_before false off o = inr (once_later i t u _ [ took (heard (inl j) plain) ] (rw off refl) o)
+      handed_before true on o = let same : j ≡ i = grind only on in absurd (cc (sym none_yet ∙ ap (λ i. request_of read i t) same ∙ o.asked))
+      other : eqb j i ≡ false → Settles_nothing i t [ took (heard (inl j) m) ]
+      other off r c at _ = let gone : none ≡ some r = rw off at at in cc gone
+      go : (b : Bool) → eqb j i ≡ b → collect (message i) u ≡ [] → (Handed i t → ⊥) →
+          Unhanded i (t ++ [ took (heard (inl j) m) ]) (u ++ [ took (heard (inl j) plain) ]) ⊎ Once i (t ++ [ took (heard (inl j) m) ]) (u ++ [ took (heard (inl j) plain) ])
+      go false off nil free = inl (collect_append (message i) u [ took (heard (inl j) plain) ] ∙ rw (nil, off) refl, still i t _ free (other off))
+      go true on nil _ =
+          let same : j ≡ i = grind only on in inr (subst (λ i. Once i (t ++ [ took (heard (inl j) m) ]) (u ++ [ took (heard (inl j) plain) ])) same (own (subst (λ i. collect (message i) u ≡ []) (sym same) nil)))
+        where
+          own : collect (message j) u ≡ [] → Once j (t ++ [ took (heard (inl j) m) ]) (u ++ [ took (heard (inl j) plain) ])
+          own nil = let me : eqb j j ≡ true = grind in record {
+              raw = collect (message j) t ++ m; plain = plain; more = [];
+              asked = request_next read j t [ took (heard (inl j) m) ] none_yet ∙ rw (me, reads) refl; reads = reads;
+              came = collect_append (message j) t [ took (heard (inl j) m) ] ∙ rw me (sym (append_assoc (collect (message j) t) m []));
+              handed = collect_append (message j) u [ took (heard (inl j) plain) ] ∙ rw (nil, me) (append-nil plain) }
+  front_heard (late {t} {u} a j m mine) i = elim (front_heard a i) [
+      | inr o ↦ inr (once_later i t u _ [ took (heard (inl j) []) ] (empty (eqb j i)) o)
+      | inl (nil, free) ↦ go (eqb j i) refl nil free ]
+    where
+      empty : (b : Bool) → ◌≡◌ {A = Bytes} (cond b [] [] ++ []) []
+      empty true = refl
+      empty false = refl
+      go : (b : Bool) → eqb j i ≡ b → collect (message i) u ≡ [] → (Handed i t → ⊥) →
+          Unhanded i (t ++ [ took (heard (inl j) m) ]) (u ++ [ took (heard (inl j) []) ]) ⊎ Once i (t ++ [ took (heard (inl j) m) ]) (u ++ [ took (heard (inl j) []) ])
+      go true on _ free = let same : j ≡ i = grind only on in absurd (free (subst (λ i. Handed i t) same mine))
+      go false off nil free = inl (collect_append (message i) u [ took (heard (inl j) []) ] ∙ rw (nil, off) refl,
+          still i t _ free (λ r c at _. let gone : none ≡ some r = rw off at at in cc gone))
+  front_heard (both {t} {u} a x shared) i = elim (front_heard a i) [
+      | inr o ↦ inr (once_later i t u _ [ x ] (quiet_item x shared) o)
+      | inl (nil, free) ↦ go x shared nil free ]
+    where
+      quiet_item : (x : Item (Port S)) → Shared t x → collect (message i) [ x ] ≡ []
+      quiet_item (took (heard (inl _) _)) wrong = absurd wrong
+      quiet_item (took (heard (inr _) _)) _ = refl
+      quiet_item (took (ended (inl _))) _ = refl
+      quiet_item (took (ended (inr _))) _ = refl
+      quiet_item (took (idle _)) _ = refl
+      quiet_item (gave (say (inl _) _)) _ = refl
+      quiet_item (gave (say (inr _) _)) _ = refl
+      quiet_item (gave (finish (inl _))) _ = refl
+      quiet_item (gave (finish (inr _))) _ = refl
+      silent : (x : Item (Port S)) → collect (message i) [ x ] ≡ [] → Settles_nothing i t [ x ] → collect (message i) u ≡ [] → (Handed i t → ⊥) →
+          Unhanded i (t ++ [ x ]) (u ++ [ x ]) ⊎ Once i (t ++ [ x ]) (u ++ [ x ])
+      silent x quiet none_new nil free = inl (collect_append (message i) u [ x ] ∙ rw (nil, quiet) refl, still i t [ x ] free none_new)
+      go : (x : Item (Port S)) → Shared t x → collect (message i) u ≡ [] → (Handed i t → ⊥) → Unhanded i (t ++ [ x ]) (u ++ [ x ]) ⊎ Once i (t ++ [ x ]) (u ++ [ x ])
+      go (took (heard (inl j) m)) wrong _ _ = absurd wrong
+      go (took (heard (inr s) m)) _ nil free = silent (took (heard (inr s) m)) refl (λ _ _ wrong _. cc wrong) nil free
+      go (took (ended (inl j))) _ nil free = silent (took (ended (inl j))) refl (λ _ _ wrong _. cc wrong) nil free
+      go (took (ended (inr s))) _ nil free = silent (took (ended (inr s))) refl (λ _ _ wrong _. cc wrong) nil free
+      go (took (idle n)) _ nil free = silent (took (idle n)) refl (λ _ _ wrong _. cc wrong) nil free
+      go (gave (say (inl j) m)) _ nil free = silent (gave (say (inl j) m)) refl (λ _ _ wrong _. cc wrong) nil free
+      go (gave (say (inr s) m)) _ nil free = silent (gave (say (inr s) m)) refl (λ _ _ wrong _. cc wrong) nil free
+      go (gave (finish (inl j))) _ nil free = silent (gave (finish (inl j))) refl (λ _ _ wrong _. cc wrong) nil free
+      go (gave (finish (inr s))) _ nil free = silent (gave (finish (inr s))) refl (λ _ _ wrong _. cc wrong) nil free
+
+  pub record Cut (t u v w : Net) : Type 0 where
+    pub before : Net
+    pub after : Net
+    pub whole : t ≡ before ++ after
+    pub lined : Aligned before v
+
+  longer : (t u v w x : Net) → Cut t u v w → Cut (t ++ x) u v w
+  longer t u v w x c = record { before = c.before; after = c.after ++ x; whole = ap (◌++ x) c.whole ∙ append_assoc c.before c.after x; lined = c.lined }
+
+  ends_at : (u : Net) (y : Item (Port S)) (v w : Net) → u ++ [ y ] ≡ v ++ w → ((w ≡ []) × (v ≡ u ++ [ y ])) ⊎ ((rest : Net) × (u ≡ v ++ rest))
+  ends_at u y v [] eq = inl (refl, sym (append-nil v) ∙ sym eq)
+  ends_at u y v (z ∷ w) eq = elim (split u v w y z eq) [ | inl r ↦ inr ([], r.0 ∙ sym (append-nil v)) | inr r ↦ inr (z ∷ r.0, r.1) ]
+
+  last_cut : (t u : Net) (x y : Item (Port S)) (v w : Net) → Aligned t u → Aligned (t ++ [ x ]) (u ++ [ y ]) → ((rest : Net) → u ≡ v ++ rest → Cut t u v rest) →
+      u ++ [ y ] ≡ v ++ w → Cut (t ++ [ x ]) (u ++ [ y ]) v w
+  last_cut t u x y v w a both_now earlier eq = elim (ends_at u y v w eq) [
+      | inl (_, is) ↦ record { before = t ++ [ x ]; after = []; whole = sym (append-nil (t ++ [ x ])); lined = subst (Aligned (t ++ [ x ])) (sym is) both_now }
+      | inr (rest, at) ↦ let c = earlier rest at in
+          record { before = c.before; after = c.after ++ [ x ]; whole = ap (◌++ [ x ]) c.whole ∙ append_assoc c.before c.after [ x ]; lined = c.lined } ]
+
+  pub cut_at : {t u : Net} → Aligned t u → (v w : Net) → u ≡ v ++ w → Cut t u v w
+  cut_at nothing_yet [] w _ = record { before = []; after = []; whole = refl; lined = nothing_yet }
+  cut_at nothing_yet (_ ∷ _) w wrong = absurd (cc wrong)
+  cut_at (gathers {t} {u} a i m _ _) v w eq = longer t u v w _ (cut_at a v w eq)
+  cut_at (quits {t} {u} a i _) v w eq = longer t u v w _ (cut_at a v w eq)
+  cut_at (replies {t} {u} a i m wire _ _ _) v w eq = longer _ u v w _ (longer _ u v w _ (longer t u v w _ (cut_at a v w eq)))
+  cut_at (hands {t} {u} a i m plain n c r) v w eq = last_cut t u _ _ v w a (hands a i m plain n c r) (λ rest at. cut_at a v rest at) eq
+  cut_at (late {t} {u} a i m mine) v w eq = last_cut t u _ _ v w a (late a i m mine) (λ rest at. cut_at a v rest at) eq
+  cut_at (both {t} {u} a x shared) v w eq = last_cut t u x x v w a (both a x shared) (λ rest at. cut_at a v rest at) eq
