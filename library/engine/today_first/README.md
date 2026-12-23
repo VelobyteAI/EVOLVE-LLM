@@ -39,6 +39,8 @@ If there is no room, those who are answered beyond today count like everybody el
 
 [`Tells_reasoning`](specs/Telling.antt) asks the second reader to say what the client wished about reasoning, even about a request that only today's reader accepts. It covers `false` and a missing field, and says nothing about `null`, about other values that today's reader ignores, such as `0`, or about the field sent twice.
 
+**If stop texts overlap,** the reply ends at the one that is complete first, and of two that end together at the one listed first, as in vLLM. With " doing L" and "in", the reply " doing Log" ends as " do". [`complete_first`](../complete_first) takes out of the list what can never win.
+
 ## The programs
 
 The reader is [`in_turn`](../in_turn), with today's reader first. Everything about the second reader comes from one program of [`Second`](src/lib.rt):
@@ -47,7 +49,7 @@ The reader is [`in_turn`](../in_turn), with today's reader first. Everything abo
 | --- | --- |
 | `reader_of_open` | what the second reader makes of a request, for `in_turn` |
 | `judge_of_open` | whether its error replaces today's, for `in_turn` |
-| `stops_asked_open` in [`asked_wishes`](../asked_wishes) | the stop texts, for `sure_stops.stopping_surely_open` |
+| `stops_asked_open` in [`asked_wishes`](../asked_wishes) | the stop texts, for `complete_first_open` and then `sure_stops.stopping_surely_open` |
 | `reasoning_asked_open` in `asked_wishes` | whether reasoning may be shown, for `reasoning.sorting_open` |
 
 The two in `asked_wishes` require `Only_five`. They search a request for the field first. Only if it is there does today's reader read the request again, once for each of the two.
