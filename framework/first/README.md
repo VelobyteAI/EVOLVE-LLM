@@ -70,7 +70,7 @@ Requests are otherwise read as above, except for the settings in [the callable's
 | 7 | The first callable is untrusted or has fewer sequences than `capacity`, or `capacity` is above 65536 |
 | 8 | The first callable was lost while serving. Start the worker again. |
 | 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
-| 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state |
+| 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state, or one has to keep texts apart and the engine doesn't promise that. The line above says which it was. |
 | 11 | No callable could keep what the proof assumes of it, so the worker would promise nothing. `context` may be at most 1,048,566 tokens and the vocabulary 2,147,483,648. A callable may have at most 65,536 sequences, an untrusted one too, and has to offer a mode. The line above says which it was. |
 
 ## More than one callable
@@ -79,7 +79,7 @@ Requests are otherwise read as above, except for the settings in [the callable's
 
 All trusted callables have to give the same menu of settings. If two differ, none is opened (exit 5), and the message names both and the first difference. A setting travels as its place in the menu, so callables with different menus would read the same words differently.
 
-An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` and `conversing` assume one trusted callable and any number of others. [`spreading`](spreading) allows several trusted ones, each with a sequence for every client, and [its selection](spreading-log) shares the requests out among them. Build it with `PROBLEM=spreading SELECTION=framework/first/spreading-log`. If another callable than the first is lost, the worker goes on.
+An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` and `conversing` assume one trusted callable and any number of others. [`spreading`](spreading) allows several trusted ones, each with a sequence for every client, and [its selection](spreading-log) shares the requests out among them. It makes [the promise of `conversing`](#an-engine-for-chat-behind-veils), for menus with settings too. Build it with `PROBLEM=spreading SELECTION=framework/first/spreading-log`. If another callable than the first is lost, the worker goes on.
 
 ## Build and run
 
