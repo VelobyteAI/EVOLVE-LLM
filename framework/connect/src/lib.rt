@@ -176,7 +176,7 @@ fn entry(entries: &mut Vec<u8>, fd: u32, low: u8, high: u8)
     entries.extend_from_bytes(&[a, b, c, d, low, high, 0, 0]);
 }
 
-fn watch(lines: &Vec<Line>, door: u32, control: u32, wake: u32, draining: bool, rest: u32) -> bool
+fn watch(lines: &Vec<Line>, door: u32, control: u32, wake: u32, draining: bool, rest: u32) -> (bool, Vec<u8>)
     requires { length lines.now ≤ 512 }
     always io { specs.Own (specs.Looking io.old) io.log }
     ensures io { specs.Looking io.old io.new }
@@ -191,7 +191,35 @@ fn watch(lines: &Vec<Line>, door: u32, control: u32, wake: u32, draining: bool, 
         entry(&mut entries, line.fd, if line.sent < line.out.len() { hears + 4 } else { hears }, 0);
     }
     linux::poll(&mut entries, lines.len() as u32 + 3, rest);
-    entries[6] != 0 || entries[7] != 0
+    (entries[6] != 0 || entries[7] != 0, entries)
+}
+
+#[total]
+fn named(entries: &Vec<u8>, at: usize) -> bool
+    requires { at ≤ 512 }
+{
+    let place = 8 * at + 30;
+    if place + 1 >= entries.len() { return true; }
+    entries[place] != 0 || entries[place + 1] != 0
+}
+
+#[total]
+fn due(line: &Line, draining: bool) -> bool {
+    line.sent < line.out.len() || match line.stage { Stage::Quiet => draining, Stage::Open => false, Stage::Ending | Stage::Lost => true }
+}
+
+#[total]
+fn resting(lines: &Vec<Line>, entries: &Vec<u8>, from: usize, most: usize, draining: bool) -> usize
+    requires { from + most ≤ 512 }
+    ensures { result ≤ most }
+    ensures size { result ≤ length lines.now }
+{
+    let mut count = 0;
+    while count < most {
+        if count >= lines.len() || due(&lines[count], draining) || named(entries, from + count) { return count; }
+        count += 1;
+    }
+    count
 }
 
 #[derive(Drop)]
@@ -345,6 +373,24 @@ where
     n > 0
 }
 
+fn pass<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, count: usize)
+where
+    l >= 2,
+    logic l
+    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
+    ghost door: { ℕ }
+    requires { count ≤ length room.old.lines }
+    requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old }
+    always io { specs.Own (λ _. ⊥) io.log }
+    ensures io { specs.Running good door (C-Component.meaning room.new.component) room.new.lines room.new.count (M-Models.desk room.new.models) None io.new × (io.new ≡ io.old) }
+    ensures { length room.new.lines ≡ length room.old.lines }
+    ensures count { room.new.count ≡ room.old.count }
+{
+    let mut lines = room.lines.split_off(count);
+    lines.append(&mut room.lines);
+    room.lines = lines;
+}
+
 fn admit<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, door: u32) -> bool
 where
     l >= 2,
@@ -403,18 +449,27 @@ where
     let mut room = Room { component, models, lines: Vec::new(), count: 0 };
     let mut draining = false;
     let mut calm = 0;
+    let mut seen = Vec::new();
     while !draining || !room.lines.is_empty() {
         let mut busy = settle(&mut room);
         if !draining && admit(&mut room, door) { busy = true; }
         let all = room.lines.len();
         let mut done = 0;
         while done < all && !room.lines.is_empty() {
-            if visit(&mut room, draining) { busy = true; }
-            done += 1;
+            let count = resting(&room.lines, &seen, done, all - done, draining);
+            if count > 0 {
+                pass(&mut room, count);
+                done += count;
+            } else {
+                if visit(&mut room, draining) { busy = true; }
+                done += 1;
+            }
         }
         if answer(&mut room) { busy = true; }
         calm = if busy { 0 } else if calm < SPINS { calm + 1 } else { calm };
-        if watch(&room.lines, door, control, room.models.wakes(), draining, if calm < SPINS { 0 } else { REST }) || room.models.broken() { draining = true; }
+        let (told, entries) = watch(&room.lines, door, control, room.models.wakes(), draining, if calm < SPINS { 0 } else { REST });
+        seen = entries;
+        if told || room.models.broken() { draining = true; }
     }
     room.models.broken()
 }

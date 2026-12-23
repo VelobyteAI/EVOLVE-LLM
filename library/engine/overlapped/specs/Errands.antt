@@ -1,0 +1,93 @@
+from Rattle.law.specs.Component use Act, Component, Trace
+from Rattle.law.specs.Conversation use Patient, Prompt
+from Rattle.law.specs.Conversation.Patient use patient
+from Rattle.law.specs.Course use Course, held, state_of, trace_of
+from Rattle.law.specs.Crossing use received, said
+from Rattle.law.specs.Conversation use Place, Retried
+from Rattle.law.specs.Locally use Invariant, Pending_call, Settled_call, by_invariant, meets_by, prompt_settles
+from Rattle.law.specs.Patience use Again, retried_later
+from Rattle.law.specs.Ports use first_append, first_ports, last_ports
+from Rattle.law.specs.Private use Back, Back_assumes, Back_owes, In, Private
+from Rattle.law.specs.Retrying use Hope, Reached, Tries, tries_end
+from Rattle.law.specs.Retrying.Hope use hope
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌
+from std.List use ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+mod _ {S : Type 0} (v : Private S) (p : Place) (c : Component (p.Model ⊎ S)) where
+  abbrev pub Asked : Type 0
+  Asked = p.Model × ℕ
+
+  pub data Errand : Type 0 where
+    trying : Asked → Errand
+    resting : Asked → Asked → ℕ → Errand
+
+  abbrev pub call_of : Errand → Asked
+  call_of (trying x) = x
+  call_of (resting x _ _) = x
+
+  abbrev pub Next_errand : Trace (p.Model ⊎ S) → Errand → Errand → Type 0
+  Next_errand t (trying x) (trying y) = Again v p c t x y
+  Next_errand t (trying x) (resting _ last _) = last ≡ x
+  Next_errand t (resting _ last _) (trying y) = Again v p c t last y
+  Next_errand t (resting _ last n) (resting _ last2 k) = (last2 ≡ last) × (k < n)
+
+  abbrev pub Goal : Act S → Trace (p.Model ⊎ S) → Type 0
+  Goal a t = v.closes (received (last_ports t)) a (said (last_ports t))
+
+  abbrev pub Armed : Trace (p.Model ⊎ S) → Errand → Type 0
+  Armed t w = Pending_call p (first_ports t) (call_of w)
+
+  abbrev pub Due : Trace (p.Model ⊎ S) → Errand → Type 0
+  Due t w = Settled_call p (first_ports t) (call_of w)
+
+  pub record Back_errands : Type 1 where
+    pub safe : Invariant c (Back_assumes v p) (Back_owes v p)
+    pub rule : (a : Act S) → Tries c (Back_assumes v p) (Goal a) Armed Due Next_errand
+    pub opens : (s : c.State) (t : Trace (p.Model ⊎ S)) (a : Act S) → safe.Holds_at s t → In a (received (last_ports t)) → Goal a t ⊎ ((n : ℕ) × (w : Errand) × (rule a).Open s t n w)
+
+  mod _ (k : Course c (Back_assumes v p)) (prompt : Prompt p (λ n. first_ports (trace_of k n))) (a : Act S) where
+    abbrev Hopes : Errand → Type 0
+    Hopes = Hope c (Back_assumes v p) (Goal a) Armed Due Next_errand k
+
+    abbrev Reaches : Trace (p.Model ⊎ S) → Type 0
+    Reaches = Reached c (Back_assumes v p) (Goal a) Armed Due Next_errand k
+
+    abbrev Then : Asked → Type 0
+    Then x = (u : Trace (p.Model ⊎ S)) (y : Asked) → Reaches u → Again v p c u x y → Hopes (trying y)
+
+    rests : (g n : ℕ) (now x : Asked) → n < g → Then x → Hopes (resting now x n)
+    rests zero n now x wrong _ = absurd (omega only wrong)
+    rests (suc g) n now x small next = hope (λ u w there is. go (λ k now2 less. rests g k now2 x less next) u w there is)
+      where
+        go : ((k : ℕ) (now2 : Asked) → k < g → Hopes (resting now2 x k)) → (u : Trace (p.Model ⊎ S)) (w : Errand) → Reaches u → Next_errand u (resting now x n) w → Hopes w
+        go _ u (trying y) there is = next u y there is
+        go again u (resting now2 y k) _ (same, less) = subst (λ y. Hopes (resting now2 y k)) (sym same) (again k now2 (omega only (small, less)))
+
+    tries : (x : Asked) → Then x → Hopes (trying x)
+    tries x next = hope (λ u w there is. go u w there is)
+      where
+        go : (u : Trace (p.Model ⊎ S)) (w : Errand) → Reaches u → Next_errand u (trying x) w → Hopes w
+        go u (trying y) there is = next u y there is
+        go u (resting now last n) _ same = subst (λ y. Hopes (resting now y n)) (sym same) (rests (suc n) n now x omega next)
+
+    from_patience : (l : p.Model) (i : ℕ) → Patient p (λ n. first_ports (trace_of k n)) l i → Hopes (trying (l, i))
+    from_patience l i (patient more) = tries (l, i) (λ u (l2, j) (n, rest, whole) (same, _, r).
+        subst (λ l. Hopes (trying (l, j))) same (from_patience l j (more n j (subst (λ t. Retried p t l i j) (sym (first_append u rest) ∙ ap first_ports (sym whole)) (retried_later p l (first_ports u) (first_ports rest) i j r)))))
+
+    after_any : (x : Asked) → Then x
+    after_any (l, i) u (l2, j) _ (same, trusted, r) = subst (λ l. Hopes (trying (l, j))) same (from_patience l j (prompt.1 l trusted j))
+
+    hopeful : (w : Errand) → Hopes w
+    hopeful (trying x) = tries x (after_any x)
+    hopeful (resting now x n) = rests (suc n) n now x omega (after_any x)
+
+  pub back_by_errands : Back_errands → Back v p c
+  back_by_errands b = record {
+      safe = meets_by c (Back_assumes v p) b.safe;
+      live = λ k prompt n a at. elim (b.opens (state_of k n) (trace_of k n) a (by_invariant c (Back_assumes v p) b.safe _ _ (held k n)) at) [
+        | inl done ↦ (n, omega, done)
+        | inr (g, w, open_now) ↦ tries_end c (Back_assumes v p) (Goal a) Armed Due Next_errand k (b.rule a) (λ n w armed. prompt_settles p (λ n. first_ports (trace_of k n)) prompt n (call_of w) armed) (hopeful k prompt a) n g w open_now
+      ]
+    }
