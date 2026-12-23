@@ -48,6 +48,24 @@ To restart without refusing anybody, start the new server as soon as the old one
 
 The server listens on this machine only and sets no time limit for its clients while it serves. 512 clients who send half a request keep everybody else out. If others than yourself are to reach it, put a proxy in front that passes on whole requests only and limits how long a client may take.
 
+nginx passes on whole requests by itself. It needs these lines beside `proxy_pass`:
+
+```nginx
+proxy_http_version 1.1;
+proxy_set_header Host localhost;
+proxy_buffering off;
+proxy_read_timeout 1h;
+```
+
+| Without the line | What happens |
+| --- | --- |
+| `proxy_http_version` | nginx before 1.29.7 speaks HTTP/1.0, and every request gets status 404 |
+| `proxy_set_header` | With an underscore in the name of an `upstream`, every chat request gets status 400 |
+| `proxy_buffering` | A stream comes late and in lumps |
+| `proxy_read_timeout` | A client gets status 504 if nothing comes for a minute, as when it waits for its turn or for a long reply that isn't streamed |
+
+Tried with nginx 1.24.0 and 1.29.7. A client that leaves is noticed through nginx, too. [What the server refuses](framework/first/README.md#requests-that-are-refused-for-their-form) without a proxy is no trouble behind these lines, except for its limits.
+
 ## 4. Ask
 
 In another shell, with the same `WORK`:
