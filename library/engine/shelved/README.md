@@ -20,4 +20,4 @@ It doesn't see the questions that wait, so a score is always told `wanted` = 0. 
 | `most_wanted` | the same as `least_recent`, except that times are told apart less finely |
 | `cost_lfu_lru`, `wanted_lfu_lru` | only what they say about length, uses and time |
 
-`stocked` is a back and does see the waiting questions, but it fills the same field with 0.
+[`awaited`](../awaited) is the same shelf with a true `wanted`. `stocked` is a back and does see the waiting questions, but it fills the same field with 0.
