@@ -103,7 +103,8 @@ A front that has already asked its back releases the question. A request that fo
 | `Ground`, `Port`, `Store` | firm, but fields may be added. Read the fields you need and never build one. |
 | `Told`, `Narrowed` | firm, with no new fields: packages prove them, and a new field would leave such a proof incomplete |
 | `notes`: the words of notes and reports | firm. More kinds may be added; a port ignores the notes from the first kind it doesn't know, and a reader does the same with a report. |
-| How a client asks for settings, priority or a session | not defined yet. It needs a wider `Dialect`; a front has nothing to put there until then. |
+| How a client asks for settings | defined in [`conversing`](../conversing/README.md#settings): the callable declares them in a menu. The older promises, such as `Always_serves`, know no settings. |
+| How a client asks for priority or a session | not defined yet. A [reader](../conversing/README.md#the-reader) for `conversing` can turn a field of a request into notes. |
 | The meaning of settings | open. To a proof they are words that the model's `next` depends on. |
 
 A new field in `Ground`, `Port` or `Store` leaves a merged package proved if the package only reads the others, and if no frozen definition starts to use the new field. No merged package builds one of the three; the host does, in its [worker](../../../framework/first/worker/src/main.rt), and changes with them. That was found by searching and isn't proved, so whoever adds a field proves every package that uses `contract` again in one run.
@@ -128,7 +129,7 @@ Of the 66 host-side mechanisms that need something first, 37 could be written as
 | Reports | admission by free memory, telling what is cached and how busy a port is | 2 |
 | Notes on a question | caches apart for each client, sessions, hints on what to keep, priorities, predicted lengths | 5 |
 
-The last five and most of the settings also wait for a wider `Dialect`.
+The last five also wait for a front that writes such notes. Settings no longer wait for a wider `Dialect`: [`conversing`](../conversing/README.md#settings) takes them.
 
 29 stay out:
 
