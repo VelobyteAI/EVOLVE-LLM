@@ -16,6 +16,8 @@ Relative paths start at the worker's working directory.
 * `rows` lists `(sequence, history, tokens, want)`. The state of `sequence` already covers `history`. Discard anything beyond it.
 * Return one list per row with the choices after its last `want` tokens, or `None` for a row that failed. `want` can be zero when a long entry is split. An exception fails every row in that call.
 
+A file whose computation has [settings or stores](../../framework/vendor/CALLABLE.md#settings-stores-and-reports) returns two more values: the words of `callable_extras`, and a function `keep(after, notes)`. Then each row has a fifth part, the entry's settings. If a batch has notes, `keep` is called with them before its rows, with `after` false, and once more when all rows are done, with `after` true. The second call returns the words of the report. If it raises, the batch is carried out all the same and has no report.
+
 `serve.py` keeps the histories, refuses unlawful entries, splits long ones so that no call has more than `budget` tokens (2048 by default), and draws by feeding choices back. `draw` in the configuration is its offer, 16 by default. Drawing saves trips between processes. It still launches every token from Python.
 
 ## Messages
@@ -26,7 +28,7 @@ All words are 32-bit in the host's byte order. The socket is the child's standar
 | --- | --- |
 | Open | The three limits, the size of the configuration in bytes, the configuration |
 | Step | The mode, the number of words in the batch, the batch |
-| Reply | A status, the number of words that follow, the words: the offers or the answers. None follow a status other than zero. The offers are the two of `callable_open` and, if the child has it, the one of `callable_begin`. |
+| Reply | A status, the number of words that follow, the words: the offers, or the answers and a report. None follow a status other than zero. The offers are the two of `callable_open` and, if the child has them, the one of `callable_begin` and the words of `callable_extras`. |
 
 The end of the stream means close. The child answers in the order of the steps. It may be sent more steps before it has answered.
 

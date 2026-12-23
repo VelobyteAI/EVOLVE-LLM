@@ -4,6 +4,10 @@
 
 `join` passes one letter at each idle turn. The connector sees only that nothing was said, so it turns 64 times without a pause before it lets `poll` wait up to 5 ms. A chain of more than 64 letters with nothing said outside is slowed to one letter for each wait. An answer from `step` such as "call me again" would remove both numbers.
 
+## The clock counts whole seconds
+
+A component is told the time in seconds. A policy that waits for a few milliseconds would need more. The unit of `Idle` cannot change: every front writes that number into a reply as `created`, which clients read as seconds, and packages that are merged must stay right without an edit. A finer clock has to be something new beside it. The kernel already gives the nanoseconds, and [`now`](src/lib.rt) drops them.
+
 ## A component does not learn of a connection
 
 It first hears of a client with the client's first bytes. A client that says nothing holds one of the 512 places, and only the connector can let it go, which it does when it is told to stop. An event for a new connection would let the component decide.
