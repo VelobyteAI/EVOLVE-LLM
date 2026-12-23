@@ -26,6 +26,20 @@ The component may be a different one at each moment, as far as the claim says. F
 
 The four functions of the callable's host are axioms. They say only that the functions return.
 
+## An engine for ordinary clients
+
+[`welcoming`](welcoming) asks for an engine that `welcome.Always_welcomes`, and [`welcoming-log`](welcoming-log) selects one. The host passes a `welcome::Book` beside the dialect and the ground: the model's name as a quoted JSON string, the most tokens a request may ask for, the largest request, and `greedy`.
+
+A request may have any field. What happens depends on its value:
+
+* `null`, `false`, `0`, `0.0`, `""`, `[]` and `{}` ask for nothing, so the field is ignored, whatever it is. `max_tokens` and `max_completion_tokens` are the exception: there only `null` is.
+* `model`, `messages`, `stream`, `stop`, `max_tokens` and `max_completion_tokens` are served. A message may have the role `developer`, and its content may be a list of text parts. `stop` may be a list of one.
+* `top_p`, `top_k`, `min_p`, `seed`, `user`, `metadata`, `store`, `service_tier`, `safety_identifier`, `prompt_cache_key`, `parallel_tool_calls` and `tool_choice` can't change a reply at temperature 0 without tools, so they are ignored.
+* `temperature` above 0 is refused, unless the operator sets `greedy`. Then such a request gets the most likely tokens, as at temperature 0.
+* Any other field is refused with an error that names it. For a field nobody here has heard of that is the honest side: we can't know what the client expects of it.
+
+A prompt that is too long for the model still gets the bare error of today's front.
+
 ## Build and run
 
 ```bash
