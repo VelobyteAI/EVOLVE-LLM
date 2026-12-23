@@ -13,14 +13,14 @@ from native.List use drop, get_or, get_or-set-ne, length, length-set, set, take
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, true≢false
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌, inl, inr
-from std.Option use Option, none, some
+from std.Option use Option, none, some, some_inj
 from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
 pub from Rattle.running_ahead.types use Choice, Load
 pub from Rattle.running_ahead.types.Choice use Fresh, Ahead
 from Rattle.overlapped.specs.Walking use start_from, Sums, no_sums, has_room, Under, Empty_yet
 
 abbrev pub seat_for : List Bool → ℕ → Choice → Option ℕ
-seat_for used hint (Fresh _ _ _ _) = settle used hint
+seat_for used hint (Fresh _ _ _ _ home) = elim home [ | none ↦ settle used hint | some p ↦ some p ]
 seat_for used hint (Ahead r) = some r.slot
 
 abbrev pub drawn_with : Bytes → ℕ → ℕ
@@ -28,7 +28,7 @@ drawn_with [] n = n
 drawn_with (_ ∷ _) _ = 0
 
 abbrev pub load_whole : ℕ → List ℕ → ℕ → ℕ → Choice → Load
-load_whole most row hint slot (Fresh q guess reach _) =
+load_whole most row hint slot (Fresh q guess reach _ _) =
     let keep = lesser (start_from row).1 (length q.text - 1) in
     record { ride = record { slot = slot; draw = drawn_with guess (lesser (lesser most hint) (q.left - 1)); before = []; guess = guess; leans = ltb 0 reach; wanted = true; question = q }; source = source_for keep (get_or row slot 0) slot (start_from row).0; keep = keep; rest = drop keep (joined q.text guess) }
 load_whole most row hint slot (Ahead r) =
@@ -52,7 +52,7 @@ cut_guess none guess = guess
 cut_guess (some _) guess = []
 
 abbrev pub load_of : ℕ → List ℕ → ℕ → ℕ → Choice → Load
-load_of most row hint slot (Fresh q guess reach cut) =
+load_of most row hint slot (Fresh q guess reach cut home) =
     let p = cut_of cut q in let g = cut_guess cut guess in
     let keep = lesser (start_from row).1 (length p.text - 1) in
     record { ride = record { slot = slot; draw = drawn_with g (lesser (lesser most hint) (p.left - 1)); before = []; guess = g; leans = ltb 0 reach; wanted = is_whole cut; question = p }; source = source_for keep (get_or row slot 0) slot (start_from row).0; keep = keep; rest = drop keep (joined p.text g) }
@@ -65,11 +65,11 @@ abbrev pub plus : Sums → Load → Sums
 plus s l = record { count = suc s.count; words = s.words + (6 + length l.rest); answers = s.answers + suc (l.ride.draw + length l.ride.guess); notes = s.notes + suc (length l.ride.question.settings) }
 
 abbrev pub kept_back : Choice → List Question → List Question
-kept_back (Fresh q guess reach cut) qs = q ∷ qs
+kept_back (Fresh q guess reach cut home) qs = q ∷ qs
 kept_back (Ahead _) qs = qs
 
 abbrev pub stays_back : Choice → List Question → List Question
-stays_back (Fresh q _ _ cut) qs = cond (is_whole cut) qs (q ∷ qs)
+stays_back (Fresh q _ _ cut home) qs = cond (is_whole cut) qs (q ∷ qs)
 stays_back (Ahead _) qs = qs
 
 abbrev pub walk : ℕ → ℕ → List Bool → Sums → List (List ℕ) → List Advice → List Choice → List Load × List Question
@@ -98,12 +98,16 @@ all_sums s (l ∷ ls) = all_sums (plus s l) ls
 
 abbrev pub Goes_on : ℕ → List Choice → Type 0
 Goes_on s [] = ⊥
-Goes_on s (Fresh _ _ _ _ ∷ cs) = Goes_on s cs
+Goes_on s (Fresh _ _ _ _ home ∷ cs) = (home ≡ some s) ⊎ Goes_on s cs
 Goes_on s (Ahead r ∷ cs) = (r.slot ≡ s) ⊎ Goes_on s cs
+
+abbrev pub Homed : List Bool → Option ℕ → List Choice → Type 0
+Homed used none cs = Unit {0}
+Homed used (some p) cs = (get_or used p true ≡ true) × (p < length used) × (Goes_on p cs → ⊥)
 
 abbrev pub Held_apart : List Bool → List Choice → Type 0
 Held_apart used [] = Unit {0}
-Held_apart used (Fresh _ _ _ _ ∷ cs) = Held_apart used cs
+Held_apart used (Fresh _ _ _ _ home ∷ cs) = Homed used home cs × Held_apart used cs
 Held_apart used (Ahead r ∷ cs) = (get_or used r.slot true ≡ true) × (Goes_on r.slot cs → ⊥) × Held_apart used cs
 
 abbrev pub Light : Load → Type 0
@@ -123,12 +127,15 @@ still_used used p s was = go (eqb p s) refl
 
 held_still : (used : List Bool) (p : ℕ) (cs : List Choice) → Held_apart used cs → Held_apart (set used p true) cs
 held_still used p [] _ = tt
-held_still used p (Fresh _ _ _ _ ∷ cs) h = held_still used p cs h
+held_still used p (Fresh _ _ _ _ none ∷ cs) (_, h) = (tt, held_still used p cs h)
+held_still used p (Fresh _ _ _ _ (some k) ∷ cs) ((busy, inside, nobody), h) = ((still_used used p k busy, (let e = length-set used p true in omega only (e, inside)), nobody), held_still used p cs h)
 held_still used p (Ahead r ∷ cs) (busy, once, more) = (still_used used p r.slot busy, once, held_still used p cs more)
 
 held_used : (used : List Bool) (s : ℕ) (cs : List Choice) → Held_apart used cs → Goes_on s cs → get_or used s true ≡ true
 held_used used s [] _ wrong = absurd wrong
-held_used used s (Fresh _ _ _ _ ∷ cs) h on = held_used used s cs h on
+held_used used s (Fresh _ _ _ _ none ∷ cs) h (inl wrong) = absurd (cc wrong)
+held_used used s (Fresh _ _ _ _ (some k) ∷ cs) ((busy, _, _), _) (inl same) = subst (λ s. get_or used s true ≡ true) (some_inj.0 same) busy
+held_used used s (Fresh _ _ _ _ _ ∷ cs) h (inr on) = held_used used s cs h.1 on
 held_used used s (Ahead r ∷ cs) (busy, _, _) (inl same) = subst (λ s. get_or used s true ≡ true) same busy
 held_used used s (Ahead r ∷ cs) (_, _, more) (inr on) = held_used used s cs more on
 
@@ -139,9 +146,14 @@ was_free used p s free = go (get_or used s true) refl
     go false _ = refl
     go true was = absurd (true≢false (sym (still_used used p s was) ∙ free))
 
+stands : (used : List Bool) (hint : ℕ) (home : Option ℕ) (cs : List Choice) (p : ℕ) → Homed used home cs → elim home [ | none ↦ settle used hint | some k ↦ some k ] ≡ some p →
+    (p < length used) × ((get_or used p true ≡ false) ⊎ ((home ≡ some p) × (Goes_on p cs → ⊥)))
+stands used hint none cs p _ got = let z = settle_some used hint p got in (z.0, inl z.1)
+stands used hint (some k) cs p (_, inside, nobody) got = (subst (λ p. p < length used) (some_inj.0 got) inside, inr (got, subst (λ p. Goes_on p cs → ⊥) (some_inj.0 got) nobody))
+
 mod _ (seats most : ℕ) (some_seat : 0 < seats) (Good : Load → Type 0) where
   abbrev pub Able : Choice → List ℕ → Type 0
-  Able (Fresh q guess reach cut) row = (hint slot : ℕ) → slot < seats → Good (load_of most row hint slot (Fresh q guess reach cut))
+  Able (Fresh q guess reach cut home) row = (hint slot : ℕ) → slot < seats → Good (load_of most row hint slot (Fresh q guess reach cut home))
   Able (Ahead r) row = (hint : ℕ) → Good (load_of most row hint r.slot (Ahead r))
 
   abbrev pub All_able : List Choice → List (List ℕ) → Type 0
@@ -174,48 +186,52 @@ mod _ (seats most : ℕ) (some_seat : 0 < seats) (Good : Load → Type 0) where
     abbrev Onward : List (List ℕ) → List Advice → List Choice → Type 0
     Onward rows told cs = (used : List Bool) (s : Sums) → length used ≡ seats → Held_apart used cs → Under seats s → Empty_yet s → Walked used s cs (walk seats most used s (later rows) (later told) cs)
 
-    fresh_step : (used : List Bool) (s : Sums) (rows : List (List ℕ)) (told : List Advice) (q : Question) (guess : Bytes) (reach : ℕ) (cut : Option ℕ) (cs : List Choice) → length used ≡ seats → Held_apart used (Fresh q guess reach cut ∷ cs) → Able (Fresh q guess reach cut) (next_row rows) → Under seats s → Empty_yet s →
-        Onward rows told cs → Walked used s (Fresh q guess reach cut ∷ cs) (walk seats most used s rows told (Fresh q guess reach cut ∷ cs))
-    fresh_step used s rows told q guess reach cut cs size held able under empty onward = go (settle used (next_advice told).seat) refl
+    fresh_step : (used : List Bool) (s : Sums) (rows : List (List ℕ)) (told : List Advice) (q : Question) (guess : Bytes) (reach : ℕ) (cut home : Option ℕ) (cs : List Choice) → length used ≡ seats → Held_apart used (Fresh q guess reach cut home ∷ cs) → Able (Fresh q guess reach cut home) (next_row rows) → Under seats s → Empty_yet s →
+        Onward rows told cs → Walked used s (Fresh q guess reach cut home ∷ cs) (walk seats most used s rows told (Fresh q guess reach cut home ∷ cs))
+    fresh_step used s rows told q guess reach cut home cs size held able under empty onward = go (seat_for used (next_advice told).seat (Fresh q guess reach cut home)) refl
       where
         a : Advice
         a = next_advice told
         skip : Walked used s cs (walk seats most used s (later rows) (later told) cs)
-        skip = onward used s size held under empty
-        skipped : Walked used s (Fresh q guess reach cut ∷ cs) (let r = walk seats most used s (later rows) (later told) cs in (r.0, q ∷ r.1))
-        skipped = record { good = skip.good; apart = skip.apart; places = skip.places; sums = skip.sums }
-        go : (o : Option ℕ) → settle used a.seat ≡ o → Walked used s (Fresh q guess reach cut ∷ cs) (let skipped = walk seats most used s (later rows) (later told) cs in elim o [
+        skip = onward used s size held.1 under empty
+        skipped : Walked used s (Fresh q guess reach cut home ∷ cs) (let r = walk seats most used s (later rows) (later told) cs in (r.0, q ∷ r.1))
+        skipped = record { good = skip.good; apart = skip.apart; places = λ k at. elim (skip.places k at) [ | inl free ↦ inl free | inr on ↦ inr (inr on) ]; sums = skip.sums }
+        go : (o : Option ℕ) → seat_for used a.seat (Fresh q guess reach cut home) ≡ o → Walked used s (Fresh q guess reach cut home ∷ cs) (let skipped = walk seats most used s (later rows) (later told) cs in elim o [
             | none ↦ (skipped.0, q ∷ skipped.1)
-            | some p ↦ let l = load_of most (next_row rows) a.draw p (Fresh q guess reach cut) in let r = walk seats most (set used p true) (plus s l) (later rows) (later told) cs in
+            | some p ↦ let l = load_of most (next_row rows) a.draw p (Fresh q guess reach cut home) in let r = walk seats most (set used p true) (plus s l) (later rows) (later told) cs in
                 cond (has_room seats a.go s (plus s l)) (l ∷ r.0, cond (is_whole cut) r.1 (q ∷ r.1)) (skipped.0, q ∷ skipped.1) ])
         go none _ = skipped
         go (some p) got = by (has_room seats a.go s (plus s l)) refl
           where
             l : Load
-            l = load_of most (next_row rows) a.draw p (Fresh q guess reach cut)
-            there : (p < length used) × (get_or used p true ≡ false)
-            there = settle_some used a.seat p got
+            l = load_of most (next_row rows) a.draw p (Fresh q guess reach cut home)
+            there : (p < length used) × ((get_or used p true ≡ false) ⊎ ((home ≡ some p) × (Goes_on p cs → ⊥)))
+            there = stands used a.seat home cs p held.0 got
             good : Good l
             good = able a.draw p (subst (p <◌) size there.0)
-            by : (b : Bool) → has_room seats a.go s (plus s l) ≡ b → Walked used s (Fresh q guess reach cut ∷ cs) (let skipped = walk seats most used s (later rows) (later told) cs in
+            by : (b : Bool) → has_room seats a.go s (plus s l) ≡ b → Walked used s (Fresh q guess reach cut home ∷ cs) (let skipped = walk seats most used s (later rows) (later told) cs in
                 let r = walk seats most (set used p true) (plus s l) (later rows) (later told) cs in cond b (l ∷ r.0, cond (is_whole cut) r.1 (q ∷ r.1)) (skipped.0, q ∷ skipped.1))
             by false _ = skipped
             by true room =
                 let w = added a.go s l under empty (light l good) room in
-                let ih = onward (set used p true) (plus s l) (length-set used p true ∙ size) (held_still used p cs held) w.0 w.1 in record {
+                let ih = onward (set used p true) (plus s l) (length-set used p true ∙ size) (held_still used p cs held.1) w.0 w.1 in record {
                   good = (good, ih.good);
                   apart = ((λ k at same. elim (ih.places k at) [
                     | inl free ↦ true≢false (sym (now_used used p) ∙ ap (λ s. get_or (set used p true) s true) (sym same) ∙ free)
-                    | inr on ↦ true≢false (sym (held_used used p cs held (subst (λ s. Goes_on s cs) same on)) ∙ there.1) ]), ih.apart);
+                    | inr on ↦ elim there.1 [
+                        | inl free ↦ true≢false (sym (held_used used p cs held.1 (subst (λ s. Goes_on s cs) same on)) ∙ free)
+                        | inr (_, nobody) ↦ nobody (subst (λ s. Goes_on s cs) same on) ] ]), ih.apart);
                   places = λ k at. where_is k at ih.places; sums = ih.sums }
               where
                 where_is : (k : Load) → In k (l ∷ (walk seats most (set used p true) (plus s l) (later rows) (later told) cs).0) →
                     ((k : Load) → In k (walk seats most (set used p true) (plus s l) (later rows) (later told) cs).0 → (get_or (set used p true) k.ride.slot true ≡ false) ⊎ Goes_on k.ride.slot cs) →
-                    (get_or used k.ride.slot true ≡ false) ⊎ Goes_on k.ride.slot cs
-                where_is k ([], _, eq) _ = let lk : l ≡ k = cc eq in inl (subst (λ k. get_or used k.ride.slot true ≡ false) lk there.1)
+                    (get_or used k.ride.slot true ≡ false) ⊎ ((home ≡ some k.ride.slot) ⊎ Goes_on k.ride.slot cs)
+                where_is k ([], _, eq) _ = let lk : l ≡ k = cc eq in elim there.1 [
+                  | inl free ↦ inl (subst (λ k. get_or used k.ride.slot true ≡ false) lk free)
+                  | inr (is, _) ↦ inr (inl (is ∙ ap (λ k. some k.ride.slot) lk)) ]
                 where_is k (_ ∷ b, c, eq) rest = elim (rest k (b, c, cc eq)) [
                   | inl free ↦ inl (was_free used p k.ride.slot free)
-                  | inr on ↦ inr on ]
+                  | inr on ↦ inr (inr on) ]
 
     ahead_step : (used : List Bool) (s : Sums) (rows : List (List ℕ)) (told : List Advice) (x : Ride) (cs : List Choice) → length used ≡ seats → Held_apart used (Ahead x ∷ cs) → Able (Ahead x) (next_row rows) → Under seats s → Empty_yet s →
         Onward rows told cs → Walked used s (Ahead x ∷ cs) (walk seats most used s rows told (Ahead x ∷ cs))
@@ -250,8 +266,8 @@ mod _ (seats most : ℕ) (some_seat : 0 < seats) (Good : Load → Type 0) where
     pub walked : (used : List Bool) (s : Sums) (rows : List (List ℕ)) (told : List Advice) (cs : List Choice) → length used ≡ seats → Held_apart used cs → All_able cs rows → Under seats s → Empty_yet s →
         Walked used s cs (walk seats most used s rows told cs)
     walked used s rows told [] _ _ _ under _ = record { good = tt; apart = tt; places = λ l at. absurd (not_in_nil l at); sums = under }
-    walked used s rows told (Fresh q guess reach cut ∷ cs) size held (able, more) under empty =
-        fresh_step used s rows told q guess reach cut cs size held able under empty (λ u z n h a b. walked u z (later rows) (later told) cs n h more a b)
+    walked used s rows told (Fresh q guess reach cut home ∷ cs) size held (able, more) under empty =
+        fresh_step used s rows told q guess reach cut home cs size held able under empty (λ u z n h a b. walked u z (later rows) (later told) cs n h more a b)
     walked used s rows told (Ahead x ∷ cs) size held (able, more) under empty =
         ahead_step used s rows told x cs size held able under empty (λ u z n h a b. walked u z (later rows) (later told) cs n h more a b)
 
