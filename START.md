@@ -2,6 +2,8 @@
 
 From nothing to Qwen3-0.6B behind an OpenAI-style endpoint, computed by vLLM on one NVIDIA GPU. Run the blocks in one shell, in order.
 
+**Building takes 3 minutes on a quiet machine with 16 cores and took 11 on a busy one**, because it proves the engine. The first start takes another 2 to 4 minutes. The downloads come to about 14 GB on disk.
+
 You need Linux on x86-64 with AVX2, `gcc`, `g++`, `jq`, `zstd`, [`uv`](https://docs.astral.sh/uv/) and [`gh`](https://cli.github.com/), signed in with `gh auth login`. Keep about 20 GB of disk free. The settings below use about 4 GB of the GPU.
 
 ## 1. Fetch
@@ -30,7 +32,9 @@ callables/build build/callables
 SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json RUN_RESULTS_DIR=$WORK/image framework/first/build
 ```
 
-The last line proves the engine and links it. From nothing that takes about ten minutes on 16 cores, and `proofs` grows past 1 GB.
+The last line proves the engine and links it. `proofs` grows to about 1 GB and shortens the next build.
+
+GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/log) you want, and with your configuration as `SERVE_CONFIG` in [the workflow](.github/workflows/build.yml). It keeps the worker for a week as the artifact `worker`. Then make it ready for your machine [as below](#change-something), with the downloaded `offline.verdict`.
 
 ## 3. Serve
 
