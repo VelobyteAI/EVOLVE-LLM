@@ -1,0 +1,95 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use chat::Template;
+use conversing::{Meant, Menu, Reader, heard};
+use json::Message;
+use ordinary::Book;
+use talk::{Dialect, Prompting};
+use tokens::Tables;
+
+pub trait Second<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Second };
+
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant
+        ensures { specs.Means (specs.reader_of (meaning self.old)) id raw.now result }
+        ensures steady { meaning self.new ≡ meaning self.old };
+
+    fn blames(&self, id: u64, raw: &[u8]) -> bool
+        ensures { result ≡ (meaning self.now).blames id raw.now };
+
+    fn answers(&self, id: u64, raw: &[u8]) -> bool
+        ensures { result ≡ specs.answered ((meaning self.now).reads id raw.now).heard };
+
+    fn stops(&self, id: u64, raw: &[u8]) -> Vec<Vec<u8>>
+        ensures { result ≡ ((meaning self.now).reads id raw.now).stops };
+
+    fn reasoning(&self, id: u64, raw: &[u8]) -> bool
+        ensures { result ≡ ((meaning self.now).reads id raw.now).reasoning };
+}
+
+#[derive(Drop)]
+struct Afresh {}
+
+impl Prompting for Afresh {
+    ghost holds = { λ _ _ _. Unit {0} };
+
+    #[total]
+    fn prompt(&mut self, t: &Tables, form: &Template, messages: &[Message]) -> Option<Vec<u32>> {
+        chat::prompt(t, form, messages)
+    }
+}
+
+#[total]
+pub fn today(dialect: &Dialect, book: &Book, menu: &Menu, id: u64, raw: &[u8]) -> Meant
+    requires { specs.Ready dialect.now × specs.Sensible menu.now }
+    ensures { specs.Means (specs.chat_reader dialect.now book.now menu.now) id raw.now result }
+{
+    let mut how = Afresh {};
+    heard(dialect, book, menu, &mut how, id, raw)
+}
+
+#[derive_where(Drop)]
+#[keyed_by(Second)]
+struct TodayFirst<level l, S: Second<l> + Drop<l>>
+where
+    l >= 1,
+    logic l,
+{
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+    second: S,
+    ghost ready: { specs.Ready dialect × specs.Sensible menu },
+}
+
+impl<level l, S: Second<l> + Drop<l>> Reader<l> for TodayFirst<l, S>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.today_first it.dialect it.book it.menu (S-Second.meaning it.second) };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        match today(&self.dialect, &self.book, &self.menu, id, raw) {
+            Meant::Waits(need) => Meant::Waits(need),
+            Meant::Wants(wanted) => Meant::Wants(wanted),
+            Meant::Tells(refusal) => match self.second.read(id, raw) {
+                Meant::Waits(_) => Meant::Tells(refusal),
+                Meant::Wants(wanted) => Meant::Wants(wanted),
+                Meant::Tells(why) => Meant::Tells(if self.second.blames(id, raw) { why } else { refusal }),
+            },
+        }
+    }
+}
+
+#[total]
+pub fn today_first_open<level l, S: Second<l> + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, second: S) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect × specs.Sensible menu }
+    ensures { result-Reader.meaning result ≡ specs.today_first dialect book menu (S-Second.meaning second) }
+{
+    TodayFirst { dialect, book, menu, second }
+}
