@@ -30,7 +30,7 @@ framework/first/build admit NAME
 framework/first/build ask -p "$PWD/framework/first/problem" candidates 3
 ```
 
-`format` prints the form that `package.evolve` has to have. `admit` proves the package. `candidates` has to list an engine with the new part as a complete log. To run that engine, copy its log to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
+`format` prints the form that `package.evolve` has to have. `admit` proves the package. `candidates` lists every engine as a complete log, those with the new part among them if an engine can use it already. `ask parts 3` is easier to read: each engine once, with the values of its settings. To run that engine, copy its log to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
 
 ```bash
 callables/build build/callables
@@ -39,6 +39,8 @@ SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/buil
 ```
 
 The replies have to have the same digest as those of the present selection.
+
+With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and realizes the present selection. It merges nothing.
 
 ## Authority
 
