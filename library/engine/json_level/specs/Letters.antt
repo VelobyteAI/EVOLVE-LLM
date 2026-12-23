@@ -1,0 +1,101 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Text.Char use is_within
+from Rattle.json_value.specs.Good use unless
+from Rattle.json_value.specs.Tree use hex, letter, letters, quote
+from Rattle.strings.specs.Decode use Bytes
+from native.Bool use eqb
+from native.List use drop, drop_left, get_or, length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub digit : ℕ → ℕ
+digit b = cond (is_within 48 57 b) (b - 48) (cond (is_within 97 102 b) (b - 87) 0)
+
+abbrev pub Letter : Type 0
+Letter = ℕ × ℕ
+
+abbrev pub escaped : ℕ → ℕ → ℕ → Letter
+escaped c high low =
+    cond (eqb c 110) (10, 2)
+    (cond (eqb c 114) (13, 2)
+    (cond (eqb c 116) (9, 2)
+    (cond (eqb c 98) (8, 2)
+    (cond (eqb c 102) (12, 2)
+    (cond (eqb c 117) (digit high * 16 + digit low, 6) (c, 2))))))
+
+abbrev pub letter_at : Bytes → Letter
+letter_at text = cond (eqb (get_or text 0 0) 92) (escaped (get_or text 1 0) (get_or text 4 0) (get_or text 5 0)) (get_or text 0 0, 1)
+
+abbrev pub plain : ℕ → Bytes → Bytes → Bytes
+plain zero out _ = out
+plain (suc _) out [] = out
+plain (suc n) out (b ∷ rest) =
+    cond (eqb b 34) out (plain n (out ++ [ (letter_at (b ∷ rest)).0 ]) (drop (letter_at (b ∷ rest)).1 (b ∷ rest)))
+
+abbrev pub unquoted : Bytes → Bytes
+unquoted text = plain (length text) [] (drop 1 text)
+
+digit_back : (d : ℕ) → d < 16 → digit (hex d) ≡ d
+digit_back d small = grind only small
+
+test : (x k : ℕ) → (x ≡ k) ⊎ ¬ (x ≡ k)
+test x k =
+    let split : (x < k) ⊎ (x ≡ k) ⊎ (k < x) = omega in
+    elim split [
+      | inl less ↦ inr (λ e. absurd (omega only (less, e)))
+      | inr (inl same) ↦ inl same
+      | inr (inr more) ↦ inr (λ e. absurd (omega only (more, e)))
+    ]
+
+abbrev Step : ℕ → Bytes → Bytes → ℕ → Type 0
+Step n out tail x = plain (suc n) out (letter x ++ tail) ≡ plain n (out ++ [ x ]) tail
+
+spelled : (n : ℕ) (out tail : Bytes) (x : ℕ) (w : Bytes) → letter x ≡ w →
+    plain (suc n) out (w ++ tail) ≡ plain n (out ++ [ x ]) tail → Step n out tail x
+spelled n out tail x w shape step = subst (λ v. plain (suc n) out (v ++ tail) ≡ plain n (out ++ [ x ]) tail) (sym shape) step
+
+one_letter : (n : ℕ) (out tail : Bytes) (x : ℕ) → Step n out tail x
+one_letter n out tail x =
+    let P = Step n out tail in
+    elim (test x 34) [ inl e ↦ subst P (sym e) refl | inr n1 ↦
+    elim (test x 92) [ inl e ↦ subst P (sym e) refl | inr n2 ↦
+    elim (test x 8) [ inl e ↦ subst P (sym e) refl | inr n3 ↦
+    elim (test x 12) [ inl e ↦ subst P (sym e) refl | inr n4 ↦
+    elim (test x 10) [ inl e ↦ subst P (sym e) refl | inr n5 ↦
+    elim (test x 13) [ inl e ↦ subst P (sym e) refl | inr n6 ↦
+    elim (test x 9) [ inl e ↦ subst P (sym e) refl | inr n7 ↦
+    let size : (x < 32) ⊎ (32 ≤ x) = omega in
+    elim size [
+      | inl small ↦
+            let up : x / 16 < 16 = omega only small in
+            let down : x % 16 < 16 = omega in
+            let same : digit (hex (x / 16)) * 16 + digit (hex (x % 16)) ≡ x =
+                ap (λ d. d * 16 + digit (hex (x % 16))) (digit_back (x / 16) up) ∙ ap (λ d. x / 16 * 16 + d) (digit_back (x % 16) down) ∙ omega in
+            spelled n out tail x (92 ∷ 117 ∷ 48 ∷ 48 ∷ hex (x / 16) ∷ hex (x % 16) ∷ [])
+            (grind only (n1, n2, n3, n4, n5, n6, n7, small)) (ap (λ b. plain n (out ++ [ b ]) tail) same)
+      | inr big ↦
+            let quote_no : eqb x 34 ≡ false = grind only n1 in
+            let slash_no : eqb x 92 ≡ false = grind only n2 in
+            spelled n out tail x [ x ] (grind only (n1, n2, n3, n4, n5, n6, n7, big))
+              (unless (eqb x 34) _ _ quote_no
+                ∙ ap (λ l. plain n (out ++ [ l.0 ]) (drop l.1 (x ∷ tail))) (unless (eqb x 92) (escaped (get_or (x ∷ tail) 1 0) (get_or (x ∷ tail) 4 0) (get_or (x ∷ tail) 5 0)) (x, 1) slash_no))
+    ] ] ] ] ] ] ] ]
+
+some_letter : (x : ℕ) → 1 ≤ length (letter x)
+some_letter x = grind
+
+letters_back : (s : Bytes) (n : ℕ) (out rest : Bytes) → length (letters s ++ (34 ∷ rest)) ≤ n → plain n out (letters s ++ (34 ∷ rest)) ≡ out ++ s
+letters_back [] zero _ _ le = absurd (omega only le)
+letters_back [] (suc _) out _ _ = sym (append-nil out)
+letters_back (x ∷ s) zero _ rest le =
+    absurd (omega only (le, length-append (letter x ++ letters s) (34 ∷ rest), length-append (letter x) (letters s), some_letter x))
+letters_back (x ∷ s) (suc n) out rest le =
+    let tail = letters s ++ (34 ∷ rest) in
+    let fits : length tail ≤ n = omega only (le, ap length (append_assoc (letter x) (letters s) (34 ∷ rest)), length-append (letter x) tail, some_letter x) in
+    ap (plain (suc n) out) (append_assoc (letter x) (letters s) (34 ∷ rest)) ∙ one_letter n out tail x
+        ∙ letters_back s n (out ++ [ x ]) rest fits ∙ append_assoc out [ x ] s
+
+pub quoted_back : (s : Bytes) → unquoted (quote s) ≡ s
+quoted_back s = letters_back s (length (quote s)) [] [] omega
