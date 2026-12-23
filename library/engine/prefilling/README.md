@@ -1,0 +1,50 @@
+# Computing a prompt on another port first
+
+`prefilling ground router back` sends a long prompt to a port of its own before the back gets the question, so that replies that are running aren't held up by it. It needs a `Keeper` around both and a store that both ports list. Without one, the prompt is computed twice.
+
+The prefill port is the first untrusted port with a sequence that lists the first port's first store. By giving two ports a store of the same name, the operator promises that both run the same model with the same weights.
+
+## Which Router
+
+It sees two sides. Place 0 is "straight to the back" and always looks empty. Place 1 is the prefill port, with how many texts wait there and how long they are.
+
+* **`by_length 1024 1`** sends prompts of more than 1,024 tokens to the prefill port.
+* **A rule by load alone**, such as `least_loaded`, never chooses the prefill port.
+
+## Which back
+
+One that takes a prompt whole. A back that cuts prompts into pieces still needs a call for each piece, even if the store has them all. `stocked` doesn't help either: it knows only what it has stored itself.
+
+As the plan for `shelved`, take `write_steps`. `write_through` also writes at every step of a reply.
+
+## Two engines
+
+For [`several`](../../../framework/first/several): more than one decoding port, each with a back that guesses.
+
+```
+(log
+  (name back_for ((own contract.Ground)) (guessing.guessing own (ranking.ranking (guessing.places own) first_come.first_come least_recent.least_recent 512 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1)))
+  (state (spread.Makes_noted_backs dialect back_for) (own)
+    (state (guessing.Alone own))
+    (state (advising.Places (guessing.places own)))
+    (state (advising.Advises (ranking.ranking (guessing.places own) first_come.first_come least_recent.least_recent 512 64))))
+  (state (spread.Makes_backs dialect back_for))
+  (state (contract.Told dialect (prefilling.lacking ground)))
+  (state (roomy.Roomy (prefilling.lacking ground)))
+  (state (spread.Ready (prefilling.lacking ground)))
+  (state (roomy.Few_ports ground))
+  (bind engine (joint.together serving.Client serving.Handle packing.Channel (front.front dialect) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (spread.spreading back_for (least_loaded.least_loaded 4) least_recent.least_recent (prefilling.lacking ground))) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
+```
+
+For [`welcoming`](../../../framework/first/welcoming), with one decoding port. The problem has to assume `(roomy.Few_ports ground)` as well.
+
+```
+(log
+  (state (contract.Told dialect (prefilling.lacking ground)))
+  (state (narrowed.Plain (prefilling.lacking ground)))
+  (state (serving.Told dialect (narrowed.narrowed (prefilling.lacking ground))))
+  (state (contract.Narrowed (prefilling.lacking ground) (narrowed.narrowed (prefilling.lacking ground))))
+  (bind engine (joint.together serving.Client serving.Handle packing.Channel (welcome.welcome book (front.front dialect)) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (ranked.ranked (narrowed.narrowed (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 512 64)) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
+```
+
+Both were assembled on 2026-12-23. Neither has run with a second port or a store.
