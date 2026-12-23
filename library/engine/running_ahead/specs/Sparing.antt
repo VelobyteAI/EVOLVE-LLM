@@ -4,20 +4,43 @@ from Rattle.guessed.types use Question
 from Rattle.guessing.specs.Walking use next_cap
 from Rattle.overlapped.specs.Offering use open_texts, used_in
 from Rattle.overlapped.types use Seat
-from Rattle.running_ahead.specs.Walking use Ahead, Choice, Fresh
+from Rattle.running_ahead.specs.Walking use Ahead, Choice, Fresh, asked_of
+pub from Rattle.running_ahead.types use Berth, Stock
 from Prim.Native.Nat use ℕ, suc
 from native.Bool use eqb, ltb
-from native.List use length, set
+from native.List use get_or, length, set
 from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
 from Rattle.running_ahead.specs.Offering use freshly, lean_none, lean_texts, rows_for
-from Rattle.running_ahead.specs.Pacing use leads, one_missing, shared_by
+from Rattle.running_ahead.specs.Pacing use leads
 
-abbrev pub sizes_of : List Seat → List ℕ
-sizes_of [] = []
-sizes_of (s ∷ ss) = length s.text ∷ sizes_of ss
+abbrev pub nobody : Berth
+nobody = record { owner = none }
+
+abbrev pub next_owner : List Berth → Option ℕ
+next_owner [] = none
+next_owner (o ∷ _) = o.owner
+
+abbrev pub stocks : List Seat → List Berth → List Stock
+stocks [] os = []
+stocks (s ∷ ss) os = record { size = length s.text; who = next_owner os } ∷ stocks ss (later os)
+
+abbrev pub open_size : List Stock → ℕ
+open_size [] = 0
+open_size (s ∷ _) = elim s.who [ | none ↦ s.size | some _ ↦ 0 ]
+
+abbrev pub is_owner : Option ℕ → ℕ → Bool
+is_owner none i = false
+is_owner (some j) i = eqb j i
+
+abbrev pub berth_of : ℕ → ℕ → List Stock → Option ℕ
+berth_of i at [] = none
+berth_of i at (s ∷ ss) = cond (is_owner s.who i) (some at) (berth_of i (suc at) ss)
+
+abbrev pub if_free : List Bool → ℕ → Option ℕ
+if_free used p = cond (get_or used p true) none (some p)
 
 abbrev pub stands : ℕ → ℕ → Bool
 stands size shared = ltb 0 shared && eqb size shared
@@ -29,9 +52,9 @@ abbrev pub longer : ℕ → ℕ → Option (ℕ × ℕ) → Option (ℕ × ℕ)
 longer at shared none = some (at, shared)
 longer at shared (some b) = cond (ltb b.1 shared) (some (at, shared)) (some b)
 
-abbrev pub lives : Option (ℕ × ℕ) → ℕ → List Bool → List ℕ → List ℕ → Option (ℕ × ℕ)
-lives best at [] sizes shares = best
-lives best at (u ∷ us) sizes shares = lives (cond (not u && stands (next_cap sizes) (next_cap shares)) (longer at (next_cap shares) best) best) (suc at) us (later sizes) (later shares)
+abbrev pub lives : Option (ℕ × ℕ) → ℕ → List Bool → List Stock → List ℕ → Option (ℕ × ℕ)
+lives best at [] stocks shares = best
+lives best at (u ∷ us) stocks shares = lives (cond (not u && stands (open_size stocks) (next_cap shares)) (longer at (next_cap shares) best) best) (suc at) us (later stocks) (later shares)
 
 abbrev pub place_of : Option (ℕ × ℕ) → Option ℕ
 place_of none = none
@@ -45,16 +68,19 @@ abbrev pub is_new : Choice → Bool
 is_new (Fresh _ _ _ _ none) = true
 is_new _ = false
 
-abbrev pub claim_of : List Bool → List ℕ → List ℕ → Choice → Option ℕ
-claim_of used sizes shares c = cond (is_new c) (place_of (lives none 0 used sizes shares)) none
+abbrev pub claim_for : List Bool → List Stock → List ℕ → ℕ → Option ℕ
+claim_for used stocks shares i = elim (berth_of i 0 stocks) [ | none ↦ place_of (lives none 0 used stocks shares) | some p ↦ if_free used p ]
 
-abbrev pub claims : List Bool → List ℕ → List (List ℕ) → List Choice → List (Option ℕ)
-claims used sizes rows [] = []
-claims used sizes rows (c ∷ cs) = claim_of used sizes (next_row rows) c ∷ claims (seat_taken used (claim_of used sizes (next_row rows) c)) sizes (later rows) cs
+abbrev pub claim_of : List Bool → List Stock → List ℕ → Choice → Option ℕ
+claim_of used stocks shares c = cond (is_new c) (claim_for used stocks shares (asked_of c).owner) none
 
-abbrev pub claimed : List Bool → List ℕ → List (List ℕ) → List Choice → List Bool
-claimed used sizes rows [] = used
-claimed used sizes rows (c ∷ cs) = claimed (seat_taken used (claim_of used sizes (next_row rows) c)) sizes (later rows) cs
+abbrev pub claims : List Bool → List Stock → List (List ℕ) → List Choice → List (Option ℕ)
+claims used stocks rows [] = []
+claims used stocks rows (c ∷ cs) = claim_of used stocks (next_row rows) c ∷ claims (seat_taken used (claim_of used stocks (next_row rows) c)) stocks (later rows) cs
+
+abbrev pub claimed : List Bool → List Stock → List (List ℕ) → List Choice → List Bool
+claimed used stocks rows [] = used
+claimed used stocks rows (c ∷ cs) = claimed (seat_taken used (claim_of used stocks (next_row rows) c)) stocks (later rows) cs
 
 abbrev pub next_claim : List (Option ℕ) → Option ℕ
 next_claim [] = none
@@ -115,28 +141,33 @@ yield_to (some p) h hs = some p ∷ lose p hs
 
 abbrev pub yielded : Bool → List (Option ℕ) → List (Option ℕ) → List (Option ℕ)
 yielded shut first [] = []
-yielded shut first (h ∷ hs) = cond (shut && not (has_place h)) (yield_to (last_claim (last_claim none hs) first) h hs) (h ∷ hs)
+yielded shut first (h ∷ hs) = cond (shut && not (has_place h)) (yield_to (last_claim none first) h hs) (h ∷ hs)
 
-abbrev pub not_writing : Option ℕ → ℕ → Choice → Option ℕ
-not_writing h shared (Fresh q _ _ _ _) = cond (one_missing shared (length q.text)) none h
-not_writing h shared (Ahead _) = none
+abbrev pub is_owned : List Stock → Bool
+is_owned [] = false
+is_owned (s ∷ _) = elim s.who [ | none ↦ false | some _ ↦ true ]
 
-abbrev pub not_writers : List (Option ℕ) → List (List ℕ) → List Choice → List (Option ℕ)
-not_writers held rows [] = []
-not_writers held rows (c ∷ cs) = not_writing (next_claim held) (shared_by rows) c ∷ not_writers (later held) (later rows) cs
+abbrev pub closed : List Stock → List Bool → List Bool
+closed stocks [] = []
+closed stocks (u ∷ us) = (u || is_owned stocks) ∷ closed (later stocks) us
+
+abbrev pub soft : List Stock → Option ℕ → Option ℕ
+soft stocks none = none
+soft stocks (some p) = elim (get_or stocks p (record { size = 0; who = none })).who [ | none ↦ some p | some _ ↦ none ]
+
+abbrev pub softs : List Stock → List (Option ℕ) → List (Option ℕ)
+softs stocks [] = []
+softs stocks (h ∷ hs) = soft stocks h ∷ softs stocks hs
 
 abbrev pub first_new : List Choice → Bool
 first_new [] = false
 first_new (c ∷ _) = is_new c
 
-abbrev pub settled_with : Bool → List Bool → List (Option ℕ) → List (List ℕ) → List Advice → List Choice → List Advice
-settled_with still used held rows told cs = laid true used (yielded (still && (first_new cs && all_used used)) (not_writers held rows cs) held) told cs
+abbrev pub settled_with : Bool → List Bool → List (Option ℕ) → List Stock → List Advice → List Choice → List Advice
+settled_with still used held stocks told cs = laid true used (yielded (still && (first_new cs && all_used used)) (softs stocks held) held) told cs
 
-abbrev pub spared : List Seat → List (List ℕ) → List Advice → List Choice → List Advice
-spared seats rows told cs = settled_with (none_used (used_in seats)) (claimed (used_in seats) (sizes_of seats) rows cs) (claims (used_in seats) (sizes_of seats) rows cs) rows told cs
-
-abbrev pub home_of : List Bool → List ℕ → List ℕ → Option ℕ
-home_of used sizes shares = place_of (lives none 0 used sizes shares)
+abbrev pub spared : List Seat → List Berth → List (List ℕ) → List Advice → List Choice → List Advice
+spared seats owners rows told cs = settled_with (none_used (used_in seats)) (closed (stocks seats owners) (claimed (used_in seats) (stocks seats owners) rows cs)) (claims (used_in seats) (stocks seats owners) rows cs) (stocks seats owners) told cs
 
 abbrev pub open_rows : List Seat → List Question → List (List ℕ)
 open_rows seats [] = []
@@ -146,30 +177,30 @@ pub open_rows_are : (seats : List Seat) (qs : List Question) → open_rows seats
 open_rows_are seats [] = refl
 open_rows_are seats (q ∷ qs) = ap (λ ts. row ts q.text ∷ open_rows seats qs) (sym (lean_none seats)) ∙ ap (row (lean_texts 0 seats) q.text ∷◌) (open_rows_are seats qs)
 
-abbrev pub place_for : ℕ → List Bool → List ℕ → List (List ℕ) → List Question → Bool
-place_for owner used sizes rows [] = false
-place_for owner used sizes rows (q ∷ qs) = cond (eqb q.owner owner) (has_place (home_of used sizes (next_row rows))) (place_for owner used sizes (later rows) qs)
+abbrev pub place_for : ℕ → List Bool → List Stock → List (List ℕ) → List Question → Bool
+place_for owner used stocks rows [] = false
+place_for owner used stocks rows (q ∷ qs) = cond (eqb q.owner owner) (has_place (claim_for used stocks (next_row rows) q.owner)) (place_for owner used stocks (later rows) qs)
 
-abbrev pub taken_up : List Bool → List ℕ → List (List ℕ) → List Question → List Bool
-taken_up used sizes rows [] = used
-taken_up used sizes rows (q ∷ qs) = taken_up (seat_taken used (home_of used sizes (next_row rows))) sizes (later rows) qs
+abbrev pub taken_up : List Bool → List Stock → List (List ℕ) → List Question → List Bool
+taken_up used stocks rows [] = used
+taken_up used stocks rows (q ∷ qs) = taken_up (seat_taken used (claim_for used stocks (next_row rows) q.owner)) stocks (later rows) qs
 
-abbrev pub taken_beside : ℕ → List Bool → List ℕ → List (List ℕ) → List Question → List Bool
-taken_beside owner used sizes rows [] = used
-taken_beside owner used sizes rows (q ∷ qs) = cond (eqb q.owner owner) (taken_up used sizes (later rows) qs) (taken_beside owner (seat_taken used (home_of used sizes (next_row rows))) sizes (later rows) qs)
+abbrev pub taken_beside : ℕ → List Bool → List Stock → List (List ℕ) → List Question → List Bool
+taken_beside owner used stocks rows [] = used
+taken_beside owner used stocks rows (q ∷ qs) = cond (eqb q.owner owner) (taken_up used stocks (later rows) qs) (taken_beside owner (seat_taken used (claim_for used stocks (next_row rows) q.owner)) stocks (later rows) qs)
 
-abbrev pub full_for : ℕ → List Bool → List ℕ → List (List ℕ) → List Question → Bool
-full_for owner used sizes rows qs = not (place_for owner used sizes rows qs) && all_used (taken_beside owner used sizes rows qs)
+abbrev pub full_for : ℕ → List Bool → List Stock → List (List ℕ) → List Question → Bool
+full_for owner used stocks rows qs = not (place_for owner used stocks rows qs) && all_used (closed stocks (taken_beside owner used stocks rows qs))
 
-abbrev pub no_place : ℕ → List Seat → List Question → Bool
-no_place owner seats waiting = full_for owner (used_in seats) (sizes_of seats) (rows_for seats (freshly waiting)) waiting
+abbrev pub no_place : ℕ → List Seat → List Berth → List Question → Bool
+no_place owner seats owners waiting = full_for owner (used_in seats) (stocks seats owners) (rows_for seats (freshly waiting)) waiting
 
-abbrev pub first_place : List Bool → List ℕ → List (List ℕ) → List Choice → Bool
-first_place used sizes rows [] = true
-first_place used sizes rows (c ∷ cs) = cond (is_new c) (has_place (claim_of used sizes (next_row rows) c)) (first_place used sizes (later rows) cs)
+abbrev pub first_place : List Bool → List Stock → List (List ℕ) → List Choice → Bool
+first_place used stocks rows [] = true
+first_place used stocks rows (c ∷ cs) = cond (is_new c) (has_place (claim_of used stocks (next_row rows) c)) (first_place used stocks (later rows) cs)
 
-abbrev pub homeless : List Bool → List ℕ → List (List ℕ) → List Choice → Bool
-homeless used sizes rows cs = not (first_place used sizes rows cs) && all_used (claimed used sizes rows cs)
+abbrev pub homeless : List Bool → List Stock → List (List ℕ) → List Choice → Bool
+homeless used stocks rows cs = not (first_place used stocks rows cs) && all_used (closed stocks (claimed used stocks rows cs))
 
-abbrev pub crowded_out : List Seat → List (List ℕ) → List Choice → Bool
-crowded_out seats rows cs = not (leads cs) && homeless (used_in seats) (sizes_of seats) rows cs
+abbrev pub crowded_out : List Seat → List Berth → List (List ℕ) → List Choice → Bool
+crowded_out seats owners rows cs = not (leads cs) && homeless (used_in seats) (stocks seats owners) rows cs

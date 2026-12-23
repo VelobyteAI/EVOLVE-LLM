@@ -8,7 +8,7 @@ Read them to see how the engine behaves, and look at them after a change to it. 
 
 | File | Cases |
 | --- | --- |
-| [`Keeping`](specs/Keeping.antt) | A reply that waits for the check of its guess keeps its sequence, although all are taken and an older question needs one. When every free sequence is kept, a chat's next turn gives way before a reply in the middle of writing. |
+| [`Keeping`](specs/Keeping.antt) | A reply that waits for the check of its guess keeps its sequence, although all are taken and an older question needs one. When every free sequence is kept, a chat's next turn gives way before a reply in the middle of writing. If a reply rides in two calls and the younger one fails, a new question doesn't take its sequence. |
 | [`Examples`](specs/Examples.antt) | Who may guess, who has to stop, and when they may try again. Every guess goes out if nobody waits for a sequence, even when all are in use. With [`worthwhile`](../worthwhile), [`earning`](../earning) and [`second_chance`](../second_chance) |
 | [`Pieces`](specs/Pieces.antt) | Replies go on beside the pieces of a long prompt, no token of it is sent twice, and after a failure it goes whole |
 | [`Cutting`](specs/Cutting.antt) | The rule for pieces that these cases use |

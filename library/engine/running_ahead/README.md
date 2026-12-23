@@ -30,23 +30,21 @@ The engine doesn't weigh this itself. The guesser and the count do:
 
 A question that waited for the check of its guess isn't in any call for a moment, and its sequence is free. So is that of a long prompt between two pieces. A new question could take it. Then the first one would have to be computed again from its beginning, and every shorter question could pass it meanwhile. So the engine settles first who keeps a sequence, and the adviser orders the others:
 
-* **A waiting question keeps a free sequence if all that is stored there is the beginning of its text.** The engine goes by the text alone. So a new question that goes on from a finished one, such as the next turn of a chat, keeps that sequence too. Each question keeps one at most, the one that holds the most of its text. An empty sequence belongs to nobody.
-* **Who keeps one always goes,** as far as the rules for pieces give it tokens. The adviser has no last word about it. So the next turn of a chat goes ahead of older new questions if it keeps the finished reply's sequence, though not of the oldest one.
-* **A new question** gets the sequence that the adviser names, if it is free and nobody keeps it, and otherwise the first such one.
-* **If there is none,** the oldest question makes the next call wait until the one that is out has landed. That is one call at most, however many questions keep a sequence, and then it gets one. If then every free sequence is kept by somebody, one of them has to give it up. That is the last in line whose sequence lacks more than one token of its text: a next turn that hasn't run yet, or a half-read prompt. Only if all of them are replies in the middle of writing, the last of those gives way.
+* **A sequence belongs to the question that last went into it,** until that question ends or its client leaves. What is stored there doesn't matter. If a call fails, the sequence stays with its question, only empty, and the question starts again there. There is one exception: if a reply rides in two calls and the older one fails, it may take a second free sequence while the younger call is out. Then it has both until it ends.
+* **What belongs to somebody is closed to everybody else,** also while its owner is in a call and not choosing. Others may copy from it.
+* **Whoever owns one always goes,** as far as the rules for pieces give it tokens. The adviser has no last word about it.
+* **One sequence is always there for the oldest question:** it owns one, or one belongs to nobody. So if it owns none, it goes first in a call and takes that one before any other new question. If the free ones are busy, the next call waits until the one that is out has landed.
+* **A new question that goes on from a finished one,** such as the next turn of a chat, gets a sequence that belongs to nobody if all that is stored there is the beginning of its text, the longest one first. Then it goes too, ahead of older new questions but not of the oldest one. That is only a preference: if the oldest question has no other place, it gets this one.
+* **Any other new question** gets the sequence that the adviser names, if it is free and belongs to nobody and nobody prefers it, and otherwise the first such one.
 
-A question can still lose its sequence after a failure, because then nobody knows what is stored there.
+These theorems guard this, for any adviser, any guesser and any rules:
 
-Four theorems guard this, for any adviser, any guesser and any rules:
-
-* `keeps_its_own_always`: whoever keeps a free sequence finds it still free when its turn comes, and goes there if it goes.
-* `nobody_yields`: nobody gives up a sequence while another one is busy, or while there is a free one that nobody keeps.
-* `keepers_go`: whoever keeps a sequence is told to go, whatever the adviser says. After that, `feed` may still give it nothing in a call.
+* `house_first` and `house_step`: from the start, and after every step of the engine, the oldest question owns a sequence or one belongs to nobody, and every question owns one or waits.
+* `keeps_its_own_always`: whoever owns or prefers a free sequence finds it still free when its turn comes, and goes there if it goes.
+* `keepers_go`: whoever owns or prefers one is told to go, whatever the adviser says. After that, `feed` may still give it nothing in a call.
 * `writers_go_here`: if it lacks at most one token, it is told to go whatever `feed` says, too. Only the limits of a call's size can still leave it out.
 
-The first one holds for every start of the engine, because of `first_placed`: if another call is out, whoever stands first has a place of its own, or a start waits. Sometimes every reply that could go ahead has a guess and would wait for its check. If nobody else has a place then, the first of them does without its guess once and goes ahead by one token.
-
-A new question that repeats a stored text lacks at most one token as well, so it counts as a reply in the middle of writing.
+If another call is out, whoever stands first has a place of its own, or a start waits. Sometimes every reply that could go ahead has a guess and would wait for its check. If nobody else has a place then, the first of them does without its guess once and goes ahead by one token.
 
 ## One group or two
 
