@@ -7,7 +7,7 @@ image, config = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
 root, place, port = Path(__file__).resolve().parents[1], Path("/tmp/two-copies"), json.loads(config.read_text())["port"]
 parts = (image / "callable.conf").read_text().split("\n")
 assert len(parts) == 6, parts
-wrong = []
+wrong, open_now, ends = [], set(), {}
 
 
 def check(what, good, more=""):
@@ -16,6 +16,14 @@ def check(what, good, more=""):
 
 
 def ask(request):
+    try:
+        return asked(request)
+    finally:
+        open_now.discard(request["content"])
+        ends[request["content"]] = time.monotonic()
+
+
+def asked(request):
     text, end, trouble = "", None, None
     body = {"messages": [{"role": "user", "content": request["content"]}], "max_tokens": request["max_tokens"], "stream": True, **request["more"]}
     status = None
@@ -25,6 +33,7 @@ def ask(request):
         link.request("POST", "/v1/chat/completions", json.dumps(body))
         reply = link.getresponse()
         status = reply.status
+        open_now.add(request["content"])
         if status != 200:
             return status, "", None, reply.read().decode()[:300]
         for line in reply:
@@ -49,8 +58,8 @@ def load(shift=0):
     for i in range(24):
         n = i + shift
         more = {} if n % 3 else {"temperature": 0.7, "seed": n}
-        words = 400 if n % 5 == 4 else 12
-        out.append({"content": " ".join(f"{n} word{(j * 7 + n) % 97}" for j in range(words)), "max_tokens": 80 + 5 * (n % 8), "at": 0.03 * i, "more": more})
+        words = 250 if n % 5 == 4 else 12
+        out.append({"content": " ".join(f"{n} word{(j * 7 + n) % 97}" for j in range(words)), "max_tokens": 180 + 9 * (n % 8), "at": 0.03 * i, "more": more})
     return out
 
 
@@ -68,6 +77,7 @@ class Server:
 
     def replies(self, requests, during=lambda: None):
         with ThreadPoolExecutor(len(requests) + 1) as pool:
+            ends.clear()
             side = pool.submit(during)
             found = list(pool.map(ask, requests))
             side.result()
@@ -81,7 +91,10 @@ class Server:
         if self.process.poll() is None:
             self.process.send_signal(signal.SIGINT)
         code = self.process.wait(60)
-        return code, (self.folder / "said").read_text()
+        return code, [line for line in (self.folder / "said").read_text().split("\n") if line and not line.startswith("callable ")]
+
+
+killed = []
 
 
 def kill(name, good):
@@ -89,8 +102,15 @@ def kill(name, good):
         time.sleep(0.9)
         if good:
             (place / f"{name}.dead").touch()
+        killed.append((time.monotonic(), len(open_now)))
         os.kill(int((place / f"{name}.pid").read_text()), signal.SIGKILL)
     return now
+
+
+def cut_short(what):
+    at, count = killed[-1]
+    after = sum(end > at for end in ends.values())
+    check(f"{what}: replies were open at the kill", count > 3, f"open {count}, ended after it {after}, the last {max(ends.values()) - at:.1f} s after it")
 
 
 def same(what, found, wanted):
@@ -117,6 +137,7 @@ for name in ("second", "first"):
         pid.append((place / f"{name}.pid").read_text())
         kill(name, False)()
     same(f"the process of the {name} copy killed once: every reply the same", server.replies(first, during), wanted)
+    cut_short(name)
     check(f"the {name} copy came back", (place / f"{name}.pid").read_text() != pid[0])
     before = server.steps(name)
     same("and the next ones too", server.replies(more), wanted_more)
@@ -125,13 +146,23 @@ for name in ("second", "first"):
 
 server = Server(2)
 same("the second copy given up: every reply the same", server.replies(first, kill("second", True)), wanted)
+cut_short("second given up")
 before = server.steps("second")
 same("and the next ones too, from the first alone", server.replies(more), wanted_more)
 check("the second computes no more", server.steps("second") == before)
 print(server.stop())
 
 server = Server(2)
-found = server.replies(first, kill("first", True))
+def watch():
+    kill("first", True)()
+    server.process.wait(100)
+    gone.append(time.monotonic())
+
+
+gone = []
+found = server.replies(first, watch)
+cut_short("first given up")
+print("the server ended", round(gone[0] - killed[-1][0], 2), "s after the kill")
 print("the first copy given up, what the clients see:")
 for (status, text, end, trouble), w in zip(found, wanted):
     print("  ", status, end, trouble, "text is a start of the right one" if w[1].startswith(text) else "WRONG TEXT", len(text), "of", len(w[1]))
