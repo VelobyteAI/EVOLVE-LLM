@@ -4,6 +4,8 @@ One [serving law](library/engine/law/specs/Serve.antt) for caller-defined inputs
 
 The worker runs in local qualification. [EVOLVE](framework/selection/evolve) selects and proves the replaceable components at build time. The model is a [callable](framework/vendor/CALLABLE.md): any library with three functions. No production controller or automatic activation is enabled here.
 
+[Start a server](START.md) on a GPU with vLLM.
+
 ## Request contract
 
 Read [the caller law](CONTRACT.md) first. For every permitted continuation, the bound program must be able to receive it. Every execution must preserve legal response prefixes, resource ownership and generation. A supported request with capacity must run. Every obligation must settle under the stated environmental assumptions.

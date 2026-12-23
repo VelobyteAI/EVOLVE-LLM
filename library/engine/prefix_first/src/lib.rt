@@ -1,0 +1,104 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, clip, first_by, queue_first};
+use routing::{Question, Router, Side};
+
+#[derive(Drop)]
+struct Owner {
+    least: u64,
+}
+
+impl Order for Owner {
+    ghost meaning = { λ it. specs.owner it.least };
+
+    #[total]
+    fn rank(&self, question: &Question, place: usize, side: &Side) -> Option<Rank> {
+        if side.cached == 0 || side.cached < self.least { return None; }
+        let load = queue_first(side);
+        Some(Rank { first: 18446744073709551615 - side.cached, second: load.first, third: load.second })
+    }
+}
+
+#[derive(Drop)]
+struct Besides {
+    owner: Option<usize>,
+}
+
+impl Order for Besides {
+    ghost meaning = { λ it. specs.besides it.owner };
+
+    #[total]
+    fn rank(&self, question: &Question, place: usize, side: &Side) -> Option<Rank> {
+        if let Some(owner) = self.owner {
+            if place == owner { return None; }
+        }
+        Some(queue_first(side))
+    }
+}
+
+#[total]
+fn work(question: &Question, side: &Side) -> u64
+    ensures { result ≡ specs.work question.now side.now }
+{
+    let size = question.text.len() as u64;
+    let missing = if size < side.cached { 0 } else { size - side.cached };
+    clip(side.queued) as u64 + clip(missing) as u64
+}
+
+#[total]
+fn work_at(question: &Question, sides: &[Side], place: usize) -> u64
+    ensures { result ≡ specs.work_at question.now sides.now place }
+{
+    if place >= sides.len() { return 0; }
+    work(question, &sides[place])
+}
+
+#[total]
+fn moves(gap: u32, factor: u16, here: u64, there: u64) -> bool
+    ensures { result ≡ specs.moves gap factor here there }
+    requires { there < 8589934592 }
+{
+    there + (gap as u64) < here && there * (factor as u64) < here
+}
+
+#[derive(Drop)]
+struct Near {
+    least: u64,
+    gap: u32,
+    factor: u16,
+}
+
+impl<level l> Router<l> for Near
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.prefix_first it.least it.gap it.factor };
+
+    #[total]
+    fn pick(&mut self, question: &Question, sides: &[Side]) -> usize {
+        let owner = first_by(&Owner { least: self.least }, question, sides);
+        let other = first_by(&Besides { owner }, question, sides);
+        let Some(there) = other else {
+            return match owner {
+                None => 0,
+                Some(here) => here,
+            };
+        };
+        let Some(here) = owner else { return there; };
+        if moves(self.gap, self.factor, work_at(question, sides, here), work_at(question, sides, there)) { there } else { here }
+    }
+}
+
+#[total]
+pub fn prefix_first_open<level l>(least: u64, gap: u64, factor: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Tokens least }
+    requires { specs.Tokens gap }
+    requires { specs.Factor factor }
+    ensures { result-Router.meaning result ≡ specs.prefix_first least gap factor }
+{
+    Near { least, gap: gap as u32, factor: factor as u16 }
+}
