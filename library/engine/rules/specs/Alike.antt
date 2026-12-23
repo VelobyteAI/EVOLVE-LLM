@@ -1,0 +1,166 @@
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Item, Trace
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended, idle
+from Rattle.law.specs.Component.Item use took, gave
+from Rattle.law.specs.Engine use Port, Closes, collect, message
+from Rattle.law.specs.Ports use last_ports
+from Rattle.law.specs.Turns use About
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use false
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+
+pub data Alike {P : Type 0} (stays : ℕ → Type 0) : Trace (Port P) → Trace (Port P) → Type 0 where
+  both_end : Alike stays [] []
+  both : (t u : Trace (Port P)) (x : Item (Port P)) → Alike stays t u → Alike stays (x ∷ t) (x ∷ u)
+  only_here : (t u : Trace (Port P)) (i : ℕ) (x : Item (Port P)) → About i x → (stays i → ⊥) → Alike stays t u → Alike stays (x ∷ t) u
+  only_there : (t u : Trace (Port P)) (i : ℕ) (x : Item (Port P)) → About i x → (stays i → ⊥) → Alike stays t u → Alike stays t (x ∷ u)
+
+pub record Keeps {P A : Type 0} (stays : ℕ → Type 0) (t : Trace (Port P)) (s : ℕ → List A) (u : Trace (Port P)) (v : ℕ → List A) : Type 0 where
+  pub part : Trace (Port P)
+  pub later : Trace (Port P)
+  pub whole : u ≡ part ++ later
+  pub alike : Alike stays t part
+  pub stories : (i : ℕ) → stays i → (more : List A) × (v i ≡ s i ++ more)
+
+mod _ {P : Type 0} where
+  abbrev pub Now : ℕ → Item (Port P) → Type 0
+  Now j (took (ended (inl i))) = i ≡ j
+  Now j (gave (finish (inl i))) = i ≡ j
+  Now j _ = ⊥
+
+  pub closes_split : (j : ℕ) (x : Item (Port P)) (t : Trace (Port P)) → Closes j (x ∷ t) → Now j x ⊎ Closes j t
+  closes_split j (took (heard _ _)) t at = inr at
+  closes_split j (took (ended (inl _))) t at = at
+  closes_split j (took (ended (inr _))) t at = inr at
+  closes_split j (took (idle _)) t at = inr at
+  closes_split j (gave (say _ _)) t at = inr at
+  closes_split j (gave (finish (inl _))) t at = at
+  closes_split j (gave (finish (inr _))) t at = inr at
+
+  pub closes_join : (j : ℕ) (x : Item (Port P)) (t : Trace (Port P)) → Now j x ⊎ Closes j t → Closes j (x ∷ t)
+  closes_join j (took (heard _ _)) t (inr at) = at
+  closes_join j (took (heard _ _)) t (inl wrong) = absurd wrong
+  closes_join j (took (ended (inl _))) t at = at
+  closes_join j (took (ended (inr _))) t (inr at) = at
+  closes_join j (took (ended (inr _))) t (inl wrong) = absurd wrong
+  closes_join j (took (idle _)) t (inr at) = at
+  closes_join j (took (idle _)) t (inl wrong) = absurd wrong
+  closes_join j (gave (say _ _)) t (inr at) = at
+  closes_join j (gave (say _ _)) t (inl wrong) = absurd wrong
+  closes_join j (gave (finish (inl _))) t at = at
+  closes_join j (gave (finish (inr _))) t (inr at) = at
+  closes_join j (gave (finish (inr _))) t (inl wrong) = absurd wrong
+
+  one_client : (i j : ℕ) (x : Item (Port P)) → About i x → Now j x → i ≡ j
+  one_client i j (took (ended (inl _))) a b = sym a ∙ b
+  one_client i j (gave (finish (inl _))) a b = sym a ∙ b
+  one_client i j (took (heard _ _)) _ wrong = absurd wrong
+  one_client i j (took (ended (inr _))) _ wrong = absurd wrong
+  one_client i j (took (idle _)) _ wrong = absurd wrong
+  one_client i j (gave (say _ _)) _ wrong = absurd wrong
+  one_client i j (gave (finish (inr _))) _ wrong = absurd wrong
+
+  hidden : (i : ℕ) (x : Item (Port P)) → About i x → (t : Trace (Port P)) → last_ports (x ∷ t) ≡ last_ports t
+  hidden i (took (heard (inl _) _)) _ t = refl
+  hidden i (took (ended (inl _))) _ t = refl
+  hidden i (gave (say (inl _) _)) _ t = refl
+  hidden i (gave (finish (inl _))) _ t = refl
+  hidden i (took (heard (inr _) _)) wrong t = absurd wrong
+  hidden i (took (ended (inr _))) wrong t = absurd wrong
+  hidden i (took (idle _)) wrong t = absurd wrong
+  hidden i (gave (say (inr _) _)) wrong t = absurd wrong
+  hidden i (gave (finish (inr _))) wrong t = absurd wrong
+
+  pub same_all : (stays : ℕ → Type 0) (t : Trace (Port P)) → Alike stays t t
+  same_all stays [] = both_end
+  same_all stays (x ∷ t) = both t t x (same_all stays t)
+
+  pub grown : {A : Type 0} (t u : Trace (Port P)) (s v : ℕ → List A) → ((i : ℕ) → (more : List A) × (v i ≡ s i ++ more)) → Keeps (λ _. Unit {0}) t s (t ++ u) v
+  grown t u s v more = record { part = t; later = u; whole = refl; alike = same_all (λ _. Unit {0}) t; stories = λ i _. more i }
+
+  mod _ {stays : ℕ → Type 0} where
+    silent : (i j : ℕ) (x : Item (Port P)) → About i x → (stays i → ⊥) → stays j → message j x ≡ []
+    silent i j (took (heard (inl k) m)) same gone here_too = let off : eqb k j ≡ false = apart k j (λ e. gone (subst stays (sym (sym same ∙ e)) here_too)) in rw off refl
+      where
+        apart : (a b : ℕ) → (a ≡ b → ⊥) → eqb a b ≡ false
+        apart a b other = grind only other
+    silent i j (took (heard (inr _) _)) wrong _ _ = absurd wrong
+    silent i j (took (ended _)) _ _ _ = refl
+    silent i j (took (idle _)) _ _ _ = refl
+    silent i j (gave _) _ _ _ = refl
+
+    pub same_came : (j : ℕ) → stays j → {t u : Trace (Port P)} → Alike stays t u → collect (message j) u ≡ collect (message j) t
+    same_came j here_too both_end = refl
+    same_came j here_too (both t u x r) = ap (message j x ++◌) (same_came j here_too r)
+    same_came j here_too (only_here t u i x about gone r) = same_came j here_too r ∙ sym (ap (◌++ collect (message j) t) (silent i j x about gone here_too))
+    same_came j here_too (only_there t u i x about gone r) = ap (◌++ collect (message j) u) (silent i j x about gone here_too) ∙ same_came j here_too r
+
+    pub same_ports : {t u : Trace (Port P)} → Alike stays t u → last_ports u ≡ last_ports t
+    same_ports both_end = refl
+    same_ports (both t u x r) = follow x (same_ports r)
+      where
+        follow : (x : Item (Port P)) {t u : Trace (Port P)} → last_ports u ≡ last_ports t → last_ports (x ∷ u) ≡ last_ports (x ∷ t)
+        follow (took (heard (inl _) _)) e = e
+        follow (took (heard (inr k) m)) e = ap (took (heard k m) ∷◌) e
+        follow (took (ended (inl _))) e = e
+        follow (took (ended (inr k))) e = ap (took (ended k) ∷◌) e
+        follow (took (idle n)) e = e
+        follow (gave (say (inl _) _)) e = e
+        follow (gave (say (inr k) m)) e = ap (gave (say k m) ∷◌) e
+        follow (gave (finish (inl _))) e = e
+        follow (gave (finish (inr k))) e = ap (gave (finish k) ∷◌) e
+    same_ports (only_here t u i x about _ r) = same_ports r ∙ sym (hidden i x about t)
+    same_ports (only_there t u i x about _ r) = hidden i x about u ∙ same_ports r
+
+    pub closes_too : (j : ℕ) → stays j → {t u : Trace (Port P)} → Alike stays t u → Closes j u → Closes j t
+    closes_too j here_too both_end wrong = wrong
+    closes_too j here_too (both t u x r) at = elim (closes_split j x u at) [
+        | inl now ↦ closes_join j x t (inl now)
+        | inr later ↦ closes_join j x t (inr (closes_too j here_too r later)) ]
+    closes_too j here_too (only_here t u i x _ _ r) at = closes_join j x t (inr (closes_too j here_too r at))
+    closes_too j here_too (only_there t u i x about gone r) at = elim (closes_split j x u at) [
+        | inl now ↦ absurd (gone (subst stays (sym (one_client i j x about now)) here_too))
+        | inr later ↦ closes_too j here_too r later ]
+
+    abbrev Parted : Trace (Port P) → Trace (Port P) → Trace (Port P) → Type 0
+    Parted a b u = (c d : Trace (Port P)) × (u ≡ c ++ d) × Alike stays a c × Alike stays b d
+
+    part_by : {l u : Trace (Port P)} → Alike stays l u → (a b : Trace (Port P)) → l ≡ a ++ b → Parted a b u
+    part_by {u = u} r [] b eq = ([], u, refl, both_end, subst (λ l. Alike stays l u) eq r)
+    part_by both_end (y ∷ a) b wrong = absurd (cc wrong)
+    part_by (both t u x r) (y ∷ a) b eq =
+        let hd : x ≡ y = cc eq in let tl : t ≡ a ++ b = cc eq in let s = part_by r a b tl in
+        (x ∷ s.0, s.1, ap (x ∷◌) s.2, subst (λ z. Alike stays (z ∷ a) (x ∷ s.0)) hd (both a s.0 x s.3), s.4)
+    part_by (only_here t u i x about gone r) (y ∷ a) b eq =
+        let hd : x ≡ y = cc eq in let tl : t ≡ a ++ b = cc eq in let s = part_by r a b tl in
+        (s.0, s.1, s.2, subst (λ z. Alike stays (z ∷ a) s.0) hd (only_here a s.0 i x about gone s.3), s.4)
+    part_by (only_there t u i x about gone r) (y ∷ a) b eq =
+        let s = part_by r (y ∷ a) b eq in (x ∷ s.0, s.1, ap (x ∷◌) s.2, only_there (y ∷ a) s.0 i x about gone s.3, s.4)
+
+    pub split_alike : (a b u : Trace (Port P)) → Alike stays (a ++ b) u → Parted a b u
+    split_alike a b u r = part_by r a b refl
+
+    first_kept : {l u : Trace (Port P)} → Alike stays l u → (j : ℕ) → stays j → (m : Bytes) (b : Trace (Port P)) → l ≡ took (heard (inl j) m) ∷ b →
+        (c d : Trace (Port P)) × (u ≡ c ++ (took (heard (inl j) m) ∷ d)) × Alike stays [] c
+    first_kept both_end j here_too m b wrong = absurd (cc wrong)
+    first_kept (both t u x r) j here_too m b eq = let hd : x ≡ took (heard (inl j) m) = cc eq in ([], u, ap (◌∷ u) hd, both_end)
+    first_kept (only_here t u i x about gone r) j here_too m b eq =
+        let hd : x ≡ took (heard (inl j) m) = cc eq in let mine : j ≡ i = subst (About i) hd about in absurd (gone (subst stays mine here_too))
+    first_kept (only_there t u i x about gone r) j here_too m b eq =
+        let s = first_kept r j here_too m b eq in (x ∷ s.0, s.1, ap (x ∷◌) s.2, only_there [] s.0 i x about gone s.3)
+
+    joined_alike : {a b c d : Trace (Port P)} → Alike stays a c → Alike stays b d → Alike stays (a ++ b) (c ++ d)
+    joined_alike both_end r = r
+    joined_alike {b = b} {d = d} (both t u x l) r = both (t ++ b) (u ++ d) x (joined_alike l r)
+    joined_alike {b = b} {d = d} (only_here t u i x about gone l) r = only_here (t ++ b) (u ++ d) i x about gone (joined_alike l r)
+    joined_alike {b = b} {d = d} (only_there t u i x about gone l) r = only_there (t ++ b) (u ++ d) i x about gone (joined_alike l r)
+
+    pub found_alike : (j : ℕ) → stays j → (a : Trace (Port P)) (m : Bytes) (b u : Trace (Port P)) → Alike stays (a ++ (took (heard (inl j) m) ∷ b)) u →
+        (c d : Trace (Port P)) × (u ≡ c ++ (took (heard (inl j) m) ∷ d)) × Alike stays a c
+    found_alike j here_too a m b u r =
+        let s = split_alike a (took (heard (inl j) m) ∷ b) u r in let f = first_kept s.4 j here_too m b refl in
+        (s.0 ++ f.0, f.1, s.2 ∙ ap (s.0 ++◌) f.2 ∙ sym (append_assoc s.0 f.0 _), subst (λ l. Alike stays l (s.0 ++ f.0)) (append-nil a) (joined_alike s.3 f.3))
