@@ -26,6 +26,19 @@ pub struct Table {
     pub ports: u32,
 }
 
+#[derive(Drop)]
+pub struct Tally {
+    pub idle: u64,
+    pub told: u64,
+    pub failed: u64,
+}
+
+#[derive(Drop)]
+pub struct Past {
+    pub now: u64,
+    pub tallies: Vec<Tally>,
+}
+
 #[total]
 fn plus(a: u64, b: u64) -> u64
     ensures { result ≡ specs.plus a b }
@@ -250,10 +263,99 @@ fn met(view: Side, ask: &Ask) -> Side
 }
 
 #[total]
-fn view(lost: bool, seats: u64, side: usize, asks: &[Ask]) -> Side
-    ensures { result ≡ specs.watched side (specs.empty_view lost seats) asks.now }
+fn tally_of(tallies: &[Tally], side: usize) -> Tally
+    ensures { result ≡ specs.tally_of tallies.now side }
 {
-    let mut view = Side { lost, seats, running: 0, waiting: 0, queued: 0, held: 0, owed: 0, cached: 0, remembered: 0, told: 0, failed: 0, idle: 0 };
+    if side < tallies.len() {
+        let tally = &tallies[side];
+        Tally { idle: tally.idle, told: tally.told, failed: tally.failed }
+    } else {
+        Tally { idle: 0, told: 0, failed: 0 }
+    }
+}
+
+#[total]
+fn turned(side: usize, tallies: &[Tally], count: usize) -> Vec<Tally>
+    ensures { result ≡ specs.turned side tallies.now count }
+{
+    let mut out = Vec::new();
+    while out.len() < count {
+        let at = out.len();
+        let old = tally_of(tallies, at);
+        let idle = if at == side { 0 } else { plus(old.idle, 1) };
+        out.push(Tally { idle, told: old.told, failed: old.failed });
+    }
+    out
+}
+
+#[total]
+fn left_of(owner: u64, asks: &[Ask]) -> Option<u64>
+    ensures { result ≡ specs.left_of owner asks.now }
+{
+    let mut rest = asks;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return Some(rest[0].left); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn closing(left: Option<u64>, size: u64) -> (u64, u64)
+    ensures { result ≡ specs.closing left size }
+{
+    match left {
+        None => (0, 0),
+        Some(left) => if size == 0 { (1, 1) } else if size < left { (0, 0) } else { (1, 0) },
+    }
+}
+
+#[total]
+fn ending(asks: &[Ask], words: &[u64]) -> (u64, u64)
+    ensures { result ≡ specs.ending asks.now words.now }
+{
+    if words.is_empty() { return (0, 0); }
+    let more = &words[1..];
+    closing(left_of(words[0], asks), more.len() as u64)
+}
+
+#[total]
+fn ends(asks: &[Ask], acts: &[Act<Port>]) -> (u64, u64)
+    ensures { result ≡ specs.ends asks.now 0 0 acts.now }
+{
+    let mut told = 0;
+    let mut failed = 0;
+    let mut rest = acts;
+    while !rest.is_empty() {
+        if let Act::Say(Either::Right(_), message) = &rest[0] {
+            let over = ending(asks, &unpack(message));
+            told = plus(told, over.0);
+            failed = plus(failed, over.1);
+        }
+        rest = &rest[1..];
+    }
+    (told, failed)
+}
+
+#[total]
+fn marked(side: usize, told: u64, failed: u64, tallies: &[Tally], count: usize) -> Vec<Tally>
+    ensures { result ≡ specs.marked side told failed tallies.now count }
+{
+    let mut out = Vec::new();
+    while out.len() < count {
+        let at = out.len();
+        let old = tally_of(tallies, at);
+        let more = if at == side { (told, failed) } else { (0, 0) };
+        out.push(Tally { idle: old.idle, told: plus(old.told, more.0), failed: plus(old.failed, more.1) });
+    }
+    out
+}
+
+#[total]
+fn view(lost: bool, seats: u64, tally: Tally, side: usize, asks: &[Ask]) -> Side
+    ensures { result ≡ specs.watched side (specs.empty_view lost seats tally) asks.now }
+{
+    let mut view = Side { lost, seats, running: 0, waiting: 0, queued: 0, held: 0, owed: 0, cached: 0, remembered: 0, told: tally.told, failed: tally.failed, idle: tally.idle };
     let mut rest = asks;
     while !rest.is_empty() {
         if rest[0].side == side { view = met(view, &rest[0]); }
@@ -263,14 +365,14 @@ fn view(lost: bool, seats: u64, side: usize, asks: &[Ask]) -> Side
 }
 
 #[total]
-fn views(table: &Table, gates: &[bool], asks: &[Ask]) -> Vec<Side>
-    ensures { result ≡ specs.views table.now gates.now asks.now }
+fn views(table: &Table, past: &Past, gates: &[bool], asks: &[Ask]) -> Vec<Side>
+    ensures { result ≡ specs.views table.now past.now gates.now asks.now }
 {
     let mut out = Vec::new();
     while out.len() < table.homes.len() {
         let side = out.len();
         let seats = if side < table.seats.len() { table.seats[side] } else { 0 };
-        out.push(view(!awake(table, gates, side), seats, side, asks));
+        out.push(view(!awake(table, gates, side), seats, tally_of(&past.tallies, side), side, asks));
     }
     out
 }
@@ -282,7 +384,7 @@ struct Team<C, R> {
     backs: Vec<C>,
     asks: Vec<Ask>,
     router: R,
-    now: u64,
+    past: Past,
 }
 
 #[total]
@@ -291,10 +393,12 @@ where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.visits team.old.table side event (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.visits team.old.table side event (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
 {
     let on = awake(&team.table, &team.gates, side);
     let acts = if side < team.backs.len() { team.backs[side].step(event) } else { Vec::new() };
+    let over = ends(&team.asks, &acts);
+    team.past.tallies = marked(side, over.0, over.1, &team.past.tallies, team.table.homes.len());
     let asks = std::mem::take(&mut team.asks);
     team.asks = tallied(on, &acts, asks);
     shown(&team.table, side, on, acts)
@@ -306,12 +410,13 @@ where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.gives team.old.table ask message (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.gives team.old.table ask message (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
 {
-    let sides = views(&team.table, &team.gates, &team.asks);
-    let asked = question(team.now, &ask);
+    let sides = views(&team.table, &team.past, &team.gates, &team.asks);
+    let asked = question(team.past.now, &ask);
     let wish = team.router.pick(&asked, &sides);
     let side = chosen(&team.table, &team.gates, wish);
+    team.past.tallies = turned(side, &team.past.tallies, team.table.homes.len());
     let Ask { owner, side: _, left, given, words } = ask;
     team.asks.push(Ask { owner, side, left, given, words });
     visit(team, side, Event::Heard(Either::Right(()), message))
@@ -323,7 +428,7 @@ where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.moves team.old.table wait (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.moves team.old.table wait (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
 {
     let mut out = Vec::new();
     for ask in wait {
@@ -340,7 +445,7 @@ where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.settles team.old.table wait (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.settles team.old.table wait (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
 {
     if lit_any(&team.gates) { return moves(team, wait); }
     team.asks = Vec::new();
@@ -355,7 +460,7 @@ where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.loses team.old.table side event (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.loses team.old.table side event (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
 {
     let asks = std::mem::take(&mut team.asks);
     let (on, off) = parted(side, asks);
@@ -372,7 +477,7 @@ where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.hears team.old.table message (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.hears team.old.table message (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
 {
     let words = unpack(&message);
     if words.is_empty() { return Vec::new(); }
@@ -398,7 +503,7 @@ where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.wakes team.old.table (length team.old.table.homes) time (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.wakes team.old.table (length team.old.table.homes) time (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
 {
     let mut out = Vec::new();
     let count = team.table.homes.len();
@@ -415,7 +520,7 @@ impl<level l, C: Component<l, Port>, R: Router<l>> Component<l, Port> for Team<C
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.crewed it.table (specs.crew_of it.gates (specs.meanings (C-Component.meaning) it.backs) it.asks (R-Router.meaning it.router) it.now) };
+    ghost meaning = { λ it. specs.crewed it.table (specs.crew_of it.gates (specs.meanings (C-Component.meaning) it.backs) it.asks (R-Router.meaning it.router) it.past) };
 
     #[total]
     fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
@@ -436,7 +541,7 @@ where
             Event::Heard(Either::Right(_), message) => hear(self, message),
             Event::Ended(Either::Right(_)) => Vec::new(),
             Event::Idle(time) => {
-                self.now = time;
+                self.past.now = time;
                 wake(self, time)
             }
         }
@@ -503,5 +608,5 @@ where
     ports.append(&mut rest);
     let (table, gates, grounds) = divided(limits, settings, clients, ports);
     let backs = each_open(&make, grounds);
-    Team { table, gates, backs, asks: Vec::new(), router, now: 0 }
+    Team { table, gates, backs, asks: Vec::new(), router, past: Past { now: 0, tallies: Vec::new() } }
 }
