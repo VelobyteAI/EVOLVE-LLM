@@ -148,8 +148,9 @@ def main(path, out):
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
         raise ValueError("table digest mismatch")
     assets = (base / Path(run["assets"]).expanduser()).resolve()
-    part = run["callable"]
-    lines = [str((base / Path(part["library"]).expanduser()).resolve()), settings(part, assets)]
+    parts = run["callable"] if isinstance(run["callable"], list) else [run["callable"]]
+    lines = [line for part in parts for line in (str((base / Path(part["library"]).expanduser()).resolve()), settings(part, assets),
+                                                 "trusted" if part.get("trusted", True) else "untrusted")]
     outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(),
                "profile.json": (json.dumps(layout, indent=2) + "\n").encode()}
     for name, data in outputs.items():
