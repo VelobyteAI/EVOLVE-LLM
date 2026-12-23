@@ -1,0 +1,394 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use awaited::Waiting;
+use coalesced::common;
+use contract::{Ground, Store};
+use scoring::{Score, Stored};
+use serving::Handle;
+use shelved::{Best, Job, Line, Part, Place, Plan, Seen, Shelf, best, coming, finds, leaving, lowest, moved, offered, parts, since, stash_all, texts, tick, write};
+use watching::Watcher;
+
+#[total]
+fn word(n: usize) -> u32
+    ensures { result ≡ specs.word n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn body(words: &[u32]) -> &[u32]
+    ensures { result.now ≡ specs.drop 3 words.now }
+{
+    if words.len() < 3 { &words[words.len()..] } else { &words[3..] }
+}
+
+#[total]
+fn low(words: &[u64]) -> Vec<u32>
+    ensures { result ≡ specs.low words.now }
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    while !rest.is_empty() {
+        out.push((rest[0] % 4294967296) as u32);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn back_of(words: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.back_of words.now }
+{
+    if words.is_empty() { return words; }
+    let rest = &words[1..];
+    if words[0] < rest.len() as u64 { &rest[words[0] as usize..] } else { &rest[rest.len()..] }
+}
+
+#[total]
+fn body_of(letter: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.body_of letter.now }
+{
+    if letter.len() < 2 { return &letter[letter.len()..]; }
+    let raw = &letter[2..];
+    if !raw.is_empty() && raw[0] == 4294967295 { back_of(back_of(&raw[1..])) } else { raw }
+}
+
+#[total]
+fn released(number: u64, waiting: Vec<Waiting>) -> Vec<Waiting>
+    ensures { result ≡ specs.released number waiting }
+{
+    let mut out = Vec::new();
+    for one in waiting {
+        if one.number != number { out.push(one); }
+    }
+    out
+}
+
+#[total]
+fn arrived(waiting: Vec<Waiting>, letter: &[u64]) -> Vec<Waiting>
+    ensures { result ≡ specs.arrived waiting letter.now }
+{
+    if letter.is_empty() { return waiting; }
+    let mut out = released(letter[0], waiting);
+    if letter.len() == 1 { return out; }
+    out.push(Waiting { number: letter[0], text: low(body_of(letter)) });
+    out
+}
+
+#[total]
+fn starts(part: &Part, text: &[u32], own: &[u32]) -> bool
+    ensures { result ≡ specs.starts part.now text.now own.now }
+{
+    part.keep < own.len() && common(own, text) == own.len()
+}
+
+#[total]
+fn served(part: &Part, text: &[u32], waiting: Vec<Waiting>) -> Vec<Waiting>
+    ensures { result ≡ specs.served part.now text.now waiting }
+{
+    let mut out = Vec::new();
+    let mut found = false;
+    for one in waiting {
+        if !found && starts(part, text, &one.text) { found = true; } else { out.push(one); }
+    }
+    out
+}
+
+#[total]
+fn served_all(asked: &[Part], news: &[Vec<u32>], waiting: Vec<Waiting>) -> Vec<Waiting>
+    ensures { result ≡ specs.served_all asked.now news.now waiting }
+{
+    let mut now = waiting;
+    let mut rest = asked;
+    let mut to = news;
+    while !rest.is_empty() {
+        if to.is_empty() { return now; }
+        now = served(&rest[0], &to[0], now);
+        rest = &rest[1..];
+        to = &to[1..];
+    }
+    now
+}
+
+#[total]
+fn wanted_by(text: &[u32], waiting: &[Waiting]) -> usize
+    ensures { result ≡ specs.wanted_by text.now waiting.now 0 }
+{
+    let mut most = 0;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        let share = common(text, &rest[0].text);
+        if most < share { most = share; }
+        rest = &rest[1..];
+    }
+    most
+}
+
+#[total]
+fn seen_by(waiting: &[Waiting], shelf: &Shelf) -> Vec<Stored>
+    ensures { result ≡ specs.seen_by waiting.now shelf.now.clock shelf.now.places }
+{
+    let mut out = Vec::new();
+    let mut rest = &shelf.places[..];
+    while !rest.is_empty() {
+        out.push(Stored { length: rest[0].text.len(), idle: since(shelf.clock, rest[0].last), age: since(shelf.clock, rest[0].made), uses: rest[0].uses, wanted: wanted_by(&rest[0].text, waiting) });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn pick<level l, W: Score<l, Stored>>(waiting: &[Waiting], worth: &mut W, shelf: &Shelf, room: usize, found: &Best) -> usize
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, result) ≡ specs.picked waiting.now (W-Score.meaning worth.old) shelf.now room found.now }
+{
+    if found.whole { return found.index; }
+    if shelf.places.len() < room { return shelf.places.len(); }
+    lowest(&worth.score(&seen_by(waiting, shelf)))
+}
+
+#[total]
+fn down(store: u32, index: usize, clock: usize, place: &Place) -> Vec<Job>
+    ensures { result ≡ specs.down store index clock place.now }
+{
+    let mut out = Vec::new();
+    if place.last < clock {
+        let mut head = Vec::new();
+        head.push(1);
+        head.push(store);
+        head.push(word(index));
+        out.push(Job { leaving: true, head, text: copied(&place.text) });
+    }
+    out
+}
+
+#[total]
+fn given_up(store: u32, shelf: &Shelf, index: usize, whole: bool) -> Vec<Job>
+    ensures { result ≡ specs.given_up store shelf.now index whole }
+{
+    if whole { return Vec::new(); }
+    if index < shelf.places.len() { down(store, index, shelf.clock, &shelf.places[index]) } else { Vec::new() }
+}
+
+#[total]
+fn keep_one<level l, W: Score<l, Stored>, P: Plan<l>>(waiting: &[Waiting], plan: &P, worth: &mut W, shelf: &mut Shelf, store: u32, room: usize, job: Job, out: &mut Vec<u32>, lost: &mut Vec<Job>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (shelf.new, (out.new, lost.new))) ≡ specs.kept_one waiting.now (P-Plan.meaning plan.now) store room (W-Score.meaning worth.old) (shelf.old, (out.old, lost.old)) job }
+{
+    let Job { leaving, head, text } = job;
+    let found = best(&shelf.places, &text);
+    if room == 0 { return; }
+    if !plan.wants(&Seen { leaving, length: text.len(), known: found.share }) { return; }
+    let index = pick(waiting, worth, shelf, room, &found);
+    out.extend_from_slice(&head);
+    out.push(store);
+    out.push(word(index));
+    let mut gone = given_up(store, shelf, index, found.whole);
+    lost.append(&mut gone);
+    write(shelf, index, found.whole, text);
+}
+
+#[total]
+fn keep_all<level l, W: Score<l, Stored>, P: Plan<l>>(waiting: &[Waiting], plan: &P, worth: &mut W, shelf: &mut Shelf, store: u32, room: usize, jobs: Vec<Job>, out: &mut Vec<u32>, lost: &mut Vec<Job>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (shelf.new, (out.new, lost.new))) ≡ specs.kept_all waiting.now (P-Plan.meaning plan.now) store room (W-Score.meaning worth.old) (shelf.old, (out.old, lost.old)) jobs }
+{
+    for job in jobs {
+        keep_one(waiting, plan, worth, shelf, store, room, job, out, lost);
+    }
+}
+
+#[total]
+fn prefetch_one<level l, W: Score<l, Stored>>(
+    waiting: &[Waiting],
+    worth: &mut W,
+    near: &mut Shelf,
+    far: &Shelf,
+    upper_store: u32,
+    upper_room: usize,
+    lower_store: u32,
+    min_share: usize,
+    target: &[u32],
+    out: &mut Vec<u32>,
+    lost: &mut Vec<Job>,
+) -> bool
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (near.new, (out.new, (lost.new, result)))) ≡ specs.prefetched_one waiting.now upper_store upper_room lower_store min_share far.now (W-Score.meaning worth.old) (near.old, (out.old, lost.old)) target.now }
+{
+    if upper_room == 0 { return false; }
+    let in_far = best(&far.places, target);
+    let in_near = best(&near.places, target);
+    if in_far.share < min_share || in_far.share <= in_near.share || in_far.index >= far.places.len() {
+        return false;
+    }
+    let text = copied(&far.places[in_far.index].text);
+    let found = best(&near.places, &text);
+    let dst = pick(waiting, worth, near, upper_room, &found);
+    out.push(1);
+    out.push(lower_store);
+    out.push(word(in_far.index));
+    out.push(upper_store);
+    out.push(word(dst));
+    let mut gone = given_up(upper_store, near, dst, found.whole);
+    lost.append(&mut gone);
+    write(near, dst, found.whole, text);
+    true
+}
+
+#[total]
+fn prefetch_all<level l, W: Score<l, Stored>>(
+    waiting: &[Waiting],
+    worth: &mut W,
+    near: &mut Shelf,
+    far: &Shelf,
+    upper_store: u32,
+    upper_room: usize,
+    lower_store: u32,
+    min_share: usize,
+    limit: usize,
+    out: &mut Vec<u32>,
+    lost: &mut Vec<Job>,
+)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (near.new, (out.new, lost.new))) ≡ specs.prefetched_all waiting.now upper_store upper_room lower_store min_share far.now (W-Score.meaning worth.old) (near.old, (out.old, lost.old)) limit waiting.now }
+{
+    let mut rest = waiting;
+    let mut rem = limit;
+    while !rest.is_empty() && rem > 0 {
+        if prefetch_one(waiting, worth, near, far, upper_store, upper_room, lower_store, min_share, &rest[0].text, out, lost) {
+            rem -= 1;
+        }
+        rest = &rest[1..];
+    }
+}
+
+#[derive(Drop)]
+struct PrefetchStores<P, W, Q, V> {
+    ground: Ground,
+    plan: P,
+    worth: W,
+    below: Q,
+    value: V,
+    upper: (u32, usize),
+    lower: (u32, usize),
+    min_share: usize,
+    limit: usize,
+    lines: Vec<Line>,
+    near: Shelf,
+    far: Shelf,
+    waiting: Vec<Waiting>,
+}
+
+impl<level l, P: Plan<l>, W: Score<l, Stored>, Q: Plan<l>, V: Score<l, Stored>> Watcher<l> for PrefetchStores<P, W, Q, V>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.watching_stores it.ground it.upper it.lower it.min_share it.limit (P-Plan.meaning it.plan) (Q-Plan.meaning it.below) (W-Score.meaning it.worth) (V-Score.meaning it.value) (it.lines, ((it.near, it.far), it.waiting)) };
+
+    #[total]
+    fn waits(&mut self, letter: &[u64]) {
+        let waiting = std::mem::take(&mut self.waiting);
+        self.waiting = arrived(waiting, letter);
+    }
+
+    #[total]
+    fn hears(&mut self, port: Handle, words: &[u32]) {}
+
+    #[total]
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32> {
+        let asked = parts(body(words));
+        let news = texts(&self.lines, port, &asked);
+        let both = offered(&self.ground, port, self.upper.0) && offered(&self.ground, port, self.lower.0);
+        if !both {
+            let waiting = std::mem::take(&mut self.waiting);
+            self.waiting = served_all(&asked, &news, waiting);
+            let lines = std::mem::take(&mut self.lines);
+            self.lines = moved(lines, port, &asked, news);
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut lost = Vec::new();
+        self.near.clock = tick(self.near.clock);
+        let going = leaving(&self.lines, port, &asked, &news);
+        keep_all(&self.waiting, &self.plan, &mut self.worth, &mut self.near, self.upper.0, self.upper.1, going, &mut out, &mut lost);
+        finds(&mut self.near, self.upper.0, &asked, &news, &mut out);
+        let waiting = std::mem::take(&mut self.waiting);
+        self.waiting = served_all(&asked, &news, waiting);
+        let fresh = coming(&asked, &news);
+        keep_all(&self.waiting, &self.plan, &mut self.worth, &mut self.near, self.upper.0, self.upper.1, fresh, &mut out, &mut lost);
+        prefetch_all(&self.waiting, &mut self.worth, &mut self.near, &self.far, self.upper.0, self.upper.1, self.lower.0, self.min_share, self.limit, &mut out, &mut lost);
+        let mut first = Vec::new();
+        self.far.clock = tick(self.far.clock);
+        stash_all(&self.below, &mut self.value, &mut self.far, self.lower.0, self.lower.1, lost, &mut first);
+        finds(&mut self.far, self.lower.0, &asked, &news, &mut first);
+        let again = coming(&asked, &news);
+        stash_all(&self.below, &mut self.value, &mut self.far, self.lower.0, self.lower.1, again, &mut first);
+        let lines = std::mem::take(&mut self.lines);
+        self.lines = moved(lines, port, &asked, news);
+        first.extend_from_slice(&out);
+        first
+    }
+}
+
+#[total]
+fn store_at(stores: &[Store], index: usize) -> (u32, usize)
+    requires { index ≤ 1 }
+    ensures { result ≡ specs.cond (specs.eqb index 0) (specs.first_store stores.now) (specs.second_store stores.now) }
+{
+    if index < stores.len() { (stores[index].name, stores[index].places as usize) } else { (0, 0) }
+}
+
+#[total]
+pub fn prefetch_stores_open<level l, P: Plan<l> + Drop<l>, W: Score<l, Stored> + Drop<l>, Q: Plan<l> + Drop<l>, V: Score<l, Stored> + Drop<l>>(
+    ground: Ground,
+    plan: P,
+    worth: W,
+    below: Q,
+    value: V,
+    min_share: u64,
+    limit: u64,
+) -> impl Watcher<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MinShare min_share × specs.Limit limit }
+    ensures { result-Watcher.meaning result ≡ specs.prefetch_stores ground (P-Plan.meaning plan) (W-Score.meaning worth) (Q-Plan.meaning below) (V-Score.meaning value) min_share limit }
+{
+    let upper = store_at(&ground.first.stores, 0);
+    let lower = store_at(&ground.first.stores, 1);
+    PrefetchStores {
+        ground,
+        plan,
+        worth,
+        below,
+        value,
+        upper,
+        lower,
+        min_share: min_share as usize,
+        limit: limit as usize,
+        lines: Vec::new(),
+        near: Shelf { places: Vec::new(), clock: 0 },
+        far: Shelf { places: Vec::new(), clock: 0 },
+        waiting: Vec::new(),
+    }
+}

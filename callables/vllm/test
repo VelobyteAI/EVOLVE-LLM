@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+build=${1:?usage: test BUILD CONFIG SEQUENCES LENGTH VOCABULARY} config=$2
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+once='if updates and not output.scheduled_new_reqs:'
+launch='runner.execute_model(output, is_profile=plain)'
+load='[torch.rand(4096, 4096, device="cuda") @ torch.rand(4096, 4096, device="cuda") for _ in range(4)]'
+if [[ $(grep -cF "$once" "$here/model.py") != 1 || $(grep -cF "$launch" "$here/model.py") != 1 ]] || ! grep -q 'callables/vllm/model.py' "$config"; then
+    echo 'FAIL the test does not fit model.py or the configuration'
+    exit 1
+fi
+
+flight() {
+    sed "s|[^\"]*callables/vllm/model.py|$work/$1.py|" "$config" > "$work/config"
+    "$build/check" --flight "$build/process.so" "$work/config" "${@:2}" 2> "$work/errors" | tee "$work/report"
+}
+
+sed "s/^\( *\)with torch.inference_mode():/&\n\1    $load/" "$here/model.py" > "$work/once.py"
+sed "s/$once/if updates:/" "$work/once.py" > "$work/twice.py"
+grep -qF "$load" "$work/once.py"
+if ! flight once "${@:3}"; then
+    tail -n 20 "$work/errors"
+    exit 1
+fi
+if flight twice "${@:3}" || ! grep -q '^FAIL flight' "$work/report"; then
+    echo 'FAIL applying staged writes twice in a call should give wrong answers'
+    tail -n 20 "$work/errors"
+    exit 1
+fi
+echo 'ok   applying staged writes twice in a call gives wrong answers'
