@@ -1,0 +1,276 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use conversing::{Book, Meant, Menu, Reader, Wanted, Wishes, bounded, ignored, others, refused, sized, wishes};
+use field_parts::{Answer, Fault, Part, Share, left};
+use http::Body;
+use json::Request;
+use ordinary::{Order, Piece, Reading, fields, got, malformed, pieces, stranger, unread};
+use reply::json_response;
+use talk::Dialect;
+
+#[derive(Drop)]
+pub struct Told {
+    pub meant: Meant,
+    pub stops: Vec<Vec<u8>>,
+    pub reasoning: bool,
+}
+
+pub trait Telling<level l> where l >= 1, logic l {
+    type Kept: Drop<l>;
+    ghost meaning: { Self → specs.Teller };
+
+    fn tell(&mut self, id: u64, raw: &[u8]) -> Told
+        ensures { specs.Tells (meaning self.old) id raw.now result }
+        ensures steady { meaning self.new ≡ meaning self.old };
+}
+
+#[derive(Drop)]
+struct Opened {
+    wanted: Result<Wanted, Vec<u8>>,
+    stops: Vec<Vec<u8>>,
+    reasoning: bool,
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn wire_of(reading: Reading) -> Vec<u8>
+    ensures { result ≡ specs.wire_of reading }
+{
+    match reading {
+        Reading::Tells(wire) => wire,
+        _ => Vec::new(),
+    }
+}
+
+#[total]
+fn faulted(fault: &Fault) -> Vec<u8>
+    ensures { result ≡ specs.faulted fault.now }
+{
+    if fault.reason.is_empty() { return refused(&fault.name); }
+    let mut out = copied(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(&fault.reason);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(&fault.name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn order_of(book: &Book, rest: Vec<Piece>) -> Order
+    ensures { result ≡ specs.order_of book.now rest }
+{
+    let mut all = Vec::new();
+    all.push(Piece { name: copied(b"\"messages\""), value: copied(b"[{\"role\":\"user\",\"content\":\"a\"}]") });
+    for piece in rest {
+        all.push(piece);
+    }
+    fields(book, all)
+}
+
+#[total]
+fn asked(dialect: &Dialect, settings: Vec<u32>, limited: bool, prompt: Option<Vec<u32>>, request: Option<Request>) -> Result<Wanted, Vec<u8>>
+    requires { specs.Speaks dialect.now.tables.table prompt }
+    ensures { specs.Judges (specs.asked dialect.now settings limited prompt request) result }
+{
+    let Some(request) = request else { return Err(wire_of(malformed())); };
+    let Some(ids) = prompt else { return Err(refused(b"\"messages\"")); };
+    let Request { messages: _messages, budget, stream, stop: _stop } = request;
+    sized(dialect, settings, limited, budget, stream, String::new(), ids)
+}
+
+#[total]
+fn ordered(dialect: &Dialect, settings: Vec<u32>, limited: bool, prompt: Option<Vec<u32>>, order: Order) -> Result<Wanted, Vec<u8>>
+    requires { (0 < dialect.now.terms.usual) × specs.Speaks dialect.now.tables.table prompt }
+    ensures { specs.Judges (specs.ordered dialect.now settings limited prompt order) result }
+{
+    match order {
+        Order::Bad => Err(wire_of(malformed())),
+        Order::Refused(name) => Err(refused(&name)),
+        Order::Stranger => Err(wire_of(stranger())),
+        Order::Plain(body) => asked(dialect, settings, limited, prompt, json::parse(dialect.terms(), &body)),
+    }
+}
+
+#[total]
+fn settled(dialect: &Dialect, book: &Book, skipped: Option<Vec<u8>>, wished: Wishes, limited: bool, fault: Option<Fault>, prompt: Option<Vec<u32>>, rest: Vec<Piece>) -> Result<Wanted, Vec<u8>>
+    requires { (0 < dialect.now.terms.usual) × specs.Speaks dialect.now.tables.table prompt }
+    ensures { specs.Judges (specs.settled dialect.now book.now skipped wished limited fault prompt rest) result }
+{
+    if let Some(name) = skipped { return Err(refused(&name)); }
+    match wished {
+        Wishes::Denied(name) => Err(refused(&name)),
+        Wishes::Unlisted => Err(wire_of(stranger())),
+        Wishes::Granted(settings) => match fault {
+            Some(fault) => Err(faulted(&fault)),
+            None => ordered(dialect, settings, limited, prompt, order_of(book, rest)),
+        },
+    }
+}
+
+#[total]
+fn or_none(stops: Option<Vec<Vec<u8>>>) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.or_none stops }
+{
+    match stops {
+        Some(all) => all,
+        None => Vec::new(),
+    }
+}
+
+#[total]
+fn or_shown(reasoning: Option<bool>) -> bool
+    ensures { result ≡ specs.or_shown reasoning }
+{
+    match reasoning {
+        Some(shown) => shown,
+        None => true,
+    }
+}
+
+#[total]
+fn opened<level l, P: Part<l>>(dialect: &Dialect, book: &Book, menu: &Menu, part: &mut P, id: u64, body: &[u8]) -> Opened
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) × (P-Part.meaning part.old).suits dialect.now.tables.table }
+    ensures { specs.Opens (specs.opened dialect.now book.now menu.now (P-Part.meaning part.old) id (specs.pieces true body.now)) result }
+    ensures steady { P-Part.meaning part.new ≡ P-Part.meaning part.old }
+{
+    let Some(all) = pieces(true, body) else { return Opened { wanted: Err(wire_of(malformed())), stops: Vec::new(), reasoning: true }; };
+    let wished = wishes(menu, id, &all);
+    let limited = bounded(&all);
+    let rest = others(&menu.settings, all);
+    let skipped = ignored(&menu.settings, &rest);
+    let more = left(part, &rest);
+    let Answer { share, fault } = part.reads(dialect.tables(), &rest);
+    let Share { prompt, stops, reasoning } = share;
+    let wanted = settled(dialect, book, skipped, wished, limited, fault, prompt, more);
+    Opened { wanted, stops: or_none(stops), reasoning: or_shown(reasoning) }
+}
+
+#[total]
+fn shown(book: &Book, raw: &[u8]) -> Meant
+    ensures { specs.Page book.now raw.now result }
+{
+    match got(book, raw) {
+        Reading::Tells(wire) => Meant::Tells(wire),
+        _ => Meant::Waits(raw.len() + 1),
+    }
+}
+
+#[total]
+fn plainly(meant: Meant) -> Told
+    ensures { (result.meant ≡ meant) × (result.stops ≡ []) × (result.reasoning ≡ specs.yes) }
+{
+    Told { meant, stops: Vec::new(), reasoning: true }
+}
+
+#[total]
+fn finished(opened: Opened) -> Told
+    ensures { (result.meant ≡ specs.meant_by opened.wanted) × (result.stops ≡ opened.stops) × (result.reasoning ≡ opened.reasoning) }
+{
+    let Opened { wanted, stops, reasoning } = opened;
+    let meant = match wanted {
+        Ok(wanted) => Meant::Wants(wanted),
+        Err(wire) => Meant::Tells(wire),
+    };
+    Told { meant, stops, reasoning }
+}
+
+#[total]
+fn posted<level l, P: Part<l>>(dialect: &Dialect, book: &Book, menu: &Menu, part: &mut P, id: u64, raw: &[u8]) -> Told
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) × (P-Part.meaning part.old).suits dialect.now.tables.table × (specs.gets raw.now ≡ specs.no) }
+    ensures { specs.Tells (specs.teller dialect.now book.now menu.now (P-Part.meaning part.old)) id raw.now result }
+    ensures steady { P-Part.meaning part.new ≡ P-Part.meaning part.old }
+{
+    match http::body(book.request, raw) {
+        Ok(Body::Wait(need)) => plainly(Meant::Waits(if raw.len() < 4 { raw.len() + 1 } else { need })),
+        Err(()) => plainly(Meant::Tells(wire_of(unread(raw)))),
+        Ok(Body::Whole(body)) => finished(opened(dialect, book, menu, part, id, body)),
+    }
+}
+
+#[total]
+pub fn told<level l, P: Part<l>>(dialect: &Dialect, book: &Book, menu: &Menu, part: &mut P, id: u64, raw: &[u8]) -> Told
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) × (P-Part.meaning part.old).suits dialect.now.tables.table }
+    ensures { specs.Tells (specs.teller dialect.now book.now menu.now (P-Part.meaning part.old)) id raw.now result }
+    ensures steady { P-Part.meaning part.new ≡ P-Part.meaning part.old }
+{
+    if raw.starts_with(b"GET ") { plainly(shown(book, raw)) } else { posted(dialect, book, menu, part, id, raw) }
+}
+
+#[derive_where(Drop)]
+#[keyed_by(Part)]
+struct Wider<level l, P: Part<l> + Drop<l>>
+where
+    l >= 1,
+    logic l,
+{
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+    part: P,
+    ghost ready: { specs.Ready dialect × specs.Sensible menu × (P-Part.meaning part).suits dialect.tables.table },
+}
+
+impl<level l, P: Part<l> + Drop<l>> Telling<l> for Wider<l, P>
+where
+    l >= 1,
+{
+    type Kept = ();
+    ghost meaning = { λ it. specs.teller it.dialect it.book it.menu (P-Part.meaning it.part) };
+
+    #[total]
+    fn tell(&mut self, id: u64, raw: &[u8]) -> Told {
+        told(&self.dialect, &self.book, &self.menu, &mut self.part, id, raw)
+    }
+}
+
+impl<level l, P: Part<l> + Drop<l>> Reader<l> for Wider<l, P>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.reader_of (specs.teller it.dialect it.book it.menu (P-Part.meaning it.part)) };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        told(&self.dialect, &self.book, &self.menu, &mut self.part, id, raw).meant
+    }
+}
+
+#[total]
+pub fn teller_open<level l, P: Part<l> + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, part: P) -> impl Telling<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect × specs.Sensible menu × (P-Part.meaning part).suits dialect.tables.table }
+    ensures { result-Telling.meaning result ≡ specs.teller dialect book menu (P-Part.meaning part) }
+{
+    Wider { dialect, book, menu, part }
+}
+
+#[total]
+pub fn wider_open<level l, P: Part<l> + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, part: P) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect × specs.Sensible menu × (P-Part.meaning part).suits dialect.tables.table }
+    ensures { result-Reader.meaning result ≡ specs.reader_of (specs.teller dialect book menu (P-Part.meaning part)) }
+{
+    Wider { dialect, book, menu, part }
+}
