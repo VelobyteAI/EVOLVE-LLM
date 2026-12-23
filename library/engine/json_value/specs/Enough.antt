@@ -1,0 +1,286 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.json.specs.Escape use escape, expected, literal, seq, skip
+from Rattle.json.specs.Quoted use escaped-length
+from Rattle.json_value.specs.Good use when
+from Rattle.json_value.specs.Number use kept, part, run, starts
+from Rattle.json_value.specs.Reading use Reader, Reading, a_list, a_number, a_string, a_word, after, an_object, any, as_members, as_values, chosen, keyed, mapped, pairs, read, row, starting, then, too_deep, turn
+from Rattle.json_value.specs.Text use key, reads, string, within
+from Rattle.json_value.specs.Tree use Members, Value, Values
+from Rattle.json_value.specs.Tree.Members use member, no_more
+from Rattle.json_value.specs.Tree.Value use list, null, number, object, truth
+from Rattle.json_value.specs.Tree.Values use none_left, value
+from Rattle.json_value.types use Refusal
+from Rattle.strings.specs.Decode use Bytes
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, ltb
+from native.List use drop, length, length-drop, lengths, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub Under : {A : Type 0} → ℕ → Reading A → Type 0
+Under _ (Err _) = Unit {0}
+Under m (Ok (_, rest)) = length rest < m
+
+abbrev Below : {A : Type 0} → ℕ → Option (A × Bytes) → Type 0
+Below _ none = Unit {0}
+Below m (some (_, rest)) = length rest < m
+
+under : {A : Type 0} (k m : ℕ) → k ≤ m → (r : Reading A) → Under k r → Under m r
+under _ _ _ (Err _) _ = tt
+under _ _ le (Ok _) less = omega only (le, less)
+
+below : {A : Type 0} (k m : ℕ) → k ≤ m → (o : Option (A × Bytes)) → Below k o → Below m o
+below _ _ _ none _ = tt
+below _ _ le (some _) less = omega only (le, less)
+
+either_under : {A : Type 0} (m : ℕ) (c : Bool) (a b : Reading A) →
+    (c ≡ true → Under m a) → Under m b → Under m (cond c a b)
+either_under _ true _ _ holds _ = holds refl
+either_under _ false _ _ _ fails = fails
+
+either_below : {A : Type 0} (m : ℕ) (c : Bool) (a b : Option (A × Bytes)) → Below m a → Below m b → Below m (cond c a b)
+either_below _ true _ _ holds _ = holds
+either_below _ false _ _ _ fails = fails
+
+seq_below : {A B : Type 0} (m : ℕ) (o : Option (A × Bytes)) (f : A → Bytes → Option (B × Bytes)) → Below m o →
+    ((a : A) (rest : Bytes) → length rest < m → Below m (f a rest)) → Below m (seq o f)
+seq_below _ none _ _ _ = tt
+seq_below _ (some (a, rest)) _ less next = next a rest less
+
+skipped : (text : Bytes) → length (skip text) ≤ length text
+skipped [] = omega
+skipped (_ ∷ rest) = grind (skipped rest, lengths)
+
+expected_below : (b : ℕ) (text : Bytes) → Below (length text) (expected b text)
+expected_below _ [] = tt
+expected_below b (x ∷ rest) = either_below (suc (length rest)) (eqb b x) (some (tt, rest)) none omega tt
+
+chosen_below : (close : ℕ) (text : Bytes) → Below (length text) (chosen close text)
+chosen_below _ [] = tt
+chosen_below close (b ∷ rest) = either_below (suc (length rest)) (eqb b close) (some (true, rest)) _ omega
+    (either_below (suc (length rest)) (eqb b 44) (some (false, skip rest)) none (omega only (skipped rest)) tt)
+
+after_below : (close : ℕ) (text : Bytes) → Below (length text) (after close text)
+after_below close text = below (length (skip text)) (length text) (skipped text) (after close text) (chosen_below close (skip text))
+
+escape_below : (rest : Bytes) → Below (suc (length rest)) (escape rest)
+escape_below rest = go (escape rest) (escaped-length rest)
+  where
+    go : (o : Option (ℕ × Bytes)) → elim o [ none ↦ Unit {0} | some p ↦ length p.1 ≤ length rest ] → Below (suc (length rest)) o
+    go none _ = tt
+    go (some _) le = omega only le
+
+reads_below : (n : ℕ) (out text : Bytes) → Below (length text) (reads n out text)
+reads_below zero _ _ = tt
+reads_below (suc _) _ [] = tt
+reads_below (suc n) out (b ∷ rest) =
+    let m = suc (length rest) in
+    either_below m (eqb b 34) _ _ (either_below m (is_utf8 out) (some (out, rest)) none omega tt)
+    (either_below m (ltb b 32) none _ tt
+    (either_below m (eqb b 92) _ _
+        (seq_below m (escape rest) (λ c more. reads n (out ++ encode c) more) (escape_below rest)
+            (λ c more less. below (length more) m (omega only less) (reads n (out ++ encode c) more) (reads_below n (out ++ encode c) more)))
+        (below (length rest) m omega (reads n (out ++ [ b ]) rest) (reads_below n (out ++ [ b ]) rest))))
+
+string_below : (text : Bytes) → Below (length text) (string text)
+string_below text = seq_below (length text) (expected 34 text) (λ _ rest. reads (length rest) [] rest) (expected_below 34 text)
+    (λ _ rest less. below (length rest) (length text) (omega only less) (reads (length rest) [] rest) (reads_below (length rest) [] rest))
+
+key_below : (text : Bytes) → Below (length text) (key text)
+key_below text =
+    let m = length text in
+    seq_below m (string text) (λ k rest. seq (expected 58 (skip rest)) (λ _ more. some (k, skip more))) (string_below text)
+        (λ k rest less. seq_below m (expected 58 (skip rest)) (λ _ more. some (k, skip more))
+            (below (length (skip rest)) m (omega only (less, skipped rest)) (expected 58 (skip rest)) (expected_below 58 (skip rest)))
+            (λ _ more short. omega only (short, skipped more)))
+
+mapped_under : {A B : Type 0} (m : ℕ) (f : B → A) (r : Reading B) → Under m r → Under m (mapped f r)
+mapped_under _ _ (Err _) _ = tt
+mapped_under _ _ (Ok _) less = less
+
+turn_under : {A B : Type 0} (m : ℕ) (last : A) (wrap : B → A) (later : Bytes → Reading B) (t : Option (Bool × Bytes)) →
+    Below m t → ((text : Bytes) → length text < m → Under m (later text)) → Under m (turn last wrap later t)
+turn_under _ _ _ _ none _ _ = tt
+turn_under _ _ _ _ (some (true, _)) less _ = less
+turn_under m _ wrap later (some (false, rest)) less next = mapped_under m wrap (later rest) (next rest less)
+
+abbrev pub Eats : Reader → Type 0
+Eats one = (text : Bytes) → Under (length text) (one text)
+
+row_after : (one : Reader) (n : ℕ) → ((text : Bytes) → Under (length text) (row one n text)) →
+    (m : ℕ) (r : Reading Value) → Under m r →
+    Under m (then r (λ v rest. turn (v, none_left) (λ more. (v, as_values more)) (row one n) (after 93 rest)))
+row_after _ _ _ _ (Err _) _ = tt
+row_after one n later m (Ok (v, rest)) less =
+    turn_under m (v, none_left) (λ more. (v, as_values more)) (row one n) (after 93 rest)
+        (below (length rest) m (omega only less) (after 93 rest) (after_below 93 rest))
+        (λ text short. under (length text) m (omega only short) (row one n text) (later text))
+
+row_under : (one : Reader) → Eats one → (n : ℕ) (text : Bytes) → Under (length text) (row one n text)
+row_under _ _ zero _ = tt
+row_under one eats (suc n) text = row_after one n (row_under one eats n) (length text) (one text) (eats text)
+
+pair_after : (one : Reader) (n : ℕ) (seen : List Bytes) (k : Bytes) →
+    ((text : Bytes) → Under (length text) (pairs one n seen text)) → (m : ℕ) (r : Reading Value) → Under m r →
+    Under m (then r (λ v rest. turn (k, v, no_more) (λ more. (k, v, as_members more)) (pairs one n seen) (after 125 rest)))
+pair_after _ _ _ _ _ _ (Err _) _ = tt
+pair_after one n seen k later m (Ok (v, rest)) less =
+    turn_under m (k, v, no_more) (λ more. (k, v, as_members more)) (pairs one n seen) (after 125 rest)
+        (below (length rest) m (omega only less) (after 125 rest) (after_below 125 rest))
+        (λ text short. under (length text) m (omega only short) (pairs one n seen text) (later text))
+
+keyed_under : {A : Type 0} (m : ℕ) (seen : List Bytes) (o : Option (Bytes × Bytes)) (next : Bytes → Bytes → Reading A) →
+    Below m o → ((k start : Bytes) → length start < m → Under m (next k start)) → Under m (keyed seen o next)
+keyed_under _ _ none _ _ _ = tt
+keyed_under m seen (some (k, start)) next less later =
+    either_under m (within k seen) (Err Refusal.Repeated) (next k start) (λ _. tt) (later k start less)
+
+pairs_under : (one : Reader) → Eats one → (n : ℕ) (seen : List Bytes) (text : Bytes) → Under (length text) (pairs one n seen text)
+pairs_under _ _ zero _ _ = tt
+pairs_under one eats (suc n) seen text =
+    keyed_under (length text) seen (key text) (λ k start. then (one start) (λ v rest.
+        turn (k, v, no_more) (λ more. (k, v, as_members more)) (pairs one n (seen ++ [ k ])) (after 125 rest))) (key_below text)
+        (λ k start less. pair_after one n (seen ++ [ k ]) k (pairs_under one eats n (seen ++ [ k ])) (length text) (one start)
+            (under (length start) (length text) (omega only less) (one start) (eats start)))
+
+list_under : (one : Reader) → Eats one → (text : Bytes) → Under (suc (length text)) (a_list one text)
+list_under one eats text = either_under (suc (length text)) (starting 93 text) (Ok (list none_left, drop 1 text)) _
+    (λ _. omega only (length-drop 1 text))
+    (mapped_under (suc (length text)) (λ more. list (as_values more)) (row one (length text) text)
+        (under (length text) (suc (length text)) omega (row one (length text) text) (row_under one eats (length text) text)))
+
+object_under : (one : Reader) → Eats one → (text : Bytes) → Under (suc (length text)) (an_object one text)
+object_under one eats text = either_under (suc (length text)) (starting 125 text) (Ok (object no_more, drop 1 text)) _
+    (λ _. omega only (length-drop 1 text))
+    (mapped_under (suc (length text)) (λ more. object (as_members more)) (pairs one (length text) [] text)
+        (under (length text) (suc (length text)) omega (pairs one (length text) [] text) (pairs_under one eats (length text) [] text)))
+
+string_under : (m : ℕ) (o : Option (Bytes × Bytes)) → Below m o → Under m (a_string o)
+string_under _ none _ = tt
+string_under _ (some _) less = less
+
+word_under : (m : ℕ) (v : Value) (o : Option (Unit {0} × Bytes)) → Below m o → Under m (a_word v o)
+word_under _ _ none _ = tt
+word_under _ _ (some _) less = less
+
+literal_below : (w : Bytes) (b : ℕ) (rest : Bytes) → 1 ≤ length w → Below (suc (length rest)) (literal w (b ∷ rest))
+literal_below w b rest some_there = either_below (suc (length rest)) (starts_with eqb (b ∷ rest) w)
+    (some (tt, drop (length w) (b ∷ rest))) none (omega only (length-drop (length w) (b ∷ rest), some_there)) tt
+
+number_under : (b : ℕ) (rest : Bytes) → starts b ≡ true → Under (suc (length rest)) (a_number (b ∷ rest))
+number_under b rest first =
+    let text = b ∷ rest in
+    let inside : part b ≡ true = grind only first in
+    let size : run text ≡ suc (run rest) = when (part b) (suc (run rest)) 0 inside in
+    either_under (suc (length rest)) (kept (take (run text) text)) (Ok (number (take (run text) text), drop (run text) text)) (Err Refusal.Number)
+        (λ _. omega only (length-drop (run text) text, size)) tt
+
+any_under : (a b : Reader) → ((text : Bytes) → Under (suc (length text)) (a text)) →
+    ((text : Bytes) → Under (suc (length text)) (b text)) → Eats (any a b)
+any_under _ _ _ _ [] = tt
+any_under a b one two (x ∷ rest) =
+    let text = x ∷ rest in
+    let m = suc (length rest) in
+    let fewer : suc (length (skip rest)) ≤ m = omega only (skipped rest) in
+    either_under m (eqb x 34) _ _ (λ _. string_under m (string text) (string_below text))
+    (either_under m (eqb x 91) _ _ (λ _. under (suc (length (skip rest))) m fewer (a (skip rest)) (one (skip rest)))
+    (either_under m (eqb x 123) _ _ (λ _. under (suc (length (skip rest))) m fewer (b (skip rest)) (two (skip rest)))
+    (either_under m (starts x) _ _ (number_under x rest)
+    (either_under m (eqb x 116) _ _ (λ _. word_under m (truth true) (literal (bytes "true") text) (literal_below (bytes "true") x rest omega))
+    (either_under m (eqb x 102) _ _ (λ _. word_under m (truth false) (literal (bytes "false") text) (literal_below (bytes "false") x rest omega))
+    (either_under m (eqb x 110) _ _ (λ _. word_under m null (literal (bytes "null") text) (literal_below (bytes "null") x rest omega)) tt))))))
+
+pub eats : (room : ℕ) → Eats (read room)
+eats zero = any_under too_deep too_deep (λ _. tt) (λ _. tt)
+eats (suc room) = any_under (a_list (read room)) (an_object (read room)) (list_under (read room) (eats room)) (object_under (read room) (eats room))
+
+nothing : (room : ℕ) → read room [] ≡ Err Refusal.Malformed
+nothing zero = refl
+nothing (suc _) = refl
+
+same_turn : {A B : Type 0} (m : ℕ) (last : A) (wrap : B → A) (one two : Bytes → Reading B) →
+    ((text : Bytes) → length text < m → one text ≡ two text) → (t : Option (Bool × Bytes)) → Below m t →
+    turn last wrap one t ≡ turn last wrap two t
+same_turn _ _ _ _ _ _ none _ = refl
+same_turn _ _ _ _ _ _ (some (true, _)) _ = refl
+same_turn _ _ wrap _ _ same (some (false, rest)) less = ap (mapped wrap) (same rest less)
+
+same_rest : {A B : Type 0} (m : ℕ) (close : ℕ) (last : Value → A) (wrap : Value → B → A) (one two : Bytes → Reading B) →
+    ((text : Bytes) → length text < m → one text ≡ two text) → (r : Reading Value) → Under m r →
+    then r (λ v rest. turn (last v) (wrap v) one (after close rest)) ≡ then r (λ v rest. turn (last v) (wrap v) two (after close rest))
+same_rest _ _ _ _ _ _ _ (Err _) _ = refl
+same_rest m close last wrap one two same (Ok (v, rest)) less =
+    same_turn m (last v) (wrap v) one two same (after close rest)
+        (below (length rest) m (omega only less) (after close rest) (after_below close rest))
+
+same_rows : (room n m : ℕ) (text : Bytes) → length text ≤ n → length text ≤ m → row (read room) n text ≡ row (read room) m text
+same_rows _ zero zero _ _ _ = refl
+same_rows room zero (suc m) [] _ _ =
+    sym (ap (λ r. then r (λ v rest. turn (v, none_left) (λ more. (v, as_values more)) (row (read room) m) (after 93 rest))) (nothing room))
+same_rows _ zero (suc _) (_ ∷ _) fails _ = absurd (omega only fails)
+same_rows room (suc n) zero [] _ _ =
+    ap (λ r. then r (λ v rest. turn (v, none_left) (λ more. (v, as_values more)) (row (read room) n) (after 93 rest))) (nothing room)
+same_rows _ (suc _) zero (_ ∷ _) _ fails = absurd (omega only fails)
+same_rows room (suc n) (suc m) text one two =
+    same_rest (length text) 93 (λ v. (v, none_left)) (λ v more. (v, as_values more)) (row (read room) n) (row (read room) m)
+        (λ rest less. same_rows room n m rest (omega only (one, less)) (omega only (two, less))) (read room text) (eats room text)
+
+same_keyed : {A : Type 0} (m : ℕ) (seen : List Bytes) (o : Option (Bytes × Bytes)) (one two : Bytes → Bytes → Reading A) →
+    Below m o → ((k start : Bytes) → length start < m → one k start ≡ two k start) → keyed seen o one ≡ keyed seen o two
+same_keyed _ _ none _ _ _ _ = refl
+same_keyed _ seen (some (k, start)) _ _ less same = ap (cond (within k seen) (Err Refusal.Repeated)) (same k start less)
+
+abbrev pair_read : ℕ → ℕ → List Bytes → Bytes → Bytes → Reading (Bytes × Value × Members)
+pair_read room n seen k start = then (read room start) (λ v rest.
+    turn (k, v, no_more) (λ more. (k, v, as_members more)) (pairs (read room) n (seen ++ [ k ])) (after 125 rest))
+
+same_pairs : (room n m : ℕ) (seen : List Bytes) (text : Bytes) → length text ≤ n → length text ≤ m →
+    pairs (read room) n seen text ≡ pairs (read room) m seen text
+same_pairs _ zero zero _ _ _ _ = refl
+same_pairs _ zero (suc _) _ [] _ _ = refl
+same_pairs _ zero (suc _) _ (_ ∷ _) fails _ = absurd (omega only fails)
+same_pairs _ (suc _) zero _ [] _ _ = refl
+same_pairs _ (suc _) zero _ (_ ∷ _) _ fails = absurd (omega only fails)
+same_pairs room (suc n) (suc m) seen text one two =
+    same_keyed (length text) seen (key text) (pair_read room n seen) (pair_read room m seen) (key_below text)
+        (λ k start less. same_rest (length text) 125 (λ v. (k, v, no_more)) (λ v more. (k, v, as_members more))
+            (pairs (read room) n (seen ++ [ k ])) (pairs (read room) m (seen ++ [ k ]))
+            (λ rest short. same_pairs room n m (seen ++ [ k ]) rest (omega only (one, short)) (omega only (two, short)))
+            (read room start) (under (length start) (length text) (omega only less) (read room start) (eats room start)))
+
+same_seq : {A B : Type 0} (m : ℕ) (o : Option (A × Bytes)) (one two : A → Bytes → Option (B × Bytes)) → Below m o →
+    ((a : A) (rest : Bytes) → length rest < m → one a rest ≡ two a rest) → seq o one ≡ seq o two
+same_seq _ none _ _ _ _ = refl
+same_seq _ (some (a, rest)) _ _ less same = same a rest less
+
+same_reads : (n m : ℕ) (out text : Bytes) → length text ≤ n → length text ≤ m → reads n out text ≡ reads m out text
+same_reads zero zero _ _ _ _ = refl
+same_reads zero (suc _) _ [] _ _ = refl
+same_reads zero (suc _) _ (_ ∷ _) fails _ = absurd (omega only fails)
+same_reads (suc _) zero _ [] _ _ = refl
+same_reads (suc _) zero _ (_ ∷ _) _ fails = absurd (omega only fails)
+same_reads (suc _) (suc _) _ [] _ _ = refl
+same_reads (suc n) (suc m) out (b ∷ rest) one two =
+    ap (λ o. cond (eqb b 34) (cond (is_utf8 out) (some (out, rest)) none) (cond (ltb b 32) none o))
+        (ap (λ o. cond (eqb b 92) o (reads n (out ++ [ b ]) rest))
+            (same_seq (suc (length rest)) (escape rest) (λ c more. reads n (out ++ encode c) more) (λ c more. reads m (out ++ encode c) more)
+                (escape_below rest)
+                (λ c more less. same_reads n m (out ++ encode c) more (omega only (one, less)) (omega only (two, less))))
+        ∙ ap (λ o. cond (eqb b 92) (seq (escape rest) (λ c more. reads m (out ++ encode c) more)) o)
+            (same_reads n m (out ++ [ b ]) rest (omega only one) (omega only two)))
+
+pub letters_enough : (n : ℕ) (out text : Bytes) → length text ≤ n → reads n out text ≡ reads (length text) out text
+letters_enough n out text le = same_reads n (length text) out text le omega
+
+pub values_enough : (room n : ℕ) (text : Bytes) → length text ≤ n → row (read room) n text ≡ row (read room) (length text) text
+values_enough room n text le = same_rows room n (length text) text le omega
+
+pub members_enough : (room n : ℕ) (seen : List Bytes) (text : Bytes) → length text ≤ n →
+    pairs (read room) n seen text ≡ pairs (read room) (length text) seen text
+members_enough room n seen text le = same_pairs room n (length text) seen text le omega
