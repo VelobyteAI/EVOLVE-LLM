@@ -1,0 +1,177 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::{Guess, Guesser, each_guess};
+
+#[total]
+fn lesser(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.lesser a b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn bump_c(v: u64) -> u64
+    ensures { result ≡ specs.bump_c v }
+{
+    if v < 65535 { v + 1 } else { 65535 }
+}
+
+#[total]
+fn consensus_ok(agree: u64, total: u64, min_pct: u64) -> bool
+    ensures { result ≡ specs.consensus_ok agree total min_pct }
+{
+    let a = if agree < 65535 { agree } else { 65535 };
+    let t = if total < 65535 { total } else { 65535 };
+    if t == 0 {
+        false
+    } else {
+        min_pct <= (a * 100) / t
+    }
+}
+
+#[total]
+fn alike_pair(hay: &[u32], a0: usize, b0: usize, longest: usize) -> usize
+    requires { (a0 < length hay.now) × (b0 < length hay.now) }
+    ensures { result ≡ specs.alike_pair hay.now a0 b0 longest }
+{
+    let mut a = a0;
+    let mut b = b0;
+    let mut left = longest;
+    let mut same: usize = 0;
+    while left > 0 {
+        if hay[a] != hay[b] { return same; }
+        same += 1;
+        if a == 0 || b == 0 { return same; }
+        a -= 1;
+        b -= 1;
+        left -= 1;
+    }
+    same
+}
+
+#[total]
+fn find_in(text: &[u32], longest: usize, window: usize) -> (usize, (usize, (u64, u64)))
+    ensures { result ≡ specs.find_in text.now longest window }
+{
+    if text.len() < 2 { return (0, (0, (0, 0))); }
+    let last = text.len() - 1;
+    let mut left = if window < last { window } else { last };
+    let mut end = last;
+    let mut best: usize = 0;
+    let mut pos: usize = last;
+    let mut agree: u64 = 0;
+    let mut total: u64 = 0;
+    while left > 0 {
+        if longest <= best { return (best, (pos, (agree, total))); }
+        let after = end;
+        end -= 1;
+        left -= 1;
+        let same = alike_pair(text, end, last, longest);
+        if best < same {
+            best = same;
+            pos = after;
+            agree = 1;
+            total = 1;
+        } else {
+            if same == best {
+                if 0 < best {
+                    total = bump_c(total);
+                    if text[after] == text[pos] {
+                        agree = bump_c(agree);
+                    }
+                }
+            }
+        }
+    }
+    (best, (pos, (agree, total)))
+}
+
+#[total]
+fn copy_lz(text: &[u32], start: usize, count: usize) -> Vec<u32>
+    ensures { result ≡ specs.copy_lz text.now start count }
+{
+    let mut out = Vec::new();
+    let n = text.len();
+    let mut pos = start;
+    let mut left = count;
+    while left > 0 {
+        if pos < n {
+            out.push(text[pos]);
+        } else {
+            let off = pos - n;
+            if off < out.len() {
+                out.push(out[off]);
+            } else {
+                return out;
+            }
+        }
+        pos += 1;
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn take_len(best_len: usize, stretch: usize, most: usize) -> usize
+    ensures { result ≡ specs.take_len best_len stretch most }
+{
+    let b = if best_len < 64 { best_len } else { 64 };
+    let s = if stretch < 16 { stretch } else { 16 };
+    let scaled = b * s;
+    if scaled < most { scaled } else { most }
+}
+
+#[total]
+fn guess_freq_lz(min_long: usize, max_order: usize, stretch: usize, short_cap: usize, agree_pct: u64, window: usize, text: &[u32], most: usize) -> Vec<u32>
+    ensures { result ≡ specs.guess_freq_lz min_long max_order stretch short_cap agree_pct window text.now most }
+{
+    if most == 0 || text.is_empty() { return Vec::new(); }
+    let (bl, rest) = find_in(text, max_order, window);
+    let (bp, votes) = rest;
+    let (agree, total) = votes;
+    if min_long <= bl {
+        copy_lz(text, bp, take_len(bl, stretch, most))
+    } else if 0 < bl && consensus_ok(agree, total, agree_pct) {
+        copy_lz(text, bp, lesser(short_cap, most))
+    } else {
+        Vec::new()
+    }
+}
+
+#[derive(Drop)]
+struct FreqLz {
+    min_long: usize,
+    max_order: usize,
+    stretch: usize,
+    short_cap: usize,
+    agree_pct: u64,
+    window: usize,
+}
+
+impl Guess for FreqLz {
+    ghost meaning = { λ it text most. specs.guess_freq_lz it.min_long it.max_order it.stretch it.short_cap it.agree_pct it.window text most };
+
+    #[total]
+    fn guess_one(&self, text: &[u32], most: usize) -> Vec<u32> {
+        guess_freq_lz(self.min_long, self.max_order, self.stretch, self.short_cap, self.agree_pct, self.window, text, most)
+    }
+}
+
+#[total]
+pub fn freq_lz_guesser_open<level l>(min_long: u64, max_order: u64, stretch: u64, short_cap: u64, agree_pct: u64, window: u64) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MinLong min_long × specs.MaxOrder max_order × specs.Stretch stretch × specs.ShortCap short_cap × specs.AgreePct agree_pct × specs.Window window }
+    ensures { result-Guesser.meaning result ≡ specs.freq_lz_guesser min_long max_order stretch short_cap agree_pct window }
+{
+    each_guess(FreqLz {
+        min_long: min_long as usize,
+        max_order: max_order as usize,
+        stretch: stretch as usize,
+        short_cap: short_cap as usize,
+        agree_pct,
+        window: window as usize,
+    })
+}
