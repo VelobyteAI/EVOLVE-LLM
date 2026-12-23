@@ -1,0 +1,129 @@
+pub from Rattle.drafting.specs use Bytes, Guesser, Guesses, guesser_after, guesser_says
+from Rattle.guessed.types use Question
+pub from Rattle.own_guesses.specs.Owning use Own_text, Whole_or_none, either_way
+from Prim.Native.Nat use ℕ, ◌-◌, ◌*◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl
+from std.Path use ◌≡◌, refl
+
+abbrev pub TokenBudget : ℕ → Type 0
+TokenBudget n = n ≤ 65535
+
+abbrev pub HighPct : ℕ → Type 0
+HighPct n = n ≤ 100
+
+abbrev pub MinPct : ℕ → Type 0
+MinPct n = n ≤ 100
+
+abbrev pub Trial : ℕ → Type 0
+Trial n = n ≤ 65535
+
+pub budget_8 : TokenBudget 8
+budget_8 = omega
+
+pub budget_16 : TokenBudget 16
+budget_16 = omega
+
+pub budget_32 : TokenBudget 32
+budget_32 = omega
+
+pub budget_64 : TokenBudget 64
+budget_64 = omega
+
+pub high_pct_50 : HighPct 50
+high_pct_50 = omega
+
+pub high_pct_70 : HighPct 70
+high_pct_70 = omega
+
+pub high_pct_85 : HighPct 85
+high_pct_85 = omega
+
+pub min_pct_0 : MinPct 0
+min_pct_0 = omega
+
+pub min_pct_20 : MinPct 20
+min_pct_20 = omega
+
+pub min_pct_40 : MinPct 40
+min_pct_40 = omega
+
+pub trial_4 : Trial 4
+trial_4 = omega
+
+pub trial_8 : Trial 8
+trial_8 = omega
+
+abbrev pub clip : ℕ → ℕ
+clip n = cond (leb n 65535) n 65535
+
+abbrev pub clip_long : ℕ → ℕ
+clip_long n = cond (leb n 4294967295) n 4294967295
+
+abbrev pub tier_of : ℕ → ℕ → ℕ → Question → ℕ
+tier_of high_pct min_pct trial q =
+    cond (ltb q.tried trial) 1
+      (cond (leb (clip high_pct * clip_long q.tried) (100 * clip_long q.right)) 2
+        (cond (leb (clip min_pct * clip_long q.tried) (100 * clip_long q.right)) 1 0))
+
+abbrev pub high_left : ℕ → ℕ → ℕ → ℕ → List Question → List Bytes → ℕ
+high_left rem high_pct min_pct trial (q ∷ qs) (guess ∷ guesses) =
+    let take = not (eqb (length guess) 0) && (eqb (tier_of high_pct min_pct trial q) 2 && leb (length guess) rem) in
+    high_left (cond take (rem - length guess) rem) high_pct min_pct trial qs guesses
+high_left rem _ _ _ _ _ = rem
+
+abbrev pub alloc_two_tier : ℕ → ℕ → ℕ → ℕ → ℕ → List Question → List Bytes → List Bytes
+alloc_two_tier rem_hi rem_mid high_pct min_pct trial (q ∷ qs) (guess ∷ guesses) =
+    let t = tier_of high_pct min_pct trial q in
+    let take_hi = not (eqb (length guess) 0) && (eqb t 2 && leb (length guess) rem_hi) in
+    let take_mid = not (eqb (length guess) 0) && (eqb t 1 && leb (length guess) rem_mid) in
+    cond take_hi
+      (guess ∷ alloc_two_tier (rem_hi - length guess) rem_mid high_pct min_pct trial qs guesses)
+      (cond take_mid
+        (guess ∷ alloc_two_tier rem_hi (rem_mid - length guess) high_pct min_pct trial qs guesses)
+        ([] ∷ alloc_two_tier rem_hi rem_mid high_pct min_pct trial qs guesses))
+alloc_two_tier _ _ _ _ _ _ _ = []
+
+abbrev pub priority_budget : ℕ → ℕ → ℕ → ℕ → Guesser → Guesser
+priority_budget budget high_pct min_pct trial g = record {
+    State = g.State;
+    first = g.first;
+    step = λ s slots qs most.
+      let r = g.step s slots qs most in
+      let mid_rem = high_left budget high_pct min_pct trial qs r.1 in
+      (r.0, alloc_two_tier budget mid_rem high_pct min_pct trial qs r.1) }
+
+pub priority_budget_guesses : (budget high_pct min_pct trial : ℕ) (g : Guesser) → TokenBudget budget → HighPct high_pct → MinPct min_pct → Trial trial → Guesses g → Guesses (priority_budget budget high_pct min_pct trial g)
+priority_budget_guesses _ _ _ _ _ _ _ _ _ _ = tt
+
+alloc_whole : (rule : Bytes → ℕ → Bytes) (rem_hi rem_mid high_pct min_pct trial : ℕ) (qs : List Question) (most : List ℕ) (guesses : List Bytes) →
+    Whole_or_none rule qs most guesses → Whole_or_none rule qs most (alloc_two_tier rem_hi rem_mid high_pct min_pct trial qs guesses)
+alloc_whole rule rem_hi rem_mid high_pct min_pct trial (q ∷ qs) (n ∷ most) (guess ∷ guesses) (one, more) =
+    let t = tier_of high_pct min_pct trial q in
+    let take_hi = not (eqb (length guess) 0) && (eqb t 2 && leb (length guess) rem_hi) in
+    let take_mid = not (eqb (length guess) 0) && (eqb t 1 && leb (length guess) rem_mid) in
+    either_way (Whole_or_none rule (q ∷ qs) (n ∷ most)) take_hi
+      (guess ∷ alloc_two_tier (rem_hi - length guess) rem_mid high_pct min_pct trial qs guesses)
+      (cond take_mid
+        (guess ∷ alloc_two_tier rem_hi (rem_mid - length guess) high_pct min_pct trial qs guesses)
+        ([] ∷ alloc_two_tier rem_hi rem_mid high_pct min_pct trial qs guesses))
+      (one, alloc_whole rule (rem_hi - length guess) rem_mid high_pct min_pct trial qs most guesses more)
+      (either_way (Whole_or_none rule (q ∷ qs) (n ∷ most)) take_mid
+        (guess ∷ alloc_two_tier rem_hi (rem_mid - length guess) high_pct min_pct trial qs guesses)
+        ([] ∷ alloc_two_tier rem_hi rem_mid high_pct min_pct trial qs guesses)
+        (one, alloc_whole rule rem_hi (rem_mid - length guess) high_pct min_pct trial qs most guesses more)
+        (inl refl, alloc_whole rule rem_hi rem_mid high_pct min_pct trial qs most guesses more))
+alloc_whole _ _ _ _ _ _ [] _ [] _ = tt
+alloc_whole _ _ _ _ _ _ (_ ∷ _) _ [] _ = tt
+alloc_whole _ _ _ _ _ _ [] _ (_ ∷ _) wrong = absurd wrong
+alloc_whole _ _ _ _ _ _ (_ ∷ _) [] (_ ∷ _) wrong = absurd wrong
+
+pub priority_budget_is_own : (budget high_pct min_pct trial : ℕ) (g : Guesser) → Own_text g → Own_text (priority_budget budget high_pct min_pct trial g)
+priority_budget_is_own budget high_pct min_pct trial g own = record {
+    rule = own.rule;
+    each = λ s slots qs most.
+      let r = g.step s slots qs most in
+      alloc_whole own.rule budget (high_left budget high_pct min_pct trial qs r.1) high_pct min_pct trial qs most r.1 (own.each s slots qs most) }
