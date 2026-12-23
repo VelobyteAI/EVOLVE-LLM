@@ -88,7 +88,7 @@ Ordinary OpenAI programs work: `messages` with text, `stream`, `stop` with one s
 
 With the engine built in step 2, every reply is the model's most likely one. A `temperature` above 0 is refused, unless the configuration has `"always_greedy": true` before you build. Then such requests are answered as at temperature 0. Many programs send a temperature by themselves.
 
-An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils) passes the temperature on to a callable that offers one, as [vLLM's](callables/vllm/README.md) does. Then `always_greedy` makes no difference to it.
+An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils) passes the temperature on to a callable that offers one, as [vLLM's](callables/vllm/README.md) does. `always_greedy` contradicts that, so with both the worker does not start and says why. To have greedy replies from such a callable, put `"menu": false` into its `config`.
 
 ## Change something
 
