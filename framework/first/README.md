@@ -1,6 +1,6 @@
 # The first engine
 
-A whole serving engine behind the [connector](../connect). [EVOLVE](../../evolve) selects its parts from [a library](../../library/engine), joins them and proves the result. Nothing here names a part except [the selection](log).
+A whole serving engine behind the [connector](../connect). [EVOLVE](../../evolve) selects its parts from [a library](../../library/engine), joins them and proves the result. Nothing here names a part except the selections, whose names end in `log`.
 
 ```text
 clients ── connect ── the selected engine ── connect ── calling ── the callable
@@ -8,10 +8,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 
 | Path | Holds |
 | --- | --- |
-| [`problem`](problem) | What is asked for: any component that always serves |
-| [`log`](log) | Which one was chosen |
-| [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted |
-| [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | The same for [ordinary clients](#an-engine-for-ordinary-clients), and its selection. **The worker is built for this one by default.** |
+| [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it. **The worker is built for this one by default.** |
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |

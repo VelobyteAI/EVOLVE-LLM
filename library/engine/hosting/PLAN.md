@@ -27,6 +27,6 @@ What the text play tells is in [`conversing`](../conversing/README.md#what-a-vei
 1. The way a request is read becomes an argument of the promise and of the front, with room for notes to the back.
 2. The wish of a client, a list of stop texts, and the veils that serve them. The problem names those veils, so that no selection can ignore what a client asked for.
 3. Reasoning is told between marks instead of being dropped.
-4. `conversing` takes the place of `problem`, `single`, `several` and `welcoming` once it has served a model, and `spreading` then asks for the same promise. It needs a menu from the callable for settings, and then can't assume an empty one.
+4. `conversing` takes the place of `welcoming`. For that `hosting` needs a place for a gate, which refuses a question or lets it expire, and one for the memory of earlier prompts.
 
 **Several replies** come after this. They need a front with more than one letter for a line.

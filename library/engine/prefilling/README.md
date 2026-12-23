@@ -21,7 +21,7 @@ As the plan for `shelved`, take `write_steps`. `write_through` also writes at ev
 
 ## Two engines
 
-For [`several`](../../../framework/first/several): more than one decoding port, each with a back that guesses.
+More than one decoding port, each with a back that guesses. This was selected for a problem that is gone since, with the front of that time. [`spreading`](../../../framework/first/spreading) asks for such an engine now and needs `(hosting.hosting dialect book menu hosting.nothing_done)` in place of `(front.front dialect)`. That has not been tried.
 
 ```
 (log
