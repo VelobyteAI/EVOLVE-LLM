@@ -1,0 +1,173 @@
+from Rattle.spread.types use Ask
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Event, Component, Trace, after, transcript
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended, idle
+from Rattle.law.specs.Packed use pack, unpack
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+
+abbrev pub Port : Type 0
+Port = ℕ ⊎ Unit {0}
+
+pub record Layout : Type 0 where
+  pub sides : ℕ
+  pub side : ℕ → ℕ
+  pub inner : ℕ → ℕ
+  pub outer : ℕ → ℕ → ℕ
+
+abbrev pub lit : List Bool → ℕ → Bool
+lit [] _ = false
+lit (b ∷ _) zero = b
+lit (_ ∷ bs) (suc k) = lit bs k
+
+abbrev pub any_lit : List Bool → Bool
+any_lit [] = false
+any_lit (b ∷ bs) = cond b true (any_lit bs)
+
+abbrev pub darken : List Bool → ℕ → List Bool
+darken [] _ = []
+darken (_ ∷ bs) zero = false ∷ bs
+darken (b ∷ bs) (suc k) = b ∷ darken bs k
+
+abbrev pub awake_from : (ℕ → ℕ) → List Bool → ℕ → Bool
+awake_from side [] s = false
+awake_from side (b ∷ bs) s = cond (cond b (eqb (side 0) s) false) true (awake_from (λ k. side (suc k)) bs s)
+
+abbrev pub first_awake : (ℕ → Bool) → ℕ → ℕ
+first_awake on zero = 0
+first_awake on (suc n) = cond (on n) n (first_awake on n)
+
+abbrev pub grown : Bytes → Ask → Ask
+grown ys a = record a { left = a.left - length ys; given = a.given + length ys; words = a.words ++ ys }
+
+abbrev pub kept : Bytes → Ask → List Ask
+kept [] a = []
+kept (y ∷ ys) a = cond (ltb (length (y ∷ ys)) a.left) [ grown (y ∷ ys) a ] []
+
+abbrev pub noted : Bytes → List Ask → List Ask
+noted [] as = as
+noted (i ∷ ys) [] = []
+noted (i ∷ ys) (a ∷ as) = cond (eqb a.owner i) (kept ys a) [ a ] ++ noted (i ∷ ys) as
+
+abbrev pub on_side : ℕ → List Ask → List Ask
+on_side s [] = []
+on_side s (a ∷ as) = cond (eqb a.side s) (a ∷ on_side s as) (on_side s as)
+
+abbrev pub off_side : ℕ → List Ask → List Ask
+off_side s [] = []
+off_side s (a ∷ as) = cond (eqb a.side s) (off_side s as) (a ∷ off_side s as)
+
+abbrev pub without : ℕ → List Ask → List Ask
+without i [] = []
+without i (a ∷ as) = cond (eqb a.owner i) (without i as) (a ∷ without i as)
+
+abbrev pub whose : ℕ → List Ask → Option ℕ
+whose i [] = none
+whose i (a ∷ as) = cond (eqb a.owner i) (some a.side) (whose i as)
+
+abbrev pub at_side : ℕ → Ask → Ask
+at_side s a = record a { side = s }
+
+abbrev pub letter : Ask → Bytes
+letter a = pack (a.owner ∷ (a.left ∷ a.words))
+
+abbrev pub tally : Bool → Act Port → List Ask → List Ask
+tally on (say (inr _) m) as = cond on (noted (unpack m) as) as
+tally on (say (inl _) _) as = as
+tally on (finish _) as = as
+
+abbrev pub tallied : Bool → List (Act Port) → List Ask → List Ask
+tallied on [] as = as
+tallied on (a ∷ acts) as = tallied on acts (tally on a as)
+
+abbrev pub add : (ℕ → List (Event Port)) → ℕ → Event Port → ℕ → List (Event Port)
+add logs s e r = cond (eqb r s) (logs r ++ [ e ]) (logs r)
+
+mod _ (l : Layout) where
+  abbrev pub awake : List Bool → ℕ → Bool
+  awake gates s = awake_from l.side gates s
+
+  abbrev pub show : ℕ → Bool → Act Port → List (Act Port)
+  show s on (say (inl j) m) = [ say (inl (l.outer s j)) m ]
+  show s on (finish (inl j)) = [ finish (inl (l.outer s j)) ]
+  show s on (say (inr c) m) = cond on [ say (inr c) m ] []
+  show s on (finish (inr _)) = []
+
+  abbrev pub shown : ℕ → Bool → List (Act Port) → List (Act Port)
+  shown s on [] = []
+  shown s on (a ∷ acts) = show s on a ++ shown s on acts
+
+  mod _ (parts : ℕ → Component Port) {E : Type 0} (decide : E → List Bool → List Ask → Ask → E × ℕ) (note : E → ℕ → List (Act Port) → E) (tick : E → ℕ → E) where
+    pub record Stand : Type 0 where
+      pub logs : ℕ → List (Event Port)
+      pub gates : List Bool
+      pub asks : List Ask
+      pub extra : E
+
+    abbrev pub Turn : Type 0
+    Turn = Stand × List (Act Port)
+
+    abbrev pub next : Turn → (Stand → Turn) → Turn
+    next (x, out) f = ((f x).0, out ++ (f x).1)
+
+    abbrev pub says : ℕ → (ℕ → List (Event Port)) → Event Port → List (Act Port)
+    says s logs e = ((parts s).step (after (parts s) (parts s).first (logs s)) e).1
+
+    abbrev pub visit : ℕ → Event Port → Stand → Turn
+    visit s e x = (record { logs = add x.logs s e; gates = x.gates; asks = tallied (awake x.gates s) (says s x.logs e) x.asks; extra = note x.extra s (says s x.logs e) },
+        shown s (awake x.gates s) (says s x.logs e))
+
+    abbrev pub chosen : List Bool → ℕ → ℕ
+    chosen gates s = cond (awake gates s) (cond (ltb s l.sides) s (first_awake (awake gates) l.sides)) (first_awake (awake gates) l.sides)
+
+    abbrev pub given_to : ℕ → Ask → Bytes → Stand → Turn
+    given_to s a m x = visit s (heard (inr tt) m) (record x { asks = x.asks ++ [ at_side s a ] })
+
+    abbrev pub give : Ask → Bytes → Stand → Turn
+    give a m x = given_to (chosen x.gates (decide x.extra x.gates x.asks a).1) a m (record x { extra = (decide x.extra x.gates x.asks a).0 })
+
+    abbrev pub move : List Ask → Stand → Turn
+    move [] x = (x, [])
+    move (a ∷ as) x = next (give a (letter a) x) (move as)
+
+    abbrev pub settle : List Ask → Stand → Turn
+    settle as x = cond (any_lit x.gates) (move as x) (record x { asks = [] }, [ finish (inr tt) ])
+
+    abbrev pub wake : ℕ → ℕ → Stand → Turn
+    wake zero t x = (x, [])
+    wake (suc n) t x = next (wake n t x) (visit n (idle t))
+
+    abbrev pub lose : ℕ → Event Port → Stand → Turn
+    lose s e x = next (visit s e (record x { asks = off_side s x.asks })) (settle (on_side s x.asks))
+
+    abbrev pub release : Bytes → ℕ → Option ℕ → Stand → Turn
+    release m i none x = (x, [])
+    release m i (some s) x = visit s (heard (inr tt) m) (record x { asks = without i x.asks })
+
+    abbrev pub hear : Bytes → Bytes → Stand → Turn
+    hear m [] x = (x, [])
+    hear m (i ∷ []) x = release m i (whose i x.asks) x
+    hear m (i ∷ (n ∷ raw)) x = cond (any_lit x.gates) (give (record { owner = i; side = 0; left = n; given = 0; words = raw }) m x) (x, [])
+
+    abbrev pub step : Stand → Event Port → Turn
+    step x (heard (inl k) m) = cond (ltb (l.side k) l.sides) (visit (l.side k) (heard (inl (l.inner k)) m) x) (x, [])
+    step x (ended (inl k)) = let y = record x { gates = darken x.gates k } in
+        cond (ltb (l.side k) l.sides) (cond (awake y.gates (l.side k)) (visit (l.side k) (ended (inl (l.inner k))) y) (lose (l.side k) (ended (inl (l.inner k))) y)) (y, [])
+    step x (heard (inr _) m) = hear m (unpack m) x
+    step x (ended (inr _)) = (x, [])
+    step x (idle t) = wake l.sides t (record x { extra = tick x.extra t })
+
+    abbrev pub begins : List Bool → E → Stand
+    begins gates extra = record { logs = λ _. []; gates = gates; asks = []; extra = extra }
+
+    abbrev pub spread : List Bool → E → Component Port
+    spread gates extra = record { State = Stand; first = begins gates extra; step = step }
+
+    abbrev pub trace_at : (ℕ → List (Event Port)) → ℕ → Trace Port
+    trace_at logs s = transcript (parts s) (parts s).first (logs s)
