@@ -1,0 +1,74 @@
+from Rattle.law.specs.Component use Act, Event, Component, Allowed, Assumption, Trace, Lawful, after, given, transcript
+from Rattle.law.specs.Component.Item use took
+from Rattle.law.specs.Component.Lawful use begin, next
+from Rattle.law.specs.Conversation use Place, Prompt
+from Rattle.law.specs.Course use Course, seen, trace_of
+from Rattle.law.specs.Ports use first_ports, last_ports
+from Rattle.law.specs.Crossing use said, received
+from Rattle.law.specs.Private use Private, Back, Back_assumes, In
+from Prim.Native.Nat use ℕ, zero, suc
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst, fun_ext
+
+mod _ {A : Type 0} (c d : Component A) (f : c.State → d.State) (starts : d.first ≡ f c.first)
+    (goes : (s : c.State) (e : Event A) → d.step (f s) e ≡ (f (c.step s e).0, (c.step s e).1)) where
+  same_acts : (s : c.State) (e : Event A) → (d.step (f s) e).1 ≡ (c.step s e).1
+  same_acts s e = ap (λ r. r.1) (goes s e)
+
+  same_state : (s : c.State) (e : Event A) → (d.step (f s) e).0 ≡ f (c.step s e).0
+  same_state s e = ap (λ r. r.0) (goes s e)
+
+  same_after : (s : c.State) (es : List (Event A)) → after d (f s) es ≡ f (after c s es)
+  same_after s [] = refl
+  same_after s (e ∷ es) = ap (λ t. after d t es) (same_state s e) ∙ same_after (c.step s e).0 es
+
+  same_transcript : (s : c.State) (es : List (Event A)) → transcript d (f s) es ≡ transcript c s es
+  same_transcript s [] = refl
+  same_transcript s (e ∷ es) =
+      ap (λ r. (took e ∷ given r.1) ++ transcript d r.0 es) (goes s e) ∙ ap ((took e ∷ given (c.step s e).1) ++◌) (same_transcript (c.step s e).0 es)
+
+  mod _ (assume : Assumption A) where
+    allowed_from : (s : c.State) (t : Trace A) (es : List (Event A)) → Allowed d assume (f s) t es → Allowed c assume s t es
+    allowed_from s t [] _ = tt
+    allowed_from s t (e ∷ es) (ok, more) =
+        (ok, allowed_from (c.step s e).0 (t ++ (took e ∷ given (c.step s e).1)) es (subst (λ r. Allowed d assume r.0 (t ++ (took e ∷ given r.1)) es) (goes s e) more))
+
+    pub lawful_from : {s : d.State} {t : Trace A} → Lawful d assume s t → (r : c.State) × (s ≡ f r) × Lawful c assume r t
+    lawful_from begin = (c.first, starts, begin)
+    lawful_from (next {s} {t} run e ok) =
+        let (r, same, law) = lawful_from run in
+        let one : d.step s e ≡ (f (c.step r e).0, (c.step r e).1) = ap (λ s. d.step s e) same ∙ goes r e in
+        ((c.step r e).0, ap (λ z. z.0) one, subst (λ acts. Lawful c assume (c.step r e).0 (t ++ (took e ∷ given acts))) (sym (ap (λ z. z.1) one)) (next law e ok))
+
+    seen_from : (calls : ℕ → List (Event A)) (n : ℕ) → ((seen d calls n).state ≡ f (seen c calls n).state) × ((seen d calls n).trace ≡ (seen c calls n).trace)
+    unfolding seen
+    seen_from calls zero = (starts, refl)
+    seen_from calls (suc n) =
+        let (one, two) = seen_from calls n in
+        let s = (seen c calls n).state in
+        (ap (λ t. after d t (calls n)) one ∙ same_after s (calls n),
+         ap (λ t. (seen d calls n).trace ++ transcript d t (calls n)) one ∙ ap ((seen d calls n).trace ++◌) (same_transcript s (calls n)) ∙ ap (◌++ transcript c s (calls n)) two)
+
+    pub course_from : Course d assume → Course c assume
+    course_from k = record { calls = k.calls; awake = k.awake;
+        permitted = λ n. let (one, two) = seen_from k.calls n in
+          allowed_from (seen c k.calls n).state (seen c k.calls n).trace (k.calls n) (subst (λ t. Allowed d assume (f (seen c k.calls n).state) t (k.calls n)) two
+            (subst (λ s. Allowed d assume s (seen d k.calls n).trace (k.calls n)) one (k.permitted n))) }
+
+    pub trace_from : (k : Course d assume) (n : ℕ) → trace_of k n ≡ trace_of (course_from k) n
+    trace_from k n = (seen_from k.calls n).1
+
+mod _ {S : Type 0} (v : Private S) (p : Place) (c d : Component (p.Model ⊎ S)) (f : c.State → d.State) (starts : d.first ≡ f c.first)
+    (goes : (s : c.State) (e : Event (p.Model ⊎ S)) → d.step (f s) e ≡ (f (c.step s e).0, (c.step s e).1)) where
+  abbrev Rule : Assumption (p.Model ⊎ S)
+  Rule = Back_assumes v p
+
+  pub back_matched : Back v p c → Back v p d
+  back_matched b = record {
+      safe = λ s t run. let r = lawful_from c d f starts goes Rule run in b.safe r.0 t r.2;
+      live = λ k prompt n a at.
+        let j = course_from c d f starts goes Rule k in
+        let same = trace_from c d f starts goes Rule k in
+        let r = b.live j (subst (Prompt p) (fun_ext (λ n. ap first_ports (same n))) prompt) n a (subst (λ t. In a (received (last_ports t))) (same n) at) in
+        (r.0, r.1, subst (λ t. v.closes (received (last_ports t)) a (said (last_ports t))) (sym (same r.0)) r.2) }
