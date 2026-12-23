@@ -6,4 +6,4 @@
 * a setting that doesn't say what it does to computed state, because an engine continues a sequence without looking at its settings
 * a name given twice, and one with anything but printable ASCII or with an escape. Names are compared as the client writes them, so another way to write the same name would never match.
 
-What is proved is that it ends without a panic and passes the limit and the base for seeds on. That it understands the text rightly is tested, not proved: [test](test) starts a built worker with one menu after the other, and the workflow for `build/` branches runs it.
+What is proved is that it ends without a panic and passes the limit and the base for seeds on. That it understands the text rightly is tested, not proved: [test](test) starts a built worker with one menu after the other, and the workflow for `build/` branches runs it. The same test starts it with more sequences than [the worker allows](../first/README.md#when-the-worker-stops), which has to end with exit 11.
