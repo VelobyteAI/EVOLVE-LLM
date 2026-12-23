@@ -1,0 +1,131 @@
+use crate::{Opening, Plays};
+
+pub trait Cover<level l> where l >= 1, logic l {
+    type Kept;
+    ghost State: { Type 0 };
+    ghost view: { Self-Kept → State };
+    ghost steps: { Self → specs.Steps State };
+    ghost sound: { Self → Self-Kept → Type 0 };
+    ghost meaning: { Self → specs.Cover };
+    ghost whole: { (it : Self) → meaning it ≡ specs.packed (steps it) };
+
+    fn enter(&self, id: u64, raw: &[u8]) -> Self::Kept
+        ensures { view result ≡ (steps self.now).enter id raw.now }
+        ensures kept { sound self.now result };
+
+    fn pass(&self, kept: Self::Kept, more: Vec<u8>, lost: &[u8]) -> (Option<Self::Kept>, Vec<u8>)
+        requires { sound self.now kept }
+        ensures { (specs.seen_if view result.0, result.1) ≡ (steps self.now).pass (view kept) more lost.now }
+        ensures kept { specs.Sound_if (sound self.now) result.0 };
+
+    fn close(&self, kept: &Self::Kept, more: &[u8]) -> Vec<u8>
+        requires { sound self.now kept.now }
+        ensures { result ≡ (steps self.now).close (view kept.now) more.now };
+}
+
+#[derive(Drop)]
+pub struct Covered<K, L> {
+    kept: K,
+    line: L,
+}
+
+#[derive(Drop)]
+pub struct Behind<C, P> {
+    pub cover: C,
+    pub play: P,
+}
+
+impl<level l, L, C: Cover<l>, P: Plays<l, L>> Plays<l, Covered<C::Kept, L>> for Behind<C, P>
+where
+    l >= 1,
+{
+    ghost Line = { C-Cover.State × P-Plays.Line };
+    ghost view = { λ x. (C-Cover.view x.kept, P-Plays.view x.line) };
+    ghost script = { λ it. specs.covered (specs.packed (C-Cover.steps it.cover)) (P-Plays.script it.play) };
+    ghost write = { P-Plays.write };
+    ghost sound = { λ it x. C-Cover.sound it.cover x.kept × P-Plays.sound it.play x.line };
+
+    #[total]
+    fn hear(&mut self, id: u64, now: u64, raw: &[u8]) -> Opening<Covered<C::Kept, L>> {
+        match self.play.hear(id, now, raw) {
+            Opening::Waits(need) => Opening::Waits(need),
+            Opening::Ends(wire) => {
+                let kept = self.cover.enter(id, raw);
+                Opening::Ends(self.cover.close(&kept, &wire))
+            }
+            Opening::Asks(words, line) => Opening::Asks(words, Covered { kept: self.cover.enter(id, raw), line }),
+        }
+    }
+
+    #[total]
+    fn next(&self, line: Covered<C::Kept, L>, token: u32) -> (Option<Covered<C::Kept, L>>, Vec<u8>) {
+        let Covered { kept, line } = line;
+        match self.play.next(line, token) {
+            (None, out) => (None, self.cover.close(&kept, &out)),
+            (Some(line), out) => {
+                let lost = self.play.lost(&line);
+                match self.cover.pass(kept, out, &lost) {
+                    (None, part) => (None, part),
+                    (Some(kept), part) => (Some(Covered { kept, line }), part),
+                }
+            }
+        }
+    }
+
+    #[total]
+    fn lost(&self, line: &Covered<C::Kept, L>) -> Vec<u8> {
+        let last = self.play.lost(&line.line);
+        self.cover.close(&line.kept, &last)
+    }
+}
+
+#[derive(Drop)]
+pub struct Pair<A, B> {
+    above: A,
+    below: B,
+}
+
+#[derive(Drop)]
+pub struct Stacked<A, B> {
+    pub outer: A,
+    pub inner: B,
+}
+
+impl<level l, A: Cover<l>, B: Cover<l>> Cover<l> for Stacked<A, B>
+where
+    l >= 1,
+{
+    type Kept = Pair<A::Kept, B::Kept>;
+    ghost State = { A-Cover.State × B-Cover.State };
+    ghost view = { λ x. (A-Cover.view x.above, B-Cover.view x.below) };
+    ghost steps = { λ it. specs.steps_of (specs.stacked (specs.packed (A-Cover.steps it.outer)) (specs.packed (B-Cover.steps it.inner))) };
+    ghost sound = { λ it x. A-Cover.sound it.outer x.above × B-Cover.sound it.inner x.below };
+    ghost meaning = { λ it. specs.stacked (A-Cover.meaning it.outer) (B-Cover.meaning it.inner) };
+    ghost whole = { λ it. specs.stacked_whole (A-Cover.whole it.outer) (B-Cover.whole it.inner) };
+
+    #[total]
+    fn enter(&self, id: u64, raw: &[u8]) -> Pair<A::Kept, B::Kept> {
+        Pair { above: self.outer.enter(id, raw), below: self.inner.enter(id, raw) }
+    }
+
+    #[total]
+    fn pass(&self, kept: Pair<A::Kept, B::Kept>, more: Vec<u8>, lost: &[u8]) -> (Option<Pair<A::Kept, B::Kept>>, Vec<u8>) {
+        let Pair { above, below } = kept;
+        match self.inner.pass(below, more, lost) {
+            (None, out) => (None, self.outer.close(&above, &out)),
+            (Some(below), out) => {
+                let last = self.inner.close(&below, lost);
+                match self.outer.pass(above, out, &last) {
+                    (None, part) => (None, part),
+                    (Some(above), part) => (Some(Pair { above, below }), part),
+                }
+            }
+        }
+    }
+
+    #[total]
+    fn close(&self, kept: &Pair<A::Kept, B::Kept>, more: &[u8]) -> Vec<u8> {
+        let last = self.inner.close(&kept.below, more);
+        self.outer.close(&kept.above, &last)
+    }
+}
