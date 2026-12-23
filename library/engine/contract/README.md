@@ -68,6 +68,12 @@ That the bytes in a store are what was put there is part of trusting the port th
 
 A question from front to back is a number, a budget and the text, as today. If its first word is 4294967295, then the length of the settings, the settings, the length of the notes, the notes and the text follow.
 
+## Naming an answer still to come
+
+A call must be legal whatever the answer it names turns out to be. Models are quantified without a bound on `next`, so no back can name such an answer for every model. [`Always_backs_within`](specs/Within.antt) adds the premise that a model of a ground that has a port with `later` answers below the vocabulary. Without such a port the premise is empty. Every back for `Always_backs` is one for this statement (`backs_within`), and `halves_within` joins it with any front of `Always_fronts`.
+
+The premise is a promise of the callable that offers `later`. Nobody else can keep it: the model computes with the answer before anyone has read it.
+
 ## Refusing a request that waits
 
 A status 429 may come long after the request did. The promise asks for an explanation of each trace by itself, so a front needn't decide on arrival. Three things must hold when it refuses:
@@ -83,6 +89,7 @@ A front that has already asked its back releases the question. A request that fo
 | Definition | State |
 | --- | --- |
 | `Always_backs`, `Always_fronts`, `Always_serves`, `halves_serve` | firm |
+| `Always_backs_within`, `Always_serves_within`, `halves_within` | A supplement until the next contract, which will take `Answers_within` in. Then they are the same as the line above. |
 | `Calls`, `Query`, the wire above | firm |
 | `letters`: a text with settings and notes | firm |
 | `Trusted`, `Offered`, `Fits_port`, `place` | firm |
