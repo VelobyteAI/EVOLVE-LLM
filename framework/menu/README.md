@@ -7,6 +7,6 @@
 * a setting called `cache_salt` whose `state` isn't `"apart"`
 * a name given twice, and one with anything but printable ASCII or with an escape. Names are compared as the client writes them, so another way to write the same name would never match.
 
-Beside the menu, `read` says whether any setting is `"apart"`. The [`admits`](../first/admits) crate of each problem says with `keeps_apart` whether its engines promise that, and if not, the worker stops with exit 10 too.
+Each `Setting` of the menu carries its `state`. [`Mingles menu`](../../library/engine/conversing/specs/Wishes.antt) says that none is `"apart"`. A problem whose engines don't promise to keep texts apart assumes that, its [`admits`](../first/admits) crate checks it, and the worker stops with exit 10 if it fails.
 
 What is proved is that it ends without a panic and passes the limit and the base for seeds on. That it understands the text rightly is tested, not proved: [test](test) starts a built worker with one menu after the other, and the workflow for `build/` branches runs it. The same test starts it with more sequences than [the worker allows](../first/README.md#when-the-worker-stops), which has to end with exit 11.
