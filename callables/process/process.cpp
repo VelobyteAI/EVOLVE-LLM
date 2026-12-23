@@ -18,7 +18,7 @@ extern char **environ;
 
 namespace {
 constexpr int patience = 10000;
-constexpr size_t header = 6, most_offers = 1024;
+constexpr size_t header = 6, most_offers = 8192;
 
 struct Reader {
     const char *at;
@@ -258,7 +258,7 @@ extern "C" uint32_t callable_open(const uint8_t *config, size_t bytes, const uin
     uint32_t head[4] = {limits[0], limits[1], limits[2], static_cast<uint32_t>(bytes)};
     std::string body(text, bytes);
     vocabulary = limits[2];
-    extras = {limits[0], 0};
+    extras = {limits[0], 0, 0};
     if (child.start(command) && child.move(true, head, sizeof head) && child.move(true, body.data(), bytes) &&
         offered(offers)) return 0;
     child.stop(0);
