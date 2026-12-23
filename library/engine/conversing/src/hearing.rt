@@ -1,0 +1,178 @@
+use crate::Menu;
+use crate::wishing::{Wishes, copied, ignored, others, wishes};
+use http::Body;
+use json::Request;
+use ordinary::{Book, Order, Piece, Reading, fields, got, malformed, pieces, stranger, unread};
+use reply::{json_response, push_u64};
+use talk::{Dialect, Prompting, Read, prompted};
+
+#[derive(Drop)]
+pub struct Wanted {
+    pub settings: Vec<u32>,
+    pub text: Vec<u32>,
+    pub budget: usize,
+    pub stream: bool,
+    pub stop: String,
+}
+
+#[derive(Drop)]
+pub enum Meant {
+    Waits(usize),
+    Tells(Vec<u8>),
+    Wants(Wanted),
+}
+
+#[total]
+fn wire_of(reading: Reading) -> Vec<u8>
+    ensures { result ≡ specs.wire_of reading }
+{
+    match reading {
+        Reading::Tells(wire) => wire,
+        _ => Vec::new(),
+    }
+}
+
+#[total]
+fn bare(name: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.bare name.now }
+{
+    let rest = if name.is_empty() { name } else { &name[1..] };
+    &rest[..name.len().saturating_sub(2)]
+}
+
+#[total]
+fn refused(name: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.refused name.now }
+{
+    let mut out = copied(b"{\"error\":{\"message\":\"This server does not support the value given for ");
+    out.extend_from_bytes(bare(name));
+    out.extend_from_bytes(b".\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn too_long(context: u64, prompt: u64, budget: u64) -> Vec<u8>
+    ensures { result ≡ specs.too_long context prompt budget }
+{
+    let mut out = copied(b"{\"error\":{\"message\":\"This model's maximum context length is ");
+    push_u64(&mut out, context);
+    out.extend_from_bytes(b" tokens. The messages take ");
+    push_u64(&mut out, prompt);
+    out.extend_from_bytes(b" and the reply needs ");
+    push_u64(&mut out, if budget == 0 { 1 } else { budget });
+    out.extend_from_bytes(b".\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":\"context_length_exceeded\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn bounded(all: &[Piece]) -> bool
+    ensures { result ≡ specs.bounded all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        let name = rest[0].name.as_slice();
+        if (name == b"\"max_tokens\"" || name == b"\"max_completion_tokens\"") && rest[0].value.as_slice() != b"null" { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn allowance(context: usize, limited: bool, wanted: usize, size: usize) -> usize
+    ensures { result ≡ specs.allowance context limited wanted size }
+{
+    if limited { return wanted; }
+    let left = context.saturating_sub(size);
+    if wanted <= left { wanted } else { left }
+}
+
+#[total]
+fn sized(dialect: &Dialect, settings: Vec<u32>, limited: bool, request: Request, text: Vec<u32>) -> Result<Wanted, Vec<u8>>
+    requires { specs.Ready dialect.now × specs.Prompt dialect.now.template dialect.now.tables.table request.messages (Some text) × (0 < length text) }
+    ensures { specs.Judges (specs.prompted dialect.now settings limited request (Some text)) result }
+{
+    let _ = request.stop.as_bytes();
+    let Request { messages: _messages, budget: wanted, stream, stop } = request;
+    let context = dialect.context() as usize;
+    let size = text.len();
+    let budget = allowance(context, limited, wanted, size);
+    if budget == 0 || size > context || budget > context - size {
+        return Err(too_long(context as u64, size as u64, budget as u64));
+    }
+    Ok(Wanted { settings, text, budget, stream, stop })
+}
+
+#[total]
+fn ordered<P: Prompting>(dialect: &Dialect, how: &mut P, settings: Vec<u32>, limited: bool, order: Order) -> Result<Wanted, Vec<u8>>
+    requires { specs.Ready dialect.now × P-Prompting.holds how.old dialect.now.template dialect.now.tables.table }
+    ensures { specs.Judges (specs.ordered dialect.now settings limited order) result }
+    ensures kept { P-Prompting.holds how.new dialect.now.template dialect.now.tables.table }
+{
+    match order {
+        Order::Bad => Err(wire_of(malformed())),
+        Order::Refused(name) => Err(refused(&name)),
+        Order::Stranger => Err(wire_of(stranger())),
+        Order::Plain(body) => match prompted(dialect, how, &body) {
+            Read::Unread => Err(wire_of(malformed())),
+            Read::Unprompted => Err(refused(b"\"messages\"")),
+            Read::Ready(request, text) => sized(dialect, settings, limited, request, text),
+        },
+    }
+}
+
+#[total]
+fn opened<P: Prompting>(dialect: &Dialect, book: &Book, menu: &Menu, how: &mut P, id: u64, body: &[u8]) -> Result<Wanted, Vec<u8>>
+    requires { specs.Ready dialect.now × P-Prompting.holds how.old dialect.now.template dialect.now.tables.table × (length menu.now.settings ≤ 4294967296) }
+    ensures { specs.Judges (specs.opened dialect.now book.now menu.now id (specs.pieces true body.now)) result }
+    ensures kept { P-Prompting.holds how.new dialect.now.template dialect.now.tables.table }
+{
+    let Some(all) = pieces(true, body) else { return Err(wire_of(malformed())); };
+    let wished = wishes(menu, id, &all);
+    let limited = bounded(&all);
+    let rest = others(&menu.settings, all);
+    if let Some(name) = ignored(&menu.settings, &rest) { return Err(refused(&name)); }
+    match wished {
+        Wishes::Denied(name) => Err(refused(&name)),
+        Wishes::Unlisted => Err(wire_of(stranger())),
+        Wishes::Granted(settings) => ordered(dialect, how, settings, limited, fields(book, rest)),
+    }
+}
+
+#[total]
+fn shown(book: &Book, raw: &[u8]) -> Meant
+    ensures { specs.Page book.now raw.now result }
+{
+    match got(book, raw) {
+        Reading::Tells(wire) => Meant::Tells(wire),
+        _ => Meant::Waits(raw.len() + 1),
+    }
+}
+
+#[total]
+fn posted<P: Prompting>(dialect: &Dialect, book: &Book, menu: &Menu, how: &mut P, id: u64, raw: &[u8]) -> Meant
+    requires {
+        specs.Ready dialect.now × P-Prompting.holds how.old dialect.now.template dialect.now.tables.table × (length menu.now.settings ≤ 4294967296) × (specs.gets raw.now ≡ false)
+    }
+    ensures { specs.Means dialect.now book.now menu.now id raw.now result }
+    ensures kept { P-Prompting.holds how.new dialect.now.template dialect.now.tables.table }
+{
+    match http::body(book.request, raw) {
+        Ok(Body::Wait(need)) => Meant::Waits(if raw.len() < 4 { raw.len() + 1 } else { need }),
+        Err(()) => Meant::Tells(wire_of(unread(raw))),
+        Ok(Body::Whole(body)) => match opened(dialect, book, menu, how, id, body) {
+            Ok(wanted) => Meant::Wants(wanted),
+            Err(wire) => Meant::Tells(wire),
+        },
+    }
+}
+
+#[total]
+pub fn heard<P: Prompting>(dialect: &Dialect, book: &Book, menu: &Menu, how: &mut P, id: u64, raw: &[u8]) -> Meant
+    requires { specs.Ready dialect.now × P-Prompting.holds how.old dialect.now.template dialect.now.tables.table × (length menu.now.settings ≤ 4294967296) }
+    ensures { specs.Means dialect.now book.now menu.now id raw.now result }
+    ensures kept { P-Prompting.holds how.new dialect.now.template dialect.now.tables.table }
+{
+    if raw.starts_with(b"GET ") { shown(book, raw) } else { posted(dialect, book, menu, how, id, raw) }
+}
