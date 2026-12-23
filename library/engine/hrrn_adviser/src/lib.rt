@@ -1,0 +1,427 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, Adviser, best_row};
+use coalesced::{Question, common, lesser, make_used};
+
+#[total]
+fn bump_cap(v: usize) -> usize
+    ensures { result ≡ specs.bump_cap v }
+{
+    if v < 1048576 { v + 1 } else { 1048576 }
+}
+
+#[total]
+fn align_idle(idle: &[usize], n: usize) -> Vec<usize>
+    ensures { result ≡ specs.align_idle_from idle.now 0 n }
+    ensures len { length result ≡ n }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let v = if i < idle.len() { bump_cap(idle[i]) } else { 0 };
+        out.push(v);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn lookup_wait(owners: &[u64], waits: &[usize], owner: u64) -> usize
+    requires { length waits.now ≡ length owners.now }
+    ensures { result ≡ specs.lookup_wait owners.now waits.now owner 0 }
+{
+    let mut i: usize = 0;
+    while i < owners.len() {
+        if owners[i] == owner {
+            return waits[i];
+        }
+        i += 1;
+    }
+    0
+}
+
+#[total]
+fn hrrn_score(waited: usize, fresh: usize, keep: usize, cache_weight: usize) -> usize
+    ensures { result ≡ specs.hrrn_score waited fresh keep cache_weight }
+{
+    let w = if waited < 1024 { waited + 1 } else { 1024 };
+    let f = if fresh < 1048576 { fresh + 1 } else { 1048576 };
+    let k = if keep < 1048576 { keep } else { 1048576 };
+    let cw = if cache_weight < 16 { cache_weight } else { 16 };
+    (w * 1024) / f + k * cw
+}
+
+#[total]
+fn lru_score(slots: &[Vec<u32>], idle: &[usize], i: usize) -> usize
+    requires { (i < length slots.now) × (length idle.now ≡ length slots.now) }
+    ensures { result ≡ specs.lru_score slots.now idle.now i }
+{
+    if slots[i].is_empty() {
+        2097152
+    } else if idle[i] < 1048576 {
+        idle[i]
+    } else {
+        1048576
+    }
+}
+
+#[total]
+fn pick_lru_seat(slots: &[Vec<u32>], used: &[bool], idle: &[usize], source: usize, shared: usize) -> Option<usize>
+    requires { (length used.now ≡ length slots.now) × (length idle.now ≡ length slots.now) }
+    ensures { result ≡ specs.pick_lru_seat slots.now used.now idle.now source shared }
+    ensures sound { specs.Option_seat slots.now used.now result }
+{
+    if source < slots.len() && !used[source] && shared == slots[source].len() {
+        return Some(source);
+    }
+    let mut best_slot: usize = 0;
+    let mut best_score: usize = 0;
+    let mut found = false;
+    let mut i: usize = 0;
+    while i < slots.len() {
+        if !used[i] {
+            let sc = lru_score(slots, idle, i);
+            if !found || best_score < sc {
+                best_slot = i;
+                best_score = sc;
+                found = true;
+            }
+        }
+        i += 1;
+    }
+    if found { Some(best_slot) } else { None }
+}
+
+#[total]
+fn shares_with_chosen(waiting: &[Question], chosen: &[bool], text: &[u32], dup_share: usize) -> bool
+    requires { length chosen.now ≡ length waiting.now }
+    ensures { result ≡ specs.shares_with_chosen waiting.now chosen.now text.now dup_share 0 }
+{
+    let mut j: usize = 0;
+    while j < waiting.len() {
+        if chosen[j] && common(&waiting[j].text, text) >= dup_share {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+#[total]
+fn cand_ok(
+    waiting: &[Question],
+    keeps: &[usize],
+    rest_lens: &[usize],
+    chosen: &[bool],
+    in_tok: usize,
+    dyn_budget: usize,
+    dup_share: usize,
+    j: usize,
+) -> bool
+    requires { (j < length waiting.now) × (length keeps.now ≡ length waiting.now) × (length rest_lens.now ≡ length waiting.now) × (length chosen.now ≡ length waiting.now) }
+    ensures { result ≡ specs.cand_ok waiting.now keeps.now rest_lens.now chosen.now in_tok dyn_budget dup_share j }
+{
+    if chosen[j] { return false; }
+    let rlen = rest_lens[j];
+    let fits_tok = rlen <= dyn_budget && in_tok <= dyn_budget - rlen;
+    if !fits_tok { return false; }
+    !(keeps[j] < dup_share && shares_with_chosen(waiting, chosen, &waiting[j].text, dup_share))
+}
+
+#[total]
+fn pick_best_next(
+    waiting: &[Question],
+    scores: &[usize],
+    keeps: &[usize],
+    rest_lens: &[usize],
+    chosen: &[bool],
+    in_tok: usize,
+    dyn_budget: usize,
+    dup_share: usize,
+) -> Option<usize>
+    requires {
+        (length scores.now ≡ length waiting.now) × (length keeps.now ≡ length waiting.now) ×
+        (length rest_lens.now ≡ length waiting.now) × (length chosen.now ≡ length waiting.now)
+    }
+    ensures { result ≡ specs.pick_best_next waiting.now scores.now keeps.now rest_lens.now chosen.now in_tok dyn_budget dup_share 1 (length waiting.now) 0 0 false }
+    ensures bound { specs.Option_lt (length waiting.now) result }
+{
+    let mut best_idx: usize = 0;
+    let mut best_sc: usize = 0;
+    let mut found = false;
+    let mut j: usize = 1;
+    while j < waiting.len() {
+        if cand_ok(waiting, keeps, rest_lens, chosen, in_tok, dyn_budget, dup_share, j) {
+            let sc = scores[j];
+            if !found || best_sc < sc {
+                best_idx = j;
+                best_sc = sc;
+                found = true;
+            }
+        }
+        j += 1;
+    }
+    if found { Some(best_idx) } else { None }
+}
+
+#[total]
+fn prep_one(
+    waiting: &[Question],
+    shares: &[Vec<usize>],
+    owners: &[u64],
+    waits: &[usize],
+    cache_weight: usize,
+    i: usize,
+) -> (usize, usize, usize, usize, usize, usize, u64, usize)
+    requires { (i < length waiting.now) × (length waits.now ≡ length owners.now) }
+    ensures { result ≡ specs.prep_one waiting.now shares.now owners.now waits.now cache_weight i }
+{
+    let (src, sh) = if i < shares.len() { best_row(&shares[i]) } else { (0, 0) };
+    let tlen = waiting[i].text.len();
+    let keep = if tlen > 0 { lesser(sh, tlen - 1) } else { 0 };
+    let rlen = tlen - keep;
+    let draw: usize = if 16 < rlen { 0 } else { 4294967295 };
+    let w0 = lookup_wait(owners, waits, waiting[i].owner);
+    let sc = hrrn_score(w0, rlen, keep, cache_weight);
+    (src, sh, keep, rlen, draw, sc, waiting[i].owner, bump_cap(w0))
+}
+
+#[total]
+fn zero_vec(n: usize) -> Vec<usize>
+    ensures { result ≡ specs.zeros n }
+    ensures len { length result ≡ n }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(0);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn greedy_one(
+    slots: &[Vec<u32>],
+    waiting: &[Question],
+    sources: &[usize],
+    shareds: &[usize],
+    keeps: &[usize],
+    rest_lens: &[usize],
+    scores: &[usize],
+    dyn_budget: usize,
+    dup_share: usize,
+    used: &mut Vec<bool>,
+    idle: &mut Vec<usize>,
+    chosen: &mut Vec<bool>,
+    seats: &mut Vec<usize>,
+    nwaits: &mut Vec<usize>,
+    in_tok: usize,
+) -> (bool, usize)
+    requires {
+        (length sources.now ≡ length waiting.now) × (length shareds.now ≡ length waiting.now) ×
+        (length keeps.now ≡ length waiting.now) × (length rest_lens.now ≡ length waiting.now) ×
+        (length scores.now ≡ length waiting.now) × (length used.old ≡ length slots.now) ×
+        (length idle.old ≡ length slots.now) × (length chosen.old ≡ length waiting.now) ×
+        (length seats.old ≡ length waiting.now) × (length nwaits.old ≡ length waiting.now)
+    }
+    ensures {
+        let r = specs.greedy_one slots.now waiting.now sources.now shareds.now keeps.now rest_lens.now scores.now dyn_budget dup_share used.old idle.old chosen.old seats.old nwaits.old in_tok in
+        (used.new ≡ r.0) × (idle.new ≡ r.1) × (chosen.new ≡ r.2) × (seats.new ≡ r.3) × (nwaits.new ≡ r.4) × (result.0 ≡ r.5) × (result.1 ≡ r.6)
+    }
+    ensures lens {
+        (length used.new ≡ length slots.now) × (length idle.new ≡ length slots.now) ×
+        (length chosen.new ≡ length waiting.now) × (length seats.new ≡ length waiting.now) × (length nwaits.new ≡ length waiting.now)
+    }
+{
+    if let Some(idx) = pick_best_next(waiting, scores, keeps, rest_lens, chosen, in_tok, dyn_budget, dup_share) {
+        if let Some(s) = pick_lru_seat(slots, used, idle, sources[idx], shareds[idx]) {
+            used[s] = true;
+            idle[s] = 0;
+            chosen[idx] = true;
+            seats[idx] = s;
+            nwaits[idx] = 0;
+            let add = if rest_lens[idx] < 1048576 { rest_lens[idx] } else { 1048576 };
+            let next_tok = if in_tok <= 1048576 - add { in_tok + add } else { 1048576 };
+            return (true, next_tok);
+        }
+    }
+    (false, in_tok)
+}
+
+#[total]
+fn seed_first(
+    slots: &[Vec<u32>],
+    sources: &[usize],
+    shareds: &[usize],
+    rest_lens: &[usize],
+    mut used: Vec<bool>,
+    mut idle: Vec<usize>,
+    mut chosen: Vec<bool>,
+    mut seats: Vec<usize>,
+    mut nwaits: Vec<usize>,
+) -> (Vec<bool>, Vec<usize>, Vec<bool>, Vec<usize>, Vec<usize>, usize)
+    requires {
+        (length used ≡ length slots.now) × (length idle ≡ length slots.now) ×
+        (length shareds.now ≡ length sources.now) × (length rest_lens.now ≡ length sources.now) ×
+        (length chosen ≡ length sources.now) × (length seats ≡ length sources.now) × (length nwaits ≡ length sources.now)
+    }
+    ensures {
+        result ≡ specs.seed_first slots.now sources.now shareds.now rest_lens.now used idle chosen seats nwaits
+    }
+    ensures lens {
+        (length result.0 ≡ length slots.now) × (length result.1 ≡ length slots.now) ×
+        (length result.2 ≡ length sources.now) × (length result.3 ≡ length sources.now) × (length result.4 ≡ length sources.now)
+    }
+{
+    let mut in_tok: usize = 0;
+    if !sources.is_empty() {
+        if let Some(s0) = pick_lru_seat(slots, &used, &idle, sources[0], shareds[0]) {
+            used[s0] = true;
+            idle[s0] = 0;
+            chosen[0] = true;
+            seats[0] = s0;
+            nwaits[0] = 0;
+            in_tok = if rest_lens[0] < 1048576 { rest_lens[0] } else { 1048576 };
+        }
+    }
+    (used, idle, chosen, seats, nwaits, in_tok)
+}
+
+#[total]
+fn run_greedy(
+    slots: &[Vec<u32>],
+    waiting: &[Question],
+    sources: &[usize],
+    shareds: &[usize],
+    keeps: &[usize],
+    rest_lens: &[usize],
+    scores: &[usize],
+    dyn_budget: usize,
+    dup_share: usize,
+    mut used: Vec<bool>,
+    mut idle: Vec<usize>,
+    mut chosen: Vec<bool>,
+    mut seats: Vec<usize>,
+    mut nwaits: Vec<usize>,
+    mut in_tok: usize,
+    mut rem: usize,
+) -> (Vec<usize>, Vec<bool>, Vec<usize>, Vec<usize>)
+    requires {
+        (length sources.now ≡ length waiting.now) × (length shareds.now ≡ length waiting.now) ×
+        (length keeps.now ≡ length waiting.now) × (length rest_lens.now ≡ length waiting.now) ×
+        (length scores.now ≡ length waiting.now) × (length used ≡ length slots.now) ×
+        (length idle ≡ length slots.now) × (length chosen ≡ length waiting.now) ×
+        (length seats ≡ length waiting.now) × (length nwaits ≡ length waiting.now)
+    }
+    ensures {
+        result ≡ specs.greedy_loop slots.now waiting.now sources.now shareds.now keeps.now rest_lens.now scores.now dyn_budget dup_share used idle chosen seats nwaits in_tok rem
+    }
+    ensures lens {
+        (length result.1 ≡ length waiting.now) × (length result.2 ≡ length waiting.now) × (length result.3 ≡ length waiting.now)
+    }
+{
+    while rem > 0 {
+        let (ok, nt) = greedy_one(
+            slots, waiting, sources, shareds, keeps, rest_lens, scores,
+            dyn_budget, dup_share, &mut used, &mut idle, &mut chosen, &mut seats, &mut nwaits, in_tok,
+        );
+        in_tok = nt;
+        if !ok { break; }
+        rem -= 1;
+    }
+    (idle, chosen, seats, nwaits)
+}
+
+#[total]
+fn build_out(chosen: &[bool], seats: &[usize], draws: &[usize]) -> Vec<Advice>
+    requires { (length seats.now ≡ length chosen.now) × (length draws.now ≡ length chosen.now) }
+    ensures { result ≡ specs.build_advice chosen.now seats.now draws.now 0 (length chosen.now) }
+{
+    let mut out: Vec<Advice> = Vec::new();
+    let mut p: usize = 0;
+    while p < chosen.len() {
+        out.push(Advice { go: chosen[p], seat: seats[p], draw: draws[p] });
+        p += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct HrrnAdviser {
+    base_budget: usize,
+    cache_weight: usize,
+    dup_share: usize,
+    idle: Vec<usize>,
+    owners: Vec<u64>,
+    waits: Vec<usize>,
+    ghost aligned: { length waits ≡ length owners },
+}
+
+impl<level l> Adviser<l> for HrrnAdviser
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.advice_at (specs.hrrn_adviser it.base_budget it.cache_weight it.dup_share) (it.idle, it.owners, it.waits) };
+
+    #[total]
+    fn advise(&mut self, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Advice> {
+        let n = slots.len();
+        let m = waiting.len();
+        let mut idle = align_idle(&self.idle, n);
+        let mut sources: Vec<usize> = Vec::new();
+        let mut shareds: Vec<usize> = Vec::new();
+        let mut keeps: Vec<usize> = Vec::new();
+        let mut rest_lens: Vec<usize> = Vec::new();
+        let mut draws: Vec<usize> = Vec::new();
+        let mut scores: Vec<usize> = Vec::new();
+        let mut next_owners: Vec<u64> = Vec::new();
+        let mut next_waits: Vec<usize> = Vec::new();
+        let mut i: usize = 0;
+        while i < m {
+            let (src, sh, keep, rlen, draw, sc, own, nw) = prep_one(waiting, shares, &self.owners, &self.waits, self.cache_weight, i);
+            sources.push(src);
+            shareds.push(sh);
+            keeps.push(keep);
+            rest_lens.push(rlen);
+            draws.push(draw);
+            scores.push(sc);
+            next_owners.push(own);
+            next_waits.push(nw);
+            i += 1;
+        }
+        let dyn_budget = if m <= 2 { self.base_budget } else { self.base_budget / 2 };
+        let (used, idle, chosen, seats, next_waits, in_tok) = seed_first(
+            slots, &sources, &shareds, &rest_lens, make_used(n), idle, make_used(m), zero_vec(m), next_waits,
+        );
+        let rem: usize = if m > 0 && n > 0 { lesser(m - 1, n - 1) } else { 0 };
+        let (idle, chosen, seats, next_waits) = run_greedy(
+            slots, waiting, &sources, &shareds, &keeps, &rest_lens, &scores,
+            dyn_budget, self.dup_share, used, idle, chosen, seats, next_waits, in_tok, rem,
+        );
+        let out = build_out(&chosen, &seats, &draws);
+        self.idle = idle;
+        self.owners = next_owners;
+        self.waits = next_waits;
+        out
+    }
+}
+
+#[total]
+pub fn hrrn_adviser_open<level l>(base_budget: u64, cache_weight: u64, dup_share: u64) -> impl Adviser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.BaseBudget base_budget × specs.CacheWeight cache_weight × specs.DupShare dup_share }
+    ensures { result-Adviser.meaning result ≡ specs.hrrn_adviser base_budget cache_weight dup_share }
+{
+    HrrnAdviser {
+        base_budget: base_budget as usize,
+        cache_weight: cache_weight as usize,
+        dup_share: dup_share as usize,
+        idle: Vec::new(),
+        owners: Vec::new(),
+        waits: Vec::new(),
+    }
+}

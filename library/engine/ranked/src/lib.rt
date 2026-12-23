@@ -1,0 +1,436 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, Adviser, advised_open, best_row, later};
+use coalesced::{Port, Question, common};
+use component::Component;
+use scoring::{Asked, Score, Stored};
+use serving::Room;
+
+#[derive(Drop)]
+struct Wait {
+    owner: u64,
+    calls: usize,
+    began: usize,
+}
+
+#[derive(Drop)]
+struct Notes {
+    idle: Vec<usize>,
+    ages: Vec<usize>,
+    uses: Vec<usize>,
+    waits: Vec<Wait>,
+}
+
+#[total]
+fn nth(list: &[usize], i: usize, other: usize) -> usize
+    ensures { result ≡ specs.get_or list.now i other }
+{
+    if i < list.len() { list[i] } else { other }
+}
+
+#[total]
+fn put(list: &mut Vec<usize>, i: usize, value: usize)
+    ensures { list.new ≡ specs.set list.old i value }
+{
+    if i < list.len() { list[i] = value; }
+}
+
+#[total]
+fn mark(list: &mut Vec<bool>, i: usize, value: bool)
+    ensures { list.new ≡ specs.set list.old i value }
+{
+    if i < list.len() { list[i] = value; }
+}
+
+#[total]
+fn wait_of(owner: u64, length: usize, waits: &[Wait]) -> (usize, usize)
+    ensures { result ≡ specs.wait_of owner length waits.now }
+{
+    let mut rest = waits;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return (rest[0].calls, rest[0].began); }
+        rest = &rest[1..];
+    }
+    (0, length)
+}
+
+#[total]
+fn first_best(rows: &[Vec<usize>]) -> (usize, usize)
+    ensures { result ≡ specs.best rows.now }
+{
+    if rows.is_empty() { (0, 0) } else { best_row(&rows[0]) }
+}
+
+#[total]
+fn ask_all(waiting: &[Question], shares: &[Vec<usize>], waits: &[Wait]) -> Vec<Asked>
+    ensures { result ≡ specs.asked_from 0 waiting.now shares.now waits.now }
+{
+    let mut out = Vec::new();
+    let mut place = 0;
+    let mut rest = waiting;
+    let mut rows = shares;
+    while !rest.is_empty() {
+        let q = &rest[0];
+        let (_, cached) = first_best(rows);
+        let length = q.text.len();
+        let (waited, began) = wait_of(q.owner, length, waits);
+        let given = if began < length { length - began } else { 0 };
+        out.push(Asked { place, waited, length, cached, given, allowance: q.left });
+        place += 1;
+        rest = &rest[1..];
+        rows = later(rows);
+    }
+    out
+}
+
+#[total]
+fn wanted_in(seat: usize, shares: &[Vec<usize>]) -> usize
+    ensures { result ≡ specs.wanted_in seat shares.now 0 }
+{
+    let mut most = 0;
+    let mut rest = shares;
+    while !rest.is_empty() {
+        let share = nth(&rest[0], seat, 0);
+        if most < share { most = share; }
+        rest = &rest[1..];
+    }
+    most
+}
+
+#[total]
+fn store_all(slots: &[Vec<u32>], shares: &[Vec<usize>], idle: &[usize], ages: &[usize], uses: &[usize]) -> Vec<Stored>
+    ensures { result ≡ specs.stored_from 0 slots.now shares.now idle.now ages.now uses.now }
+{
+    let mut out = Vec::new();
+    let mut seat = 0;
+    let mut rest = slots;
+    while !rest.is_empty() {
+        out.push(Stored { length: rest[0].len(), idle: nth(idle, seat, 0), age: nth(ages, seat, 0), uses: nth(uses, seat, 0), wanted: wanted_in(seat, shares) });
+        seat += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn lowest(scores: &[u64], free: &[bool]) -> Option<usize>
+    ensures { result ≡ elim (specs.lowest scores.now free.now 0 specs.none) [ | specs.none ↦ specs.none | specs.some b ↦ specs.some b.0 ] }
+{
+    let mut found: Option<(usize, u64)> = None;
+    let mut i = 0;
+    let mut rest = free;
+    while !rest.is_empty() {
+        if rest[0] {
+            let score = if i < scores.len() { scores[i] } else { 0 };
+            let better = match &found {
+                None => true,
+                Some(b) => score < b.1,
+            };
+            if better { found = Some((i, score)); }
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    match found {
+        None => None,
+        Some(b) => Some(b.0),
+    }
+}
+
+#[total]
+fn near(waiting: &[Question], text: &[u32], share: usize, picked: &[usize]) -> bool
+    ensures { result ≡ specs.near waiting.now text.now share picked.now }
+{
+    let mut rest = picked;
+    while !rest.is_empty() {
+        let same = if rest[0] < waiting.len() { common(&waiting[rest[0]].text, text) } else { 0 };
+        if same >= share { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn repeats(waiting: &[Question], asked: &[Asked], share: usize, picked: &[usize], i: usize) -> bool
+    ensures { result ≡ specs.repeats waiting.now asked.now share picked.now i }
+{
+    let (length, cached) = if i < asked.len() { (asked[i].length, asked[i].cached) } else { (0, 0) };
+    if share > length || cached >= share { return false; }
+    if i < waiting.len() { near(waiting, &waiting[i].text, share, picked) } else { near(waiting, &[], share, picked) }
+}
+
+#[total]
+fn fresh(asked: &[Asked], i: usize) -> usize
+    ensures { result ≡ specs.fresh asked.now i }
+{
+    if i < asked.len() && asked[i].cached < asked[i].length { asked[i].length - asked[i].cached } else { 0 }
+}
+
+#[total]
+fn admitted(waiting: &[Question], asked: &[Asked], scores: &[u64], budget: usize, share: usize, seats: usize) -> Vec<usize>
+    requires { specs.Budget budget }
+    ensures { result ≡ specs.admitted waiting.now asked.now scores.now budget share seats }
+{
+    let mut free = flags(asked.len(), true);
+    mark(&mut free, 0, false);
+    let mut room = if seats > 0 { seats - 1 } else { 0 };
+    let mut tokens = fresh(asked, 0);
+    let mut picked = Vec::new();
+    picked.push(0);
+    let mut turns = asked.len();
+    while turns > 0 {
+        if room == 0 { return picked; }
+        let Some(i) = lowest(scores, &free) else { return picked; };
+        let more = fresh(asked, i);
+        let fits = tokens <= budget && more <= budget - tokens;
+        let go = fits && !repeats(waiting, asked, share, &picked, i);
+        mark(&mut free, i, false);
+        if go {
+            room -= 1;
+            tokens += more;
+            picked.push(i);
+        }
+        turns -= 1;
+    }
+    picked
+}
+
+#[total]
+fn source_of(shares: &[Vec<usize>], j: usize) -> (usize, usize)
+    ensures { result ≡ specs.source_of shares.now j }
+{
+    if j < shares.len() { best_row(&shares[j]) } else { (0, 0) }
+}
+
+#[total]
+fn at_home(slots: &[Vec<u32>], free: &[bool], source: usize, shared: usize) -> bool
+    ensures { result ≡ specs.at_home slots.now free.now (source, shared) }
+{
+    let length = if source < slots.len() { slots[source].len() } else { 0 };
+    let free = if source < free.len() { free[source] } else { false };
+    0 < shared && shared == length && free
+}
+
+#[total]
+fn go_home(slots: &[Vec<u32>], shares: &[Vec<usize>], picked: &[usize], free: &mut Vec<bool>, seated: &mut Vec<usize>)
+    ensures { (free.new, seated.new) ≡ specs.go_home slots.now shares.now picked.now (free.old, seated.old) }
+{
+    let mut rest = picked;
+    while !rest.is_empty() {
+        let j = rest[0];
+        let (source, shared) = source_of(shares, j);
+        if at_home(slots, free, source, shared) {
+            mark(free, source, false);
+            put(seated, j, source);
+        }
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn find_seats(seats: usize, worths: &[u64], picked: &[usize], free: &mut Vec<bool>, seated: &mut Vec<usize>, uses: &mut Vec<usize>, ages: &mut Vec<usize>)
+    ensures { (free.new, seated.new, uses.new, ages.new) ≡ specs.find_seats seats worths.now picked.now (free.old, seated.old, uses.old, ages.old) }
+{
+    let mut rest = picked;
+    while !rest.is_empty() {
+        let j = rest[0];
+        if nth(seated, j, seats) >= seats {
+            if let Some(seat) = lowest(worths, free) {
+                mark(free, seat, false);
+                put(seated, j, seat);
+                put(uses, seat, 0);
+                put(ages, seat, 0);
+            }
+        }
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn touch(shares: &[Vec<usize>], seated: &[usize], picked: &[usize], marks: &mut Vec<bool>)
+    ensures { marks.new ≡ specs.touch shares.now seated.now picked.now marks.old }
+{
+    let mut rest = picked;
+    while !rest.is_empty() {
+        let j = rest[0];
+        let (source, shared) = source_of(shares, j);
+        mark(marks, nth(seated, j, 0), true);
+        if 0 < shared { mark(marks, source, true); }
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn tick(n: usize) -> usize
+    ensures { result ≡ specs.tick n }
+{
+    if n < 4294967295 { n + 1 } else { n }
+}
+
+#[total]
+fn grown(ages: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.grown ages.now }
+{
+    let mut out = Vec::new();
+    let mut rest = ages;
+    while !rest.is_empty() {
+        out.push(tick(rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn aged(marks: &[bool], idle: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.aged marks.now idle.now }
+{
+    let mut out = Vec::new();
+    let mut left = marks;
+    let mut right = idle;
+    while !left.is_empty() {
+        if right.is_empty() { return out; }
+        out.push(if left[0] { 0 } else { tick(right[0]) });
+        left = &left[1..];
+        right = &right[1..];
+    }
+    out
+}
+
+#[total]
+fn counted(marks: &[bool], uses: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.counted marks.now uses.now }
+{
+    let mut out = Vec::new();
+    let mut left = marks;
+    let mut right = uses;
+    while !left.is_empty() {
+        if right.is_empty() { return out; }
+        out.push(if left[0] { tick(right[0]) } else { right[0] });
+        left = &left[1..];
+        right = &right[1..];
+    }
+    out
+}
+
+#[total]
+fn advise_all(seats: usize, seated: &[usize]) -> Vec<Advice>
+    ensures { result ≡ specs.advise_all seats seated.now }
+{
+    let mut out = Vec::new();
+    let mut rest = seated;
+    while !rest.is_empty() {
+        out.push(Advice { go: rest[0] < seats, seat: rest[0], draw: 4294967295 });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn waits_from(seats: usize, waiting: &[Question], seated: &[usize], before: &[Wait]) -> Vec<Wait>
+    ensures { result ≡ specs.waits_from seats waiting.now seated.now before.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    let mut chairs = seated;
+    while !rest.is_empty() {
+        let (waited, began) = wait_of(rest[0].owner, rest[0].text.len(), before);
+        let calls = if nth(chairs, 0, seats) < seats { 0 } else { tick(waited) };
+        out.push(Wait { owner: rest[0].owner, calls, began });
+        rest = &rest[1..];
+        chairs = later(chairs);
+    }
+    out
+}
+
+#[total]
+fn flags(n: usize, value: bool) -> Vec<bool>
+    ensures { result ≡ specs.replicate n value }
+{
+    let mut out = Vec::new();
+    while out.len() < n {
+        out.push(value);
+    }
+    out
+}
+
+#[total]
+fn filled(n: usize, x: usize) -> Vec<usize>
+    ensures { result ≡ specs.replicate n x }
+{
+    let mut out = Vec::new();
+    while out.len() < n {
+        out.push(x);
+    }
+    out
+}
+
+#[total]
+fn decide(budget: usize, share: usize, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>], asked: &[Asked], notes: &mut Notes, scores: &[u64], worths: &[u64]) -> Vec<Advice>
+    requires { specs.Budget budget × (asked.now ≡ specs.asked_from 0 waiting.now shares.now notes.old.waits) }
+    ensures { (notes.new, result) ≡ specs.decide budget share slots.now waiting.now shares.now notes.old scores.now worths.now }
+{
+    let seats = slots.len();
+    let picked = admitted(waiting, asked, scores, budget, share, seats);
+    let mut free = flags(seats, true);
+    let mut seated = filled(waiting.len(), seats);
+    go_home(slots, shares, &picked, &mut free, &mut seated);
+    find_seats(seats, worths, &picked, &mut free, &mut seated, &mut notes.uses, &mut notes.ages);
+    let mut marks = flags(seats, false);
+    touch(shares, &seated, &picked, &mut marks);
+    notes.idle = aged(&marks, &notes.idle);
+    notes.ages = grown(&notes.ages);
+    notes.uses = counted(&marks, &notes.uses);
+    notes.waits = waits_from(seats, waiting, &seated, &notes.waits);
+    advise_all(seats, &seated)
+}
+
+#[derive(Drop)]
+struct Ranker<A, B> {
+    order: A,
+    worth: B,
+    budget: usize,
+    share: usize,
+    notes: Notes,
+    ghost small: { specs.Budget budget },
+}
+
+impl<level l, A: Score<l, Asked>, B: Score<l, Stored>> Adviser<l> for Ranker<A, B>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.ranker (A-Score.meaning it.order) (B-Score.meaning it.worth) it.budget it.share it.notes };
+
+    #[total]
+    fn advise(&mut self, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Advice> {
+        let asked = ask_all(waiting, shares, &self.notes.waits);
+        let scores = self.order.score(&asked);
+        let stored = store_all(slots, shares, &self.notes.idle, &self.notes.ages, &self.notes.uses);
+        let worths = self.worth.score(&stored);
+        decide(self.budget, self.share, slots, waiting, shares, &asked, &mut self.notes, &scores, &worths)
+    }
+}
+
+#[total]
+pub fn ranker_open<level l, A: Score<l, Asked> + Drop<l>, B: Score<l, Stored> + Drop<l>>(seats: usize, order: A, worth: B, budget: u64, share: u64) -> impl Adviser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Budget budget × specs.Share share }
+    ensures { result-Adviser.meaning result ≡ specs.ranker (A-Score.meaning order) (B-Score.meaning worth) budget share (specs.blank_notes seats) }
+{
+    let notes = Notes { idle: filled(seats, 4294967295), ages: filled(seats, 4294967295), uses: filled(seats, 0), waits: Vec::new() };
+    Ranker { order, worth, budget: budget as usize, share: share as usize, notes }
+}
+
+#[total]
+pub fn ranked_open<level l, A: Score<l, Asked> + Drop<l>, B: Score<l, Stored> + Drop<l>>(room: Room, order: A, worth: B, budget: u64, share: u64) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usable room × specs.Budget budget × specs.Share share }
+    ensures { result-Component.meaning result ≡ specs.ranked room (A-Score.meaning order) (B-Score.meaning worth) budget share }
+{
+    let seats = room.seats;
+    advised_open(room, ranker_open(seats, order, worth, budget, share))
+}

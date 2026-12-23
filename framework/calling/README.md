@@ -2,7 +2,7 @@
 
 `Callables` supplies `connect::Models` for any number of [callables](../vendor/CALLABLE.md). Each is a port, numbered from 0 in the order of the configuration, and the connector polls one descriptor for all of them.
 
-The configuration has two lines for each callable: the path of its library and the text it is given. An empty path ends the list. `open_all` returns an `Offer` for each port: its modes, draws, whether tokens may name answers to come, its sequences, the longest settings and its stores. `open` gives only the first three of the first two ports. An engine for [the wider contract](../../library/engine/contract/README.md) is told these facts in its `Ground`, and the time in **microseconds**: that is the unit of every `Idle` event of [the connector](../connect).
+The configuration has two lines for each callable: the path of its library and the text it is given. An empty path ends the list. `open_all` returns an `Offer` for each port: its modes, draws, whether tokens may name answers to come, its sequences, the longest settings and its stores. `open` gives only the first three of the first two ports. An engine for [the wider contract](../../library/engine/contract/README.md) is told these facts in its `Ground`.
 
 A message to a port is a list of 32-bit words: a ticket, a mode, how many answers the batch wants, and the batch. The answer is the same ticket, a status, and the answers if the status is zero, followed by a report if the callable gave one. The ticket is the component's to choose. It has to differ from those still unanswered on that port. Several messages may be in flight, and answers may come in any order.
 
