@@ -1,0 +1,39 @@
+# Engines by name
+
+Each folder here is a whole engine for one kind of load, and the folder's name is the engine's name. `ls framework/first/selections` shows them. Their pages say what each is for.
+
+## Compare one with the default
+
+Do steps 1 and 2 of [START.md](../../../START.md) first. They build the default engine into `$WORK/image`. Then, in the same shell:
+
+```bash
+export NAME=smooth SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json
+mkdir "$WORK/$NAME"
+PROBLEM=$(cat "framework/first/selections/$NAME/problem" 2>/dev/null || echo welcoming) SELECTION=framework/first/selections/$NAME/log RUN_RESULTS_DIR=$WORK/$NAME framework/first/build
+cat workloads/*.jsonl > "$WORK/load.jsonl"
+for engine in image "$NAME"; do ./measure "$WORK/$engine" "$SERVE_CONFIG" "$WORK/load.jsonl"; done
+```
+
+`measure` starts the engine, sends the load, prints one line and stops the engine again. The engine's page says which numbers to look at. Run the last line several times, because single runs differ. Your own load is the better test: one request per line, with `at` in seconds, `content` and `max_tokens`.
+
+`replies` is a digest of all replies. With a model in `float32` it is the same for every engine. In `bfloat16`, as here, it may differ between two right engines, because a batch of another size rounds differently.
+
+To serve the engine, pass its folder to `serve`:
+
+```bash
+./serve "$WORK/$NAME" "$SERVE_CONFIG"
+```
+
+## Add one
+
+A new folder is all it takes. It holds:
+
+* **`log`**, the engine, as [`candidates` prints it](../README.md#choose-an-engine).
+* **`problem`**, one line with the name of the [problem](..) it is built for. Leave it out for `welcoming`.
+* **`README.md`**, which answers these questions, in this order:
+  1. Which load is it for? One sentence in which a person with that load recognizes it, before any package is named.
+  2. What does it do differently from the default?
+  3. Which numbers of `measure` should show it, and what does it cost?
+  4. What doesn't it do?
+
+Every build proves the engine anew, so what runs is always proved. Nothing checks yet that every selection here still builds, for example after a new version of EVOLVE.

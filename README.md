@@ -38,7 +38,7 @@ The limits, `request` and `always_greedy` are part of what is proved, so a chang
 
 ## Measure
 
-`./measure BUILD CONFIG WORKLOAD` runs one of the [workloads](workloads) and prints times, what the callable was asked for, and a digest of the replies. Two engines for the same model and data type give the same digest at `float32`. Use a [configuration with the meter](configs/qwen3-cpu-metered.json).
+`./measure BUILD CONFIG WORKLOAD` runs one of the [workloads](workloads) and prints times and a digest of the replies. If the configuration has the [meter](callables/meter/README.md), it also prints what the callable was asked for. Two engines for the same model and data type give the same digest at `float32`. Use a [configuration with the meter](configs/qwen3-cpu-metered.json).
 
 ## Limits
 

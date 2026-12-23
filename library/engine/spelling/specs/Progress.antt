@@ -1,0 +1,141 @@
+from Prim.Native.Nat use ℕ
+from Rattle.chat.specs.Template use Blocked, Clean
+from Rattle.rendering.specs.Pieces use Forged, Garbled, Harmless, Piece, Run, Spelled, Written, before_words, runs
+from Rattle.rendering.specs.Pieces.Piece use fixed, given, said
+from Rattle.rendering.specs.Pieces.Run use ids, words
+from Rattle.spelling.types use Writer
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tokens.specs.Text use Invalid, Tokenized
+from Rattle.tokens.types use tables-Table as Table
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub opened : Bool → Bytes → List Run → List Run
+opened false _ rest = rest
+opened true text rest = before_words text rest
+
+abbrev pub so_open : Bool → Bytes → Bytes
+so_open false _ = []
+so_open true text = text
+
+abbrev pub put : Bytes → Writer → Writer
+put text w = record { ids = w.ids; text = so_open w.holding w.text ++ text; holding = true }
+
+mod _ (table : Table) where
+  abbrev pub Refused : List Piece → Type 0
+  Refused before = (later : List Piece) → Written table (before ++ later) none
+
+  abbrev pub So_far : List Piece → Writer → Type 0
+  So_far before w =
+      ((later : List Piece) (out : List ℕ) → Harmless table later → Spelled table (opened w.holding w.text (runs later)) out →
+          Written table (before ++ later) (some (w.ids ++ out))) ×
+      ((later : List Piece) → Forged table later ⊎ Garbled table (opened w.holding w.text (runs later)) → Written table (before ++ later) none)
+
+  abbrev pub After : List Piece → Writer → Option (Unit {0}) → Type 0
+  After before w (some _) = So_far before w
+  After before _ none = Refused before
+
+  abbrev pub Shut_so : Bool → Writer → Writer → Type 0
+  Shut_so false a b = b.ids ≡ a.ids
+  Shut_so true a b = (inner : List ℕ) × Tokenized table a.text inner × (b.ids ≡ a.ids ++ inner)
+
+  abbrev pub Shut : Writer → Writer → Type 0
+  Shut a b = (b.holding ≡ false) × Shut_so a.holding a b
+
+  abbrev pub Stuck : Writer → Type 0
+  Stuck w = (w.holding ≡ true) × Invalid table w.text
+
+  pub started : (w : Writer) → w.ids ≡ [] → w.holding ≡ false → So_far [] w
+  started w no_ids is_shut =
+      ((λ later out ok spelled. subst (λ i. Written table later (some (i ++ out))) (sym no_ids)
+          (ok, subst (λ o. Spelled table (opened o w.text (runs later)) out) is_shut spelled)),
+       λ later bad. go later (subst (λ o. Forged table later ⊎ Garbled table (opened o w.text (runs later))) is_shut bad))
+    where
+      go : (later : List Piece) → Forged table later ⊎ Garbled table (runs later) → Written table later none
+      go _ bad = bad
+
+  one_more : (before : List Piece) (p : Piece) (later : List Piece) → (before ++ [ p ]) ++ later ≡ before ++ (p ∷ later)
+  one_more before p later = append_assoc before [ p ] later
+
+  twice : (a b : Bytes) (rest : List Run) → before_words a (before_words b rest) ≡ before_words (a ++ b) rest
+  twice _ _ [] = refl
+  twice _ _ (ids _ ∷ _) = refl
+  twice a b (words c ∷ rest) = ap (λ t. words t ∷ rest) (sym (append_assoc a b c))
+
+  joins : (on : Bool) (a b : Bytes) (rest : List Run) → before_words (so_open on a ++ b) rest ≡ opened on a (before_words b rest)
+  joins false _ _ _ = refl
+  joins true a b rest = sym (twice a b rest)
+
+  pub fixed_so : (text : Bytes) (before : List Piece) (w : Writer) → So_far before w → So_far (before ++ [ fixed text ]) (put text w)
+  fixed_so text before w so =
+      ((λ later out ok spelled. subst (λ l. Written table l (some (w.ids ++ out))) (sym (one_more before (fixed text) later))
+          (so.0 (fixed text ∷ later) out ok (subst (λ r. Spelled table r out) (joins w.holding w.text text (runs later)) spelled))),
+       λ later bad. subst (λ l. Written table l none) (sym (one_more before (fixed text) later))
+          (so.1 (fixed text ∷ later) (subst (λ r. Forged table later ⊎ Garbled table r) (joins w.holding w.text text (runs later)) bad)))
+
+  shift : (text : Bytes) (later : List Piece) (r : List Run) → Forged table later ⊎ Garbled table r →
+      Forged table (said text ∷ later) ⊎ Garbled table r
+  shift _ _ _ (inl bad) = inl (inr bad)
+  shift _ _ _ (inr bad) = inr bad
+
+  pub said_so : (text : Bytes) → Clean table text table.layout.count → (before : List Piece) (w : Writer) → So_far before w →
+      So_far (before ++ [ said text ]) (put text w)
+  said_so text clean before w so =
+      ((λ later out ok spelled. subst (λ l. Written table l (some (w.ids ++ out))) (sym (one_more before (said text) later))
+          (so.0 (said text ∷ later) out (clean, ok) (subst (λ r. Spelled table r out) (joins w.holding w.text text (runs later)) spelled))),
+       λ later bad. subst (λ l. Written table l none) (sym (one_more before (said text) later))
+          (so.1 (said text ∷ later) (shift text later (opened w.holding w.text (before_words text (runs later)))
+              (subst (λ r. Forged table later ⊎ Garbled table r) (joins w.holding w.text text (runs later)) bad))))
+
+  pub said_not : (text : Bytes) → Blocked table text → (before : List Piece) (w : Writer) → So_far before w → Refused (before ++ [ said text ])
+  said_not text bad before w so later = subst (λ l. Written table l none) (sym (one_more before (said text) later))
+      (so.1 (said text ∷ later) (inl (inl bad)))
+
+  spells : (on : Bool) (a b : Writer) (i out : List ℕ) (later : List Run) → Shut_so on a b → Spelled table later out →
+      (rest : List ℕ) × Spelled table (opened on a.text (ids i ∷ later)) rest × (a.ids ++ rest ≡ (b.ids ++ i) ++ out)
+  spells false a b i out _ same spelled =
+      (i ++ out, (out, spelled, refl), ap (λ t. t ++ (i ++ out)) (sym same) ∙ sym (append_assoc b.ids i out))
+  spells true a b i out _ (inner, read, same) spelled =
+      (inner ++ (i ++ out), (inner, i ++ out, read, (out, spelled, refl), refl),
+       sym (append_assoc a.ids inner (i ++ out)) ∙ ap (λ t. t ++ (i ++ out)) (sym same) ∙ sym (append_assoc b.ids i out))
+
+  spoiled : (on : Bool) (text : Bytes) (i : List ℕ) (later : List Run) → Garbled table later → Garbled table (opened on text (ids i ∷ later))
+  spoiled false _ _ _ bad = bad
+  spoiled true _ _ _ bad = inr bad
+
+  worse : (on : Bool) (text : Bytes) (i : List ℕ) (later : List Piece) → Forged table later ⊎ Garbled table (runs later) →
+      Forged table later ⊎ Garbled table (opened on text (ids i ∷ runs later))
+  worse _ _ _ _ (inl bad) = inl bad
+  worse on text i later (inr bad) = inr (spoiled on text i (runs later) bad)
+
+  pub given_so : (i : List ℕ) (before : List Piece) (w b c : Writer) → Shut w b → c.ids ≡ b.ids ++ i → c.holding ≡ false → So_far before w →
+      So_far (before ++ [ given i ]) c
+  given_so i before w b c shut more is_shut so =
+      ((λ later out ok spelled.
+          let it = spells w.holding w b i out (runs later) shut.1 (subst (λ o. Spelled table (opened o c.text (runs later)) out) is_shut spelled) in
+          subst (λ l. Written table l (some (c.ids ++ out))) (sym (one_more before (given i) later))
+              (subst (λ o. Written table (before ++ (given i ∷ later)) (some o)) (it.2 ∙ ap (λ t. t ++ out) (sym more))
+                  (so.0 (given i ∷ later) it.0 ok it.1))),
+       λ later bad. subst (λ l. Written table l none) (sym (one_more before (given i) later))
+          (so.1 (given i ∷ later) (worse w.holding w.text i later
+              (subst (λ o. Forged table later ⊎ Garbled table (opened o c.text (runs later))) is_shut bad))))
+
+  pub given_not : (i : List ℕ) (before : List Piece) (w : Writer) → Stuck w → So_far before w → Refused (before ++ [ given i ])
+  given_not i before w stuck so later = subst (λ l. Written table l none) (sym (one_more before (given i) later))
+      (so.1 (given i ∷ later) (inr (subst (λ o. Garbled table (opened o w.text (ids i ∷ runs later))) (sym stuck.0) (inl stuck.1))))
+
+  last : (on : Bool) (a b : Writer) → Shut_so on a b → (rest : List ℕ) × Spelled table (opened on a.text []) rest × (a.ids ++ rest ≡ b.ids)
+  last false a _ same = ([], refl, append-nil a.ids ∙ sym same)
+  last true a _ (inner, read, same) = (inner, (inner, [], read, refl, sym (append-nil inner)), sym same)
+
+  pub finished : (all : List Piece) (w b : Writer) → Shut w b → So_far all w → Written table all (some b.ids)
+  finished all w b shut so =
+      let it = last w.holding w b shut.1 in
+      subst (λ l. Written table l (some b.ids)) (append-nil all) (subst (λ o. Written table (all ++ []) (some o)) it.2 (so.0 [] it.0 tt it.1))
+
+  pub unfinished : (all : List Piece) (w : Writer) → Stuck w → So_far all w → Written table all none
+  unfinished all w stuck so = subst (λ l. Written table l none) (append-nil all)
+      (so.1 [] (inr (subst (λ o. Garbled table (opened o w.text [])) (sym stuck.0) (inl stuck.1))))
