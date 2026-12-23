@@ -89,7 +89,7 @@ A front that has already asked its back releases the question. A request that fo
 | Definition | State |
 | --- | --- |
 | `Always_backs`, `Always_fronts`, `Always_serves`, `halves_serve` | firm |
-| `Always_backs_within`, `Always_serves_within`, `halves_within` | A supplement until the next contract, which will take `Answers_within` in. Then they are the same as the line above. |
+| `Always_backs_within`, `Always_serves_within`, `halves_within` | firm. Use these for new backs and engines. A proof of the line above is one of these. |
 | `Calls`, `Query`, the wire above | firm |
 | `letters`: a text with settings and notes | firm |
 | `Trusted`, `Offered`, `Fits_port`, `place` | firm |
