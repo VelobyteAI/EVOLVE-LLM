@@ -1,3 +1,5 @@
+use playing::Cover;
+
 #[derive(Drop)]
 pub struct Body {
     stream: bool,
@@ -21,4 +23,338 @@ pub enum Part {
 pub struct Carried {
     id: u64,
     part: Part,
+}
+
+#[derive(Drop)]
+enum Seen {
+    Early,
+    Answer(Vec<u8>),
+    Reply(bool, u64, u32, Vec<u8>),
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn joined(mut one: Vec<u8>, more: &[u8]) -> Vec<u8>
+    ensures { result ≡ one ++ more.now }
+{
+    one.extend_from_bytes(more);
+    one
+}
+
+#[total]
+fn figure(b: u8) -> bool
+    ensures { result ≡ specs.figure b }
+{
+    b >= 48 && b <= 57
+}
+
+#[total]
+fn stamp(text: &[u8]) -> Option<(u64, &[u8])>
+    ensures { elim result [ | Some r ↦ specs.number specs.stamps 0 text.now ≡ Some (r.0, r.1.now) | None ↦ specs.number specs.stamps 0 text.now ≡ None ] }
+{
+    let mut n = 0u64;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let b = rest[0];
+        rest = &rest[1..];
+        if !figure(b) { return Some((n, rest)); }
+        n = n.wrapping_mul(10).wrapping_add((b - 48) as u64);
+    }
+    None
+}
+
+#[total]
+fn amount(text: &[u8]) -> Option<(u32, &[u8])>
+    ensures { elim result [ | Some r ↦ specs.number specs.amounts 0 text.now ≡ Some (r.0, r.1.now) | None ↦ specs.number specs.amounts 0 text.now ≡ None ] }
+{
+    let mut n = 0u32;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let b = rest[0];
+        rest = &rest[1..];
+        if !figure(b) { return Some((n, rest)); }
+        n = n.wrapping_mul(10).wrapping_add((b - 48) as u32);
+    }
+    None
+}
+
+#[total]
+fn read(told: &[u8]) -> Seen
+    ensures { specs.tale_of result ≡ specs.read told.now }
+{
+    if told.is_empty() { return Seen::Early; }
+    let b = told[0];
+    let rest = &told[1..];
+    if b == 254 { return Seen::Answer(copied(rest)); }
+    if b > 1 { return Seen::Early; }
+    match stamp(rest) {
+        None => Seen::Early,
+        Some((created, rest)) => match amount(rest) {
+            None => Seen::Early,
+            Some((prompt, rest)) => Seen::Reply(b == 1, created, prompt, copied(rest)),
+        },
+    }
+}
+
+#[total]
+fn text_of(more: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.text_of more.now }
+{
+    let mut out = Vec::new();
+    let mut rest = more;
+    while !rest.is_empty() {
+        if rest[0] == 255 { return out; }
+        out.push(rest[0]);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn over_in(more: &[u8]) -> bool
+    ensures { result ≡ specs.over_in more.now }
+{
+    let mut rest = more;
+    while !rest.is_empty() {
+        if rest[0] == 255 { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn sign_of(more: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.sign_of more.now }
+{
+    let mut rest = more;
+    while !rest.is_empty() {
+        if rest[0] == 255 { return copied(&rest[1..]); }
+        rest = &rest[1..];
+    }
+    Vec::new()
+}
+
+#[total]
+fn alone(b: u8) -> Vec<u8>
+    ensures { result ≡ [ b ] }
+{
+    let mut out = Vec::new();
+    out.push(b);
+    out
+}
+
+#[total]
+fn starts(b: u8) -> (Vec<u8>, Vec<u8>, u8)
+    ensures { result ≡ ((specs.starts b).0, (specs.starts b).1.held, (specs.starts b).1.need) }
+{
+    if b < 128 { return (alone(b), Vec::new(), 0); }
+    if b < 192 { return (Vec::new(), Vec::new(), 0); }
+    if b < 224 { return (Vec::new(), alone(b), 1); }
+    if b < 240 { return (Vec::new(), alone(b), 2); }
+    if b < 248 { return (Vec::new(), alone(b), 3); }
+    (Vec::new(), Vec::new(), 0)
+}
+
+#[total]
+fn turn(mut held: Vec<u8>, need: u8, b: u8) -> (Vec<u8>, Vec<u8>, u8)
+    ensures { result ≡ ((specs.turn held need b).0, (specs.turn held need b).1.held, (specs.turn held need b).1.need) }
+{
+    if need == 0 || b < 128 || b >= 192 { return starts(b); }
+    held.push(b);
+    if need == 1 { (held, Vec::new(), 0) } else { (Vec::new(), held, need - 1) }
+}
+
+#[total]
+fn tidied(held: Vec<u8>, need: u8, text: &[u8]) -> (Vec<u8>, Vec<u8>, u8)
+    ensures { result ≡ specs.tidied_so held need text.now }
+{
+    let mut out = Vec::new();
+    let mut now = held;
+    let mut left = need;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (mut part, held, need) = turn(now, left, rest[0]);
+        out.append(&mut part);
+        now = held;
+        left = need;
+        rest = &rest[1..];
+    }
+    (out, now, left)
+}
+
+#[total]
+fn absorb(body: Body, more: &[u8]) -> (Body, Vec<u8>)
+    ensures { result ≡ (specs.absorbed body more.now, specs.fresh_in body more.now) }
+{
+    let Body { stream, created, prompt, mut text, held, need, over, signs } = body;
+    if over { return (Body { stream, created, prompt, text, held, need, over, signs: joined(signs, more) }, Vec::new()); }
+    let (new, held, need) = tidied(held, need, &text_of(more));
+    if !stream { text.extend_from_bytes(&new); }
+    (Body { stream, created, prompt, text, held, need, over: over_in(more), signs: sign_of(more) }, new)
+}
+
+#[total]
+fn opened(stream: bool, created: u64, prompt: u32) -> Body
+    ensures { result ≡ specs.opened (specs.head_of stream created prompt) }
+{
+    Body { stream, created, prompt, text: Vec::new(), held: Vec::new(), need: 0, over: false, signs: Vec::new() }
+}
+
+#[total]
+fn broken(body: &Body, mut out: Vec<u8>) -> Vec<u8>
+    ensures { result ≡ specs.breaks body.now out }
+{
+    if !body.stream { return response::error(500); }
+    response::interrupt(&mut out);
+    out
+}
+
+#[total]
+fn shut(name: &[u8], id: u64, body: &Body, mut out: Vec<u8>) -> Vec<u8>
+    ensures { result ≡ specs.shuts name.now id body.now out body.now.signs }
+{
+    if body.signs.is_empty() || body.signs[0] == 2 { return broken(body, out); }
+    let stopped = body.signs[0] == 1;
+    let sampled = match amount(&body.signs[1..]) {
+        None => 0,
+        Some((n, _)) => n,
+    };
+    if !body.stream { return response::success(name, id, body.created, &body.text, body.prompt as usize, sampled as usize, stopped); }
+    response::finish(&mut out, name, id, body.created, body.prompt as usize, sampled as usize, stopped);
+    out
+}
+
+#[total]
+fn first(name: &[u8], id: u64, stream: bool, created: u64, prompt: u32, rest: &[u8]) -> (Body, Vec<u8>)
+    ensures { result ≡ (specs.summed (specs.head_of stream created prompt) rest.now, specs.first_shown name.now id (specs.head_of stream created prompt) rest.now) }
+{
+    let (body, new) = absorb(opened(stream, created, prompt), rest);
+    if !stream { return (body, Vec::new()); }
+    let mut out = response::open(name, id, created);
+    response::say(&mut out, name, id, created, &new);
+    (body, out)
+}
+
+#[total]
+fn next(name: &[u8], id: u64, body: Body, more: &[u8]) -> (Body, Vec<u8>)
+    ensures { result ≡ (specs.absorbed body more.now, specs.adds_on name.now id body (specs.fresh_in body more.now)) }
+{
+    let stream = body.stream;
+    let created = body.created;
+    let (body, new) = absorb(body, more);
+    let mut out = Vec::new();
+    if stream { response::say(&mut out, name, id, created, &new); }
+    (body, out)
+}
+
+#[total]
+fn pass(name: &[u8], id: u64, part: Part, more: &[u8]) -> (Part, Vec<u8>)
+    ensures { result ≡ specs.passes_in name.now id part more.now }
+{
+    match part {
+        Part::Early(held) => {
+            let told = joined(held, more);
+            match read(&told) {
+                Seen::Early => (Part::Early(told), Vec::new()),
+                Seen::Answer(wire) => (Part::Answer(wire), Vec::new()),
+                Seen::Reply(stream, created, prompt, rest) => {
+                    let (body, out) = first(name, id, stream, created, prompt, &rest);
+                    (Part::Reply(body), out)
+                }
+            }
+        }
+        Part::Answer(wire) => (Part::Answer(joined(wire, more)), Vec::new()),
+        Part::Reply(body) => {
+            let (body, out) = next(name, id, body, more);
+            (Part::Reply(body), out)
+        }
+    }
+}
+
+#[total]
+fn twin(body: &Body) -> Body
+    ensures { result ≡ body.now }
+{
+    Body {
+        stream: body.stream,
+        created: body.created,
+        prompt: body.prompt,
+        text: copied(&body.text),
+        held: copied(&body.held),
+        need: body.need,
+        over: body.over,
+        signs: copied(&body.signs),
+    }
+}
+
+#[total]
+fn whole(name: &[u8], id: u64, told: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.ends_all name.now id told.now }
+{
+    if told.is_empty() { return Vec::new(); }
+    match read(told) {
+        Seen::Early => response::error(500),
+        Seen::Answer(wire) => wire,
+        Seen::Reply(stream, created, prompt, rest) => {
+            let (body, out) = first(name, id, stream, created, prompt, &rest);
+            shut(name, id, &body, out)
+        }
+    }
+}
+
+#[total]
+fn close(name: &[u8], id: u64, part: &Part, more: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.closes_in name.now id part.now more.now }
+{
+    match part {
+        Part::Early(held) => whole(name, id, &joined(copied(held), more)),
+        Part::Answer(wire) => joined(copied(wire), more),
+        Part::Reply(body) => {
+            let (body, out) = next(name, id, twin(body), more);
+            shut(name, id, &body, out)
+        }
+    }
+}
+
+#[derive(Drop)]
+pub struct Http {
+    pub name: Vec<u8>,
+}
+
+impl<level l> Cover<l> for Http
+where
+    l >= 1,
+{
+    type Kept = Carried;
+    ghost State = { specs.Carried };
+    ghost view = { λ x. x };
+    ghost steps = { λ it. specs.carries it.name };
+    ghost sound = { λ it x. Unit {0} };
+    ghost meaning = { λ it. specs.wire_cover it.name };
+    ghost whole = { λ it. refl };
+
+    #[total]
+    fn enter(&self, id: u64, raw: &[u8]) -> Carried {
+        Carried { id, part: Part::Early(Vec::new()) }
+    }
+
+    #[total]
+    fn pass(&self, kept: Carried, more: Vec<u8>, lost: &[u8]) -> (Option<Carried>, Vec<u8>) {
+        let Carried { id, part } = kept;
+        let (part, out) = pass(&self.name, id, part, &more);
+        (Some(Carried { id, part }), out)
+    }
+
+    #[total]
+    fn close(&self, kept: &Carried, more: &[u8]) -> Vec<u8> {
+        close(&self.name, kept.id, &kept.part, more)
+    }
 }
