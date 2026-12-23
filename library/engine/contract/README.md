@@ -43,6 +43,8 @@ After the queries come the notes. [`notes`](../notes/specs/Lib.antt) has four:
 | `keep q s` | leave query `q`'s text at `s` when it is done, drawn tokens included |
 | `tell` | add a report |
 
+A message may hold several `find` notes for one query: the longest text that agrees wins. `save` notes are carried out in the order written, all before the queries. No proof depends on either.
+
 A report is the words that follow the tokens of an answer. Today's reading of an answer already ignores them.
 
 **A kept text is never trusted by its place.** The port knows the whole text of a query, since it knows the text of its own sequences. It compares the tokens, the settings that change the state, and the model with what it finds, reuses the part that agrees if that is longer than what the query keeps, and computes the rest. So a place may be reused, overwritten, empty or written by another machine or an earlier run, and no claim becomes false. A port that can't do it now lets the query pass, as today, and may not do so for ever.
@@ -75,10 +77,13 @@ A front that has already asked its back releases the question. A request that fo
 | `Calls`, `Query`, the wire above | firm |
 | `letters`: a text with settings and notes | firm |
 | `Trusted`, `Offered`, `Fits_port`, `place` | firm |
-| `Ground`, `Port`, `Store`, `Told`, `Narrowed` | firm, but fields may be added. Read the fields you need and never build one. |
+| `Ground`, `Port`, `Store` | firm, but fields may be added. Read the fields you need and never build one. |
+| `Told`, `Narrowed` | firm, with no new fields: packages prove them, and a new field would leave such a proof incomplete |
 | `notes`: the words of notes and reports | firm. More kinds may be added; a port ignores the notes from the first kind it doesn't know. |
 | How a client asks for settings, priority or a session | not defined yet. It needs a wider `Dialect`; a front has nothing to put there until then. |
 | The meaning of settings | open. To a proof they are words that the model's `next` depends on. |
+
+A new field in `Ground`, `Port` or `Store` leaves a merged package proved if the package only reads the others, and if no frozen definition starts to use the new field. No merged package builds one of the three; the host does, in its [worker](../../../framework/first/worker/src/main.rt), and changes with them. That was found by searching and isn't proved, so whoever adds a field proves every package that uses `contract` again in one run.
 
 Proved: a message has only one reading (`one_call`), and an engine for today's contract meets this one where only the first port is trusted and has a sequence for every client (`engine_before`). The host makes its room from the ground with [`narrow_room`](src/lib.rt). So every engine that today's halves make is one here.
 
