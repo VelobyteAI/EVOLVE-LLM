@@ -5,7 +5,7 @@ What vLLM and SGLang do to serve faster, and whether a package can do it here to
 | State | Mechanisms |
 | --- | --- |
 | [Can be written now](#can-be-written-now) | 30: 13 covered, 17 in part |
-| [With the wider contract, or blocked](#with-the-wider-contract-or-blocked) | 65: 1 covered, 26 in part, 6 can be written, 4 by a callable, 28 blocked |
+| [With the wider contract, or blocked](#with-the-wider-contract-or-blocked) | 65: 1 covered, 27 in part, 6 can be written, 4 by a callable, 27 blocked |
 | [Out of scope](#out-of-scope): inside the model | 32 |
 
 The states are our judgement of [the contract](serving), [the wider contract](contract/README.md), [`site`](site) and [the law](law) as they stand. Nobody has written most of these, so a proof may show otherwise. Rows that say "unsure" are the least certain. What packages cover was read from their code.
@@ -158,7 +158,7 @@ A hint that changes no reply can come in sooner. [`ordinary`](ordinary/src/plain
 
 | Mechanism | Where to read it | State |
 | --- | --- | --- |
-| Separate caches for clients that shouldn't learn of each other | [vLLM `v1/core/kv_cache_utils.py`](https://github.com/vllm-project/vllm/blob/de6c57b/vllm/v1/core/kv_cache_utils.py) | **Blocked.** This is a promise, so a note isn't enough: any receiver may ignore a note, and then the question would share after all. It needs a label that a back can't overlook, and a statement that no query starts from a sequence, and no `find` or `keep` names a place, that belongs to another label. Until an engine proves it, `ordinary` refuses vLLM's field for this, `cache_salt`. *Who: the contract, then a front and a back.* |
+| Separate caches for clients that shouldn't learn of each other | [vLLM `v1/core/kv_cache_utils.py`](https://github.com/vllm-project/vllm/blob/de6c57b/vllm/v1/core/kv_cache_utils.py) | **In part.** [`apart`](apart) says what a back has to do so that clients with different labels don't learn what others write, and [`labelled`](labelled) does it, one call at a time. It has run with a toy callable: a client's own text was reused, another client's never. No problem file asks for it yet, so a worker whose menu has such a setting (`"apart"`) doesn't start, and `ordinary` refuses vLLM's field for this, `cache_salt`. Labels don't go with stores yet, because an engine can't see whose text a store still holds. |
 | Keeping a session's text between its turns | [SGLang `mem_cache/unified_cache/session_ref_tracker.py`](https://github.com/sgl-project/sglang/blob/c23de43/python/sglang/srt/mem_cache/unified_cache/session_ref_tracker.py), [vLLM #66962](https://github.com/vllm-project/vllm/pull/66962) | **Can be written.** N, with `prompt_cache_key` or `user` as the session. Without a name, a back can only guess from the text. |
 | Hints on what to keep | [SGLang `managers/kv_hints.py`](https://github.com/sgl-project/sglang/blob/c23de43/python/sglang/srt/managers/kv_hints.py), [vLLM #38514](https://github.com/vllm-project/vllm/pull/38514) | **Can be written.** N, with `metadata`. Only a title or short extract was read. |
 | Priorities, preemption by priority, reserved places | [vLLM `v1/core/sched/request_queue.py`](https://github.com/vllm-project/vllm/blob/de6c57b/vllm/v1/core/sched/request_queue.py), [SGLang #58078](https://github.com/sgl-project/sglang/pull/58078) | In part. [`waiting`](waiting) holds questions back in front of any back, and [`by_rank`](by_rank) lets the highest rank in first and can reserve places. The rank comes from the [notes of a question](question_notes), which no front writes yet (N, with `service_tier`; `ordinary` refuses a field `priority`). Nothing that is already open is stopped for a more urgent question. *Who, for the notes: the host and a front.* |
@@ -199,7 +199,7 @@ These belong to [the connector](../../framework/connect) or to whatever starts t
 
 ### Several machines or engines
 
-A port may be a callable on another machine, so several engines can be the ports of one back. [`several`](../../framework/first/several) asks for an engine with any number of trusted ports. [`spreading`](../../framework/first/spreading) asks for the same for ordinary clients, and has [a selection](../../framework/first/spreading-log). Both assume [`Roomy`](roomy): every trusted port has a seat for each client.
+A port may be a callable on another machine, so several engines can be the ports of one back. [`spreading`](../../framework/first/spreading) asks for an engine with any number of trusted ports, and has [a selection](../../framework/first/spreading-log). It assumes [`Roomy`](roomy): every trusted port has a seat for each client.
 
 [`spread`](spread) is a back for it. It gives each trusted port a back of its own and asks a [`Router`](routing) which port gets a question. If a port is lost, its open questions are asked again on the others. [`spread_small`](spread_small) proves the same for ports with fewer seats than there are clients (`Seated`), if the back for each port can do with that, as `guessing` can. What's missing for all of this:
 
