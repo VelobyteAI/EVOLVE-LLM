@@ -1,6 +1,6 @@
 # The first engine
 
-A whole serving engine behind the [connector](../connect). [EVOLVE](../../evolve) selects its parts from [a library](../../library/engine), joins them and proves the result. Nothing here names a part except [the selection](log).
+A whole serving engine behind the [connector](../connect). [EVOLVE](../../evolve) selects its parts from [a library](../../library/engine), joins them and proves the result. Nothing here names a part except the selections, whose names end in `log`.
 
 ```text
 clients ── connect ── the selected engine ── connect ── calling ── the callable
@@ -8,10 +8,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 
 | Path | Holds |
 | --- | --- |
-| [`problem`](problem) | What is asked for: any component that always serves |
-| [`log`](log) | Which one was chosen |
-| [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted |
-| [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | The same for [ordinary clients](#an-engine-for-ordinary-clients), and its selection. **The worker is built for this one by default.** |
+| [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it. **The worker is built for this one by default.** |
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |
@@ -80,6 +77,16 @@ Requests are otherwise read as above, except for the settings in [the callable's
 All trusted callables have to give the same menu of settings. If two differ, none is opened (exit 5), and the message names both and the first difference. A setting travels as its place in the menu, so callables with different menus would read the same words differently.
 
 An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` and `conversing` assume one trusted callable and any number of others. [`spreading`](spreading) allows several trusted ones, each with a sequence for every client, and [its selection](spreading-log) shares the requests out among them. It makes [the promise of `conversing`](#an-engine-for-chat-behind-veils), for menus with settings too. Build it with `PROBLEM=spreading SELECTION=framework/first/spreading-log`. If another callable than the first is lost, the worker goes on.
+
+What happens to clients when a trusted callable fails, tried with two copies of a made-up model and many streams at once:
+
+| What fails | What clients see |
+| --- | --- |
+| The process behind any copy, once | [It is started again](../../callables/process/README.md#failure). Replies are late and unchanged. |
+| Any copy but the first, for good | The others take over its open requests. Replies are late and unchanged. |
+| The first copy, for good | The replies under way are finished on the others, whole and unchanged. Then the worker ends with exit 8. A new client is neither served nor refused meanwhile: it waits, and its connection breaks when the worker ends. |
+
+So watch the process of the worker, start it again on exit 8, and give clients a limit on waiting for the first token.
 
 ## Build and run
 
