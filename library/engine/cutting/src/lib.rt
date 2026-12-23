@@ -1,0 +1,295 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesce_skip::{Held, SkipHands, Track, apply_slots_flight, land_flight, release_skip};
+use coalesced::{Leg, Port, Question, best, common, lesser, sensible};
+use component::{Act, Component, Either, Event};
+use feeding::Portion;
+use packing::{Limits, pack_four, unpack, unpack_four};
+use pieced::Picker;
+use scoring::Score;
+use serving::Room;
+
+#[derive(Drop)]
+pub enum Hold {
+    Free,
+    Again(usize),
+    Whole,
+}
+
+#[total]
+fn typed(vocabulary: u32, words: &[u32]) -> bool
+    ensures { result ≡ specs.typed vocabulary words.now }
+{
+    let mut rest = words;
+    while !rest.is_empty() {
+        if rest[0] >= vocabulary { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn judged(limits: &Limits, want: usize, payload: &[u32]) -> (bool, bool)
+    ensures { result ≡ specs.heard_as (specs.judge limits.now want (specs.take want payload.now)) }
+{
+    let chunk = &payload[..lesser(want, payload.len())];
+    if !chunk.is_empty() && chunk[0] == 4294967295 { return (false, false); }
+    if chunk.len() != want || !typed(limits.vocabulary, chunk) { return (false, true); }
+    (true, false)
+}
+
+#[total]
+fn first_voice(limits: &Limits, words: &[u32], want: usize) -> (bool, bool)
+    ensures { result ≡ specs.first_heard limits.now want words.now }
+{
+    if words.len() < 2 { return (false, true); }
+    if words[1] != 0 { return (false, false); }
+    judged(limits, want, &words[2..])
+}
+
+#[total]
+fn piece_in(leg: &Leg, rest: &[Track]) -> Option<usize>
+    ensures { result ≡ specs.piece_size leg.now rest.now }
+{
+    if rest.is_empty() { return None; }
+    let Track::Kept(h) = &rest[0] else { return None; };
+    let size = leg.question.text.len();
+    if h.wanted && h.question.owner == leg.question.owner && 0 < size && size < h.question.text.len() && common(&leg.question.text, &h.question.text) == size {
+        Some(size)
+    } else {
+        None
+    }
+}
+
+#[total]
+fn hold_after(limits: &Limits, flight: &[Track], words: &[u32]) -> Hold
+    requires { specs.All_fit_flight limits.now flight.now }
+    ensures { result ≡ specs.hold_after flight.now (specs.voices_words limits.now words.now (specs.air_of flight.now)) }
+{
+    if flight.is_empty() { return Hold::Free; }
+    let Track::Air(leg) = &flight[0] else { return Hold::Free; };
+    let (answered, passing) = first_voice(limits, words, leg.draw + 1);
+    if leg.wanted { return if passing { Hold::Whole } else { Hold::Free }; }
+    match piece_in(leg, &flight[1..]) {
+        None => Hold::Free,
+        Some(size) => if passing { Hold::Again(size) } else if answered { Hold::Free } else { Hold::Whole },
+    }
+}
+
+#[total]
+fn cut_to(hold: &Hold, shared: usize, size: u64, whole: usize) -> Option<usize>
+    ensures { result ≡ specs.cut_to hold.now shared size whole }
+{
+    match hold {
+        Hold::Free => {
+            if size == 0 || whole <= shared { return None; }
+            if size < (whole - shared) as u64 { Some(shared + size as usize) } else { None }
+        }
+        Hold::Again(k) => if 0 < *k && *k < whole { Some(*k) } else { None },
+        Hold::Whole => None,
+    }
+}
+
+#[total]
+fn first_size(sizes: &[u64]) -> u64
+    ensures { result ≡ specs.first_size sizes.now }
+{
+    if sizes.is_empty() { 0 } else { sizes[0] }
+}
+
+#[total]
+fn first_tokens(text: &[u32], n: usize) -> Vec<u32>
+    requires { n ≤ length text.now }
+    ensures { result ≡ specs.take n text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(&text[..n]);
+    out
+}
+
+#[total]
+fn split_head(q: Question, flight: Vec<Track>) -> Vec<Track>
+    ensures { result ≡ specs.split_head q flight }
+{
+    let mut rest = flight;
+    if rest.is_empty() { return rest; }
+    let first = rest.remove(0);
+    let mut out = Vec::new();
+    match first {
+        Track::Air(l) => {
+            out.push(Track::Air(Leg { slot: l.slot, draw: l.draw, wanted: false, question: l.question }));
+            out.push(Track::Kept(Held { wanted: true, question: q }));
+        }
+        Track::Kept(k) => out.push(Track::Kept(k)),
+    }
+    out.append(&mut rest);
+    out
+}
+
+#[total]
+fn pick_cut<level l, P: Picker<l>, F: Score<l, Portion>>(limits: &Limits, slots: &[Vec<u32>], turn: usize, waiting: Vec<Question>, hold: Hold, mind: &mut P, feed: &mut F) -> (Vec<u32>, usize, Vec<Track>)
+where
+    l >= 1,
+    logic l
+    requires { (0 < length slots.now) × (length slots.now ≤ specs.widest) × specs.All_fit limits.now waiting × (0 < length waiting) }
+    ensures {
+        let r = specs.chosen_cut (P-Picker.meaning mind.old) (F-Score.meaning feed.old) hold slots.now turn waiting in
+        (result.0 ≡ specs.words_of r.0) × (result.1 ≡ specs.answers_wanted r.0) × (result.2 ≡ r.1)
+    }
+    ensures thought { P-Picker.meaning mind.new ≡ (specs.remembered (P-Picker.meaning mind.old) (F-Score.meaning feed.old) hold (specs.some (slots.now, waiting))).0 }
+    ensures sized { F-Score.meaning feed.new ≡ (specs.remembered (P-Picker.meaning mind.old) (F-Score.meaning feed.old) hold (specs.some (slots.now, waiting))).1 }
+    ensures sound { specs.Air_slots slots.now (specs.air_of result.2) × specs.All_fit_flight limits.now result.2 × (result.1 < 4294967296) }
+{
+    let mut rest = waiting;
+    let q = rest.remove(0);
+    let (_, shared) = best(slots, &q.text);
+    let length = q.text.len();
+    let mut seen = Vec::new();
+    seen.push(Portion { place: 0, goes: true, fresh: if length < shared { 0 } else { length - shared }, cached: shared, allowance: q.left });
+    let size = first_size(&feed.score(&seen));
+    let mut asked = Vec::new();
+    match cut_to(&hold, shared, size, length) {
+        None => {
+            asked.push(q);
+            asked.append(&mut rest);
+            mind.pick(limits, slots, asked)
+        }
+        Some(k) => {
+            asked.push(Question { owner: q.owner, text: first_tokens(&q.text, k), left: 1 });
+            asked.append(&mut rest);
+            let (words, answers, flight) = mind.pick(limits, slots, asked);
+            (words, answers, split_head(q, flight))
+        }
+    }
+}
+
+#[total]
+fn start<level l, P: Picker<l>, F: Score<l, Portion>>(limits: &Limits, h: &mut SkipHands, mind: &mut P, feed: &mut F, hold: Hold) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.SkipSound limits.now h.old × (h.old.flight ≡ []) }
+    ensures { (h.new, result) ≡ specs.start_skip limits.now (specs.chosen_cut (P-Picker.meaning mind.old) (F-Score.meaning feed.old) hold) h.old }
+    ensures thought { P-Picker.meaning mind.new ≡ (specs.remembered (P-Picker.meaning mind.old) (F-Score.meaning feed.old) hold (specs.case_from h.old.slots h.old.waiting)).0 }
+    ensures sized { F-Score.meaning feed.new ≡ (specs.remembered (P-Picker.meaning mind.old) (F-Score.meaning feed.old) hold (specs.case_from h.old.slots h.old.waiting)).1 }
+    ensures sound { specs.SkipSound limits.now h.new }
+{
+    let mut acts = Vec::new();
+    if h.waiting.is_empty() { return acts; }
+    let waiting = std::mem::take(&mut h.waiting);
+    let (entries, answers_len, flight) = pick_cut(limits, &h.slots, h.turn, waiting, hold, mind, feed);
+    apply_slots_flight(&mut h.slots, &flight);
+    h.flight = flight;
+    if h.flight.is_empty() { return acts; }
+    let mut words = Vec::new();
+    words.push(0);
+    words.push(0);
+    words.push(answers_len as u32);
+    words.extend_from_slice(&entries);
+    acts.push(Act::Say(Either::Left(0), pack_four(&words)));
+    acts
+}
+
+#[total]
+fn take_letter<level l, P: Picker<l>, F: Score<l, Portion>>(limits: &Limits, h: &mut SkipHands, mind: &mut P, feed: &mut F, letter: &[u64]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.SkipSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.take_letter_skip limits.now (specs.chosen_cut (P-Picker.meaning mind.old) (F-Score.meaning feed.old) specs.Free) letter.now h.old }
+    ensures thought { P-Picker.meaning mind.new ≡ (specs.remembered (P-Picker.meaning mind.old) (F-Score.meaning feed.old) specs.Free (specs.case_letter limits.now letter.now h.old)).0 }
+    ensures sized { F-Score.meaning feed.new ≡ (specs.remembered (P-Picker.meaning mind.old) (F-Score.meaning feed.old) specs.Free (specs.case_letter limits.now letter.now h.old)).1 }
+    ensures sound { specs.SkipSound limits.now h.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release_skip(limits, h, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some(text) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text, left: letter[1] as usize });
+    if h.flight.is_empty() { start(limits, h, mind, feed, Hold::Free) } else { Vec::new() }
+}
+
+#[total]
+fn land<level l, P: Picker<l>, F: Score<l, Portion>>(limits: &Limits, h: &mut SkipHands, mind: &mut P, feed: &mut F, message: &[u8]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.SkipSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.land_skip limits.now (specs.chosen_cut (P-Picker.meaning mind.old) (F-Score.meaning feed.old) (specs.hold_after h.old.flight (specs.voices limits.now message.now (specs.air_of h.old.flight)))) h.old.flight (specs.voices limits.now message.now (specs.air_of h.old.flight)) h.old }
+    ensures thought { P-Picker.meaning mind.new ≡ (specs.remembered (P-Picker.meaning mind.old) (F-Score.meaning feed.old) (specs.hold_after h.old.flight (specs.voices limits.now message.now (specs.air_of h.old.flight))) (specs.case_land h.old.flight (specs.voices limits.now message.now (specs.air_of h.old.flight)) h.old)).0 }
+    ensures sized { F-Score.meaning feed.new ≡ (specs.remembered (P-Picker.meaning mind.old) (F-Score.meaning feed.old) (specs.hold_after h.old.flight (specs.voices limits.now message.now (specs.air_of h.old.flight))) (specs.case_land h.old.flight (specs.voices limits.now message.now (specs.air_of h.old.flight)) h.old)).1 }
+    ensures sound { specs.SkipSound limits.now h.new }
+{
+    if h.flight.is_empty() { return Vec::new(); }
+    let flight = std::mem::take(&mut h.flight);
+    let words = unpack_four(message);
+    let hold = hold_after(limits, &flight, &words);
+    let short_msg = words.len() < 2;
+    let bad_status = !short_msg && words[1] != 0;
+    let payload = if short_msg { &words[..0] } else { &words[2..] };
+    let (mut acts, mut continuing) = land_flight(limits, &mut h.slots, flight, payload, short_msg, bad_status);
+    continuing.append(&mut h.waiting);
+    h.waiting = continuing;
+    let mut next = start(limits, h, mind, feed, hold);
+    acts.append(&mut next);
+    acts
+}
+
+#[derive(Drop)]
+struct Cutting<P, F> {
+    limits: Limits,
+    hands: SkipHands,
+    mind: P,
+    feed: F,
+    ghost sound: { specs.SkipSound limits hands },
+}
+
+impl<level l, P: Picker<l>, F: Score<l, Portion>> Component<l, Port> for Cutting<P, F>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.cutting_at it.limits it.hands (P-Picker.meaning it.mind) (F-Score.meaning it.feed) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &mut self.hands, &mut self.mind, &mut self.feed, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, &mut self.hands, &mut self.mind, &mut self.feed, &message),
+            Event::Ended(Either::Left(0)) => {
+                self.hands.flight = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+pub fn cutting_open<level l, P: Picker<l> + Drop<l>, F: Score<l, Portion> + Drop<l>>(room: Room, picker: P, feed: F) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usable room }
+    ensures { result-Component.meaning result ≡ specs.cutting room (P-Picker.meaning picker) (F-Score.meaning feed) }
+{
+    let Room { limits, seats, .. } = room;
+    let mut slots = Vec::new();
+    while slots.len() < seats {
+        slots.push(Vec::new());
+    }
+    Cutting {
+        limits,
+        hands: SkipHands { slots, turn: 0, flight: Vec::new(), waiting: Vec::new(), gone: false },
+        mind: picker,
+        feed,
+    }
+}
