@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+workers=${1:?usage: compare WORKERS OUT} out=${2:?usage: compare WORKERS OUT}
+config=$root/configs/qwen3-cpu-metered.json
+port=$(jq -r .port "$config")
+url=http://127.0.0.1:$port
+work=$(mktemp -d)
+server=
+trap '[[ -z $server ]] || kill -INT "$server" 2> /dev/null || true' EXIT
+"$root/callables/build" "$work/lib"
+gcc -std=gnu11 -O2 -I "$root/framework/vendor" -shared -fPIC -o "$work/slow.so" "$root/framework/connect/slow.c"
+sed '/^MENU = /d' "$root/callables/check/toy.py" > "$work/plain.py"
+number='{"form": "number", "state": "same"}'
+sed "s|^MENU = .*|MENU = {\"temperature\": $number, \"top_p\": $number, \"top_k\": $number, \"min_p\": $number, \"seed\": $number}|" "$root/callables/check/toy.py" > "$work/menu.py"
+grep -q top_p "$work/menu.py"
+mask() { sed -E 's/chatcmpl-[0-9]+/chatcmpl-0/g; s/"created":[0-9]+/"created":0/g'; }
+
+start() {
+    rm -rf "$work/image"
+    cp -r "$workers/$1" "$work/image"
+    chmod +x "$work/image/offline.verdict"
+    printf '%s\n%s\ntrusted' "$2" "$3" > "$work/image/callable.conf"
+    : > "$work/ready"
+    "$root/serve" "$work/image" "$config" > "$work/ready" 2> "$work/said" &
+    server=$!
+    for _ in $(seq 300); do grep -q '^ready' "$work/ready" && return; sleep 0.1; done
+    echo "FAIL $1 does not start"; cat "$work/said"; exit 1
+}
+stop() {
+    local code=0
+    kill -INT "$server"
+    wait "$server" || code=$?
+    server=
+    echo "stop $1: exit $code"
+}
+
+all() {
+    local to=$out/$1; mkdir -p "$to"
+    start "$2" "$work/lib/process.so" "{\"command\": [\"python3\", \"$root/callables/process/serve.py\", \"$work/$3.py\"]}"
+    local i=0
+    while read -r line; do
+        jq -rj .body <<< "$line" > "$work/body"
+        curl -s -i --raw --max-time 120 -H 'Content-Type: application/json' -H 'Expect:' --data-binary "@$work/body" "$url/v1/chat/completions" | mask > "$to/$(printf %03d "$i")" || echo "curl fails: $1 $i"
+        i=$((i + 1))
+    done < "$root/requests.jsonl"
+    for path in /v1/models /health /nothing; do curl -s -i --raw --max-time 20 "$url$path" | mask > "$to/get${path//\//-}" || echo "curl fails: $1 $path"; done
+    stop "$1"
+}
+
+code() { head -1 "$1" | cut -d' ' -f2; }
+differ() {
+    local n=0 total=0
+    echo "== $1 against $2"
+    for f in "$out/$1"/*; do
+        local b=${f##*/} name
+        total=$((total + 1))
+        cmp -s "$f" "$out/$2/$b" && continue
+        n=$((n + 1))
+        if [[ $b == get* ]]; then name=$b; else name=$(sed -n "$((10#$b + 1))p" "$root/requests.jsonl" | jq -r .name); fi
+        echo "DIFF $b | $name | $(code "$f") | $(code "$out/$2/$b")"
+        diff <(tr -d '\r' < "$f") <(tr -d '\r' < "$out/$2/$b") | cut -c1-330 | head -6 | sed 's/^/     /' || true
+    done
+    echo "$n of $total differ"
+}
+
+for m in plain menu; do
+    all "$m-welcoming" welcoming "$m"
+    all "$m-conversing" conversing "$m"
+done
+all plain-welcoming-again welcoming plain
+all plain-conversing-again conversing plain
+differ plain-welcoming plain-welcoming-again
+differ plain-conversing plain-conversing-again
+differ plain-welcoming plain-conversing
+differ menu-welcoming menu-conversing
+differ plain-conversing menu-conversing
+
+crowd() {
+    local to=$out/crowd-$1; mkdir -p "$to"
+    start "$1" "$work/slow.so" ''
+    local jobs=()
+    for i in $(seq 40); do
+        curl -s -i --raw --max-time 300 -H 'Expect:' --data-binary "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi $i\"}], \"max_tokens\": $2}" "$url/v1/chat/completions" | mask > "$to/$i" &
+        jobs+=($!)
+    done
+    for j in "${jobs[@]}"; do wait "$j" || echo "curl fails: crowd $1"; done
+    curl -s -i --raw --max-time 60 -H 'Expect:' --data-binary '{"messages": [{"role": "user", "content": "After"}], "max_tokens": 2}' "$url/v1/chat/completions" | mask > "$to/after"
+    stop "crowd $1"
+    echo "== crowd $1"
+    for i in "$to"/*; do code "$i"; done | sort | uniq -c
+    for i in "$to"/*; do [[ $(code "$i") == 200 ]] || { md5sum < "$i"; }; done | sort | uniq -c
+    for i in "$to"/*; do if [[ $(code "$i") != 200 ]]; then cat "$i"; echo; break; fi; done
+}
+for w in welcoming conversing; do crowd "$w" 256; crowd "$w-waiting" 256; crowd "$w-deadline" 256; done
+same=0 other=0
+for w in welcoming-waiting welcoming-deadline conversing conversing-waiting conversing-deadline; do
+    for f in "$out/crowd-$w"/*; do
+        [[ $(code "$f") == 200 ]] || continue
+        if cmp -s "$f" "$out/crowd-welcoming/${f##*/}"; then same=$((same + 1)); else other=$((other + 1)); echo "DIFF crowd $w ${f##*/}"; fi
+    done
+done
+echo "crowd: $same whole replies as without a gate from welcoming, $other others"
