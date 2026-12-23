@@ -1,0 +1,23 @@
+# playing
+
+A front that serves any kind of request. What a kind of request has to supply is a [`Play`](specs/Play.antt):
+
+* `hear` reads what a client has sent so far. It waits for more, ends with an answer, or asks the back a question and keeps a line for the reply.
+* `next` gives the line one token. The reply goes on or ends, and either way there may be bytes for the client.
+* `lost` gives the last words if the back can't go on.
+
+[`Realized`](specs/Realized.antt) says when a play keeps a [`Side`](../rules). It speaks only of one reply and its rule, not of histories, other clients or letters. [`plays_right`](specs/Performing.antt) then proves the whole front right: what each client is told, and that each one is answered.
+
+[`Post`](specs/Post.antt) says how a question is written to the back. The front is proved for every `Post`.
+
+## The program
+
+A program for a play implements the trait [`Plays`](src/lib.rt). `L` is what the program keeps for a reply. `view` says which line of the play that stands for, so a decoder or a cache can live in it unseen.
+
+```
+pub fn perform<level l, L: Drop, P: Plays<l, L>>(play: &mut P, hall: &mut Hall<L>, event: Event<Port>) -> Vec<Act<Port>>
+```
+
+It does what the component `performs` does, for every play. `hear` may change the play itself, for example to remember a prompt, but not what the play means (`steady`), and lines that are already kept stay sound (`kept`).
+
+A play with a program of its own becomes a component in its own package: a struct that holds the play and the `Hall`, with `Hall_sound` as its ghost. `perform` is then its step.
