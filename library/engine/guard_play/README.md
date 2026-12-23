@@ -23,6 +23,8 @@ The program holds everything itself: the clients, the callable and the model, wh
 
 Each load is here because of a fault that had been proved, merged and not noticed.
 
+A load that finds nothing says nothing by itself. When you change a load or a bound, play a back with the fault beside the sound one. Only if that one is flagged in the same run does the silence about the other mean something.
+
 ### The same question from three clients
 
 More questions than sequences, each asked three times a few rounds apart. After its reply each client asks a second question in the same way.
@@ -39,9 +41,17 @@ One sequence and one long reply with many repetitions, each broken off after a w
 * **The yardstick isn't the least possible.** A guesser that is content with a shorter match can do better.
 * **A back that doesn't guess is flagged here.** The sentence is true for it, too. So compare a selection with the same selection before a change, and look only at what is newly flagged.
 
+### Calls that fail
+
+More questions than sequences, all with the same opening, as chats share a system prompt. The load is played twice. Once a single entry of a call fails now and then, and once a whole call does. What a sequence holds after its entry failed is unknown until it is written anew, so an entry that goes on from it fails, too.
+
+* **The fault:** before a sequence belonged to its question, a failure left the sequence of a reply in [`running_ahead`](../running_ahead) empty, and anyone could take it. `running_ahead` asks a question again after a failure if it was allowed to start from a running sequence. Such a reply had lost its place and could then stand still for a very long time. That happened to replies whose own entry had failed, by itself or because it went on from a failed sequence. Replies that no failure touched went on.
+* **What is counted:** how long a writing reply sits out, as in the first load. When its own entry fails, its count starts anew, so a long wait after that shows as well. Such a reply may break off. One that breaks off without a failure of its own is an error.
+* **The bound:** 20 calls in a row again, but here it is the price of one failure. A failed call can hit at most 15 others. If each of them has its text read again in a call of its own, that is 15 calls. One more was out when the failure arrived, and a reply may wait two for its own guess. The failures are so far apart that two of them don't add up.
+
 ## The output
 
-The first line is one number, lower is better. It adds up the rounds of both loads, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off, and a very large one if the game wasn't over in time. Then comes one sentence for each load.
+The first line is one number, lower is better. It adds up the rounds of all loads, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then comes one sentence for each load.
 
 The number only serves to compare two backs on the same input. It says nothing about seconds.
 
@@ -55,4 +65,5 @@ The number only serves to compare two backs on the same input. It says nothing a
 * **Speed.** The rounds follow a simple rule and not a card. A call for many questions takes as long as one for few that reads the same number of tokens.
 * **The front, the connector and threads.** Only the back is played.
 * **More than one callable,** and settings such as a temperature.
+* **A callable that puts a whole call off,** and one that dies.
 * **Faults that these loads don't provoke.** That nothing is flagged means only that.
