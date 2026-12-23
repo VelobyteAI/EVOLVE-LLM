@@ -4,7 +4,7 @@ A [`Side`](../rules) for chat: what a client of this server is promised. `Always
 
 ## Settings
 
-The callable declares what it understands. A `Menu` lists the settings: the JSON name in quotes, and whether a value has to be a number, a text, one of a fixed list of names, or anything. It also has the most words the settings of one request may take, and a base for seeds.
+The callable declares what it understands. A `Menu` lists the settings: the JSON name in quotes, and whether a value has to be a number, a text, one of a fixed list of names, or anything. Each setting also has a `state`, which says what it does to computed text: `Same` changes nothing, `Compared` changes it and the callable compares, and `Apart` means that texts under different values must never be continued from one another. [`Mingles menu`](specs/Wishes.antt) says that no setting is `Apart`. Nothing in this promise depends on it. It also has the most words the settings of one request may take, and a base for seeds.
 
 A request's settings reach the callable as words. For each setting that is given, in the order of the menu:
 
@@ -68,6 +68,6 @@ fn read(&mut self, id: u64, raw: &[u8]) -> Meant
 
 `Means` says that it does what the reader says. `Waits` carries the number of bytes before which asking again is useless.
 
-Today's reader is `chat_reader dialect book menu`, described above. It gives no notes. `chat_reader_open` is its program, and `chat_reader_with` takes any [`Prompting`](../talk/src/prompting.rt) as well, such as a memory of earlier prompts. That one also has to name a type `Kept` ([`Remembering`](src/reading.rt)), any at all.
+Today's reader is `chat_reader dialect book menu`, described above. It gives no notes. `chat_reader_open` is its program, and `chat_reader_with` takes any [`Prompting`](../talk/src/prompting.rt) as well, such as a memory of earlier prompts. That one also has to name a type `Kept` ([`Remembering`](src/reading.rt)), any at all. [`recollection`](../recollection) has such a memory as a reader that EVOLVE can choose: `recalling dialect book menu pieces` is equal to today's.
 
 A reader with a prompt of its own can use [`sized`](src/hearing.rt). It takes the prompt as tokens, and settles the budget and the error for a prompt that doesn't fit.

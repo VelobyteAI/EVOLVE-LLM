@@ -120,3 +120,9 @@ To use a part that is proved equal to another one, choose the engine with the ot
 ```
 
 `SITE` is the place of `front` in the engine. `offers` lists the places where a part can be exchanged.
+
+In an engine for `conversing`, the reader is exchanged instead, and `SITE` is the place of `conversing.chat_reader`:
+
+```
+(rewrite SITE recollection.chat_recalls 0 forth (pieces 256))
+```
