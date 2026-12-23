@@ -47,4 +47,23 @@ For [`welcoming`](../../../framework/first/welcoming), with one decoding port:
   (bind engine (joint.together serving.Client serving.Handle packing.Channel (welcome.welcome book (front.front dialect)) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (ranked.ranked (narrowed.narrowed (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 512 64)) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
 ```
 
-Both were assembled on 2026-12-23. Neither has run with a second port or a store.
+Around a back that guesses, the log has to spell out the steps between, and [`now_plain`](../now_plain) supplies one of them. With `guessing`:
+
+```
+(log
+  (state (contract.Told dialect (prefilling.lacking ground)))
+  (state (narrowed.Plain (prefilling.lacking ground)))
+  (state (guessing.Alone (prefilling.lacking ground)))
+  (state (advising.Places (guessing.places (prefilling.lacking ground))))
+  (state (advising.Advises (ranking.ranking (guessing.places (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 512 64)))
+  (state (drafting.Guesses (last_match.last_match 3 4096)))
+  (state (drafting.Counts (fixed_count.fixed_count 4 1)))
+  (state (contract.Always_backs dialect (prefilling.lacking ground) (guessing.guessing (prefilling.lacking ground) (ranking.ranking (guessing.places (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 512 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1))))
+  (state (plain.Plain_backs dialect (prefilling.lacking ground) (guessing.guessing (prefilling.lacking ground) (ranking.ranking (guessing.places (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 512 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1))))
+  (state (plain.Plain_backs dialect ground (prefilling.prefilling ground (by_length.by_length 1024 1) (guessing.guessing (prefilling.lacking ground) (ranking.ranking (guessing.places (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 512 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1)))))
+  (bind engine (joint.together serving.Client serving.Handle packing.Channel (welcome.welcome book (front.front dialect)) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (guessing.guessing (prefilling.lacking ground) (ranking.ranking (guessing.places (prefilling.lacking ground)) shortest_prefill.shortest_prefill least_recent.least_recent 512 64) (last_match.last_match 3 4096) (fixed_count.fixed_count 4 1))) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
+```
+
+`cut_guessing` goes the same way, with a `(state (feeding.Feeds …))` for each of its two feeds. But it cuts prompts into pieces, so see [which back](#which-back) first.
+
+All were assembled on 2026-12-23. None has run with a second port or a store.
