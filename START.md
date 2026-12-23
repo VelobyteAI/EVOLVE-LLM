@@ -89,7 +89,7 @@ With more conversations than `capacity`, a returning one is computed again from 
 
 ### Two copies of the model
 
-Make `callable` a list of two objects, each like the one that is there now. To give each its own GPU, begin its `command` with `"env", "CUDA_VISIBLE_DEVICES=0"` and `"env", "CUDA_VISIBLE_DEVICES=1"`. Each copy gets the same engine as the default. We have tried two copies with recorded answers only and an earlier engine, not on two GPUs.
+Make `callable` a list of two objects, each like the one that is there now. To give each its own GPU, begin its `command` with `"env", "CUDA_VISIBLE_DEVICES=0"` and `"env", "CUDA_VISIBLE_DEVICES=1"`. Each copy gets the same back as the default. The front is the one of [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils), so a few answers differ from the default, such as the error for a prompt that is too long. We have tried two copies with recorded answers only and an earlier engine, not on two GPUs.
 
 Build with `PROBLEM=spreading SELECTION=framework/first/spreading-log` before the last line of step 2. Every copy needs `capacity` sequences. If the first is lost, the server stops, and if another is, its requests move. With the default engine, the server refuses two copies at the start with exit 9.
 
