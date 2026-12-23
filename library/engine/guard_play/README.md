@@ -39,9 +39,17 @@ One sequence and one long reply with many repetitions, each broken off after a w
 * **The yardstick isn't the least possible.** A guesser that is content with a shorter match can do better.
 * **A back that doesn't guess is flagged here.** The sentence is true for it, too. So compare a selection with the same selection before a change, and look only at what is newly flagged.
 
+### Calls that fail
+
+More questions than sequences, all with the same opening, as chats share a system prompt. Such a question can start from a sequence that is still being written, and only a question that did so is asked again after a failure. The load is played twice. Once a single entry of a call fails now and then, and once a whole call does. What a sequence holds after its entry failed is unknown until it is written anew, so an entry that goes on from it fails, too.
+
+* **The fault:** before a sequence belonged to its question, a failure left [`running_ahead`](../running_ahead) with empty sequences that anyone could take. Replies then stood still for a very long time, also ones whose own entry hadn't failed.
+* **What is counted:** how long a writing reply sits out, as in the first load. When a reply's own entry has failed, its count starts anew. Such a reply may break off. One that breaks off without it is an error.
+* **The bound:** 20 calls in a row again, but here it is the price of one failure. A failed call can hit at most 15 others. If each of them has its text read again in a call of its own, that is 15 calls. One more was out when the failure arrived, and a reply may wait two for its own guess. The failures are so far apart that two of them don't add up.
+
 ## The output
 
-The first line is one number, lower is better. It adds up the rounds of both loads, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off, and a very large one if the game wasn't over in time. Then comes one sentence for each load.
+The first line is one number, lower is better. It adds up the rounds of all loads, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then comes one sentence for each load.
 
 The number only serves to compare two backs on the same input. It says nothing about seconds.
 
@@ -55,4 +63,5 @@ The number only serves to compare two backs on the same input. It says nothing a
 * **Speed.** The rounds follow a simple rule and not a card. A call for many questions takes as long as one for few that reads the same number of tokens.
 * **The front, the connector and threads.** Only the back is played.
 * **More than one callable,** and settings such as a temperature.
+* **A callable that puts a whole call off,** and one that dies.
 * **Faults that these loads don't provoke.** That nothing is flagged means only that.
