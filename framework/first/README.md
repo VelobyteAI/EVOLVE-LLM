@@ -13,7 +13,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted |
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | The same for [ordinary clients](#an-engine-for-ordinary-clients), and its selection. **The worker is built for this one.** |
 | [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |
-| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin`, `case` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
+| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
 | [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
 
@@ -61,7 +61,7 @@ git submodule update --init evolve
 SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build
 ```
 
-`RATTLE_SDK` is the toolchain, `ASSET_PYTHON` a Python with the Unicode version of the tokenizer and `RUN_RESULTS_DIR` an empty directory for the result. The submodule is the only statement of the EVOLVE version used here. The result has the same files as the present worker's, so `serve` and `measure` run it. `EVOLVE_HOME` keeps what was proved for the next build.
+`RATTLE_SDK` is the toolchain, `ASSET_PYTHON` a Python with the Unicode version of the tokenizer and `RUN_RESULTS_DIR` an empty directory for the result. The submodule is the only statement of the EVOLVE version used here. `serve` and `measure` run the result. `EVOLVE_HOME` keeps what was proved for the next build.
 
 With arguments, `build` passes them to EVOLVE with the same libraries:
 
