@@ -1,0 +1,152 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Guesser;
+use guessed::Question;
+
+#[total]
+fn cap_num(v: usize) -> u64
+    ensures { result ≡ specs.cap_num v }
+    ensures bound { result ≤ 1048576 }
+{
+    if v < 1048576 { v as u64 } else { 1048576 }
+}
+
+#[total]
+fn add_cap(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.add_cap a b }
+    ensures bound { result ≤ 1048576 }
+{
+    let ca = if a < 1048576 { a } else { 1048576 };
+    let cb = if b < 1048576 { b } else { 1048576 };
+    let s = ca + cb;
+    if s < 1048576 { s } else { 1048576 }
+}
+
+#[total]
+fn weight_of(min_rate: u64, probe_w: u64, trial: usize, q: &Question) -> u64
+    requires { (min_rate ≤ 100) × (probe_w ≤ 100) }
+    ensures { result ≡ specs.weight_of min_rate probe_w trial q.now }
+    ensures bound { result ≤ 100 }
+{
+    if q.tried == 0 || q.tried < trial {
+        return probe_w;
+    }
+    let tried = cap_num(q.tried);
+    let right = cap_num(q.right);
+    let r = if right < tried { right } else { tried };
+    let raw = (r * 100) / tried;
+    let rate = if raw <= 100 { raw } else { 100 };
+    if rate < min_rate {
+        0
+    } else if rate == 0 {
+        1
+    } else {
+        rate
+    }
+}
+
+#[total]
+fn sum_weights(min_rate: u64, probe_w: u64, trial: usize, waiting: &[Question], guesses: &[Vec<u32>]) -> u64
+    requires { (min_rate ≤ 100) × (probe_w ≤ 100) }
+    ensures { result ≡ specs.sum_weights min_rate probe_w trial 0 waiting.now guesses.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let mut acc: u64 = 0;
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return acc; }
+        if !left[0].is_empty() {
+            acc = add_cap(acc, weight_of(min_rate, probe_w, trial, &rest[0]));
+        }
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    acc
+}
+
+#[total]
+fn take_prefix(words: &[u32], limit: usize) -> Vec<u32>
+    ensures { result ≡ specs.take_prefix words.now limit }
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    let mut left = limit;
+    while !rest.is_empty() && left > 0 {
+        out.push(rest[0]);
+        rest = &rest[1..];
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn alloc_prop(budget: usize, total_w: u64, min_rate: u64, probe_w: u64, trial: usize, waiting: &[Question], guesses: &[Vec<u32>]) -> Vec<Vec<u32>>
+    requires { (budget ≤ 65535) × (min_rate ≤ 100) × (probe_w ≤ 100) }
+    ensures { result ≡ specs.alloc_prop budget budget total_w min_rate probe_w trial waiting.now guesses.now }
+{
+    let mut out = Vec::new();
+    let mut rem = budget;
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return out; }
+        let g = &left[0];
+        let w = if g.is_empty() { 0 } else { weight_of(min_rate, probe_w, trial, &rest[0]) };
+        if w > 0 && rem > 0 && total_w > 0 {
+            let share = (((budget as u64) * w) / total_w) as usize;
+            let want = if share == 0 { 1 } else { share };
+            let cap_g = if want <= g.len() { want } else { g.len() };
+            let take = if cap_g <= rem { cap_g } else { rem };
+            rem -= take;
+            out.push(take_prefix(g, take));
+        } else {
+            out.push(Vec::new());
+        }
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct GainTrimmed<G> {
+    budget: usize,
+    min_rate: u64,
+    probe_w: u64,
+    trial: usize,
+    guesser: G,
+    ghost small: { specs.TokenBudget budget × specs.MinRatePct min_rate × specs.ProbeWeight probe_w × specs.Trial trial },
+}
+
+impl<level l, G: Guesser<l>> Guesser<l> for GainTrimmed<G>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.gain_trimmed it.budget it.min_rate it.probe_w it.trial (G-Guesser.meaning it.guesser) };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let guesses = self.guesser.guess(slots, waiting, most);
+        let tw = sum_weights(self.min_rate, self.probe_w, self.trial, waiting, &guesses);
+        alloc_prop(self.budget, tw, self.min_rate, self.probe_w, self.trial, waiting, &guesses)
+    }
+}
+
+#[total]
+pub fn gain_trimmed_open<level l, G: Guesser<l> + Drop<l>>(b: u64, mr: u64, pw: u64, tr: u64, guesser: G) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.TokenBudget b × specs.MinRatePct mr × specs.ProbeWeight pw × specs.Trial tr }
+    ensures { result-Guesser.meaning result ≡ specs.gain_trimmed b mr pw tr (G-Guesser.meaning guesser) }
+{
+    GainTrimmed {
+        budget: b as usize,
+        min_rate: mr,
+        probe_w: pw,
+        trial: tr as usize,
+        guesser,
+    }
+}
