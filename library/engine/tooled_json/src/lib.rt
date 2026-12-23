@@ -5,6 +5,8 @@ use json_level::{Level, level};
 use json_value::{Refusal, tojson};
 use tooled::{Call, Message, Speaker};
 
+ghost { from native.List use drop, length };
+
 #[derive(Drop)]
 pub enum Which {
     Messages,
@@ -47,7 +49,7 @@ fn expected(place: Place, name: &[u8]) -> bool
         Place::Call => name == b"id" || name == b"type" || name == b"function",
         Place::Function => name == b"name" || name == b"arguments",
         Place::Asking => name == b"role" || name == b"content",
-        Place::Answering => name == b"role" || name == b"content" || name == b"reasoning_content" || name == b"tool_calls",
+        Place::Answering => name == b"role" || name == b"content" || name == b"reasoning" || name == b"reasoning_content" || name == b"tool_calls",
         Place::Tool => name == b"role" || name == b"content" || name == b"tool_call_id" || name == b"name",
     }
 }
@@ -63,7 +65,7 @@ fn many(text: &[u8], room: u8, most: u16) -> Option<Vec<Vec<u8>>>
 }
 
 #[total]
-fn named(text: &[u8], room: u8, most: u16) -> Option<Vec<(Vec<u8>, Vec<u8>)>>
+fn named(text: &[u8], room: u8, most: u16) -> Option<Vec<(String, Vec<u8>)>>
     ensures { result ≡ specs.as_named (specs.look most room text.now) }
 {
     match level(text, room, most) {
@@ -77,7 +79,7 @@ fn words(text: &[u8], room: u8, most: u16) -> Option<String>
     ensures { result ≡ specs.as_words (specs.look most room text.now) }
 {
     match level(text, room, most) {
-        Ok(Level::Text(all)) => String::from_utf8(all).ok(),
+        Ok(Level::Text(all)) => Some(all),
         _ => None,
     }
 }
@@ -99,38 +101,69 @@ fn nothing(text: &[u8], room: u8, most: u16) -> bool
     match level(text, room, most) {
         Ok(Level::Items(all)) => all.is_empty(),
         Ok(Level::Fields(all)) => all.is_empty(),
-        Ok(Level::Text(all)) => all.is_empty(),
+        Ok(Level::Text(all)) => all.as_bytes().is_empty(),
         Ok(Level::Plain(all)) => all.as_slice() == b"null" || all.as_slice() == b"false" || all.as_slice() == b"0" || all.as_slice() == b"0.0",
         Err(_) => false,
     }
 }
 
 #[total]
-fn find<'a>(name: &[u8], fields: &'a [(Vec<u8>, Vec<u8>)]) -> Option<&'a [u8]>
+fn number(text: &[u8], room: u8, most: u16) -> bool
+    ensures { result ≡ specs.is_number (specs.look most room text.now) }
+{
+    match level(text, room, most) {
+        Ok(Level::Plain(all)) => starting_number(&all),
+        _ => false,
+    }
+}
+
+#[total]
+fn starting_number(text: &[u8]) -> bool
+    ensures { result ≡ specs.starts_number text.now }
+{
+    !text.is_empty() && (text[0] == b'-' || (text[0] >= b'0' && text[0] <= b'9'))
+}
+
+#[total]
+fn counted(place: Place, name: &[u8]) -> bool
+    ensures { result ≡ specs.counted place name.now }
+{
+    matches!(place, Place::Call) && name == b"index"
+}
+
+#[total]
+fn allowed(place: Place, name: &[u8], text: &[u8], room: u8, most: u16) -> bool
+    ensures { result ≡ specs.allowed (specs.look most room) place name.now text.now }
+{
+    expected(place, name) || (counted(place, name) && number(text, room, most)) || nothing(text, room, most)
+}
+
+#[total]
+fn find<'a>(name: &[u8], fields: &'a [(String, Vec<u8>)]) -> Option<&'a [u8]>
     ensures { elim result [ | Some r ↦ specs.find name.now fields.now ≡ Some r.now | None ↦ specs.find name.now fields.now ≡ None ] }
 {
     let mut rest = fields;
     while !rest.is_empty() {
-        if rest[0].0.as_slice() == name { return Some(rest[0].1.as_slice()); }
+        if rest[0].0.as_bytes() == name { return Some(rest[0].1.as_slice()); }
         rest = &rest[1..];
     }
     None
 }
 
 #[total]
-fn clean(place: Place, fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> bool
+fn clean(place: Place, fields: &[(String, Vec<u8>)], room: u8, most: u16) -> bool
     ensures { result ≡ specs.clean (specs.look most room) place fields.now }
 {
     let mut rest = fields;
     while !rest.is_empty() {
-        if !expected(place, &rest[0].0) && !nothing(&rest[0].1, room, most) { return false; }
+        if !allowed(place, rest[0].0.as_bytes(), &rest[0].1, room, most) { return false; }
         rest = &rest[1..];
     }
     true
 }
 
 #[total]
-fn required(name: &[u8], fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> Option<String>
+fn required(name: &[u8], fields: &[(String, Vec<u8>)], room: u8, most: u16) -> Option<String>
     ensures { result ≡ specs.required (specs.look most room) name.now fields.now }
 {
     match find(name, fields) {
@@ -140,7 +173,7 @@ fn required(name: &[u8], fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> 
 }
 
 #[total]
-fn optional(name: &[u8], fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> Option<Option<String>>
+fn optional(name: &[u8], fields: &[(String, Vec<u8>)], room: u8, most: u16) -> Option<Option<String>>
     ensures { result ≡ specs.optional (specs.look most room) name.now fields.now }
 {
     let Some(text) = find(name, fields) else { return Some(None); };
@@ -177,7 +210,7 @@ fn parts(all: &[Vec<u8>], room: u8, most: u16) -> Option<String>
 }
 
 #[total]
-fn content(silent: bool, fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> Option<String>
+fn content(silent: bool, fields: &[(String, Vec<u8>)], room: u8, most: u16) -> Option<String>
     ensures { result ≡ specs.content (specs.look most room) silent fields.now }
 {
     let Some(text) = find(b"content", fields) else { return if silent { Some(String::new()) } else { None }; };
@@ -187,10 +220,154 @@ fn content(silent: bool, fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> 
 }
 
 #[total]
+fn begins(b: u8, text: &[u8]) -> bool
+    ensures { result ≡ specs.begins b text.now }
+{
+    !text.is_empty() && text[0] == b
+}
+
+#[total]
+fn beyond(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ drop n text.now }
+{
+    if n < text.len() { &text[n..] } else { &[] }
+}
+
+#[total]
+fn figure(b: u8) -> bool
+    ensures { result ≡ specs.figure b }
+{
+    b >= b'0' && b <= b'9'
+}
+
+#[total]
+fn numeric(b: u8) -> bool
+    ensures { result ≡ specs.numeric b }
+{
+    figure(b) || b == b'-' || b == b'+' || b == b'.' || b == b'e' || b == b'E'
+}
+
+#[total]
+fn figures(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.figures text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if !figure(rest[0]) { return rest; }
+        rest = &rest[1..];
+    }
+    rest
+}
+
+#[total]
+fn some_figures(text: &[u8]) -> Option<&[u8]>
+    ensures { elim result [ | Some r ↦ specs.some_figures text.now ≡ Some r.now | None ↦ specs.some_figures text.now ≡ None ] }
+{
+    if text.is_empty() || !figure(text[0]) { return None; }
+    Some(figures(&text[1..]))
+}
+
+#[total]
+fn numeral(text: &[u8]) -> bool
+    ensures { result ≡ specs.numeral text.now }
+{
+    let text = if begins(b'-', text) { beyond(text, 1) } else { text };
+    let rest = if begins(b'0', text) { beyond(text, 1) } else {
+        match some_figures(text) {
+            Some(rest) => rest,
+            None => return false,
+        }
+    };
+    let rest = if begins(b'.', rest) {
+        match some_figures(beyond(rest, 1)) {
+            Some(rest) => rest,
+            None => return false,
+        }
+    } else { rest };
+    if !begins(b'e', rest) && !begins(b'E', rest) { return rest.is_empty(); }
+    let rest = beyond(rest, 1);
+    let rest = if begins(b'+', rest) || begins(b'-', rest) { beyond(rest, 1) } else { rest };
+    match some_figures(rest) {
+        Some(rest) => rest.is_empty(),
+        None => false,
+    }
+}
+
+#[total]
+fn run(text: &[u8]) -> usize
+    ensures { result ≡ specs.run text.now }
+    ensures short { result ≤ length text.now }
+{
+    let mut n = 0usize;
+    let mut rest = text;
+    while !rest.is_empty() {
+        if !numeric(rest[0]) { return n; }
+        n += 1;
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
+fn zeroed(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.zeroed text.now }
+{
+    let mut fuel = text.len();
+    let mut inside = false;
+    let mut out = Vec::new();
+    let mut rest = text;
+    while fuel > 0 {
+        fuel -= 1;
+        if rest.is_empty() { return out; }
+        let b = rest[0];
+        if inside {
+            out.push(b);
+            rest = &rest[1..];
+            if b == b'"' {
+                inside = false;
+            } else if b == b'\\' && !rest.is_empty() {
+                out.push(rest[0]);
+                rest = &rest[1..];
+            }
+        } else if figure(b) || b == b'-' {
+            let n = run(rest);
+            if numeral(&rest[..n]) { out.push(b'0'); } else { out.extend_from_bytes(&rest[..n]); }
+            rest = &rest[n..];
+        } else {
+            out.push(b);
+            rest = &rest[1..];
+            if b == b'"' { inside = true; }
+        }
+    }
+    out
+}
+
+#[total]
 fn object(text: &[u8], room: u8, most: u16) -> bool
     ensures { result ≡ specs.object most room text.now }
 {
-    matches!(level(text, room, most), Ok(Level::Fields(_)))
+    matches!(level(&zeroed(text), room, most), Ok(Level::Fields(_)))
+}
+
+#[total]
+fn filled(arguments: Option<String>) -> String
+    ensures { result ≡ specs.filled arguments }
+{
+    if let Some(all) = arguments {
+        if !all.as_bytes().is_empty() { return all; }
+    }
+    let mut out = String::new();
+    out.push_str("{}");
+    out
+}
+
+#[total]
+fn agreed(one: Option<String>, two: Option<String>) -> Option<Option<String>>
+    ensures { result ≡ specs.agreed one two }
+{
+    let Some(one) = one else { return Some(two); };
+    let Some(two) = two else { return Some(Some(one)); };
+    if one.as_bytes() == two.as_bytes() { Some(Some(one)) } else { None }
 }
 
 #[total]
@@ -208,13 +385,14 @@ fn call(text: &[u8], room: u8, most: u16) -> Result<Call, Fault>
     let Some(function) = named(inner, room, most) else { return Err(Fault::Calls); };
     if !clean(Place::Function, &function, room, most) { return Err(Fault::Calls); }
     let Some(name) = required(b"name", &function, room, most) else { return Err(Fault::Calls); };
-    let Some(arguments) = required(b"arguments", &function, room, most) else { return Err(Fault::Calls); };
+    let Some(arguments) = optional(b"arguments", &function, room, most) else { return Err(Fault::Calls); };
+    let arguments = filled(arguments);
     if !object(arguments.as_bytes(), room, most) { return Err(Fault::Arguments); }
     Ok(Call { id, name, arguments })
 }
 
 #[total]
-fn calls(fields: &[(Vec<u8>, Vec<u8>)], room: u8, most: u16) -> Result<Vec<Call>, Fault>
+fn calls(fields: &[(String, Vec<u8>)], room: u8, most: u16) -> Result<Vec<Call>, Fault>
     ensures { result ≡ specs.calls (specs.look most room) (specs.object most room) fields.now }
 {
     let Some(text) = find(b"tool_calls", fields) else { return Ok(Vec::new()); };
@@ -254,7 +432,9 @@ fn message(text: &[u8], room: u8, most: u16) -> Result<Message, Fault>
     let answering = matches!(place, Place::Answering);
     let Some(text) = content(answering, &fields, room, most) else { return Err(Fault::Content); };
     if answering {
-        let Some(reasoning) = optional(b"reasoning_content", &fields, room, most) else { return Err(Fault::Messages); };
+        let Some(one) = optional(b"reasoning", &fields, room, most) else { return Err(Fault::Messages); };
+        let Some(two) = optional(b"reasoning_content", &fields, room, most) else { return Err(Fault::Messages); };
+        let Some(reasoning) = agreed(one, two) else { return Err(Fault::Messages); };
         return match calls(&fields, room, most) {
             Ok(calls) => Ok(Message { speaker, text, reasoning, calls, answers: None }),
             Err(fault) => Err(fault),

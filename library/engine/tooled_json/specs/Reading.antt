@@ -1,13 +1,14 @@
 from Prim.Native.Nat use ℕ
 from Rattle.core.specs.Traits.Cmp use list_eq
 from Rattle.strings.specs.Decode use Bytes
+from Rattle.tooled_json.specs.Numbers use starts_number
 from Rattle.tooled_json.specs.Shape use Node
 from Rattle.tooled_json.specs.Shape.Node use items, members, plain, words
 from Rattle.tooled_json.types use Fault, Place
 from Rattle.tooled.types use Call, Message, Speaker
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb
-from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from text.TextBytes use bytes
@@ -20,7 +21,7 @@ expected Place.Part name = same name (bytes "type") || same name (bytes "text")
 expected Place.Call name = same name (bytes "id") || same name (bytes "type") || same name (bytes "function")
 expected Place.Function name = same name (bytes "name") || same name (bytes "arguments")
 expected Place.Asking name = same name (bytes "role") || same name (bytes "content")
-expected Place.Answering name = same name (bytes "role") || same name (bytes "content") || same name (bytes "reasoning_content") || same name (bytes "tool_calls")
+expected Place.Answering name = same name (bytes "role") || same name (bytes "content") || same name (bytes "reasoning") || same name (bytes "reasoning_content") || same name (bytes "tool_calls")
 expected Place.Tool name = same name (bytes "role") || same name (bytes "content") || same name (bytes "tool_call_id") || same name (bytes "name")
 
 abbrev pub speaker : Bytes → Option (Speaker × Place)
@@ -72,13 +73,40 @@ nothing (members all) = empty all
 nothing (words s) = empty s
 nothing (plain n) = same n (bytes "null") || same n (bytes "false") || same n (bytes "0") || same n (bytes "0.0")
 
+abbrev pub is_number : {A : Type 0} → Node A → Bool
+is_number (items _) = false
+is_number (members _) = false
+is_number (words _) = false
+is_number (plain n) = starts_number n
+
+abbrev pub counted : Place → Bytes → Bool
+counted Place.Call name = same name (bytes "index")
+counted Place.Part _ = false
+counted Place.Function _ = false
+counted Place.Asking _ = false
+counted Place.Answering _ = false
+counted Place.Tool _ = false
+
+abbrev pub allowed : {A : Type 0} → (A → Node A) → Place → Bytes → A → Bool
+allowed look place name a = expected place name || (counted place name && is_number (look a)) || nothing (look a)
+
+abbrev pub filled : Option Bytes → Bytes
+filled none = bytes "{}"
+filled (some []) = bytes "{}"
+filled (some (b ∷ rest)) = b ∷ rest
+
+abbrev pub agreed : Option Bytes → Option Bytes → Option (Option Bytes)
+agreed none two = some two
+agreed (some one) none = some (some one)
+agreed (some one) (some two) = cond (same one two) (some (some one)) none
+
 abbrev pub find : {A : Type 0} → Bytes → List (Bytes × A) → Option A
 find _ [] = none
 find name (f ∷ rest) = cond (same f.0 name) (some f.1) (find name rest)
 
 abbrev pub clean : {A : Type 0} → (A → Node A) → Place → List (Bytes × A) → Bool
 clean _ _ [] = true
-clean look place (f ∷ rest) = cond (expected place f.0 || nothing (look f.1)) (clean look place rest) false
+clean look place (f ∷ rest) = cond (allowed look place f.0 f.1) (clean look place rest) false
 
 abbrev pub required : {A : Type 0} → (A → Node A) → Bytes → List (Bytes × A) → Option Bytes
 required look name fields = or_else none (find name fields) (λ a. as_words (look a))
@@ -120,8 +148,8 @@ mod _ {A : Type 0} (look : A → Node A) (fine : Bytes → Bool) where
   abbrev pub function : Option Bytes → List (Bytes × A) → Result Call Fault
   function id fields = cond (clean look Place.Function fields)
       (or_else (Err Fault.Calls) (required look (bytes "name") fields) (λ name.
-       or_else (Err Fault.Calls) (required look (bytes "arguments") fields) (λ arguments.
-          cond (fine arguments) (Ok (record { id = id; name = name; arguments = arguments })) (Err Fault.Arguments))))
+       or_else (Err Fault.Calls) (optional look (bytes "arguments") fields) (λ arguments.
+          cond (fine (filled arguments)) (Ok (record { id = id; name = name; arguments = filled arguments })) (Err Fault.Arguments))))
       (Err Fault.Calls)
 
   abbrev pub call : A → Result Call Fault
@@ -145,8 +173,10 @@ mod _ {A : Type 0} (look : A → Node A) (fine : Bytes → Bool) where
 
   abbrev pub finish : Speaker → Place → Bytes → List (Bytes × A) → Result Message Fault
   finish who Place.Answering text fields =
-      or_else (Err Fault.Messages) (optional look (bytes "reasoning_content") fields) (λ reasoning.
-          and_then (calls fields) (λ all. Ok (record { speaker = who; text = text; reasoning = reasoning; calls = all; answers = none })))
+      or_else (Err Fault.Messages) (optional look (bytes "reasoning") fields) (λ one.
+      or_else (Err Fault.Messages) (optional look (bytes "reasoning_content") fields) (λ two.
+      or_else (Err Fault.Messages) (agreed one two) (λ reasoning.
+          and_then (calls fields) (λ all. Ok (record { speaker = who; text = text; reasoning = reasoning; calls = all; answers = none })))))
   finish who Place.Tool text fields =
       or_else (Err Fault.Messages) (optional look (bytes "tool_call_id") fields) (λ answers.
           Ok (record { speaker = who; text = text; reasoning = none; calls = []; answers = answers }))

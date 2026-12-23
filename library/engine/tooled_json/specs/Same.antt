@@ -1,12 +1,12 @@
 from Prim.Native.Nat use ℕ
 from Rattle.strings.specs.Decode use Bytes
-from Rattle.tooled_json.specs.Reading use all_tools, and_then, answering, as_many, as_named, as_words, body, call, calls, clean, content, each_call, each_message, empty, expected, find, finish, function, given, is_function, is_null, message, messages, nothing, optional, or_else, part, parts, required, same, silence, some_words, speaker, spoken, tool, tools
+from Rattle.tooled_json.specs.Reading use agreed, all_tools, allowed, and_then, answering, as_many, as_named, as_words, body, call, calls, clean, content, counted, each_call, each_message, empty, expected, filled, find, finish, function, given, is_function, is_null, is_number, message, messages, nothing, optional, or_else, part, parts, required, same, silence, some_words, speaker, spoken, tool, tools
 from Rattle.tooled_json.specs.Shape use Node
 from Rattle.tooled_json.specs.Shape.Node use items, members, plain, words
 from Rattle.tooled_json.types use Fault, Place
 from Rattle.tooled.types use Call, Message, Speaker
 from RattleGenerated.Prelude use Err, Ok, Result
-from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, ◌∙◌, ◌≡◌
@@ -107,6 +107,12 @@ mod _ {A B : Type 0} (f : A → B) (G : A → Type 0) (one : A → Node A) (two 
   nothing_node (words _) = refl
   nothing_node (plain _) = refl
 
+  number_node : (n : Node A) → is_number (over_node f n) ≡ is_number n
+  number_node (items _) = refl
+  number_node (members _) = refl
+  number_node (words _) = refl
+  number_node (plain _) = refl
+
   many_kids : (n : Node A) → Kids G n → Held (Each G) (as_many n)
   many_kids (items _) good = good
   many_kids (members _) _ = tt
@@ -140,6 +146,11 @@ mod _ {A B : Type 0} (f : A → B) (G : A → Type 0) (one : A → Node A) (two 
   nothing_same : (a : A) → G a → nothing (two (f a)) ≡ nothing (one a)
   nothing_same a good = ap nothing (agree a good) ∙ nothing_node (one a)
 
+  allowed_same : (place : Place) (name : Bytes) (a : A) → G a → allowed two place name (f a) ≡ allowed one place name a
+  allowed_same place name a good =
+      ap (λ b. expected place name || (counted place name && b) || nothing (two (f a))) (ap is_number (agree a good) ∙ number_node (one a))
+          ∙ ap (λ b. expected place name || (counted place name && is_number (one a)) || b) (nothing_same a good)
+
   over_cond : (c : Bool) (a : A) (o : Option A) → cond c (some (f a)) (over f o) ≡ over f (cond c (some a) o)
   over_cond true _ _ = refl
   over_cond false _ _ = refl
@@ -165,9 +176,9 @@ mod _ {A B : Type 0} (f : A → B) (G : A → Type 0) (one : A → Node A) (two 
   clean_same : (place : Place) (fields : List (Bytes × A)) → Fields G fields → clean two place (over_fields f fields) ≡ clean one place fields
   clean_same _ [] _ = refl
   clean_same place (one_field ∷ rest) good =
-      guarded (expected place one_field.0 || nothing (two (f one_field.1))) (expected place one_field.0 || nothing (one one_field.1))
+      guarded (allowed two place one_field.0 (f one_field.1)) (allowed one place one_field.0 one_field.1)
           (clean two place (over_fields f rest)) (clean one place rest) false
-          (ap (λ b. expected place one_field.0 || b) (nothing_same one_field.1 good.0)) (clean_same place rest good.1)
+          (allowed_same place one_field.0 one_field.1 good.0) (clean_same place rest good.1)
 
   required_same : (name : Bytes) (fields : List (Bytes × A)) → Fields G fields → required two name (over_fields f fields) ≡ required one name fields
   required_same name fields good = by_find none name fields good (λ b. as_words (two b)) (λ a. as_words (one a)) words_same
@@ -267,9 +278,9 @@ mod _ {A B : Type 0} (f : A → B) (G : A → Type 0) (one : A → Node A) (two 
     function_same id fields good =
         guarded _ _ _ _ (Err Fault.Calls) (clean_same Place.Function fields good)
             (by_required (Err Fault.Calls) (bytes "name") fields good _ _
-                (λ name. by_required (Err Fault.Calls) (bytes "arguments") fields good
-                    (λ arguments. cond (fine arguments) (Ok (record { id = id; name = name; arguments = arguments })) (Err Fault.Arguments))
-                    (λ arguments. cond (fine arguments) (Ok (record { id = id; name = name; arguments = arguments })) (Err Fault.Arguments))
+                (λ name. by_optional (Err Fault.Calls) (bytes "arguments") fields good
+                    (λ arguments. cond (fine (filled arguments)) (Ok (record { id = id; name = name; arguments = filled arguments })) (Err Fault.Arguments))
+                    (λ arguments. cond (fine (filled arguments)) (Ok (record { id = id; name = name; arguments = filled arguments })) (Err Fault.Arguments))
                     (λ _. refl)))
 
     call_same : (a : A) → G a → call two fine (f a) ≡ call one fine a
@@ -300,8 +311,10 @@ mod _ {A B : Type 0} (f : A → B) (G : A → Type 0) (one : A → Node A) (two 
     finish_same : (who : Speaker) (place : Place) (text : Bytes) (fields : List (Bytes × A)) → Fields G fields →
         finish two fine who place text (over_fields f fields) ≡ finish one fine who place text fields
     finish_same who Place.Answering text fields good =
-        by_optional (Err Fault.Messages) (bytes "reasoning_content") fields good _ _
-            (λ reasoning. ap (λ r. and_then r (λ all. Ok (record { speaker = who; text = text; reasoning = reasoning; calls = all; answers = none }))) (calls_same fields good))
+        by_optional (Err Fault.Messages) (bytes "reasoning") fields good _ _
+            (λ first. by_optional (Err Fault.Messages) (bytes "reasoning_content") fields good _ _
+                (λ second. inner (Err Fault.Messages) (agreed first second) _ _
+                    (λ reasoning. ap (λ r. and_then r (λ all. Ok (record { speaker = who; text = text; reasoning = reasoning; calls = all; answers = none }))) (calls_same fields good))))
     finish_same who Place.Tool text fields good =
         by_optional (Err Fault.Messages) (bytes "tool_call_id") fields good
             (λ answers. Ok (record { speaker = who; text = text; reasoning = none; calls = []; answers = answers }))
