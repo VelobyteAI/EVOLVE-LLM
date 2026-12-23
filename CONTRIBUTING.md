@@ -40,6 +40,8 @@ The replies have to have the same digest as those of the present selection.
 
 ## Authority
 
-All changes to EVOLVE-LLM currently require human review, including additive proposals. EVOLVE’s admission reply describes the checked contribution. It conveys no review exception or deployment permission here. The framework, caller law, existing library meanings, pins, foreign assumptions, review policy, build logic and verification environment are protected. No machine-only admission is enabled. Do not evaluate untrusted submissions with the research compiler on a shared host.
+EVOLVE merges a pull request by itself if it only adds new packages to `library/engine`, every one of them is proved, [the engine's problem](framework/first/problem) gains a candidate, every new package is needed for one, and no candidate is lost. [EVOLVE says](evolve/docs/admission.md#use-it-in-another-repository) how it decides. For an author without write access, someone who has it must start the workflow.
+
+Everything else requires human review: an edit to an existing package, the contract, the submodule, `evolve.host`, the workflow, the build tools, the callables and any other file. A merge adds to the library and selects nothing. It conveys no deployment permission. The framework, caller law, existing library meanings, pins, foreign assumptions, review policy, build logic and verification environment are protected. Do not evaluate untrusted submissions with the research compiler on a shared host.
 
 Future additive admission must use the applicable EVOLVE policy and trusted rechecks for the exact change, with a single 600-second budget across the entire verification path. A timeout, an incomplete check, an unverified dependency or a failed proof cannot authorize a merge. Any later publication also needs the applicable protected review and attestation. A merge, a proof, a measurement or a registry update never changes running traffic.
