@@ -8,6 +8,8 @@ It is the right choice if the chat template drops something from earlier replies
 
 If the template keeps replies as they were, take `awaited` or [`shelved`](../shelved). There, `prompt_shelf` finds the chat as well, but the last reply is computed again each time.
 
+It gains less when a chat goes back to an earlier line. Say a user asks one question, then asks another in its place, and later continues from the first. The branch was stored up to its own prompt, and the next turn parts from it before that. So it needs a second place, and shares only what came before the branch. A chat that goes on from its newest line gains fully.
+
 ## The two numbers
 
 * **`less`**, 16 to begin with. For Qwen3's chats 4 would do, the length of the empty thinking block. A message that is sent again with something added parts from the old text earlier, before the tokens that close a message and open the reply, and its last word may be split differently. 16 covers both. More than needed costs only those tokens, computed again. Facts: 0, 4, 16 and 32.
