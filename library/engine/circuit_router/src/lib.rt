@@ -1,0 +1,63 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, clip, ordered, requests, turn};
+use routing::{Question, Router, Side};
+
+#[derive(Drop)]
+struct Circuit {
+    trip_rate: u64,
+    fail_weight: u64,
+}
+
+#[total]
+fn tripped(trip_rate: u64, side: &Side) -> bool
+    requires { trip_rate ≤ 100 }
+    ensures { result ≡ specs.tripped trip_rate side.now }
+{
+    let failed = clip(side.failed) as u64;
+    let told = clip(side.told) as u64;
+    told > 0 && failed * 100 > told * trip_rate
+}
+
+#[total]
+fn missing(question: &Question, side: &Side) -> u64
+    ensures { result ≡ specs.missing question.now side.now }
+{
+    let size = clip(question.text.len() as u64) as u64;
+    let hit = clip(side.cached) as u64;
+    if size <= hit { 0 } else { size - hit }
+}
+
+#[total]
+fn score(trip_rate: u64, fail_weight: u64, question: &Question, side: &Side) -> u64
+    requires { (trip_rate ≤ 100) × (fail_weight ≤ 65535) }
+    ensures { result ≡ specs.score trip_rate fail_weight question.now side.now }
+{
+    let work = clip(side.queued) as u64 + missing(question, side) + (clip(side.failed) as u64) * fail_weight;
+    let base: u64 = if tripped(trip_rate, side) { 9223372036854775808 } else { 0 };
+    base + work
+}
+
+impl Order for Circuit {
+    ghost meaning = { λ it. specs.circuit it.trip_rate it.fail_weight };
+
+    #[total]
+    fn rank(&self, question: &Question, place: usize, side: &Side) -> Option<Rank> {
+        let tr = if self.trip_rate <= 100 { self.trip_rate } else { 100 };
+        let fw = if self.fail_weight <= 65535 { self.fail_weight } else { 65535 };
+        Some(Rank { first: score(tr, fw, question, side), second: requests(side), third: turn(side) })
+    }
+}
+
+#[total]
+pub fn circuit_router_open<level l>(trip_rate: u64, fail_weight: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.TripRate trip_rate }
+    requires { specs.FailWeight fail_weight }
+    ensures { result-Router.meaning result ≡ specs.circuit_router trip_rate fail_weight }
+{
+    ordered(Circuit { trip_rate, fail_weight })
+}
