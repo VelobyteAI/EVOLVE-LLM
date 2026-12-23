@@ -8,6 +8,7 @@
 #include <iterator>
 #include <poll.h>
 #include <random>
+#include <sstream>
 #include <string>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -24,6 +25,7 @@ struct Entry {
     Words tokens;
     uint32_t draw = 0;
     uint32_t want = 0;
+    Words settings = {};
 
     uint32_t appended() const { return static_cast<uint32_t>(tokens.size()) + draw; }
     uint32_t wanted() const { return want ? want : appended(); }
@@ -41,12 +43,19 @@ struct Check {
     }
 };
 
-Words flat(const std::vector<Entry> &entries) {
+Words flat(const std::vector<Entry> &entries, const Words &notes = {}) {
     Words batch;
     for (auto &e : entries) {
         batch.insert(batch.end(), {e.sequence, e.source, e.keep, static_cast<uint32_t>(e.tokens.size()), e.draw, e.wanted()});
         batch.insert(batch.end(), e.tokens.begin(), e.tokens.end());
     }
+    if (notes.empty() && std::all_of(entries.begin(), entries.end(), [](auto &e) { return e.settings.empty(); })) return batch;
+    batch.push_back(UINT32_MAX);
+    for (auto &e : entries) {
+        batch.push_back(static_cast<uint32_t>(e.settings.size()));
+        batch.insert(batch.end(), e.settings.begin(), e.settings.end());
+    }
+    batch.insert(batch.end(), notes.begin(), notes.end());
     return batch;
 }
 
@@ -89,13 +98,8 @@ struct Supply {
     }
 
     std::vector<Words> call(const std::vector<Entry> &entries, uint32_t mode = 0, bool lawful = true, const Words &notes = {}) {
-        Words batch = flat(entries);
+        Words batch = flat(entries, notes);
         size_t total = wanted(entries);
-        if (!notes.empty()) {
-            batch.push_back(UINT32_MAX);
-            batch.insert(batch.end(), entries.size(), 0);
-            batch.insert(batch.end(), notes.begin(), notes.end());
-        }
         Words sent = batch, next(total + margin, unwritten);
         auto status = step(mode, sent.data(), sent.size(), next.data(), total);
         form.expect(sent == batch, "the batch was changed");
@@ -411,6 +415,46 @@ struct Trial : Dice {
         }
     }
 
+    void settings(const Words &given) {
+        auto &check = begin("settings");
+        size_t other = 0;
+        for (uint32_t s = 0; s < texts.size(); ++s) {
+            auto beside = (s + 1) % supply.sequences;
+            Text text{slice(texts[s].tokens, 0, texts[s].prompt), {}, texts[s].prompt};
+            auto entry = [&](uint32_t from, uint32_t to) {
+                auto e = part(text, s, from, to);
+                e.settings = given;
+                return e;
+            };
+            text.answers = supply.call({entry(0, text.prompt)})[0];
+            while (text.tokens.size() < size(texts[s])) {
+                auto keep = size(text);
+                text.tokens.push_back(std::min(text.answers.back(), supply.vocabulary - 1));
+                text.answers.push_back(supply.call({entry(keep, keep + 1)})[0][0]);
+            }
+            same(check, text, 0, supply.call({entry(0, size(text))})[0], "the same settings in one call");
+            for (uint32_t at = 0; at < size(text);) {
+                auto to = std::min(size(text), at + between(1, 9));
+                auto &plain = texts[(s + 1) % texts.size()];
+                auto got = supply.call({part(plain, beside, 0, size(plain)), entry(at, to)}, below(supply.offers[0]));
+                same(check, plain, 0, got[0], "without settings beside others");
+                same(check, text, at, got[1], "the same settings in pieces beside others");
+                at = to;
+            }
+            for (uint32_t at = text.prompt, from = 0; at < size(text) && supply.offers[1];) {
+                auto e = entry(from, at);
+                e.draw = between(1, std::min(supply.offers[1], size(text) - at));
+                drawn(check, text, from, supply.call({e})[0], "drawn under the same settings");
+                from = at + e.draw;
+                at = from + 1;
+            }
+            auto plain = supply.call({part(text, s, 0, size(text))})[0];
+            for (size_t i = 0; i < plain.size(); ++i) other += plain[i] != text.answers[i];
+            same(check, text, size(text) - 1, supply.call({entry(size(text) - 1, size(text))})[0], "a sequence goes on under other settings");
+        }
+        check.expect(other, "the settings change nothing");
+    }
+
     void illegal() {
         auto &check = begin("illegal");
         auto &a = texts[0], &b = texts[1];
@@ -440,6 +484,7 @@ struct Planned : Entry {
 struct Flight : Dice {
     const char *library;
     const std::string &config;
+    const Words &settings;
     Supply supply;
     std::vector<std::vector<Planned>> calls;
     std::vector<size_t> starts{0};
@@ -463,6 +508,7 @@ struct Flight : Dice {
                 if (entry.keep + longest > supply.length) entry.keep = 0;
                 for (auto n = sizes[below(5)]; n; --n) entry.tokens.push_back(below(supply.vocabulary));
                 entry.named = entry.keep && below(2);
+                if (below(2)) entry.settings = settings;
                 held[entry.sequence] = entry.keep + entry.appended();
                 entries.push_back(entry);
             }
@@ -548,8 +594,17 @@ struct Flight : Dice {
         bool good = apart(one, [&](auto answers) { alone(answers); });
         good = good && failing == (std::find(one, one + size, CALLABLE_FAILED) != one + size);
         for (size_t window : {calls.size(), size_t{2}}) {
-            bool same = apart(many, [&](auto answers) { together(answers, window); }) && good && std::equal(one, one + size, many);
-            printf("%-4s flight %zu calls, up to %zu at once\n", same ? "ok" : "FAIL", calls.size(), window);
+            bool ended = apart(many, [&](auto answers) { together(answers, window); });
+            size_t wrong = 0, first = size;
+            for (size_t i = size; i--;)
+                if (one[i] != many[i]) ++wrong, first = i;
+            bool same = ended && good && !wrong;
+            printf("%-4s flight %zu calls, up to %zu at once", same ? "ok" : "FAIL", calls.size(), window);
+            if (ended && wrong) {
+                auto call = std::upper_bound(starts.begin(), starts.end(), first) - starts.begin() - 1;
+                printf(": %zu of %zu answers differ, the first in call %td: got %u, expected %u", wrong, size, call, many[first], one[first]);
+            }
+            putchar('\n');
             good = good && same;
         }
         return good;
@@ -557,20 +612,25 @@ struct Flight : Dice {
 };
 
 int usage() {
-    fprintf(stderr, "check [--allow COUNT] [--illegal] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
-                    "check --flight [--failing] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n");
+    fprintf(stderr, "check [--allow COUNT] [--illegal] [--settings WORDS] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
+                    "check --flight [--failing] [--settings WORDS] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n");
     return 2;
 }
 }
 
 int main(int count, char **words) {
     size_t allowed = 0;
+    Words settings;
     bool illegal = false, flight = false, failing = false;
     int at = 1;
     for (; at < count && !strncmp(words[at], "--", 2); ++at) {
         if (!strcmp(words[at], "--illegal")) illegal = true;
         else if (!strcmp(words[at], "--flight")) flight = true;
         else if (!strcmp(words[at], "--failing")) failing = true;
+        else if (!strcmp(words[at], "--settings") && at + 1 < count) {
+            std::istringstream text(words[++at]);
+            settings.assign(std::istream_iterator<uint32_t>(text), {});
+        }
         else if (!strcmp(words[at], "--allow") && at + 1 < count) allowed = strtoul(words[++at], nullptr, 10);
         else return usage();
     }
@@ -588,7 +648,7 @@ int main(int count, char **words) {
         return 2;
     }
     Supply supply{limits[0], limits[1], limits[2]};
-    if (flight) return Flight{{}, words[at], config, supply, {}}.agrees(failing) ? 0 : 1;
+    if (flight) return Flight{{}, words[at], config, settings, supply, {}}.agrees(failing) ? 0 : 1;
     if (auto why = supply.load(words[at])) {
         fprintf(stderr, "%s\n", why);
         return 2;
@@ -612,6 +672,7 @@ int main(int count, char **words) {
         trial.modes();
         trial.batches();
         trial.stores();
+        if (!settings.empty()) trial.settings(settings);
         if (illegal) trial.illegal();
         close.expect(!supply.close(), "it reported a failure");
         close.expect(waitpid(-1, nullptr, WNOHANG) < 0, "it left a child process");
