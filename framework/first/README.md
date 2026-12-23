@@ -77,10 +77,15 @@ framework/first/build ask -p "$PWD/framework/first/welcoming" parts 4
 ```
 
 1. `parts` lists each open place of an engine once, with everything in the library that fits it. `values` are finished choices. A `fit` is a part with open settings, and `from` says at which place each of them is chosen. Pick one entry for each place and write them as one term.
-2. Copy [`welcoming-log`](welcoming-log) and put the term in place of the one that it binds to `engine`. Keep its two `state` lines.
-3. Build the worker with `SELECTION` set to that file, or let [GitHub](../../START.md) do it.
+2. Ask for the selection of that engine:
 
-For [`problem`](problem), which has only one front and one back, `ask … candidates 4 '(engine TERM)'` prints the whole log. Without a term, `candidates` lists whole engines. Every setting multiplies that list, and it has a limit and may be cut, so an engine that is missing from it may still exist.
+   ```bash
+   framework/first/build ask -p "$PWD/framework/first/welcoming" candidates 4 '(engine TERM)'
+   ```
+
+3. Put the `(log …)` it prints into a file. Build the worker with `SELECTION` set to that file, or let [GitHub](../../START.md) do it.
+
+Without a term, `candidates` lists whole engines. Every setting multiplies that list, and it has a limit and may be cut, so an engine that is missing from it may still exist.
 
 To use a part that is proved equal to another one, choose the engine with the other one first and exchange it afterwards. `remembering`, for example, is equal to `front`. The refusal gate is proved around `front`, so an engine that names `remembering` inside the gate from the start is refused. With `front` in the log, one more line exchanges it:
 
