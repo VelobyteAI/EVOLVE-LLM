@@ -1,0 +1,341 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌+◌, ◌≤◌
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.json.specs.Escape use bind, escape, expected, hex4, hex_nibble, is_high_surrogate, is_low_surrogate, literal, nibble, combine_surrogates, seq, simple_escape, skip, unicode, unicode_low
+from Rattle.json_value.specs.Enough use letters_enough, skipped
+from Rattle.json_value.specs.Good use unless, when
+from Rattle.json_value.specs.Reading use Reading, after, chosen, mapped, then
+from Rattle.json_value.specs.Text use key, reads, string
+from Rattle.json_value.types use Refusal
+from Rattle.strings.specs.Decode use Bytes
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, ltb
+from native.List use drop, drop_left, length, length-append, take, take-append-drop, take_left
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Cut : {A : Type 0} → ℕ → (A → Bytes → Type 0) → (Bytes → Reading A) → Bytes → Reading A → Type 0
+Cut _ _ _ _ (Err _) = Unit {0}
+Cut low G p text (Ok (a, rest)) =
+    (front : Bytes) × (text ≡ front ++ rest) × (low ≤ length front) × G a rest ×
+    ((other : Bytes) → G a other → p (front ++ other) ≡ Ok (a, other))
+
+abbrev pub Local : {A : Type 0} → ℕ → (A → Bytes → Type 0) → (Bytes → Reading A) → Type 0
+Local low G p = (text : Bytes) → Cut low G p text (p text)
+
+abbrev pub Follow : {B : Type 0} → (Bytes → Type 0) → (B → Bytes → Type 0) → (Bytes → Reading B) → Bytes → Reading B → Type 0
+Follow _ _ _ _ (Err _) = Unit {0}
+Follow Before H q text (Ok (b, rest)) =
+    (front : Bytes) × (text ≡ front ++ rest) × H b rest ×
+    ((other : Bytes) → H b other → Before (front ++ other) × (q (front ++ other) ≡ Ok (b, other)))
+
+abbrev pub Free : {A : Type 0} → A → Bytes → Type 0
+Free _ _ = Unit {0}
+
+abbrev pub Firm : Bytes → Type 0
+Firm text = skip text ≡ text
+
+abbrev pub Firmly : {A : Type 0} → A → Bytes → Type 0
+Firmly _ text = Firm text
+
+abbrev pub lift : {A : Type 0} → Option (A × Bytes) → Reading A
+lift none = Err Refusal.Malformed
+lift (some (a, rest)) = Ok (a, rest)
+
+pub joined : {A B : Type 0} (low : ℕ) (G : A → Bytes → Type 0) (H : B → Bytes → Type 0)
+    (p : Bytes → Reading A) (q : A → Bytes → Reading B) (text : Bytes) (r : Reading A) → Cut low G p text r →
+    ((a : A) (rest : Bytes) → G a rest → Follow (G a) H (q a) rest (q a rest)) →
+    Cut low H (λ t. then (p t) q) text (then r q)
+joined _ _ _ _ _ _ (Err _) _ _ = tt
+joined {B = B} low G H p q text (Ok (a, mid)) (one, same, size, fine, again) next = go (q a mid) (next a mid fine)
+  where
+    go : (r : Reading B) → Follow (G a) H (q a) mid r → Cut low H (λ t. then (p t) q) text r
+    go (Err _) _ = tt
+    go (Ok (b, rest)) (two, parted, good, more) =
+        (one ++ two, same ∙ ap (λ t. one ++ t) parted ∙ sym (append_assoc one two rest), omega only (size, length-append one two), good,
+         λ other ok. ap (λ t. then (p t) q) (append_assoc one two other) ∙ ap (λ s. then s q) (again (two ++ other) (more other ok).0) ∙ (more other ok).1)
+
+pub loosely : {B : Type 0} (low : ℕ) (H : B → Bytes → Type 0) (q : Bytes → Reading B) (text : Bytes) (r : Reading B) →
+    Cut low H q text r → Follow (λ _. Unit {0}) H q text r
+loosely _ _ _ _ (Err _) _ = tt
+loosely _ _ _ _ (Ok _) (front, same, _, good, again) = (front, same, good, λ other ok. (tt, again other ok))
+
+pub headed : {B : Type 0} (Before : Bytes → Type 0) (H : B → Bytes → Type 0) (q : Bytes → Reading B) (text : Bytes) (r : Reading B) →
+    ((x : ℕ) (a b : Bytes) → Before (x ∷ a) → Before (x ∷ b)) → Before text → Cut 1 H q text r → Follow Before H q text r
+headed _ _ _ _ (Err _) _ _ _ = tt
+headed _ _ _ _ (Ok _) _ _ ([], _, size, _, _) = absurd (omega only size)
+headed Before _ _ _ (Ok (_, rest)) heads fine (x ∷ front, same, _, good, again) =
+    (x ∷ front, same, good, λ other ok. (heads x (front ++ rest) (front ++ other) (subst Before same fine), again other ok))
+
+pub moved : {A : Type 0} (low : ℕ) (G : A → Bytes → Type 0) (p q : Bytes → Reading A) → ((t : Bytes) → p t ≡ q t) →
+    Local low G p → Local low G q
+moved {A} low G p q same whole text = subst (Cut low G q text) (same text) (go (p text) (whole text))
+  where
+    go : (r : Reading A) → Cut low G p text r → Cut low G q text r
+    go (Err _) _ = tt
+    go (Ok _) (front, parted, size, good, again) =
+        (front, parted, size, good, λ other ok. sym (same (front ++ other)) ∙ again other ok)
+
+pub wrapping : {A B : Type 0} (low : ℕ) (G : A → Bytes → Type 0) (H : B → Bytes → Type 0) (f : A → B) (p : Bytes → Reading A) →
+    ((a : A) (t : Bytes) → G a t → H (f a) t) → ((a : A) (t : Bytes) → H (f a) t → G a t) →
+    (text : Bytes) (r : Reading A) → Cut low G p text r → Cut low H (λ t. mapped f (p t)) text (mapped f r)
+wrapping _ _ _ _ _ _ _ _ (Err _) _ = tt
+wrapping _ _ _ f _ to back _ (Ok (a, rest)) (front, same, size, good, again) =
+    (front, same, size, to a rest good, λ other ok. ap (mapped f) (again other (back a other ok)))
+
+pub pure : {A : Type 0} (a : A) → Local 0 Free (λ t. Ok (a, t))
+pure _ _ = ([], refl, omega, tt, λ _ _. refl)
+
+pub either_way : {A : Type 0} (low : ℕ) (G : A → Bytes → Type 0) (c : Bool) (p q : Bytes → Reading A) →
+    Local low G p → Local low G q → Local low G (λ t. cond c (p t) (q t))
+either_way _ _ true _ _ one _ = one
+either_way _ _ false _ _ _ two = two
+
+pub by_head : {A : Type 0} (G : A → Bytes → Type 0) (p : Bytes → Reading A) (x : ℕ) (rest : Bytes) (q : Bytes → Reading A) →
+    ((t : Bytes) → p (x ∷ t) ≡ q t) → Cut 0 G q rest (q rest) → Cut 1 G p (x ∷ rest) (p (x ∷ rest))
+by_head {A} G p x rest q same whole = subst (Cut 1 G p (x ∷ rest)) (sym (same rest)) (go (q rest) whole)
+  where
+    go : (r : Reading A) → Cut 0 G q rest r → Cut 1 G p (x ∷ rest) r
+    go (Err _) _ = tt
+    go (Ok _) (front, parted, _, good, again) =
+        (x ∷ front, ap (λ t. x ∷ t) parted, omega, good, λ other ok. same (front ++ other) ∙ again other ok)
+
+pub weaker : {A : Type 0} (low : ℕ) (G : A → Bytes → Type 0) (p : Bytes → Reading A) → Local low G p → Local 0 G p
+weaker {A} low G p whole text = go (p text) (whole text)
+  where
+    go : (r : Reading A) → Cut low G p text r → Cut 0 G p text r
+    go (Err _) _ = tt
+    go (Ok _) (front, same, _, good, again) = (front, same, omega, good, again)
+
+pub refueled : {A : Type 0} (low : ℕ) (G : A → Bytes → Type 0) (f : ℕ → Bytes → Reading A) →
+    ((n m : ℕ) (t : Bytes) (a : A) (rest : Bytes) → n ≤ m → f n t ≡ Ok (a, rest) → f m t ≡ Ok (a, rest)) →
+    ((n : ℕ) (t : Bytes) → length t ≤ n → f n t ≡ f (length t) t) →
+    ((n : ℕ) → Local low G (f n)) → Local low G (λ t. f (length t) t)
+refueled {A} low G f grow enough whole text = go (f (length text) text) (whole (length text) text)
+  where
+    go : (r : Reading A) → Cut low G (f (length text)) text r → Cut low G (λ t. f (length t) t) text r
+    go (Err _) _ = tt
+    go (Ok (a, _)) (front, same, size, good, again) = (front, same, size, good, λ other ok.
+        let all = front ++ other in
+        let n = length text + length all in
+        sym (enough n all omega) ∙ grow (length text) n all a other omega (again other ok))
+
+pub skip_split : (text : Bytes) → (blank : Bytes) × (text ≡ blank ++ skip text) × ((other : Bytes) → skip (blank ++ other) ≡ skip other)
+skip_split [] = ([], refl, λ _. refl)
+skip_split (b ∷ rest) = go (eqb b 32 || eqb b 9 || eqb b 10 || eqb b 13) refl (skip_split rest)
+  where
+    go : (c : Bool) → (eqb b 32 || eqb b 9 || eqb b 10 || eqb b 13) ≡ c →
+        ((blank : Bytes) × (rest ≡ blank ++ skip rest) × ((other : Bytes) → skip (blank ++ other) ≡ skip other)) →
+        (blank : Bytes) × (b ∷ rest ≡ blank ++ cond c (skip rest) (b ∷ rest)) × ((other : Bytes) → skip (blank ++ other) ≡ skip other)
+    go true is (blank, same, again) = (b ∷ blank, ap (λ t. b ∷ t) same,
+        λ other. when (eqb b 32 || eqb b 9 || eqb b 10 || eqb b 13) (skip (blank ++ other)) (b ∷ (blank ++ other)) is ∙ again other)
+    go false _ _ = ([], refl, λ _. refl)
+
+pub skip_firm : (text : Bytes) → Firm (skip text)
+skip_firm [] = refl
+skip_firm (b ∷ rest) = go (eqb b 32 || eqb b 9 || eqb b 10 || eqb b 13) refl (skip_firm rest)
+  where
+    go : (c : Bool) → (eqb b 32 || eqb b 9 || eqb b 10 || eqb b 13) ≡ c → skip (skip rest) ≡ skip rest →
+        skip (cond c (skip rest) (b ∷ rest)) ≡ cond c (skip rest) (b ∷ rest)
+    go true _ later = later
+    go false is _ = unless (eqb b 32 || eqb b 9 || eqb b 10 || eqb b 13) (skip rest) (b ∷ rest) is
+
+pub firm_heads : (x : ℕ) (a b : Bytes) → Firm (x ∷ a) → Firm (x ∷ b)
+firm_heads x a b = go (eqb x 32 || eqb x 9 || eqb x 10 || eqb x 13) refl
+  where
+    go : (c : Bool) → (eqb x 32 || eqb x 9 || eqb x 10 || eqb x 13) ≡ c → cond c (skip a) (x ∷ a) ≡ x ∷ a → Firm (x ∷ b)
+    go true _ same = absurd (omega only (skipped a, ap length same))
+    go false is _ = unless (eqb x 32 || eqb x 9 || eqb x 10 || eqb x 13) (skip b) (x ∷ b) is
+
+pub spaced : {A : Type 0} (G : A → Bytes → Type 0) (p : Bytes → Reading A) → Local 1 G p → Local 1 G (λ t. p (skip t))
+spaced {A} G p whole text = go (p (skip text)) (whole (skip text))
+  where
+    go : (r : Reading A) → Cut 1 G p (skip text) r → Cut 1 G (λ t. p (skip t)) text r
+    go (Err _) _ = tt
+    go (Ok _) ([], _, size, _, _) = absurd (omega only size)
+    go (Ok (_, rest)) (x ∷ front, same, size, good, again) =
+        let gap = skip_split text in
+        (gap.0 ++ (x ∷ front), gap.1 ∙ ap (λ t. gap.0 ++ t) same ∙ sym (append_assoc gap.0 (x ∷ front) rest),
+         omega only (size, length-append gap.0 (x ∷ front)), good,
+         λ other ok. ap p (ap skip (append_assoc gap.0 (x ∷ front) other) ∙ gap.2 ((x ∷ front) ++ other)
+             ∙ firm_heads x (front ++ rest) (front ++ other) (subst Firm same (skip_firm text))) ∙ again other ok)
+
+lift_seq : {A B : Type 0} (o : Option (A × Bytes)) (f : A → Bytes → Option (B × Bytes)) →
+    then (lift o) (λ a rest. lift (f a rest)) ≡ lift (seq o f)
+lift_seq none _ = refl
+lift_seq (some _) _ = refl
+
+pub in_turn : {A B : Type 0} (low : ℕ) (H : B → Bytes → Type 0) (p : Bytes → Option (A × Bytes)) (q : A → Bytes → Option (B × Bytes)) →
+    Local low Free (λ t. lift (p t)) → ((a : A) → Local 0 H (λ t. lift (q a t))) → Local low H (λ t. lift (seq (p t) q))
+in_turn low H p q one two = moved low H (λ t. then (lift (p t)) (λ a rest. lift (q a rest))) (λ t. lift (seq (p t) q)) (λ t. lift_seq (p t) q)
+    (λ text. joined low Free H (λ t. lift (p t)) (λ a rest. lift (q a rest)) text (lift (p text)) (one text)
+        (λ a rest _. loosely 0 H (λ t. lift (q a t)) rest (lift (q a rest)) (two a rest)))
+
+lift_cond : {A : Type 0} (c : Bool) (a b : Option (A × Bytes)) → cond c (lift a) (lift b) ≡ lift (cond c a b)
+lift_cond true _ _ = refl
+lift_cond false _ _ = refl
+
+pub of_two : {A : Type 0} (low : ℕ) (G : A → Bytes → Type 0) (c : Bool) (p q : Bytes → Option (A × Bytes)) →
+    Local low G (λ t. lift (p t)) → Local low G (λ t. lift (q t)) → Local low G (λ t. lift (cond c (p t) (q t)))
+of_two low G c p q one two = moved low G (λ t. cond c (lift (p t)) (lift (q t))) (λ t. lift (cond c (p t) (q t)))
+    (λ t. lift_cond c (p t) (q t)) (either_way low G c (λ t. lift (p t)) (λ t. lift (q t)) one two)
+
+pub never : {A : Type 0} (low : ℕ) (G : A → Bytes → Type 0) → Local low G (λ _. lift (none {A = A × Bytes}))
+never _ _ _ = tt
+
+known : (d : Option ℕ) → Local 0 Free (λ t. lift (bind {B = ℕ × Bytes} d (λ v. some (v, t))))
+known none _ = tt
+known (some v) = pure v
+
+one_nibble : Local 1 Free (λ t. lift (nibble t))
+one_nibble [] = tt
+one_nibble (b ∷ rest) = by_head Free (λ t. lift (nibble t)) b rest (λ t. lift (bind {B = ℕ × Bytes} (hex_nibble b) (λ v. some (v, t)))) (λ _. refl)
+    (known (hex_nibble b) rest)
+
+four_nibbles : Local 1 Free (λ t. lift (hex4 t))
+four_nibbles =
+    let N = weaker 1 Free (λ t. lift (nibble t)) one_nibble in
+    in_turn 1 Free nibble (λ a r. seq (nibble r) (λ b s. seq (nibble s) (λ c t. seq (nibble t) (λ d u. some (a * 4096 + b * 256 + c * 16 + d, u))))) one_nibble
+    (λ a. in_turn 0 Free nibble (λ b s. seq (nibble s) (λ c t. seq (nibble t) (λ d u. some (a * 4096 + b * 256 + c * 16 + d, u)))) N
+    (λ b. in_turn 0 Free nibble (λ c t. seq (nibble t) (λ d u. some (a * 4096 + b * 256 + c * 16 + d, u))) N
+    (λ c. in_turn 0 Free nibble (λ d u. some (a * 4096 + b * 256 + c * 16 + d, u)) N
+    (λ d. pure (a * 4096 + b * 256 + c * 16 + d)))))
+
+same_list : (a b : Bytes) → list_eq eqb a b ≡ true → a ≡ b
+same_list [] [] _ = refl
+same_list [] (_ ∷ _) fails = absurd (grind only fails)
+same_list (_ ∷ _) [] fails = absurd (grind only fails)
+same_list (x ∷ a) (y ∷ b) both =
+    let first : x ≡ y = grind only both in
+    let later : list_eq eqb a b ≡ true = grind only both in
+    ap (λ z. z ∷ a) first ∙ ap (λ t. y ∷ t) (same_list a b later)
+
+itself : (a : Bytes) → list_eq eqb a a ≡ true
+itself [] = refl
+itself (x ∷ a) = grind only (itself a)
+
+pub words : (w : Bytes) → Local (length w) Free (λ t. lift (literal w t))
+words w text = go (starts_with eqb text w) refl
+  where
+    go : (c : Bool) → list_eq eqb w (take (length w) text) ≡ c →
+        Cut (length w) Free (λ t. lift (literal w t)) text (lift (cond c (some (tt, drop (length w) text)) none))
+    go false _ = tt
+    go true is = (w, sym (take-append-drop (length w) text) ∙ ap (λ t. t ++ drop (length w) text) (sym (same_list w (take (length w) text) is)),
+        omega, tt, λ other _.
+          let whole : list_eq eqb w (take (length w) (w ++ other)) ≡ true = ap (list_eq eqb w) (take_left w other) ∙ itself w in
+          ap lift (when (list_eq eqb w (take (length w) (w ++ other))) (some (tt, drop (length w) (w ++ other))) none whole)
+              ∙ ap (λ t. Ok (tt, t)) (drop_left w other))
+
+pub byte : (b : ℕ) → Local 1 Free (λ t. lift (expected b t))
+byte _ [] = tt
+byte b (x ∷ rest) = by_head Free (λ t. lift (expected b t)) x rest (λ t. lift (cond (eqb b x) (some (tt, t)) none)) (λ _. refl)
+    (of_two 0 Free (eqb b x) (λ t. some (tt, t)) (λ _. none) (pure tt) (never 0 Free) rest)
+
+second_half : (hi : ℕ) → Local 0 Free (λ t. lift (unicode_low hi t))
+second_half hi = in_turn 0 Free (literal [ 92, 117 ]) (λ _ r. seq (hex4 r) (λ lo s. cond (is_low_surrogate lo) (some (combine_surrogates hi lo, s)) none))
+    (weaker 2 Free (λ t. lift (literal [ 92, 117 ] t)) (words [ 92, 117 ]))
+    (λ _. in_turn 0 Free hex4 (λ lo s. cond (is_low_surrogate lo) (some (combine_surrogates hi lo, s)) none) (weaker 1 Free (λ t. lift (hex4 t)) four_nibbles)
+        (λ lo. of_two 0 Free (is_low_surrogate lo) (λ s. some (combine_surrogates hi lo, s)) (λ _. none) (pure (combine_surrogates hi lo)) (never 0 Free)))
+
+code_point : Local 0 Free (λ t. lift (unicode t))
+code_point = in_turn 0 Free hex4 (λ u rest. cond (is_low_surrogate u) none (cond (is_high_surrogate u) (unicode_low u rest) (some (u, rest))))
+    (weaker 1 Free (λ t. lift (hex4 t)) four_nibbles)
+    (λ u. of_two 0 Free (is_low_surrogate u) (λ _. none) (λ rest. cond (is_high_surrogate u) (unicode_low u rest) (some (u, rest))) (never 0 Free)
+        (of_two 0 Free (is_high_surrogate u) (unicode_low u) (λ rest. some (u, rest)) (second_half u) (pure u)))
+
+one_escape : Local 0 Free (λ t. lift (escape t))
+one_escape [] = tt
+one_escape (b ∷ rest) = weaker 1 Free (λ t. lift (escape t)) whole (b ∷ rest)
+  where
+    whole : Local 1 Free (λ t. lift (escape t))
+    whole [] = tt
+    whole (x ∷ more) = by_head Free (λ t. lift (escape t)) x more
+        (λ t. lift (cond (eqb x 0x75) (unicode t) (bind {B = ℕ × Bytes} (simple_escape x) (λ v. some (v, t))))) (λ _. refl)
+        (of_two 0 Free (eqb x 0x75) unicode (λ t. bind {B = ℕ × Bytes} (simple_escape x) (λ v. some (v, t))) code_point (known (simple_escape x)) more)
+
+pub to_quote : (n : ℕ) (out : Bytes) → Local 1 Free (λ t. lift (reads n out t))
+to_quote zero _ _ = tt
+to_quote (suc _) _ [] = tt
+to_quote (suc n) out (b ∷ rest) =
+    let last = λ (t : Bytes). cond (is_utf8 out) (some (out, t)) none in
+    let slash = λ (t : Bytes). seq (escape t) (λ c more. reads n (out ++ encode c) more) in
+    let plain = λ (t : Bytes). reads n (out ++ [ b ]) t in
+    by_head Free (λ t. lift (reads (suc n) out t)) b rest
+        (λ t. lift (cond (eqb b 34) (last t) (cond (ltb b 32) none (cond (eqb b 92) (slash t) (plain t))))) (λ _. refl)
+        (of_two 0 Free (eqb b 34) last (λ t. cond (ltb b 32) none (cond (eqb b 92) (slash t) (plain t)))
+            (of_two 0 Free (is_utf8 out) (λ t. some (out, t)) (λ _. none) (pure out) (never 0 Free))
+            (of_two 0 Free (ltb b 32) (λ _. none) (λ t. cond (eqb b 92) (slash t) (plain t)) (never 0 Free)
+                (of_two 0 Free (eqb b 92) slash plain
+                    (in_turn 0 Free escape (λ c more. reads n (out ++ encode c) more) one_escape
+                        (λ c. weaker 1 Free (λ t. lift (reads n (out ++ encode c) t)) (to_quote n (out ++ encode c))))
+                    (weaker 1 Free (λ t. lift (reads n (out ++ [ b ]) t)) (to_quote n (out ++ [ b ])))))
+            rest)
+
+cond_grows : {A : Type 0} (c : Bool) {a x b y z : A} → (a ≡ z → x ≡ z) → (b ≡ z → y ≡ z) → cond c a b ≡ z → cond c x y ≡ z
+cond_grows true one _ = one
+cond_grows false _ two = two
+
+seq_grows : {A B : Type 0} (o : Option (A × Bytes)) (f g : A → Bytes → Option (B × Bytes)) (z : Option (B × Bytes)) →
+    ((a : A) (rest : Bytes) → f a rest ≡ z → g a rest ≡ z) → seq o f ≡ z → seq o g ≡ z
+seq_grows none _ _ _ _ same = same
+seq_grows (some (a, rest)) _ _ _ more = more a rest
+
+reads_grow : (n m : ℕ) (out text : Bytes) (z : Bytes × Bytes) → n ≤ m → reads n out text ≡ some z → reads m out text ≡ some z
+reads_grow zero _ _ _ _ _ fails = absurd (cc only fails)
+reads_grow (suc _) zero _ _ _ le _ = absurd (omega only le)
+reads_grow (suc _) (suc _) _ [] _ _ fails = absurd (cc only fails)
+reads_grow (suc n) (suc m) out (b ∷ rest) z le =
+    cond_grows (eqb b 34) (λ e. e) (cond_grows (ltb b 32) (λ e. e) (cond_grows (eqb b 92)
+        (seq_grows (escape rest) (λ c more. reads n (out ++ encode c) more) (λ c more. reads m (out ++ encode c) more) (some z)
+            (λ c more. reads_grow n m (out ++ encode c) more z (omega only le)))
+        (reads_grow n m (out ++ [ b ]) rest z (omega only le))))
+
+unlift : {A : Type 0} (o : Option (A × Bytes)) (a : A) (rest : Bytes) → lift o ≡ Ok (a, rest) → o ≡ some (a, rest)
+unlift none _ _ fails = absurd (cc only fails)
+unlift (some _) _ _ same = cc only same
+
+pub a_text : Local 1 Free (λ t. lift (string t))
+a_text = in_turn 1 Free (expected 34) (λ _ rest. reads (length rest) [] rest) (byte 34)
+    (λ _. weaker 1 Free (λ t. lift (reads (length t) [] t)) (refueled 1 Free (λ n t. lift (reads n [] t))
+        (λ n m t a rest le same. ap lift (reads_grow n m [] t (a, rest) le (unlift (reads n [] t) a rest same)))
+        (λ n t le. ap lift (letters_enough n [] t le)) (λ n. to_quote n [])))
+
+colon : (k : Bytes) → Local 1 Firmly (λ t. lift (seq (expected 58 t) (λ _ more. some (k, skip more))))
+colon _ [] = tt
+colon k (x ∷ rest) = go (eqb 58 x) refl
+  where
+    go : (c : Bool) → eqb 58 x ≡ c → Cut 1 Firmly (λ t. lift (seq (expected 58 t) (λ _ more. some (k, skip more)))) (x ∷ rest)
+        (lift (seq (cond c (some (tt, rest)) none) (λ _ more. some (k, skip more))))
+    go false _ = tt
+    go true is = let gap = skip_split rest in (x ∷ gap.0, ap (λ t. x ∷ t) gap.1, omega, skip_firm rest, λ other ok.
+        ap (λ o. lift (seq o (λ _ more. some (k, skip more)))) (when (eqb 58 x) (some (tt, gap.0 ++ other)) none is)
+            ∙ ap (λ t. Ok (k, t)) (gap.2 other ∙ ok))
+
+pub a_key : Local 1 Firmly (λ t. lift (key t))
+a_key = in_turn 1 Firmly string (λ k rest. seq (expected 58 (skip rest)) (λ _ more. some (k, skip more))) a_text
+    (λ k. weaker 1 Firmly (λ t. lift (seq (expected 58 (skip t)) (λ _ more. some (k, skip more))))
+        (spaced Firmly (λ t. lift (seq (expected 58 t) (λ _ more. some (k, skip more)))) (colon k)))
+
+abbrev pub Later : Bool → Bytes → Type 0
+Later true _ = Unit {0}
+Later false text = Firm text
+
+chooses : (close : ℕ) → Local 1 Later (λ t. lift (chosen close t))
+chooses _ [] = tt
+chooses close (x ∷ rest) = go (eqb x close) refl (eqb x 44) refl
+  where
+    go : (c : Bool) → eqb x close ≡ c → (d : Bool) → eqb x 44 ≡ d → Cut 1 Later (λ t. lift (chosen close t)) (x ∷ rest)
+        (lift (cond c (some (true, rest)) (cond d (some (false, skip rest)) none)))
+    go true is _ _ = ([ x ], refl, omega, tt, λ other _. ap lift (when (eqb x close) (some (true, other)) (cond (eqb x 44) (some (false, skip other)) none) is))
+    go false _ false _ = tt
+    go false off true is = let gap = skip_split rest in (x ∷ gap.0, ap (λ t. x ∷ t) gap.1, omega, skip_firm rest, λ other ok.
+        ap lift (unless (eqb x close) (some (true, gap.0 ++ other)) (cond (eqb x 44) (some (false, skip (gap.0 ++ other))) none) off
+            ∙ when (eqb x 44) (some (false, skip (gap.0 ++ other))) none is)
+            ∙ ap (λ t. Ok (false, t)) (gap.2 other ∙ ok))
+
+pub a_turn : (close : ℕ) → Local 1 Later (λ t. lift (after close t))
+a_turn close = spaced Later (λ t. lift (chosen close t)) (chooses close)
