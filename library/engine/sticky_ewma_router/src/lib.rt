@@ -1,0 +1,207 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use routing::{Question, Router, Side};
+
+#[total]
+fn clip(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn lesser(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.lesser a b }
+    ensures bound { result ≤ b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn mul_cap(a: u64, b: u64) -> u64
+    requires { (a ≤ 1048576) × (b ≤ 16) }
+    ensures { result ≡ a * b }
+    ensures bound { result ≤ 16777216 }
+{
+    a * b
+}
+
+#[total]
+fn fingerprint(text: &[u64]) -> u64
+    ensures { result ≡ specs.fingerprint text.now }
+{
+    let mut h: u64 = 0;
+    let mut left: usize = 64;
+    let mut rest = text;
+    while left > 0 && !rest.is_empty() {
+        let tok = rest[0] % 1048576;
+        h = (h * 131 + tok + 1) % 4294967291;
+        rest = &rest[1..];
+        left -= 1;
+    }
+    h
+}
+
+#[total]
+fn decayed(burst: &[u64], decay_pct: u64, n: usize) -> Vec<u64>
+    ensures { result ≡ specs.decayed_from burst.now decay_pct 0 n }
+{
+    let dp = lesser(decay_pct, 100);
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    let mut left = n;
+    while left > 0 {
+        let prev = if i < burst.len() { clip(burst[i]) } else { 0 };
+        out.push((prev * dp) / 100);
+        i += 1;
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn align_heads(heads: &[u64], n: usize) -> Vec<u64>
+    ensures { result ≡ specs.align_heads_from heads.now 0 n }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    let mut left = n;
+    while left > 0 {
+        let prev = if i < heads.len() { heads[i] } else { 0 };
+        out.push(prev);
+        i += 1;
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn miss_of(qlen: u64, side: &Side) -> u64
+    ensures { result ≡ specs.miss_of qlen side.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let sz = clip(qlen);
+    let hit = clip(side.cached) + clip(side.remembered) / 2;
+    less(sz, hit)
+}
+
+#[total]
+fn circuit_pen(failed: u64) -> u64
+    ensures { result ≡ specs.circuit_pen failed }
+    ensures bound { result ≤ 1099511627776 }
+{
+    if failed > 0 { 1099511627776 } else { 0 }
+}
+
+#[total]
+fn sat_pen(side: &Side) -> u64
+    ensures { result ≡ specs.sat_pen side.now }
+    ensures bound { result ≤ 1073741824 }
+{
+    if side.seats > 0 && clip(side.running) + clip(side.waiting) >= clip(side.seats) * 2 { 1073741824 } else { 0 }
+}
+
+#[total]
+fn side_cost(burst_weight: u64, sticky_bonus: u64, owed_weight: u64, qlen: u64, fp: u64, side: &Side, b_val: u64, h_val: u64) -> u64
+    ensures { result ≡ specs.side_cost burst_weight sticky_bonus owed_weight qlen fp side.now b_val h_val }
+{
+    let bw = lesser(burst_weight, 16);
+    let sb = lesser(sticky_bonus, 4096);
+    let ow = lesser(owed_weight, 16);
+    let miss = miss_of(qlen, side);
+    let bonus = if fp != 0 && h_val == fp { lesser(miss, sb) } else { 0 };
+    let eff_miss = less(miss, bonus);
+    let b_pen = mul_cap(clip(b_val), bw) / 4;
+    let load = clip(side.queued) + mul_cap(clip(side.owed), ow) + b_pen + eff_miss;
+    circuit_pen(side.failed) + sat_pen(side) + load
+}
+
+#[total]
+fn choose_side(burst_weight: u64, sticky_bonus: u64, owed_weight: u64, qlen: u64, fp: u64, sides: &[Side], burst: &[u64], heads: &[u64]) -> usize
+    ensures { result ≡ specs.choose_side burst_weight sticky_bonus owed_weight qlen fp sides.now burst.now heads.now }
+{
+    let mut best: Option<(usize, u64)> = None;
+    let mut at: usize = 0;
+    let mut rest = sides;
+    while !rest.is_empty() {
+        let side = &rest[0];
+        if !side.lost {
+            let b_val = if at < burst.len() { burst[at] } else { 0 };
+            let h_val = if at < heads.len() { heads[at] } else { 0 };
+            let cost = side_cost(burst_weight, sticky_bonus, owed_weight, qlen, fp, side, b_val, h_val);
+            best = match best {
+                None => Some((at, cost)),
+                Some((place, least)) => if cost < least { Some((at, cost)) } else { Some((place, least)) },
+            };
+        }
+        at += 1;
+        rest = &rest[1..];
+    }
+    match best {
+        None => 0,
+        Some((place, _)) => place,
+    }
+}
+
+#[derive(Drop)]
+struct StickyEwmaRouter {
+    decay_pct: u64,
+    burst_weight: u64,
+    sticky_bonus: u64,
+    owed_weight: u64,
+    burst: Vec<u64>,
+    heads: Vec<u64>,
+}
+
+impl<level l> Router<l> for StickyEwmaRouter
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.router_at (specs.sticky_ewma_router it.decay_pct it.burst_weight it.sticky_bonus it.owed_weight) (it.burst, it.heads) };
+
+    #[total]
+    fn pick(&mut self, question: &Question, sides: &[Side]) -> usize {
+        let n = sides.len();
+        let qlen = question.text.len() as u64;
+        let fp = fingerprint(&question.text);
+        let mut next_burst = decayed(&self.burst, self.decay_pct, n);
+        let mut next_heads = align_heads(&self.heads, n);
+        let chosen = choose_side(self.burst_weight, self.sticky_bonus, self.owed_weight, qlen, fp, sides, &next_burst, &next_heads);
+        if chosen < n {
+            let add = miss_of(qlen, &sides[chosen]);
+            let cur = clip(next_burst[chosen]);
+            next_burst[chosen] = clip(cur + add);
+            next_heads[chosen] = fp;
+        }
+        self.burst = next_burst;
+        self.heads = next_heads;
+        chosen
+    }
+}
+
+#[total]
+pub fn sticky_ewma_router_open<level l>(decay_pct: u64, burst_weight: u64, sticky_bonus: u64, owed_weight: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.DecayPct decay_pct × specs.BurstWeight burst_weight × specs.StickyBonus sticky_bonus × specs.OwedWeight owed_weight }
+    ensures { result-Router.meaning result ≡ specs.sticky_ewma_router decay_pct burst_weight sticky_bonus owed_weight }
+{
+    StickyEwmaRouter {
+        decay_pct,
+        burst_weight,
+        sticky_bonus,
+        owed_weight,
+        burst: Vec::new(),
+        heads: Vec::new(),
+    }
+}

@@ -199,7 +199,7 @@ These belong to [the connector](../../framework/connect) or to whatever starts t
 
 ### Several machines or engines
 
-A port may be a callable on another machine, so several engines can be the ports of one back. [`several`](../../framework/first/several) asks for an engine with any number of trusted ports. [`spreading`](../../framework/first/spreading) asks for the same for ordinary clients, and has [a selection](../../framework/first/spreading-log). Both assume [`Roomy`](roomy): every trusted port has a seat for each client.
+A port may be a callable on another machine, so several engines can be the ports of one back. [`spreading`](../../framework/first/spreading) asks for an engine with any number of trusted ports, and has [a selection](../../framework/first/spreading-log). It assumes [`Roomy`](roomy): every trusted port has a seat for each client.
 
 [`spread`](spread) is a back for it. It gives each trusted port a back of its own and asks a [`Router`](routing) which port gets a question. If a port is lost, its open questions are asked again on the others. [`spread_small`](spread_small) proves the same for ports with fewer seats than there are clients (`Seated`), if the back for each port can do with that, as `guessing` can. What's missing for all of this:
 
