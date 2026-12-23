@@ -1,0 +1,324 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesced::lesser;
+use drafting::Guesser;
+use guessed::{Hands, Question, Track};
+use packing::Limits;
+
+#[derive(Drop)]
+pub struct Line {
+    pub owner: u64,
+    pub ticket: u64,
+    pub text: Vec<u32>,
+    pub due: usize,
+}
+
+#[derive(Drop)]
+pub struct Notes {
+    pub lines: Vec<Line>,
+    pub next: u64,
+    pub gone: bool,
+}
+
+#[derive(Drop)]
+pub struct Wish {
+    pub owner: u64,
+    pub text: Vec<u32>,
+    pub left: usize,
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn joined(text: &[u32], guess: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now ++ guess.now }
+{
+    let mut out = copied(text);
+    out.extend_from_slice(guess);
+    out
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn typed(small: u32, words: &[u32]) -> bool
+    ensures { result ≡ specs.typed small words.now }
+{
+    let mut rest = words;
+    while !rest.is_empty() {
+        if rest[0] >= small { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn agree(text: &[u32], other: &[u32]) -> bool
+    ensures { result ≡ specs.agree text.now other.now }
+{
+    let mut rest = text;
+    let mut more = other;
+    while !rest.is_empty() {
+        if more.is_empty() { return true; }
+        if rest[0] != more[0] { return false; }
+        rest = &rest[1..];
+        more = &more[1..];
+    }
+    true
+}
+
+#[total]
+fn useful(line: &Line, wish: &Wish) -> bool
+    ensures { result ≡ specs.useful line.now wish.now }
+{
+    if line.owner != wish.owner { return false; }
+    if !agree(&line.text, &wish.text) { return false; }
+    line.due > 0 || line.text.len() > wish.text.len()
+}
+
+#[total]
+fn needed(wishes: &[Wish], line: &Line) -> bool
+    ensures { result ≡ specs.needed wishes.now line.now }
+{
+    let mut rest = wishes;
+    while !rest.is_empty() {
+        if useful(line, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn served(lines: &[Line], wish: &Wish) -> bool
+    ensures { result ≡ specs.served lines.now wish.now }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if useful(&rest[0], wish) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn sifted(wishes: &[Wish], lines: Vec<Line>) -> (Vec<Line>, Vec<Vec<u64>>)
+    ensures { (result.0 ≡ specs.kept wishes.now lines) × (result.1 ≡ specs.dropped wishes.now lines) }
+{
+    let mut keep = Vec::new();
+    let mut letters = Vec::new();
+    for line in lines {
+        if needed(wishes, &line) {
+            keep.push(line);
+        } else if line.due > 0 {
+            let mut letter = Vec::new();
+            letter.push(line.ticket);
+            letters.push(letter);
+        }
+    }
+    (keep, letters)
+}
+
+#[total]
+fn able(limits: &Limits, piece: usize, gone: bool, next: u64, wish: &Wish) -> bool
+    ensures { result ≡ specs.able limits.now piece gone next wish.now }
+{
+    let due = lesser(wish.left, piece);
+    let length = wish.text.len();
+    let room = limits.context as usize;
+    if gone { return false; }
+    if next >= 18446744073709551615 { return false; }
+    if length == 0 { return false; }
+    if due == 0 { return false; }
+    if !typed(limits.vocabulary, &wish.text) { return false; }
+    length <= room && due <= room - length
+}
+
+#[total]
+fn posed(ticket: u64, due: usize, text: &[u32]) -> Vec<u64>
+    ensures { result ≡ ticket ∷ (due ∷ text.now) }
+{
+    let mut out = Vec::new();
+    out.push(ticket);
+    out.push(due as u64);
+    let mut rest = text;
+    while !rest.is_empty() {
+        out.push(rest[0] as u64);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn ask_all(limits: &Limits, piece: usize, gone: bool, wishes: Vec<Wish>, lines: Vec<Line>, next: u64) -> (Vec<Line>, u64, Vec<Vec<u64>>)
+    ensures { result ≡ specs.ask_all limits.now piece gone wishes lines next }
+{
+    let mut all = lines;
+    let mut ticket = next;
+    let mut letters = Vec::new();
+    for wish in wishes {
+        if !served(&all, &wish) && able(limits, piece, gone, ticket, &wish) {
+            let Wish { owner, text, left } = wish;
+            let due = lesser(left, piece);
+            letters.push(posed(ticket, due, &text));
+            all.push(Line { owner, ticket, text, due });
+            if ticket < 18446744073709551615 { ticket += 1; }
+        }
+    }
+    (all, ticket, letters)
+}
+
+#[total]
+pub fn tend(limits: &Limits, piece: usize, wishes: Vec<Wish>, notes: &mut Notes) -> Vec<Vec<u64>>
+    ensures { (notes.new, result) ≡ specs.tend limits.now piece wishes notes.old }
+{
+    let (lines, mut letters) = sifted(&wishes, std::mem::take(&mut notes.lines));
+    let (all, next, mut more) = ask_all(limits, piece, notes.gone, wishes, lines, notes.next);
+    notes.lines = all;
+    notes.next = next;
+    letters.append(&mut more);
+    letters
+}
+
+#[total]
+fn taken(small: u32, most: usize, words: &[u64]) -> Vec<u32>
+    ensures { result ≡ specs.taken small most words.now }
+{
+    let mut out = Vec::new();
+    let mut left = most;
+    let mut rest = words;
+    while left > 0 && !rest.is_empty() {
+        if rest[0] >= small as u64 { return out; }
+        out.push(rest[0] as u32);
+        left -= 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn longer(limits: &Limits, words: &[u64], line: Line) -> Line
+    ensures { result ≡ specs.longer limits.now words.now line }
+{
+    let Line { owner, ticket, text, due } = line;
+    let more = taken(limits.vocabulary, less(limits.context as usize, text.len()), words);
+    let rest = if words.is_empty() { 0 } else { less(due, words.len()) };
+    Line { owner, ticket, text: joined(&text, &more), due: rest }
+}
+
+#[total]
+pub fn hear_letter(limits: &Limits, letter: &[u64], notes: &mut Notes)
+    ensures { notes.new ≡ specs.hear_letter limits.now letter.now notes.old }
+{
+    if letter.is_empty() { return; }
+    let ticket = letter[0];
+    let words = &letter[1..];
+    let mut lines = Vec::new();
+    for line in std::mem::take(&mut notes.lines) {
+        if line.ticket == ticket { lines.push(longer(limits, words, line)); } else { lines.push(line); }
+    }
+    notes.lines = lines;
+}
+
+#[total]
+fn guess_from(lines: &[Line], owner: u64, text: &[u32]) -> Vec<u32>
+    ensures { result ≡ specs.guess_from lines.now owner text.now }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if rest[0].owner == owner && agree(&rest[0].text, text) && rest[0].text.len() > text.len() {
+            return copied(&rest[0].text[text.len()..]);
+        }
+        rest = &rest[1..];
+    }
+    Vec::new()
+}
+
+#[total]
+fn guesses(lines: &[Line], waiting: &[Question]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.guesses lines.now waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push(guess_from(lines, rest[0].owner, &rest[0].text));
+        rest = &rest[1..];
+    }
+    out
+}
+
+impl<level l> Guesser<l> for Notes
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.noter it };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        guesses(&self.lines, waiting)
+    }
+}
+
+#[total]
+fn wish_of(q: &Question) -> Wish
+    ensures { result ≡ specs.wish_of q.now }
+{
+    Wish { owner: q.owner, text: copied(&q.text), left: q.left }
+}
+
+#[total]
+fn flight_wishes(flight: &[Track]) -> Vec<Wish>
+    ensures { result ≡ specs.flight_wishes flight.now }
+{
+    let mut out = Vec::new();
+    let mut rest = flight;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Track::Air(leg) => {
+                if leg.wanted {
+                    out.push(Wish { owner: leg.question.owner, text: joined(&leg.question.text, &leg.guess), left: less(leg.question.left, leg.guess.len()) });
+                }
+            }
+            Track::Kept(held) => {
+                if held.wanted { out.push(wish_of(&held.question)); }
+            }
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn waiting_wishes(waiting: &[Question]) -> Vec<Wish>
+    ensures { result ≡ specs.waiting_wishes waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push(wish_of(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+pub fn wishes_of(hands: &Hands) -> Vec<Wish>
+    ensures { result ≡ specs.wishes_of hands.now }
+{
+    let mut out = flight_wishes(&hands.flight);
+    let mut more = waiting_wishes(&hands.waiting);
+    out.append(&mut more);
+    out
+}
