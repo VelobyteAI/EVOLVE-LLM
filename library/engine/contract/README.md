@@ -11,11 +11,15 @@ What vLLM and SGLang have parts for is then a policy of a package: which port to
 
 | For | Prove | From |
 | --- | --- | --- |
-| a back | `contract.Always_backs dialect ground back` | `contract.Told dialect ground` |
-| a front | `contract.Always_fronts dialect ground front` | the same |
-| a whole engine | `contract.Always_serves dialect ground engine` | the same |
+| a back | `contract.Always_backs_within dialect ground back` | `contract.Told dialect ground` |
+| a front | [`hosting.Always_hosts`](../hosting/README.md) | see there |
+| a whole engine | [`conversing.Always_converses`](../conversing/README.md) | see there |
 
-`halves_serve` joins a front and a back. It is proved.
+`hosting.halves_converse` joins such a front and such a back. It is proved.
+
+A back that never names a token still to come can prove the stronger `contract.Always_backs`. It is then one for `Always_backs_within` too, and today `spread` takes it for several ports.
+
+Don't build on `contract.Always_serves`, `contract.Always_serves_within` and `contract.Always_fronts`. They are older ways of saying the same for plain chat, and are meant to go.
 
 ## What a part is told
 
@@ -90,8 +94,9 @@ A front that has already asked its back releases the question. A request that fo
 
 | Definition | State |
 | --- | --- |
-| `Always_backs`, `Always_fronts`, `Always_serves`, `halves_serve` | firm |
-| `Always_backs_within`, `Always_serves_within`, `halves_within` | firm. Use these for new backs and engines. A proof of the line above is one of these. |
+| `Always_backs` | firm |
+| `Always_backs_within` | firm. Use it for new backs. A proof of the line above is one of this. |
+| `Always_fronts`, `Always_serves`, `Always_serves_within`, `halves_serve`, `halves_within` | meant to go. Build nothing new on them. |
 | `Calls`, `Query`, the wire above | firm |
 | `letters`: a text with settings and notes | firm |
 | `Trusted`, `Offered`, `Fits_port`, `place` | firm |
