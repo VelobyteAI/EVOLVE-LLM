@@ -1,8 +1,117 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+use channels::finish;
+use marks::seek;
+use playing::Cover;
+
 #[derive(Drop)]
 pub struct Wish {
     pub texts: Vec<Vec<u8>>,
     pub ending: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub struct Going {
+    pub texts: Vec<Vec<u8>>,
+    pub ending: Vec<u8>,
+    pub held: Vec<u8>,
+    pub on: bool,
+}
+
+pub trait Wished<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Wished };
+
+    fn wish(&self, id: u64, raw: &[u8]) -> Wish
+        ensures { result ≡ (meaning self.now) id raw.now };
+}
+
+#[total]
+fn pass(kept: Going, more: &[u8], lost: &[u8]) -> (Option<Going>, Vec<u8>)
+    ensures { result ≡ specs.passing kept more.now lost.now }
+{
+    let Going { texts, ending, held, on } = kept;
+    let mut text = held;
+    text.extend_from_bytes(more);
+    let (size, there, found) = seek(&texts, on, &text, false);
+    let mut out = Vec::new();
+    out.extend_from_bytes(&text[..size]);
+    if found {
+        out.push(finish());
+        out.extend_from_bytes(&ending);
+        return (None, out);
+    }
+    let mut rest = Vec::new();
+    rest.extend_from_bytes(&text[size..]);
+    let mut whole = Vec::new();
+    whole.extend_from_bytes(&rest);
+    whole.extend_from_bytes(lost);
+    let (last, _, ends) = seek(&texts, there, &whole, false);
+    if ends {
+        out.extend_from_bytes(&whole[..last]);
+        out.push(finish());
+        out.extend_from_bytes(&ending);
+        return (None, out);
+    }
+    (Some(Going { texts, ending, held: rest, on: there }), out)
+}
+
+#[total]
+fn close(kept: &Going, more: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.closing kept.now more.now }
+{
+    let mut text = Vec::new();
+    text.extend_from_bytes(&kept.held);
+    text.extend_from_bytes(more);
+    let (size, _, found) = seek(&kept.texts, kept.on, &text, true);
+    if !found { return text; }
+    let mut out = Vec::new();
+    out.extend_from_bytes(&text[..size]);
+    out.push(finish());
+    out.extend_from_bytes(&kept.ending);
+    out
+}
+
+#[derive(Drop)]
+struct Stopping<W> {
+    wished: W,
+}
+
+impl<level l, W: Wished<l>> Cover<l> for Stopping<W>
+where
+    l >= 1,
+{
+    type Kept = Going;
+    ghost State = { Going };
+    ghost view = { λ x. x };
+    ghost steps = { λ it. specs.entering (W-Wished.meaning it.wished) };
+    ghost sound = { λ it x. Unit {0} };
+    ghost meaning = { λ it. specs.stopping (W-Wished.meaning it.wished) };
+    ghost whole = { λ it. refl };
+
+    #[total]
+    fn enter(&self, id: u64, raw: &[u8]) -> Going {
+        let Wish { texts, ending } = self.wished.wish(id, raw);
+        Going { texts, ending, held: Vec::new(), on: true }
+    }
+
+    #[total]
+    fn pass(&self, kept: Going, more: Vec<u8>, lost: &[u8]) -> (Option<Going>, Vec<u8>) {
+        pass(kept, &more, lost)
+    }
+
+    #[total]
+    fn close(&self, kept: &Going, more: &[u8]) -> Vec<u8> {
+        close(kept, more)
+    }
+}
+
+#[total]
+pub fn stopping_open<level l, W: Wished<l> + Drop<l>>(wished: W) -> impl Cover<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Cover.meaning result ≡ specs.stopping (W-Wished.meaning wished) }
+{
+    Stopping { wished }
 }
