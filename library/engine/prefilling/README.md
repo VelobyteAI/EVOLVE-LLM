@@ -40,6 +40,8 @@ More than one decoding port, each with a back that guesses. [`spreading`](../../
 
 A back that goes ahead, such as `overlapped`, only has `contract.Always_backs_within`. It goes into the same engine: `back_for` names it, the first state line is about `spread_within.Makes_backs_within` instead of `spread.Makes_noted_backs`, the line about `spread.Makes_backs` goes, and `(state (seated.Seated (prefilling.lacking ground)))` comes after the one about `roomy.Roomy`. `noted_prefilling` and [`storing_within`](../storing_within) carry that promise on.
 
+[`running_ahead`](../running_ahead) goes in the same way, with the `back_for` line of [`spread_ahead`](../../../framework/first/selections/spread_ahead/log). The line about `advising.Advises` has to name the same adviser. Set the last number of `running_ahead`, `reach`, to `0` here. Then it takes prompts whole, which suits a prefill port better, as said above. The price is that a question can't start from a reply that is still running.
+
 For [`welcoming`](../../../framework/first/welcoming), with one decoding port:
 
 ```
