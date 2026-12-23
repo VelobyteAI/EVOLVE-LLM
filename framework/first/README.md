@@ -78,6 +78,16 @@ All trusted callables have to give the same menu of settings. If two differ, non
 
 An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` and `conversing` assume one trusted callable and any number of others. [`spreading`](spreading) allows several trusted ones, each with a sequence for every client, and [its selection](spreading-log) shares the requests out among them. It makes [the promise of `conversing`](#an-engine-for-chat-behind-veils), for menus with settings too. Build it with `PROBLEM=spreading SELECTION=framework/first/spreading-log`. If another callable than the first is lost, the worker goes on.
 
+What happens to clients when a trusted callable fails, tried with two copies of a made-up model and many streams at once:
+
+| What fails | What clients see |
+| --- | --- |
+| The process behind any copy, once | [It is started again](../../callables/process/README.md#failure). Replies are late and unchanged. |
+| Any copy but the first, for good | The others take over its open requests. Replies are late and unchanged. |
+| The first copy, for good | The replies under way are finished on the others, whole and unchanged. Then the worker ends with exit 8. A new client is neither served nor refused meanwhile: it waits, and its connection breaks when the worker ends. |
+
+So watch the process of the worker, start it again on exit 8, and give clients a limit on waiting for the first token.
+
 ## Build and run
 
 ```bash

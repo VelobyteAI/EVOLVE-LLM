@@ -1,0 +1,252 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, Adviser, best_row};
+use coalesced::{Question, common, lesser, make_used};
+
+#[total]
+fn bump_cap(v: usize) -> usize
+    ensures { result ≡ specs.bump_cap v }
+{
+    if v < 1048576 { v + 1 } else { 1048576 }
+}
+
+#[total]
+fn add_cap(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.add_cap a b }
+{
+    let ca = if a < 1048576 { a } else { 1048576 };
+    let cb = if b < 1048576 { b } else { 1048576 };
+    let s = ca + cb;
+    if s < 1048576 { s } else { 1048576 }
+}
+
+#[total]
+fn align_idle(idle: &[usize], n: usize) -> Vec<usize>
+    ensures { result ≡ specs.align_idle_from idle.now 0 n }
+    ensures len { length result ≡ n }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let v = if i < idle.len() { bump_cap(idle[i]) } else { 0 };
+        out.push(v);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn has_peer(slots: &[Vec<u32>], idx: usize, warm_share: usize) -> bool
+    requires { idx < length slots.now }
+    ensures { result ≡ specs.has_peer_from slots.now idx warm_share 0 (length slots.now) }
+{
+    let mut j: usize = 0;
+    while j < slots.len() {
+        if j != idx && common(&slots[idx], &slots[j]) >= warm_share {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+#[total]
+fn slot_score(slots: &[Vec<u32>], idle: &[usize], i: usize, warm_share: usize) -> usize
+    requires { (i < length slots.now) × (length idle.now ≡ length slots.now) }
+    ensures { result ≡ specs.slot_score slots.now idle.now i warm_share }
+{
+    if slots[i].is_empty() {
+        4194304
+    } else {
+        let id_c = if idle[i] < 1048576 { idle[i] } else { 1048576 };
+        if has_peer(slots, i, warm_share) { 2097152 + id_c } else { id_c }
+    }
+}
+
+#[total]
+fn pick_seat_lru(slots: &[Vec<u32>], used: &[bool], idle: &[usize], source: usize, shared: usize, warm_share: usize) -> usize
+    requires { (length used.now ≡ length slots.now) × (length idle.now ≡ length slots.now) }
+    ensures { result ≡ specs.pick_seat_lru slots.now used.now idle.now source shared warm_share }
+{
+    if source < slots.len() && !used[source] && shared == slots[source].len() {
+        return source;
+    }
+    let mut best_slot: usize = 0;
+    let mut best_score: usize = 0;
+    let mut found = false;
+    let mut i: usize = 0;
+    while i < slots.len() {
+        if !used[i] {
+            let sc = slot_score(slots, idle, i, warm_share);
+            if !found || best_score < sc {
+                best_slot = i;
+                best_score = sc;
+                found = true;
+            }
+        }
+        i += 1;
+    }
+    best_slot
+}
+
+#[total]
+fn shares_with_chosen(waiting: &[Question], chosen: &[bool], text: &[u32], warm_share: usize) -> bool
+    requires { length chosen.now ≤ length waiting.now }
+    ensures { result ≡ specs.shares_with_chosen waiting.now chosen.now text.now warm_share 0 }
+{
+    let mut j: usize = 0;
+    while j < chosen.len() {
+        if chosen[j] && common(&waiting[j].text, text) >= warm_share {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+#[total]
+fn decide_one(
+    token_budget: usize,
+    max_prefills: usize,
+    short_cut: usize,
+    warm_share: usize,
+    waiting: &[Question],
+    shares: &[Vec<usize>],
+    chosen: &[bool],
+    budget_used: usize,
+    pfs_used: usize,
+    i: usize,
+) -> (bool, (bool, (usize, (usize, (usize, usize)))))
+    requires { (i < length waiting.now) × (length chosen.now ≤ length waiting.now) }
+    ensures { result ≡ specs.decide_one token_budget max_prefills short_cut warm_share waiting.now shares.now chosen.now budget_used pfs_used i }
+{
+    let (source, shared) = if i < shares.len() { best_row(&shares[i]) } else { (0, 0) };
+    let tlen = waiting[i].text.len();
+    let keep = if tlen > 0 { lesser(shared, tlen - 1) } else { 0 };
+    let rest_len = tlen - keep;
+    let is_pf = short_cut < rest_len;
+    let draw: usize = if is_pf { 0 } else { 4294967295 };
+    let is_warm = warm_share <= keep;
+    let cold_dup = !is_warm && shares_with_chosen(waiting, chosen, &waiting[i].text, warm_share);
+    let next_b = add_cap(budget_used, rest_len);
+    let fits_pf = !is_pf || (pfs_used < max_prefills && next_b <= token_budget);
+    let want_go = i == 0 || (!cold_dup && fits_pf);
+    (want_go, (is_pf, (rest_len, (draw, (source, shared)))))
+}
+
+#[total]
+fn step_one(
+    token_budget: usize,
+    max_prefills: usize,
+    short_cut: usize,
+    warm_share: usize,
+    slots: &[Vec<u32>],
+    waiting: &[Question],
+    shares: &[Vec<usize>],
+    used: &mut Vec<bool>,
+    idle: &mut Vec<usize>,
+    chosen: &mut Vec<bool>,
+    budget_used: &mut usize,
+    pfs_used: &mut usize,
+    i: usize,
+) -> Advice
+    requires {
+        (i < length waiting.now) × (length chosen.old ≤ length waiting.now) ×
+        (length used.old ≡ length slots.now) × (length idle.old ≡ length slots.now)
+    }
+    ensures {
+        let r = specs.step_one token_budget max_prefills short_cut warm_share slots.now waiting.now shares.now used.old idle.old chosen.old budget_used.old pfs_used.old i in
+        (used.new ≡ r.0) × (idle.new ≡ r.1.0) × (chosen.new ≡ r.1.1.0) × (budget_used.new ≡ r.1.1.1.0) × (pfs_used.new ≡ r.1.1.1.1.0) × (result ≡ r.1.1.1.1.1)
+    }
+    ensures lens {
+        (length used.new ≡ length slots.now) × (length idle.new ≡ length slots.now) × (length chosen.new ≡ length chosen.old + 1)
+    }
+{
+    let (want_go, r1) = decide_one(token_budget, max_prefills, short_cut, warm_share, waiting, shares, chosen, *budget_used, *pfs_used, i);
+    let (is_pf, r2) = r1;
+    let (rest_len, r3) = r2;
+    let (draw, r4) = r3;
+    let (source, shared) = r4;
+    if want_go {
+        let seat = pick_seat_lru(slots, used, idle, source, shared, warm_share);
+        if seat < slots.len() && !used[seat] {
+            used[seat] = true;
+            idle[seat] = 0;
+            chosen.push(true);
+            *budget_used = add_cap(*budget_used, rest_len);
+            if is_pf {
+                *pfs_used = bump_cap(*pfs_used);
+            }
+            return Advice { go: true, seat, draw };
+        }
+    }
+    chosen.push(false);
+    Advice { go: false, seat: 0, draw }
+}
+
+#[derive(Drop)]
+struct PrefillBudgetAdviser {
+    token_budget: usize,
+    max_prefills: usize,
+    short_cut: usize,
+    warm_share: usize,
+    idle: Vec<usize>,
+}
+
+impl<level l> Adviser<l> for PrefillBudgetAdviser
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.advice_at (specs.prefill_budget_adviser it.token_budget it.max_prefills it.short_cut it.warm_share) it.idle };
+
+    #[total]
+    fn advise(&mut self, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Advice> {
+        let n = slots.len();
+        let mut idle = align_idle(&self.idle, n);
+        let mut used = make_used(n);
+        let mut chosen: Vec<bool> = Vec::new();
+        let mut budget_used: usize = 0;
+        let mut pfs_used: usize = 0;
+        let mut out: Vec<Advice> = Vec::new();
+        let mut i: usize = 0;
+        while i < waiting.len() {
+            let adv = step_one(
+                self.token_budget,
+                self.max_prefills,
+                self.short_cut,
+                self.warm_share,
+                slots,
+                waiting,
+                shares,
+                &mut used,
+                &mut idle,
+                &mut chosen,
+                &mut budget_used,
+                &mut pfs_used,
+                i,
+            );
+            out.push(adv);
+            i += 1;
+        }
+        self.idle = idle;
+        out
+    }
+}
+
+#[total]
+pub fn prefill_budget_adviser_open<level l>(token_budget: u64, max_prefills: u64, short_cut: u64, warm_share: u64) -> impl Adviser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.TokenBudget token_budget × specs.MaxPrefills max_prefills × specs.ShortCut short_cut × specs.WarmShare warm_share }
+    ensures { result-Adviser.meaning result ≡ specs.prefill_budget_adviser token_budget max_prefills short_cut warm_share }
+{
+    PrefillBudgetAdviser {
+        token_budget: token_budget as usize,
+        max_prefills: max_prefills as usize,
+        short_cut: short_cut as usize,
+        warm_share: warm_share as usize,
+        idle: Vec::new(),
+    }
+}
