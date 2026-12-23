@@ -1085,11 +1085,102 @@ fn laid_one(first: bool, claim: Option<usize>, new: Option<usize>, fresh: bool, 
 }
 
 #[total]
+fn last_claim(old: Option<usize>, held: &[Option<usize>]) -> Option<usize>
+    ensures { result ≡ specs.last_claim old held.now }
+{
+    let mut best = old;
+    let mut rest = held;
+    while !rest.is_empty() {
+        if rest[0].is_some() { best = rest[0]; }
+        rest = &rest[1..];
+    }
+    best
+}
+
+#[total]
+fn given_up(seat: usize, claim: Option<usize>) -> Option<usize>
+    ensures { result ≡ specs.given_up seat claim }
+{
+    match claim {
+        None => None,
+        Some(x) => if x == seat { None } else { Some(x) },
+    }
+}
+
+#[total]
+fn lose(seat: usize, held: &[Option<usize>]) -> Vec<Option<usize>>
+    ensures { result ≡ specs.lose seat held.now }
+{
+    let mut out = Vec::new();
+    let mut rest = held;
+    while !rest.is_empty() {
+        out.push(given_up(seat, rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn yielded(shut: bool, first: &[Option<usize>], held: Vec<Option<usize>>) -> Vec<Option<usize>>
+    ensures { result ≡ specs.yielded shut first.now held }
+{
+    if !shut || held.is_empty() || held[0].is_some() { return held; }
+    let Some(seat) = last_claim(last_claim(None, &held[1..]), first) else { return held; };
+    let mut out = Vec::new();
+    out.push(Some(seat));
+    out.append(&mut lose(seat, &held[1..]));
+    out
+}
+
+#[total]
+fn not_writing(claim: Option<usize>, shared: usize, choice: &Choice) -> Option<usize>
+    ensures { result ≡ specs.not_writing claim shared choice.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => if one_missing(shared, q.text.len()) { None } else { claim },
+        Choice::Ahead(_) => None,
+    }
+}
+
+#[total]
+fn not_writers(held: &[Option<usize>], rows: &[Vec<usize>], choices: &[Choice]) -> Vec<Option<usize>>
+    ensures { result ≡ specs.not_writers held.now rows.now choices.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut left = held;
+    let mut shares = rows;
+    while !rest.is_empty() {
+        out.push(not_writing(next_claim(left), shared_by(shares), &rest[0]));
+        rest = &rest[1..];
+        left = later(left);
+        shares = later(shares);
+    }
+    out
+}
+
+#[total]
+fn first_new(choices: &[Choice]) -> bool
+    ensures { result ≡ specs.first_new choices.now }
+{
+    !choices.is_empty() && is_new(&choices[0])
+}
+
+#[total]
+fn settled_with(used: Vec<bool>, held: Vec<Option<usize>>, rows: &[Vec<usize>], told: &[Advice], choices: &[Choice]) -> Vec<Advice>
+    ensures { result ≡ specs.settled_with used held rows.now told.now choices.now }
+{
+    let shut = first_new(choices) && all_used(&used);
+    let first = not_writers(&held, rows, choices);
+    laid(used, &yielded(shut, &first, held), told, choices)
+}
+
+#[total]
 fn spared(seats: &[Seat], rows: &[Vec<usize>], told: Vec<Advice>, choices: &[Choice]) -> Vec<Advice>
     ensures { result ≡ specs.spared seats.now rows.now told choices.now }
 {
     let (held, used) = claims(used_in(seats), &sizes_of(seats), rows, choices);
-    laid(used, &held, &told, choices)
+    settled_with(used, held, rows, &told, choices)
 }
 
 #[total]
@@ -1684,13 +1775,22 @@ fn put_flight(h: &mut Flights, second: bool, rides: Vec<Ride>)
 }
 
 #[total]
+fn lead_waiting(on: &[Choice], turns: &[u64], waiting: &[Question]) -> Option<u64>
+    ensures { result ≡ specs.lead_waiting on.now turns.now waiting.now }
+{
+    if !turns.is_empty() && holds(turns[0], waiting) { return Some(turns[0]); }
+    if !on.is_empty() || waiting.is_empty() { return None; }
+    Some(waiting[0].owner)
+}
+
+#[total]
 fn stuck(later: bool, second: bool, h: &Flights, on: &[Choice]) -> bool
     requires { specs.Steady h.now × (on.now ≡ specs.going_on later second h.now) }
     ensures { result ≡ specs.stuck later second h.now }
 {
-    if h.turns.is_empty() || !holds(h.turns[0], &h.waiting) { return false; }
-    if home_for(!second, &h.seats, flight_of(h, !second), &slots_ahead(on), h.turns[0]).is_some() { return false; }
-    no_place(h.turns[0], &h.seats, &h.waiting)
+    let Some(owner) = lead_waiting(on, &h.turns, &h.waiting) else { return false; };
+    if home_for(!second, &h.seats, flight_of(h, !second), &slots_ahead(on), owner).is_some() { return false; }
+    no_place(owner, &h.seats, &h.waiting)
 }
 
 #[total]

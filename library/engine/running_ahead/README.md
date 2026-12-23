@@ -33,7 +33,7 @@ A question that waited for the check of its guess isn't in any call for a moment
 * **A waiting question keeps a free sequence if all that is stored there is the beginning of its text.** The engine goes by the text alone. So a new question that goes on from a finished one, such as the next turn of a chat, keeps that sequence too. Each question keeps one at most, the one that holds the most of its text. An empty sequence belongs to nobody.
 * **Who keeps one always goes,** as far as the rules for pieces give it tokens. The adviser has no last word about it. So the next turn of a chat goes ahead of older new questions if it keeps the finished reply's sequence, though not of the oldest one.
 * **A new question** gets the sequence that the adviser names, if it is free and nobody keeps it, and otherwise the first such one.
-* **If there is none,** the oldest question makes the next call wait until the one that is out has landed. That is one call at most, however many questions keep a sequence, and then it gets one. The others wait for their turn.
+* **If there is none,** the oldest question makes the next call wait until the one that is out has landed. That is one call at most, however many questions keep a sequence, and then it gets one. If then every free sequence is kept by somebody, one of them has to give it up. That is the last in line whose sequence lacks more than one token of its text: a next turn that hasn't run yet, or a half-read prompt. Only if all of them are replies in the middle of writing, the last of those gives way.
 
 A question can still lose its sequence after a failure, because then nobody knows what is stored there.
 
