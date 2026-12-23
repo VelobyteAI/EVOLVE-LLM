@@ -1,0 +1,72 @@
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.http.specs.Fields use Within
+from Rattle.http.specs.Frame use Framed, Mark, Partial, Refused
+from Rattle.http.specs.Headers use Headers
+from Rattle.longer_request.specs.Heading use every_heading
+from Rattle.stopped_chat.specs.Finding use first_of
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.strings.specs.Match use First
+from Rattle.strings.specs.Settled use front
+from native.List use drop, length, lengths, take
+from std.List use [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+
+abbrev marker : Bytes
+marker = [ 13, 10, 13, 10 ]
+
+mod _ (limit : ℕ) where
+  pub every_request : (raw : Bytes) → Partial limit raw ⊎ (((body : Bytes) × Framed limit raw body) ⊎ Refused limit raw)
+  every_request raw = go (first_of raw marker).0 (first_of raw marker).1
+    where
+      go : (place : Option ℕ) → First raw marker place → Partial limit raw ⊎ (((body : Bytes) × Framed limit raw body) ⊎ Refused limit raw)
+      go none absent = elim (let split : (length raw < 8192) ⊎ (8192 ≤ length raw) = omega in split) [
+        | inl few ↦ inl (inl (absent, few))
+        | inr many ↦ inr (inr (inl (absent, many))) ]
+      go (some pos) at = elim (let split : (8192 < pos + 4) ⊎ (pos + 4 ≤ 8192) = omega in split) [
+        | inl far ↦ inr (inr (inr (pos, at, inl far)))
+        | inr near ↦ by near (every_heading limit (take (pos + 2) raw)).0 (every_heading limit (take (pos + 2) raw)).1.0 (every_heading limit (take (pos + 2) raw)).1.1 ]
+        where
+          by : pos + 4 ≤ 8192 → (r : Option ℕ) → Headers limit (take (pos + 2) raw) r → Within limit r → Partial limit raw ⊎ (((body : Bytes) × Framed limit raw body) ⊎ Refused limit raw)
+          by near none bad _ = inr (inr (inr (pos, at, inr bad)))
+          by near (some size) good small = elim (let split : (size ≤ length (drop (pos + 4) raw)) ⊎ (length (drop (pos + 4) raw) < size) = omega in split) [
+            | inl all ↦ inr (inl (take size (drop (pos + 4) raw), (pos, size, (at, near, good, small), all, refl)))
+            | inr part ↦ inl (inr (pos, size, (at, near, good, small), part)) ]
+
+
+drop_front : (xs more : Bytes) (n : ℕ) → n ≤ length xs → drop n (xs ++ more) ≡ drop n xs ++ more
+drop_front xs more 0 _ = refl
+drop_front [] more (suc n) wrong = absurd (omega only wrong)
+drop_front (x ∷ xs) more (suc n) le = drop_front xs more n (omega only le)
+
+mod _ (raw more : Bytes) where
+  marked_on : (pos : ℕ) → Mark raw pos → Mark (raw ++ more) pos
+  marked_on pos (at, clear) = ((at.0, grind only (at.1, lengths), ap (drop pos) (front raw more (pos + length marker) at.1) ∙ at.2),
+      λ i early there.
+        let inside : i + length marker ≤ length raw = omega only (early, at.1) in
+        clear i early (there.0, inside, ap (drop i) (sym (front raw more (i + length marker) inside)) ∙ there.2))
+
+  mod _ (limit : ℕ) where
+    head_on : (pos : ℕ) (r : Option ℕ) → Mark raw pos → Headers limit (take (pos + 2) raw) r → Headers limit (take (pos + 2) (raw ++ more)) r
+    head_on pos r (at, _) is = let inside : pos + 2 ≤ length raw = omega only at.1 in subst (λ s. Headers limit s r) (sym (front raw more (pos + 2) inside)) is
+
+    pub framed_on : (body : Bytes) → Framed limit raw body → Framed limit (raw ++ more) body
+    framed_on body (pos, size, (at, near, good, small), all, is) =
+        let inside : pos + 4 ≤ length raw = omega only at.0.1 in
+        let rest = drop_front raw more (pos + 4) inside in
+        (pos, size, (marked_on pos at, near, head_on pos (some size) at good, small), grind only (rest, all, lengths),
+          is ∙ sym (ap (take size) rest ∙ front (drop (pos + 4) raw) more size all))
+
+    pub refused_on : Refused limit raw → (Refused limit (raw ++ more))
+    refused_on (inr (pos, at, inl far)) = inr (pos, marked_on pos at, inl far)
+    refused_on (inr (pos, at, inr bad)) = inr (pos, marked_on pos at, inr (head_on pos none at bad))
+    refused_on (inl (absent, many)) = go (first_of (raw ++ more) marker).0 (first_of (raw ++ more) marker).1
+      where
+        go : (place : Option ℕ) → First (raw ++ more) marker place → Refused limit (raw ++ more)
+        go none never = inl (never, grind only (many, lengths))
+        go (some pos) (at, clear) = inr (pos, (at, clear), inl (elim (let split : (8192 < pos + 4) ⊎ (pos + 4 ≤ 8192) = omega in split) [
+          | inl far ↦ far
+          | inr near ↦
+              let inside : pos + length marker ≤ length raw = omega only (near, many) in
+              absurd (absent pos (at.0, inside, ap (drop pos) (sym (front raw more (pos + length marker) inside)) ∙ at.2)) ]))
