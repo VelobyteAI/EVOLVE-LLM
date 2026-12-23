@@ -1,1 +1,154 @@
 #![targets("x86_64-linux")]
+#![never_panics]
+
+use component::{Act, Component, Either, Event};
+use packing::{Channel, pack_four, unpack_four};
+use serving::Handle;
+
+pub type Port = Either<Handle, Channel>;
+
+pub trait Keeper<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Keeper };
+
+    fn hears(&mut self, port: Handle, words: &[u32])
+        ensures state { meaning self.new ≡ specs.listens (meaning self.old) port words.now };
+
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32>
+        ensures state { meaning self.new ≡ specs.advance (meaning self.old) port words.now }
+        ensures answer { result ≡ specs.answer (meaning self.old) port words.now };
+}
+
+#[total]
+fn body(words: &[u32]) -> &[u32]
+    ensures { result.now ≡ specs.body words.now }
+{
+    if words.len() < 3 { &words[..0] } else { &words[3..] }
+}
+
+#[total]
+fn count(most: usize, words: &[u32]) -> Option<(usize, bool)>
+    requires { most < 9223372036854775808 }
+    ensures { result ≡ specs.count (suc most) 0 words.now }
+{
+    let mut fuel = most + 1;
+    let mut n = 0;
+    let mut rest = words;
+    while fuel > 0 {
+        if rest.is_empty() { return Some((n, false)); }
+        if rest[0] == 4294967295 { return Some((n, true)); }
+        if rest.len() < 6 { return None; }
+        let tokens = rest[3] as usize;
+        if tokens > rest.len() - 6 { rest = &rest[..0]; } else { rest = &rest[6 + tokens..]; }
+        n += 1;
+        fuel -= 1;
+    }
+    None
+}
+
+#[total]
+fn zeros(n: usize) -> Vec<u32>
+    ensures { result ≡ specs.replicate n 0 }
+{
+    let mut out = Vec::new();
+    while out.len() < n {
+        out.push(0);
+    }
+    out
+}
+
+#[total]
+fn more_words(size: usize, read: Option<(usize, bool)>, notes: Vec<u32>) -> Vec<u32>
+    ensures { result ≡ specs.more_words size read notes }
+{
+    match read {
+        None => Vec::new(),
+        Some((n, marked)) => {
+            let used = if marked { size } else { n };
+            if used > 1048576 || notes.len() > 1048576 - used { return Vec::new(); }
+            if marked { return notes; }
+            let mut out = Vec::new();
+            out.push(4294967295);
+            out.extend_from_slice(&zeros(n));
+            out.extend_from_slice(&notes);
+            out
+        }
+    }
+}
+
+#[total]
+fn noted(message: Vec<u8>, words: Vec<u32>, notes: Vec<u32>) -> Vec<u8>
+    requires { words ≡ specs.unpack_four message }
+    ensures { result ≡ specs.noted message notes }
+{
+    if notes.is_empty() { return message; }
+    let read = count(words.len(), body(&words));
+    let more = more_words(words.len(), read, notes);
+    if more.is_empty() { return message; }
+    let mut whole = words;
+    whole.extend_from_slice(&more);
+    pack_four(&whole)
+}
+
+#[total]
+fn hear<level l, K: Keeper<l>>(keeper: &mut K, event: &Event<Port>)
+where
+    l >= 1,
+    logic l
+    ensures { K-Keeper.meaning keeper.new ≡ specs.heard_by (K-Keeper.meaning keeper.old) event.now }
+{
+    if let Event::Heard(Either::Left(port), message) = event {
+        keeper.hears(*port, &unpack_four(message));
+    }
+}
+
+#[total]
+fn speak<level l, K: Keeper<l>>(keeper: &mut K, acts: Vec<Act<Port>>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures { (K-Keeper.meaning keeper.new, result) ≡ specs.spoken (K-Keeper.meaning keeper.old) acts }
+{
+    let mut out = Vec::new();
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(port), message) => {
+                let words = unpack_four(&message);
+                let notes = keeper.notes(port, &words);
+                out.push(Act::Say(Either::Left(port), noted(message, words, notes)));
+            }
+            Act::Say(Either::Right(channel), message) => out.push(Act::Say(Either::Right(channel), message)),
+            Act::Finish(port) => out.push(Act::Finish(port)),
+        }
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Stored<C, K> {
+    inner: C,
+    keeper: K,
+}
+
+impl<level l, C: Component<l, Port>, K: Keeper<l>> Component<l, Port> for Stored<C, K>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.storing (C-Component.meaning it.inner) (K-Keeper.meaning it.keeper) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        hear(&mut self.keeper, &event);
+        let acts = self.inner.step(event);
+        speak(&mut self.keeper, acts)
+    }
+}
+
+#[total]
+pub fn storing_open<level l, C: Component<l, Port> + Drop<l>, K: Keeper<l> + Drop<l>>(back: C, keeper: K) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.storing (C-Component.meaning back) (K-Keeper.meaning keeper) }
+{
+    Stored { inner: back, keeper }
+}
