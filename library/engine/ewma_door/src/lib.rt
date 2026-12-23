@@ -1,0 +1,105 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use refusing::{Door, Seen};
+
+#[total]
+fn clip_u(n: usize) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn clip_64(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn clip_bg(n: u64) -> u64
+    ensures { result ≡ specs.clip_bg n }
+    ensures bound { result ≤ 4194304 }
+{
+    if n <= 4194304 { n } else { 4194304 }
+}
+
+#[total]
+fn mul_small(a: u64, b: u64) -> u64
+    requires { (a ≤ 1048576) × (b ≤ 32) }
+    ensures { result ≡ a * b }
+    ensures bound { result ≤ 33554432 }
+{
+    a * b
+}
+
+#[total]
+fn blend(prev: u64, sample: u64, alpha: u64) -> u64
+    requires { (prev ≤ 4194304) × (sample ≤ 4194304) × (alpha ≤ 100) }
+    ensures { result ≡ specs.blend prev sample alpha }
+    ensures bound { result ≤ 4194304 }
+{
+    clip_bg((prev * alpha + sample * (100 - alpha)) / 100)
+}
+
+#[derive(Drop)]
+struct EwmaDoor {
+    alpha: u64,
+    soft_cap: u64,
+    hard_cap: u64,
+    short_work: u64,
+    out_weight: u64,
+    max_queue_mul: u64,
+    ewma: u64,
+    ghost small: { (ewma ≤ 4194304) × specs.AlphaPct alpha × specs.SoftCap soft_cap × specs.HardCap hard_cap × specs.ShortWork short_work × specs.OutWeight out_weight × specs.MaxQueueMul max_queue_mul },
+}
+
+impl<level l> Door<l> for EwmaDoor
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.ewma_door it.alpha it.soft_cap it.hard_cap it.short_work it.out_weight it.max_queue_mul) it.ewma };
+
+    #[total]
+    fn refuses(&mut self, seen: &Seen) -> bool {
+        let sv = clip_u(seen.serving);
+        let c = clip_u(seen.seats);
+        let p = clip_u(seen.prompt);
+        let a = clip_64(seen.allowance);
+        let q = clip_u(seen.queued);
+        let work = p + mul_small(a, self.out_weight);
+        let backlog = clip_bg(q + work);
+        let next_ewma = blend(self.ewma, backlog, self.alpha);
+        self.ewma = next_ewma;
+        let hard_q = mul_small(c, self.max_queue_mul) <= sv;
+        if sv < c {
+            false
+        } else if hard_q || self.hard_cap < backlog {
+            true
+        } else {
+            self.soft_cap < next_ewma && self.short_work < work
+        }
+    }
+}
+
+#[total]
+pub fn ewma_door_open<level l>(alpha: u64, soft_cap: u64, hard_cap: u64, short_work: u64, out_weight: u64, max_queue_mul: u64) -> impl Door<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.AlphaPct alpha × specs.SoftCap soft_cap × specs.HardCap hard_cap × specs.ShortWork short_work × specs.OutWeight out_weight × specs.MaxQueueMul max_queue_mul }
+    ensures { result-Door.meaning result ≡ specs.ewma_door alpha soft_cap hard_cap short_work out_weight max_queue_mul }
+{
+    EwmaDoor {
+        alpha,
+        soft_cap,
+        hard_cap,
+        short_work,
+        out_weight,
+        max_queue_mul,
+        ewma: 0,
+    }
+}
