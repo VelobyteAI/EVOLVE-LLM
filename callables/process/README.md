@@ -16,7 +16,9 @@ Relative paths start at the worker's working directory.
 * `rows` lists `(sequence, history, tokens, want)`. The state of `sequence` already covers `history`. Discard anything beyond it.
 * Return one list per row with the choices after its last `want` tokens, or `None` for a row that failed. `want` can be zero when a long entry is split. An exception fails every row in that call.
 
-A file whose computation has [settings or stores](../../framework/vendor/CALLABLE.md#settings-stores-and-reports) returns two more values: the words of `callable_extras`, and a function `keep(after, notes)`. Then each row has a fifth part, the entry's settings. If a batch has notes, `keep` is called with them before its rows, with `after` false, and once more when all rows are done, with `after` true. The second call returns the words of the report. If it raises, the batch is carried out all the same and has no report.
+A file that can keep computed state outside the sequences returns two more values: a list of its [stores](../../framework/vendor/CALLABLE.md#settings-stores-and-reports) as `(name, places, lasting)`, and a function `carry(source, target, length)`. It copies the first `length` tokens' state from one place to another. A place is a pair of a store and a number in it, and store 0 is the sequences. [torch](../torch/README.md) is an example.
+
+`serve.py` does the rest. It remembers which text is where, carries out `save`, `find` and `keep`, compares tokens, takes the longest text that agrees if that is more than the entry keeps, and computes the remainder. If `carry` raises, that place counts as empty and nothing is lost but time. An entry whose sequence another entry of the batch starts from does not use a store. Settings are not offered yet, and `tell` is ignored.
 
 `serve.py` keeps the histories, refuses unlawful entries, splits long ones so that no call has more than `budget` tokens (2048 by default), and draws by feeding choices back. `draw` in the configuration is its offer, 16 by default. Drawing saves trips between processes. It still launches every token from Python.
 
