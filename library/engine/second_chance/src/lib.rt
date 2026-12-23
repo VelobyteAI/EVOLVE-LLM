@@ -1,0 +1,90 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Guesser;
+use guessed::Question;
+
+#[total]
+fn clip(n: usize) -> usize
+    ensures { result ≡ specs.clip n }
+    ensures small { result ≤ 65535 }
+{
+    if n <= 65535 { n } else { 65535 }
+}
+
+#[total]
+fn clip_long(n: usize) -> usize
+    ensures { result ≡ specs.clip_long n }
+    ensures small { result ≤ 4294967295 }
+{
+    if n <= 4294967295 { n } else { 4294967295 }
+}
+
+#[total]
+fn pays(gain: usize, trial: usize, q: &Question, guess: &[u32]) -> bool
+    ensures { result ≡ specs.pays gain trial q.now guess.now }
+{
+    q.tried < trial || clip(gain) * clip_long(q.tried) < 100 * clip(guess.len()) * clip_long(q.right)
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn sifted(gain: usize, trial: usize, all: bool, waiting: &[Question], guesses: &[Vec<u32>]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.sifted gain trial all waiting.now guesses.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return out; }
+        out.push(if all || pays(gain, trial, &rest[0], &left[0]) { copied(&left[0]) } else { Vec::new() });
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct SecondChance<G> {
+    gain: usize,
+    trial: usize,
+    often: usize,
+    tries: usize,
+    quiet: usize,
+    guesser: G,
+    ghost small: { (often ≤ 65535) × (tries ≤ 65535) },
+}
+
+impl<level l, G: Guesser<l>> Guesser<l> for SecondChance<G>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.second_chance_at it.gain it.trial it.often it.tries (G-Guesser.meaning it.guesser) it.quiet };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let guesses = self.guesser.guess(slots, waiting, most);
+        let all = self.often <= self.quiet;
+        self.quiet = if self.often + self.tries.saturating_sub(1) <= self.quiet { 0 } else { self.quiet + 1 };
+        sifted(self.gain, self.trial, all, waiting, &guesses)
+    }
+}
+
+#[total]
+pub fn second_chance_open<level l, G: Guesser<l> + Drop<l>>(gain: u64, trial: u64, often: u64, tries: u64, guesser: G) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Gain gain × specs.Trial trial × specs.Often often × specs.Tries tries }
+    ensures { result-Guesser.meaning result ≡ specs.second_chance gain trial often tries (G-Guesser.meaning guesser) }
+{
+    SecondChance { gain: gain as usize, trial: trial as usize, often: often as usize, tries: tries as usize, quiet: 0, guesser }
+}

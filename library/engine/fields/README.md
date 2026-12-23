@@ -4,7 +4,7 @@ A veil that writes HTTP, like the one in [`conversing`](../conversing#what-a-vei
 
 A reply without the marks 249 and 250 comes out byte for byte as from the other veil, in a stream and whole: [`plain_as_today`](specs/Today.antt).
 
-[`Writing`](specs/Writing.antt) says what is written, and the [examples](specs/Examples.antt) show whole answers byte for byte.
+[`Writing`](specs/Writing.antt) says what is written, and the [examples](specs/Examples.antt) show whole answers byte for byte. Most of them were also read with OpenAI's Python client, version 3.68.0, in streams and whole; a stream that breaks off raises its `APIError`.
 
 ## Reasoning
 
