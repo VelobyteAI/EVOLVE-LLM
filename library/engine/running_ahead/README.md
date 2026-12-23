@@ -39,14 +39,12 @@ A question can still lose its sequence after a failure, because then nobody know
 
 Four theorems guard this, for any adviser, any guesser and any rules:
 
-* `keeps_its_own_always`: whoever keeps a free sequence finds it still free when its turn comes, and goes there if it goes.
+* `keeps_its_own_here`: whoever keeps a free sequence finds it still free when its turn comes, and goes there if it goes.
 * `nobody_yields`: nobody gives up a sequence while another one is busy, or while there is a free one that nobody keeps.
 * `keepers_go`: whoever keeps a sequence is told to go, whatever the adviser says. After that, `feed` may still give it nothing in a call.
 * `writers_go_here`: if it lacks at most one token, it is told to go whatever `feed` says, too. Only the limits of a call's size can still leave it out.
 
-The first one holds for every start of the engine, because of `first_placed`: if another call is out, whoever stands first has a place of its own, or a start waits. Sometimes every reply that could go ahead has a guess and would wait for its check. If nobody else has a place then, the first of them does without its guess once and goes ahead by one token.
-
-A new question that repeats a stored text lacks at most one token as well, so it counts as a reply in the middle of writing.
+The first one assumes that whoever stands first has a place if another call is out. The engine checks that before each start and otherwise waits. That its check is enough for this assumption isn't proved yet. A new question that repeats a stored text lacks at most one token as well, so it counts as a reply in the middle of writing.
 
 ## One group or two
 
