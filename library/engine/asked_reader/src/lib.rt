@@ -1,0 +1,448 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use asking_parts::{showing_open, stopping_open, unthinking_open, untooled_open};
+use chat::{Template, prompt};
+use conversing::{Book, Meant, Menu, Remembering, Setting, Wanted, Wishes, bounded, ignored, ordered, others, refused, wishes};
+use field_parts::{Answer, Fault, Found, Part, Share, both_open, found};
+use http::Body;
+use json::Message;
+use ordinary::{Piece, Reading, fields, nothing, pieces, stranger};
+use reply::json_response;
+use talk::{Dialect, Prompting};
+use today_first::Second;
+use tokens::Tables;
+
+#[derive(Drop)]
+pub enum Reply {
+    Nothing,
+    Blames(Vec<u8>),
+    Serves(Wanted),
+}
+
+#[derive(Drop)]
+pub struct Said {
+    pub reply: Reply,
+    pub stops: Vec<Vec<u8>>,
+    pub reasoning: bool,
+}
+
+#[total]
+pub fn asking_open<level l>() -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Part.meaning result ≡ specs.asking }
+{
+    both_open(untooled_open(), both_open(stopping_open(), both_open(showing_open(), unthinking_open())))
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn copy_of(piece: &Piece) -> Piece
+    ensures { result ≡ piece.now }
+{
+    Piece { name: copied(&piece.name), value: copied(&piece.value) }
+}
+
+#[total]
+fn wire_of(reading: Reading) -> Vec<u8>
+    ensures { result ≡ specs.wire_of reading }
+{
+    match reading {
+        Reading::Tells(wire) => wire,
+        _ => Vec::new(),
+    }
+}
+
+#[total]
+fn explained(fault: &Fault) -> Vec<u8>
+    ensures { result ≡ specs.explained fault.now.name fault.now.reason }
+{
+    let mut out = copied(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(&fault.reason);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(&fault.name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn declares(settings: &[Setting], name: &[u8]) -> bool
+    ensures { result ≡ specs.declares settings.now name.now }
+{
+    let mut rest = settings;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn asks_more(name: &[u8]) -> bool
+    ensures { result ≡ specs.asks_more name.now }
+{
+    name == b"\"stop\"" || name == b"\"include_reasoning\"" || name == b"\"chat_template_kwargs\""
+}
+
+#[total]
+fn without(settings: &[Setting], all: &[Piece]) -> Vec<Piece>
+    ensures { result ≡ specs.without settings.now all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        let one = &rest[0];
+        if !asks_more(&one.name) || declares(settings, &one.name) { out.push(copy_of(one)); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn new_list(v: &[u8]) -> bool
+    ensures { result ≡ specs.new_list v.now (specs.pieces specs.no v.now) }
+{
+    let Some(all) = pieces(false, v) else { return false; };
+    if all.is_empty() { return !nothing(v); }
+    all.len() > 1
+}
+
+#[total]
+fn new_stop(given: Found) -> bool
+    ensures { result ≡ specs.new_stop given }
+{
+    match given {
+        Found::One(v) => v.len() > 66 || new_list(&v),
+        _ => false,
+    }
+}
+
+#[total]
+fn new_showing(given: Found) -> bool
+    ensures { result ≡ specs.new_showing given }
+{
+    match given {
+        Found::One(v) => v.as_slice() == b"true",
+        _ => false,
+    }
+}
+
+#[total]
+fn no_thinking(v: &[u8]) -> bool
+    ensures { result ≡ specs.no_thinking (specs.pieces specs.yes v.now) }
+{
+    let Some(all) = pieces(true, v) else { return false; };
+    if all.is_empty() { return true; }
+    if all.len() > 1 { return false; }
+    all[0].name.as_slice() == b"\"enable_thinking\"" && all[0].value.as_slice() == b"false"
+}
+
+#[total]
+fn new_template(given: Found) -> bool
+    ensures { result ≡ specs.new_template given }
+{
+    match given {
+        Found::One(v) => no_thinking(&v) && !nothing(&v),
+        _ => false,
+    }
+}
+
+#[total]
+fn new_kind(all: &[Piece]) -> bool
+    ensures { result ≡ specs.new_kind all.now }
+{
+    new_stop(found(b"\"stop\"", all)) || new_showing(found(b"\"include_reasoning\"", all)) || new_template(found(b"\"chat_template_kwargs\"", all))
+}
+
+#[total]
+fn opened<P: Prompting>(dialect: &Dialect, book: &Book, menu: &Menu, how: &mut P, id: u64, all: Vec<Piece>) -> Result<Wanted, Vec<u8>>
+    requires { specs.Ready dialect.now × P-Prompting.holds how.old dialect.now.template dialect.now.tables.table × (length menu.now.settings ≤ 4294967296) }
+    ensures { specs.Judges (specs.opened dialect.now book.now menu.now id (specs.just all)) result }
+    ensures kept { P-Prompting.holds how.new dialect.now.template dialect.now.tables.table }
+{
+    let wished = wishes(menu, id, &all);
+    let limited = bounded(&all);
+    let rest = others(&menu.settings, all);
+    if let Some(name) = ignored(&menu.settings, &rest) { return Err(refused(&name)); }
+    match wished {
+        Wishes::Denied(name) => Err(refused(&name)),
+        Wishes::Unlisted => Err(wire_of(stranger())),
+        Wishes::Granted(settings) => ordered(dialect, how, settings, limited, fields(book, rest)),
+    }
+}
+
+#[total]
+fn if_wanted(wanted: Result<Wanted, Vec<u8>>) -> Reply
+    ensures { (heard : specs.Heard) → specs.Judges heard wanted → specs.Replies (specs.if_wanted heard) specs.no result }
+{
+    match wanted {
+        Ok(wanted) => if wanted.stop.as_bytes().is_empty() { Reply::Serves(wanted) } else { Reply::Nothing },
+        Err(_wire) => Reply::Nothing,
+    }
+}
+
+#[total]
+fn or_none(stops: Option<Vec<Vec<u8>>>) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.or_none stops }
+{
+    match stops {
+        Some(all) => all,
+        None => Vec::new(),
+    }
+}
+
+#[total]
+fn or_shown(reasoning: Option<bool>) -> bool
+    ensures { result ≡ specs.or_shown reasoning }
+{
+    match reasoning {
+        Some(shown) => shown,
+        None => true,
+    }
+}
+
+#[total]
+fn unasked() -> Said
+    ensures { specs.Says specs.unasked result }
+{
+    Said { reply: Reply::Nothing, stops: Vec::new(), reasoning: true }
+}
+
+#[total]
+fn judged<P: Prompting>(dialect: &Dialect, book: &Book, menu: &Menu, how: &mut P, id: u64, all: &[Piece], fresh: bool, fault: Option<Fault>) -> Reply
+    requires {
+        specs.Ready dialect.now × P-Prompting.holds how.old dialect.now.template dialect.now.tables.table × (length menu.now.settings ≤ 4294967296) ×
+        (fresh ≡ specs.new_kind (specs.others menu.now.settings all.now))
+    }
+    ensures { specs.Replies (specs.judged dialect.now book.now menu.now id all.now fault) (specs.blamed fault) result }
+    ensures kept { P-Prompting.holds how.new dialect.now.template dialect.now.tables.table }
+{
+    if let Some(fault) = fault { return Reply::Blames(explained(&fault)); }
+    if !fresh { return Reply::Nothing; }
+    if_wanted(opened(dialect, book, menu, how, id, without(&menu.settings, all)))
+}
+
+#[total]
+fn left_over(settings: &[Setting], all: &[Piece]) -> Vec<Piece>
+    ensures { result ≡ specs.others settings.now all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        let one = &rest[0];
+        if !declares(settings, &one.name) { out.push(copy_of(one)); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn split<level l, P: Prompting, Q: Part<l>>(dialect: &Dialect, book: &Book, menu: &Menu, how: &mut P, part: &mut Q, id: u64, body: &[u8]) -> Said
+where
+    l >= 1,
+    logic l
+    requires {
+        specs.Ready dialect.now × P-Prompting.holds how.old dialect.now.template dialect.now.tables.table × (length menu.now.settings ≤ 4294967296) ×
+        (Q-Part.meaning part.old ≡ specs.asking)
+    }
+    ensures { specs.Says (specs.from_split dialect.now book.now menu.now id (specs.pieces specs.yes body.now)) result }
+    ensures kept { P-Prompting.holds how.new dialect.now.template dialect.now.tables.table }
+    ensures steady { Q-Part.meaning part.new ≡ specs.asking }
+{
+    let Some(all) = pieces(true, body) else { return unasked(); };
+    let rest = left_over(&menu.settings, &all);
+    let fresh = new_kind(&rest);
+    let Answer { share, fault } = part.reads(dialect.tables(), &rest);
+    let Share { prompt: _prompt, stops, reasoning } = share;
+    let reply = judged(dialect, book, menu, how, id, &all, fresh, fault);
+    Said { reply, stops: or_none(stops), reasoning: or_shown(reasoning) }
+}
+
+#[total]
+pub fn said<level l, P: Prompting, Q: Part<l>>(dialect: &Dialect, book: &Book, menu: &Menu, how: &mut P, part: &mut Q, id: u64, raw: &[u8]) -> Said
+where
+    l >= 1,
+    logic l
+    requires {
+        specs.Ready dialect.now × P-Prompting.holds how.old dialect.now.template dialect.now.tables.table × (length menu.now.settings ≤ 4294967296) ×
+        (Q-Part.meaning part.old ≡ specs.asking)
+    }
+    ensures { specs.Says (specs.spoken dialect.now book.now menu.now id raw.now) result }
+    ensures kept { P-Prompting.holds how.new dialect.now.template dialect.now.tables.table }
+    ensures steady { Q-Part.meaning part.new ≡ specs.asking }
+{
+    if raw.starts_with(b"GET ") { return unasked(); }
+    match http::body(book.request, raw) {
+        Ok(Body::Whole(body)) => split(dialect, book, menu, how, part, id, body),
+        Ok(Body::Wait(_need)) => unasked(),
+        Err(()) => unasked(),
+    }
+}
+
+#[derive(Drop)]
+struct Looked {
+    stops: Vec<Vec<u8>>,
+    reasoning: bool,
+    blames: bool,
+}
+
+#[total]
+fn unseen() -> Looked
+    ensures { specs.Looks specs.unasked result }
+{
+    Looked { stops: Vec::new(), reasoning: true, blames: false }
+}
+
+#[total]
+fn looked_in<level l, Q: Part<l>>(dialect: &Dialect, book: &Book, menu: &Menu, part: &mut Q, id: u64, body: &[u8]) -> Looked
+where
+    l >= 1,
+    logic l
+    requires { Q-Part.meaning part.old ≡ specs.asking }
+    ensures { specs.Looks (specs.from_split dialect.now book.now menu.now id (specs.pieces specs.yes body.now)) result }
+{
+    let Some(all) = pieces(true, body) else { return unseen(); };
+    let rest = left_over(&menu.settings, &all);
+    let Answer { share, fault } = part.reads(dialect.tables(), &rest);
+    let Share { prompt: _prompt, stops, reasoning } = share;
+    let blames = match fault {
+        Some(_fault) => true,
+        None => false,
+    };
+    Looked { stops: or_none(stops), reasoning: or_shown(reasoning), blames }
+}
+
+#[total]
+fn looked<level l, Q: Part<l>>(dialect: &Dialect, book: &Book, menu: &Menu, part: &mut Q, id: u64, raw: &[u8]) -> Looked
+where
+    l >= 1,
+    logic l
+    requires { Q-Part.meaning part.old ≡ specs.asking }
+    ensures { specs.Looks (specs.spoken dialect.now book.now menu.now id raw.now) result }
+{
+    if raw.starts_with(b"GET ") { return unseen(); }
+    match http::body(book.request, raw) {
+        Ok(Body::Whole(body)) => looked_in(dialect, book, menu, part, id, body),
+        Ok(Body::Wait(_need)) => unseen(),
+        Err(()) => unseen(),
+    }
+}
+
+#[derive(Drop)]
+struct Afresh {}
+
+impl Prompting for Afresh {
+    ghost holds = { λ _ _ _. Unit {0} };
+
+    #[total]
+    fn prompt(&mut self, t: &Tables, form: &Template, messages: &[Message]) -> Option<Vec<u32>> {
+        prompt(t, form, messages)
+    }
+}
+
+impl Remembering for Afresh {
+    type Kept = ();
+}
+
+#[total]
+fn meant_by(reply: Reply, size: usize) -> Meant
+    requires { size < 9223372036854775808 }
+    ensures { result ≡ specs.meant_by reply size }
+{
+    match reply {
+        Reply::Nothing => Meant::Waits(size + 1),
+        Reply::Blames(wire) => Meant::Tells(wire),
+        Reply::Serves(wanted) => Meant::Wants(wanted),
+    }
+}
+
+#[derive_where(Drop)]
+#[keyed_by(Remembering)]
+struct Asked<level l, P: Remembering + Drop<l>>
+where
+    l >= 1,
+    logic l,
+{
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+    how: P,
+    ghost ready: { specs.Ready dialect × specs.Sensible menu × P-Prompting.holds how dialect.template dialect.tables.table },
+}
+
+impl<level l, P: Remembering + Drop<l>> Second<l> for Asked<l, P>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.second it.dialect it.book it.menu };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        let mut part = asking_open::<l>();
+        let Said { reply, stops: _stops, reasoning: _reasoning } = said(&self.dialect, &self.book, &self.menu, &mut self.how, &mut part, id, raw);
+        meant_by(reply, raw.len())
+    }
+
+    #[total]
+    fn blames(&self, id: u64, raw: &[u8]) -> bool {
+        let mut part = asking_open::<l>();
+        looked(&self.dialect, &self.book, &self.menu, &mut part, id, raw).blames
+    }
+
+    #[total]
+    fn answers(&self, id: u64, raw: &[u8]) -> bool {
+        let mut part = asking_open::<l>();
+        let mut how = Afresh {};
+        let Said { reply, stops: _stops, reasoning: _reasoning } = said(&self.dialect, &self.book, &self.menu, &mut how, &mut part, id, raw);
+        match reply {
+            Reply::Serves(_wanted) => true,
+            Reply::Blames(_wire) => false,
+            Reply::Nothing => false,
+        }
+    }
+
+    #[total]
+    fn stops(&self, id: u64, raw: &[u8]) -> Vec<Vec<u8>> {
+        let mut part = asking_open::<l>();
+        let Looked { stops, reasoning: _reasoning, blames: _blames } = looked(&self.dialect, &self.book, &self.menu, &mut part, id, raw);
+        stops
+    }
+
+    #[total]
+    fn reasoning(&self, id: u64, raw: &[u8]) -> bool {
+        let mut part = asking_open::<l>();
+        looked(&self.dialect, &self.book, &self.menu, &mut part, id, raw).reasoning
+    }
+}
+
+#[total]
+pub fn asked_with<level l, P: Remembering + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, how: P) -> impl Second<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect × specs.Sensible menu × P-Prompting.holds how dialect.template dialect.tables.table }
+    ensures { result-Second.meaning result ≡ specs.second dialect book menu }
+{
+    Asked { dialect, book, menu, how }
+}
+
+#[total]
+pub fn asked_open<level l>(dialect: Dialect, book: Book, menu: Menu) -> impl Second<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect × specs.Sensible menu }
+    ensures { result-Second.meaning result ≡ specs.second dialect book menu }
+{
+    asked_with(dialect, book, menu, Afresh {})
+}
