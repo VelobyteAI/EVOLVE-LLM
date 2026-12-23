@@ -1,0 +1,143 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from Rattle.rendering.specs.Shape use Call, Form, Message, Near, Speaker
+from Rattle.rendering.specs.Shape.Speaker use assistant, system, tool, user
+from Rattle.rendering.specs.Pieces use Piece
+from Rattle.rendering.specs.Pieces.Piece use fixed, given, said
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.strings.specs.Match use find
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+pub record Marks : Type 0 where
+  pub start : ℕ
+  pub stop : ℕ
+  pub call : ℕ
+  pub called : ℕ
+  pub reply : ℕ
+  pub replied : ℕ
+  pub think : ℕ
+  pub thought : ℕ
+
+abbrev pub empty : {A : Type 0} → List A → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+abbrev pub front_off : Bytes → Bytes
+front_off [] = []
+front_off (b ∷ rest) = cond (eqb b 10) (front_off rest) (b ∷ rest)
+
+abbrev pub kept_before : ℕ → Bytes → Bytes
+kept_before b rest = cond (eqb b 10 && empty rest) [] (b ∷ rest)
+
+abbrev pub back_off : Bytes → Bytes
+back_off [] = []
+back_off (b ∷ rest) = kept_before b (back_off rest)
+
+abbrev pub after_last : ℕ → Bytes → Bytes → Bytes
+after_last zero _ text = text
+after_last (suc n) word text = elim (find text word) [
+  | none ↦ text
+  | some i ↦ after_last n word (drop (i + length word) text)
+]
+
+abbrev pub reasoning : Bytes → Bytes
+reasoning text = elim (find text (bytes "</think>")) [
+  | none ↦ []
+  | some i ↦ front_off (after_last (length text) (bytes "<think>") (back_off (take i text)))
+]
+
+abbrev pub answer : Bytes → Bytes
+answer text = elim (find text (bytes "</think>")) [
+  | none ↦ text
+  | some _ ↦ front_off (after_last (length text) (bytes "</think>") text)
+]
+
+abbrev pub is : Option Speaker → Speaker → Bool
+is none _ = false
+is (some system) system = true
+is (some system) _ = false
+is (some user) user = true
+is (some user) _ = false
+is (some assistant) assistant = true
+is (some assistant) _ = false
+is (some tool) tool = true
+is (some tool) _ = false
+
+abbrev pub missing : Option Speaker → Bool
+missing none = true
+missing (some _) = false
+
+abbrev pub ready : List Message → Bool
+ready [] = false
+ready (m ∷ []) = is (some m.speaker) user || is (some m.speaker) tool
+ready (_ ∷ m ∷ rest) = ready (m ∷ rest)
+
+mod _ (marks : Marks) where
+  abbrev pub begins : Bytes → List Piece
+  begins who = [ given [ marks.start ], fixed who ]
+
+  abbrev pub ends : List Piece
+  ends = [ given [ marks.stop ], fixed [ 10 ] ]
+
+  abbrev pub listed : List Bytes → List Piece
+  listed [] = []
+  listed (one ∷ rest) = fixed [ 10 ] ∷ said one ∷ listed rest
+
+  abbrev pub offered : List Bytes → List Piece
+  offered tools =
+      (fixed (bytes "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>") ∷ listed tools) ++
+      (fixed (bytes "\n</tools>\n\nFor each function call, return a json object with function name and arguments within ") ∷ given [ marks.call ] ∷ given [ marks.called ] ∷
+        fixed (bytes " XML tags:\n") ∷ given [ marks.call ] ∷ fixed (bytes "\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n") ∷ given [ marks.called ] ∷ ends)
+
+  abbrev pub instructed : Message → List Piece → List Piece
+  instructed m rest = cond (is (some m.speaker) system) (said m.text ∷ rest) []
+
+  abbrev pub first_system : List Message → List Piece → List Piece
+  first_system [] _ = []
+  first_system (m ∷ _) rest = instructed m rest
+
+  abbrev pub head : List Bytes → List Message → List Piece
+  head [] [] = []
+  head [] (m ∷ _) = cond (is (some m.speaker) system) (begins (bytes "system\n") ++ (said m.text ∷ ends)) []
+  head (one ∷ rest) ms = begins (bytes "system\n") ++ (first_system ms [ fixed (bytes "\n\n") ] ++ offered (one ∷ rest))
+
+  abbrev pub gap : Bool → List Piece
+  gap true = [ fixed [ 10 ] ]
+  gap false = []
+
+  abbrev pub calls : Bool → List Call → List Piece
+  calls _ [] = []
+  calls parted (c ∷ rest) = gap parted ++ (given [ marks.call ] ∷ fixed (bytes "\n{\"name\": \"") ∷ said c.name ∷ fixed (bytes "\", \"arguments\": ") ∷
+      said c.arguments ∷ fixed (bytes "}\n") ∷ given [ marks.called ] ∷ calls true rest)
+
+  abbrev pub thinking : Bytes → Bytes → List Piece
+  thinking thoughts rest = [ given [ marks.think ], fixed [ 10 ], said (front_off (back_off thoughts)), fixed [ 10 ], given [ marks.thought ], fixed [ 10, 10 ], said (front_off rest) ]
+
+  abbrev pub replies : Near → Message → List Piece
+  replies near m = begins (bytes "assistant\n") ++
+      (cond (near.answers && (missing near.after || not (empty (reasoning m.text)))) (thinking (reasoning m.text) (answer m.text)) [ said (answer m.text) ] ++
+        (calls (not (empty (answer m.text))) m.calls ++ ends))
+
+  abbrev pub results : Near → Message → List Piece
+  results near m = cond (is near.before tool) [] (begins (bytes "user")) ++
+      (fixed [ 10 ] ∷ given [ marks.reply ] ∷ fixed [ 10 ] ∷ said m.text ∷ fixed [ 10 ] ∷ given [ marks.replied ] ∷ cond (is near.after tool) [] ends)
+
+  abbrev pub by : Speaker → Near → Message → List Piece
+  by system near m = cond (missing near.before) [] (begins (bytes "system\n") ++ (said m.text ∷ ends))
+  by user _ m = begins (bytes "user\n") ++ (said m.text ∷ ends)
+  by assistant near m = replies near m
+  by tool near m = results near m
+
+  abbrev pub qwen : List ℕ → Form
+  qwen closing = record {
+      opening = [];
+      closing = closing;
+      asks = λ m. is (some m.speaker) user;
+      allows = λ _ ms. ready ms;
+      head = head;
+      turn = λ _ near m. by m.speaker near m
+  }
