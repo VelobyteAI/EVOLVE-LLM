@@ -3,13 +3,13 @@
 
 use json_value::{Refusal, tojson, tojson_at};
 
-ghost { from native.List use drop, get_or };
+ghost { from native.List use drop };
 
 #[derive(Drop)]
 pub enum Level {
     Items(Vec<Vec<u8>>),
-    Fields(Vec<(Vec<u8>, Vec<u8>)>),
-    Text(Vec<u8>),
+    Fields(Vec<(String, Vec<u8>)>),
+    Text(String),
     Plain(Vec<u8>),
 }
 
@@ -37,59 +37,6 @@ fn beyond(text: &[u8], n: usize) -> &[u8]
     ensures { result.now ≡ drop n text.now }
 {
     if n < text.len() { &text[n..] } else { &[] }
-}
-
-#[total]
-fn at(text: &[u8], i: usize) -> u8
-    ensures { result ≡ get_or text.now i 0 }
-{
-    if i < text.len() { text[i] } else { 0 }
-}
-
-#[total]
-fn digit(b: u8) -> u8
-    ensures { result ≡ specs.digit b }
-    ensures small { result < 16 }
-{
-    if b >= b'0' && b <= b'9' { b - b'0' } else if b >= b'a' && b <= b'f' { b - 87 } else { 0 }
-}
-
-#[total]
-fn escaped(c: u8, high: u8, low: u8) -> (u8, usize)
-    ensures { result ≡ specs.escaped c high low }
-{
-    if c == b'n' { return (b'\n', 2); }
-    if c == b'r' { return (b'\r', 2); }
-    if c == b't' { return (b'\t', 2); }
-    if c == b'b' { return (8, 2); }
-    if c == b'f' { return (12, 2); }
-    if c == b'u' { return (digit(high) * 16 + digit(low), 6); }
-    (c, 2)
-}
-
-#[total]
-fn letter(text: &[u8]) -> (u8, usize)
-    ensures { result ≡ specs.letter_at text.now }
-{
-    let b = at(text, 0);
-    if b == b'\\' { escaped(at(text, 1), at(text, 4), at(text, 5)) } else { (b, 1) }
-}
-
-#[total]
-fn unquoted(text: &[u8]) -> Vec<u8>
-    ensures { result ≡ specs.unquoted text.now }
-{
-    let mut fuel = text.len();
-    let mut out = Vec::new();
-    let mut rest = beyond(text, 1);
-    while fuel > 0 {
-        fuel -= 1;
-        if rest.is_empty() || at(rest, 0) == b'"' { return out; }
-        let (b, size) = letter(rest);
-        out.push(b);
-        rest = beyond(rest, size);
-    }
-    out
 }
 
 #[total]
@@ -134,7 +81,7 @@ fn items(text: &[u8], room: u8, most: u16) -> Result<Vec<Vec<u8>>, Refusal>
 }
 
 #[total]
-fn key(text: &[u8], most: u16) -> Option<(Vec<u8>, &[u8])>
+fn key(text: &[u8], most: u16) -> Option<(String, &[u8])>
     ensures { elim result [ | Some r ↦ specs.key_at most text.now ≡ Some (r.0, r.1.now) | None ↦ specs.key_at most text.now ≡ None ] }
 {
     if !starting(b'"', text) { return None; }
@@ -144,33 +91,34 @@ fn key(text: &[u8], most: u16) -> Option<(Vec<u8>, &[u8])>
     };
     let rest = skip(beyond(text, size));
     if !starting(b':', rest) { return None; }
-    Some((unquoted(&name), skip(beyond(rest, 1))))
+    let Some(name) = json::text(&name) else { return None; };
+    Some((name, skip(beyond(rest, 1))))
 }
 
 #[total]
-fn known(name: &[u8], fields: &[(Vec<u8>, Vec<u8>)]) -> bool
+fn known(name: &[u8], fields: &[(String, Vec<u8>)]) -> bool
     ensures { result ≡ specs.known name.now fields.now }
 {
     let mut rest = fields;
     while !rest.is_empty() {
-        if rest[0].0.as_slice() == name { return true; }
+        if rest[0].0.as_bytes() == name { return true; }
         rest = &rest[1..];
     }
     false
 }
 
 #[total]
-fn fields(text: &[u8], room: u8, most: u16) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal>
+fn fields(text: &[u8], room: u8, most: u16) -> Result<Vec<(String, Vec<u8>)>, Refusal>
     ensures { result ≡ specs.fields most room (length text.now) [] text.now }
 {
     let mut fuel = text.len();
-    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
     let mut rest = text;
     while fuel > 0 {
         fuel -= 1;
         let Some((name, start)) = key(rest, most) else { return Err(Refusal::Malformed); };
         if out.len() >= most as usize { return Err(Refusal::Crowded); }
-        if known(&name, &out) { return Err(Refusal::Repeated); }
+        if known(name.as_bytes(), &out) { return Err(Refusal::Repeated); }
         let (one, size) = match tojson_at(start, room, most) {
             Ok(found) => found,
             Err(refusal) => return Err(refusal),
@@ -215,9 +163,14 @@ fn object(text: &[u8], room: u8, most: u16) -> Result<Level, Refusal>
 fn leaf(text: &[u8], room: u8, most: u16) -> Result<Level, Refusal>
     ensures { result ≡ specs.leaf most room text.now }
 {
-    match tojson(text, room, most) {
-        Ok(all) => if starting(b'"', text) { Ok(Level::Text(unquoted(&all))) } else { Ok(Level::Plain(all)) },
-        Err(refusal) => Err(refusal),
+    let all = match tojson(text, room, most) {
+        Ok(all) => all,
+        Err(refusal) => return Err(refusal),
+    };
+    if !starting(b'"', text) { return Ok(Level::Plain(all)); }
+    match json::text(&all) {
+        Some(said) => Ok(Level::Text(said)),
+        None => Err(Refusal::Malformed),
     }
 }
 
