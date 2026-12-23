@@ -9,6 +9,7 @@ A front for [chat with settings](../conversing), proved in parts.
 | Behind the HTTP veil alone, the rule is the one without veils | `unveiled` in [`Unveiled`](specs/Unveiled.antt) |
 | The play behind any clear veils and HTTP is a right front | `hosts` in [`Hosting`](specs/Hosting.antt) |
 | Such a front, joined with any back of `Always_backs_within`, gives `Always_converses` | `halves_converse` in the same file |
+| If the menu has no settings, the same front works with backs for today's letters: any of [`Plain_backs`](../plain/specs/Backing.antt), and so any of `halves.Always_backs` over a ground that `plain_then` takes | `plain_hosts`, `plain_converse` in the same file |
 
 ## The program
 

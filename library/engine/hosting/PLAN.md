@@ -12,6 +12,7 @@ Remove this page when the work is done.
 | The HTTP veil is clear for any bytes | `hosting`: `http_clear` |
 | Behind the HTTP veil alone, the rule is the one that was approved | `hosting`: `unveiled` |
 | The text play behind clear veils and HTTP, joined with any back of `Always_backs_within`, gives `Always_converses` for those veils | `hosting`: `hosts`, `halves_converse` |
+| The same front with an empty menu and any back of `plain.Plain_backs` | `hosting`: `plain_hosts`, `plain_converse` |
 | A back can be moved to any hall with the same model | `hosting`: `back_moves` |
 | The program of the text play, over any `Prompting` | `hosting`: `Teller` |
 | Marks that no UTF-8 text contains | `channels`: `unmarked` |
@@ -22,8 +23,7 @@ What the text play tells is in [`conversing`](../conversing/README.md#what-a-vei
 ## Steps
 
 1. The HTTP veil as a program, a `Cover` for `http`. Its difficulty: the veil reads `created` from the bytes, the rule lets that be any number, and the program has 64 bits. Then the front as a component: a struct with the play and the `Hall`.
-2. The second join: backs of `halves.Always_backs` under this front. With an empty menu, `written` is already the plain text. State the front once more for the letters of `packing` (`Post` with `bare` as its body). `welcome_old` shows how such a back gets to the ground's ports (`one_port`, `back_widens`), and `back_moves` takes it to the hall of `conversing`. `back_then` in `mixed` goes the other way, from the wider letters to today's.
-3. One problem file for `Always_converses` in place of `problem`, `single`, `welcoming` and `several`. The old ones stay until it stands. The workflow asks `problem`, `single` and `welcoming` by name.
+2. One problem file for `Always_converses` in place of `problem`, `single`, `welcoming` and `several`. The old ones stay until it stands. The workflow asks `problem`, `single` and `welcoming` by name.
 
 ## Decided, to be written with it
 
