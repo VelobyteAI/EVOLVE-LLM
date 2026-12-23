@@ -1,0 +1,105 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use question_notes::rank_of;
+use waiting::{Order, Waiting};
+
+#[derive(Drop)]
+struct EdfOrder {
+    usual: u64,
+    target_slack: u64,
+    tick_scale: u64,
+    out_weight: u64,
+    reserved: u64,
+    ghost small: { (usual ≤ 4294967295) × (target_slack ≤ 1048576) × (tick_scale ≤ 1024) × (out_weight ≤ 16) × (reserved ≤ 4294967295) },
+}
+
+#[total]
+fn clip(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures small { result ≤ 4294967295 }
+{
+    if n <= 4294967295 { n } else { 4294967295 }
+}
+
+#[total]
+fn sub(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn work_of(out_weight: u64, w: &Waiting) -> u64
+    requires { out_weight ≤ 16 }
+    ensures { result ≡ specs.work_of out_weight w.now }
+{
+    clip(w.length) + out_weight * clip(w.allowance)
+}
+
+#[total]
+fn laxity_of(usual: u64, target_slack: u64, tick_scale: u64, out_weight: u64, rank: u64, w: &Waiting) -> u64
+    requires { (target_slack ≤ 1048576) × (tick_scale ≤ 1024) × (out_weight ≤ 16) }
+    ensures { result ≡ specs.laxity_of usual target_slack tick_scale out_weight rank w.now }
+{
+    let budget = if usual < rank {
+        target_slack / 2
+    } else if rank < usual {
+        target_slack * 2
+    } else {
+        target_slack
+    };
+    let used = clip(w.waited) * tick_scale + work_of(out_weight, w) / 64;
+    sub(budget, used)
+}
+
+#[total]
+fn first_of(usual: u64, target_slack: u64, tick_scale: u64, out_weight: u64, reserved: u64, free: u64, waiting: &[Waiting]) -> Option<u64>
+    requires { (usual ≤ 4294967295) × (target_slack ≤ 1048576) × (tick_scale ≤ 1024) × (out_weight ≤ 16) × (reserved ≤ 4294967295) }
+    ensures { result ≡ specs.first_of usual target_slack tick_scale out_weight reserved free waiting.now }
+{
+    if waiting.is_empty() { return None; }
+    let mut best_rank = rank_of(usual, &waiting[0].notes);
+    let mut best_lax = laxity_of(usual, target_slack, tick_scale, out_weight, best_rank, &waiting[0]);
+    let mut best_work = work_of(out_weight, &waiting[0]);
+    let mut at = 0;
+    let mut here = 1;
+    let mut rest = &waiting[1..];
+    while !rest.is_empty() {
+        let rank = rank_of(usual, &rest[0].notes);
+        let lax = laxity_of(usual, target_slack, tick_scale, out_weight, rank, &rest[0]);
+        let work = work_of(out_weight, &rest[0]);
+        if lax < best_lax || (lax == best_lax && work < best_work) {
+            best_rank = rank;
+            best_lax = lax;
+            best_work = work;
+            at = here;
+        }
+        here += 1;
+        rest = &rest[1..];
+    }
+    if usual < best_rank || best_lax == 0 || reserved < free { Some(at) } else { None }
+}
+
+impl<level l> Order<l> for EdfOrder
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.edf_order it.usual it.target_slack it.tick_scale it.out_weight it.reserved };
+
+    #[total]
+    fn next(&mut self, waiting: &[Waiting], free: u64) -> Option<u64> {
+        first_of(self.usual, self.target_slack, self.tick_scale, self.out_weight, self.reserved, free, waiting)
+    }
+}
+
+#[total]
+pub fn edf_order_open<level l>(usual: u64, target_slack: u64, tick_scale: u64, out_weight: u64, reserved: u64) -> impl Order<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usual usual × specs.TargetSlack target_slack × specs.TickScale tick_scale × specs.OutWeight out_weight × specs.Reserved reserved }
+    ensures { result-Order.meaning result ≡ specs.edf_order usual target_slack tick_scale out_weight reserved }
+{
+    EdfOrder { usual, target_slack, tick_scale, out_weight, reserved }
+}
