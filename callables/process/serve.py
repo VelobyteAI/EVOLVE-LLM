@@ -248,7 +248,7 @@ def main():
         traceback.print_exc()
         return line.reply(1)
     sequences = Sequences(forward, limits, budget, lambda words: line.reply(0, words), *stores)
-    extras = [limits[0], 0, *(word for store in stores[0] for word in store)] if stores else []
+    extras = [limits[0], 0, 0, *(word for store in stores[0] for word in store)] if stores else []
     line.reply(0, [modes, config.get("draw", 16), 1, *extras])
     while True:
         while sequences.unread and not sequences.look() and not line.waiting():

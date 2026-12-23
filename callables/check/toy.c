@@ -42,7 +42,7 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
     memcpy(before, held, sizeof held);
     memcpy(old, sizes, sizeof sizes);
     if (is("status") && calls % 7 == 0) return 1;
-    for (size_t place = 0, order = 0; place < batch_words; ++order) {
+    for (size_t place = 0, order = 0; place < batch_words && batch[place] != UINT32_MAX; ++order) {
         const uint32_t *entry = batch + place, *tokens = entry + header;
         uint32_t sequence = entry[0], source = entry[1], keep = entry[2], count = entry[3], draw = entry[4];
         uint32_t want = entry[5], total = count + draw;
@@ -90,6 +90,17 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
     if (is("short") && next == start + next_words) next[-1] = 0xa5a5a5a5;
     if (is("scribble")) ((uint32_t *)batch)[0] ^= 1;
     return 0;
+}
+
+uint32_t callable_extras(uint32_t *words, size_t room) {
+    const char *menu = "{\"seed\": \"number\"}";
+    uint32_t size = (uint32_t)strlen(menu);
+    if (room < 3 + size) return 0;
+    words[0] = limit[0];
+    words[1] = 0;
+    words[2] = size;
+    for (uint32_t i = 0; i < size; ++i) words[3 + i] = (uint8_t)menu[i];
+    return 3 + size;
 }
 
 int callable_begin(uint32_t *later) {
