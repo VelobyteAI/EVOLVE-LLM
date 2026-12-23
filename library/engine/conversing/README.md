@@ -1,6 +1,6 @@
 # Chat with settings
 
-A [`Side`](../rules) for chat: what a client of this server is promised. `Always_converses dialect book menu ground engine` says that an engine keeps it, for every model and every offer of the ports. If a port has `later`, the model must answer below the vocabulary ([`Answers_within`](../contract/README.md#naming-an-answer-still-to-come)). No front meets it yet.
+A [`Side`](../rules) for chat: what a client of this server is promised. `Always_converses dialect book menu veils ground engine` says that an engine keeps it, for every model and every offer of the ports. If a port has `later`, the model must answer below the vocabulary ([`Answers_within`](../contract/README.md#naming-an-answer-still-to-come)). No program meets it yet.
 
 ## Settings
 
@@ -25,6 +25,26 @@ The bytes are the JSON value as the client wrote it. Nobody between the client a
 * `context_length_exceeded` with the limit and both sizes, if the prompt and the tokens asked for don't fit. Without `max_tokens`, a reply is only as long as fits.
 * Status 429 only if the house was full when the request arrived.
 * If the ports fail, status 500, or in a stream what the reply has said so far and then an error. Nothing is shown that this client's own reply didn't hold.
+
+## Veils
+
+A reply is told as plain text first. [Veils](../playing#a-play-around-a-play) may change that text, for example to hide reasoning or to end it early, and the last one writes HTTP. `veils` in the promise are those between the two. Whoever chooses the engine chooses them, so the promise names what was chosen. If they change nothing, a client gets what [`Direct`](specs/Direct.antt) says, which has no veils in it: [`unveiled`](../hosting/specs/Unveiled.antt) proves that.
+
+### What a veil sees
+
+[`Tale`](specs/Tale.antt) says how a reply is told:
+
+`stream, created, 32, tokens of the prompt, 252, text, 255, how it ended, tokens of the reply, 32`
+
+* `stream` is the byte 1 or 0. The three numbers are decimal.
+* How it ended is the byte 1 if it stopped by itself, 0 if it ran out of tokens, and 2 if the ports failed.
+* Before the first token nothing is told. If the ports fail then, only the end is.
+* The text comes as far as no stop text can take it back, whether or not the client wants a stream.
+* An answer without a reply is 254 and then the finished HTTP. A veil has to leave it alone.
+
+A veil that wants to end a reply sees it in `stops` as it would end if the ports failed now, with the right number of tokens. So it cuts the text and writes 1 in place of 2.
+
+The HTTP veil is right for any bytes, whatever the veils before it do. It drops what can't be part of a character, holds back a character until it is whole, and takes what it can't read for a failure.
 
 ## The reader
 
