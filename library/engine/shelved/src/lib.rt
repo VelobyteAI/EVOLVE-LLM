@@ -29,6 +29,8 @@ pub struct Part {
     pub source: u32,
     pub keep: usize,
     pub rest: Vec<u32>,
+    pub draw: usize,
+    pub want: usize,
 }
 
 #[derive(Drop)]
@@ -36,6 +38,7 @@ pub struct Line {
     pub port: u32,
     pub seat: u32,
     pub text: Vec<u32>,
+    pub sure: usize,
 }
 
 #[derive(Drop)]
@@ -81,7 +84,7 @@ pub fn tick(n: usize) -> usize
 }
 
 #[total]
-fn since(clock: usize, then: usize) -> usize
+pub fn since(clock: usize, then: usize) -> usize
     ensures { result ≡ specs.since clock then }
 {
     if then < clock { clock - then } else { 0 }
@@ -117,7 +120,7 @@ pub fn parts(words: &[u32]) -> Vec<Part>
         if rest.len() < 6 { return out; }
         if rest[0] == 4294967295 { return out; }
         let size = size_of(rest);
-        out.push(Part { seat: rest[0], source: rest[1], keep: rest[2] as usize, rest: copied(&rest[6..6 + size]) });
+        out.push(Part { seat: rest[0], source: rest[1], keep: rest[2] as usize, rest: copied(&rest[6..6 + size]), draw: rest[4] as usize, want: rest[5] as usize });
         rest = &rest[6 + size..];
         fuel -= 1;
     }
@@ -141,6 +144,55 @@ fn held(lines: &[Line], port: u32, seat: u32) -> Vec<u32>
         rest = &rest[1..];
     }
     Vec::new()
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+pub fn reach(part: &Part, length: usize) -> (usize, usize)
+    ensures { result ≡ specs.reach part.now length }
+{
+    (less(length, less(less(part.want, part.draw), 1)), less(length, less(part.want, part.draw)))
+}
+
+#[total]
+fn first_of(text: &[u32], count: usize) -> Vec<u32>
+    ensures { result ≡ specs.take count text.now }
+{
+    if count < text.len() { copied(&text[..count]) } else { copied(text) }
+}
+
+#[total]
+fn steady(lines: &[Line], port: u32, seat: u32) -> Vec<u32>
+    ensures { result ≡ specs.steady lines.now port seat }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if rest[0].port == port && rest[0].seat == seat { return first_of(&rest[0].text, rest[0].sure); }
+        rest = &rest[1..];
+    }
+    Vec::new()
+}
+
+#[total]
+fn sures(asked: &[Part], news: &[Vec<u32>]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.sures asked.now news.now }
+{
+    let mut out = Vec::new();
+    let mut rest = asked;
+    let mut to = news;
+    while !rest.is_empty() {
+        if to.is_empty() { return out; }
+        out.push(first_of(&to[0], reach(&rest[0], to[0].len()).0));
+        rest = &rest[1..];
+        to = &to[1..];
+    }
+    out
 }
 
 #[total]
@@ -187,7 +239,8 @@ pub fn moved(lines: Vec<Line>, port: u32, asked: &[Part], news: Vec<Vec<u32>>) -
     for text in news {
         if rest.is_empty() { return now; }
         now = others(now, port, rest[0].seat);
-        now.push(Line { port, seat: rest[0].seat, text });
+        let sure = reach(&rest[0], text.len()).0;
+        now.push(Line { port, seat: rest[0].seat, text, sure });
         rest = &rest[1..];
     }
     now
@@ -202,7 +255,7 @@ pub fn leaving(lines: &[Line], port: u32, asked: &[Part], news: &[Vec<u32>]) -> 
     let mut to = news;
     while !rest.is_empty() {
         if to.is_empty() { return out; }
-        let old = held(lines, port, rest[0].seat);
+        let old = steady(lines, port, rest[0].seat);
         if common(&old, &to[0]) < old.len() {
             let mut head = Vec::new();
             head.push(1);
@@ -235,6 +288,21 @@ pub fn arriving(news: &[Vec<u32>]) -> Vec<Job>
 }
 
 #[total]
+pub fn coming(asked: &[Part], news: &[Vec<u32>]) -> Vec<Job>
+    ensures { result ≡ specs.arriving 0 (specs.sures asked.now news.now) }
+{
+    arriving(&sures(asked, news))
+}
+
+#[total]
+fn gains(part: &Part, text: &[u32], share: usize) -> bool
+    ensures { result ≡ specs.gains part.now text.now share }
+{
+    let most = reach(part, text.len()).1;
+    if share < most { part.keep < share } else { part.keep < most }
+}
+
+#[total]
 pub fn best(places: &[Place], text: &[u32]) -> Best
     ensures { result ≡ specs.best places.now text.now 0 specs.nothing }
 {
@@ -251,7 +319,7 @@ pub fn best(places: &[Place], text: &[u32]) -> Best
 }
 
 #[total]
-fn touch(shelf: &mut Shelf, index: usize)
+pub fn touch(shelf: &mut Shelf, index: usize)
     ensures { shelf.new ≡ specs.touched shelf.old index }
 {
     if index < shelf.places.len() {
@@ -272,7 +340,7 @@ pub fn finds(shelf: &mut Shelf, store: u32, asked: &[Part], news: &[Vec<u32>], o
     while !rest.is_empty() {
         if to.is_empty() { return; }
         let found = best(&shelf.places, &to[0]);
-        if rest[0].keep < found.share {
+        if gains(&rest[0], &to[0], found.share) {
             out.push(2);
             out.push(word(i));
             out.push(store);
@@ -299,7 +367,7 @@ fn seen_all(shelf: &Shelf) -> Vec<Stored>
 }
 
 #[total]
-fn lowest(scores: &[u64]) -> usize
+pub fn lowest(scores: &[u64]) -> usize
     ensures { result ≡ (specs.lowest scores.now 0 (0, 18446744073709551615)).0 }
 {
     let mut index = 0;
@@ -428,7 +496,7 @@ where
         let going = leaving(&self.lines, port, &asked, &news);
         stash_all(&self.plan, &mut self.worth, &mut self.shelf, self.store, self.room, going, &mut out);
         finds(&mut self.shelf, self.store, &asked, &news, &mut out);
-        let coming = arriving(&news);
+        let coming = coming(&asked, &news);
         stash_all(&self.plan, &mut self.worth, &mut self.shelf, self.store, self.room, coming, &mut out);
         let lines = std::mem::take(&mut self.lines);
         self.lines = moved(lines, port, &asked, news);

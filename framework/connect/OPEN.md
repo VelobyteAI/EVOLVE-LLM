@@ -43,7 +43,7 @@ The other way is to let the log show the answers, as it would if the worker reac
 
 ## An endless run of a selected engine
 
-`serve` takes a property of its component. Given `λ c. c ≡ start` it speaks of one component, as in [`framework/trial`](../trial). [The worker](../first/worker) gives it what the selected engine is proved to do, since it must not name the engine's parts, and EVOLVE's function promises that and nothing about which component it returns. So for each moment the claim gives some component that serves, and `grown` gives the same one for every earlier moment. `always_served` takes an endless run of one fixed component, which the claim does not provide. It would, if the function that EVOLVE writes also said that its result is a component with a name of its own.
+`serve` takes a property of its component. Given `λ c. c ≡ start` it speaks of one component. [The worker](../first/worker) gives it what the selected engine is proved to do, since it must not name the engine's parts, and EVOLVE's function promises that and nothing about which component it returns. So for each moment the claim gives some component that serves, and `grown` gives the same one for every earlier moment. `always_served` takes an endless run of one fixed component, which the claim does not provide. It would, if the function that EVOLVE writes also said that its result is a component with a name of its own.
 
 ## The foreign functions
 

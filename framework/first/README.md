@@ -12,8 +12,9 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`log`](log) | Which one was chosen |
 | [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted |
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | The same for [ordinary clients](#an-engine-for-ordinary-clients), and its selection. **The worker is built for this one.** |
+| [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |
-| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin`, `case` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
+| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
 | [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
 
@@ -61,7 +62,7 @@ git submodule update --init evolve
 SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build
 ```
 
-`RATTLE_SDK` is the toolchain, `ASSET_PYTHON` a Python with the Unicode version of the tokenizer and `RUN_RESULTS_DIR` an empty directory for the result. The submodule is the only statement of the EVOLVE version used here. The result has the same files as the present worker's, so `serve` and `measure` run it. `EVOLVE_HOME` keeps what was proved for the next build.
+`RATTLE_SDK` is the toolchain, `ASSET_PYTHON` a Python with the Unicode version of the tokenizer and `RUN_RESULTS_DIR` an empty directory for the result. The submodule is the only statement of the EVOLVE version used here. `serve` and `measure` run the result. `EVOLVE_HOME` keeps what was proved for the next build.
 
 With arguments, `build` passes them to EVOLVE with the same libraries:
 
@@ -76,10 +77,15 @@ framework/first/build ask -p "$PWD/framework/first/welcoming" parts 4
 ```
 
 1. `parts` lists each open place of an engine once, with everything in the library that fits it. `values` are finished choices. A `fit` is a part with open settings, and `from` says at which place each of them is chosen. Pick one entry for each place and write them as one term.
-2. Copy [`welcoming-log`](welcoming-log) and put the term in place of the one that it binds to `engine`. Keep its two `state` lines.
-3. Build the worker with `SELECTION` set to that file, or let [GitHub](../../START.md) do it.
+2. Ask for the selection of that engine:
 
-For [`problem`](problem), which has only one front and one back, `ask … candidates 4 '(engine TERM)'` prints the whole log. Without a term, `candidates` lists whole engines. Every setting multiplies that list, and it has a limit and may be cut, so an engine that is missing from it may still exist.
+   ```bash
+   framework/first/build ask -p "$PWD/framework/first/welcoming" candidates 4 '(engine TERM)'
+   ```
+
+3. Put the `(log …)` it prints into a file. Build the worker with `SELECTION` set to that file, or let [GitHub](../../START.md) do it.
+
+Without a term, `candidates` lists whole engines. Every setting multiplies that list, and it has a limit and may be cut, so an engine that is missing from it may still exist.
 
 To use a part that is proved equal to another one, choose the engine with the other one first and exchange it afterwards. `remembering`, for example, is equal to `front`. The refusal gate is proved around `front`, so an engine that names `remembering` inside the gate from the start is refused. With `front` in the log, one more line exchanges it:
 
