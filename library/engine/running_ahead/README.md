@@ -37,6 +37,15 @@ A question that waited for the check of its guess isn't in any call for a moment
 
 A question can still lose its sequence after a failure, because then nobody knows what is stored there.
 
+Four theorems guard this, for any adviser, any guesser and any rules:
+
+* `keeps_its_own_here`: whoever keeps a free sequence finds it still free when its turn comes, and goes there if it goes.
+* `nobody_yields`: nobody gives up a sequence while another one is busy, or while there is a free one that nobody keeps.
+* `keepers_go`: whoever keeps a sequence is told to go, whatever the adviser says. After that, `feed` may still give it nothing in a call.
+* `writers_go_here`: if it lacks at most one token, it is told to go whatever `feed` says, too. Only the limits of a call's size can still leave it out.
+
+The first one assumes that whoever stands first has a place if another call is out. The engine checks that before each start and otherwise waits. That its check is enough for this assumption isn't proved yet. A new question that repeats a stored text lacks at most one token as well, so it counts as a reply in the middle of writing.
+
 ## One group or two
 
 A question that guesses waits for the call that is out. The others don't. So the questions can fall into two groups whose calls take turns, each of them half empty, and that may take longer than one full call.
