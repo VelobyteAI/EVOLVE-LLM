@@ -53,6 +53,8 @@ def asked(t):
     try: at = next(i for i in range(len(t) - 1) if t[i] == 872 and t[i + 1] == 198) + 2
     except StopIteration: return None
     out = [""]
+    # a piece can end within the number, and then it would name another question
+    if all(15 <= x <= 24 or x == 220 for x in t[at:at + 12]) and len(t) < at + 12: return None
     for x in t[at:at + 12]:
         if 15 <= x <= 24: out[-1] += str(x - 15)
         elif x == 220 and len(out) == 1: out.append("")
