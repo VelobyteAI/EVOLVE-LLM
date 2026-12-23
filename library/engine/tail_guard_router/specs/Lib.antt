@@ -1,0 +1,134 @@
+from Rattle.ordering.specs use Rank, clip, ordered, turn
+from Rattle.question_notes.specs use rank_of
+from Rattle.routing.specs use Question, Router, Routes, Side
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length
+from std.Bool use cond
+from std.Option use Option, some
+
+abbrev pub ShortOut : ℕ → Type 0
+ShortOut n = (16 ≤ n) × (n ≤ 4096)
+
+abbrev pub StragglerDepth : ℕ → Type 0
+StragglerDepth n = (64 ≤ n) × (n ≤ 16384)
+
+abbrev pub StragglerPen : ℕ → Type 0
+StragglerPen n = (1 ≤ n) × (n ≤ 16)
+
+abbrev pub QueueWeight : ℕ → Type 0
+QueueWeight n = (1 ≤ n) × (n ≤ 16)
+
+abbrev pub StoreCost : ℕ → Type 0
+StoreCost n = (1 ≤ n) × (n ≤ 4)
+
+abbrev pub FailWeight : ℕ → Type 0
+FailWeight n = n ≤ 1024
+
+pub short_out_64 : ShortOut 64
+short_out_64 = (omega, omega)
+
+pub short_out_256 : ShortOut 256
+short_out_256 = (omega, omega)
+
+pub short_out_1024 : ShortOut 1024
+short_out_1024 = (omega, omega)
+
+pub straggler_depth_256 : StragglerDepth 256
+straggler_depth_256 = (omega, omega)
+
+pub straggler_depth_1024 : StragglerDepth 1024
+straggler_depth_1024 = (omega, omega)
+
+pub straggler_depth_4096 : StragglerDepth 4096
+straggler_depth_4096 = (omega, omega)
+
+pub straggler_pen_1 : StragglerPen 1
+straggler_pen_1 = (omega, omega)
+
+pub straggler_pen_4 : StragglerPen 4
+straggler_pen_4 = (omega, omega)
+
+pub straggler_pen_16 : StragglerPen 16
+straggler_pen_16 = (omega, omega)
+
+pub queue_weight_1 : QueueWeight 1
+queue_weight_1 = (omega, omega)
+
+pub queue_weight_2 : QueueWeight 2
+queue_weight_2 = (omega, omega)
+
+pub queue_weight_4 : QueueWeight 4
+queue_weight_4 = (omega, omega)
+
+pub store_cost_1 : StoreCost 1
+store_cost_1 = (omega, omega)
+
+pub store_cost_2 : StoreCost 2
+store_cost_2 = (omega, omega)
+
+pub fail_weight_50 : FailWeight 50
+fail_weight_50 = omega
+
+pub fail_weight_200 : FailWeight 200
+fail_weight_200 = omega
+
+abbrev pub cache_cost : ℕ → Question → Side → ℕ
+cache_cost store_cost q s =
+    let size = clip (length q.text) in
+    let hit = clip s.cached in
+    let miss = cond (leb size hit) 0 (size - hit) in
+    let rem = clip s.remembered in
+    let l2_hit = cond (ltb rem miss) rem miss in
+    let base = (miss - l2_hit) * 4 + l2_hit * store_cost in
+    cond (ltb 0 q.given) (base * 2) base
+
+abbrev pub straggler_cost : ℕ → ℕ → ℕ → Question → Side → ℕ
+straggler_cost short_out straggler_depth straggler_pen q s =
+    cond (ltb short_out q.allowance) 0
+      (let running = clip s.running in
+       let denom = cond (eqb running 0) 1 running in
+       let avg_owed = clip s.owed / denom in
+       cond (leb avg_owed straggler_depth) 0
+         (let excess = avg_owed - straggler_depth in
+          let capped = cond (ltb excess 4096) excess 4096 in
+          capped * straggler_pen))
+
+abbrev pub load_cost : ℕ → Question → Side → ℕ
+load_cost queue_weight q s =
+    let seats = clip s.seats in
+    let cap = cond (eqb seats 0) 1 seats in
+    let avg = (clip s.queued + clip s.owed) / cap in
+    let avg_c = cond (ltb avg 8589934592) avg 8589934592 in
+    let w = clip s.waiting in
+    let w_c = cond (ltb w 65535) w 65535 in
+    let base = (avg_c + w_c * 64) * queue_weight in
+    cond (ltb 1000 (rank_of 1000 q.notes)) (base * 2) base
+
+abbrev pub health_cost : ℕ → Side → ℕ
+health_cost fail_weight s =
+    let told = clip s.told in
+    cond (eqb told 0) 0
+      (let failed = clip s.failed in
+       let capped = cond (ltb failed told) failed told in
+       let rate = (capped * 100) / told in
+       let pct = cond (leb rate 100) rate 100 in
+       pct * fail_weight)
+
+abbrev pub score : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Question → Side → ℕ
+score so sd sp qw sc fw q s =
+    cache_cost sc q s + straggler_cost so sd sp q s + load_cost qw q s + health_cost fw s
+
+abbrev pub tail_rank : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Question → ℕ → Side → Option Rank
+tail_rank so sd sp qw sc fw q _ s =
+    let sp1 = cond (leb sp 16) sp 16 in
+    let qw1 = cond (leb qw 16) qw 16 in
+    let sc1 = cond (leb sc 4) sc 4 in
+    let fw1 = cond (leb fw 1024) fw 1024 in
+    some (record { first = score so sd sp1 qw1 sc1 fw1 q s; second = clip s.owed; third = turn s })
+
+abbrev pub tail_guard_router : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Router
+tail_guard_router so sd sp qw sc fw = ordered (tail_rank so sd sp qw sc fw)
+
+pub tail_guard_router_routes : (so sd sp qw sc fw : ℕ) → ShortOut so → StragglerDepth sd → StragglerPen sp → QueueWeight qw → StoreCost sc → FailWeight fw → Routes (tail_guard_router so sd sp qw sc fw)
+tail_guard_router_routes _ _ _ _ _ _ _ _ _ _ _ _ = tt
