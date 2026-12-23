@@ -1,13 +1,17 @@
 import importlib.util
 import json
 import os
+import select
 import socket
 import sys
+import time
 import traceback
 from array import array
 
 FAILED = 0xFFFFFFFF
 LATER = 0x80000000
+OPEN = -1
+PAUSE = 0.00005
 NOTES = {1: 5, 2: 4, 3: 4, 4: 1}
 
 
@@ -29,24 +33,84 @@ class Line:
     def words(self, count):
         return array("I", self.read(4 * count))
 
+    def waiting(self):
+        return bool(select.select([self.socket], [], [], PAUSE)[0])
+
     def reply(self, status, words=()):
         self.socket.sendall(array("I", [status, len(words), *words]).tobytes())
 
 
-class Entry:
-    def __init__(self, sequence, tokens, draw, want):
-        self.sequence, self.tokens, self.draw = sequence, tokens, draw
-        self.want, self.skip, self.answer = want, len(tokens) + draw - want, []
+class Text:
+    def __init__(self, tokens, chosen):
+        self.tokens, self.chosen, self.unread, self.lost = tokens, chosen, 0, False
 
-    def advance(self, fed):
-        self.tokens, self.skip = self.tokens[fed:], max(0, self.skip - fed)
+    def known(self):
+        return [] if self.lost else self.tokens
+
+    def choice(self, name):
+        return self.chosen[name - LATER] if name - LATER < len(self.chosen) else FAILED
+
+
+EMPTY = Text([], [FAILED])
+
+
+class Entry:
+    def __init__(self, sequence, source, base, keep, tokens, draw, want):
+        self.sequence, self.source, self.base, self.keep = sequence, source, base, keep
+        self.tokens, self.draw, self.want = tokens, draw, want
+        self.skip, self.answer, self.finds, self.text = len(tokens) + draw - want, [], [], None
+
+    def ready(self):
+        last = self.source == self.sequence and self.keep == len(self.base.tokens)
+        plain = (last or not self.keep) and max(self.tokens) < LATER
+        return not self.base.unread or plain or (last and self.tokens == [LATER + self.keep])
+
+    def start(self, count, length, vocabulary):
+        base = self.base = EMPTY if self.base.lost else self.base
+        self.tokens = [base.choice(token) if token >= LATER else token for token in self.tokens]
+        fed = len(self.tokens) + self.draw
+        legal = self.sequence < count and self.keep <= len(base.tokens) and self.keep + fed <= length
+        if legal and (self.draw < self.want <= fed or self.want == self.draw == 0) and max(self.tokens) < vocabulary:
+            own = self.keep and self.source == self.sequence
+            self.text = base if own else Text(base.tokens[: self.keep], base.chosen[: self.keep + 1])
+
+    def cut(self):
+        del self.text.tokens[self.keep :], self.text.chosen[self.keep + 1 :]
+
+    def feed(self, tokens, asked):
+        self.text.tokens += tokens
+        self.text.chosen += [FAILED] * (len(tokens) - asked) + [OPEN] * asked
+        self.text.unread, self.end = self.text.unread + 1, len(self.text.tokens)
+        self.tokens, self.skip = self.tokens[len(tokens) :], max(0, self.skip - len(tokens))
+
+    def reach(self, whole, length):
+        self.skip += len(self.text.tokens) - length
+        self.text = Text(whole[:length], self.text.chosen[: length + 1] + [FAILED] * (length - len(self.text.tokens)))
+        self.tokens = whole[length:]
+
+    def take(self, chosen):
+        self.text.unread -= 1
+        if chosen is None or self.text.lost:
+            self.text.lost, self.tokens, self.answer = True, [], []
+            return
+        self.text.chosen[self.end + 1 - len(chosen) : self.end + 1] = chosen
+        if self.text.tokens[self.end : self.end + 1] == [OPEN]:
+            self.text.tokens[self.end] = chosen[-1]
+        self.answer += chosen
         if not self.tokens and self.draw:
             self.tokens = self.answer[-1:]
             self.draw -= 1
-        return bool(self.tokens)
 
     def words(self):
         return self.answer if len(self.answer) == self.want else [FAILED] * self.want
+
+
+def asked(words):
+    while words and len(words) >= NOTES.get(words[0], len(words) + 1):
+        size = NOTES[words[0]]
+        if size > 1:
+            yield words[:size]
+        words = words[size:]
 
 
 def shares(sizes, budget):
@@ -58,66 +122,53 @@ def shares(sizes, budget):
 
 
 class Sequences:
-    def __init__(self, forward, limits, budget, stores=(), carry=None):
-        self.forward, self.budget, self.carry = forward, budget, carry
+    def __init__(self, forward, limits, budget, tell, stores=(), carry=None):
+        self.forward, self.limits, self.budget, self.tell, self.carry = forward, limits, budget, tell, carry
         self.places, self.shelf = {name: places for name, places, _ in stores}, {}
-        self.count, self.length, self.vocabulary = limits
-        self.history = {}
-        self.chosen = {}
+        self.texts = {}
+        self.unread = None
 
     def step(self, mode, batch):
-        entries, bases, choices, moves, place, before = [], {}, {}, [], 0, dict(self.history)
+        entries, moves, place = [], [], 0
         while place < len(batch) and batch[place] != FAILED:
             sequence, source, keep, count, draw, want = batch[place : place + 6]
             place += 6 + count
             tokens = batch[place - count : place].tolist()
-            history, chosen = self.history.get(source, []), self.chosen.get(source, {})
-            tokens = [chosen.get(token - LATER, FAILED) if token >= LATER else token for token in tokens]
-            entries.append(Entry(sequence, tokens, draw, want))
-            legal = sequence < self.count and keep <= len(history) and keep + count + draw <= self.length
-            if legal and (draw < want <= count + draw or want == draw == 0) and max(tokens) < self.vocabulary:
-                bases[sequence] = history[:keep]
-                choices[sequence] = chosen if source == sequence else {place: token for place, token in chosen.items() if place <= keep}
-                if keep and source != sequence:
-                    moves.append((source, sequence, keep))
-        notes = batch[place + 1 :].tolist()
+            entries.append(Entry(sequence, source, self.texts.get(source, EMPTY), keep, tokens, draw, want))
+        words = batch[place + 1 :].tolist()
+        for _ in entries:
+            words = words[1 + words[0] :] if words else []
+        notes = list(asked(words))
+        once = not notes and not any(e.draw for e in entries) and sum(len(e.tokens) for e in entries) <= self.budget
+        if not once or not all(entry.ready() for entry in entries):
+            self.finish()
+        keeps = self.read(notes, entries)
         for entry in entries:
-            size = notes.pop(0) if notes else 0
-            entry.settings, notes, entry.finds = notes[:size], notes[size:], []
-            self.history.pop(entry.sequence, None)
-            self.chosen.pop(entry.sequence, None)
-        self.history.update(bases)
-        self.chosen.update(choices)
-        for sequence, base in bases.items():
-            while choices[sequence] and next(reversed(choices[sequence])) > len(base):
-                choices[sequence].popitem()
-        pending = [entry for entry in entries if entry.sequence in bases]
-        keeps = self.read(notes, entries, before)
+            entry.start(*self.limits)
+        pending = [entry for entry in entries if entry.text]
+        for entry in entries:
+            self.texts[entry.sequence] = entry.text or EMPTY
+        for entry in pending:
+            entry.cut()
+            if entry.keep and entry.source != entry.sequence:
+                moves.append((entry.source, entry.sequence, entry.keep))
         for entry in pending:
             if entry.finds and all(source != entry.sequence for source, _, _ in moves):
                 moves = self.reuse(entry, moves)
-        while pending:
-            pending, moves = self.advance(mode, moves, pending), []
-        for query, spot in keeps:
-            sequence = entries[query].sequence
-            self.store((0, sequence), self.history.get(sequence, []), spot)
-        return [word for entry in entries for word in entry.words()]
+        results = self.launch(mode, moves, pending)
+        self.finish()
+        self.unread = mode, entries, pending, keeps, results
+        self.finish(last=bool(notes) or not callable(results))
 
-    def read(self, notes, entries, before):
+    def read(self, notes, entries):
         keeps = []
-        while notes:
-            kind, *words = notes[: NOTES.get(notes[0], 0)] or [None]
-            if len(words) + 1 != NOTES.get(kind):
-                break
-            notes = notes[len(words) + 1 :]
-            spot = tuple(words[-2:])
+        for kind, *words, store, place in notes:
             if kind == 1:
-                store, place = source = tuple(words[:2])
-                self.store(source, self.shelf.get(source, []) if store else before.get(place, []), spot)
-            elif kind == 2 and words[0] < len(entries):
-                entries[words[0]].finds.append(spot)
-            elif kind == 3 and words[0] < len(entries):
-                keeps.append((words[0], spot))
+                source = tuple(words)
+                text = self.shelf.get(source, []) if words[0] else self.texts.get(words[1], EMPTY).known()
+                self.store(source, text, (store, place))
+            elif words[0] < len(entries):
+                (keeps if kind == 3 else entries[words[0]].finds).append((words[0], (store, place)))
         return keeps
 
     def store(self, source, text, target):
@@ -134,39 +185,51 @@ class Sequences:
             return False
 
     def reuse(self, entry, moves):
-        kept = len(self.history[entry.sequence])
-        whole = self.history[entry.sequence] + entry.tokens
+        whole = entry.text.tokens + entry.tokens
         most = len(whole) - max(1, entry.want - entry.draw)
-        length, spot = max((min(most, len(os.path.commonprefix([whole, self.shelf.get(spot, [])]))), spot) for spot in entry.finds)
-        if length <= kept:
+        texts = ((os.path.commonprefix([whole, self.shelf.get(spot, [])]), spot) for _, spot in entry.finds)
+        length, spot = max((min(most, len(text)), spot) for text, spot in texts)
+        if length <= len(entry.text.tokens):
             return moves
-        if not self.carried(spot, (0, entry.sequence), length):
-            length = 0
-        self.history[entry.sequence], entry.tokens = whole[:length], whole[length:]
-        entry.skip += kept - length
+        entry.reach(whole, length if self.carried(spot, (0, entry.sequence), length) else 0)
+        self.texts[entry.sequence] = entry.text
         return [move for move in moves if move[1] != entry.sequence]
 
-    def advance(self, mode, moves, pending):
+    def launch(self, mode, moves, pending):
         sizes = shares([len(entry.tokens) for entry in pending], self.budget)
-        rows = [(e.sequence, self.history[e.sequence], e.tokens[:n], max(0, n - e.skip)) for e, n in zip(pending, sizes)]
+        rows = [(e.sequence, e.text.tokens, e.tokens[:n], max(0, n - e.skip)) for e, n in zip(pending, sizes)]
         try:
-            results = self.forward(mode, moves, rows)
+            results = self.forward(mode, moves, rows) if rows else []
         except Exception:
             traceback.print_exc()
             results = [None] * len(rows)
-        rest = []
-        for entry, (_, history, fed, _), chosen in zip(pending, rows, results, strict=True):
-            if chosen is None:
-                del self.history[entry.sequence], self.chosen[entry.sequence]
-                entry.answer = []
-                continue
-            history += fed
-            first = len(history) - len(chosen) + 1
-            self.chosen[entry.sequence].update(zip(range(first, len(history) + 1), chosen))
-            entry.answer += chosen
-            if entry.advance(len(fed)):
-                rest.append(entry)
-        return rest
+        for entry, (_, _, tokens, wanted) in zip(pending, rows):
+            entry.feed(tokens, wanted)
+        return results
+
+    def look(self):
+        mode, entries, pending, keeps, results = self.unread
+        try:
+            results = results() if callable(results) else results
+        except Exception:
+            traceback.print_exc()
+            results = [None] * len(pending)
+        if results is None:
+            return False
+        for entry, chosen in zip(pending, results, strict=True):
+            entry.take(chosen)
+        pending = [entry for entry in pending if entry.tokens]
+        self.unread = (mode, entries, pending, keeps, self.launch(mode, [], pending)) if pending else None
+        if not pending:
+            for query, spot in keeps:
+                sequence = entries[query].sequence
+                self.store((0, sequence), self.texts[sequence].known(), spot)
+            self.tell([word for entry in entries for word in entry.words()])
+        return True
+
+    def finish(self, last=True):
+        while self.unread and (last or any(entry.tokens or entry.draw for entry in self.unread[2])):
+            self.look() or time.sleep(PAUSE)
 
 
 def main():
@@ -184,12 +247,14 @@ def main():
     except Exception:
         traceback.print_exc()
         return line.reply(1)
-    sequences = Sequences(forward, limits, budget, *stores)
+    sequences = Sequences(forward, limits, budget, lambda words: line.reply(0, words), *stores)
     extras = [limits[0], 0, *(word for store in stores[0] for word in store)] if stores else []
     line.reply(0, [modes, config.get("draw", 16), 1, *extras])
     while True:
+        while sequences.unread and not sequences.look() and not line.waiting():
+            pass
         mode, size = line.words(2)
-        line.reply(0, sequences.step(mode, line.words(size)))
+        sequences.step(mode, line.words(size))
 
 
 if __name__ == "__main__":
