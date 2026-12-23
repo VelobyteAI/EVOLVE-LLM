@@ -13,3 +13,5 @@ It's the first back that meets the [statement for shared memory](../shared_memor
 The program is `pooled_open`. It takes what every port tells and the `Memory` of the first port, and is proved to do exactly what `pooled` defines. `pooled_does` says that every question gets its answer. It asks for a first port that shares, with room for one text of full length, and for no other port that's trusted.
 
 `Case` applies this to the small case of the statement, with one port and with a second one that has told nothing.
+
+`pooled_answers_any_model` says a little more than the statement asks: the back also answers for a model whose answers lie outside the vocabulary.
