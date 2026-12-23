@@ -83,7 +83,7 @@ cp "$WORK/image/offline.verdict" "$WORK/other/"
 
 ### A store for texts that come back
 
-With more conversations than `capacity`, a returning one is computed again from its start, unless its text was stored. That takes a callable with a store and an engine that uses it. So far only [the callable for `transformers`](callables/torch/README.md) has one: put `"places": 32` into its `config`, and look there for the memory that takes. The engine needs `(storing.storing BACK (shelved.shelved ground (min_write_back.min_write_back 64 32) least_recent.least_recent))` in place of its back `BACK`, which is the last part of [the selection](framework/first/welcoming-log). Then build again.
+With more conversations than `capacity`, a returning one is computed again from its start, unless its text was stored. That takes a callable with a store and an engine that uses it. So far only [the callable for `transformers`](callables/torch/README.md) has one: put `"places": 32` into its `config`, and look there for the memory that takes. A chat takes a new place at every turn and its older ones stay until places run out, so count turns, not chats: 24 chats that came back once needed 44 places, and with 32 a third of them were computed again. With a model as small as this one, a store made nothing faster on our GPU. The engine needs `(storing.storing BACK (shelved.shelved ground (min_write_back.min_write_back 64 32) least_recent.least_recent))` in place of its back `BACK`, which is the last part of [the selection](framework/first/welcoming-log). Then build again.
 
 ### Two copies of the model
 
