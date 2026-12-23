@@ -102,3 +102,4 @@ It is proved that every question ends in one of two ways: with its answer, or wi
 * **Both at once:** guesses for a question that also goes ahead.
 
 It has served a real model through vLLM, with the same replies as the default engine, at `float32`.
+
