@@ -11,8 +11,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SELECTION: framework/first/welcoming-log
-  SERVE_CONFIG: configs/qwen3-cpu-metered.json
+  PROBLEM: answering
+  SELECTION: framework/first/answering-log
+  SERVE_CONFIG: configs/qwen3-gpu-vllm-small.json
 
 jobs:
   worker:
@@ -62,7 +63,42 @@ jobs:
             ${{ runner.temp }}/worker
             !${{ runner.temp }}/worker/engine
           retention-days: 7
+      - name: Build today's worker, and send both the same requests
+        run: |
+          export ASSET_PYTHON=$(uv python find 3.14) NORMALIZATION_TABLES="$RUNNER_TEMP/unicode-normalization-alignments-0.1.12/src/tables.rs"
+          export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_SDK_DIR="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve"
+          today="$RUNNER_TEMP/today" new="$RUNNER_TEMP/worker"
+          mkdir -p "$today"
+          PROBLEM=conversing SELECTION=framework/first/conversing-log RUN_RESULTS_DIR="$today" framework/first/build
+          callables/build build/callables
+          toy() { jq -nc --arg s "$PWD/callables/process/serve.py" --arg t "$PWD/trial/model.py" --argjson d "$1" '{command: ["python3", $s, $t], damaged: $d}'; }
+          real() { python3 trial/real.py . "$@"; }
+          line=build/callables/process.so config=configs/qwen3-gpu-vllm-small.json bad=0
+          echo "== real.py with the toy: sound"
+          real "$today" "$new" $config $line "$(toy 0)" --complete || bad=1
+          echo "== real.py: faults that it has to find"
+          if real "$today" "$today" $config $line "$(toy 0)" --complete > found; then bad=1; fi; grep "^[Fo]" found
+          if real "$today" "$new" $config $line "$(toy 0)" "$(toy 1)" --complete > found; then bad=1; fi; grep "^[Fo]" found
+          if real "$today" "$new" $config $line "$(toy 0)" > found; then bad=1; fi; grep "^[Fo]" found
+          echo "== run.py, one call at a time"
+          python3 trial/run.py "$today" "$new" 1500 11 complete || bad=1
+          echo "== run.py, two calls at once"
+          python3 trial/run.py "$today" "$new" 1500 12 complete ahead || bad=1
+          echo "== run.py, damaged, which has to differ"
+          python3 trial/run.py "$today" "$new" 200 13 complete ahead damaged > found || bad=1; tail -n 26 found | cut -c1-200
+          echo "== run.py with the other rule, which has to differ"
+          python3 trial/run.py "$today" "$new" 200 14 differs > found || bad=1; tail -n 26 found | cut -c1-200
+          exit $bad
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: today
+          path: |
+            ${{ runner.temp }}/today
+            !${{ runner.temp }}/today/engine
+          retention-days: 7
       - name: Start the worker with one menu of settings after the other
+        if: success() || failure()
         run: framework/menu/test "$RUNNER_TEMP/worker" "$SERVE_CONFIG"
       - name: Stop the worker amid long replies
         run: framework/connect/test "$RUNNER_TEMP/worker" "$SERVE_CONFIG"
