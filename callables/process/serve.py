@@ -81,7 +81,7 @@ class Sequences:
             legal = sequence < self.count and keep <= len(history) and keep + count + draw <= self.length
             if legal and (draw < want <= count + draw or want == draw == 0) and max(tokens) < self.vocabulary:
                 bases[sequence] = history[:keep]
-                choices[sequence] = {place: token for place, token in chosen.items() if place <= keep}
+                choices[sequence] = chosen if source == sequence else {place: token for place, token in chosen.items() if place <= keep}
                 if keep and source != sequence:
                     moves.append((source, sequence, keep))
         notes = batch[place + 1 :].tolist()
@@ -92,6 +92,9 @@ class Sequences:
             self.chosen.pop(entry.sequence, None)
         self.history.update(bases)
         self.chosen.update(choices)
+        for sequence, base in bases.items():
+            while choices[sequence] and next(reversed(choices[sequence])) > len(base):
+                choices[sequence].popitem()
         pending = [entry for entry in entries if entry.sequence in bases]
         keeps = self.read(notes, entries, before)
         for entry in pending:

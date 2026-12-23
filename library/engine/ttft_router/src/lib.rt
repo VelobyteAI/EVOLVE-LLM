@@ -1,0 +1,70 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, clip, ordered, requests, turn};
+use routing::{Question, Router, Side};
+
+#[derive(Drop)]
+struct Ttft {
+    prefill_weight: u64,
+    decode_weight: u64,
+    queue_weight: u64,
+}
+
+#[total]
+fn eff_miss(question: &Question, side: &Side) -> u32
+    ensures { result ≡ specs.eff_miss question.now side.now }
+{
+    let size = clip(question.text.len() as u64);
+    let hit = clip(side.cached);
+    let miss = if size <= hit { 0 } else { size - hit };
+    let l2 = clip(side.remembered) / 2;
+    if miss <= l2 { 0 } else { miss - l2 }
+}
+
+#[total]
+fn overloaded(side: &Side) -> bool
+    ensures { result ≡ specs.overloaded side.now }
+{
+    let seats = clip(side.seats) as u64;
+    let owed = clip(side.owed) as u64;
+    seats > 0 && owed >= seats * 2
+}
+
+#[total]
+fn score(pw: u64, dw: u64, qw: u64, question: &Question, side: &Side) -> u64
+    requires { (pw ≤ 16) × (dw ≤ 64) × (qw ≤ 16) }
+    ensures { result ≡ specs.score pw dw qw question.now side.now }
+{
+    let q_cost = (clip(side.queued) as u64) * qw;
+    let p_cost = (eff_miss(question, side) as u64) * pw;
+    let d_cost = (clip(side.owed) as u64) * dw;
+    let f_cost = (clip(side.failed) as u64) * 32;
+    let base: u64 = if overloaded(side) { 4611686018427387904 } else { 0 };
+    base + q_cost + p_cost + d_cost + f_cost
+}
+
+impl Order for Ttft {
+    ghost meaning = { λ it. specs.ttft it.prefill_weight it.decode_weight it.queue_weight };
+
+    #[total]
+    fn rank(&self, question: &Question, place: usize, side: &Side) -> Option<Rank> {
+        let pw = if self.prefill_weight <= 16 { self.prefill_weight } else { 16 };
+        let dw = if self.decode_weight <= 64 { self.decode_weight } else { 64 };
+        let qw = if self.queue_weight <= 16 { self.queue_weight } else { 16 };
+        Some(Rank { first: score(pw, dw, qw, question, side), second: requests(side), third: turn(side) })
+    }
+}
+
+#[total]
+pub fn ttft_router_open<level l>(pw: u64, dw: u64, qw: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.PrefillWeight pw }
+    requires { specs.DecodeWeight dw }
+    requires { specs.QueueWeight qw }
+    ensures { result-Router.meaning result ≡ specs.ttft_router pw dw qw }
+{
+    ordered(Ttft { prefill_weight: pw, decode_weight: dw, queue_weight: qw })
+}
