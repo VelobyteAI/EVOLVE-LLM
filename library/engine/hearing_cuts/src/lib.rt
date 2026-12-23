@@ -1,0 +1,260 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::Adviser;
+use coalesced::{Port, lesser};
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use cut_guessing::{land, take_letter};
+use drafting::{Count, Guesser};
+use feeding::Portion;
+use guessed::{Hands, Track};
+use packing::{Limits, unpack, unpack_four};
+use reports::{Fact, read};
+use scoring::Score;
+use storing::noted;
+
+#[total]
+fn past<'a>(flight: &[Track], payload: &'a [u32]) -> &'a [u32]
+    ensures { result.now ≡ specs.past flight.now payload.now }
+{
+    let mut legs = flight;
+    let mut rest = payload;
+    while !legs.is_empty() {
+        if let Track::Air(leg) = &legs[0] {
+            let size = leg.guess.len();
+            rest = if rest.len() <= size { &rest[..0] } else { &rest[size + 1..] };
+        }
+        legs = &legs[1..];
+    }
+    rest
+}
+
+#[total]
+fn report(flight: &[Track], words: &[u32]) -> Vec<Fact>
+    ensures { result ≡ specs.report flight.now words.now }
+{
+    if flight.is_empty() || words.len() < 2 || words[1] != 0 { return Vec::new(); }
+    read(past(flight, &words[2..]))
+}
+
+#[total]
+fn portion_of(fact: &Fact) -> Portion
+    ensures { result ≡ specs.portion_of fact.now }
+{
+    match fact {
+        Fact::Room(store, n) => Portion { place: 1, goes: false, fresh: *n as usize, cached: *store as usize, allowance: 0 },
+        Fact::Holds(store, place, n) => Portion { place: 2, goes: false, fresh: *n as usize, cached: *store as usize, allowance: *place as usize },
+        Fact::Took(n) => Portion { place: 3, goes: false, fresh: *n as usize, cached: 0, allowance: 0 },
+        Fact::Free(store, n) => Portion { place: 4, goes: false, fresh: *n as usize, cached: *store as usize, allowance: 0 },
+    }
+}
+
+#[total]
+pub fn spoken(sent: usize, facts: &[Fact]) -> Vec<Portion>
+    ensures { result ≡ specs.spoken sent facts.now }
+{
+    let mut out = Vec::new();
+    out.push(Portion { place: 5, goes: false, fresh: sent, cached: 0, allowance: 0 });
+    let mut rest = facts;
+    while !rest.is_empty() {
+        out.push(portion_of(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn teach<level l, F: Score<l, Portion>>(rule: &mut F, sent: usize, facts: &[Fact])
+where
+    l >= 1,
+    logic l
+    ensures { F-Score.meaning rule.new ≡ specs.taught (F-Score.meaning rule.old) sent facts.now }
+{
+    if facts.is_empty() { return; }
+    let _sizes = rule.score(&spoken(sent, facts));
+}
+
+#[total]
+fn attend<level l, F: Score<l, Portion>, D: Score<l, Portion>>(first: &mut F, feed: &mut D, flight: &[Track], message: &[u8], sent: usize)
+where
+    l >= 1,
+    logic l
+    ensures { F-Score.meaning first.new ≡ specs.taught (F-Score.meaning first.old) sent (specs.report flight.now (specs.unpack_four message.now)) }
+    ensures fed { D-Score.meaning feed.new ≡ specs.taught (D-Score.meaning feed.old) sent (specs.report flight.now (specs.unpack_four message.now)) }
+{
+    let facts = report(flight, &unpack_four(message));
+    teach(first, sent, &facts);
+    teach(feed, sent, &facts);
+}
+
+#[total]
+fn call_size(acts: &[Act<Port>]) -> Option<usize>
+    ensures { result ≡ specs.call_size acts.now }
+{
+    let mut rest = acts;
+    while !rest.is_empty() {
+        if let Act::Say(Either::Left(_), message) = &rest[0] { return Some(message.len()); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn any_settings(flight: &[Track]) -> bool
+    ensures { result ≡ specs.any_settings flight.now }
+{
+    let mut rest = flight;
+    while !rest.is_empty() {
+        if let Track::Air(leg) = &rest[0] {
+            if leg.question.settings.len() != 0 { return true; }
+        }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn without_heads(size: usize, flight: &[Track]) -> usize
+    ensures { result ≡ specs.without_heads size flight.now }
+{
+    let mut left = size;
+    let mut rest = flight;
+    while !rest.is_empty() {
+        if let Track::Air(_) = &rest[0] { left = less(left, 6); }
+        rest = &rest[1..];
+    }
+    left
+}
+
+#[total]
+fn without_settings(size: usize, flight: &[Track]) -> usize
+    ensures { result ≡ specs.without_settings size flight.now }
+{
+    let mut left = size;
+    let mut rest = flight;
+    while !rest.is_empty() {
+        if let Track::Air(leg) = &rest[0] { left = less(less(left, 1), leg.question.settings.len()); }
+        rest = &rest[1..];
+    }
+    left
+}
+
+#[total]
+fn tokens_in(size: usize, flight: &[Track]) -> usize
+    ensures { result ≡ specs.tokens_in size flight.now }
+{
+    let left = without_heads(less(size / 4, 3), flight);
+    if any_settings(flight) { without_settings(less(left, 1), flight) } else { left }
+}
+
+#[total]
+fn counted(sent: usize, flight: &[Track], acts: &[Act<Port>]) -> usize
+    ensures { result ≡ specs.counted sent flight.now acts.now }
+{
+    match call_size(acts) {
+        None => sent,
+        Some(size) => tokens_in(size, flight),
+    }
+}
+
+#[total]
+fn asking() -> Vec<u32>
+    ensures { result ≡ specs.asking }
+{
+    let mut out = Vec::new();
+    out.push(4);
+    out
+}
+
+#[total]
+fn annotate(acts: Vec<Act<Port>>) -> Vec<Act<Port>>
+    ensures { result ≡ specs.annotate acts }
+{
+    let mut out = Vec::new();
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(port), message) => {
+                let words = unpack_four(&message);
+                out.push(Act::Say(Either::Left(port), noted(message, words, asking())));
+            }
+            Act::Say(Either::Right(channel), message) => out.push(Act::Say(Either::Right(channel), message)),
+            Act::Finish(port) => out.push(Act::Finish(port)),
+        }
+    }
+    out
+}
+
+#[derive(Drop)]
+struct HearingCuts<A, F, D, G, C> {
+    limits: Limits,
+    hands: Hands,
+    adviser: A,
+    first: F,
+    feed: D,
+    guesser: G,
+    count: C,
+    sent: usize,
+    ghost sound: { specs.Sound limits hands },
+}
+
+impl<level l, A: Adviser<l>, F: Score<l, Portion>, D: Score<l, Portion>, G: Guesser<l>, C: Count<l>> Component<l, Port> for HearingCuts<A, F, D, G, C>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.hearing_at it.limits it.hands (specs.crew (A-Adviser.meaning it.adviser) (F-Score.meaning it.first) (D-Score.meaning it.feed) (G-Guesser.meaning it.guesser) (C-Count.meaning it.count)) it.sent };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        let acts = match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &mut self.hands, &mut self.adviser, &mut self.first, &mut self.feed, &mut self.guesser, &mut self.count, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => {
+                attend(&mut self.first, &mut self.feed, &self.hands.flight, &message, self.sent);
+                land(&self.limits, &mut self.hands, &mut self.adviser, &mut self.first, &mut self.feed, &mut self.guesser, &mut self.count, &message)
+            }
+            Event::Ended(Either::Left(0)) => {
+                self.hands.flight = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        };
+        self.sent = counted(self.sent, &self.hands.flight, &acts);
+        annotate(acts)
+    }
+}
+
+#[total]
+pub fn hearing_cuts_open<level l, A: Adviser<l> + Drop<l>, F: Score<l, Portion> + Drop<l>, D: Score<l, Portion> + Drop<l>, G: Guesser<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, adviser: A, first: F, feed: D, guesser: G, count: C) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.hearing_cuts ground (A-Adviser.meaning adviser) (F-Score.meaning first) (D-Score.meaning feed) (G-Guesser.meaning guesser) (C-Count.meaning count) }
+{
+    let Ground { limits, settings: _, clients: _, first: port, rest: _ } = ground;
+    let places = lesser(port.seats, 65536);
+    let mut slots = Vec::new();
+    while slots.len() < places {
+        slots.push(Vec::new());
+    }
+    HearingCuts {
+        limits,
+        hands: Hands { slots, flight: Vec::new(), waiting: Vec::new(), gone: false },
+        adviser,
+        first,
+        feed,
+        guesser,
+        count,
+        sent: 0,
+    }
+}
