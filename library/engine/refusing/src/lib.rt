@@ -12,6 +12,13 @@ pub struct Seen {
     pub seats: usize,
     pub prompt: usize,
     pub allowance: u64,
+    pub queued: usize,
+}
+
+#[derive(Drop)]
+pub struct Note {
+    id: u64,
+    tokens: usize,
 }
 
 pub trait Door<level l> where l >= 1, logic l {
@@ -72,11 +79,58 @@ fn words(acts: &[Act<Port>]) -> Vec<u64>
 }
 
 #[total]
-fn seen(serving: usize, seats: usize, words: &[u64]) -> Seen
-    ensures { result ≡ specs.seen serving seats words.now }
+fn seen(serving: usize, seats: usize, queued: usize, words: &[u64]) -> Seen
+    ensures { result ≡ specs.seen serving seats queued words.now }
 {
     let (prompt, allowance) = if words.len() < 2 { (0, 0) } else { (words.len() - 2, words[1]) };
-    Seen { serving, seats, prompt, allowance }
+    Seen { serving, seats, prompt, allowance, queued }
+}
+
+#[total]
+fn clip(tokens: usize) -> usize
+    ensures { result ≡ specs.clip tokens }
+{
+    if tokens < 4294967295 { tokens } else { 4294967295 }
+}
+
+#[total]
+fn queued(notes: &[Note]) -> usize
+    ensures { result ≡ specs.queued 0 notes.now }
+{
+    let mut sum = 0;
+    let mut rest = notes;
+    while !rest.is_empty() {
+        sum = clip(clip(sum) + clip(rest[0].tokens));
+        rest = &rest[1..];
+    }
+    sum
+}
+
+#[total]
+fn note(id: u64, words: &[u64]) -> Note
+    ensures { result ≡ specs.note id words.now }
+{
+    Note { id, tokens: if words.len() < 2 { 0 } else { words.len() - 2 } }
+}
+
+#[total]
+fn without(id: u64, notes: &[Note]) -> Vec<Note>
+    ensures { result ≡ specs.without id notes.now }
+{
+    let mut kept = Vec::new();
+    let mut rest = notes;
+    while !rest.is_empty() {
+        if rest[0].id != id { kept.push(Note { id: rest[0].id, tokens: rest[0].tokens }); }
+        rest = &rest[1..];
+    }
+    kept
+}
+
+#[total]
+fn answered(words: &[u64], notes: &mut Vec<Note>)
+    ensures { notes.new ≡ specs.answered words.now notes.old }
+{
+    if !words.is_empty() { *notes = without(words[0], notes); }
 }
 
 #[total]
@@ -95,25 +149,26 @@ struct Gate<C, D> {
     door: D,
     seats: usize,
     serving: usize,
+    notes: Vec<Note>,
 }
 
 #[total]
-fn judge<level l, D: Door<l>>(door: &mut D, seats: usize, serving: usize, acts: &[Act<Port>]) -> bool
+fn judge<level l, D: Door<l>>(door: &mut D, seats: usize, serving: usize, notes: &[Note], words: &[u64]) -> bool
 where
     l >= 1,
     logic l
-    ensures state { D-Door.meaning door.new ≡ specs.asked_door seats serving (D-Door.meaning door.old) acts.now }
-    ensures answer { result ≡ specs.judged_by seats serving (D-Door.meaning door.old) acts.now }
+    ensures state { D-Door.meaning door.new ≡ specs.asked_door seats serving notes.now (D-Door.meaning door.old) words.now }
+    ensures answer { result ≡ specs.judged_by seats serving notes.now (D-Door.meaning door.old) words.now }
 {
     if serving < seats { return false; }
-    door.refuses(&seen(serving, seats, &words(acts)))
+    door.refuses(&seen(serving, seats, queued(notes), words))
 }
 
 impl<level l, C: Component<l, Port>, D: Door<l>> Component<l, Port> for Gate<C, D>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.gate it.seats (D-Door.meaning it.door) it.serving (C-Component.meaning it.inner) };
+    ghost meaning = { λ it. specs.gate it.seats (D-Door.meaning it.door) it.serving it.notes (C-Component.meaning it.inner) };
 
     #[total]
     fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
@@ -121,24 +176,29 @@ where
             Event::Heard(Either::Left(id), message) => {
                 let acts = self.inner.step(Event::Heard(Either::Left(id), message));
                 if !asks(&acts) { return acts; }
-                if judge(&mut self.door, self.seats, self.serving, &acts) {
+                let letter = words(&acts);
+                if judge(&mut self.door, self.seats, self.serving, &self.notes, &letter) {
                     self.inner.step(Event::Ended(Either::Left(id)));
                     return shut(id);
                 }
                 self.serving = more(self.serving);
+                self.notes.push(note(id, &letter));
                 acts
             }
             Event::Ended(Either::Left(id)) => {
                 let acts = self.inner.step(Event::Ended(Either::Left(id)));
                 if !acts.is_empty() { self.serving = fewer(self.serving); }
+                self.notes = without(id, &self.notes);
                 acts
             }
             Event::Heard(Either::Right(port), message) => {
+                answered(&unpack(&message), &mut self.notes);
                 let acts = self.inner.step(Event::Heard(Either::Right(port), message));
                 self.serving = after_all(self.serving, &acts);
                 acts
             }
             Event::Ended(Either::Right(port)) => {
+                self.notes = Vec::new();
                 let acts = self.inner.step(Event::Ended(Either::Right(port)));
                 self.serving = after_all(self.serving, &acts);
                 acts
@@ -146,6 +206,16 @@ where
             Event::Idle(time) => self.inner.step(Event::Idle(time)),
         }
     }
+}
+
+#[total]
+pub fn gated_open<level l, C: Component<l, Port> + Drop<l>, D: Door<l> + Drop<l>>(seats: usize, front: C, door: D) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.gated seats (C-Component.meaning front) (D-Door.meaning door) }
+{
+    Gate { inner: front, door, seats, serving: 0, notes: Vec::new() }
 }
 
 #[total]
@@ -157,5 +227,5 @@ where
     ensures { result-Component.meaning result ≡ specs.refusing dialect (D-Door.meaning door) }
 {
     let seats = dialect.seats();
-    Gate { inner: front_open(dialect), door, seats, serving: 0 }
+    gated_open(seats, front_open(dialect), door)
 }
