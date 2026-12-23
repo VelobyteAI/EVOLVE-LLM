@@ -1,1 +1,689 @@
 #![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, Adviser, best_row, later};
+use apart::{Tag, label_of, same};
+use coalesced::Question as Plain;
+use coalesced::{Port, common, find_free, lesser, make_used};
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use drafting::{Count, Guesser, Seen};
+use guessed::{Hands, Held, Leg, Question, Track};
+use guessing::{Plan, land_flight, lent, release, returned, sensible, shown, table};
+use own_seat::source_for;
+use packing::{Limits, pack_four, unpack, unpack_four};
+
+#[derive(Drop)]
+pub struct Extent {
+    pub shares: Vec<usize>,
+    pub size: usize,
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn joined(text: &[u32], guess: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now ++ guess.now }
+{
+    let mut out = copied(text);
+    out.extend_from_slice(guess);
+    out
+}
+
+#[total]
+fn tail(words: &[u32], keep: usize) -> Vec<u32>
+    requires { keep ≤ length words.now }
+    ensures { result ≡ drop keep words.now }
+{
+    copied(&words[keep..])
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn tag_at(labels: &[Tag], mine: &Tag) -> bool
+    ensures { result ≡ specs.same (specs.first_label labels.now) mine.now }
+{
+    if labels.is_empty() { false } else { same(&labels[0], mine) }
+}
+
+#[total]
+fn masked(labels: &[Tag], mine: &Tag, row: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.masked labels.now mine.now row.now }
+{
+    let mut out = Vec::new();
+    let mut tags = labels;
+    let mut rest = row;
+    while !rest.is_empty() {
+        out.push(if tag_at(tags, mine) { rest[0] } else { 0 });
+        tags = later(tags);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn mask_all(place: u64, labels: &[Tag], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.mask_all place labels.now rows.now waiting.now }
+{
+    let mut out = Vec::new();
+    let mut left = rows;
+    let mut rest = waiting;
+    while !left.is_empty() {
+        if rest.is_empty() { return out; }
+        out.push(masked(labels, &label_of(place, &rest[0].settings), &left[0]));
+        left = &left[1..];
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn slot_crosses(labels: &[Tag], slots: &[Vec<u32>], mine: &Tag, text: &[u32]) -> Vec<usize>
+    ensures { result ≡ specs.crosses (specs.slot_items labels.now slots.now) (mine.now, text.now) }
+{
+    let mut out = Vec::new();
+    let mut tags = labels;
+    let mut rest = slots;
+    while !rest.is_empty() {
+        out.push(if tag_at(tags, mine) { common(&rest[0], text) } else { 0 });
+        tags = later(tags);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn question_crosses(place: u64, waiting: &[Question], mine: &Tag, text: &[u32]) -> Vec<usize>
+    ensures { result ≡ specs.crosses (specs.question_items (specs.some place) waiting.now) (mine.now, text.now) }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push(if same(&label_of(place, &rest[0].settings), mine) { common(&rest[0].text, text) } else { 0 });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn first_label(labels: &[Tag]) -> Tag
+    ensures { result ≡ specs.first_label labels.now }
+{
+    if labels.is_empty() { return Tag::Alone; }
+    match &labels[0] {
+        Tag::Common => Tag::Common,
+        Tag::Of(name) => {
+            let mut out = Vec::new();
+            out.extend_from_slice(name);
+            Tag::Of(out)
+        }
+        Tag::Alone => Tag::Alone,
+    }
+}
+
+#[total]
+fn slot_extents(labels: &[Tag], slots: &[Vec<u32>]) -> Vec<Extent>
+    ensures { result ≡ specs.extents (specs.slot_items labels.now slots.now) (specs.slot_items labels.now slots.now) }
+{
+    let mut out = Vec::new();
+    let mut tags = labels;
+    let mut rest = slots;
+    while !rest.is_empty() {
+        let mine = first_label(tags);
+        out.push(Extent { shares: slot_crosses(labels, slots, &mine, &rest[0]), size: rest[0].len() });
+        tags = later(tags);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn question_extents(place: u64, labels: &[Tag], slots: &[Vec<u32>], waiting: &[Question]) -> Vec<Extent>
+    ensures {
+        result ≡ specs.extents (specs.slot_items labels.now slots.now ++ specs.question_items (specs.some place) waiting.now) (specs.question_items (specs.some place) waiting.now)
+    }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        let mine = label_of(place, &rest[0].settings);
+        let mut shares = slot_crosses(labels, slots, &mine, &rest[0].text);
+        let mut more = question_crosses(place, waiting, &mine, &rest[0].text);
+        shares.append(&mut more);
+        out.push(Extent { shares, size: rest[0].text.len() });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn word_of(n: usize) -> u32
+    ensures { result ≡ specs.word_of n }
+{
+    if n <= 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn fill(out: &mut Vec<u32>, upto: usize, word: u32)
+    ensures { out.new ≡ out.old ++ specs.replicate (upto - specs.length out.old) word }
+{
+    while out.len() < upto { out.push(word); }
+}
+
+#[total]
+fn drawn(shares: &[usize], size: usize, me: usize) -> Vec<u32>
+    ensures { result ≡ specs.drawn 0 0 shares.now size me }
+{
+    let mut out = Vec::new();
+    let mut place: usize = 0;
+    let mut rest = shares;
+    while !rest.is_empty() {
+        fill(&mut out, rest[0], word_of(place));
+        place += 1;
+        rest = &rest[1..];
+    }
+    fill(&mut out, size, word_of(me));
+    out
+}
+
+#[total]
+fn drawings(first: usize, extents: &[Extent]) -> Vec<Vec<u32>>
+    requires { first + length extents.now ≤ 18446744073709551615 }
+    ensures { result ≡ specs.drawings first extents.now }
+{
+    let mut out = Vec::new();
+    let mut me = first;
+    let mut rest = extents;
+    while !rest.is_empty() {
+        out.push(drawn(&rest[0].shares, rest[0].size, me));
+        me += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn faces(texts: Vec<Vec<u32>>, waiting: &[Question]) -> Vec<Plain>
+    ensures { result ≡ specs.plain_faces texts (specs.facts_of waiting.now) }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    for text in texts {
+        if rest.is_empty() { return out; }
+        out.push(Plain { owner: rest[0].owner, text, left: rest[0].left });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn rows_of(place: u64, labels: &[Tag], slots: &[Vec<u32>], waiting: &mut Vec<Question>) -> Vec<Vec<usize>>
+    ensures same { waiting.new ≡ waiting.old }
+    ensures { result ≡ specs.own_shares (specs.some place) labels.now slots.now waiting.old }
+{
+    let (plain, bare) = lent(std::mem::take(waiting));
+    let rows = mask_all(place, labels, &table(slots, &plain), &bare);
+    *waiting = returned(plain, &bare);
+    rows
+}
+
+#[total]
+fn share_at(row: &[usize], place: usize) -> usize
+    ensures { result ≡ specs.get_or row.now place 0 }
+{
+    if place < row.len() { row[place] } else { 0 }
+}
+
+#[total]
+fn next_best(shares: &[Vec<usize>]) -> (usize, usize)
+    ensures { result ≡ specs.best_row (specs.next_row shares.now) 0 (0, 0) }
+{
+    if shares.is_empty() { (0, 0) } else { best_row(&shares[0]) }
+}
+
+#[total]
+fn mine_at(shares: &[Vec<usize>], place: usize) -> usize
+    ensures { result ≡ specs.get_or (specs.next_row shares.now) place 0 }
+{
+    if shares.is_empty() { 0 } else { share_at(&shares[0], place) }
+}
+
+#[total]
+fn next_advice(told: &[Advice]) -> Advice
+    ensures { result ≡ specs.next_advice told.now }
+{
+    if told.is_empty() {
+        Advice { go: false, seat: 0, draw: 0 }
+    } else {
+        Advice { go: told[0].go, seat: told[0].seat, draw: told[0].draw }
+    }
+}
+
+#[total]
+fn next_cap(caps: &[usize]) -> usize
+    ensures { result ≡ specs.next_cap caps.now }
+{
+    if caps.is_empty() { 0 } else { caps[0] }
+}
+
+#[total]
+fn room_for(q: &Question) -> usize
+    ensures { result ≡ specs.room_for q.now }
+{
+    if q.careful { 0 } else { less(q.left, 1) }
+}
+
+#[total]
+fn look(running: usize, shares: &[Vec<usize>], waiting: &[Question]) -> Vec<Seen>
+    ensures { result ≡ specs.seens running shares.now waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rows = shares;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        let (_, shared) = next_best(rows);
+        let length = rest[0].text.len();
+        let fresh = less(length, lesser(shared, less(length, 1)));
+        out.push(Seen { running, fresh, left: rest[0].left, tried: rest[0].tried, right: rest[0].right });
+        rows = later(rows);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn caps_of(counts: &[usize], waiting: &[Question]) -> Vec<usize>
+    ensures { result ≡ specs.caps_of counts.now waiting.now }
+{
+    let mut out = Vec::new();
+    let mut wants = counts;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push(lesser(next_cap(wants), room_for(&rest[0])));
+        wants = later(wants);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn clamp(small: u32, most: usize, guess: &[u32]) -> Vec<u32>
+    ensures { result ≡ specs.clamp small most guess.now }
+{
+    let mut out = Vec::new();
+    let mut left = most;
+    let mut rest = guess;
+    while left > 0 && !rest.is_empty() {
+        if rest[0] >= small { return out; }
+        out.push(rest[0]);
+        left -= 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn guess_for(small: u32, caps: &[usize], says: &[Vec<u32>], q: &Question) -> Vec<u32>
+    ensures { result ≡ specs.guess_for small caps.now says.now q.now }
+{
+    let most = lesser(next_cap(caps), room_for(q));
+    if says.is_empty() { clamp(small, most, &[]) } else { clamp(small, most, &says[0]) }
+}
+
+#[total]
+fn settle(used: &[bool], hint: usize) -> Option<usize>
+    ensures { result ≡ specs.settle used.now hint }
+{
+    if hint < used.len() && !used[hint] { return Some(hint); }
+    find_free(used, 0, used.len())
+}
+
+#[total]
+fn totals(has_any: bool, go: bool, words: (usize, usize), answers: (usize, usize), notes: (usize, usize)) -> Option<(usize, usize, usize)>
+    requires { has_any ≡ specs.false → (words.0 ≡ 0) × (answers.0 ≡ 0) × (notes.0 ≡ 0) }
+    ensures { result ≡ specs.totals has_any go words answers notes }
+{
+    if !has_any { return Some((words.1, answers.1, notes.1)); }
+    if go && words.0 <= 1048576
+        && words.1 <= 1048576 - words.0
+        && answers.0 <= 1048576
+        && answers.1 <= 1048576 - answers.0
+        && notes.0 <= 1048576
+        && notes.1 <= 1048576 - notes.0
+    {
+        Some((words.0 + words.1, answers.0 + answers.1, notes.0 + notes.1))
+    } else {
+        None
+    }
+}
+
+#[total]
+fn walk(
+    limits: &Limits,
+    place: u64,
+    labels: &[Tag],
+    slots: &[Vec<u32>],
+    waiting: Vec<Question>,
+    shares: &[Vec<usize>],
+    advice: &[Advice],
+    caps: &[usize],
+    says: &[Vec<u32>],
+) -> (Vec<Plan>, usize, Vec<Track>)
+    requires { (length slots.now ≤ specs.widest) × specs.All_fit limits.now waiting × (shares.now ≡ specs.own_shares (specs.some place) labels.now slots.now waiting) }
+    ensures {
+        let r = specs.walk (specs.some place) labels.now slots.now limits.now.vocabulary advice.now caps.now says.now (specs.no_used (length slots.now)) 0 0 0 specs.false waiting in
+        (result.0 ≡ r.0) × (result.1 ≡ specs.answers_wanted (specs.probes r.0)) × (result.2 ≡ r.1)
+    }
+    ensures sound {
+        specs.Air_slots slots.now (specs.air_of result.2) × specs.All_fit_flight limits.now result.2 × specs.Small_plans result.0 × (result.1 < 4294967296)
+    }
+{
+    let mut used = make_used(slots.len());
+    let mut plans = Vec::new();
+    let mut flight = Vec::new();
+    let mut words: usize = 0;
+    let mut answers: usize = 0;
+    let mut notes: usize = 0;
+    let mut has_any = false;
+    let mut rows = shares;
+    let mut told = advice;
+    let mut most = caps;
+    let mut said = says;
+    for q in waiting {
+        let (best, shared) = next_best(rows);
+        let own = rows;
+        let hint = next_advice(told);
+        let guess = guess_for(limits.vocabulary, most, said, &q);
+        let whole = joined(&q.text, &guess);
+        let keep = lesser(shared, less(q.text.len(), 1));
+        let more = (6 + less(whole.len(), keep), guess.len() + 1, q.settings.len() + 1);
+        rows = later(rows);
+        told = later(told);
+        most = later(most);
+        said = later(said);
+        let sums = totals(has_any, hint.go, (words, more.0), (answers, more.1), (notes, more.2));
+        let chosen = if sums.is_some() { settle(&used, hint.seat) } else { None };
+        if let (Some(slot), Some(sum)) = (chosen, sums) {
+            used[slot] = true;
+            words = sum.0;
+            answers = sum.1;
+            notes = sum.2;
+            has_any = true;
+            let source = source_for(keep, mine_at(own, slot), slot, best);
+            plans.push(Plan { slot, source, keep, draw: guess.len(), rest: tail(&whole, keep), settings: copied(&q.settings) });
+            flight.push(Track::Air(Leg { slot, guess, wanted: true, question: q }));
+        } else {
+            flight.push(Track::Kept(Held { wanted: true, question: q }));
+        }
+    }
+    (plans, answers, flight)
+}
+
+#[total]
+fn entries(plans: &[Plan]) -> Vec<u32>
+    requires { specs.Small_plans plans.now }
+    ensures { result ≡ specs.query_words (specs.queries (specs.probes plans.now)) }
+{
+    let mut out = Vec::new();
+    let mut rest = plans;
+    while !rest.is_empty() {
+        let plan = &rest[0];
+        out.push(plan.slot as u32);
+        out.push(plan.source as u32);
+        out.push(plan.keep as u32);
+        out.push(plan.rest.len() as u32);
+        out.push(0);
+        out.push(plan.draw as u32 + 1);
+        out.extend_from_slice(&plan.rest);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn notes_of(plans: &[Plan]) -> Vec<u32>
+    requires { specs.Small_plans plans.now }
+    ensures { result ≡ specs.settings_words (specs.queries (specs.probes plans.now)) }
+{
+    let mut out = Vec::new();
+    let mut rest = plans;
+    while !rest.is_empty() {
+        out.push(rest[0].settings.len() as u32);
+        out.extend_from_slice(&rest[0].settings);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn all_bare(plans: &[Plan]) -> bool
+    ensures { result ≡ specs.all_bare (specs.probes plans.now) }
+{
+    let mut rest = plans;
+    while !rest.is_empty() {
+        if rest[0].settings.len() != 0 { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn message(plans: &[Plan], answers: usize) -> Vec<u8>
+    requires { specs.Small_plans plans.now × (answers < 4294967296) × (answers ≡ specs.answers_wanted (specs.probes plans.now)) }
+    ensures { result ≡ specs.wire (specs.probes plans.now) }
+{
+    let mut words = Vec::new();
+    words.push(0);
+    words.push(0);
+    words.push(answers as u32);
+    words.extend_from_slice(&entries(plans));
+    if !all_bare(plans) {
+        words.push(4294967295);
+        words.extend_from_slice(&notes_of(plans));
+    }
+    pack_four(&words)
+}
+
+#[total]
+fn apply(slots: &mut Vec<Vec<u32>>, flight: &[Track])
+    requires { specs.Air_slots slots.old (specs.air_of flight.now) }
+    ensures { slots.new ≡ specs.apply_slots slots.old (specs.air_of flight.now) }
+{
+    let mut rest = flight;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Track::Air(leg) => {
+                slots[leg.slot] = joined(&leg.question.text, &leg.guess);
+            }
+            Track::Kept(_) => {}
+        }
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn note(labels: &mut Vec<Tag>, slot: usize, tag: Tag)
+    requires { slot < 18446744073709551615 }
+    ensures { labels.new ≡ specs.noted labels.old slot tag }
+{
+    while labels.len() <= slot { labels.push(Tag::Alone); }
+    labels[slot] = tag;
+}
+
+#[total]
+fn note_all(place: u64, labels: &mut Vec<Tag>, plans: &[Plan])
+    requires { specs.Small_plans plans.now }
+    ensures { labels.new ≡ specs.note_all (specs.some place) labels.old (specs.queries (specs.probes plans.now)) }
+{
+    let mut left = plans.len();
+    while left > 0 {
+        left -= 1;
+        note(labels, plans[left].slot, label_of(place, &plans[left].settings));
+    }
+}
+
+#[total]
+pub fn start<level l, A: Adviser<l>, G: Guesser<l>, C: Count<l>>(limits: &Limits, place: u64, labels: &mut Vec<Tag>, h: &mut Hands, adviser: &mut A, guesser: &mut G, count: &mut C) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sound limits.now h.old × (h.old.flight ≡ []) }
+    ensures {
+        (labels.new, h.new, result) ≡ specs.start_apart limits.now place labels.old (specs.minds (A-Adviser.meaning adviser.old) (G-Guesser.meaning guesser.old) (C-Count.meaning count.old)) h.old
+    }
+    ensures thought {
+        specs.minds (A-Adviser.meaning adviser.new) (G-Guesser.meaning guesser.new) (C-Count.meaning count.new) ≡
+            specs.minded_apart limits.now place labels.old (specs.minds (A-Adviser.meaning adviser.old) (G-Guesser.meaning guesser.old) (C-Count.meaning count.old)) (specs.case_from h.old.slots h.old.waiting)
+    }
+    ensures sound { specs.Sound limits.now h.new }
+{
+    let mut acts = Vec::new();
+    if h.waiting.is_empty() { return acts; }
+    let mut waiting = std::mem::take(&mut h.waiting);
+    let rows = rows_of(place, labels, &h.slots, &mut waiting);
+    let held = slot_extents(labels, &h.slots);
+    let asked = question_extents(place, labels, &h.slots, &waiting);
+    let view = shown(&drawings(0, &held), &rows);
+    let plain = faces(drawings(held.len(), &asked), &waiting);
+    let advice = adviser.advise(&view, &plain, &rows);
+    let counts = count.count(&look(waiting.len(), &rows, &waiting));
+    let caps = caps_of(&counts, &waiting);
+    let says = guesser.guess(&h.slots, &waiting, &caps);
+    let (plans, answers, flight) = walk(limits, place, labels, &h.slots, waiting, &rows, &advice, &caps, &says);
+    note_all(place, labels, &plans);
+    apply(&mut h.slots, &flight);
+    h.flight = flight;
+    acts.push(Act::Say(Either::Left(0), message(&plans, answers)));
+    acts
+}
+
+#[total]
+pub fn take_letter<level l, A: Adviser<l>, G: Guesser<l>, C: Count<l>>(limits: &Limits, place: u64, labels: &mut Vec<Tag>, h: &mut Hands, adviser: &mut A, guesser: &mut G, count: &mut C, letter: &[u64]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sound limits.now h.old }
+    ensures {
+        (labels.new, h.new, result) ≡ specs.letter_apart limits.now place labels.old (specs.minds (A-Adviser.meaning adviser.old) (G-Guesser.meaning guesser.old) (C-Count.meaning count.old)) letter.now h.old
+    }
+    ensures thought {
+        specs.minds (A-Adviser.meaning adviser.new) (G-Guesser.meaning guesser.new) (C-Count.meaning count.new) ≡
+            specs.minded_apart limits.now place labels.old (specs.minds (A-Adviser.meaning adviser.old) (G-Guesser.meaning guesser.old) (C-Count.meaning count.old)) (specs.case_letter limits.now letter.now h.old)
+    }
+    ensures sound { specs.Sound limits.now h.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release(limits, h, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some((text, settings)) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text, left: letter[1] as usize, settings, tried: 0, right: 0, careful: false });
+    if h.flight.is_empty() { start(limits, place, labels, h, adviser, guesser, count) } else { Vec::new() }
+}
+
+#[total]
+pub fn land<level l, A: Adviser<l>, G: Guesser<l>, C: Count<l>>(limits: &Limits, place: u64, labels: &mut Vec<Tag>, h: &mut Hands, adviser: &mut A, guesser: &mut G, count: &mut C, message: &[u8]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sound limits.now h.old }
+    ensures {
+        (labels.new, h.new, result) ≡ specs.land_apart limits.now place labels.old (specs.minds (A-Adviser.meaning adviser.old) (G-Guesser.meaning guesser.old) (C-Count.meaning count.old))
+            h.old.flight (specs.trims (specs.air_of h.old.flight) (specs.voices limits.now message.now (specs.air_of h.old.flight))) h.old
+    }
+    ensures thought {
+        specs.minds (A-Adviser.meaning adviser.new) (G-Guesser.meaning guesser.new) (C-Count.meaning count.new) ≡
+            specs.minded_apart limits.now place labels.old (specs.minds (A-Adviser.meaning adviser.old) (G-Guesser.meaning guesser.old) (C-Count.meaning count.old))
+                (specs.case_land h.old.flight (specs.trims (specs.air_of h.old.flight) (specs.voices limits.now message.now (specs.air_of h.old.flight))) h.old)
+    }
+    ensures sound { specs.Sound limits.now h.new }
+{
+    if h.flight.is_empty() { return Vec::new(); }
+    let flight = std::mem::take(&mut h.flight);
+    let words = unpack_four(message);
+    let short = words.len() < 2;
+    let bad = !short && words[1] != 0;
+    let payload = if short { &words[..0] } else { &words[2..] };
+    let (mut acts, mut continuing) = land_flight(limits, &mut h.slots, flight, payload, short, bad);
+    continuing.append(&mut h.waiting);
+    h.waiting = continuing;
+    let mut next = start(limits, place, labels, h, adviser, guesser, count);
+    acts.append(&mut next);
+    acts
+}
+
+#[derive(Drop)]
+struct Labelled<A, G, C> {
+    limits: Limits,
+    place: u64,
+    labels: Vec<Tag>,
+    hands: Hands,
+    adviser: A,
+    guesser: G,
+    count: C,
+    ghost sound: { specs.Sound limits hands },
+}
+
+impl<level l, A: Adviser<l>, G: Guesser<l>, C: Count<l>> Component<l, Port> for Labelled<A, G, C>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.labelled_at it.limits it.place it.labels it.hands (specs.minds (A-Adviser.meaning it.adviser) (G-Guesser.meaning it.guesser) (C-Count.meaning it.count)) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, self.place, &mut self.labels, &mut self.hands, &mut self.adviser, &mut self.guesser, &mut self.count, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, self.place, &mut self.labels, &mut self.hands, &mut self.adviser, &mut self.guesser, &mut self.count, &message),
+            Event::Ended(Either::Left(0)) => {
+                self.hands.flight = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+pub fn labelled_open<level l, A: Adviser<l> + Drop<l>, G: Guesser<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, place: u64, adviser: A, guesser: G, count: C) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.labelled ground place (A-Adviser.meaning adviser) (G-Guesser.meaning guesser) (C-Count.meaning count) }
+{
+    let Ground { limits, settings: _, clients: _, first, rest: _ } = ground;
+    let places = lesser(first.seats, 65536);
+    let mut slots = Vec::new();
+    while slots.len() < places {
+        slots.push(Vec::new());
+    }
+    Labelled {
+        limits,
+        place,
+        labels: Vec::new(),
+        hands: Hands { slots, flight: Vec::new(), waiting: Vec::new(), gone: false },
+        adviser,
+        guesser,
+        count,
+    }
+}
