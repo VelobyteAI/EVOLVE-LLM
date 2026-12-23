@@ -1,0 +1,155 @@
+pub from Rattle.drafting.specs use Count, Counts, Seen, count_at
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub AlphaPct : ℕ → Type 0
+AlphaPct n = n ≤ 100
+
+abbrev pub PrefillCut : ℕ → Type 0
+PrefillCut n = (1 ≤ n) × (n ≤ 1024)
+
+abbrev pub SmallBatch : ℕ → Type 0
+SmallBatch n = (1 ≤ n) × (n ≤ 64)
+
+abbrev pub MinDraft : ℕ → Type 0
+MinDraft n = (1 ≤ n) × (n ≤ 32)
+
+abbrev pub MaxDraft : ℕ → Type 0
+MaxDraft n = (2 ≤ n) × (n ≤ 32)
+
+abbrev pub MinRatePct : ℕ → Type 0
+MinRatePct n = n ≤ 100
+
+pub alpha_50 : AlphaPct 50
+alpha_50 = omega
+
+pub alpha_75 : AlphaPct 75
+alpha_75 = omega
+
+pub alpha_90 : AlphaPct 90
+alpha_90 = omega
+
+pub prefill_cut_16 : PrefillCut 16
+prefill_cut_16 = (omega, omega)
+
+pub prefill_cut_64 : PrefillCut 64
+prefill_cut_64 = (omega, omega)
+
+pub prefill_cut_256 : PrefillCut 256
+prefill_cut_256 = (omega, omega)
+
+pub small_batch_2 : SmallBatch 2
+small_batch_2 = (omega, omega)
+
+pub small_batch_4 : SmallBatch 4
+small_batch_4 = (omega, omega)
+
+pub small_batch_8 : SmallBatch 8
+small_batch_8 = (omega, omega)
+
+pub min_draft_2 : MinDraft 2
+min_draft_2 = (omega, omega)
+
+pub min_draft_4 : MinDraft 4
+min_draft_4 = (omega, omega)
+
+pub max_draft_6 : MaxDraft 6
+max_draft_6 = (omega, omega)
+
+pub max_draft_8 : MaxDraft 8
+max_draft_8 = (omega, omega)
+
+pub max_draft_12 : MaxDraft 12
+max_draft_12 = (omega, omega)
+
+pub min_rate_0 : MinRatePct 0
+min_rate_0 = omega
+
+pub min_rate_25 : MinRatePct 25
+min_rate_25 = omega
+
+abbrev pub clamp_left : ℕ → ℕ → ℕ
+clamp_left want left = cond (leb left 1) 0 (cond (ltb want (left - 1)) want (left - 1))
+
+abbrev pub cap_num : ℕ → ℕ
+cap_num v = cond (ltb v 1048576) v 1048576
+
+abbrev pub add_cap : ℕ → ℕ → ℕ
+add_cap a b =
+    let ca = cond (ltb a 1048576) a 1048576 in
+    let cb = cond (ltb b 1048576) b 1048576 in
+    let s = ca + cb in
+    cond (ltb s 1048576) s 1048576
+
+abbrev pub bump_cap : ℕ → ℕ
+bump_cap v = cond (ltb v 1048576) (v + 1) 1048576
+
+abbrev pub sum_tried : ℕ → List Seen → ℕ
+sum_tried acc [] = acc
+sum_tried acc (s ∷ ss) = sum_tried (add_cap acc s.tried) ss
+
+abbrev pub sum_right : ℕ → List Seen → ℕ
+sum_right acc [] = acc
+sum_right acc (s ∷ ss) = sum_right (add_cap acc s.right) ss
+
+abbrev pub next_ewma : ℕ → ℕ → List Seen → ℕ
+next_ewma alpha prev seen =
+    let tried = sum_tried 0 seen in
+    cond (eqb tried 0)
+      prev
+      (let right = sum_right 0 seen in
+       let r = cond (ltb right tried) right tried in
+       let sample_raw = (r * 100) / tried in
+       let sample = cond (leb sample_raw 100) sample_raw 100 in
+       let raw = (prev * alpha + sample * (100 - alpha)) / 100 in
+       cond (leb raw 100) raw 100)
+
+abbrev pub eff_depth : ℕ → ℕ → ℕ → ℕ
+eff_depth min_d max_d ewma =
+    cond (leb max_d min_d)
+      min_d
+      (min_d + (((max_d - min_d) * ewma) / 100))
+
+abbrev pub has_prefill : ℕ → List Seen → Bool
+has_prefill _ [] = false
+has_prefill pc (s ∷ ss) = cond (ltb pc s.fresh) true (has_prefill pc ss)
+
+abbrev pub count_active : ℕ → List Seen → ℕ
+count_active acc [] = acc
+count_active acc (s ∷ ss) = count_active (cond (leb s.fresh 1 && ltb 1 s.left) (bump_cap acc) acc) ss
+
+abbrev pub rate_ok : ℕ → Seen → Bool
+rate_ok min_rate s =
+    cond (ltb s.tried 4 || eqb min_rate 0)
+      true
+      (let tried = cap_num s.tried in
+       let right = cap_num s.right in
+       let r = cond (ltb right tried) right tried in
+       leb min_rate ((r * 100) / tried))
+
+abbrev pub alloc_ewma : Bool → Bool → ℕ → ℕ → ℕ → List Seen → List ℕ
+alloc_ewma _ _ _ _ _ [] = []
+alloc_ewma heavy_pf small_b depth min_d min_rate (s ∷ ss) =
+    cond (heavy_pf || ltb 1 s.fresh || leb s.left 1 || not (rate_ok min_rate s))
+      (0 ∷ alloc_ewma heavy_pf small_b depth min_d min_rate ss)
+      (clamp_left (cond small_b depth min_d) s.left ∷ alloc_ewma heavy_pf small_b depth min_d min_rate ss)
+
+abbrev pub step_ewma : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List Seen → ℕ × List ℕ
+step_ewma al pc sb mn mx mr prev seen =
+    let ne = next_ewma al prev seen in
+    let depth = eff_depth mn mx ne in
+    let heavy_pf = has_prefill pc seen in
+    let active = count_active 0 seen in
+    let small_b = leb active sb in
+    (ne, alloc_ewma heavy_pf small_b depth mn mr seen)
+
+abbrev pub ewma_phase_count : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Count
+ewma_phase_count al pc sb mn mx mr = record {
+    State = ℕ;
+    first = 50;
+    step = step_ewma al pc sb mn mx mr }
+
+pub ewma_phase_counts : (al pc sb mn mx mr : ℕ) → AlphaPct al → PrefillCut pc → SmallBatch sb → MinDraft mn → MaxDraft mx → MinRatePct mr → Counts (ewma_phase_count al pc sb mn mx mr)
+ewma_phase_counts _ _ _ _ _ _ _ _ _ _ _ _ = tt
