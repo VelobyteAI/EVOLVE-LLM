@@ -1,0 +1,333 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesced::{Hands, Leg, Port, Question, air_shares, apply_slots, best, common, land_air, lesser, make_used, push_entry, release, sensible};
+use component::{Act, Component, Either, Event};
+use packing::{Limits, pack_four, unpack, unpack_four};
+use serving::Room;
+
+#[total]
+fn has_peer(slots: &[Vec<u32>], idx: usize, dup_share: usize) -> bool
+    requires { idx < length slots.now }
+    ensures { result ≡ specs.has_peer_from slots.now idx dup_share 0 (length slots.now) }
+{
+    let mut i: usize = 0;
+    let mut left: usize = slots.len();
+    while left > 0 {
+        if i != idx && common(&slots[i], &slots[idx]) >= dup_share {
+            return true;
+        }
+        i += 1;
+        left -= 1;
+    }
+    false
+}
+
+#[total]
+fn find_empty(slots: &[Vec<u32>], used: &[bool]) -> Option<usize>
+    requires { length used.now ≡ length slots.now }
+    ensures { result ≡ specs.find_empty_from slots.now used.now 0 (length slots.now) }
+{
+    let mut i: usize = 0;
+    let mut left: usize = slots.len();
+    while left > 0 {
+        if !used[i] && slots[i].is_empty() {
+            return Some(i);
+        }
+        i += 1;
+        left -= 1;
+    }
+    None
+}
+
+#[total]
+fn find_dup(slots: &[Vec<u32>], used: &[bool], dup_share: usize) -> Option<usize>
+    requires { length used.now ≡ length slots.now }
+    ensures { result ≡ specs.find_dup_from slots.now used.now dup_share 0 (length slots.now) }
+{
+    let mut i: usize = 0;
+    let mut left: usize = slots.len();
+    while left > 0 {
+        if !used[i] && has_peer(slots, i, dup_share) {
+            return Some(i);
+        }
+        i += 1;
+        left -= 1;
+    }
+    None
+}
+
+#[total]
+fn find_short(slots: &[Vec<u32>], used: &[bool]) -> Option<usize>
+    requires { length used.now ≡ length slots.now }
+    ensures { result ≡ specs.find_short_from slots.now used.now 0 (length slots.now) None }
+{
+    let mut i: usize = 0;
+    let mut left: usize = slots.len();
+    let mut best_slot: Option<(usize, usize)> = None;
+    while left > 0 {
+        if !used[i] {
+            let len_i = slots[i].len();
+            let better = match best_slot {
+                None => true,
+                Some((_, best_len)) => len_i < best_len,
+            };
+            if better {
+                best_slot = Some((i, len_i));
+            }
+        }
+        i += 1;
+        left -= 1;
+    }
+    match best_slot {
+        None => None,
+        Some((s, _)) => Some(s),
+    }
+}
+
+#[total]
+fn pick_slot_preserve(slots: &[Vec<u32>], used: &[bool], turn: usize, source: usize, shared: usize, dup_share: usize) -> Option<(usize, usize)>
+    requires { (length used.now ≡ length slots.now) × (turn < length slots.now) × (source < length slots.now) }
+    ensures { result ≡ specs.pick_slot_preserve slots.now used.now turn source shared dup_share }
+{
+    if !used[source] && shared == slots[source].len() {
+        return Some((source, turn));
+    }
+    let chosen = match find_empty(slots, used) {
+        Some(s) => Some(s),
+        None => match find_dup(slots, used, dup_share) {
+            Some(s) => Some(s),
+            None => find_short(slots, used),
+        },
+    };
+    let Some(slot) = chosen else { return None; };
+    let next_turn = if slot + 1 < slots.len() { slot + 1 } else { 0 };
+    Some((slot, next_turn))
+}
+
+#[total]
+fn scaled_most(most: usize, draw_budget: usize, q_len: usize, s_len: usize) -> usize
+    ensures { result ≡ specs.scaled_most most draw_budget q_len s_len }
+{
+    let occ = lesser(q_len, s_len);
+    if occ == 0 {
+        most
+    } else {
+        lesser(most, draw_budget / occ)
+    }
+}
+
+#[total]
+fn is_cold_dup(air: &[Leg], text: &[u32], keep: usize, min_share: usize) -> bool
+    ensures { result ≡ (specs.ltb keep min_share && specs.air_shares air.now text.now min_share) }
+{
+    keep < min_share && air_shares(air, text, min_share)
+}
+
+#[total]
+fn fits_full(
+    empty: bool,
+    words_len: usize,
+    entry_words: usize,
+    answers_len: usize,
+    entry_ans: usize,
+    in_tokens: usize,
+    rest_len: usize,
+    token_budget: usize,
+    cold_dup: bool,
+) -> bool
+    ensures { result ≡ (empty || (specs.leb (words_len + entry_words) 1048576 && specs.leb (answers_len + entry_ans) 1048576 && specs.leb (in_tokens + rest_len) token_budget && specs.not cold_dup)) }
+{
+    if empty {
+        true
+    } else {
+        words_len <= 1048576
+            && entry_words <= 1048576 - words_len
+            && answers_len <= 1048576
+            && entry_ans <= 1048576 - answers_len
+            && in_tokens <= token_budget
+            && rest_len <= token_budget - in_tokens
+            && !cold_dup
+    }
+}
+
+#[total]
+fn pick_batch(
+    limits: &Limits,
+    slots: &[Vec<u32>],
+    most: usize,
+    token_budget: usize,
+    prefix_share: usize,
+    draw_budget: usize,
+    turn: usize,
+    waiting: Vec<Question>,
+) -> (Vec<u32>, usize, Vec<Leg>, Vec<Question>, usize)
+    requires { (turn < length slots.now) × (length slots.now ≤ specs.widest) × specs.All_fit limits.now waiting }
+    ensures {
+        let r = specs.pick_batch_f limits.now most token_budget prefix_share draw_budget slots.now turn waiting in
+        (result.0 ≡ specs.words_of r.0) × (result.1 ≡ specs.answers_wanted r.0) × (result.2 ≡ r.1) × (result.3 ≡ r.2) × (result.4 ≡ r.3)
+    }
+    ensures sound {
+        specs.Air_slots slots.now result.2 × specs.All_fit_air limits.now result.2 × specs.All_fit limits.now result.3 × (result.4 < length slots.now) × (result.1 < 4294967296)
+    }
+{
+    let step_most = scaled_most(most, draw_budget, waiting.len(), slots.len());
+    let mut used = make_used(slots.len());
+    let mut cur_turn = turn;
+    let mut words = Vec::new();
+    let mut words_len: usize = 0;
+    let mut answers_len: usize = 0;
+    let mut in_tokens: usize = 0;
+    let mut air = Vec::new();
+    let mut kept = Vec::new();
+    let mut stopped = false;
+    for q in waiting {
+        if stopped {
+            kept.push(q);
+            continue;
+        }
+        let (source, shared) = best(slots, &q.text);
+        let picked = pick_slot_preserve(slots, &used, cur_turn, source, shared, prefix_share);
+        let keep = lesser(shared, q.text.len() - 1);
+        let rest_len = q.text.len() - keep;
+        let draw = lesser(step_most, q.left - 1);
+        let entry_words = 6 + rest_len;
+        let entry_ans = draw + 1;
+        let cold_dup = is_cold_dup(&air, &q.text, keep, prefix_share);
+        let fits = fits_full(air.is_empty(), words_len, entry_words, answers_len, entry_ans, in_tokens, rest_len, token_budget, cold_dup);
+        let chosen = if fits { picked } else { None };
+        if let Some((slot, next_turn)) = chosen {
+            used[slot] = true;
+            cur_turn = next_turn;
+            push_entry(&mut words, slot, source, keep, draw, &q.text[keep..]);
+            words_len += entry_words;
+            answers_len += entry_ans;
+            in_tokens += rest_len;
+            air.push(Leg { slot, draw, wanted: true, question: q });
+        } else {
+            stopped = true;
+            kept.push(q);
+        }
+    }
+    (words, answers_len, air, kept, cur_turn)
+}
+
+#[total]
+fn start(limits: &Limits, h: &mut Hands, most: usize, token_budget: usize, prefix_share: usize, draw_budget: usize) -> Vec<Act<Port>>
+    requires { specs.Sound limits.now h.old × (h.old.air ≡ []) }
+    ensures { (h.new, result) ≡ specs.start_f limits.now most token_budget prefix_share draw_budget h.old }
+    ensures sound { specs.Sound limits.now h.new }
+{
+    let mut acts = Vec::new();
+    if h.waiting.is_empty() { return acts; }
+    let waiting = std::mem::take(&mut h.waiting);
+    let (entry_words, answers_len, air, kept, next_turn) = pick_batch(limits, &h.slots, most, token_budget, prefix_share, draw_budget, h.turn, waiting);
+    apply_slots(&mut h.slots, &air);
+    h.turn = next_turn;
+    h.air = air;
+    h.waiting = kept;
+    if h.air.is_empty() { return acts; }
+    let mut msg_words = Vec::new();
+    msg_words.push(0);
+    msg_words.push(0);
+    msg_words.push(answers_len as u32);
+    msg_words.extend_from_slice(&entry_words);
+    acts.push(Act::Say(Either::Left(0), pack_four(&msg_words)));
+    acts
+}
+
+#[total]
+fn take_letter(limits: &Limits, h: &mut Hands, most: usize, token_budget: usize, prefix_share: usize, draw_budget: usize, letter: &[u64]) -> Vec<Act<Port>>
+    requires { specs.Sound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.take_letter_f limits.now most token_budget prefix_share draw_budget letter.now h.old }
+    ensures sound { specs.Sound limits.now h.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release(limits, h, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some(text) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text, left: letter[1] as usize });
+    if h.air.is_empty() { start(limits, h, most, token_budget, prefix_share, draw_budget) } else { Vec::new() }
+}
+
+#[total]
+fn land(limits: &Limits, h: &mut Hands, most: usize, token_budget: usize, prefix_share: usize, draw_budget: usize, message: &[u8]) -> Vec<Act<Port>>
+    requires { specs.Sound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.land_f limits.now most token_budget prefix_share draw_budget h.old.air (specs.voices limits.now message.now h.old.air) h.old }
+    ensures sound { specs.Sound limits.now h.new }
+{
+    if h.air.is_empty() { return Vec::new(); }
+    let air = std::mem::take(&mut h.air);
+    let words = unpack_four(message);
+    let short_msg = words.len() < 2;
+    let bad_status = !short_msg && words[1] != 0;
+    let payload = if short_msg { &words[..0] } else { &words[2..] };
+    let (mut acts, mut continuing) = land_air(limits, &mut h.slots, air, payload, short_msg, bad_status);
+    continuing.append(&mut h.waiting);
+    h.waiting = continuing;
+    let mut next = start(limits, h, most, token_budget, prefix_share, draw_budget);
+    acts.append(&mut next);
+    acts
+}
+
+#[derive(Drop)]
+struct FullPolicy {
+    limits: Limits,
+    hands: Hands,
+    most: usize,
+    token_budget: usize,
+    prefix_share: usize,
+    draw_budget: usize,
+    ghost sound: { specs.Sound limits hands },
+}
+
+impl<level l> Component<l, Port> for FullPolicy
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.hands_f it.limits it.most it.token_budget it.prefix_share it.draw_budget 0) it.hands };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &mut self.hands, self.most, self.token_budget, self.prefix_share, self.draw_budget, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, &mut self.hands, self.most, self.token_budget, self.prefix_share, self.draw_budget, &message),
+            Event::Ended(Either::Left(0)) => {
+                self.hands.air = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+pub fn full_policy_open<level l>(room: Room, token_budget: u64, prefix_share: u64, draw_budget: u64) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usable room × specs.TokenBudget token_budget × specs.PrefixShare prefix_share × specs.DrawBudget draw_budget }
+    ensures { result-Component.meaning result ≡ specs.full_policy room token_budget prefix_share draw_budget }
+{
+    let Room { limits, seats, draws: most } = room;
+    let mut slots = Vec::new();
+    while slots.len() < seats {
+        slots.push(Vec::new());
+    }
+    FullPolicy {
+        limits,
+        hands: Hands { slots, turn: 0, air: Vec::new(), waiting: Vec::new(), gone: false },
+        most,
+        token_budget: token_budget as usize,
+        prefix_share: prefix_share as usize,
+        draw_budget: draw_budget as usize,
+    }
+}
