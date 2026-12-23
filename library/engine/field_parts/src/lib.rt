@@ -1,0 +1,148 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordinary::Piece;
+use tokens::Tables;
+
+#[derive(Drop)]
+pub struct Share {
+    pub prompt: Option<Vec<u32>>,
+    pub stops: Option<Vec<Vec<u8>>>,
+    pub reasoning: Option<bool>,
+}
+
+#[derive(Drop)]
+pub struct Fault {
+    pub name: Vec<u8>,
+    pub reason: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub struct Answer {
+    pub share: Share,
+    pub fault: Option<Fault>,
+}
+
+pub trait Part<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Part };
+
+    fn takes(&self, name: &[u8]) -> bool
+        ensures { result ≡ specs.any name.now (meaning self.now).names };
+
+    fn reads(&mut self, t: &Tables, pieces: &[Piece]) -> Answer
+        requires { (meaning self.old).suits t.now.table }
+        ensures { result ≡ specs.asks (meaning self.old) t.now.table pieces.now }
+        ensures steady { meaning self.new ≡ meaning self.old }
+        ensures speaks { specs.Speaks t.now.table result.share.prompt };
+}
+
+#[total]
+fn slot<T: Drop>(one: Option<T>, other: Option<T>) -> Option<T>
+    ensures { result ≡ specs.slot one other }
+{
+    match one {
+        Some(found) => Some(found),
+        None => other,
+    }
+}
+
+#[total]
+fn joined(one: Share, other: Share) -> Share
+    ensures { result ≡ specs.joined one other }
+{
+    Share {
+        prompt: slot(one.prompt, other.prompt),
+        stops: slot(one.stops, other.stops),
+        reasoning: slot(one.reasoning, other.reasoning),
+    }
+}
+
+#[derive(Drop)]
+struct Both<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<level l, A: Part<l>, B: Part<l>> Part<l> for Both<A, B>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.both (A-Part.meaning it.first) (B-Part.meaning it.second) };
+
+    #[total]
+    fn takes(&self, name: &[u8]) -> bool {
+        self.first.takes(name) || self.second.takes(name)
+    }
+
+    #[total]
+    fn reads(&mut self, t: &Tables, pieces: &[Piece]) -> Answer {
+        let one = self.first.reads(t, pieces);
+        let other = self.second.reads(t, pieces);
+        Answer { share: joined(one.share, other.share), fault: slot(one.fault, other.fault) }
+    }
+}
+
+#[total]
+pub fn both_open<level l, A: Part<l> + Drop<l>, B: Part<l> + Drop<l>>(first: A, second: B) -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Apart (A-Part.meaning first) (B-Part.meaning second) }
+    ensures { result-Part.meaning result ≡ specs.both (A-Part.meaning first) (B-Part.meaning second) }
+{
+    Both { first, second }
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+pub fn left<level l, P: Part<l>>(part: &P, pieces: &[Piece]) -> Vec<Piece>
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.left (P-Part.meaning part.now).names pieces.now }
+{
+    let mut out = Vec::new();
+    let mut rest = pieces;
+    while !rest.is_empty() {
+        let one = &rest[0];
+        if !part.takes(&one.name) { out.push(Piece { name: copied(&one.name), value: copied(&one.value) }); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Nothing {}
+
+impl<level l> Part<l> for Nothing
+where
+    l >= 1,
+{
+    ghost meaning = { λ _. specs.nothing };
+
+    #[total]
+    fn takes(&self, name: &[u8]) -> bool { false }
+
+    #[total]
+    fn reads(&mut self, t: &Tables, pieces: &[Piece]) -> Answer {
+        Answer { share: Share { prompt: None, stops: None, reasoning: None }, fault: None }
+    }
+}
+
+#[total]
+pub fn nothing_open<level l>() -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Part.meaning result ≡ specs.nothing }
+{
+    Nothing {}
+}
