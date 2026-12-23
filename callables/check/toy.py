@@ -1,6 +1,8 @@
 import atexit
 import os
 
+MENU = {"seed": {"form": "number", "state": "same"}}
+
 
 def open(config, limits, budget):
     state, shelf, last, late, fail, seen = {}, {}, {}, config.get("late", 0), config.get("fail"), []
@@ -8,10 +10,10 @@ def open(config, limits, budget):
     def run(moves, rows):
         state.update([(target, state[source][:keep]) for source, target, keep in moves])
         results = []
-        for name, past, new, want in rows:
+        for name, past, new, want, settings in rows:
             wrong = past != state.get(name, [])[: len(past)]
             text = state[name] = past + ([last[name]] if new == [-1] else new)
-            chosen = [hash(tuple(text[: end + 1])) % limits[2] for end in range(len(text) - want, len(text))]
+            chosen = [hash((*text[: end + 1], *(settings if not config.get("deaf") else ()))) % limits[2] for end in range(len(text) - want, len(text))]
             last[name] = chosen[0 if config.get("stale") else -1] if want else None
             results.append(None if wrong or (fail and any(token % fail == 0 for token in chosen)) else chosen)
         return results
@@ -19,8 +21,8 @@ def open(config, limits, budget):
     def forward(mode, moves, rows):
         if any(len(history) >= config.get("death", limits[1]) for _, history, *_ in rows):
             os._exit(1)
-        seen.extend(new for _, _, new, _ in rows if new == [-1])
-        work, waits = [(name, list(history), new, want) for name, history, new, want in rows], [None] * late
+        seen.extend(new for _, _, new, *_ in rows if new == [-1])
+        work, waits = [(name, list(history), *row) for name, history, *row in rows], [None] * late
         return (lambda: waits.pop() if waits else run(moves, work)) if late else run(moves, work)
 
     def carry(source, target, length):

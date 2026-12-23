@@ -44,9 +44,9 @@ It builds vLLM's `EngineCore`, which loads the model, sizes the cache and compil
 
 A function sent to the workers runs the forward pass and takes the hidden states before vLLM samples. When every scheduled token in the batch needs a logit (true for decode and drafted verification batches), it slices `state.hidden_states[: total_num_scheduled_tokens]` directly without building index tensors or copying hidden states; otherwise it reuses GPU `batch.logits_indices` when `scheduled_spec_decode_tokens` covers each row's extra answers or selects the wanted positions from the same hidden states. Non-finite checks and argmax indices are transferred in a single fused device-to-host pass.
 
-`forward` returns once the pass is launched, so [two calls overlap](../process/README.md#work-in-flight). The choices are written to vLLM's `last_sampled_tokens` on the device, and a row with the tokens `[-1]` has its length set above `prefill_len`, so that vLLM takes its input from there. A choice that is not finite reaches the host as -1 and fails its entry. vLLM's host buffers for staged writes have two slots, so each call applies its writes once. If vLLM raises in the middle of a pass, writes that were staged and not applied are dropped before the next one, and every sequence is given to vLLM anew. The entries of the failed call fail, and the state of the others in the cache is used further.
+`forward` returns once the pass is launched, so [two calls overlap](../process/README.md#work-in-flight). The choices are written to vLLM's `last_sampled_tokens` on the device, and a row with the tokens `[-1]` has its length set above `prefill_len`, so that vLLM takes its input from there. A choice that is not finite reaches the host as -1 and fails its entry. vLLM's host buffers for staged writes have two slots, so each call applies its writes once. If vLLM raises in the middle of a pass, writes that were staged and not applied are dropped before the next one, and every sequence is given to vLLM anew. The call is then [asked again in parts](../process/README.md#failure).
 
-[test](test) needs a card. It keeps the device behind the host and requires equal answers, and wrong ones from a copy of `model.py` that applies twice. It also makes calls raise after their writes were staged, and requires wrong answers from a copy that does not drop them. Run it after every change of vLLM's version.
+[test](test) needs a card. Its own limits fit Qwen3-0.6B. Give it no fewer sequences and no shorter ones: with fewer it can miss a fault. Use `float32` with `TRITON_F32_DEFAULT=ieee`, since Triton otherwise multiplies less exactly. It keeps the device behind the host and requires equal answers, and wrong ones from a copy of `model.py` that applies twice. It also makes calls raise after their writes were staged, and requires wrong answers from a copy that does not drop them. Run it after every change of vLLM's version.
 
 Two calls in flight are not tested with tensor parallelism.
 
@@ -60,6 +60,12 @@ Two calls in flight are not tested with tensor parallelism.
 Before it reports that it is ready, it makes one call with as many tokens as one sequence may feed at once. vLLM compiles an attention kernel at the first call that no captured graph covers and keeps it on disk for that configuration. That is a noticeable pause, once for each configuration, and would otherwise fall on a client.
 
 It refuses to open with a model that has more than one kind of cache or a window, with pipeline or data parallelism, with the older model runner, or with too few blocks for all sequences at full length. Lower the limits, or raise `gpu_memory_utilization` in `engine`.
+
+## Settings
+
+It takes `temperature`, `top_p`, `top_k`, `min_p` and `seed`, and vLLM's own sampler draws the token. vLLM makes its noise from the seed, the position in the text and the token, so the same text under the same settings gives the same token as far as the arithmetic is the same. Without a temperature, or with 0, the reply is the most likely token, chosen as without settings. A value beyond vLLM's limits is moved to the nearest one, and one that is no number counts as not given.
+
+vLLM compiles the kernels of its sampler at the first start on a machine, with or without settings, and keeps them in the user's cache. That start takes longer and loads every core.
 
 ## What to expect
 

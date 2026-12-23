@@ -12,6 +12,8 @@ What each callable needs is the same as for `running_ahead`: names for tokens to
 
 It is built for the problem [`spreading`](../../README.md#more-than-one-callable), which promises the same as [`conversing`](../../README.md#an-engine-for-chat-behind-veils).
 
+**Known fault:** with more open requests than sequences, a reply can stand still for a noticeable time while others go on, as in [`running_ahead`](../running_ahead/README.md#what-it-does-differently). This is being mended.
+
 ## What to look at
 
 | `measure` prints | Expect |
