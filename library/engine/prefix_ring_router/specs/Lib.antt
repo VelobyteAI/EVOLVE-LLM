@@ -1,0 +1,176 @@
+pub from Rattle.routing.specs use Question, Router, Routes, Side, router_at, better, place_in
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, get_or, take, drop
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+
+abbrev pub PrefixLen : ℕ → Type 0
+PrefixLen n = (1 ≤ n) × (n ≤ 256)
+
+abbrev pub DirCap : ℕ → Type 0
+DirCap n = (1 ≤ n) × (n ≤ 256)
+
+abbrev pub ImbalanceCap : ℕ → Type 0
+ImbalanceCap n = n ≤ 65535
+
+abbrev pub MaxUtilPct : ℕ → Type 0
+MaxUtilPct n = (50 ≤ n) × (n ≤ 400)
+
+abbrev pub OwedWeight : ℕ → Type 0
+OwedWeight n = (1 ≤ n) × (n ≤ 16)
+
+pub prefix_len_16 : PrefixLen 16
+prefix_len_16 = (omega, omega)
+
+pub prefix_len_64 : PrefixLen 64
+prefix_len_64 = (omega, omega)
+
+pub prefix_len_128 : PrefixLen 128
+prefix_len_128 = (omega, omega)
+
+pub dir_cap_16 : DirCap 16
+dir_cap_16 = (omega, omega)
+
+pub dir_cap_64 : DirCap 64
+dir_cap_64 = (omega, omega)
+
+pub dir_cap_128 : DirCap 128
+dir_cap_128 = (omega, omega)
+
+pub imbalance_256 : ImbalanceCap 256
+imbalance_256 = omega
+
+pub imbalance_1024 : ImbalanceCap 1024
+imbalance_1024 = omega
+
+pub imbalance_4096 : ImbalanceCap 4096
+imbalance_4096 = omega
+
+pub max_util_100 : MaxUtilPct 100
+max_util_100 = (omega, omega)
+
+pub max_util_150 : MaxUtilPct 150
+max_util_150 = (omega, omega)
+
+pub max_util_200 : MaxUtilPct 200
+max_util_200 = (omega, omega)
+
+pub owed_weight_1 : OwedWeight 1
+owed_weight_1 = (omega, omega)
+
+pub owed_weight_2 : OwedWeight 2
+owed_weight_2 = (omega, omega)
+
+pub owed_weight_4 : OwedWeight 4
+owed_weight_4 = (omega, omega)
+
+abbrev pub clip : ℕ → ℕ
+clip n = cond (leb n 1048576) n 1048576
+
+abbrev pub fp_step : ℕ → ℕ → List ℕ → ℕ
+fp_step h zero _ = h
+fp_step h (suc _) [] = h
+fp_step h (suc left) (x ∷ xs) =
+    let tok = x % 1048576 in
+    fp_step ((h * 131 + tok + 1) % 4294967291) left xs
+
+abbrev pub fingerprint : List ℕ → ℕ → ℕ
+fingerprint text prefix_len = fp_step 0 prefix_len text
+
+abbrev pub find_dir : List (ℕ × ℕ) → ℕ → ℕ → ℕ
+find_dir dir fp i = go (length dir - i) i
+  where
+    go : ℕ → ℕ → ℕ
+    go zero _ = length dir
+    go (suc k) j = cond (eqb (get_or dir j (0, 0)).0 fp) j (go k (suc j))
+
+abbrev pub drop_idx : List (ℕ × ℕ) → ℕ → List (ℕ × ℕ)
+drop_idx xs i = take i xs ++ drop (suc i) xs
+
+abbrev pub upsert_dir : List (ℕ × ℕ) → ℕ → ℕ → ℕ → List (ℕ × ℕ)
+upsert_dir dir fp seat dir_cap =
+    cond (eqb dir_cap 0 || eqb fp 0) dir
+      (let idx = find_dir dir fp 0 in
+       let pruned = cond (ltb idx (length dir)) (drop_idx dir idx) (cond (leb dir_cap (length dir)) (drop_idx dir 0) dir) in
+       pruned ++ [ (fp, seat) ])
+
+abbrev pub side_load : ℕ → Side → ℕ
+side_load owed_weight side = clip side.queued + clip side.owed * owed_weight
+
+abbrev pub min_healthy_step : ℕ → ℕ → List Side → ℕ
+min_healthy_step _ best [] = best
+min_healthy_step owed_weight best (s ∷ ss) =
+    let next = cond (not s.lost && eqb s.failed 0)
+                 (let ld = side_load owed_weight s in cond (ltb ld best) ld best)
+                 best in
+    min_healthy_step owed_weight next ss
+
+abbrev pub min_healthy_load : ℕ → List Side → ℕ
+min_healthy_load owed_weight sides = min_healthy_step owed_weight 20971520 sides
+
+abbrev pub within_bound : ℕ → ℕ → ℕ → ℕ → Side → Bool
+within_bound imbalance_cap max_util_pct owed_weight min_load side =
+    cond (side.lost || ltb 0 side.failed)
+      false
+      (let seats = clip side.seats in
+       let active = clip side.running + clip side.waiting in
+       let util_ok = eqb seats 0 || leb (active * 100) (seats * max_util_pct) in
+       let ld = side_load owed_weight side in
+       util_ok && leb ld (min_load + imbalance_cap))
+
+abbrev pub miss_of : ℕ → Side → ℕ
+miss_of qlen side =
+    let sz = clip qlen in
+    let hit = clip side.cached + clip side.remembered / 2 in
+    sz - hit
+
+abbrev pub circuit_pen : ℕ → ℕ
+circuit_pen failed = cond (ltb 0 failed) 1099511627776 0
+
+abbrev pub sat_pen : Side → ℕ
+sat_pen side = cond (ltb 0 side.seats && leb (clip side.seats * 2) (clip side.running + clip side.waiting)) 1073741824 0
+
+abbrev pub fallback_cost : ℕ → ℕ → Side → ℕ
+fallback_cost owed_weight qlen side =
+    circuit_pen side.failed + sat_pen side + side_load owed_weight side + miss_of qlen side
+
+abbrev pub search_fallback : ℕ → ℕ → ℕ → Option (ℕ × ℕ) → List Side → Option (ℕ × ℕ)
+search_fallback _ _ _ best [] = best
+search_fallback owed_weight qlen at best (s ∷ ss) =
+    let cost = fallback_cost owed_weight qlen s in
+    let next_best = cond s.lost best (better at cost best) in
+    search_fallback owed_weight qlen (at + 1) next_best ss
+
+abbrev pub choose_fallback : ℕ → ℕ → List Side → ℕ
+choose_fallback owed_weight qlen sides = place_in (search_fallback owed_weight qlen 0 none sides)
+
+abbrev pub dummy_side : Side
+dummy_side = record { lost = true; seats = 0; running = 0; waiting = 0; queued = 0; held = 0; owed = 0; cached = 0; remembered = 0; told = 0; failed = 0; idle = 0 }
+
+abbrev pub step_router : ℕ → ℕ → ℕ → ℕ → ℕ → List (ℕ × ℕ) → Question → List Side → List (ℕ × ℕ) × ℕ
+step_router pl dc ic mu ow dir question sides =
+    let n = length sides in
+    cond (eqb n 0)
+      (dir, 0)
+      (let qlen = length question.text in
+       let fp = fingerprint question.text pl in
+       let idx = find_dir dir fp 0 in
+       let target = cond (not (eqb fp 0) && ltb idx (length dir) && ltb (get_or dir idx (0, 0)).1 n)
+                      (get_or dir idx (0, 0)).1
+                      (fp % n) in
+       let min_l = min_healthy_load ow sides in
+       let chosen = cond (ltb target n && within_bound ic mu ow min_l (get_or sides target dummy_side))
+                      target
+                      (choose_fallback ow qlen sides) in
+       (upsert_dir dir fp chosen dc, chosen))
+
+abbrev pub prefix_ring_router : ℕ → ℕ → ℕ → ℕ → ℕ → Router
+prefix_ring_router pl dc ic mu ow = record {
+    State = List (ℕ × ℕ);
+    first = [];
+    step = step_router pl dc ic mu ow }
+
+pub prefix_ring_routes : (pl dc ic mu ow : ℕ) → PrefixLen pl → DirCap dc → ImbalanceCap ic → MaxUtilPct mu → OwedWeight ow → Routes (prefix_ring_router pl dc ic mu ow)
+prefix_ring_routes _ _ _ _ _ _ _ _ _ _ = tt
