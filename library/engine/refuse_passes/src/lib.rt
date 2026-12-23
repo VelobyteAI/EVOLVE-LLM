@@ -1,0 +1,101 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use component::{Act, Component, Either, Event};
+use packing::{Channel, pack_four, unpack_four};
+use serving::{Handle, Room};
+
+pub type Port = Either<Handle, Channel>;
+
+#[derive(Drop)]
+struct RefusePasses<C> {
+    back: C,
+    small: u32,
+    asked: u32,
+}
+
+#[total]
+fn typed(small: u32, tokens: &[u32]) -> bool
+    ensures { result ≡ specs.typed small tokens.now }
+{
+    let mut rest = tokens;
+    while !rest.is_empty() {
+        if rest[0] >= small { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn answered(small: u32, asked: u32, words: &[u32]) -> bool
+    ensures { result ≡ specs.answered small asked words.now }
+{
+    if words.len() < 2 { return false; }
+    if words[1] != 0 { return true; }
+    let answers = &words[2..];
+    if answers.len() < asked as usize { return false; }
+    typed(small, &answers[..asked as usize])
+}
+
+#[total]
+fn wanted_in(words: &[u32]) -> u32
+    ensures { result ≡ specs.wanted_in words.now }
+{
+    if words.len() < 3 { 0 } else { words[2] }
+}
+
+#[total]
+fn asked_after(asked: u32, acts: &[Act<Port>]) -> u32
+    ensures { result ≡ specs.asked_after asked acts.now }
+{
+    let mut last = asked;
+    let mut rest = acts;
+    while !rest.is_empty() {
+        if let Act::Say(Either::Left(0), message) = &rest[0] {
+            last = wanted_in(&unpack_four(message));
+        }
+        rest = &rest[1..];
+    }
+    last
+}
+
+#[total]
+fn settled_by(small: u32, asked: u32, message: Vec<u8>) -> Vec<u8>
+    ensures { result ≡ specs.settled_by small asked message }
+{
+    if answered(small, asked, &unpack_four(&message)) { message } else { pack_four(&[0, 1]) }
+}
+
+#[total]
+fn through(small: u32, asked: u32, event: Event<Port>) -> Event<Port>
+    ensures { result ≡ specs.through small asked event }
+{
+    match event {
+        Event::Heard(Either::Left(0), message) => Event::Heard(Either::Left(0), settled_by(small, asked, message)),
+        other => other,
+    }
+}
+
+impl<level l, C: Component<l, Port>> Component<l, Port> for RefusePasses<C>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.held_at it.small (C-Component.meaning it.back) it.asked };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        let acts = self.back.step(through(self.small, self.asked, event));
+        self.asked = asked_after(self.asked, &acts);
+        acts
+    }
+}
+
+#[total]
+pub fn refuse_passes_open<level l, C: Component<l, Port> + Drop<l>>(room: Room, back: C) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.refuse_passes room (C-Component.meaning back) }
+{
+    RefusePasses { back, small: room.limits.vocabulary, asked: 0 }
+}
