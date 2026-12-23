@@ -51,6 +51,22 @@ A back may choose which questions go into a call, from which stored text each st
 | Streaming in groups of tokens | [vLLM `config/scheduler.py`](https://github.com/vllm-project/vllm/blob/de6c57b/vllm/config/scheduler.py) | In part: `front` writes the tokens of one draw together. Fewer, larger events would change the contract, which has an event for each character. |
 | Finding stop strings as text arrives | [SGLang `sampling/stop_regex.py`](https://github.com/sgl-project/sglang/blob/c23de43/python/sglang/srt/sampling/stop_regex.py), [SGLang #59414](https://github.com/sgl-project/sglang/pull/59414) | Yes, for the one stop string a request may have. Patterns would be a client feature. |
 
+### Earlier forms of a back
+
+These backs came first and are still offered. Each is a fixed mixture of rules. All of them can copy a finished text into a question's sequence when the same prompt is asked again ([why](own_seat/README.md)), and that isn't being repaired. Rather take what stands beside them. That is a recommendation, not an equivalence: where something is lost, it says so.
+
+| Back | What it does | Take instead |
+| --- | --- | --- |
+| `back` | one question at a time, the simplest example | `batched` |
+| `coalesced`, `coalesce_skip` | a token budget, and a repeated beginning waits until the first is stored; `coalesce_skip` lets others pass | `guessing` or `advised` with `ranking`, whose `budget` and `share` do that |
+| `prefix_lru`, `prefix_grouped`, `slot_pinned` | choose which stored text to give up, and spare long ones | the same with a score for `worth`. A sequence can't be pinned by a fixed length there |
+| `prefill_iso`, `piggyback_decode`, `priority_skip`, `decode_first` | put long prompts off, or give them a call of their own | `cut_guessing`, which cuts them |
+| `chunked_picker` in `pieced` | cuts long prompts | `cut_guessing` |
+| `draw_scaled`, `phase_draw` | draw fewer tokens in a full call, or after new text | `batched_cap` caps the draws, but always by the same number |
+| `full_policy`, `mega_policy`, `skip_mega` | mixtures of the above | `guessing` or `cut_guessing` with `ranking`; the changing number of draws is lost |
+| `dual_flight` | two calls in flight | `two_calls` with an adviser |
+| `prefix_resume` | finds the longest share with less comparing | any engine that takes its table from `share_table` |
+
 ## With the wider contract, or blocked
 
 [The wider contract](contract/README.md) has several ports, checked guesses, stores, settings and notes. Each row has one state:
