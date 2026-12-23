@@ -1,0 +1,184 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.core.specs.Text.Char use is_ascii_alphanumeric
+from Rattle.json_value.specs.Tree use Value, print
+from Rattle.rendering.specs.Shape use Call, Form, Message, Speaker
+from Rattle.rendering.specs.Shape.Speaker use assistant, system, tool, user
+from Rattle.rendering.specs.Pieces use Piece
+from Rattle.rendering.specs.Pieces.Piece use fixed, given, said
+from Rattle.strings.specs.Decode use Bytes
+from native.Bool use eqb, leb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+pub record Marks : Type 0 where
+  pub start : ℕ
+  pub stop : ℕ
+  pub call : ℕ
+  pub called : ℕ
+  pub reply : ℕ
+  pub replied : ℕ
+  pub think : ℕ
+  pub thought : ℕ
+
+abbrev pub empty : {A : Type 0} → List A → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+abbrev pub front_off : Bytes → Bytes
+front_off [] = []
+front_off (b ∷ rest) = cond (eqb b 10) (front_off rest) (b ∷ rest)
+
+abbrev pub kept_before : ℕ → Bytes → Bytes
+kept_before b rest = cond (eqb b 10 && empty rest) [] (b ∷ rest)
+
+abbrev pub back_off : Bytes → Bytes
+back_off [] = []
+back_off (b ∷ rest) = kept_before b (back_off rest)
+
+abbrev pub later : Option ℕ → Option ℕ
+later none = none
+later (some i) = some (suc i)
+
+abbrev pub find : Bytes → Bytes → Option ℕ
+find [] _ = none
+find (b ∷ rest) word = cond (starts_with eqb (b ∷ rest) word) (some 0) (later (find rest word))
+
+abbrev pub after_last : ℕ → Bytes → Bytes → Bytes
+after_last zero _ text = text
+after_last (suc n) word text = elim (find text word) [
+  | none ↦ text
+  | some i ↦ after_last n word (drop (i + length word) text)
+]
+
+abbrev pub thoughts_in : Bytes → Bytes
+thoughts_in text = elim (find text (bytes "</think>")) [
+  | none ↦ []
+  | some i ↦ front_off (after_last (length text) (bytes "<think>") (back_off (take i text)))
+]
+
+abbrev pub answer_in : Bytes → Bytes
+answer_in text = elim (find text (bytes "</think>")) [
+  | none ↦ text
+  | some _ ↦ front_off (after_last (length text) (bytes "</think>") text)
+]
+
+abbrev pub thoughts_of : Option Bytes → Bytes → Bytes
+thoughts_of none text = thoughts_in text
+thoughts_of (some thoughts) _ = thoughts
+
+abbrev pub answer_of : Option Bytes → Bytes → Bytes
+answer_of none text = answer_in text
+answer_of (some _) text = text
+
+abbrev pub reasoning : Message → Bytes
+reasoning m = thoughts_of m.reasoning m.text
+
+abbrev pub answer : Message → Bytes
+answer m = answer_of m.reasoning m.text
+
+abbrev pub is : Option Speaker → Speaker → Bool
+is none _ = false
+is (some system) system = true
+is (some system) _ = false
+is (some user) user = true
+is (some user) _ = false
+is (some assistant) assistant = true
+is (some assistant) _ = false
+is (some tool) tool = true
+is (some tool) _ = false
+
+abbrev pub ready : List Message → Bool
+ready [] = false
+ready (m ∷ []) = is (some m.speaker) user || is (some m.speaker) tool
+ready (_ ∷ m ∷ rest) = ready (m ∷ rest)
+
+abbrev pub next : List Message → Option Speaker
+next [] = none
+next (m ∷ _) = some m.speaker
+
+abbrev pub asked : List Message → Bool
+asked [] = false
+asked (m ∷ rest) = is (some m.speaker) user || asked rest
+
+abbrev pub lettered : Bytes → Bool
+lettered [] = true
+lettered (b ∷ rest) = (is_ascii_alphanumeric b || (eqb b 95 || eqb b 45)) && lettered rest
+
+abbrev pub named : Bytes → Bool
+named name = not (empty name) && (leb (length name) 64 && lettered name)
+
+abbrev pub all_named : List Call → Bool
+all_named [] = true
+all_named (c ∷ rest) = named c.name && all_named rest
+
+abbrev pub calls_named : List Message → Bool
+calls_named [] = true
+calls_named (m ∷ rest) = all_named m.calls && calls_named rest
+
+mod _ (marks : Marks) where
+  abbrev pub begins : Bytes → List Piece
+  begins who = [ given [ marks.start ], fixed who ]
+
+  abbrev pub ends : List Piece
+  ends = [ given [ marks.stop ], fixed [ 10 ] ]
+
+  abbrev pub listed : List Value → List Piece
+  listed [] = []
+  listed (one ∷ rest) = fixed [ 10 ] ∷ said (print one) ∷ listed rest
+
+  abbrev pub offered : List Value → List Piece
+  offered tools =
+      (fixed (bytes "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>") ∷ listed tools) ++
+      (fixed (bytes "\n</tools>\n\nFor each function call, return a json object with function name and arguments within ") ∷ given [ marks.call ] ∷ given [ marks.called ] ∷
+        fixed (bytes " XML tags:\n") ∷ given [ marks.call ] ∷ fixed (bytes "\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n") ∷ given [ marks.called ] ∷ ends)
+
+  abbrev pub instructed : Message → List Piece → List Piece
+  instructed m rest = cond (is (some m.speaker) system) (said m.text ∷ rest) []
+
+  abbrev pub first_system : List Message → List Piece → List Piece
+  first_system [] _ = []
+  first_system (m ∷ _) rest = instructed m rest
+
+  abbrev pub head : List Value → List Message → List Piece
+  head [] [] = []
+  head [] (m ∷ _) = cond (is (some m.speaker) system) (begins (bytes "system\n") ++ (said m.text ∷ ends)) []
+  head (one ∷ rest) ms = begins (bytes "system\n") ++ (first_system ms [ fixed (bytes "\n\n") ] ++ offered (one ∷ rest))
+
+  abbrev pub gap : Bool → List Piece
+  gap true = [ fixed [ 10 ] ]
+  gap false = []
+
+  abbrev pub calls : Bool → List Call → List Piece
+  calls _ [] = []
+  calls parted (c ∷ rest) = gap parted ++ (given [ marks.call ] ∷ fixed (bytes "\n{\"name\": \"") ∷ said c.name ∷ fixed (bytes "\", \"arguments\": ") ∷
+      said c.arguments ∷ fixed (bytes "}\n") ∷ given [ marks.called ] ∷ calls true rest)
+
+  abbrev pub thinking : Bytes → Bytes → List Piece
+  thinking thoughts rest = [ given [ marks.think ], fixed [ 10 ], said (front_off (back_off thoughts)), fixed [ 10 ], given [ marks.thought ], fixed [ 10, 10 ], said (front_off rest) ]
+
+  abbrev pub replies : List Message → Message → List Message → List Piece
+  replies earlier m later = begins (bytes "assistant\n") ++
+      (cond (asked earlier && (not (asked later) && (empty later || not (empty (reasoning m))))) (thinking (reasoning m) (answer m)) [ said (answer m) ] ++
+        (calls (not (empty (answer m))) m.calls ++ ends))
+
+  abbrev pub results : List Message → Message → List Message → List Piece
+  results earlier m later = cond (is (next earlier) tool) [] (begins (bytes "user")) ++
+      (fixed [ 10 ] ∷ given [ marks.reply ] ∷ fixed [ 10 ] ∷ said m.text ∷ fixed [ 10 ] ∷ given [ marks.replied ] ∷ cond (is (next later) tool) [] ends)
+
+  abbrev pub by : Speaker → List Message → Message → List Message → List Piece
+  by system earlier m _ = cond (empty earlier) [] (begins (bytes "system\n") ++ (said m.text ∷ ends))
+  by user _ m _ = begins (bytes "user\n") ++ (said m.text ∷ ends)
+  by assistant earlier m later = replies earlier m later
+  by tool earlier m later = results earlier m later
+
+  abbrev pub qwen : List ℕ → Form
+  qwen closing = record {
+      allows = λ _ ms. ready ms && calls_named ms;
+      head = head;
+      turn = λ _ earlier m later. by m.speaker earlier m later;
+      closing = λ _ _. [ given closing ]
+  }
