@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage='instead PART[:N] OUT     PROBLEM=conversing SELECTION=LOG ONLY=REGEX DEPTH=4 CLOCK=60'
+[ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
+root=$(cd "$(dirname "$0")/../.." && pwd)
+problem=${PROBLEM:-conversing}
+[ -f "$problem" ] || problem=$root/framework/first/$problem
+problem=$(realpath "$problem") log=$(realpath "${SELECTION:-$problem-log}")
+part=${1%:*} count=1 depth=${DEPTH:-4} clock=${CLOCK:-60}
+[[ "$1" != *:* ]] || count=${1##*:}
+export EVOLVE_SDK_DIR=$(realpath "${RATTLE_SDK:?}") EVOLVE_HOST=$root
+mkdir -p "$2"
+out=$(realpath "$2") work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+terms='function term(s,   k, c, d) { if (substr(s, 1, 1) != "(") { match(s, /^[^ ()]+/); return substr(s, 1, RLENGTH) }
+        for (k = 1; k <= length(s); k++) { c = substr(s, k, 1); d += (c == "(") - (c == ")"); if (!d) return substr(s, 1, k) } }
+    function kind(t,   half) { sub(/^\(/, "", t); sub(/[ )].*/, "", t); split(t, half, "."); return half[1] == half[2] ? half[1] : t }
+    function put(s, name, t,   at) { at = match(s, "[ ]" name "[ )]"); return at ? substr(s, 1, at) t substr(s, at + 1 + length(name)) : s }'
+
+ask() {
+    timeout -k 5 "$1" "$root/evolve/evolve" ask -p "$2" "${@:3}"
+}
+
+steps() {
+    tr -s '\n ' ' ' < "$1" | awk "$terms"'{ i = index($0, "(log "); if (!i) exit; s = substr(term(substr($0, i)), 6)
+        while (substr(s, 1, 1) == "(") { t = term(s); print t; s = substr(s, length(t) + 1); sub(/^ +/, "", s) } }'
+}
+
+places() {
+    awk -v part="$part" "$terms"'/^\((name|bind) / { s = $0; done = 0
+        while (match(substr(s, done + 1), "[( ]" part "([.][A-Za-z0-9_]+)?[ )]")) { at = done + RSTART; done = at
+            if (substr(s, at + 1, length(part) + 1) !~ /[.]/) continue
+            if (substr(s, at, 1) == " ") at++
+            t = term(substr(s, at)); print NR "\t" t "\t" substr(s, 1, at - 1) (substr(s, at - 1, 1) == " " ? "" : " ") "here" substr(s, at + length(t)) } }'
+}
+
+fitting() {
+    awk -v old="$old" -v only="${ONLY:-.}" "$terms"'
+        /^  \(place / { n = $2; if ($0 ~ / here[ )]/) on[n] = 1 }
+        { line[NR] = $0; at[NR] = n }
+        function show(t, l,   name, where) { if (t !~ /^\(?[a-z0-9_]+\./ || seen[kind(t)]++ || kind(t) == kind(old) || kind(t) !~ only) return
+            while (match(l, /\(from [a-z0-9_ ]+\)/)) { where = substr(l, RSTART + 6, RLENGTH - 7); l = substr(l, RSTART + RLENGTH)
+                if (split(where, name, " ") == 2 && on[name[2]] && !held[kind(t)]++) t = put(t, name[1], old) }
+            print kind(t) "\t" t }
+        END { do { grew = 0
+                for (i = 1; i <= NR; i++) if (on[at[i]] && match(line[i], /^    \(fit \([a-z0-9_]+ [a-z0-9_]+\) \(from [a-z0-9_]+ [0-9]+\)/)) {
+                    split(substr(line[i], 1, RLENGTH), w, /[ ()]+/); if (!on[w[7]]) { on[w[7]] = 1; grew = 1 } } } while (grew)
+            for (i = 1; i <= NR; i++) if (on[at[i]]) {
+                if (match(line[i], /^    \(fit \([a-z0-9_]+ /)) { s = substr(line[i], RLENGTH + 1); show(term(s), line[i]) }
+                if (line[i] ~ /^    \(values /) { s = substr(line[i], 13); while (t = term(s)) { show(t, ""); s = substr(s, length(t) + 1); sub(/^ +/, "", s) } } } }'
+}
+
+one() {
+    local status=0
+    ask "$clock" "$1" "${@:3}" --budget 1 candidates "$depth" "$2" > "$work/said" 2>&1 < /dev/null || status=$?
+    steps "$work/said" > "$work/found"
+    [ ! -s "$work/found" ] || return 0
+    case "$status" in
+        0) why="nothing found $(grep -oE '\(stopped [a-z]+\)' "$work/said" | tr '\n' ' ')" ;;
+        124 | 137) why="nothing found in $clock seconds" ;;
+        *) why=$(head -c 300 "$work/said") ;;
+    esac
+    return 1
+}
+
+written() {
+    { printf '(log\n'; sed 's/^/  /' "$@" | sed '$s/$/)/'; } > "$out/$name"
+    echo "$name: $out/$name"
+}
+
+steps "$log" > "$work/steps"
+! grep -q '^(rewrite ' "$work/steps" || { echo "$log exchanges parts after its choice: take those lines out first" >&2; exit 1; }
+places < "$work/steps" > "$work/places"
+IFS=$'\t' read -r line old new < <(sed -n "${count}p" "$work/places") || { echo "$log has $(wc -l < "$work/places") places with $part" >&2; exit 1; }
+[ "$(wc -l < "$work/places")" -eq 1 ] || echo "$part stands in $(wc -l < "$work/places") places, this is number $count: $old"
+bind=$(grep '^(bind ' "$work/steps")
+param=$(awk '{ print $2 }' <<< "$bind") whole=$(sed -E 's/^\(bind (.*)\)$/(\1)/' <<< "$bind")
+
+if [[ "$new" == '(bind '* ]]; then
+    held=$(sed -E 's/^\(bind (.*)\)$/(\1)/' <<< "$new") before=()
+    awk '/^\(name / { made[$2]; print } /^\(state / { for (name in made) if ($0 ~ "[ ]" name "[ )]") { print; next } }' "$work/steps" > "$work/before"
+    if [ -s "$work/before" ]; then { echo '(log'; cat "$work/before"; echo ')'; } > "$work/begun"; before=(-l "$work/begun"); fi
+    ask 300 "$problem" "${before[@]}" parts "$depth" "$held" > "$work/parts"
+    fitting < "$work/parts" > "$work/fits"
+    [ -s "$work/fits" ] || echo "no statement says what else may stand there"
+    while IFS=$'\t' read -r name fit; do
+        if one "$problem" "$(awk -v fit="$fit" "$terms"'{ print put($0, "here", fit) }' <<< "$held")" "${before[@]}"; then written "$work/before" "$work/found"; else echo "$name: $why"; fi
+    done < "$work/fits"
+    exit
+fi
+
+read -r _ made _ <<< "$new"
+old=$(sed -E 's/\bown\b/ground/g' <<< "$old")
+body=$(sed -E 's/^\(name [a-z0-9_]+ \(\(own contract\.Ground\)\) (.*)\)$/\1/; s/\bown\b/ground/g' <<< "$new")
+sort='(component.Component (component.Either serving.Handle packing.Channel))'
+ask 300 "$problem" parts "$depth" "$(awk -v made="$made" "$terms"'{ print put($0, made, "makes") }' <<< "$whole")" |
+    sed -nE '/^  \(place [0-9]+ \(([A-Za-z_.]+) dialect makes\)$/ { s//\1/; N
+        s/\n +\(every \(\(ground contract\.Ground\)\) \(given (.*)\) \(([A-Za-z_.]+) dialect ground \(makes ground\)\)\)+$/|\1|\2/p }' > "$work/makes"
+declare -A tried=()
+while IFS='|' read -r makes given claim; do
+    printf '(problem (inputs (dialect serving.Dialect) (ground contract.Ground)) (params (port_back %s)) (assume (serving.Sound dialect) %s)
+        (require (%s dialect ground port_back)) (yield port_back %s) (ensure (%s dialect ground result)) (promise total))\n' "$sort" "$given" "$claim" "$sort" "$claim" > "$work/port"
+    ask 300 "$work/port" parts "$depth" "(port_back $body)" > "$work/parts" < /dev/null
+    fitting < "$work/parts" > "$work/fits"
+    while IFS=$'\t' read -r name fit; do
+        [ "${tried[$name]:-}" != found ] || continue
+        tried[$name]="nothing found"
+        one "$work/port" "$(awk -v fit="$fit" "$terms"'{ print put($0, "here", fit) }' <<< "(port_back $body)")" || { tried[$name]=$why; continue; }
+        sed -E 's/\bground\b/own/g' "$work/found" | awk -v made="$made" -v makes="$makes" '/^\(bind / { sub(/^\(bind port_back /, ""); sub(/\)$/, ""); body = $0; next } { states = states " " $0 }
+            END { print "(name " made " ((own contract.Ground)) " body ")"; print "(state (" makes " dialect " made ") (own)" states ")" }' > "$work/before"
+        { echo '(log'; cat "$work/before"; echo ')'; } > "$work/begun"
+        if one "$problem" "$whole" -l "$work/begun"; then written "$work/before" "$work/found"; tried[$name]=found; else tried[$name]="fits one port, but not several: $why"; fi
+    done < "$work/fits"
+done < "$work/makes"
+[ "${#tried[@]}" -gt 0 ] || echo "no statement says what else may stand there"
+for name in "${!tried[@]}"; do [ "${tried[$name]}" = found ] || echo "$name: ${tried[$name]}"; done | sort
