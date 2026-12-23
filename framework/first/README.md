@@ -93,7 +93,7 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 * `include_reasoning: true`. No reasoning is shown: the reply is the one without the field.
 * `chat_template_kwargs` with `{"enable_thinking": false}`, or an empty object with white space in it
 
-With several stop texts, the reply ends where the first of them begins, and that text isn't part of it. If two overlap in the reply, the one that begins first counts, even if the other is complete before it.
+With several stop texts, the reply ends at the one that is complete first, and that text isn't part of it. If two are complete at the same place, the one listed first counts. That is vLLM's rule.
 
 If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Tools are not served, and thinking can't be switched on. Every other refusal is the same as in `conversing`.
 
