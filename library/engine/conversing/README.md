@@ -70,4 +70,4 @@ fn read(&mut self, id: u64, raw: &[u8]) -> Meant
 
 Today's reader is `chat_reader dialect book menu`, described above. It gives no notes. `chat_reader_open` is its program, and `chat_reader_with` takes any [`Prompting`](../talk/src/prompting.rt) as well, such as a memory of earlier prompts. That one also has to name a type `Kept` ([`Remembering`](src/reading.rt)), any at all. [`recollection`](../recollection) has such a memory as a reader that EVOLVE can choose: `recalling dialect book menu pieces` is equal to today's.
 
-A reader with a prompt of its own can use [`sized`](src/hearing.rt). It takes the prompt as tokens, and settles the budget and the error for a prompt that doesn't fit.
+A reader with a prompt of its own can use [`sized`](src/hearing.rt). It takes the prompt as tokens, and settles the budget and the error for a prompt that doesn't fit. `wishes`, `others` and `ignored` read the settings of the menu, `bounded` says whether a request limits its tokens, and `refused` words the error that names a field.

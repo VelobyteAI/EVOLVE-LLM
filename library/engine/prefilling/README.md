@@ -35,7 +35,7 @@ More than one decoding port, each with a back that guesses. [`spreading`](../../
   (state (roomy.Roomy (prefilling.lacking ground)))
   (state (spread.Ready (prefilling.lacking ground)))
   (state (roomy.Few_ports ground))
-  (bind engine (joint.together serving.Client serving.Handle packing.Channel (hosting.hosting dialect book menu hosting.nothing_done) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (spread.spreading back_for (least_loaded.least_loaded 4) least_recent.least_recent (prefilling.lacking ground))) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
+  (bind engine (joint.together serving.Client serving.Handle packing.Channel (hosting.hosting dialect (conversing.chat_reader dialect book menu) (hosting.wire_cover (hosting.model_name dialect))) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (spread.spreading back_for (least_loaded.least_loaded 4) least_recent.least_recent (prefilling.lacking ground))) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
 ```
 
 A back that goes ahead, such as `overlapped`, only has `contract.Always_backs_within`. It goes into the same engine: `back_for` names it, the first state line is about `spread_within.Makes_backs_within` instead of `spread.Makes_noted_backs`, the line about `spread.Makes_backs` goes, and `(state (seated.Seated (prefilling.lacking ground)))` comes after the one about `roomy.Roomy`. `noted_prefilling` and [`storing_within`](../storing_within) carry that promise on.
