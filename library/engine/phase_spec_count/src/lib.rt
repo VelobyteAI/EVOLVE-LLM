@@ -1,0 +1,166 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::{Count, Seen};
+
+#[total]
+fn clamp_left(want: usize, left: usize) -> usize
+    ensures { result ≡ specs.clamp_left want left }
+{
+    if left <= 1 {
+        0
+    } else if want < left - 1 {
+        want
+    } else {
+        left - 1
+    }
+}
+
+#[total]
+fn cap_num(v: usize) -> u64
+    ensures { result ≡ specs.cap_num v }
+    ensures bound { result ≤ 1048576 }
+{
+    if v < 1048576 { v as u64 } else { 1048576 }
+}
+
+#[total]
+fn bump_cap(v: usize) -> usize
+    ensures { result ≡ specs.bump_cap v }
+{
+    if v < 1048576 { v + 1 } else { 1048576 }
+}
+
+#[total]
+fn has_prefill(prefill_cut: usize, seen: &[Seen]) -> bool
+    ensures { result ≡ specs.has_prefill prefill_cut seen.now }
+{
+    let mut rest = seen;
+    while !rest.is_empty() {
+        if prefill_cut < rest[0].fresh {
+            return true;
+        }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn count_active(seen: &[Seen]) -> usize
+    ensures { result ≡ specs.count_active 0 seen.now }
+{
+    let mut acc: usize = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        if rest[0].fresh <= 1 && 1 < rest[0].left {
+            acc = bump_cap(acc);
+        }
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn rate_tier(high_pct: usize, min_pct: usize, trial: usize, s: &Seen) -> usize
+    requires { (high_pct ≤ 100) × (min_pct ≤ 100) }
+    ensures { result ≡ specs.rate_tier high_pct min_pct trial s.now }
+{
+    if s.tried == 0 || s.tried < trial {
+        return 1;
+    }
+    let tried = cap_num(s.tried);
+    let right = cap_num(s.right);
+    let r = if right < tried { right } else { tried };
+    let rate = (r * 100) / tried;
+    if rate >= (high_pct as u64) {
+        2
+    } else if rate >= (min_pct as u64) {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+fn pick_one(heavy_pf: bool, small_b: bool, high_d: usize, base_d: usize, high_pct: usize, min_pct: usize, trial: usize, s: &Seen) -> usize
+    requires { (high_pct ≤ 100) × (min_pct ≤ 100) }
+    ensures { result ≡ specs.pick_one heavy_pf small_b high_d base_d high_pct min_pct trial s.now }
+{
+    if heavy_pf || s.fresh > 1 || s.left <= 1 {
+        return 0;
+    }
+    let tier = rate_tier(high_pct, min_pct, trial, s);
+    if small_b {
+        if tier == 2 {
+            clamp_left(high_d, s.left)
+        } else if tier == 1 {
+            clamp_left(base_d, s.left)
+        } else {
+            0
+        }
+    } else if tier == 2 || (tier == 1 && s.tried < trial) {
+        clamp_left(base_d, s.left)
+    } else {
+        0
+    }
+}
+
+#[total]
+fn alloc_phase(heavy_pf: bool, small_b: bool, high_d: usize, base_d: usize, high_pct: usize, min_pct: usize, trial: usize, seen: &[Seen]) -> Vec<usize>
+    requires { (high_pct ≤ 100) × (min_pct ≤ 100) }
+    ensures { result ≡ specs.alloc_phase heavy_pf small_b high_d base_d high_pct min_pct trial seen.now }
+{
+    let mut out = Vec::new();
+    let mut rest = seen;
+    while !rest.is_empty() {
+        out.push(pick_one(heavy_pf, small_b, high_d, base_d, high_pct, min_pct, trial, &rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct PhaseSpecCount {
+    prefill_cut: usize,
+    small_batch: usize,
+    high_draft: usize,
+    base_draft: usize,
+    high_pct: usize,
+    min_pct: usize,
+    trial: usize,
+    ghost small: { specs.PrefillCut prefill_cut × specs.SmallBatch small_batch × specs.HighDraft high_draft × specs.BaseDraft base_draft × specs.HighPct high_pct × specs.MinPct min_pct × specs.Trial trial },
+}
+
+impl<level l> Count<l> for PhaseSpecCount
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.phase_spec_count it.prefill_cut it.small_batch it.high_draft it.base_draft it.high_pct it.min_pct it.trial };
+
+    #[total]
+    fn count(&mut self, seen: &[Seen]) -> Vec<usize> {
+        let heavy_pf = has_prefill(self.prefill_cut, seen);
+        let active = count_active(seen);
+        let small_b = active <= self.small_batch;
+        alloc_phase(heavy_pf, small_b, self.high_draft, self.base_draft, self.high_pct, self.min_pct, self.trial, seen)
+    }
+}
+
+#[total]
+pub fn phase_spec_count_open<level l>(pc: u64, sb: u64, hd: u64, bd: u64, hp: u64, mp: u64, tr: u64) -> impl Count<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.PrefillCut pc × specs.SmallBatch sb × specs.HighDraft hd × specs.BaseDraft bd × specs.HighPct hp × specs.MinPct mp × specs.Trial tr }
+    ensures { result-Count.meaning result ≡ specs.phase_spec_count pc sb hd bd hp mp tr }
+{
+    PhaseSpecCount {
+        prefill_cut: pc as usize,
+        small_batch: sb as usize,
+        high_draft: hd as usize,
+        base_draft: bd as usize,
+        high_pct: hp as usize,
+        min_pct: mp as usize,
+        trial: tr as usize,
+    }
+}

@@ -2,6 +2,8 @@
 
 Use and inspect this project locally under [Apache 2.0](LICENSE). Local work needs no account or sign-off. Keep measurements, prompts, traces, comparison programs, fixtures, proof runs, model files and credentials outside the repository. Sharing requires explicit opt-in. No background uploads, private request sampling, tuning or activation.
 
+The packages in `library/engine` are shared. The file [`SHARE`](library/engine/SHARE) says so, and under which licence. [The shared library](https://evocompiler.com/network/library) lists a package once Graphide has proved it and Careful has found no hostile code in the same commit.
+
 ## Ownership
 
 * `library/engine` contains the parts of the engine and the contracts between them. [How to add one](#contribute-a-part-of-the-engine).

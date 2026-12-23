@@ -151,6 +151,13 @@ fn enter(door: u32) -> Option<u32>
     if n >= 0 { Some(n as u32) } else { None }
 }
 
+fn bar(door: u32)
+    always io { specs.Own (specs.Barring door io.old) io.log }
+    ensures io { specs.Barring door io.old io.new }
+{
+    linux::shutdown(door, 2);
+}
+
 fn leave(fd: u32)
     always io { specs.Own (specs.Closing fd io.old) io.log }
     ensures io { specs.Closing fd io.old io.new }
@@ -183,7 +190,7 @@ fn watch(lines: &Vec<Line>, door: u32, control: u32, wake: u32, draining: bool, 
 {
     let mut entries = Vec::new();
     entry(&mut entries, if draining { u32::MAX } else { control }, 0, 32);
-    entry(&mut entries, door, if draining { 0 } else { 1 }, 0);
+    entry(&mut entries, if draining { u32::MAX } else { door }, 1, 0);
     entry(&mut entries, wake, 1, 0);
     for i in 0..lines.len() {
         let line = &lines[i];
@@ -391,7 +398,7 @@ where
     room.lines = lines;
 }
 
-fn admit<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, door: u32) -> bool
+fn admit<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, door: u32, draining: bool, barred: bool) -> bool
 where
     l >= 2,
     logic l
@@ -402,6 +409,11 @@ where
     ensures io { specs.Running good door (C-Component.meaning room.new.component) room.new.lines room.new.count (M-Models.desk room.new.models) None io.new × specs.since io.new ≤ specs.since io.old + 1 }
     ensures { length room.new.lines ≤ 512 }
 {
+    if draining && barred { return false; }
+    if draining {
+        bar(door);
+        return false;
+    }
     if room.lines.len() >= MOST || room.count == u64::MAX {
         return false;
     }
@@ -448,11 +460,13 @@ where
 {
     let mut room = Room { component, models, lines: Vec::new(), count: 0 };
     let mut draining = false;
+    let mut barred = false;
     let mut calm = 0;
     let mut seen = Vec::new();
     while !draining || !room.lines.is_empty() {
         let mut busy = settle(&mut room);
-        if !draining && admit(&mut room, door) { busy = true; }
+        if admit(&mut room, door, draining, barred) { busy = true; }
+        barred = draining;
         let all = room.lines.len();
         let mut done = 0;
         while done < all && !room.lines.is_empty() {

@@ -1,0 +1,194 @@
+pub from Rattle.pid_cuts.types use PidState
+from Rattle.feeding.specs use Feeds, Portion
+from Rattle.hearing_cuts.specs use is_report
+from Rattle.scoring.specs use Score
+pub from Rattle.shared_budget.specs use hand_out, remaining
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub TargetMs : ℕ → Type 0
+TargetMs n = (1 ≤ n) × (n ≤ 4000)
+
+abbrev pub KdPct : ℕ → Type 0
+KdPct n = n ≤ 200
+
+abbrev pub AlphaPct : ℕ → Type 0
+AlphaPct n = (10 ≤ n) × (n ≤ 95)
+
+abbrev pub MinBudget : ℕ → Type 0
+MinBudget n = (16 ≤ n) × (n ≤ 4096)
+
+abbrev pub MaxBudget : ℕ → Type 0
+MaxBudget n = (64 ≤ n) × (n ≤ 16384)
+
+abbrev pub Reserve : ℕ → Type 0
+Reserve n = n ≤ 1048576
+
+pub target_ms_8 : TargetMs 8
+target_ms_8 = (omega, omega)
+
+pub target_ms_16 : TargetMs 16
+target_ms_16 = (omega, omega)
+
+pub target_ms_32 : TargetMs 32
+target_ms_32 = (omega, omega)
+
+pub kd_25 : KdPct 25
+kd_25 = omega
+
+pub kd_50 : KdPct 50
+kd_50 = omega
+
+pub kd_100 : KdPct 100
+kd_100 = omega
+
+pub alpha_50 : AlphaPct 50
+alpha_50 = (omega, omega)
+
+pub alpha_75 : AlphaPct 75
+alpha_75 = (omega, omega)
+
+pub min_budget_64 : MinBudget 64
+min_budget_64 = (omega, omega)
+
+pub min_budget_128 : MinBudget 128
+min_budget_128 = (omega, omega)
+
+pub max_budget_1024 : MaxBudget 1024
+max_budget_1024 = (omega, omega)
+
+pub max_budget_2048 : MaxBudget 2048
+max_budget_2048 = (omega, omega)
+
+pub max_budget_4096 : MaxBudget 4096
+max_budget_4096 = (omega, omega)
+
+pub reserve_128 : Reserve 128
+reserve_128 = omega
+
+pub reserve_512 : Reserve 512
+reserve_512 = omega
+
+abbrev pub least : ℕ → ℕ → ℕ
+least a b = cond (ltb a b) a b
+
+abbrev pub most : ℕ → ℕ → ℕ
+most a b = cond (ltb a b) b a
+
+abbrev pub clip : ℕ → ℕ
+clip n = cond (ltb n 1048576) n 1048576
+
+abbrev pub clip_tok : ℕ → ℕ
+clip_tok n = cond (ltb n 65536) n 65536
+
+abbrev pub clip_us : ℕ → ℕ
+clip_us n = cond (ltb n 16777216) n 16777216
+
+abbrev pub start_budget : ℕ → ℕ
+start_budget min_budget =
+    let m = clip min_budget in
+    clip (m + m)
+
+abbrev pub learned : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+learned target kd alpha min_budget max_budget cur prev_us sent took =
+    let base = cond (eqb cur 0) (start_budget min_budget) (clip cur) in
+    let al = cond (leb alpha 100) alpha 100 in
+    let kd_c = cond (leb kd 200) kd 200 in
+    let floor = clip min_budget in
+    let ceil = most (clip max_budget) floor in
+    let s = clip_tok sent in
+    let tk = clip_us took in
+    let pr = clip_us prev_us in
+    let surge = cond (ltb 0 pr && ltb pr tk) (((tk - pr) * kd_c) / 100) 0 in
+    let eff_took = tk + surge in
+    let denom = cond (eqb eff_took 0) 1 eff_took in
+    let raw_est = (s * target) / denom in
+    let est = most (least raw_est ceil) floor in
+    let blended = (base * al + est * (100 - al)) / 100 in
+    cond (leb eff_took target)
+      (cond (leb base (s + s)) (most (least blended ceil) floor) base)
+      (most (least blended est) floor)
+
+abbrev pub heard : ℕ → ℕ → ℕ → ℕ → ℕ → PidState → ℕ → ℕ → PidState
+heard target kd alpha min_budget max_budget p sent took =
+    cond (eqb sent 0) p
+      (record {
+        budget = learned target kd alpha min_budget max_budget p.budget p.prev_us sent took;
+        prev_us = clip_us took;
+        planned = p.planned;
+        beyond = sent - p.planned;
+        known_free = p.known_free;
+        free_toks = p.free_toks })
+
+abbrev pub taken : ℕ → ℕ → ℕ → ℕ → ℕ → PidState → ℕ → List Portion → PidState
+taken _ _ _ _ _ p _ [] = p
+taken target kd alpha min_budget max_budget p sent (f ∷ fs) =
+    let next = cond (eqb f.place 3)
+      (heard target kd alpha min_budget max_budget p sent f.fresh)
+      (cond (eqb f.place 4)
+        (record { budget = p.budget; prev_us = p.prev_us; planned = p.planned; beyond = p.beyond; known_free = true; free_toks = f.fresh })
+        p) in
+    taken target kd alpha min_budget max_budget next sent fs
+
+abbrev pub planning : PidState → ℕ → PidState
+planning p n = record { budget = p.budget; prev_us = p.prev_us; planned = n; beyond = p.beyond; known_free = p.known_free; free_toks = p.free_toks }
+
+abbrev pub mem_cap : ℕ → ℕ → PidState → ℕ
+mem_cap budget reserve p = cond p.known_free (least budget (p.free_toks - reserve)) budget
+
+abbrev pub room_first : ℕ → ℕ → PidState → ℕ
+room_first min_budget reserve p =
+    let floor = clip min_budget in
+    let time_b = cond (eqb p.budget 0) (start_budget min_budget) (most (p.budget - p.beyond) floor) in
+    most (mem_cap time_b reserve p) floor
+
+abbrev pub room_all : ℕ → ℕ → PidState → ℕ
+room_all min_budget reserve p =
+    let time_b = cond (eqb p.budget 0)
+      (let s = start_budget min_budget in clip (s + s))
+      (p.budget - p.beyond) in
+    mem_cap time_b reserve p
+
+abbrev pub handed : ℕ → List Portion → List ℕ → ℕ
+handed sum [] _ = sum
+handed sum _ [] = sum
+handed sum (p ∷ ps) (n ∷ ns) = handed (clip sum + clip (least p.fresh n)) ps ns
+
+abbrev pub blank : PidState
+blank = record { budget = 0; prev_us = 0; planned = 0; beyond = 0; known_free = false; free_toks = 0 }
+
+abbrev pub first_step : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → PidState → List Portion → PidState × List ℕ
+first_step _ _ _ _ _ _ p [] = (p, [])
+first_step target kd alpha min_budget max_budget reserve p (x ∷ xs) =
+    cond (is_report (x ∷ xs))
+      (taken target kd alpha min_budget max_budget p x.fresh xs, [])
+      (let room = room_first min_budget reserve p in
+       (planning p (least x.fresh room), [ room ]))
+
+abbrev pub rest_step : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → PidState → List Portion → PidState × List ℕ
+rest_step _ _ _ _ _ _ p [] = (p, [])
+rest_step target kd alpha min_budget max_budget reserve p (x ∷ xs) =
+    cond (is_report (x ∷ xs))
+      (taken target kd alpha min_budget max_budget p x.fresh xs, [])
+      (let sizes = hand_out (remaining (room_all min_budget reserve p) (x ∷ xs)) (x ∷ xs) in
+       (planning p (handed 0 (x ∷ xs) sizes), sizes))
+
+abbrev pub first_at : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → PidState → Score Portion
+first_at target kd alpha min_budget max_budget reserve p = record { State = PidState; first = p; step = first_step target kd alpha min_budget max_budget reserve }
+
+abbrev pub rest_at : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → PidState → Score Portion
+rest_at target kd alpha min_budget max_budget reserve p = record { State = PidState; first = p; step = rest_step target kd alpha min_budget max_budget reserve }
+
+abbrev pub pid_first : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Score Portion
+pid_first target kd alpha min_budget max_budget reserve = first_at (target * 1000) kd alpha min_budget max_budget reserve blank
+
+abbrev pub pid_rest : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Score Portion
+pid_rest target kd alpha min_budget max_budget reserve = rest_at (target * 1000) kd alpha min_budget max_budget reserve blank
+
+pub pid_first_feeds : (target kd alpha min_budget max_budget reserve : ℕ) → TargetMs target → KdPct kd → AlphaPct alpha → MinBudget min_budget → MaxBudget max_budget → Reserve reserve → Feeds (pid_first target kd alpha min_budget max_budget reserve)
+pid_first_feeds _ _ _ _ _ _ _ _ _ _ _ _ = tt
+
+pub pid_rest_feeds : (target kd alpha min_budget max_budget reserve : ℕ) → TargetMs target → KdPct kd → AlphaPct alpha → MinBudget min_budget → MaxBudget max_budget → Reserve reserve → Feeds (pid_rest target kd alpha min_budget max_budget reserve)
+pid_rest_feeds _ _ _ _ _ _ _ _ _ _ _ _ = tt
