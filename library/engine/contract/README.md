@@ -34,11 +34,20 @@ A message is `Calls`: a list of `Query`, each an entry as before with two more f
 | `want` | How many answers to read, for the last `want` positions. With guesses fed as input, that checks them all in one call. With `want` and `draw` zero, the port computes the text and tells nothing but that it has. |
 | `settings` | What the answer depends on besides the text: temperature, seed, adapter, grammar. The claim names them. |
 
-After the queries come the notes. [`notes`](../notes/specs/Lib.antt) has two: `copy` moves a computed text between two places, before or after the queries, and `tell` asks for a report. A report is the words that follow the tokens of an answer. Today's reading of an answer already ignores them.
+After the queries come the notes. [`notes`](../notes/specs/Lib.antt) has four:
 
-**A kept text is never trusted by its place.** A query that hopes to use one spells out its whole text from an empty start and has it copied to its sequence first. The port compares the tokens, the settings that change the state, and the model with what it finds, reuses the part that agrees and computes the rest. So a place may be reused, overwritten, empty or written by another machine or an earlier run, and no claim becomes false. A port that can't do it now lets the query pass, as today, and may not do so for ever.
+| Note | Asks the port to |
+| --- | --- |
+| `save a b` | copy what is at `a` to `b`, before the queries. `a` may be one of the port's own sequences (store 0), `b` may not. |
+| `find q s` | look at `s` for a start of query `q`'s text, after the saves |
+| `keep q s` | leave query `q`'s text at `s` when it is done, drawn tokens included |
+| `tell` | add a report |
 
-A note never changes what a query means. The port ignores a copy into a sequence unless the same message starts that sequence afresh, and nothing is copied over a sequence that another query of the message reads from.
+A report is the words that follow the tokens of an answer. Today's reading of an answer already ignores them.
+
+**A kept text is never trusted by its place.** The port knows the whole text of a query, since it knows the text of its own sequences. It compares the tokens, the settings that change the state, and the model with what it finds, reuses the part that agrees if that is longer than what the query keeps, and computes the rest. So a place may be reused, overwritten, empty or written by another machine or an earlier run, and no claim becomes false. A port that can't do it now lets the query pass, as today, and may not do so for ever.
+
+No note writes to a sequence, so a note never changes what a query means, whatever the query starts from. A port may ignore any of them.
 
 That the bytes in a store are what was put there is part of trusting the port that reads them.
 
@@ -57,7 +66,7 @@ A question from front to back is a number, a budget and the text, as today. If i
 | `letters`: a text with settings and notes | firm |
 | `Trusted`, `Offered`, `Fits_port`, `place` | firm |
 | `Ground`, `Port`, `Store`, `Told`, `Narrowed` | firm, but fields may be added. Read the fields you need and never build one. |
-| `notes`: the words of notes and reports | may still change. No proof depends on them. |
+| `notes`: the words of notes and reports | firm. More kinds may be added; a port ignores the notes from the first kind it doesn't know. |
 | How a client asks for settings, priority or a session | not defined yet. It needs a wider `Dialect`; a front has nothing to put there until then. |
 | The meaning of settings | open. To a proof they are words that the model's `next` depends on. |
 
