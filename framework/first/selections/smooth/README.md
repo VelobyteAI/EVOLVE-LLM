@@ -6,14 +6,14 @@
 
 Every engine here has to compute a document before it can answer it. While it does, the replies beside it wait. The default cuts documents into pieces of a fixed size. `smooth` measures how long its calls take and makes the pieces as large as fits into 8 milliseconds. So the pieces suit your card and your model, and shrink when many replies run at once.
 
-Clients beyond the number of sequences wait in a room in front of the engine and go in by order of arrival.
+Clients beyond the number of sequences wait in a room in front of the engine and go in by order of arrival. The default lets short questions go first, so with more clients than sequences a long document may wait until it is the oldest. Here it isn't passed over.
 
 ## What to look at
 
 | `measure` prints | Expect |
 | --- | --- |
 | `slowest_gap`, the longest pause within a reply | shorter |
-| `slowest_first`, the longest wait for a first piece of text | possibly longer, because documents go in smaller pieces |
+| `slowest_first`, the longest wait for a first piece of text | either way: documents go in smaller pieces, but none is passed over for a short question |
 | `wall`, the time for the whole load | possibly longer, for the same reason |
 
 ## Another target
