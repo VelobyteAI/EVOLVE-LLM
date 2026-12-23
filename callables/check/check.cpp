@@ -8,6 +8,7 @@
 #include <iterator>
 #include <poll.h>
 #include <random>
+#include <sstream>
 #include <string>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -24,7 +25,7 @@ struct Entry {
     Words tokens;
     uint32_t draw = 0;
     uint32_t want = 0;
-    Words settings{};
+    Words settings = {};
 
     uint32_t appended() const { return static_cast<uint32_t>(tokens.size()) + draw; }
     uint32_t wanted() const { return want ? want : appended(); }
@@ -443,6 +444,7 @@ struct Planned : Entry {
 struct Flight : Dice {
     const char *library;
     const std::string &config, &reference;
+    const Words &settings;
     Supply supply;
     std::vector<std::vector<Planned>> calls;
     std::vector<size_t> starts{0};
@@ -466,7 +468,7 @@ struct Flight : Dice {
                 if (entry.keep + longest > supply.length) entry.keep = 0;
                 for (auto n = sizes[below(5)]; n; --n) entry.tokens.push_back(below(supply.vocabulary));
                 entry.named = entry.keep && below(2);
-                if (below(2)) entry.settings = {below(1000)};
+                if (below(2)) entry.settings = settings;
                 held[entry.sequence] = entry.keep + entry.appended();
                 entries.push_back(entry);
             }
@@ -536,10 +538,6 @@ struct Flight : Dice {
             alarm(300);
             if (auto why = supply.load(library)) stop(why);
             if (!supply.opens(config)) stop("it did not open");
-            Words facts(8192);
-            if (!supply.extras || supply.extras(facts.data(), facts.size()) < 2 || !facts[1])
-                for (auto &call : calls)
-                    for (auto &entry : call) entry.settings.clear();
             work(answers);
             _exit(supply.close() ? 1 : 0);
         }
@@ -585,7 +583,7 @@ struct Flight : Dice {
 
 int usage() {
     fprintf(stderr, "check [--allow COUNT] [--illegal] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
-                    "check --flight [--failing] [--against CONFIG] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
+                    "check --flight [--failing] [--settings WORDS] [--against CONFIG] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
                     "check --leave LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n");
     return 2;
 }
@@ -593,6 +591,7 @@ int usage() {
 
 int main(int count, char **words) {
     size_t allowed = 0;
+    Words settings;
     bool illegal = false, flight = false, failing = false, leave = false;
     const char *against = nullptr;
     int at = 1;
@@ -601,6 +600,10 @@ int main(int count, char **words) {
         else if (!strcmp(words[at], "--flight")) flight = true;
         else if (!strcmp(words[at], "--failing")) failing = true;
         else if (!strcmp(words[at], "--leave")) leave = true;
+        else if (!strcmp(words[at], "--settings") && at + 1 < count) {
+            std::istringstream text(words[++at]);
+            settings.assign(std::istream_iterator<uint32_t>(text), {});
+        }
         else if (!strcmp(words[at], "--against") && at + 1 < count) against = words[++at];
         else if (!strcmp(words[at], "--allow") && at + 1 < count) allowed = strtoul(words[++at], nullptr, 10);
         else return usage();
@@ -619,8 +622,8 @@ int main(int count, char **words) {
         return 2;
     }
     Supply supply{limits[0], limits[1], limits[2]};
-    if (flight) return Flight{{}, words[at], config, reference, supply, {}}.agrees(failing) ? 0 : 1;
-    if (leave) return Flight{{}, words[at], config, reference, supply, {}}.leaves() ? 0 : 1;
+    if (flight) return Flight{{}, words[at], config, reference, settings, supply, {}}.agrees(failing) ? 0 : 1;
+    if (leave) return Flight{{}, words[at], config, reference, settings, supply, {}}.leaves() ? 0 : 1;
     if (auto why = supply.load(words[at])) {
         fprintf(stderr, "%s\n", why);
         return 2;

@@ -80,8 +80,10 @@ static uint32_t setting_of(uint32_t at, uint32_t words, size_t entry) {
     while (at < words && batch[at] != UINT32_MAX) at += header + batch[at + 3];
     if (at >= words) return 0;
     for (++at; entry; --entry) at += 1 + batch[at];
-    if (at >= words || batch[at] > 1) exit(9);
-    return batch[at] ? batch[at + 1] : 0;
+    if (at >= words || batch[at] >= words - at) exit(9);
+    uint32_t value = 0;
+    for (uint32_t i = 1; i <= batch[at]; ++i) value = value * 31 + batch[at + i];
+    return value;
 }
 
 static size_t step(uint32_t words) {
