@@ -20,7 +20,7 @@ EVOLVE packages for [the engine's problem](../../framework/first/problem). Each 
 | [`porter`](porter), [`welcome`](welcome) | A reader before any front. It passes a plain request on, and answers `/v1/models`, `/health` and refused fields itself. |
 | [`narrowed`](narrowed) | Today's `Room`, made from the ground of [the wider contract](contract/README.md) |
 
-Halves that EVOLVE merged since are not in this table. `candidates 3` lists every engine they make.
+Halves that EVOLVE merged since are not in this table. [`parts` shows](../../framework/first/README.md#choose-an-engine) where each of them fits.
 
 * To add only a policy, start from [`scoring`](scoring), [`advised`](advised) and [`ranked`](ranked): a back that takes any advice, and one that orders questions and gives up texts by two scores.
 * [`refusing`](refusing) is a front that can refuse a request with status 429. A rule such as [`waiting_limit`](waiting_limit) decides when.

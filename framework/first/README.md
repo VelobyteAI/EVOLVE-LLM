@@ -51,7 +51,17 @@ With arguments, `build` passes them to EVOLVE with the same libraries:
 
 ```bash
 framework/first/build admit NAME
-framework/first/build ask -p "$PWD/framework/first/problem" candidates 3
 ```
 
-`candidates 3` lists every engine that two halves of the library can make, each as a complete log. To build another one, put its log in place of [`log`](log), or name the file in `SELECTION`.
+## Choose an engine
+
+```bash
+framework/first/build ask -p "$PWD/framework/first/problem" parts 4
+framework/first/build ask -p "$PWD/framework/first/problem" candidates 4 '(engine TERM)'
+```
+
+1. `parts` lists each open place of an engine once, with everything in the library that fits it and the values to try. Pick one entry for each place and write them as one `TERM`.
+2. `candidates` with that `TERM` prints the complete log of the engine.
+3. To build it, put the log in place of [`log`](log), or name the file in `SELECTION`.
+
+Without a `TERM`, `candidates` lists whole engines. That list has a limit and may be cut, so an engine that is missing from it may still exist.
