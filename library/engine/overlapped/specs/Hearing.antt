@@ -22,9 +22,9 @@ from Rattle.overlapped.specs.Codes use nth_op, renamed
 from Rattle.overlapped.specs.Landing use look_in
 from Rattle.overlapped.specs.Leaving use Rides_are
 from Rattle.overlapped.specs.Owing use Owed
-from Rattle.overlapped.specs.Program use all_tell, is_first, ride_tells
-from Rattle.overlapped.specs.State use Ride, due
-from Rattle.overlapped.specs.Telling use answer_result, asked_by, failure_result, padding, passed
+from Rattle.overlapped.specs.Program use all_tell, is_first, ride_tells, all_kept, keeps_of
+from Rattle.overlapped.specs.State use Ride, due, One_way, joined, joined_is
+from Rattle.overlapped.specs.Telling use answer_result, asked_by, failure_result, padding, passed, checked_result
 from Rattle.packing.specs use pack
 from Rattle.packing.types use Limits
 from Rattle.site.specs.Tickets use Names_of
@@ -54,8 +54,14 @@ abbrev pub first_rides : List Ride → List Ride
 first_rides [] = []
 first_rides (r ∷ rs) = cond (is_first r) (r ∷ first_rides rs) (first_rides rs)
 
+abbrev pub guess_pick : Bytes → ℕ → Verdict → Bytes
+guess_pick (g ∷ gs) draw v = g ∷ gs
+guess_pick [] draw passing = []
+guess_pick [] draw (settled none) = []
+guess_pick [] draw (settled (some _)) = padding draw
+
 abbrev pub guess_in : Entry → Bytes
-guess_in x = elim x.says [ | passing ↦ [] | settled y ↦ elim y [ | none ↦ [] | some _ ↦ padding x.ride.draw ] ]
+guess_in x = guess_pick x.ride.guess x.ride.draw x.says
 
 abbrev pub leg_in : ℕ → Entry → Checked_leg
 leg_in p x = record { slot = p; guess = guess_in x; wanted = true; question = x.ride.question }
@@ -143,54 +149,79 @@ mod _ (limits : Limits) (hall : House) (m : Terms) where
     All_told_well [] = Unit {1}
     All_told_well (y ∷ ys) = Told_well y × All_told_well ys
 
-    one_result : (i : ℕ) (leg : Leg) (r : Ride) (v : Verdict) → Rides limits hall d i leg → (leg.text ≡ r.question.text) → (leg.before ≡ []) → (leg.settings ≡ r.question.settings) → (leg.draw ≡ r.draw) →
+    one_result : (i : ℕ) (leg : Leg) (r : Ride) (v : Verdict) → Rides limits hall d i leg → One_way r → (leg.text ≡ joined r.question.text r.guess) → (leg.before ≡ []) → (leg.settings ≡ r.question.settings) → (leg.draw ≡ r.draw) → (leg.more ≡ length r.guess) →
         0 < length r.question.text → due r ≤ r.question.left → Posed limits hall m x i r.question.owner → look_in rs i ≡ some v →
-        ((ys : Bytes) → v ≡ settled (some ys) → (0 < length ys) × Valid limits.vocabulary ys) → Told_well (record { op = i; ride = r; says = v })
-    one_result i leg r v ride text before settings draw some_text allowed posed got valid = elim ride.held [
-        | inl (empty, _) ↦ absurd (let n = ap length (sym text ∙ empty) in omega only (n, some_text))
-        | inr w ↦ by v refl w ]
+        ((ys : Bytes) → v ≡ settled (some ys) → (0 < length ys) × Valid limits.vocabulary ys) → Told_well (record { op = i; ride = r; says = keeps_of r.guess v })
+    one_result i leg r v ride way text before settings draw more some_text allowed posed got valid = elim ride.held [
+        | inl (empty, _) ↦ absurd (let n = ap length (sym text ∙ empty) in let k = ap length (joined_is r.question.text r.guess) ∙ length-append r.question.text r.guess in omega only (n, k, some_text))
+        | inr w ↦ by_guess r.guess refl w ]
       where
         q : Question
         q = r.question
-        by : (z : Verdict) → v ≡ z → Held limits hall d ride.case leg → Told_well (record { op = i; ride = r; says = z })
-        by passing is w = record { small = omega only allowed; posed = posed;
-            result = λ slots p there. record {
-              size = λ _ wrong. absurd (cc wrong); valid_ys = λ _ wrong. absurd (cc wrong); tokens_true = λ _ _ _ _ wrong. absurd (cc wrong); failure = λ wrong. absurd (cc wrong);
-              let_go = λ _. subst (λ s. Letting s) (sym (there ∙ append-nil q.text)) (passed limits hall l c at_c rs names told t msg now g known i leg ride w before q text settings (got ∙ ap some is) runs answers) } }
+        Results : Bytes → Verdict → Type 1
+        Results G z = (slots : List Bytes) (p : ℕ) → text_in slots p ≡ q.text ++ G → Leg_result limits hall t msg e slots i (record { slot = p; guess = G; wanted = true; question = q }) z
+        let_through : Held limits hall d ride.case leg → v ≡ passing → (G : Bytes) → joined q.text r.guess ≡ q.text ++ G → Results G passing
+        let_through w is G whole slots p there = record {
+            size = λ _ wrong. absurd (cc wrong); valid_ys = λ _ wrong. absurd (cc wrong); tokens_true = λ _ _ _ _ wrong. absurd (cc wrong); failure = λ wrong. absurd (cc wrong);
+            let_go = λ _. subst (λ s. Lets_go (W limits hall.offers hall.rooms) 0 (calls limits hall.offers hall.rooms t) msg q.settings s i) (whole ∙ sym there)
+              (passed limits hall l c at_c rs names told t msg now g known i leg ride w before q (joined q.text r.guess) text settings (got ∙ ap some is) runs answers) }
+        broken : Held limits hall d ride.case leg → v ≡ settled none → (G : Bytes) → joined q.text r.guess ≡ q.text ++ G → Results G (settled none)
+        broken w is G whole slots p there = let z = failure_result limits hall l c at_c rs names told t msg now g known i leg ride w before q (joined q.text r.guess) text settings (got ∙ ap some is) in record {
+            size = λ _ wrong. absurd (cc wrong); valid_ys = λ _ wrong. absurd (cc wrong); tokens_true = λ _ _ _ _ wrong. absurd (cc wrong); let_go = λ wrong. absurd (cc wrong);
+            failure = λ said_so b w2 c2 run at untold. subst (λ s. Failed (W limits hall.offers hall.rooms) b (calls limits hall.offers hall.rooms x) s) (whole ∙ sym there) (z.failure said_so b w2 c2 run at untold) }
+        all_of_it : (G : Bytes) → Results (guess_pick G r.draw (keeps_of G v)) (keeps_of G v) → length (guess_pick G r.draw (keeps_of G v)) < q.left → r.guess ≡ G → Told_well (record { op = i; ride = r; says = keeps_of r.guess v })
+        all_of_it G results small same = record { posed = posed;
+            result = subst (λ G. Results (guess_pick G r.draw (keeps_of G v)) (keeps_of G v)) (sym same) results; small = subst (λ G. length (guess_pick G r.draw (keeps_of G v)) < q.left) (sym same) small }
+        by_guess : (G : Bytes) → r.guess ≡ G → Held limits hall d ride.case leg → Told_well (record { op = i; ride = r; says = keeps_of r.guess v })
+        by_guess [] same w = all_of_it [] (plain v refl) (few v) same
           where
-            Letting : Bytes → Type 0
-            Letting s = Lets_go (W limits hall.offers hall.rooms) 0 (calls limits hall.offers hall.rooms t) msg q.settings s i
-        by (settled none) is w = record { small = omega only allowed; posed = posed;
-            result = λ slots p there. let z = failure_result limits hall l c at_c rs names told t msg now g known i leg ride w before q text settings (got ∙ ap some is) in record {
-              size = λ _ wrong. absurd (cc wrong); valid_ys = λ _ wrong. absurd (cc wrong); tokens_true = λ _ _ _ _ wrong. absurd (cc wrong); let_go = λ wrong. absurd (cc wrong);
-              failure = λ said_so b w2 c2 run at untold. subst (λ s. Failed (W limits hall.offers hall.rooms) b (calls limits hall.offers hall.rooms x) s) (sym there) (z.failure said_so b w2 c2 run at untold) } }
-        by (settled (some ys)) is w = record {
-            small = (let n : length (padding r.draw) ≡ r.draw = length-replicate r.draw 0 in omega only (n, allowed)); posed = posed;
-            result = λ slots p there.
-              let z = answer_result limits hall l c at_c rs names told t msg now g known i leg ride w before q text settings ys (got ∙ ap some is) (valid ys is) in
-              let n : length (padding leg.draw) ≡ leg.draw = length-replicate leg.draw 0 in let k : length (padding r.draw) ≡ r.draw = length-replicate r.draw 0 in record {
-              size = λ zs same. let a = z.size zs same in omega only (a, n, k, draw); valid_ys = z.valid_ys; tokens_true = z.tokens_true; let_go = λ wrong. absurd (cc wrong); failure = λ wrong. absurd (cc wrong) } }
+            whole : joined q.text r.guess ≡ q.text ++ []
+            whole = joined_is q.text r.guess ∙ ap (q.text ++◌) same
+            few : (z : Verdict) → length (guess_pick [] r.draw (keeps_of [] z)) < q.left
+            few passing = omega only allowed
+            few (settled none) = omega only allowed
+            few (settled (some _)) = let n : length (padding r.draw) ≡ r.draw = length-replicate r.draw 0 in omega only (n, allowed)
+            plain : (z : Verdict) → v ≡ z → Results (guess_pick [] r.draw (keeps_of [] z)) (keeps_of [] z)
+            plain passing is = let_through w is [] whole
+            plain (settled none) is = broken w is [] whole
+            plain (settled (some ys)) is slots p there =
+                let z = answer_result limits hall l c at_c rs names told t msg now g known i leg ride w before q (joined q.text r.guess) text settings (more ∙ ap length same) (whole ∙ append-nil q.text) ys (got ∙ ap some is) (valid ys is) in
+                let n : length (padding leg.draw) ≡ leg.draw = length-replicate leg.draw 0 in let k : length (padding r.draw) ≡ r.draw = length-replicate r.draw 0 in record {
+                size = λ zs same. let a = z.size zs same in omega only (a, n, k, draw); valid_ys = z.valid_ys; tokens_true = z.tokens_true; let_go = λ wrong. absurd (cc wrong); failure = λ wrong. absurd (cc wrong) }
+        by_guess (a ∷ as_well) same w = all_of_it (a ∷ as_well) (checked v refl) (let n = ap length same in omega only (allowed, n)) same
+          where
+            whole : joined q.text r.guess ≡ q.text ++ (a ∷ as_well)
+            whole = joined_is q.text r.guess ∙ ap (q.text ++◌) same
+            undrawn : One_way r → leg.draw ≡ 0
+            undrawn (inl none_said) = absurd (cc (sym same ∙ none_said))
+            undrawn (inr (nothing, _)) = draw ∙ nothing
+            checked : (z : Verdict) → v ≡ z → Results (a ∷ as_well) (keeps_of (a ∷ as_well) z)
+            checked passing is = let_through w is (a ∷ as_well) whole
+            checked (settled none) is = broken w is (a ∷ as_well) whole
+            checked (settled (some ys)) is slots p there =
+                let z = checked_result limits hall l c at_c rs names told t msg now g known i leg ride w before q (joined q.text r.guess) text settings (a ∷ as_well) whole (more ∙ ap length same) (undrawn way) ys (got ∙ ap some is) (valid ys is) in record {
+                size = z.size; valid_ys = z.valid_ys; tokens_true = z.tokens_true; let_go = λ wrong. absurd (cc wrong); failure = λ wrong. absurd (cc wrong) }
 
     pub all_told_well : (ops : List ℕ) (legs : List Leg) (rides : List Ride) (vs : List Verdict) → Paired (Rides limits hall d) ops legs → Rides_are f Out rides legs → All_riders t ops rides →
         ((i : ℕ) (r : Ride) → In r (first_rides rides) → Posed limits hall m t i r.question.owner → Posed limits hall m x i r.question.owner) →
         ((j : ℕ) → j < length ops → look_in rs (nth_op ops j) ≡ get_elem? vs j) → ((v : Verdict) → In v vs → (ys : Bytes) → v ≡ settled (some ys) → (0 < length ys) × Valid limits.vocabulary ys) →
-        length vs ≡ length ops → All_told_well (firsts_heard ops rides vs)
+        length vs ≡ length ops → All_told_well (firsts_heard ops rides (all_kept rides vs))
     all_told_well [] _ _ _ _ _ _ _ _ _ _ = tt
     all_told_well (_ ∷ _) [] _ _ wrong _ _ _ _ _ _ = elim wrong [ ]
     all_told_well (_ ∷ _) (_ ∷ _) [] _ _ wrong _ _ _ _ _ = elim wrong [ ]
     all_told_well (_ ∷ _) (_ ∷ _) (_ ∷ _) [] _ _ _ _ _ _ wrong = absurd (omega only wrong)
-    all_told_well (i ∷ is) (leg ∷ legs) (r ∷ rides) (v ∷ vs) (ride, more) ((slot, draw, settings, how), others) (rider, riders) on got valid size =
+    all_told_well (i ∷ is) (leg ∷ legs) (r ∷ rides) (v ∷ vs) (ride, more) ((slot, draw, extra, way, settings, how), others) (rider, riders) on got valid size =
         go (is_first r) refl (λ later_on. all_told_well is legs rides vs more others riders later_on (λ j fit. got (suc j) (omega only fit)) (λ w (a, b, eq). valid w (v ∷ a, b, ap (v ∷◌) eq)) (omega only size)) on
       where
-        go : (z : Bool) → is_first r ≡ z → (((i : ℕ) (r : Ride) → In r (first_rides rides) → Posed limits hall m t i r.question.owner → Posed limits hall m x i r.question.owner) → All_told_well (firsts_heard is rides vs)) →
+        go : (z : Bool) → is_first r ≡ z → (((i : ℕ) (r : Ride) → In r (first_rides rides) → Posed limits hall m t i r.question.owner → Posed limits hall m x i r.question.owner) → All_told_well (firsts_heard is rides (all_kept rides vs))) →
             ((k : ℕ) (q : Ride) → In q (cond z (r ∷ first_rides rides) (first_rides rides)) → Posed limits hall m t k q.question.owner → Posed limits hall m x k q.question.owner) →
-            All_told_well (cond z (record { op = i; ride = r; says = v } ∷ firsts_heard is rides vs) (firsts_heard is rides vs))
+            All_told_well (cond z (record { op = i; ride = r; says = keeps_of r.guess v } ∷ firsts_heard is rides (all_kept rides vs)) (firsts_heard is rides (all_kept rides vs)))
         go false _ ih on = ih on
         go true first ih on =
             let z = first_means r first in let o = rider z.0 in
             (elim how [
               | inl off ↦ absurd (true≢false (sym z.0 ∙ off))
-              | inr (text, before, _) ↦ one_result i leg r v ride text (before ∙ ap (renamed f) z.1) settings draw o.0 o.1 (on i r ([], first_rides rides, refl) o.2) (got 0 omega) (valid v ([], vs, refl)) ],
+              | inr (text, before, _) ↦ one_result i leg r v ride way text (before ∙ ap (renamed f) z.1) settings draw extra o.0 o.1 (on i r ([], first_rides rides, refl) o.2) (got 0 omega) (valid v ([], vs, refl)) ],
              ih (λ k q (a, b, eq). on k q (r ∷ a, b, ap (r ∷◌) eq)))
 
     pub results_all : (ys : List Entry) (before : List Bytes) → All_told_well ys → All_results limits hall t msg e (before ++ texts_in ys) (ops_in ys) (air_of (tracks (length before) ys)) (says_in ys)
