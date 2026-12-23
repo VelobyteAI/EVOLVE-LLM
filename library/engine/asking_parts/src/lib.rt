@@ -1,0 +1,204 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use field_parts::{Answer, Fault, Found, Part, Share, found};
+use json::text;
+use ordinary::{Piece, pieces, quotes};
+use tokens::Tables;
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn silent() -> Share
+    ensures { result ≡ specs.silent }
+{
+    Share { prompt: None, stops: None, reasoning: None }
+}
+
+#[total]
+fn quiet() -> Answer
+    ensures { result ≡ specs.quiet }
+{
+    Answer { share: silent(), fault: None }
+}
+
+#[total]
+fn refused(name: &[u8], reason: &[u8]) -> Answer
+    ensures { result ≡ specs.refused name.now reason.now }
+{
+    Answer { share: silent(), fault: Some(Fault { name: copied(name), reason: copied(reason) }) }
+}
+
+#[total]
+fn stop_text(v: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.stop_text v.now }
+{
+    let found = text(v)?;
+    let size = found.as_bytes().len();
+    if size >= 1 && size <= 64 { Some(copied(found.as_bytes())) } else { None }
+}
+
+#[total]
+fn stop_texts(all: &[Piece]) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.stop_texts [] all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        let Some(one) = stop_text(&rest[0].value) else { return None; };
+        out.push(one);
+        rest = &rest[1..];
+    }
+    Some(out)
+}
+
+#[total]
+fn stops_in(v: &[u8]) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.stops_in v.now }
+{
+    if v == b"null" || v == b"\"\"" { return Some(Vec::new()); }
+    if quotes(v) {
+        let Some(one) = stop_text(v) else { return None; };
+        let mut out = Vec::new();
+        out.push(one);
+        return Some(out);
+    }
+    let Some(all) = pieces(false, v) else { return None; };
+    if all.len() > 32 { return None; }
+    stop_texts(&all)
+}
+
+#[total]
+fn stops(found: Found) -> Answer
+    ensures { result ≡ specs.stops found }
+{
+    match found {
+        Found::Missing => quiet(),
+        Found::Twice => refused(b"\"stop\"", b""),
+        Found::One(v) => match stops_in(&v) {
+            Some(all) => Answer { share: Share { prompt: None, stops: Some(all), reasoning: None }, fault: None },
+            None => refused(b"\"stop\"", b"Stop must be a text or a list of up to 32 texts, and each text has 1 to 64 bytes."),
+        },
+    }
+}
+
+#[total]
+fn shows(found: Found) -> Answer
+    ensures { result ≡ specs.shows found }
+{
+    match found {
+        Found::Missing => quiet(),
+        Found::Twice => refused(b"\"include_reasoning\"", b""),
+        Found::One(v) => {
+            if v.as_slice() == b"null" || v.as_slice() == b"true" { return Answer { share: Share { prompt: None, stops: None, reasoning: Some(true) }, fault: None }; }
+            if v.as_slice() == b"false" { return Answer { share: Share { prompt: None, stops: None, reasoning: Some(false) }, fault: None }; }
+            refused(b"\"include_reasoning\"", b"This must be true or false.")
+        }
+    }
+}
+
+#[total]
+fn thinks_not(v: &[u8]) -> bool
+    ensures { result ≡ specs.thinks_not v.now }
+{
+    if v == b"null" { return true; }
+    let Some(all) = pieces(true, v) else { return false; };
+    if all.is_empty() { return true; }
+    all.len() == 1 && all[0].name.as_slice() == b"\"enable_thinking\"" && all[0].value.as_slice() == b"false"
+}
+
+#[total]
+fn thinks(found: Found) -> Answer
+    ensures { result ≡ specs.thinks found }
+{
+    match found {
+        Found::Missing => quiet(),
+        Found::Twice => refused(b"\"chat_template_kwargs\"", b""),
+        Found::One(v) => if thinks_not(&v) { quiet() } else { refused(b"\"chat_template_kwargs\"", b"Of the settings of the chat template, this server knows only enable_thinking, and only the value false.") },
+    }
+}
+
+#[derive(Drop)]
+struct Stopping {}
+
+impl<level l> Part<l> for Stopping
+where
+    l >= 1,
+{
+    ghost meaning = { λ _. specs.stopping };
+
+    #[total]
+    fn takes(&self, name: &[u8]) -> bool { name == b"\"stop\"" }
+
+    #[total]
+    fn reads(&mut self, t: &Tables, pieces: &[Piece]) -> Answer { stops(found(b"\"stop\"", pieces)) }
+}
+
+#[total]
+pub fn stopping_open<level l>() -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Part.meaning result ≡ specs.stopping }
+{
+    Stopping {}
+}
+
+#[derive(Drop)]
+struct Showing {}
+
+impl<level l> Part<l> for Showing
+where
+    l >= 1,
+{
+    ghost meaning = { λ _. specs.showing };
+
+    #[total]
+    fn takes(&self, name: &[u8]) -> bool { name == b"\"include_reasoning\"" }
+
+    #[total]
+    fn reads(&mut self, t: &Tables, pieces: &[Piece]) -> Answer { shows(found(b"\"include_reasoning\"", pieces)) }
+}
+
+#[total]
+pub fn showing_open<level l>() -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Part.meaning result ≡ specs.showing }
+{
+    Showing {}
+}
+
+#[derive(Drop)]
+struct Unthinking {}
+
+impl<level l> Part<l> for Unthinking
+where
+    l >= 1,
+{
+    ghost meaning = { λ _. specs.unthinking };
+
+    #[total]
+    fn takes(&self, name: &[u8]) -> bool { name == b"\"chat_template_kwargs\"" }
+
+    #[total]
+    fn reads(&mut self, t: &Tables, pieces: &[Piece]) -> Answer { thinks(found(b"\"chat_template_kwargs\"", pieces)) }
+}
+
+#[total]
+pub fn unthinking_open<level l>() -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Part.meaning result ≡ specs.unthinking }
+{
+    Unthinking {}
+}
