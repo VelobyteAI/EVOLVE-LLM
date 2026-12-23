@@ -12,7 +12,7 @@ A message is lawful if, after it, the texts of all sequences fit in the pool. Ev
 * A text can be given back once its own call has been answered.
 * A message has at least one real entry, and at most 65,536 of these beside it. They have a limit of their own, so that a long question can always give back as many texts as it needs. A port that shares makes room for them in what it reads.
 
-Who gives way is a policy. For the oldest question a back can keep free what it can still grow to, its text and all that it may still say (`Reserved`), so that it can always go on.
+Who gives way is a policy of the back, and the port never learns of it. A back can also keep room free for a question that mustn't give way. What that question can still need is its text and all that it may still say, not the full length of the model.
 
 ## What a port promises
 
@@ -32,17 +32,43 @@ The count is taken after a message. A back can't see what happens in between, so
 
 A port that needs memory for either takes it off the size it tells. The size told is what the texts may fill, not all the memory there is.
 
-**What it has to accept.** A message is made of words of four bytes. At most, one to a port that shares has:
+## What a port tells
+
+Once, at the start, beside what every port tells:
+
+| It tells | Meaning |
+| --- | --- |
+| that it shares | without this it never gets a text back |
+| the size of its pool, in tokens | what the texts may fill, after everything it needs for itself |
+| its step, in tokens, at least 1 | a text takes whole steps. For a port with blocks it's the length of a block |
+
+The number of sequences is told as before. It's a number of names now, up to 65,536, so a port shouldn't take memory for a name before it holds a text.
+
+## What a port has to accept
+
+**How a text takes room.** An entry's text counts with `keep` + `count` + `draw` tokens, rounded up to a step. It counts from that entry on, also when its answer has failed, until the sequence is given back or an entry replaces its text. Any set of texts whose sum is at most the size told has to fit, wherever they came from.
+
+**A text given back** is an entry with `keep`, `count`, `draw` and `want` zero. A port has to expect that
+
+* it stands anywhere among the entries, and is still carried out before all real ones;
+* its `source` and its settings mean nothing, whatever they are;
+* it has no answer, so the next answer belongs to the next real entry;
+* the same sequence is named twice, and the second one changes nothing;
+* a real entry of the same message uses that sequence anew, with `keep` zero.
+
+A sequence that is given back holds nothing afterwards. No entry starts from it until a real entry has filled it.
+
+**How long a message is.** It's made of words of four bytes. At most it has:
 
 | Part | Words |
 | --- | --- |
 | its head: ticket, mode, answers wanted | 3 |
-| the real entries, six words each and their tokens | 1,048,576 |
-| the texts given back, six words each | 6 × 65,536 = 393,216 |
+| the real entries, at most 65,536 with six words each, and their tokens | 1,048,576 |
+| the texts given back, at most 65,536 with six words each | 393,216 |
 | the mark before the settings | 1 |
 | the settings of all entries, one word each and what they say, and the notes | 1,048,576 |
 
-That's 2,490,372 words, a little under 10 MB. The part for texts given back is the only one that today's ports don't have. A text given back is an entry like the others among the settings, with a length of zero.
+That's 2,490,372 words, a little under 10 MB. Only the part for texts given back is new. At most 1,048,576 answers are wanted, as today.
 
 A message that isn't lawful is promised nothing. Its entries fail.
 
@@ -54,7 +80,7 @@ With a pool, the number of sequences isn't the memory divided by the context any
 * **More than that** helps if most texts are still short, or to keep finished texts for questions that go on from them. Too many running at once means that texts grow until they no longer all fit. Then the youngest gives way, and its text is computed again.
 * **What to watch:** how often a question that had begun gives way, compared with how many finish. If it happens often, open fewer. If it never happens and questions wait, open more. A back that shares should count it.
 
-The oldest question always goes on, however many there are. Its reserve is its text and what it may still say, and `the_oldest_always_finishes` says why that is enough.
+A back can see to it that the oldest question always goes on, however many there are: everything else can be given back once its answer is there.
 
 ## Engines of today
 
