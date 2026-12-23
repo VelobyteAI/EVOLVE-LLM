@@ -103,10 +103,10 @@ def fits(t):
 
 def cut(text, stops):
     data = text.encode()
-    ends = [(data.find(s.encode()) + len(s.encode()), data.find(s.encode())) for s in stops if s.encode() in data]
-    if not ends:
+    found = [data.find(s.encode()) for s in stops if s.encode() in data]
+    if not found:
         return None
-    return data[: (max(ends) if latest else min(ends))[1]].decode(errors="replace")
+    return data[: (max if latest else min)(found)].decode(errors="replace")
 
 
 def one(i):
@@ -231,7 +231,7 @@ try:
                     wrong[kind] += 1
                     shown += 1
                     if shown <= 12:
-                        print("DIFFERENT", kind, str(why)[:1800])
+                        print("DIFFERENT", kind, str(why)[-1500:])
 finally:
     for p in servers:
         p.send_signal(signal.SIGINT)
