@@ -39,4 +39,7 @@ It names a place in the list, or nobody. Nobody means that a place stays free fo
 
 * It takes nothing back. A question that is open stays open, so an urgent one waits for the next free place.
 * It doesn't know what the back has stored.
+* It doesn't know whether the back works on a question or puts it off. One that is put off, for example for a prompt longer than the back's budget for a call, holds its place all the same. So a back with such a budget needs some `ahead`, or one that cuts long prompts.
 * It doesn't refuse anyone. [`waiting_limit`](../waiting_limit) does that in the front.
+
+It has answered requests from more clients than there were seats, with clients leaving while they waited and while they were served, but without a real model. No question had a rank in that.
