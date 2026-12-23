@@ -11,8 +11,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SELECTION: framework/first/welcoming-log
-  SERVE_CONFIG: configs/qwen3-cpu-metered.json
+  PROBLEM: answering
+  SELECTION: framework/first/answering-log
+  SERVE_CONFIG: configs/qwen3-gpu-vllm-small.json
 
 jobs:
   worker:
@@ -61,6 +62,36 @@ jobs:
           path: |
             ${{ runner.temp }}/worker
             !${{ runner.temp }}/worker/engine
+          retention-days: 7
+      - name: Build today's worker, and send both the same requests
+        run: |
+          export ASSET_PYTHON=$(uv python find 3.14) NORMALIZATION_TABLES="$RUNNER_TEMP/unicode-normalization-alignments-0.1.12/src/tables.rs"
+          export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_SDK_DIR="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve"
+          today="$RUNNER_TEMP/today" new="$RUNNER_TEMP/worker"
+          mkdir -p "$today"
+          PROBLEM=conversing SELECTION=framework/first/conversing-log RUN_RESULTS_DIR="$today" framework/first/build
+          callables/build build/callables
+          toy() { jq -nc --arg s "$PWD/callables/process/serve.py" --arg t "$PWD/trial/model.py" --argjson d "$1" '{command: ["python3", $s, $t], damaged: $d}'; }
+          real() { python3 trial/real.py . "$@"; }
+          line=build/callables/process.so config=configs/qwen3-gpu-vllm-small.json bad=0
+          echo "== real.py with the toy: sound"
+          real "$today" "$new" $config $line "$(toy 0)" || bad=1
+          echo "== real.py: faults that it has to find"
+          real "$today" "$today" $config $line "$(toy 0)" | grep "^[Fo]" && bad=1
+          real "$today" "$new" $config $line "$(toy 0)" "$(toy 1)" | grep "^[Fo]" && bad=1
+          real "$today" "$new" $config $line "$(toy 0)" --complete | grep "^[Fo]" && bad=1
+          echo "== run.py"
+          python3 trial/run.py "$today" "$new" 1000 8 || bad=1
+          echo "== run.py with the other rule, which has to differ"
+          python3 trial/run.py "$today" "$new" 200 9 complete | tail -n 24 | cut -c1-200 || true
+          exit $bad
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: today
+          path: |
+            ${{ runner.temp }}/today
+            !${{ runner.temp }}/today/engine
           retention-days: 7
       - name: Start the worker with one menu of settings after the other
         run: framework/menu/test "$RUNNER_TEMP/worker" "$SERVE_CONFIG"
