@@ -1,0 +1,14 @@
+# channels
+
+Marks that divide a reply into channels. UTF-8 text never contains a byte from 248 to 255 ([`unmarked`](specs/Lib.antt)), so no text can forge a mark, and a reply with marks is still a list of bytes.
+
+| Mark | Meaning |
+| --- | --- |
+| 248 | the answer goes on; a reply begins in this channel |
+| 249 | reasoning follows |
+| 250, index in decimal, 251, name, 251 | a tool call follows; what comes next are its arguments |
+| 255 | the text ends; how it ended follows |
+
+A veil that splits a reply writes these marks. The outermost veil, which writes HTTP, turns them into fields. A veil in between that knows no marks passes them on: they are bytes like any others. One that counts characters or cuts text has to leave them whole, or stand further in, before the veil that writes them.
+
+A play that tells text ends it with 255, also in its last words when the back is lost. So a veil can tell the text from what follows it. That matters for `stops`, which sees the reply as it would end if the back were lost now: look only at what stands before 255. A stop text that the reply has only begun is then never completed by the last words.
