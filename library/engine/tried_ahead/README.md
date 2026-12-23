@@ -27,3 +27,4 @@ Check a case that is to guard against a fault on the engine that has the fault, 
 ## What it can't show
 
 Each example is one case, not a statement about all of them. The model, the guesser and the adviser are made up: the adviser lets everybody go. How long anything takes doesn't appear.
+This line only makes a trial prove the package.
