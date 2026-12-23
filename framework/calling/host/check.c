@@ -36,10 +36,12 @@ int main(int count, char **words) {
     const uint32_t strange[] = {9, 0, 2, 0, 0, 0, 2, 0, 2, 11, 12, UINT32_MAX, 0, 9, 4};
     size_t size = 0;
     for (int i = 1; i < count; ++i)
-        size += (size_t)snprintf((char *)config + size, sizeof config - size, "%s%s", i > 1 ? "\n" : "", words[i]);
+        size += (size_t)snprintf((char *)config + size, sizeof config - size, "%s\n%s", words[i], i % 2 ? "" : i > 2 ? "untrusted\n" : "trusted\n");
     uint32_t ports = (uint32_t)(count - 1) / 2;
     expect(size < sizeof config && !llm_open(config, size, limits, 3, said, 4096), "opens every callable");
     expect(said[1] == ports, "counts them");
+    const uint32_t *offer = said + 2;
+    for (uint32_t port = 0; port < ports; ++port, offer += 1 + offer[0]) expect(offer[1] == !port, "says which is trusted");
     for (uint32_t port = 0; port < ports; ++port) {
         expect(ask(port, plain, 11) == 1 && head[0] == port && head[1] == 7 && !head[2] && head[3] == 2, "a plain call");
         uint32_t first = got[0], second = got[1];
