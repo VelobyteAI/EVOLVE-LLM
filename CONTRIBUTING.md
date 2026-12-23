@@ -2,6 +2,8 @@
 
 Use and inspect this project locally under [Apache 2.0](LICENSE). Local work needs no account or sign-off. Keep measurements, prompts, traces, comparison programs, fixtures, proof runs, model files and credentials outside the repository. Sharing requires explicit opt-in. No background uploads, private request sampling, tuning or activation.
 
+The packages in `library/engine` are shared. The file [`SHARE`](library/engine/SHARE) says so, and under which licence. [The shared library](https://evocompiler.com/network/library) lists a package once Graphide has proved it and Careful has found no hostile code in the same commit.
+
 ## Ownership
 
 * `library/engine` contains the parts of the engine and the contracts between them. [How to add one](#contribute-a-part-of-the-engine).
@@ -48,6 +50,15 @@ A proof says: if the premises hold, the promise holds. If a premise can never ho
 So a new statement needs a **witness** if a problem file uses it or other packages will rest on it: one small, concrete case in which all premises are proved together, with the theorem applied to it. It stands beside the statement in `specs` and is checked with the package. A constant model that always gives the same token is often enough. A statement that only rewords one with a witness needs none.
 
 The reason is a mistake we made. A statement about shared memory asked something of every port, by number, and so also of ports that don't exist. A port that says nothing counts as one with no memory, and that could never meet the premise. The proof was complete, and it said nothing about the real program.
+
+### Show what a new part is for
+
+After the proof, EVOLVE looks for an engine that can't be built without the new package, and names it in its comment. That search never invents a function and stops after a few minutes, so it can miss a real use. You can bring the use along instead, with two files in the package:
+
+* `case/problem`: the problem that the engine solves, for example the contents of [`framework/first/conversing`](framework/first/conversing).
+* `case/log`: an engine for it that uses the new package, for example a changed copy of [`conversing-log`](framework/first/conversing-log).
+
+If that engine holds with the package and not without it, the comment names the case as its use, and the engine is built before the merge. Both files are needed, each at most 256 KiB. If a pull request brings several packages, one case counts for every package it needs. Any other extra file, also a `README.md` in the package, sends the pull request to a person.
 
 ## Authority
 
