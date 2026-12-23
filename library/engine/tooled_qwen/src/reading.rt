@@ -1,0 +1,201 @@
+use tooled::{Call, Message, Speaker};
+
+ghost { from native.List use drop, take };
+
+#[total]
+pub fn user(m: &Message) -> bool
+    ensures { result ≡ specs.is_user (specs.message m.now) }
+{
+    match m.speaker {
+        Speaker::User => true,
+        Speaker::System | Speaker::Developer | Speaker::Assistant | Speaker::Tool => false,
+    }
+}
+
+#[total]
+pub fn tool(m: &Message) -> bool
+    ensures { result ≡ specs.is_tool (specs.message m.now) }
+{
+    match m.speaker {
+        Speaker::Tool => true,
+        Speaker::System | Speaker::Developer | Speaker::Assistant | Speaker::User => false,
+    }
+}
+
+#[total]
+pub fn system(m: &Message) -> bool
+    ensures { result ≡ specs.is_system (specs.message m.now) }
+{
+    match m.speaker {
+        Speaker::System => true,
+        Speaker::Tool | Speaker::Developer | Speaker::Assistant | Speaker::User => false,
+    }
+}
+
+#[total]
+fn developer(m: &Message) -> bool
+    ensures { result ≡ specs.is_developer (specs.message m.now) }
+{
+    match m.speaker {
+        Speaker::Developer => true,
+        Speaker::Tool | Speaker::System | Speaker::Assistant | Speaker::User => false,
+    }
+}
+
+#[total]
+fn lettered(name: &[u8]) -> bool
+    ensures { result ≡ specs.lettered name.now }
+{
+    let mut rest = name;
+    while !rest.is_empty() {
+        let b = rest[0];
+        if !((b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-') { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn named(name: &[u8]) -> bool
+    ensures { result ≡ specs.named name.now }
+{
+    !name.is_empty() && name.len() <= 64 && lettered(name)
+}
+
+#[total]
+fn all_named(calls: &[Call]) -> bool
+    ensures { result ≡ specs.all_named (specs.calls_of calls.now) }
+{
+    let mut rest = calls;
+    while !rest.is_empty() {
+        if !named(rest[0].name.as_bytes()) { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn fine(m: &Message) -> bool
+    ensures { result ≡ specs.fine (specs.message m.now) }
+{
+    !developer(m) && all_named(&m.calls)
+}
+
+#[total]
+pub fn allowed(messages: &[Message]) -> bool
+    ensures { result ≡ specs.allowed false (specs.messages messages.now) }
+{
+    let mut owed = false;
+    let mut rest = messages;
+    while !rest.is_empty() {
+        let m = &rest[0];
+        if !fine(m) { return false; }
+        owed = user(m) || tool(m);
+        rest = &rest[1..];
+    }
+    owed
+}
+
+#[total]
+pub fn questions(messages: &[Message]) -> usize
+    ensures { result ≡ specs.questions (specs.messages messages.now) }
+{
+    let mut n = 0usize;
+    let mut rest = messages;
+    while !rest.is_empty() {
+        if user(&rest[0]) { n += 1; }
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
+fn find(text: &[u8], word: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.find text.now word.now }
+    ensures size { elim result [ Some i ↦ i ≤ length text.now | None ↦ ⊤ ] }
+{
+    let mut n = 0usize;
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest.starts_with(word) { return Some(n); }
+        n += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+pub fn front_off(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.front_off text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest[0] != b'\n' { return rest; }
+        rest = &rest[1..];
+    }
+    rest
+}
+
+#[total]
+pub fn back_off(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.back_off text.now }
+{
+    let mut n = text.len();
+    while n > 0 {
+        if text[n - 1] != b'\n' { return &text[..n]; }
+        n -= 1;
+    }
+    &text[..0]
+}
+
+#[total]
+fn beyond(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ drop n text.now }
+{
+    if n < text.len() { &text[n..] } else { &[] }
+}
+
+#[total]
+fn after_last<'a>(most: usize, text: &'a [u8], word: &[u8]) -> &'a [u8]
+    ensures { result.now ≡ specs.after_last most word.now text.now }
+{
+    let mut fuel = most;
+    let mut rest = text;
+    while fuel > 0 {
+        fuel -= 1;
+        let Some(i) = find(rest, word) else { return rest; };
+        rest = beyond(rest, i + word.len());
+    }
+    rest
+}
+
+#[total]
+pub fn reasoning(m: &Message) -> &[u8]
+    ensures { result.now ≡ specs.reasoning (specs.message m.now) }
+{
+    if let Some(thoughts) = &m.reasoning { return thoughts.as_bytes(); }
+    let text = m.text.as_bytes();
+    match find(text, b"</think>") {
+        None => &[],
+        Some(i) => front_off(after_last(text.len(), back_off(upto(text, i)), b"<think>")),
+    }
+}
+
+#[total]
+fn upto(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ take n text.now }
+{
+    if n < text.len() { &text[..n] } else { text }
+}
+
+#[total]
+pub fn answer(m: &Message) -> &[u8]
+    ensures { result.now ≡ specs.answer (specs.message m.now) }
+{
+    let text = m.text.as_bytes();
+    if m.reasoning.is_some() { return text; }
+    match find(text, b"</think>") {
+        None => text,
+        Some(_) => front_off(after_last(text.len(), text, b"</think>")),
+    }
+}

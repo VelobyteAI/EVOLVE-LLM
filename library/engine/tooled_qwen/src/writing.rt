@@ -1,0 +1,226 @@
+use crate::Marks;
+use crate::reading::{answer, back_off, front_off, questions, reasoning, system, tool, user};
+use spelling::Part;
+use tooled::{Call, Message, Speaker};
+
+#[total]
+fn given(out: &mut Vec<Part>, id: u32)
+    ensures { out.new ≡ out.old ++ [ specs.given [ id ] ] }
+{
+    let mut ids = Vec::new();
+    ids.push(id);
+    out.push(Part::Given(ids));
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn fixed(out: &mut Vec<Part>, text: &[u8])
+    ensures { out.new ≡ out.old ++ [ specs.fixed text.now ] }
+{
+    out.push(Part::Fixed(copied(text)));
+}
+
+#[total]
+fn said(out: &mut Vec<Part>, text: &[u8])
+    ensures { out.new ≡ out.old ++ [ specs.said text.now ] }
+{
+    out.push(Part::Said(copied(text)));
+}
+
+#[total]
+fn begins(marks: &Marks, out: &mut Vec<Part>, who: &[u8])
+    ensures { out.new ≡ out.old ++ specs.begins (specs.marks marks.now) who.now }
+{
+    given(out, marks.start);
+    fixed(out, who);
+}
+
+#[total]
+fn ends(marks: &Marks, out: &mut Vec<Part>)
+    ensures { out.new ≡ out.old ++ specs.ends (specs.marks marks.now) }
+{
+    given(out, marks.stop);
+    fixed(out, b"\n");
+}
+
+#[total]
+fn plain(marks: &Marks, out: &mut Vec<Part>, who: &[u8], text: &[u8])
+    ensures { out.new ≡ out.old ++ specs.plain (specs.marks marks.now) who.now text.now }
+{
+    begins(marks, out, who);
+    said(out, text);
+    ends(marks, out);
+}
+
+#[total]
+fn listed(out: &mut Vec<Part>, tools: &[Vec<u8>])
+    ensures { out.new ≡ out.old ++ specs.texts tools.now }
+{
+    let mut rest = tools;
+    while !rest.is_empty() {
+        fixed(out, b"\n");
+        said(out, &rest[0]);
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn asking(marks: &Marks, out: &mut Vec<Part>)
+    ensures { out.new ≡ out.old ++ specs.asking (specs.marks marks.now) }
+{
+    fixed(out, b"\n</tools>\n\nFor each function call, return a json object with function name and arguments within ");
+    given(out, marks.call);
+    given(out, marks.called);
+    fixed(out, b" XML tags:\n");
+    given(out, marks.call);
+    fixed(out, b"\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n");
+    given(out, marks.called);
+    ends(marks, out);
+}
+
+#[total]
+fn head(marks: &Marks, out: &mut Vec<Part>, tools: &[Vec<u8>], messages: &[Message])
+    ensures { out.new ≡ out.old ++ specs.head (specs.marks marks.now) tools.now (specs.messages messages.now) }
+{
+    if tools.is_empty() {
+        if !messages.is_empty() && system(&messages[0]) { plain(marks, out, b"system\n", messages[0].text.as_bytes()); }
+        return;
+    }
+    begins(marks, out, b"system\n");
+    if !messages.is_empty() && system(&messages[0]) {
+        said(out, messages[0].text.as_bytes());
+        fixed(out, b"\n\n");
+    }
+    fixed(out, b"# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>");
+    listed(out, tools);
+    asking(marks, out);
+}
+
+#[total]
+fn one_call(marks: &Marks, out: &mut Vec<Part>, call: &Call)
+    ensures { out.new ≡ out.old ++ specs.one_call (specs.marks marks.now) (specs.call call.now) }
+{
+    given(out, marks.call);
+    fixed(out, b"\n{\"name\": \"");
+    said(out, call.name.as_bytes());
+    fixed(out, b"\", \"arguments\": ");
+    said(out, call.arguments.as_bytes());
+    fixed(out, b"}\n");
+    given(out, marks.called);
+}
+
+#[total]
+fn calls(marks: &Marks, out: &mut Vec<Part>, parted: bool, all: &[Call])
+    ensures { out.new ≡ out.old ++ specs.calls (specs.marks marks.now) parted (specs.calls_of all.now) }
+{
+    let mut gap = parted;
+    let mut rest = all;
+    while !rest.is_empty() {
+        if gap { fixed(out, b"\n"); }
+        one_call(marks, out, &rest[0]);
+        gap = true;
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn thinking(marks: &Marks, out: &mut Vec<Part>, thoughts: &[u8], rest: &[u8])
+    ensures { out.new ≡ out.old ++ specs.thinking (specs.marks marks.now) thoughts.now rest.now }
+{
+    given(out, marks.think);
+    fixed(out, b"\n");
+    said(out, front_off(back_off(thoughts)));
+    fixed(out, b"\n");
+    given(out, marks.thought);
+    fixed(out, b"\n\n");
+    said(out, front_off(rest));
+}
+
+#[total]
+fn reply(marks: &Marks, out: &mut Vec<Part>, fresh: bool, last: bool, m: &Message)
+    ensures { out.new ≡ out.old ++ specs.reply (specs.marks marks.now) fresh last (specs.message m.now) }
+{
+    let thoughts = reasoning(m);
+    let text = answer(m);
+    begins(marks, out, b"assistant\n");
+    if fresh && (last || !thoughts.is_empty()) { thinking(marks, out, thoughts, text); } else { said(out, text); }
+    calls(marks, out, !text.is_empty(), &m.calls);
+    ends(marks, out);
+}
+
+#[total]
+fn result(marks: &Marks, out: &mut Vec<Part>, follows: bool, goes_on: bool, text: &[u8])
+    ensures { out.new ≡ out.old ++ specs.result (specs.marks marks.now) follows goes_on text.now }
+{
+    if !follows { begins(marks, out, b"user"); }
+    fixed(out, b"\n");
+    given(out, marks.reply);
+    fixed(out, b"\n");
+    said(out, text);
+    fixed(out, b"\n");
+    given(out, marks.replied);
+    if !goes_on { ends(marks, out); }
+}
+
+#[total]
+fn next_tool(later: &[Message]) -> bool
+    ensures { result ≡ specs.next_tool (specs.messages later.now) }
+{
+    !later.is_empty() && tool(&later[0])
+}
+
+#[total]
+fn turn(marks: &Marks, out: &mut Vec<Part>, first: bool, follows: bool, fresh: bool, m: &Message, later: &[Message])
+    ensures { out.new ≡ out.old ++ specs.turn (specs.marks marks.now) first follows fresh (specs.message m.now) (specs.messages later.now) }
+{
+    match m.speaker {
+        Speaker::System => if !first { plain(marks, out, b"system\n", m.text.as_bytes()); },
+        Speaker::Developer => {}
+        Speaker::User => plain(marks, out, b"user\n", m.text.as_bytes()),
+        Speaker::Assistant => reply(marks, out, fresh, later.is_empty(), m),
+        Speaker::Tool => result(marks, out, follows, next_tool(later), m.text.as_bytes()),
+    }
+}
+
+#[total]
+fn turns(marks: &Marks, out: &mut Vec<Part>, messages: &[Message])
+    ensures { out.new ≡ out.old ++ specs.turns (specs.marks marks.now) true false false (specs.messages messages.now) }
+{
+    let mut left = questions(messages);
+    let mut first = true;
+    let mut follows = false;
+    let mut asked = false;
+    let mut rest = messages;
+    while !rest.is_empty() {
+        let m = &rest[0];
+        let later = &rest[1..];
+        let asks = user(m);
+        if asks { left = left.saturating_sub(1); }
+        turn(marks, out, first, follows, asked && left == 0, m, later);
+        first = false;
+        follows = tool(m);
+        asked = asks || asked;
+        rest = later;
+    }
+}
+
+#[total]
+pub fn parts(marks: &Marks, closing: &[u32], tools: &[Vec<u8>], messages: &[Message]) -> Vec<Part>
+    ensures { result ≡ specs.parts (specs.marks marks.now) closing.now tools.now (specs.messages messages.now) }
+{
+    let mut out = Vec::new();
+    head(marks, &mut out, tools, messages);
+    turns(marks, &mut out, messages);
+    let mut last = Vec::new();
+    last.extend_from_copies(closing);
+    out.push(Part::Given(last));
+    out
+}
