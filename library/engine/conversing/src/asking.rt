@@ -1,0 +1,159 @@
+use crate::{Menu, Setting};
+use crate::wishing::{copied, ignored, next, others};
+use json::text;
+use ordinary::{Book, Piece, pieces, quotes};
+
+#[derive(Drop)]
+pub struct Wish {
+    pub stops: Vec<Vec<u8>>,
+    pub reasoning: bool,
+}
+
+#[total]
+fn blank() -> Wish
+    ensures { result ≡ specs.blank }
+{
+    Wish { stops: Vec::new(), reasoning: true }
+}
+
+#[total]
+fn stop_text(v: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.stop_text v.now }
+{
+    let found = text(v)?;
+    let size = found.as_bytes().len();
+    if size >= 1 && size <= 64 { Some(copied(found.as_bytes())) } else { None }
+}
+
+#[total]
+fn stop_texts(all: Vec<Piece>) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.stop_texts [] all }
+{
+    let mut out = Vec::new();
+    for piece in all {
+        out.push(stop_text(&piece.value)?);
+    }
+    Some(out)
+}
+
+#[total]
+fn stops_in(v: &[u8]) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.stops_in v.now }
+{
+    if v == b"null" { return Some(Vec::new()); }
+    if quotes(v) {
+        let one = stop_text(v)?;
+        let mut out = Vec::new();
+        out.push(one);
+        return Some(out);
+    }
+    let all = pieces(false, v)?;
+    if all.len() > 32 { return None; }
+    stop_texts(all)
+}
+
+#[total]
+fn truth_in(v: &[u8]) -> Option<bool>
+    ensures { result ≡ specs.truth_in v.now }
+{
+    if v == b"null" || v == b"true" { return Some(true); }
+    if v == b"false" { Some(false) } else { None }
+}
+
+#[total]
+fn thinks_not(v: &[u8]) -> bool
+    ensures { result ≡ specs.thinks_not v.now }
+{
+    if v == b"null" { return true; }
+    let Some(all) = pieces(true, v) else { return false; };
+    if all.is_empty() { return true; }
+    all.len() == 1 && all[0].name.as_slice() == b"\"enable_thinking\"" && all[0].value.as_slice() == b"false"
+}
+
+#[total]
+fn stops_asked(all: &[Piece]) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.stops_asked (specs.given (specs.bytes "\"stop\"") all.now) }
+{
+    match next(b"\"stop\"", all) {
+        None => Some(Vec::new()),
+        Some((v, rest)) => if next(b"\"stop\"", rest).is_some() { None } else { stops_in(v) },
+    }
+}
+
+#[total]
+fn truth_asked(all: &[Piece]) -> Option<bool>
+    ensures { result ≡ specs.truth_asked (specs.given (specs.bytes "\"include_reasoning\"") all.now) }
+{
+    match next(b"\"include_reasoning\"", all) {
+        None => Some(true),
+        Some((v, rest)) => if next(b"\"include_reasoning\"", rest).is_some() { None } else { truth_in(v) },
+    }
+}
+
+#[total]
+fn thinking_asked(all: &[Piece]) -> bool
+    ensures { result ≡ specs.thinking_asked (specs.given (specs.bytes "\"chat_template_kwargs\"") all.now) }
+{
+    match next(b"\"chat_template_kwargs\"", all) {
+        None => true,
+        Some((v, rest)) => if next(b"\"chat_template_kwargs\"", rest).is_some() { false } else { thinks_not(v) },
+    }
+}
+
+#[total]
+pub fn unserved(settings: &[Setting], all: &[Piece]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.unserved settings.now all.now }
+{
+    if let Some(name) = ignored(settings, all) { return Some(name); }
+    if stops_asked(all).is_none() { return Some(copied(b"\"stop\"")); }
+    if truth_asked(all).is_none() { return Some(copied(b"\"include_reasoning\"")); }
+    if thinking_asked(all) { None } else { Some(copied(b"\"chat_template_kwargs\"")) }
+}
+
+#[total]
+fn our_own(name: &[u8]) -> bool
+    ensures { result ≡ specs.our_own name.now }
+{
+    name == b"\"stop\"" || name == b"\"include_reasoning\"" || name == b"\"chat_template_kwargs\""
+}
+
+#[total]
+pub fn remaining(all: Vec<Piece>) -> Vec<Piece>
+    ensures { result ≡ specs.remaining all }
+{
+    let mut out = Vec::new();
+    for piece in all {
+        if !our_own(&piece.name) { out.push(piece); }
+    }
+    out
+}
+
+#[total]
+fn wish_in(all: &[Piece]) -> Wish
+    ensures { result ≡ specs.wish_in all.now }
+{
+    let Some(stops) = stops_asked(all) else { return blank(); };
+    let Some(reasoning) = truth_asked(all) else { return blank(); };
+    Wish { stops, reasoning }
+}
+
+#[total]
+fn wish_opened(menu: &Menu, body: &[u8]) -> Wish
+    ensures { result ≡ specs.wish_opened menu.now (specs.pieces true body.now) }
+{
+    match pieces(true, body) {
+        None => blank(),
+        Some(all) => wish_in(&others(&menu.settings, all)),
+    }
+}
+
+#[total]
+pub fn wish_of(menu: &Menu, book: &Book, raw: &[u8]) -> Wish
+    ensures { result ≡ specs.wish_of menu.now book.now raw.now }
+{
+    if raw.starts_with(b"GET ") { return blank(); }
+    match ordinary::framed(book.request, raw) {
+        None => blank(),
+        Some(body) => wish_opened(menu, body),
+    }
+}

@@ -1,0 +1,120 @@
+from Rattle.conversing.specs.Wishes use given, ignored, others
+from Rattle.conversing.types use Menu, Setting, asking-Wish as Wish
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Open use pending
+from Rattle.json.specs.Message use equal
+from Rattle.json.specs.Whole use whole_text
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use any, quotes
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book
+from Rattle.strings.specs.Decode use Bytes
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub fitting : Option Bytes → Option Bytes
+fitting none = none
+fitting (some text) = cond (leb 1 (length text) && leb (length text) 64) (some text) none
+
+abbrev pub stop_text : Bytes → Option Bytes
+stop_text v = fitting (whole_text v)
+
+abbrev pub joined_by : List Bytes → Option Bytes → Option (List Bytes)
+joined_by out none = none
+joined_by out (some text) = some (out ++ [ text ])
+
+abbrev pub stop_texts : List Bytes → List Piece → Option (List Bytes)
+stop_texts out [] = some out
+stop_texts out (p ∷ ps) = elim (joined_by out (stop_text p.value)) [ | none ↦ none | some more ↦ stop_texts more ps ]
+
+abbrev pub stop_list : Option (List Piece) → Option (List Bytes)
+stop_list none = none
+stop_list (some all) = cond (leb (length all) 32) (stop_texts [] all) none
+
+abbrev pub stops_in : Bytes → Option (List Bytes)
+stops_in v = cond (equal v (bytes "null")) (some []) (cond (quotes v) (joined_by [] (stop_text v)) (stop_list (pieces false v)))
+
+abbrev pub truth_in : Bytes → Option Bool
+truth_in v = cond (equal v (bytes "null") || equal v (bytes "true")) (some true) (cond (equal v (bytes "false")) (some false) none)
+
+abbrev pub unthinking : Option (List Piece) → Bool
+unthinking none = false
+unthinking (some []) = true
+unthinking (some (p ∷ [])) = equal p.name (bytes "\"enable_thinking\"") && equal p.value (bytes "false")
+unthinking (some (_ ∷ (_ ∷ _))) = false
+
+abbrev pub thinks_not : Bytes → Bool
+thinks_not v = equal v (bytes "null") || unthinking (pieces true v)
+
+abbrev pub stops_asked : List Bytes → Option (List Bytes)
+stops_asked [] = some []
+stops_asked (v ∷ []) = stops_in v
+stops_asked (_ ∷ (_ ∷ _)) = none
+
+abbrev pub truth_asked : List Bytes → Option Bool
+truth_asked [] = some true
+truth_asked (v ∷ []) = truth_in v
+truth_asked (_ ∷ (_ ∷ _)) = none
+
+abbrev pub thinking_asked : List Bytes → Bool
+thinking_asked [] = true
+thinking_asked (v ∷ []) = thinks_not v
+thinking_asked (_ ∷ (_ ∷ _)) = false
+
+abbrev pub stop_name : Bytes
+stop_name = bytes "\"stop\""
+
+abbrev pub reasoning_name : Bytes
+reasoning_name = bytes "\"include_reasoning\""
+
+abbrev pub template_name : Bytes
+template_name = bytes "\"chat_template_kwargs\""
+
+abbrev pub blank : Wish
+blank = record { stops = []; reasoning = true }
+
+abbrev pub made : Option (List Bytes) → Option Bool → Wish
+made none _ = blank
+made (some _) none = blank
+made (some stops) (some reasoning) = record { stops = stops; reasoning = reasoning }
+
+abbrev pub wish_in : List Piece → Wish
+wish_in rest = made (stops_asked (given stop_name rest)) (truth_asked (given reasoning_name rest))
+
+abbrev pub missing_of : {A : Type 0} → Option A → Bytes → Option Bytes → Option Bytes
+missing_of none name later = some name
+missing_of (some _) name later = later
+
+abbrev pub unmeant : List Piece → Option Bytes
+unmeant rest = missing_of (stops_asked (given stop_name rest)) stop_name (missing_of (truth_asked (given reasoning_name rest)) reasoning_name
+    (cond (thinking_asked (given template_name rest)) none (some template_name)))
+
+abbrev pub or_else : Option Bytes → Option Bytes → Option Bytes
+or_else (some name) _ = some name
+or_else none later = later
+
+abbrev pub unserved : List Setting → List Piece → Option Bytes
+unserved settings rest = or_else (ignored settings rest) (unmeant rest)
+
+abbrev pub our_own : Bytes → Bool
+our_own name = any name [ stop_name, reasoning_name, template_name ]
+
+abbrev pub remaining : List Piece → List Piece
+remaining [] = []
+remaining (p ∷ ps) = cond (our_own p.name) (remaining ps) (p ∷ remaining ps)
+
+mod _ (menu : Menu) where
+  abbrev pub wish_opened : Option (List Piece) → Wish
+  wish_opened none = blank
+  wish_opened (some all) = wish_in (others menu.settings all)
+
+  abbrev pub wish_framed : Option Bytes → Wish
+  wish_framed none = blank
+  wish_framed (some body) = wish_opened (pieces true body)
+
+  abbrev pub wish_of : Book → Bytes → Wish
+  wish_of book raw = cond (starts_with eqb raw (bytes "GET ")) blank (cond (pending book.request raw) blank (wish_framed (frame book.request raw)))
