@@ -9,13 +9,11 @@ def open(config, limits, budget):
         state.update([(target, state[source][:keep]) for source, target, keep in moves])
         results = []
         for name, past, new, want in rows:
-            if past != state.get(name, [])[: len(past)]:
-                results.append(None)
-                continue
+            wrong = past != state.get(name, [])[: len(past)]
             text = state[name] = past + ([last[name]] if new == [-1] else new)
             chosen = [hash(tuple(text[: end + 1])) % limits[2] for end in range(len(text) - want, len(text))]
             last[name] = chosen[0 if config.get("stale") else -1] if want else None
-            results.append(None if fail and any(token % fail == 0 for token in chosen) else chosen)
+            results.append(None if wrong or (fail and any(token % fail == 0 for token in chosen)) else chosen)
         return results
 
     def forward(mode, moves, rows):
