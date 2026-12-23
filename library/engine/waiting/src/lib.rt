@@ -1,6 +1,14 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use packing::{Channel, pack, unpack};
+use serving::Handle;
+use spread::Ask;
+
+pub type Port = Either<Handle, Channel>;
+
 #[derive(Drop)]
 pub struct Waiting {
     pub notes: Vec<u64>,
@@ -9,9 +17,477 @@ pub struct Waiting {
     pub allowance: u64,
 }
 
+pub trait Order<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Order };
+
+    fn next(&mut self, waiting: &[Waiting], free: u64) -> Option<u64>
+        ensures state { meaning self.new ≡ specs.advance (meaning self.old) waiting.now free }
+        ensures answer { result ≡ specs.answer (meaning self.old) waiting.now free };
+}
+
 #[derive(Drop)]
 pub struct House {
     pub seats: Vec<u64>,
     pub ahead: u64,
     pub every: u64,
+}
+
+#[derive(Drop)]
+struct Hall<C, O> {
+    house: House,
+    back: C,
+    order: O,
+    gates: Vec<bool>,
+    asks: Vec<Ask>,
+    pend: Vec<Ask>,
+    passed: u64,
+    now: u64,
+    came: Vec<u64>,
+}
+
+#[total]
+fn plus(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.plus a b }
+{
+    if b <= 18446744073709551615 - a { a + b } else { 18446744073709551615 }
+}
+
+#[total]
+fn copied(words: &[u64]) -> Vec<u64>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn lit_any(gates: &[bool]) -> bool
+    ensures { result ≡ specs.any_lit gates.now }
+{
+    let mut rest = gates;
+    while !rest.is_empty() {
+        if rest[0] { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn darken(gates: &mut Vec<bool>, port: usize)
+    ensures { gates.new ≡ specs.darken gates.old port }
+{
+    if port < gates.len() { gates[port] = false; }
+}
+
+#[total]
+fn noted(words: &[u64], asks: Vec<Ask>) -> Vec<Ask>
+    ensures { result ≡ specs.noted words.now asks }
+{
+    if words.is_empty() { return asks; }
+    let owner = words[0];
+    let more = &words[1..];
+    let count = more.len() as u64;
+    let mut out = Vec::new();
+    for ask in asks {
+        if ask.owner == owner {
+            if count > 0 && count < ask.left {
+                let Ask { owner, side, left, given, words: mut text } = ask;
+                text.extend_from_slice(more);
+                out.push(Ask { owner, side, left: left - count, given: plus(given, count), words: text });
+            }
+        } else {
+            out.push(ask);
+        }
+    }
+    out
+}
+
+#[total]
+fn tallied(on: bool, acts: &[Act<Port>], asks: Vec<Ask>) -> Vec<Ask>
+    ensures { result ≡ specs.tallied on acts.now asks }
+{
+    if !on { return asks; }
+    let mut asks = asks;
+    let mut rest = acts;
+    while !rest.is_empty() {
+        if let Act::Say(Either::Right(_), message) = &rest[0] {
+            asks = noted(&unpack(message), asks);
+        }
+        rest = &rest[1..];
+    }
+    asks
+}
+
+#[total]
+fn without(owner: u64, asks: Vec<Ask>) -> Vec<Ask>
+    ensures { result ≡ specs.without owner asks }
+{
+    let mut out = Vec::new();
+    for ask in asks {
+        if ask.owner != owner { out.push(ask); }
+    }
+    out
+}
+
+#[total]
+fn whose(owner: u64, asks: &[Ask]) -> Option<usize>
+    ensures { result ≡ specs.whose owner asks.now }
+{
+    let mut rest = asks;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return Some(rest[0].side); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn letter(ask: &Ask) -> Vec<u8>
+    ensures { result ≡ specs.letter ask.now }
+{
+    let mut words = Vec::new();
+    words.push(ask.owner);
+    words.push(ask.left);
+    words.extend_from_slice(&ask.words);
+    pack(&words)
+}
+
+#[total]
+fn shown(on: bool, acts: Vec<Act<Port>>) -> Vec<Act<Port>>
+    ensures { result ≡ specs.shown specs.lone 0 on acts }
+{
+    let mut out = Vec::new();
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(port), message) => out.push(Act::Say(Either::Left(port), message)),
+            Act::Finish(Either::Left(port)) => out.push(Act::Finish(Either::Left(port))),
+            Act::Say(Either::Right(channel), message) => if on { out.push(Act::Say(Either::Right(channel), message)); },
+            Act::Finish(Either::Right(_)) => {}
+        }
+    }
+    out
+}
+
+#[total]
+fn front_of(words: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.front_of words.now }
+{
+    if words.is_empty() { return words; }
+    let rest = &words[1..];
+    if words[0] < rest.len() as u64 { &rest[..words[0] as usize] } else { rest }
+}
+
+#[total]
+fn back_of(words: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.back_of words.now }
+{
+    if words.is_empty() { return words; }
+    let rest = &words[1..];
+    if words[0] < rest.len() as u64 { &rest[words[0] as usize..] } else { &rest[rest.len()..] }
+}
+
+#[total]
+fn since(now: u64, came: u64) -> u64
+    ensures { result ≡ specs.since now came }
+{
+    if came == 0 || now < came { 0 } else { now - came }
+}
+
+#[total]
+fn seen_as(now: u64, ask: &Ask, came: u64) -> Waiting
+    ensures { result ≡ specs.seen_as now ask.now came }
+{
+    let raw = &ask.words[..];
+    let waited = since(now, came);
+    if !raw.is_empty() && raw[0] == 4294967295 {
+        let rest = back_of(&raw[1..]);
+        Waiting { notes: copied(front_of(rest)), waited, length: back_of(rest).len() as u64, allowance: ask.left }
+    } else {
+        Waiting { notes: Vec::new(), waited, length: raw.len() as u64, allowance: ask.left }
+    }
+}
+
+#[total]
+fn all_seen(now: u64, pend: &[Ask], came: &[u64]) -> Vec<Waiting>
+    ensures { result ≡ specs.all_seen now pend.now came.now }
+{
+    let mut out = Vec::new();
+    let mut rest = pend;
+    let mut times = came;
+    while !rest.is_empty() {
+        if times.is_empty() { return out; }
+        out.push(seen_as(now, &rest[0], times[0]));
+        rest = &rest[1..];
+        times = &times[1..];
+    }
+    out
+}
+
+#[total]
+fn left_times(owner: u64, pend: &[Ask], came: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.left_times owner pend.now came.now }
+{
+    let mut out = Vec::new();
+    let mut rest = pend;
+    let mut times = came;
+    while !rest.is_empty() {
+        if times.is_empty() { return out; }
+        if rest[0].owner != owner { out.push(times[0]); }
+        rest = &rest[1..];
+        times = &times[1..];
+    }
+    out
+}
+
+#[total]
+fn stamped(time: u64, came: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.stamped time came.now }
+{
+    let mut out = Vec::new();
+    let mut rest = came;
+    while !rest.is_empty() {
+        out.push(if rest[0] == 0 { time } else { rest[0] });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn seats_lit(gates: &[bool], seats: &[u64]) -> u64
+    ensures { result ≡ specs.seats_lit 0 gates.now seats.now }
+{
+    let mut total = 0;
+    let mut rest = gates;
+    let mut sizes = seats;
+    while !rest.is_empty() {
+        if sizes.is_empty() { return total; }
+        if rest[0] { total = plus(total, sizes[0]); }
+        rest = &rest[1..];
+        sizes = &sizes[1..];
+    }
+    total
+}
+
+#[total]
+fn most(house: &House, gates: &[bool]) -> u64
+    ensures { result ≡ specs.most house.now gates.now }
+{
+    let limit = plus(seats_lit(gates, &house.seats), house.ahead);
+    if limit == 0 { 1 } else { limit }
+}
+
+#[total]
+fn choice(every: u64, bare: bool, count: u64, passed: u64, wish: Option<u64>) -> Option<u64>
+    ensures { result ≡ specs.chosen_place every bare count passed wish }
+    ensures near { elim result [ Some k ↦ (0 < count → k < count) × (0 < k → passed < every) | None ↦ ⊤ ] }
+{
+    if every <= passed { return Some(0); }
+    match wish {
+        None => if bare { Some(0) } else { None },
+        Some(index) => Some(if index < count { index } else { 0 }),
+    }
+}
+
+#[total]
+fn drop_time(index: usize, came: &mut Vec<u64>)
+    ensures { came.new ≡ specs.drop_at index came.old }
+{
+    if index < came.len() { came.remove(index); }
+}
+
+#[total]
+fn visit<level l, C: Component<l, Port>, O: Order<l>>(hall: &mut Hall<C, O>, event: Event<Port>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { hall.new.house ≡ hall.old.house }
+    ensures goes { (specs.rooms (C-Component.meaning hall.new.back) (O-Order.meaning hall.new.order) hall.new.gates hall.new.asks hall.new.pend hall.new.passed hall.new.now hall.new.came, result) ≡
+        specs.visits hall.old.house event (specs.rooms (C-Component.meaning hall.old.back) (O-Order.meaning hall.old.order) hall.old.gates hall.old.asks hall.old.pend hall.old.passed hall.old.now hall.old.came) }
+{
+    let on = lit_any(&hall.gates);
+    let acts = hall.back.step(event);
+    let asks = std::mem::take(&mut hall.asks);
+    hall.asks = tallied(on, &acts, asks);
+    shown(on, acts)
+}
+
+#[total]
+fn more<C, O>(hall: &Hall<C, O>) -> bool
+    ensures { result ≡ specs.may_more hall.now.house hall.now.gates hall.now.asks }
+{
+    lit_any(&hall.gates) && (hall.asks.len() as u64) < most(&hall.house, &hall.gates)
+}
+
+#[total]
+fn spot<level l, C: Component<l, Port>, O: Order<l>>(hall: &mut Hall<C, O>) -> Option<u64>
+where
+    l >= 1,
+    logic l
+    ensures still { hall.new.house ≡ hall.old.house }
+    ensures goes { (specs.rooms (C-Component.meaning hall.new.back) (O-Order.meaning hall.new.order) hall.new.gates hall.new.asks hall.new.pend hall.new.passed hall.new.now hall.new.came, result) ≡
+        specs.spots hall.old.house (specs.rooms (C-Component.meaning hall.old.back) (O-Order.meaning hall.old.order) hall.old.gates hall.old.asks hall.old.pend hall.old.passed hall.old.now hall.old.came) }
+    ensures near { elim result [ Some k ↦ (0 < length hall.new.pend → k < length hall.new.pend) × (0 < k → hall.new.passed < hall.new.house.every) | None ↦ ⊤ ] }
+    ensures same { (hall.new.pend ≡ hall.old.pend) × (hall.new.passed ≡ hall.old.passed) }
+{
+    let seen = all_seen(hall.now, &hall.pend, &hall.came);
+    let limit = most(&hall.house, &hall.gates);
+    let open = hall.asks.len() as u64;
+    let free = if open < limit { limit - open } else { 0 };
+    let wish = hall.order.next(&seen, free);
+    choice(hall.house.every, open == 0, hall.pend.len() as u64, hall.passed, wish)
+}
+
+#[total]
+fn send<level l, C: Component<l, Port>, O: Order<l>>(hall: &mut Hall<C, O>, index: u64) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires inside { index < length hall.old.pend }
+    requires near { 0 < index → hall.old.passed < hall.old.house.every }
+    ensures still { hall.new.house ≡ hall.old.house }
+    ensures goes { (specs.rooms (C-Component.meaning hall.new.back) (O-Order.meaning hall.new.order) hall.new.gates hall.new.asks hall.new.pend hall.new.passed hall.new.now hall.new.came, result) ≡
+        specs.sends hall.old.house index (specs.rooms (C-Component.meaning hall.old.back) (O-Order.meaning hall.old.order) hall.old.gates hall.old.asks hall.old.pend hall.old.passed hall.old.now hall.old.came) }
+{
+    let ask = hall.pend.remove(index as usize);
+    drop_time(index as usize, &mut hall.came);
+    hall.passed = if index == 0 { 0 } else { hall.passed + 1 };
+    let message = letter(&ask);
+    let Ask { owner, side: _, left, given, words } = ask;
+    hall.asks.push(Ask { owner, side: 0, left, given, words });
+    visit(hall, Event::Heard(Either::Right(()), message))
+}
+
+#[total]
+fn admit<level l, C: Component<l, Port>, O: Order<l>>(hall: &mut Hall<C, O>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { hall.new.house ≡ hall.old.house }
+    ensures goes { (specs.rooms (C-Component.meaning hall.new.back) (O-Order.meaning hall.new.order) hall.new.gates hall.new.asks hall.new.pend hall.new.passed hall.new.now hall.new.came, result) ≡
+        specs.admits hall.old.house (length hall.old.pend) (specs.rooms (C-Component.meaning hall.old.back) (O-Order.meaning hall.old.order) hall.old.gates hall.old.asks hall.old.pend hall.old.passed hall.old.now hall.old.came) }
+{
+    let mut out = Vec::new();
+    let mut fuel = hall.pend.len();
+    while fuel > 0 {
+        if hall.pend.is_empty() { return out; }
+        if !more(hall) { return out; }
+        match spot(hall) {
+            None => return out,
+            Some(index) => {
+                let mut acts = send(hall, index);
+                out.append(&mut acts);
+            }
+        }
+        fuel -= 1;
+    }
+    out
+}
+
+#[total]
+fn down<level l, C: Component<l, Port>, O: Order<l>>(hall: &mut Hall<C, O>, event: Event<Port>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { hall.new.house ≡ hall.old.house }
+    ensures goes { (specs.rooms (C-Component.meaning hall.new.back) (O-Order.meaning hall.new.order) hall.new.gates hall.new.asks hall.new.pend hall.new.passed hall.new.now hall.new.came, result) ≡
+        specs.downs hall.old.house event (specs.rooms (C-Component.meaning hall.old.back) (O-Order.meaning hall.old.order) hall.old.gates hall.old.asks hall.old.pend hall.old.passed hall.old.now hall.old.came) }
+{
+    hall.asks = Vec::new();
+    let mut out = visit(hall, event);
+    hall.asks = Vec::new();
+    hall.pend = Vec::new();
+    hall.passed = 0;
+    out.push(Act::Finish(Either::Right(())));
+    out
+}
+
+#[total]
+fn hear<level l, C: Component<l, Port>, O: Order<l>>(hall: &mut Hall<C, O>, message: Vec<u8>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { hall.new.house ≡ hall.old.house }
+    ensures goes { (specs.rooms (C-Component.meaning hall.new.back) (O-Order.meaning hall.new.order) hall.new.gates hall.new.asks hall.new.pend hall.new.passed hall.new.now hall.new.came, result) ≡
+        specs.hears hall.old.house message (specs.rooms (C-Component.meaning hall.old.back) (O-Order.meaning hall.old.order) hall.old.gates hall.old.asks hall.old.pend hall.old.passed hall.old.now hall.old.came) }
+{
+    let words = unpack(&message);
+    if words.is_empty() { return Vec::new(); }
+    let owner = words[0];
+    if words.len() == 1 {
+        let inside = whose(owner, &hall.asks);
+        hall.came = left_times(owner, &hall.pend, &hall.came);
+        let pend = std::mem::take(&mut hall.pend);
+        hall.pend = without(owner, pend);
+        let asks = std::mem::take(&mut hall.asks);
+        hall.asks = without(owner, asks);
+        return match inside {
+            None => Vec::new(),
+            Some(_) => visit(hall, Event::Heard(Either::Right(()), message)),
+        };
+    }
+    if !lit_any(&hall.gates) { return Vec::new(); }
+    hall.pend.push(Ask { owner, side: 0, left: words[1], given: 0, words: copied(&words[2..]) });
+    hall.came.push(0);
+    Vec::new()
+}
+
+#[total]
+fn enter<level l, C: Component<l, Port>, O: Order<l>>(hall: &mut Hall<C, O>, event: Event<Port>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { hall.new.house ≡ hall.old.house }
+    ensures goes { (specs.rooms (C-Component.meaning hall.new.back) (O-Order.meaning hall.new.order) hall.new.gates hall.new.asks hall.new.pend hall.new.passed hall.new.now hall.new.came, result) ≡
+        specs.enters hall.old.house event (specs.rooms (C-Component.meaning hall.old.back) (O-Order.meaning hall.old.order) hall.old.gates hall.old.asks hall.old.pend hall.old.passed hall.old.now hall.old.came) }
+{
+    match event {
+        Event::Heard(Either::Left(port), message) => visit(hall, Event::Heard(Either::Left(port), message)),
+        Event::Heard(Either::Right(_), message) => hear(hall, message),
+        Event::Ended(Either::Left(port)) => {
+            darken(&mut hall.gates, port as usize);
+            if lit_any(&hall.gates) { visit(hall, Event::Ended(Either::Left(port))) } else { down(hall, Event::Ended(Either::Left(port))) }
+        }
+        Event::Ended(Either::Right(_)) => Vec::new(),
+        Event::Idle(time) => {
+            hall.now = time;
+            hall.came = stamped(time, &hall.came);
+            visit(hall, Event::Idle(time))
+        }
+    }
+}
+
+impl<level l, C: Component<l, Port>, O: Order<l>> Component<l, Port> for Hall<C, O>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.waiting_at it.house (specs.rooms (C-Component.meaning it.back) (O-Order.meaning it.order) it.gates it.asks it.pend it.passed it.now it.came) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        let mut acts = enter(self, event);
+        let mut more = admit(self);
+        acts.append(&mut more);
+        acts
+    }
+}
+
+#[total]
+pub fn waiting_open<level l, C: Component<l, Port> + Drop<l>, O: Order<l> + Drop<l>>(back: C, order: O, ahead: u64, every: u64, ground: Ground) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Allowed_past every }
+    ensures { result-Component.meaning result ≡ specs.waiting (C-Component.meaning back) (O-Order.meaning order) ahead every ground }
+{
+    let Ground { first, rest, .. } = ground;
+    let mut gates = Vec::new();
+    let mut seats = Vec::new();
+    gates.push(first.trusted);
+    seats.push(first.seats as u64);
+    for port in rest {
+        gates.push(port.trusted);
+        seats.push(port.seats as u64);
+    }
+    Hall { house: House { seats, ahead, every }, back, order, gates, asks: Vec::new(), pend: Vec::new(), passed: 0, now: 0, came: Vec::new() }
 }
