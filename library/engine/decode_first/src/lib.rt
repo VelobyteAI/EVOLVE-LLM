@@ -1,0 +1,276 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesce_skip::{Held, Track, apply_slots_flight, flight_shares, land_flight};
+use coalesced::{Leg, Port, Question, best, lesser, make_used, push_entry, sensible};
+use component::{Act, Component, Either, Event};
+use packing::{Limits, pack_four, unpack, unpack_four};
+use priority_skip::{PrioHands, head_will_settle, pick_slot_lru, release_prio, update_ages_flight};
+use serving::Room;
+
+#[total]
+fn has_short_waiting(slots: &[Vec<u32>], waiting: &[Question], short_cut: usize) -> bool
+    requires { 0 < length slots.now }
+    ensures { result ≡ specs.has_short_of slots.now short_cut waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        let (_, shared) = best(slots, &rest[0].text);
+        let n = rest[0].text.len();
+        let keep = if n > 0 { lesser(shared, n - 1) } else { 0 };
+        let rlen = n - keep;
+        if rlen <= short_cut {
+            return true;
+        }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn is_cold_dup_flight(flight: &[Track], text: &[u32], keep: usize, min_share: usize) -> bool
+    ensures { result ≡ (specs.ltb keep min_share && specs.flight_shares flight.now text.now min_share) }
+{
+    keep < min_share && flight_shares(flight, text, min_share)
+}
+
+#[total]
+fn fits_df(
+    empty: bool,
+    words_len: usize,
+    entry_words: usize,
+    answers_len: usize,
+    entry_ans: usize,
+    had_prefill: bool,
+    is_pf: bool,
+    cold_dup: bool,
+) -> bool
+    ensures { result ≡ (empty || (specs.leb (words_len + entry_words) 1048576 && specs.leb (answers_len + entry_ans) 1048576 && specs.not (had_prefill && is_pf) && specs.not cold_dup)) }
+{
+    if empty {
+        true
+    } else {
+        words_len <= 1048576
+            && entry_words <= 1048576 - words_len
+            && answers_len <= 1048576
+            && entry_ans <= 1048576 - answers_len
+            && !(had_prefill && is_pf)
+            && !cold_dup
+    }
+}
+
+#[total]
+fn pick_batch(
+    limits: &Limits,
+    slots: &[Vec<u32>],
+    ages: &[usize],
+    most: usize,
+    defer_limit: usize,
+    short_cut: usize,
+    dup_share: usize,
+    turn: usize,
+    starve: usize,
+    waiting: Vec<Question>,
+) -> (Vec<u32>, usize, Vec<Track>, usize, usize)
+    requires { (length ages.now ≡ length slots.now) × (turn < length slots.now) × (length slots.now ≤ specs.widest) × (starve ≤ defer_limit) × specs.All_fit limits.now waiting }
+    ensures {
+        let r = specs.pick_batch_df limits.now most defer_limit short_cut dup_share slots.now ages.now turn starve waiting in
+        (result.0 ≡ specs.words_of r.0.0) × (result.1 ≡ specs.answers_wanted r.0.0) × (result.2 ≡ r.0.1) × (result.3 ≡ r.0.2) × (result.4 ≡ r.1)
+    }
+    ensures sound {
+        specs.Air_slots slots.now (specs.air_of result.2) × specs.All_fit_flight limits.now result.2 × (result.3 < length slots.now) × (result.4 ≤ defer_limit) × (result.1 < 4294967296)
+    }
+{
+    if waiting.is_empty() {
+        return (Vec::new(), 0, Vec::new(), turn, starve);
+    }
+    let (_, h_shared) = best(slots, &waiting[0].text);
+    let h_len = waiting[0].text.len();
+    let h_keep = lesser(h_shared, h_len - 1);
+    let h_rest = h_len - h_keep;
+    let has_short = has_short_waiting(slots, &waiting, short_cut);
+    let defer_head = starve < defer_limit && h_rest > short_cut && has_short;
+    let next_starve = if defer_head { starve + 1 } else { starve };
+    let mut used = make_used(slots.len());
+    let mut cur_turn = turn;
+    let mut words = Vec::new();
+    let mut words_len: usize = 0;
+    let mut answers_len: usize = 0;
+    let mut flight = Vec::new();
+    let mut has_any = false;
+    let mut had_prefill = false;
+    let mut is_first = true;
+    for q in waiting {
+        if is_first && defer_head {
+            is_first = false;
+            flight.push(Track::Kept(Held { wanted: true, question: q }));
+            continue;
+        }
+        is_first = false;
+        let (source, shared) = best(slots, &q.text);
+        let picked = pick_slot_lru(slots, ages, &used, cur_turn, source, shared, dup_share);
+        let keep = lesser(shared, q.text.len() - 1);
+        let rest_len = q.text.len() - keep;
+        let is_pf = rest_len > short_cut;
+        let draw = if is_pf { 0 } else { lesser(most, q.left - 1) };
+        let entry_words = 6 + rest_len;
+        let entry_ans = draw + 1;
+        let cold_dup = is_cold_dup_flight(&flight, &q.text, keep, dup_share);
+        let short_ok = !defer_head || !is_pf;
+        let fits = short_ok && fits_df(!has_any, words_len, entry_words, answers_len, entry_ans, had_prefill, is_pf, cold_dup);
+        let chosen = if fits { picked } else { None };
+        if let Some((slot, next_turn)) = chosen {
+            used[slot] = true;
+            cur_turn = next_turn;
+            push_entry(&mut words, slot, source, keep, draw, &q.text[keep..]);
+            words_len += entry_words;
+            answers_len += entry_ans;
+            has_any = true;
+            if is_pf {
+                had_prefill = true;
+            }
+            flight.push(Track::Air(Leg { slot, draw, wanted: true, question: q }));
+        } else {
+            flight.push(Track::Kept(Held { wanted: true, question: q }));
+        }
+    }
+    (words, answers_len, flight, cur_turn, next_starve)
+}
+
+#[total]
+fn start(limits: &Limits, h: &mut PrioHands, most: usize, defer_limit: usize, short_cut: usize, dup_share: usize) -> Vec<Act<Port>>
+    requires { specs.PrioSound limits.now defer_limit h.old × (h.old.flight ≡ []) }
+    ensures { (h.new, result) ≡ specs.start_df limits.now most defer_limit short_cut dup_share h.old }
+    ensures sound { specs.PrioSound limits.now defer_limit h.new }
+{
+    let mut acts = Vec::new();
+    if h.waiting.is_empty() { return acts; }
+    let waiting = std::mem::take(&mut h.waiting);
+    let (entry_words, answers_len, flight, next_turn, next_starve) = pick_batch(
+        limits,
+        &h.slots,
+        &h.ages,
+        most,
+        defer_limit,
+        short_cut,
+        dup_share,
+        h.turn,
+        h.starve,
+        waiting,
+    );
+    apply_slots_flight(&mut h.slots, &flight);
+    h.ages = update_ages_flight(&h.ages, &flight);
+    h.turn = next_turn;
+    h.starve = next_starve;
+    h.flight = flight;
+    if h.flight.is_empty() { return acts; }
+    let mut msg_words = Vec::new();
+    msg_words.push(0);
+    msg_words.push(0);
+    msg_words.push(answers_len as u32);
+    msg_words.extend_from_slice(&entry_words);
+    acts.push(Act::Say(Either::Left(0), pack_four(&msg_words)));
+    acts
+}
+
+#[total]
+fn take_letter(limits: &Limits, h: &mut PrioHands, most: usize, defer_limit: usize, short_cut: usize, dup_share: usize, letter: &[u64]) -> Vec<Act<Port>>
+    requires { specs.PrioSound limits.now defer_limit h.old }
+    ensures { (h.new, result) ≡ specs.take_letter_df limits.now most defer_limit short_cut dup_share letter.now h.old }
+    ensures sound { specs.PrioSound limits.now defer_limit h.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release_prio(limits, h, defer_limit, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some(text) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text, left: letter[1] as usize });
+    if h.flight.is_empty() { start(limits, h, most, defer_limit, short_cut, dup_share) } else { Vec::new() }
+}
+
+#[total]
+fn land(limits: &Limits, h: &mut PrioHands, most: usize, defer_limit: usize, short_cut: usize, dup_share: usize, message: &[u8]) -> Vec<Act<Port>>
+    requires { specs.PrioSound limits.now defer_limit h.old }
+    ensures { (h.new, result) ≡ specs.land_df limits.now most defer_limit short_cut dup_share h.old.flight (specs.voices limits.now message.now (specs.air_of h.old.flight)) h.old }
+    ensures sound { specs.PrioSound limits.now defer_limit h.new }
+{
+    if h.flight.is_empty() { return Vec::new(); }
+    let flight = std::mem::take(&mut h.flight);
+    let words = unpack_four(message);
+    let short_msg = words.len() < 2;
+    let bad_status = !short_msg && words[1] != 0;
+    let payload = if short_msg { &words[..0] } else { &words[2..] };
+    let settled_head = head_will_settle(limits, &flight, payload, short_msg, bad_status);
+    let (mut acts, mut continuing) = land_flight(limits, &mut h.slots, flight, payload, short_msg, bad_status);
+    if settled_head {
+        h.starve = 0;
+    }
+    continuing.append(&mut h.waiting);
+    h.waiting = continuing;
+    let mut next = start(limits, h, most, defer_limit, short_cut, dup_share);
+    acts.append(&mut next);
+    acts
+}
+
+#[derive(Drop)]
+struct DecodeFirst {
+    limits: Limits,
+    hands: PrioHands,
+    most: usize,
+    defer_limit: usize,
+    short_cut: usize,
+    dup_share: usize,
+    ghost sound: { specs.PrioSound limits defer_limit hands },
+}
+
+impl<level l> Component<l, Port> for DecodeFirst
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.hands_df it.limits it.most it.defer_limit it.short_cut it.dup_share 0) it.hands };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &mut self.hands, self.most, self.defer_limit, self.short_cut, self.dup_share, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, &mut self.hands, self.most, self.defer_limit, self.short_cut, self.dup_share, &message),
+            Event::Ended(Either::Left(0)) => {
+                self.hands.flight = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+pub fn decode_first_open<level l>(room: Room, defer_limit: u64, short_cut: u64, dup_share: u64) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usable room × specs.DeferLimit defer_limit × specs.ShortCut short_cut × specs.DupShare dup_share }
+    ensures { result-Component.meaning result ≡ specs.decode_first room defer_limit short_cut dup_share }
+{
+    let Room { limits, seats, draws: most } = room;
+    let mut slots = Vec::new();
+    let mut ages = Vec::new();
+    while slots.len() < seats {
+        slots.push(Vec::new());
+        ages.push(0);
+    }
+    DecodeFirst {
+        limits,
+        hands: PrioHands { slots, ages, turn: 0, flight: Vec::new(), waiting: Vec::new(), starve: 0, gone: false },
+        most,
+        defer_limit: defer_limit as usize,
+        short_cut: short_cut as usize,
+        dup_share: dup_share as usize,
+    }
+}
