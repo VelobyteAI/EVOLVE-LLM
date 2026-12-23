@@ -1,0 +1,328 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, Adviser, best_row};
+use coalesced::{Question, common, lesser, make_used};
+
+#[total]
+fn cap_val(v: usize) -> usize
+    ensures { result ≡ specs.cap_val v }
+{
+    if v < 1048576 { v } else { 1048576 }
+}
+
+#[total]
+fn bump_cap(v: usize) -> usize
+    ensures { result ≡ specs.bump_cap v }
+{
+    if v < 1048576 { v + 1 } else { 1048576 }
+}
+
+#[total]
+fn align_idle(idle: &[usize], n: usize) -> Vec<usize>
+    ensures { result ≡ specs.align_idle_from idle.now 0 n }
+    ensures len { length result ≡ n }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let v = if i < idle.len() { bump_cap(idle[i]) } else { 0 };
+        out.push(v);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn align_uses(uses: &[usize], n: usize) -> Vec<usize>
+    ensures { result ≡ specs.align_uses_from uses.now 0 n }
+    ensures len { length result ≡ n }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let v = if i < uses.len() { cap_val(uses[i]) } else { 0 };
+        out.push(v);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn max_wanted_slot(shares: &[Vec<usize>], slot: usize) -> usize
+    ensures { result ≡ specs.max_wanted_from shares.now slot 0 }
+{
+    let mut best: usize = 0;
+    let mut rest = shares;
+    while !rest.is_empty() {
+        let v = if slot < rest[0].len() { rest[0][slot] } else { 0 };
+        if best < v { best = v; }
+        rest = &rest[1..];
+    }
+    best
+}
+
+#[total]
+fn all_wanted(shares: &[Vec<usize>], n: usize) -> Vec<usize>
+    ensures { result ≡ specs.all_wanted_from shares.now 0 n }
+    ensures len { length result ≡ n }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(max_wanted_slot(shares, i));
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn any_finishing(qs: &[Question], finish_cut: usize) -> bool
+    ensures { result ≡ specs.any_finishing qs.now finish_cut }
+{
+    let mut rest = qs;
+    while !rest.is_empty() {
+        if rest[0].left <= finish_cut { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn has_peer(slots: &[Vec<u32>], idx: usize, dup_share: usize) -> bool
+    requires { idx < length slots.now }
+    ensures { result ≡ specs.has_peer_from slots.now idx dup_share 0 (length slots.now) }
+{
+    let mut j: usize = 0;
+    while j < slots.len() {
+        if j != idx && common(&slots[idx], &slots[j]) >= dup_share {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+#[total]
+fn evict_score(idle_s: usize, uses_s: usize, wanted_s: usize, dup_share: usize) -> usize
+    ensures { result ≡ specs.evict_score idle_s uses_s wanted_s dup_share }
+{
+    let ic = cap_val(idle_s);
+    let uc = cap_val(uses_s);
+    let unw: usize = if wanted_s < dup_share { 1048576 } else { 0 };
+    ic + unw + (1048576 - uc)
+}
+
+#[total]
+fn slot_score(
+    slots: &[Vec<u32>],
+    idle: &[usize],
+    uses: &[usize],
+    wanted: &[usize],
+    i: usize,
+    dup_share: usize,
+) -> usize
+    requires { (i < length slots.now) × (length idle.now ≡ length slots.now) × (length uses.now ≡ length slots.now) × (length wanted.now ≡ length slots.now) }
+    ensures { result ≡ specs.slot_score slots.now idle.now uses.now wanted.now i dup_share }
+{
+    if slots[i].is_empty() {
+        8388608
+    } else {
+        let base = evict_score(idle[i], uses[i], wanted[i], dup_share);
+        if has_peer(slots, i, dup_share) { 4194304 + base } else { base }
+    }
+}
+
+#[total]
+fn pick_victim(
+    slots: &[Vec<u32>],
+    used: &[bool],
+    idle: &[usize],
+    uses: &[usize],
+    wanted: &[usize],
+    source: usize,
+    shared: usize,
+    dup_share: usize,
+) -> usize
+    requires { (length used.now ≡ length slots.now) × (length idle.now ≡ length slots.now) × (length uses.now ≡ length slots.now) × (length wanted.now ≡ length slots.now) }
+    ensures { result ≡ specs.pick_victim slots.now used.now idle.now uses.now wanted.now source shared dup_share }
+{
+    if source < slots.len() && !used[source] && shared == slots[source].len() {
+        return source;
+    }
+    let mut best_slot: usize = 0;
+    let mut best_score: usize = 0;
+    let mut found = false;
+    let mut i: usize = 0;
+    while i < slots.len() {
+        if !used[i] {
+            let sc = slot_score(slots, idle, uses, wanted, i, dup_share);
+            if !found || best_score < sc {
+                best_slot = i;
+                best_score = sc;
+                found = true;
+            }
+        }
+        i += 1;
+    }
+    best_slot
+}
+
+#[total]
+fn shares_with_chosen(waiting: &[Question], chosen: &[bool], text: &[u32], dup_share: usize) -> bool
+    requires { length chosen.now ≤ length waiting.now }
+    ensures { result ≡ specs.shares_with_chosen waiting.now chosen.now text.now dup_share 0 }
+{
+    let mut j: usize = 0;
+    while j < chosen.len() {
+        if chosen[j] && common(&waiting[j].text, text) >= dup_share {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+#[total]
+fn decide_one(
+    finish_cut: usize,
+    short_cut: usize,
+    dup_share: usize,
+    waiting: &[Question],
+    shares: &[Vec<usize>],
+    chosen: &[bool],
+    urgent: bool,
+    had_prefill: bool,
+    i: usize,
+) -> (bool, bool, usize, usize, usize)
+    requires { (i < length waiting.now) × (length chosen.now ≤ length waiting.now) }
+    ensures { result ≡ specs.decide_one finish_cut short_cut dup_share waiting.now shares.now chosen.now urgent had_prefill i }
+{
+    let (source, shared) = if i < shares.len() { best_row(&shares[i]) } else { (0, 0) };
+    let tlen = waiting[i].text.len();
+    let keep = if tlen > 0 { lesser(shared, tlen - 1) } else { 0 };
+    let rest_len = tlen - keep;
+    let is_pf = short_cut < rest_len;
+    let draw: usize = if is_pf { 0 } else { 4294967295 };
+    let cold_dup = keep < dup_share && shares_with_chosen(waiting, chosen, &waiting[i].text, dup_share);
+    let preempted = urgent && finish_cut < waiting[i].left;
+    let want_go = i == 0 || (!preempted && !cold_dup && !(is_pf && had_prefill));
+    (want_go, is_pf, draw, source, shared)
+}
+
+#[total]
+fn step_one(
+    finish_cut: usize,
+    short_cut: usize,
+    dup_share: usize,
+    slots: &[Vec<u32>],
+    waiting: &[Question],
+    shares: &[Vec<usize>],
+    wanted: &[usize],
+    urgent: bool,
+    used: &mut Vec<bool>,
+    idle: &mut Vec<usize>,
+    uses: &mut Vec<usize>,
+    chosen: &mut Vec<bool>,
+    had_prefill: bool,
+    i: usize,
+) -> (Advice, bool)
+    requires {
+        (i < length waiting.now) × (length chosen.old ≤ length waiting.now) ×
+        (length used.old ≡ length slots.now) × (length idle.old ≡ length slots.now) ×
+        (length uses.old ≡ length slots.now) × (length wanted.now ≡ length slots.now)
+    }
+    ensures {
+        let r = specs.step_one finish_cut short_cut dup_share slots.now waiting.now shares.now wanted.now urgent used.old idle.old uses.old chosen.old had_prefill i in
+        (used.new ≡ r.0) × (idle.new ≡ r.1) × (uses.new ≡ r.2) × (chosen.new ≡ r.3) × (result.0 ≡ r.4) × (result.1 ≡ r.5)
+    }
+    ensures lens {
+        (length used.new ≡ length slots.now) × (length idle.new ≡ length slots.now) × (length uses.new ≡ length slots.now) × (length chosen.new ≡ length chosen.old + 1)
+    }
+{
+    let (want_go, is_pf, draw, source, shared) = decide_one(finish_cut, short_cut, dup_share, waiting, shares, chosen, urgent, had_prefill, i);
+    if want_go {
+        let seat = pick_victim(slots, used, idle, uses, wanted, source, shared, dup_share);
+        if seat < slots.len() && !used[seat] {
+            used[seat] = true;
+            idle[seat] = 0;
+            uses[seat] = bump_cap(uses[seat]);
+            let next_hp = if is_pf { true } else { had_prefill };
+            chosen.push(true);
+            return (Advice { go: true, seat, draw }, next_hp);
+        }
+    }
+    chosen.push(false);
+    (Advice { go: false, seat: 0, draw }, had_prefill)
+}
+
+#[derive(Drop)]
+struct PreemptAdviser {
+    finish_cut: usize,
+    short_cut: usize,
+    dup_share: usize,
+    idle: Vec<usize>,
+    uses: Vec<usize>,
+}
+
+impl<level l> Adviser<l> for PreemptAdviser
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.advice_at (specs.preempt_adviser it.finish_cut it.short_cut it.dup_share) (it.idle, it.uses) };
+
+    #[total]
+    fn advise(&mut self, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Advice> {
+        let n = slots.len();
+        let mut idle = align_idle(&self.idle, n);
+        let mut uses = align_uses(&self.uses, n);
+        let wanted = all_wanted(shares, n);
+        let urgent = waiting.len() > 1 && any_finishing(&waiting[1..], self.finish_cut);
+        let mut used = make_used(n);
+        let mut chosen: Vec<bool> = Vec::new();
+        let mut had_prefill = false;
+        let mut out: Vec<Advice> = Vec::new();
+        let mut i: usize = 0;
+        while i < waiting.len() {
+            let (adv, next_hp) = step_one(
+                self.finish_cut,
+                self.short_cut,
+                self.dup_share,
+                slots,
+                waiting,
+                shares,
+                &wanted,
+                urgent,
+                &mut used,
+                &mut idle,
+                &mut uses,
+                &mut chosen,
+                had_prefill,
+                i,
+            );
+            had_prefill = next_hp;
+            out.push(adv);
+            i += 1;
+        }
+        self.idle = idle;
+        self.uses = uses;
+        out
+    }
+}
+
+#[total]
+pub fn preempt_adviser_open<level l>(finish_cut: u64, short_cut: u64, dup_share: u64) -> impl Adviser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.FinishCut finish_cut × specs.ShortCut short_cut × specs.DupShare dup_share }
+    ensures { result-Adviser.meaning result ≡ specs.preempt_adviser finish_cut short_cut dup_share }
+{
+    PreemptAdviser {
+        finish_cut: finish_cut as usize,
+        short_cut: short_cut as usize,
+        dup_share: dup_share as usize,
+        idle: Vec::new(),
+        uses: Vec::new(),
+    }
+}
