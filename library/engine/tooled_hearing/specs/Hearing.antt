@@ -1,0 +1,183 @@
+from Prim.Native.Nat use ℕ
+from Rattle.conversing.specs.Hearing use Heard, allowance, bounded, refused, sized, told_by
+from Rattle.conversing.specs.Hearing.Heard use tells, waits, wants
+from Rattle.conversing.specs.Readers use Reader
+from Rattle.conversing.specs.Wishes use given, ignored, others, wishes
+from Rattle.conversing.types use Menu, wishing-Wishes as Wishes
+from Rattle.conversing.types.wishing-Wishes use Denied, Granted, Unlisted
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Open use pending
+from Rattle.json.specs.Body use read_json
+from Rattle.json.specs.Message use equal
+from Rattle.json.types use Request as Input
+from Rattle.json_value.specs.Reading use parse
+from Rattle.json_value.specs.Tree use Value
+from Rattle.json_value.types use Refusal
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use any, begun, fields
+from Rattle.ordinary.specs.Read use got, malformed, stranger, unread
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book, plain-Order as Order
+from Rattle.ordinary.types.plain-Order use Bad, Plain, Refused
+from Rattle.ordinary.types.plain-Order use Stranger as Unknown
+from Rattle.rendering.specs.Once use write
+from Rattle.rendering.specs.Shape use Form, render
+from Rattle.response.specs.Render use json
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Rattle.tooled.specs.Meaning use messages as as_turns
+from Rattle.tooled.types use Message
+from Rattle.tooled_json.specs.Meaning use inside, settled
+from Rattle.tooled_json.specs.Reading use and_then, messages, tools
+from Rattle.tooled_json.types use Fault, Which
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub most : ℕ
+most = 256
+
+abbrev pub room : ℕ
+room = 64
+
+abbrev pub explained : Bytes → Bytes → Bytes
+explained name why = json (bytes "HTTP/1.1 400 Bad Request\r\n")
+    ((((bytes "{\"error\":{\"message\":\"" ++ why) ++ bytes "\",\"type\":\"invalid_request_error\",\"param\":") ++ name) ++ bytes ",\"code\":\"unsupported_value\"}}")
+
+abbrev pub asked_of_tools : List Bytes
+asked_of_tools = [ bytes "\"messages\"", bytes "\"tools\"", bytes "\"tool_choice\"", bytes "\"parallel_tool_calls\"" ]
+
+abbrev pub apart : List Piece → List Piece
+apart [] = []
+apart (p ∷ ps) = cond (any p.name asked_of_tools) (apart ps) (p ∷ apart ps)
+
+abbrev pub stand_in : Bytes
+stand_in = bytes ",\"messages\":[{\"role\":\"user\",\"content\":\"a\"}]"
+
+abbrev pub order_of : Book → List Piece → Order
+order_of book rest = fields book true (begun book ++ stand_in) rest
+
+abbrev pub broken_json : Refusal → Bytes
+broken_json Refusal.Malformed = bytes "This isn't valid JSON."
+broken_json Refusal.Number = bytes "A number here has more digits or another form than this server keeps."
+broken_json Refusal.Repeated = bytes "An object here has the same name twice."
+broken_json Refusal.Deep = bytes "This is nested too deeply."
+broken_json Refusal.Crowded = bytes "An object here has too many members."
+
+abbrev pub faulty : Fault → Bytes
+faulty (Fault.Json Which.Messages why) = explained (bytes "\"messages\"") (broken_json why)
+faulty (Fault.Json Which.Tools why) = explained (bytes "\"tools\"") (broken_json why)
+faulty Fault.Messages = explained (bytes "\"messages\"") (bytes "Messages must be a list of objects, and a message has a field that this server doesn't support for its role.")
+faulty Fault.Role = explained (bytes "\"messages\"") (bytes "A message's role must be system, developer, user, assistant or tool.")
+faulty Fault.Content = explained (bytes "\"messages\"") (bytes "A message's content must be a text or a list of text parts. Only an assistant's may be missing.")
+faulty Fault.Calls = explained (bytes "\"messages\"") (bytes "A tool call must have the type function, a name, and arguments that are a text.")
+faulty Fault.Arguments = explained (bytes "\"messages\"") (bytes "The arguments of a tool call are nested too deeply, have too many members, or have the same name twice.")
+faulty Fault.Tools = explained (bytes "\"tools\"") (bytes "Each tool must have the type function and a function with a name.")
+
+abbrev pub unwritable : Bytes
+unwritable = explained (bytes "\"messages\"")
+    (bytes "This conversation can't be written for this model. A text may contain one of the model's own markers, a function's name may have other characters than letters, digits, _ and -, or the messages may be in an order that the model doesn't know.")
+
+abbrev pub no_forcing : Bytes
+no_forcing = explained (bytes "\"tool_choice\"") (bytes "This server can't make the model call a tool. Use auto or none.")
+
+abbrev pub no_single : Bytes
+no_single = explained (bytes "\"parallel_tool_calls\"") (bytes "This server can't keep the model from calling several tools at once.")
+
+abbrev pub Once : Type 0
+Once = Result (Option Bytes) (Unit {0})
+
+abbrev pub once : List Bytes → Once
+once [] = Ok none
+once (v ∷ []) = Ok (some v)
+once (_ ∷ (_ ∷ _)) = Err tt
+
+abbrev pub Offering : Type 0
+Offering = Result Bool Bytes
+
+abbrev pub offering : Once → Offering
+offering (Err _) = Err (refused (bytes "\"tool_choice\""))
+offering (Ok none) = Ok true
+offering (Ok (some v)) = cond (any v [ bytes "null", bytes "\"auto\"" ]) (Ok true) (cond (equal v (bytes "\"none\"")) (Ok false) (Err no_forcing))
+
+abbrev pub several : Once → Option Bytes
+several (Err _) = some (refused (bytes "\"parallel_tool_calls\""))
+several (Ok none) = none
+several (Ok (some v)) = cond (any v [ bytes "null", bytes "true" ]) none (some no_single)
+
+abbrev pub Talk : Type 0
+Talk = List Message × List Value
+
+abbrev pub understood : Result Value Refusal → Result Value Refusal → Result Talk Fault
+understood (Err why) _ = Err (Fault.Json Which.Messages why)
+understood (Ok _) (Err why) = Err (Fault.Json Which.Tools why)
+understood (Ok said) (Ok offered) = and_then (messages inside (settled most room) said) (λ ms. and_then (tools inside offered) (λ ts. Ok (ms, ts)))
+
+abbrev pub or_null : Option Bytes → Bytes
+or_null none = bytes "null"
+or_null (some v) = v
+
+mod _ (dialect : Dialect) (form : Form) where
+  abbrev pub written : Talk → Bool → Option (List ℕ)
+  written talk offers = elim (render form (cond offers talk.1 []) (as_turns talk.0)) [
+      | none ↦ none
+      | some all ↦ write dialect.tables.table all ]
+
+  abbrev pub prompted : Bytes → Bool → Input → Option (List ℕ) → Heard
+  prompted _ _ _ none = tells unwritable
+  prompted settings limited r (some ids) = sized dialect settings r.stream r.stop ids (allowance dialect.context limited r.budget (length ids))
+
+  abbrev pub talked : Bytes → Bool → Bool → Input → Result Talk Fault → Heard
+  talked _ _ _ _ (Err fault) = tells (faulty fault)
+  talked settings limited offers r (Ok talk) = prompted settings limited r (written talk offers)
+
+  abbrev pub parsed : Bytes → Bool → Bool → Bytes → Bytes → Option Input → Heard
+  parsed _ _ _ _ _ none = told_by malformed
+  parsed settings limited offers said offered (some r) = talked settings limited offers r (understood (parse most room said) (parse most room offered))
+
+  abbrev pub ordered : Bytes → Bool → Bool → Bytes → Bytes → Order → Heard
+  ordered _ _ _ _ _ Bad = told_by malformed
+  ordered _ _ _ _ _ (Refused name) = tells (refused name)
+  ordered _ _ _ _ _ Unknown = told_by stranger
+  ordered settings limited offers said offered (Plain body) = parsed settings limited offers said offered (read_json dialect.terms body)
+
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) (form : Form) where
+  abbrev pub chosen : Bytes → List Piece → Bytes → Bytes → Option Bytes → Offering → Heard
+  chosen _ _ _ _ (some wire) _ = tells wire
+  chosen _ _ _ _ none (Err wire) = tells wire
+  chosen settings all said offered none (Ok offers) = ordered dialect form settings (bounded all) offers said offered (order_of book (apart (others menu.settings all)))
+
+  abbrev pub offered_in : Bytes → List Piece → Bytes → Once → Heard
+  offered_in _ _ _ (Err _) = tells (refused (bytes "\"tools\""))
+  offered_in settings all said (Ok tools_text) = chosen settings all said (or_null tools_text) (several (once (given (bytes "\"parallel_tool_calls\"") all)))
+      (offering (once (given (bytes "\"tool_choice\"") all)))
+
+  abbrev pub said_in : Bytes → List Piece → Once → Heard
+  said_in _ _ (Err _) = tells (refused (bytes "\"messages\""))
+  said_in _ _ (Ok none) = tells (refused (bytes "\"messages\""))
+  said_in settings all (Ok (some said)) = offered_in settings all said (once (given (bytes "\"tools\"") all))
+
+  abbrev pub granted : List Piece → Option Bytes → Wishes → Heard
+  granted _ (some name) _ = tells (refused name)
+  granted _ none (Denied name) = tells (refused name)
+  granted _ none Unlisted = told_by stranger
+  granted all none (Granted settings) = said_in settings all (once (given (bytes "\"messages\"") all))
+
+  abbrev pub opened : ℕ → Option (List Piece) → Heard
+  opened _ none = told_by malformed
+  opened client (some all) = granted all (ignored menu.settings (others menu.settings all)) (wishes menu client 0 menu.settings all [])
+
+  abbrev pub framed : ℕ → Bytes → Option Bytes → Heard
+  framed _ raw none = told_by (unread raw)
+  framed client _ (some body) = opened client (pieces true body)
+
+  abbrev pub hear : ℕ → Bytes → Heard
+  hear client raw = cond (starts_with eqb raw (bytes "GET ")) (told_by (got book raw))
+      (cond (pending book.request raw) waits (framed client raw (frame book.request raw)))
+
+  abbrev pub tooled_reader : Reader
+  tooled_reader = record { hear = hear; notes = λ _ _. [] }
