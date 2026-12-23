@@ -1,6 +1,6 @@
 # On a fresh machine
 
-[`run`](run) takes a machine with an NVIDIA card from nothing to timings of our server beside vLLM's own, with one command. It is meant for machines rented by the hour. It checks the machine, installs [vLLM's pinned packages](../../callables/vllm/requirements.txt), fetches the models, starts both servers in turn and runs [`measure`](../../measure) with every file in [`workloads`](../../workloads).
+[`run`](run) takes a machine with an NVIDIA card from nothing to timings of our server beside vLLM's own, with one command. It is meant for machines rented by the hour. It checks the machine, installs [vLLM's pinned packages](../../callables/vllm/requirements.txt), fetches the models, starts both servers in turn and runs [`measure`](../../measure) with one load after the other.
 
 **It has not been run on a rented machine yet.**
 
@@ -16,11 +16,26 @@ workers/qwen3-8b-gpu-vllm-16/profile.json
 
 A folder has the name of its configuration in [`configs`](../../configs). For several engines with one configuration, add `@` and a name, as in `qwen3-8b-gpu-vllm-16@smooth`. vLLM's server is then measured only beside the one without `@`. The commit has to be on GitHub. The files are those of the artifact `worker` that a `build/` branch leaves.
 
+### Loads
+
+Without `--loads`, every round runs the files in [`workloads`](../../workloads). For your own, give a folder with one folder for each round, and in it files in the form of `workloads`. They run in the order of their names:
+
+```text
+loads/a/0-warm.jsonl
+loads/a/1-burst.jsonl
+loads/b/0-warm.jsonl
+loads/b/1-burst.jsonl
+```
+
+Each server starts once in a round and runs all loads of that round. **So it is warm from the second load on, ours and vLLM's alike:** kernels are compiled, and both may still hold texts of earlier loads. Give each load its own prompts, or a later one profits from an earlier one. The very first load is a single short question. Begin with loads that you don't count, one with long prompts alone and in groups and another with many short ones, because vLLM compiles separate kernels for several numbers of sequences.
+
+`measure` sends every request at its time and doesn't wait for replies. Its numbers are for a load as a whole, so it can't tell the edits from the stories in a mixed one.
+
 ## Run
 
 ```bash
-scp -r framework/fresh/run workers HOST:
-ssh HOST 'mkdir -p results; nohup ./run workers > results/log 2>&1 &'
+scp -r framework/fresh/run workers loads HOST:
+ssh HOST 'mkdir -p results; nohup ./run workers --loads loads > results/log 2>&1 &'
 while sleep 60; do rsync -a HOST:results/ results/; done
 ```
 
@@ -30,14 +45,16 @@ while sleep 60; do rsync -a HOST:results/ results/; done
 | `--linger` | 15 | Minutes from the end, good or bad, to the shutdown, for fetching the results |
 | `--card` | any | Stop unless the name of the card contains this, such as `A10G`, `L4` or `L40S` |
 | `--only` | all | The names of the workers to run, in quotes |
-| `--rounds` | 3 | How often every workload is run on each server, in changing order |
+| `--rounds` | 3 | How often each server is started, in changing order. The folder of loads needs as many rounds. |
+| `--loads` | `workloads` | The folder with the loads |
+| `--port` | 8080 | The port of both servers. `run` stops if something else listens there. |
 | `--results`, `--work` | `~/results`, `~/evolve-llm-work` | Where things go. A second run with the same `--work` keeps the environment and the models. |
 
-`results` is written after every run, so an interruption loses one run at most:
+`results` is written after every load, so an interruption loses one load at most:
 
 | File | Holds |
 | --- | --- |
-| `measured.jsonl` | One line for every run: when, which worker, which server, which load, and what `measure` says. Round 0 is the first start, which compiles. |
+| `measured.jsonl` | One line for every load: when, which worker, which server, which round, how many seconds it took, and what `measure` says. The load `start` is the start of the server. The first one of each server compiles and takes longest. |
 | `seconds` | How long each step took |
 | `state` | Beginning, end, and why it stopped |
 | `machine`, `packages` | What it ran on |
