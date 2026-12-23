@@ -18,6 +18,10 @@ It first hears of a client with the client's first bytes. A client that says not
 
 Until then the connector ignores what a component says to a client it has not heard from, `finish` included, and that client may still speak. `Closed` proves that nothing comes from a closed client for a component that `Serves`, since such a component finishes only clients it has heard. For any other component it could be false.
 
+## Why there are at most 512 connections
+
+`MOST` also bounds how many questions wait inside the engine. Several backs do work at each step for every waiting question, some of them more than in proportion. Raising it wants a back first that looks only at the first few hundred.
+
 ## What is assumed of a callable
 
 `always_served` in `Replying` says that every whole request is closed in the end. It takes an `Endless` run of any component that `Serves`, true answers, a host that gives no descriptor twice, and `Returns`:
