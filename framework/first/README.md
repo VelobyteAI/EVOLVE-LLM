@@ -134,7 +134,7 @@ It writes one log for each part to `OUT`, ready for `SELECTION`, and says where 
 framework/tools/spread-over OUT running_ahead .
 ```
 
-The second argument picks the backs and the third the routers. Without them you get every back with `least_loaded`. The logs are in `OUT/BACK/ROUTER`. Set `PROBLEM=spreading` beside `SELECTION` when you build one.
+The second argument picks the backs and the third the routers. Without them you get every back with `least_loaded`. The front and the rule for what is kept are those of [`spreading-log`](spreading-log). The logs are in `OUT/BACK/ROUTER`. Set `PROBLEM=spreading` beside `SELECTION` when you build one.
 
 To use a part that is proved equal to another one, choose the engine with the other one first and exchange it afterwards. `remembering`, for example, is equal to `front`. The refusal gate is proved around `front`, so an engine that names `remembering` inside the gate from the start is refused. With `front` in the log, one more line exchanges it:
 
