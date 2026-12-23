@@ -19,6 +19,8 @@ EVOLVE packages for [the engine's problem](../../framework/first/problem). Each 
 
 Halves that EVOLVE merged since are not in this table. `candidates 3` lists every engine they make.
 
+[Mechanisms to pick from](MECHANISMS.md) lists what vLLM and SGLang do, and which of it a package can do here today.
+
 A wider contract, with several ports, stores, settings and checked guesses, is stated in [`contract`](contract/README.md). It stands beside this one, and no package here has to change.
 
 ## Add a half
