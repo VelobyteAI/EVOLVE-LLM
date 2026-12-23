@@ -1,0 +1,267 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::Adviser;
+use behind::{Near, behind_open};
+use coalesced::lesser;
+use component::{Act, Component, Either, Event};
+use contract::Port as Gate;
+use contract::{Ground, Store};
+use drafter_notes::{NoGuess, Notes, Reader, hear_letter, tend, wishes_of};
+use drafting::Count;
+use guessed::Hands;
+use guessing::{guessing_open, land, take_letter};
+use packing::{Channel, Limits, pack, unpack};
+use serving::Handle;
+
+pub type Port = Either<Handle, Channel>;
+
+#[total]
+fn lists(name: u32, stores: &[Store]) -> bool
+    ensures { result ≡ specs.lists name stores.now }
+{
+    let mut rest = stores;
+    while !rest.is_empty() {
+        if rest[0].name == name { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn skipped(first: &Gate, port: &Gate) -> bool
+    ensures { result ≡ specs.skipped first.now port.now }
+{
+    if port.trusted { return true; }
+    if port.seats == 0 { return true; }
+    if first.stores.is_empty() { false } else { lists(first.stores[0].name, &port.stores) }
+}
+
+#[total]
+fn find(first: &Gate, ports: &[Gate]) -> Option<(usize, Gate)>
+    ensures { result ≡ specs.find first.now 0 ports.now }
+    ensures small { specs.Small_place result }
+{
+    let mut place: usize = 0;
+    let mut rest = ports;
+    while !rest.is_empty() {
+        if place >= 4294967295 { return None; }
+        if !skipped(first, &rest[0]) { return Some((place, rest[0].clone())); }
+        place += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+pub fn drafting_ground_open(ground: &Ground) -> Ground
+    ensures { result ≡ specs.drafting_ground ground.now }
+{
+    let mut rest = Vec::new();
+    if let Some((_, port)) = find(&ground.first, &ground.rest) { rest.push(port); }
+    Ground { limits: ground.limits, settings: ground.settings, clients: ground.clients, first: ground.first.clone(), rest }
+}
+
+#[total]
+fn spoken(acts: Vec<Act<Port>>, letters: Vec<Vec<u64>>) -> Vec<Act<Near>>
+    ensures { result ≡ specs.up 0 acts ++ specs.rename specs.inr (specs.packed_out letters) }
+{
+    let mut out = Vec::new();
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(_), message) => out.push(Act::Say(Either::Left(Either::Left(())), message)),
+            Act::Say(Either::Right(channel), message) => out.push(Act::Say(Either::Left(Either::Right(channel)), message)),
+            Act::Finish(Either::Left(_)) => out.push(Act::Finish(Either::Left(Either::Left(())))),
+            Act::Finish(Either::Right(channel)) => out.push(Act::Finish(Either::Left(Either::Right(channel)))),
+        }
+    }
+    for letter in letters {
+        out.push(Act::Say(Either::Right(()), pack(&letter)));
+    }
+    out
+}
+
+#[total]
+fn attend(limits: &Limits, piece: usize, hands: &Hands, notes: &mut Notes, acts: Vec<Act<Port>>) -> Vec<Act<Near>>
+    ensures {
+        let t = specs.tend limits.now piece (specs.wishes_of hands.now) notes.old in
+        (notes.new ≡ t.0) × (result ≡ specs.up 0 acts ++ specs.rename specs.inr (specs.packed_out t.1))
+    }
+{
+    let letters = tend(limits, piece, wishes_of(hands), notes);
+    spoken(acts, letters)
+}
+
+#[derive(Drop)]
+struct Asker<A, C> {
+    limits: Limits,
+    hands: Hands,
+    adviser: A,
+    count: C,
+    piece: usize,
+    notes: Notes,
+    ghost sound: { specs.Sound limits hands },
+}
+
+impl<level l, A: Adviser<l>, C: Count<l>> Component<l, Near> for Asker<A, C>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.asker_at it.limits it.piece it.hands (A-Adviser.meaning it.adviser) (C-Count.meaning it.count) it.notes };
+
+    #[total]
+    fn step(&mut self, event: Event<Near>) -> Vec<Act<Near>> {
+        match event {
+            Event::Heard(Either::Left(Either::Left(_)), message) => {
+                let mut reader = Reader { notes: &self.notes };
+                let acts = land(&self.limits, &mut self.hands, &mut self.adviser, &mut reader, &mut self.count, &message);
+                attend(&self.limits, self.piece, &self.hands, &mut self.notes, acts)
+            }
+            Event::Heard(Either::Left(Either::Right(_)), message) => {
+                let mut reader = Reader { notes: &self.notes };
+                let acts = take_letter(&self.limits, &mut self.hands, &mut self.adviser, &mut reader, &mut self.count, &unpack(&message));
+                attend(&self.limits, self.piece, &self.hands, &mut self.notes, acts)
+            }
+            Event::Ended(Either::Left(Either::Left(_))) => {
+                self.hands.flight = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                attend(&self.limits, self.piece, &self.hands, &mut self.notes, acts)
+            }
+            Event::Ended(Either::Left(Either::Right(_))) => attend(&self.limits, self.piece, &self.hands, &mut self.notes, Vec::new()),
+            Event::Heard(Either::Right(_), message) => {
+                hear_letter(&self.limits, &unpack(&message), &mut self.notes);
+                Vec::new()
+            }
+            Event::Ended(Either::Right(_)) => {
+                self.notes.gone = true;
+                Vec::new()
+            }
+            Event::Idle(_) => Vec::new(),
+        }
+    }
+}
+
+#[derive(Drop)]
+struct Swapped<D> {
+    back: D,
+    place: u32,
+}
+
+#[total]
+fn side_in(place: u32, port: Port) -> Port
+    ensures { result ≡ specs.side_in place port }
+{
+    match port {
+        Either::Left(n) => {
+            if n == 0 {
+                Either::Left(place)
+            } else if n == place {
+                Either::Left(0)
+            } else {
+                Either::Left(n)
+            }
+        }
+        Either::Right(channel) => Either::Right(channel),
+    }
+}
+
+#[total]
+fn event_in(place: u32, event: Event<Port>) -> Event<Port>
+    ensures { result ≡ specs.event_at (specs.side_in place) event }
+{
+    match event {
+        Event::Heard(port, message) => Event::Heard(side_in(place, port), message),
+        Event::Ended(port) => Event::Ended(side_in(place, port)),
+        Event::Idle(time) => Event::Idle(time),
+    }
+}
+
+#[total]
+fn acts_out(place: u32, acts: Vec<Act<Port>>) -> Vec<Act<Port>>
+    ensures { result ≡ specs.rename (specs.side_in place) acts }
+{
+    let mut out = Vec::new();
+    for act in acts {
+        match act {
+            Act::Say(port, message) => out.push(Act::Say(side_in(place, port), message)),
+            Act::Finish(port) => out.push(Act::Finish(side_in(place, port))),
+        }
+    }
+    out
+}
+
+impl<level l, D: Component<l, Port>> Component<l, Port> for Swapped<D>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.swapped it.place (D-Component.meaning it.back) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        let acts = self.back.step(event_in(self.place, event));
+        acts_out(self.place, acts)
+    }
+}
+
+#[derive(Drop)]
+enum Either_way<P, Q> {
+    Alone(P),
+    Helped(Q),
+}
+
+impl<level l, P: Component<l, Port>, Q: Component<l, Port>> Component<l, Port> for Either_way<P, Q>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. elim it [ | Alone one ↦ P-Component.meaning one | Helped two ↦ Q-Component.meaning two ] };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match self {
+            Either_way::Alone(one) => one.step(event),
+            Either_way::Helped(two) => two.step(event),
+        }
+    }
+}
+
+#[total]
+fn asker_open<level l, A: Adviser<l> + Drop<l>, C: Count<l> + Drop<l>>(limits: Limits, places: usize, adviser: A, count: C, piece: usize) -> Asker<A, C>
+where
+    l >= 1,
+    logic l
+    requires { places ≤ 65536 }
+    ensures { result-Component.meaning result ≡ specs.asker limits (A-Adviser.meaning adviser) (C-Count.meaning count) piece places }
+{
+    let mut slots = Vec::new();
+    while slots.len() < places {
+        slots.push(Vec::new());
+    }
+    Asker {
+        limits,
+        hands: Hands { slots, flight: Vec::new(), waiting: Vec::new(), gone: false },
+        adviser,
+        count,
+        piece,
+        notes: Notes { lines: Vec::new(), next: 0, gone: false },
+    }
+}
+
+#[total]
+pub fn drafted_open<level l, A: Adviser<l> + Drop<l>, C: Count<l> + Drop<l>, D: Component<l, Port> + Drop<l>>(ground: Ground, adviser: A, count: C, piece: u64, drafter: D) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Piece piece }
+    ensures { result-Component.meaning result ≡ specs.drafted ground (A-Adviser.meaning adviser) (C-Count.meaning count) piece (D-Component.meaning drafter) }
+{
+    match find(&ground.first, &ground.rest) {
+        None => Either_way::Alone(guessing_open(ground, adviser, NoGuess {}, count)),
+        Some((place, _)) => {
+            let asker = asker_open(ground.limits, lesser(ground.first.seats, 65536), adviser, count, piece as usize);
+            Either_way::Helped(behind_open(0, asker, Swapped { back: drafter, place: place as u32 }))
+        }
+    }
+}
