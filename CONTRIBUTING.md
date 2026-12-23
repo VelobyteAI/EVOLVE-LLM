@@ -49,6 +49,15 @@ So a new statement needs a **witness** if a problem file uses it or other packag
 
 The reason is a mistake we made. A statement about shared memory asked something of every port, by number, and so also of ports that don't exist. A port that says nothing counts as one with no memory, and that could never meet the premise. The proof was complete, and it said nothing about the real program.
 
+### Show what a new part is for
+
+After the proof, EVOLVE looks for an engine that can't be built without the new package, and names it in its comment. That search never invents a function and stops after a few minutes, so it can miss a real use. You can bring the use along instead, with two files in the package:
+
+* `case/problem`: the problem that the engine solves, for example the contents of [`framework/first/conversing`](framework/first/conversing).
+* `case/log`: an engine for it that uses the new package, for example a changed copy of [`conversing-log`](framework/first/conversing-log).
+
+If that engine holds with the package and not without it, the comment names the case as its use, and the engine is built before the merge. Both files are needed, each at most 256 KiB. If a pull request brings several packages, one case counts for every package it needs. Any other extra file, also a `README.md` in the package, sends the pull request to a person.
+
 ## Authority
 
 EVOLVE merges a pull request by itself if it only adds new packages to `library/engine` and every one of them is proved. An exact copy of a package under another name is left for a person. Whether an engine can use the package yet is a remark in the comment and no condition, so shared machinery and small contracts merge as well. Speed and usefulness aren't judged: the library is there to offer options. [EVOLVE says](evolve/docs/admission.md#use-it-in-another-repository) how it decides. For an author without write access, someone who has it must start the workflow.
