@@ -1,0 +1,143 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Guesser;
+use guessed::Question;
+
+#[total]
+fn alike_pair(hay: &[u32], a0: usize, ndl: &[u32], b0: usize, longest: usize) -> usize
+    requires { (a0 < length hay.now) × (b0 < length ndl.now) }
+    ensures { result ≡ specs.alike_pair hay.now a0 ndl.now b0 longest }
+{
+    let mut a = a0;
+    let mut b = b0;
+    let mut left = longest;
+    let mut same: usize = 0;
+    while left > 0 {
+        if hay[a] != ndl[b] { return same; }
+        same += 1;
+        if a == 0 || b == 0 { return same; }
+        a -= 1;
+        b -= 1;
+        left -= 1;
+    }
+    same
+}
+
+#[total]
+fn find_in(hay: &[u32], ndl: &[u32], longest: usize, window: usize) -> (usize, usize)
+    ensures { result ≡ specs.find_in hay.now ndl.now longest window }
+{
+    if hay.len() < 2 || ndl.is_empty() { return (0, 0); }
+    let hlast = hay.len() - 1;
+    let nlast = ndl.len() - 1;
+    let mut left = if window < hlast { window } else { hlast };
+    let mut end = hlast;
+    let mut best: usize = 0;
+    let mut pos: usize = hlast;
+    while left > 0 {
+        if longest <= best { return (best, pos); }
+        let after = end;
+        end -= 1;
+        left -= 1;
+        let same = alike_pair(hay, end, ndl, nlast, longest);
+        if best < same {
+            best = same;
+            pos = after;
+        }
+    }
+    (best, pos)
+}
+
+#[total]
+fn copy_span(xs: &[u32], start: usize, count: usize) -> Vec<u32>
+    ensures { result ≡ specs.copy_span xs.now start count }
+{
+    let mut out = Vec::new();
+    let mut pos = start;
+    let mut left = count;
+    while left > 0 && pos < xs.len() {
+        out.push(xs[pos]);
+        pos += 1;
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn scan_slots(slots: &[Vec<u32>], ndl: &[u32], longest: usize, window: usize, best_len0: usize, best_pos0: usize) -> (usize, usize, usize)
+    ensures { result ≡ specs.scan_slots slots.now ndl.now longest window 0 best_len0 (length slots.now) best_pos0 }
+{
+    let n = slots.len();
+    let mut bl = best_len0;
+    let mut bs = n;
+    let mut bp = best_pos0;
+    let mut i: usize = 0;
+    while i < n {
+        if longest <= bl { return (bl, bs, bp); }
+        let (same, pos) = find_in(&slots[i], ndl, longest, window);
+        if bl < same {
+            bl = same;
+            bs = i;
+            bp = pos;
+        }
+        i += 1;
+    }
+    (bl, bs, bp)
+}
+
+#[total]
+fn guess_one_corpus(slots: &[Vec<u32>], min_ngram: usize, max_ngram: usize, window: usize, text: &[u32], most: usize) -> Vec<u32>
+    ensures { result ≡ specs.guess_one_corpus slots.now min_ngram max_ngram window text.now most }
+{
+    if most == 0 || text.is_empty() { return Vec::new(); }
+    let (self_len, self_pos) = find_in(text, text, max_ngram, window);
+    let (bl, bs, bp) = scan_slots(slots, text, max_ngram, window, self_len, self_pos);
+    if min_ngram <= bl {
+        if bs < slots.len() {
+            copy_span(&slots[bs], bp, most)
+        } else {
+            copy_span(text, bp, most)
+        }
+    } else {
+        Vec::new()
+    }
+}
+
+#[derive(Drop)]
+struct CorpusLookup {
+    min_ngram: usize,
+    max_ngram: usize,
+    window: usize,
+}
+
+impl<level l> Guesser<l> for CorpusLookup
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.corpus_lookup it.min_ngram it.max_ngram it.window };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let mut out = Vec::new();
+        let mut rest = waiting;
+        let mut caps = most;
+        while !rest.is_empty() && !caps.is_empty() {
+            out.push(guess_one_corpus(slots, self.min_ngram, self.max_ngram, self.window, &rest[0].text, caps[0]));
+            rest = &rest[1..];
+            caps = &caps[1..];
+        }
+        out
+    }
+}
+
+#[total]
+pub fn corpus_lookup_open<level l>(min_ngram: u64, max_ngram: u64, window: u64) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MinNgram min_ngram × specs.MaxNgram max_ngram × specs.Window window }
+    ensures { result-Guesser.meaning result ≡ specs.corpus_lookup min_ngram max_ngram window }
+{
+    CorpusLookup { min_ngram: min_ngram as usize, max_ngram: max_ngram as usize, window: window as usize }
+}
