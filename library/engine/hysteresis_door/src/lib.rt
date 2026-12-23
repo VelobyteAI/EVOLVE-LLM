@@ -1,0 +1,92 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use refusing::{Door, Seen};
+
+#[total]
+fn clip_u(n: usize) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn clip_64(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn mul_small(a: u64, b: u64) -> u64
+    requires { (a ≤ 1048576) × (b ≤ 32) }
+    ensures { result ≡ a * b }
+    ensures bound { result ≤ 33554432 }
+{
+    a * b
+}
+
+#[derive(Drop)]
+struct HysteresisDoor {
+    low_water: u64,
+    high_water: u64,
+    short_work: u64,
+    out_weight: u64,
+    max_queue_mul: u64,
+    shedding: bool,
+    ghost small: { specs.LowWater low_water × specs.HighWater high_water × specs.ShortWork short_work × specs.OutWeight out_weight × specs.MaxQueueMul max_queue_mul },
+}
+
+impl<level l> Door<l> for HysteresisDoor
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.hysteresis_door it.low_water it.high_water it.short_work it.out_weight it.max_queue_mul) it.shedding };
+
+    #[total]
+    fn refuses(&mut self, seen: &Seen) -> bool {
+        let sv = clip_u(seen.serving);
+        let c = clip_u(seen.seats);
+        let p = clip_u(seen.prompt);
+        let a = clip_64(seen.allowance);
+        let q = clip_u(seen.queued);
+        let work = p + mul_small(a, self.out_weight);
+        let backlog = q + work;
+        let hard_q = mul_small(c, self.max_queue_mul) <= sv;
+        let next_shed = if hard_q || self.high_water < backlog {
+            true
+        } else if backlog <= self.low_water && sv <= c {
+            false
+        } else {
+            self.shedding
+        };
+        self.shedding = next_shed;
+        if sv < c {
+            false
+        } else if hard_q || self.high_water * 2 < backlog {
+            true
+        } else {
+            next_shed && self.short_work < work
+        }
+    }
+}
+
+#[total]
+pub fn hysteresis_door_open<level l>(low_water: u64, high_water: u64, short_work: u64, out_weight: u64, max_queue_mul: u64) -> impl Door<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.LowWater low_water × specs.HighWater high_water × specs.ShortWork short_work × specs.OutWeight out_weight × specs.MaxQueueMul max_queue_mul }
+    ensures { result-Door.meaning result ≡ specs.hysteresis_door low_water high_water short_work out_weight max_queue_mul }
+{
+    HysteresisDoor {
+        low_water,
+        high_water,
+        short_work,
+        out_weight,
+        max_queue_mul,
+        shedding: false,
+    }
+}
