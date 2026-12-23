@@ -1,0 +1,143 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌
+from Rattle.json.specs.Escape use literal, skip
+from Rattle.json_value.specs.Local use Cut, a_key, a_text, a_turn, lift, skip_split, words
+from Rattle.json_value.specs.Number use kept, run, starts
+from Rattle.json_value.specs.Reading use Pair, Reader, Reading, Row, a_list, a_number, a_string, a_word, after, an_object, any, as_members, as_values, keyed, mapped, pairs, read, row, then, too_deep, turn
+from Rattle.json_value.specs.Text use key, string, within
+from Rattle.json_value.specs.Tree use Value
+from Rattle.json_value.specs.Tree.Members use no_more
+from Rattle.json_value.specs.Tree.Value use list, null, object, truth
+from Rattle.json_value.specs.Tree.Values use none_left
+from Rattle.json_value.types use Refusal
+from Rattle.strings.specs.Decode use Bytes
+from RattleGenerated.Prelude use Err, Ok
+from native.Bool use eqb, leb
+from native.List use drop, drop_left, length, length-append, take, take-append-drop
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub Tail : {A : Type 0} → Bytes → Reading A → Type 0
+Tail _ (Err _) = Unit {0}
+Tail text (Ok (_, rest)) = (front : Bytes) × (text ≡ front ++ rest)
+
+pub of_cut : {A : Type 0} (low : ℕ) (G : A → Bytes → Type 0) (p : Bytes → Reading A) (text : Bytes) (r : Reading A) → Cut low G p text r → Tail text r
+of_cut _ _ _ _ (Err _) _ = tt
+of_cut _ _ _ _ (Ok _) (front, same, _, _, _) = (front, same)
+
+behind : {A : Type 0} (front mid text : Bytes) (r : Reading A) → text ≡ front ++ mid → Tail mid r → Tail text r
+behind _ _ _ (Err _) _ _ = tt
+behind front _ _ (Ok (_, rest)) same (more, parted) =
+    (front ++ more, same ∙ ap (λ t. front ++ t) parted ∙ sym (append_assoc front more rest))
+
+then_tail : {A B : Type 0} (text : Bytes) (r : Reading A) (q : A → Bytes → Reading B) → Tail text r →
+    ((a : A) (rest : Bytes) → Tail rest (q a rest)) → Tail text (then r q)
+then_tail _ (Err _) _ _ _ = tt
+then_tail text (Ok (a, rest)) q (front, same) next = behind front rest text (q a rest) same (next a rest)
+
+mapped_tail : {A B : Type 0} (text : Bytes) (f : A → B) (r : Reading A) → Tail text r → Tail text (mapped f r)
+mapped_tail _ _ (Err _) _ = tt
+mapped_tail _ _ (Ok _) found = found
+
+cond_tail : {A : Type 0} (text : Bytes) (c : Bool) (a b : Reading A) → Tail text a → Tail text b → Tail text (cond c a b)
+cond_tail _ true _ _ one _ = one
+cond_tail _ false _ _ _ two = two
+
+turn_tail : {A B : Type 0} (text : Bytes) (last : A) (wrap : B → A) (later : Bytes → Reading B) (o : Option (Bool × Bytes)) →
+    Tail text (lift o) → ((t : Bytes) → Tail t (later t)) → Tail text (turn last wrap later o)
+turn_tail _ _ _ _ none _ _ = tt
+turn_tail _ _ _ _ (some (true, _)) found _ = found
+turn_tail text _ wrap later (some (false, t)) (front, same) more =
+    behind front t text (mapped wrap (later t)) same (mapped_tail t wrap (later t) (more t))
+
+pub after_tail : (close : ℕ) (text : Bytes) → Tail text (lift (after close text))
+after_tail close text = of_cut 1 _ (λ t. lift (after close t)) text (lift (after close text)) (a_turn close text)
+
+pub string_tail : (text : Bytes) → Tail text (lift (string text))
+string_tail text = of_cut 1 _ (λ t. lift (string t)) text (lift (string text)) (a_text text)
+
+key_tail : (text : Bytes) → Tail text (lift (key text))
+key_tail text = of_cut 1 _ (λ t. lift (key t)) text (lift (key text)) (a_key text)
+
+row_tail : (one : Reader) → ((t : Bytes) → Tail t (one t)) → (n : ℕ) (text : Bytes) → Tail text (row one n text)
+row_tail _ _ zero _ = tt
+row_tail one each (suc n) text =
+    then_tail text (one text) (λ v rest. turn (v, none_left) (λ more. (v, as_values more)) (row one n) (after 93 rest)) (each text)
+        (λ v rest. turn_tail rest (v, none_left) (λ more. (v, as_values more)) (row one n) (after 93 rest) (after_tail 93 rest) (row_tail one each n))
+
+keyed_tail : {A : Type 0} (most : ℕ) (seen : List Bytes) (text : Bytes) (o : Option (Bytes × Bytes)) (next : Bytes → Bytes → Reading A) →
+    Tail text (lift o) → ((k t : Bytes) → Tail t (next k t)) → Tail text (keyed most seen o next)
+keyed_tail _ _ _ none _ _ _ = tt
+keyed_tail most seen text (some (k, t)) next (front, same) more =
+    behind front t text (keyed most seen (some (k, t)) next) same
+        (cond_tail t (leb most (length seen)) (Err Refusal.Crowded) (cond (within k seen) (Err Refusal.Repeated) (next k t)) tt
+            (cond_tail t (within k seen) (Err Refusal.Repeated) (next k t) tt (more k t)))
+
+pairs_tail : (most : ℕ) (one : Reader) → ((t : Bytes) → Tail t (one t)) → (n : ℕ) (seen : List Bytes) (text : Bytes) → Tail text (pairs most one n seen text)
+pairs_tail _ _ _ zero _ _ = tt
+pairs_tail most one each (suc n) seen text =
+    keyed_tail most seen text (key text)
+        (λ k start. then (one start) (λ v rest. turn (k, v, no_more) (λ more. (k, v, as_members more)) (pairs most one n (seen ++ [ k ])) (after 125 rest)))
+        (key_tail text)
+        (λ k start. then_tail start (one start)
+            (λ v rest. turn (k, v, no_more) (λ more. (k, v, as_members more)) (pairs most one n (seen ++ [ k ])) (after 125 rest)) (each start)
+            (λ v rest. turn_tail rest (k, v, no_more) (λ more. (k, v, as_members more)) (pairs most one n (seen ++ [ k ])) (after 125 rest)
+                (after_tail 125 rest) (pairs_tail most one each n (seen ++ [ k ]))))
+
+list_tail : (one : Reader) → ((t : Bytes) → Tail t (one t)) → (text : Bytes) → Tail text (a_list one text)
+list_tail _ _ [] = tt
+list_tail one each (x ∷ rest) =
+    let filled = mapped (λ more. list (as_values more)) (row one (length (x ∷ rest)) (x ∷ rest)) in
+    cond_tail (x ∷ rest) (eqb x 93) (Ok (list none_left, rest)) filled ([ x ], refl)
+        (mapped_tail (x ∷ rest) (λ more. list (as_values more)) (row one (length (x ∷ rest)) (x ∷ rest)) (row_tail one each (length (x ∷ rest)) (x ∷ rest)))
+
+object_tail : (most : ℕ) (one : Reader) → ((t : Bytes) → Tail t (one t)) → (text : Bytes) → Tail text (an_object most one text)
+object_tail _ _ _ [] = tt
+object_tail most one each (x ∷ rest) =
+    let filled = mapped (λ more. object (as_members more)) (pairs most one (length (x ∷ rest)) [] (x ∷ rest)) in
+    cond_tail (x ∷ rest) (eqb x 125) (Ok (object no_more, rest)) filled ([ x ], refl)
+        (mapped_tail (x ∷ rest) (λ more. object (as_members more)) (pairs most one (length (x ∷ rest)) [] (x ∷ rest))
+            (pairs_tail most one each (length (x ∷ rest)) [] (x ∷ rest)))
+
+quoted_tail : (text : Bytes) (o : Option (Bytes × Bytes)) → Tail text (lift o) → Tail text (a_string o)
+quoted_tail _ none _ = tt
+quoted_tail _ (some _) found = found
+
+word_tail : (v : Value) (w text : Bytes) → Tail text (a_word v (literal w text))
+word_tail v w text = go (literal w text) (of_cut (length w) _ (λ t. lift (literal w t)) text (lift (literal w text)) (words w text))
+  where
+    go : (o : Option (Unit {0} × Bytes)) → Tail text (lift o) → Tail text (a_word v o)
+    go none _ = tt
+    go (some _) found = found
+
+inner_tail : (one : Reader) → ((t : Bytes) → Tail t (one t)) → (x : ℕ) (rest : Bytes) → Tail (x ∷ rest) (one (skip rest))
+inner_tail one each x rest =
+    let gap = skip_split rest in
+    behind (x ∷ gap.0) (skip rest) (x ∷ rest) (one (skip rest)) (ap (λ t. x ∷ t) gap.1) (each (skip rest))
+
+any_tail : (a b : Reader) → ((t : Bytes) → Tail t (a t)) → ((t : Bytes) → Tail t (b t)) → (text : Bytes) → Tail text (any a b text)
+any_tail _ _ _ _ [] = tt
+any_tail a b one two (x ∷ rest) =
+    let text = x ∷ rest in
+    cond_tail text (eqb x 34) _ _ (quoted_tail text (string text) (string_tail text))
+    (cond_tail text (eqb x 91) _ _ (inner_tail a one x rest)
+    (cond_tail text (eqb x 123) _ _ (inner_tail b two x rest)
+    (cond_tail text (starts x) _ _
+        (cond_tail text (kept (take (run text) text)) (Ok (Value.number (take (run text) text), drop (run text) text)) (Err Refusal.Number)
+            (take (run text) text, sym (take-append-drop (run text) text)) tt)
+    (cond_tail text (eqb x 116) _ _ (word_tail (truth true) (bytes "true") text)
+    (cond_tail text (eqb x 102) _ _ (word_tail (truth false) (bytes "false") text)
+    (cond_tail text (eqb x 110) _ _ (word_tail null (bytes "null") text) tt))))))
+
+pub read_tail : (most room : ℕ) (text : Bytes) → Tail text (read most room text)
+read_tail _ zero text = any_tail too_deep too_deep (λ _. tt) (λ _. tt) text
+read_tail most (suc room) text =
+    any_tail (a_list (read most room)) (an_object most (read most room)) (list_tail (read most room) (read_tail most room))
+        (object_tail most (read most room) (read_tail most room)) text
+
+pub left_over : (text rest front : Bytes) → text ≡ front ++ rest → drop (length text - length rest) text ≡ rest
+left_over text rest front same =
+    let size : length text - length rest ≡ length front = omega only (ap length same, length-append front rest) in
+    ap (λ k. drop k text) size ∙ ap (drop (length front)) same ∙ drop_left front rest

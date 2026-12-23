@@ -1,0 +1,78 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use routing::{Question, Router, Side};
+
+#[total]
+fn clip(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn sub(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+    ensures bound { result ≤ a }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn mul_pct(v: u64, pct: u64) -> u64
+    requires { (v ≤ 1048576) × (pct ≤ 100) }
+    ensures { result ≡ v * pct }
+    ensures bound { result ≤ 104857600 }
+{
+    v * pct
+}
+
+#[total]
+fn choose_offload(min_prompt: u64, max_wait: u64, max_queued: u64, min_ratio: u64, question: &Question, sides: &[Side]) -> usize
+    requires { min_ratio ≤ 100 }
+    ensures { result ≡ specs.choose_offload min_prompt max_wait max_queued min_ratio question.now sides.now }
+{
+    if sides.len() < 2 { return 0; }
+    let pf = &sides[1];
+    if pf.lost || pf.failed > 0 { return 0; }
+    let qlen = clip(question.text.len() as u64);
+    let hit = clip(pf.cached) + clip(pf.remembered) / 2;
+    let uncached = sub(qlen, hit);
+    let enough_len = min_prompt <= uncached;
+    let enough_ratio = min_ratio == 0 || mul_pct(uncached, 100) >= mul_pct(qlen, min_ratio);
+    let room_pf = pf.waiting < max_wait && pf.queued <= max_queued;
+    if enough_len && enough_ratio && room_pf { 1 } else { 0 }
+}
+
+#[derive(Drop)]
+struct PdOffloadRouter {
+    min_prompt: u64,
+    max_wait: u64,
+    max_queued: u64,
+    min_ratio: u64,
+    ghost small: { specs.MinRatioPct min_ratio },
+}
+
+impl<level l> Router<l> for PdOffloadRouter
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.pd_offload_router it.min_prompt it.max_wait it.max_queued it.min_ratio };
+
+    #[total]
+    fn pick(&mut self, question: &Question, sides: &[Side]) -> usize {
+        choose_offload(self.min_prompt, self.max_wait, self.max_queued, self.min_ratio, question, sides)
+    }
+}
+
+#[total]
+pub fn pd_offload_router_open<level l>(min_prompt: u64, max_wait: u64, max_queued: u64, min_ratio: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MinPrompt min_prompt × specs.MaxWait max_wait × specs.MaxQueued max_queued × specs.MinRatioPct min_ratio }
+    ensures { result-Router.meaning result ≡ specs.pd_offload_router min_prompt max_wait max_queued min_ratio }
+{
+    PdOffloadRouter { min_prompt, max_wait, max_queued, min_ratio }
+}

@@ -1,0 +1,93 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, clip, ordered, turn};
+use routing::{Question, Router, Side};
+
+#[derive(Drop)]
+struct KvPressure {
+    store_cost: u64,
+    kv_weight: u64,
+    queue_weight: u64,
+    fail_weight: u64,
+}
+
+#[total]
+fn cache_cost(store_cost: u64, question: &Question, side: &Side) -> u64
+    requires { store_cost ≤ 4 }
+    ensures { result ≡ specs.cache_cost store_cost question.now side.now }
+    ensures small { result ≤ 17179869180 }
+{
+    let size = clip(question.text.len() as u64) as u64;
+    let hit = clip(side.cached) as u64;
+    let miss = if size <= hit { 0 } else { size - hit };
+    let rem = clip(side.remembered) as u64;
+    let l2_hit = if rem < miss { rem } else { miss };
+    (miss - l2_hit) * 4 + l2_hit * store_cost
+}
+
+#[total]
+fn kv_cost(kv_weight: u64, side: &Side) -> u64
+    requires { kv_weight ≤ 64 }
+    ensures { result ≡ specs.kv_cost kv_weight side.now }
+    ensures small { result ≤ 274877906880 }
+{
+    let seats = clip(side.seats) as u64;
+    let cap = if seats == 0 { 1 } else { seats };
+    let per_seat = (clip(side.held) as u64) / cap;
+    let capped = if per_seat < 4294967295 { per_seat } else { 4294967295 };
+    capped * kv_weight
+}
+
+#[total]
+fn queue_cost(queue_weight: u64, side: &Side) -> u64
+    requires { queue_weight ≤ 16 }
+    ensures { result ≡ specs.queue_cost queue_weight side.now }
+    ensures small { result ≤ 137438953472 }
+{
+    let seats = clip(side.seats) as u64;
+    let cap = if seats == 0 { 1 } else { seats };
+    let avg = (clip(side.queued) as u64 + clip(side.owed) as u64) / cap;
+    let capped = if avg < 8589934592 { avg } else { 8589934592 };
+    capped * queue_weight
+}
+
+#[total]
+fn health_cost(fail_weight: u64, side: &Side) -> u64
+    requires { fail_weight ≤ 1024 }
+    ensures { result ≡ specs.health_cost fail_weight side.now }
+    ensures small { result ≤ 102400 }
+{
+    let told = clip(side.told) as u64;
+    if told == 0 { return 0; }
+    let failed = clip(side.failed) as u64;
+    let capped = if failed < told { failed } else { told };
+    let rate = (capped * 100) / told;
+    let pct = if rate <= 100 { rate } else { 100 };
+    pct * fail_weight
+}
+
+impl Order for KvPressure {
+    ghost meaning = { λ it. specs.kv_rank it.store_cost it.kv_weight it.queue_weight it.fail_weight };
+
+    #[total]
+    fn rank(&self, question: &Question, _place: usize, side: &Side) -> Option<Rank> {
+        let sc = if self.store_cost <= 4 { self.store_cost } else { 4 };
+        let kw = if self.kv_weight <= 64 { self.kv_weight } else { 64 };
+        let qw = if self.queue_weight <= 16 { self.queue_weight } else { 16 };
+        let fw = if self.fail_weight <= 1024 { self.fail_weight } else { 1024 };
+        let total = cache_cost(sc, question, side) + kv_cost(kw, side) + queue_cost(qw, side) + health_cost(fw, side);
+        Some(Rank { first: total, second: clip(side.held) as u64, third: turn(side) })
+    }
+}
+
+#[total]
+pub fn kv_pressure_router_open<level l>(sc: u64, kw: u64, qw: u64, fw: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.StoreCost sc × specs.KvWeight kw × specs.QueueWeight qw × specs.FailWeight fw }
+    ensures { result-Router.meaning result ≡ specs.kv_pressure_router sc kw qw fw }
+{
+    ordered(KvPressure { store_cost: sc, kv_weight: kw, queue_weight: qw, fail_weight: fw })
+}

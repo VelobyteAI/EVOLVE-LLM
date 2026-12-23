@@ -1,0 +1,421 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesced::{Port, common, find_free, lesser, make_used};
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use guessed::{Hands, Held, Leg, Question, Track};
+use guessing::{Plan, land_flight, release, sensible};
+use packing::{Limits, pack_four, unpack, unpack_four};
+use shared_memory::Memory;
+
+#[derive(Drop)]
+pub struct Room {
+    pub whole: usize,
+    pub step: u32,
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn joined(text: &[u32], guess: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now ++ guess.now }
+{
+    let mut out = copied(text);
+    out.extend_from_slice(guess);
+    out
+}
+
+#[total]
+fn tail(words: &[u32], keep: usize) -> Vec<u32>
+    requires { keep ≤ length words.now }
+    ensures { result ≡ drop keep words.now }
+{
+    copied(&words[keep..])
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn rounded(step: u32, size: usize) -> usize
+    requires { size < 17179869184 }
+    ensures { result ≡ specs.rounded step size }
+{
+    if size == 0 || step == 0 { return size; }
+    let wide = step as usize;
+    let last = size - 1 + wide;
+    last - last % wide
+}
+
+#[total]
+fn longer(size: usize, best: &Option<(usize, usize)>) -> bool
+    ensures { result ≡ specs.longer size best.now }
+{
+    match best {
+        None => true,
+        Some(b) => b.1 < size,
+    }
+}
+
+#[total]
+fn home(slots: &[Vec<u32>], used: &[bool], text: &[u32]) -> Option<(usize, usize)>
+    ensures { result ≡ specs.home slots.now used.now text.now 0 specs.none }
+{
+    let mut best = None;
+    let mut i = 0;
+    let mut rest = slots;
+    let mut marks = used;
+    while !rest.is_empty() {
+        if marks.is_empty() { return best; }
+        let size = rest[0].len();
+        let whole = common(&rest[0], text) == size;
+        if !marks[0] && whole && longer(size, &best) {
+            best = Some((i, size));
+        }
+        i += 1;
+        rest = &rest[1..];
+        marks = &marks[1..];
+    }
+    best
+}
+
+#[total]
+fn seat(slots: &[Vec<u32>], used: &[bool], text: &[u32]) -> Option<usize>
+    ensures { result ≡ specs.seat slots.now used.now text.now }
+{
+    if let Some(best) = home(slots, used, text) { return Some(best.0); }
+    find_free(used, 0, used.len())
+}
+
+#[total]
+fn cost(step: u32, oldest: bool, q: &Question) -> usize
+    requires { (length q.now.text < 4294967296) × (q.now.left < 4294967296) }
+    ensures { result ≡ specs.cost step oldest q.now }
+{
+    rounded(step, q.text.len() + if oldest { q.left } else { 0 })
+}
+
+#[total]
+fn place(step: u32, slots: &[Vec<u32>], used: &[bool], oldest: bool, free: usize, words: usize, notes: usize, q: &Question) -> Option<(usize, usize)>
+    requires {
+        (length used.now ≡ length slots.now) × (length q.now.text < 4294967296) × (length q.now.settings < 4294967296) × (words < 17179869184) × (notes < 17179869184)
+    }
+    ensures { result ≡ specs.place_for step slots.now used.now oldest (record { free = free; words = words; notes = notes }) q.now }
+{
+    let Some(slot) = seat(slots, used, &q.text) else { return None; };
+    let keep = lesser(common(&slots[slot], &q.text), less(q.text.len(), 1));
+    let fed = less(q.text.len(), keep);
+    let fits = oldest || (rounded(step, q.text.len()) <= free && words + (6 + fed) <= 1048576 && notes + (q.settings.len() + 1) <= 983040);
+    if fits { Some((slot, keep)) } else { None }
+}
+
+#[total]
+fn choose(limits: &Limits, room: &Room, slots: &[Vec<u32>], waiting: Vec<Question>) -> (Vec<Plan>, Vec<Track>, Vec<bool>, usize)
+    requires { specs.All_fit limits.now waiting × (length slots.now ≤ specs.widest) }
+    ensures {
+        let r = specs.choice room.now slots.now waiting in
+        (specs.probes result.0 ≡ r.0) × (result.1 ≡ r.1) × (result.2 ≡ r.2) × (result.3 ≡ r.3)
+    }
+    ensures sound { specs.Air_slots slots.now (specs.air_of result.1) × specs.All_fit_flight limits.now result.1 × specs.Small_plans result.0 }
+    ensures counted { (specs.answers_wanted (specs.probes result.0) ≡ length result.0) × (length result.0 < 4294967296) }
+{
+    let mut used = make_used(slots.len());
+    let mut plans = Vec::new();
+    let mut flight = Vec::new();
+    let mut free = room.whole;
+    let mut words: usize = 0;
+    let mut notes: usize = 0;
+    let mut oldest = true;
+    let mut stopped = false;
+    for q in waiting {
+        let found = if stopped { None } else { place(room.step, slots, &used, oldest, free, words, notes, &q) };
+        if let Some(at) = found {
+            used[at.0] = true;
+            free = less(free, cost(room.step, oldest, &q));
+            words += 6 + less(q.text.len(), at.1);
+            notes += q.settings.len() + 1;
+            oldest = false;
+            plans.push(Plan { slot: at.0, source: at.0, keep: at.1, draw: 0, rest: tail(&q.text, at.1), settings: copied(&q.settings) });
+            flight.push(Track::Air(Leg { slot: at.0, guess: Vec::new(), wanted: true, question: q }));
+        } else {
+            stopped = true;
+            flight.push(Track::Kept(Held { wanted: true, question: q }));
+        }
+    }
+    (plans, flight, used, free)
+}
+
+#[total]
+fn giving(step: u32, used: &[bool], held: &[usize], free: usize) -> Vec<usize>
+    requires { specs.All_small held.now }
+    ensures { result ≡ specs.giving step used.now held.now 0 free }
+{
+    let mut gone = Vec::new();
+    let mut i = 0;
+    let mut left = free;
+    let mut marks = used;
+    let mut sizes = held;
+    while !marks.is_empty() {
+        if sizes.is_empty() { return gone; }
+        if !marks[0] {
+            let size = rounded(step, sizes[0]);
+            if size <= left { left -= size; } else { gone.push(i); }
+        }
+        i += 1;
+        marks = &marks[1..];
+        sizes = &sizes[1..];
+    }
+    gone
+}
+
+#[total]
+fn give_back(slots: &mut Vec<Vec<u32>>, held: &mut Vec<usize>, gone: &[usize])
+    requires { specs.All_below (length slots.old) gone.now × (length held.old ≡ length slots.old) }
+    ensures texts { slots.new ≡ specs.emptied slots.old gone.now }
+    ensures sizes { held.new ≡ specs.dropped held.old gone.now }
+{
+    let mut rest = gone;
+    while !rest.is_empty() {
+        slots[rest[0]] = Vec::new();
+        held[rest[0]] = 0;
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn fill(slots: &mut Vec<Vec<u32>>, held: &mut Vec<usize>, flight: &[Track])
+    requires { specs.Air_slots slots.old (specs.air_of flight.now) × (length held.old ≡ length slots.old) }
+    ensures texts { slots.new ≡ specs.apply_slots slots.old (specs.air_of flight.now) }
+    ensures sizes { held.new ≡ specs.filled held.old (specs.air_of flight.now) }
+{
+    let mut rest = flight;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Track::Air(leg) => {
+                slots[leg.slot] = joined(&leg.question.text, &leg.guess);
+                held[leg.slot] = leg.question.text.len();
+            }
+            Track::Kept(_) => {}
+        }
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn backs(gone: &[usize]) -> Vec<u32>
+    requires { specs.All_below 65536 gone.now }
+    ensures { result ≡ specs.query_words (specs.all_back gone.now) }
+{
+    let mut out = Vec::new();
+    let mut rest = gone;
+    while !rest.is_empty() {
+        out.push(rest[0] as u32);
+        out.push(rest[0] as u32);
+        out.push(0);
+        out.push(0);
+        out.push(0);
+        out.push(0);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn entries(plans: &[Plan]) -> Vec<u32>
+    requires { specs.Small_plans plans.now }
+    ensures { result ≡ specs.query_words (specs.queries (specs.probes plans.now)) }
+{
+    let mut out = Vec::new();
+    let mut rest = plans;
+    while !rest.is_empty() {
+        let plan = &rest[0];
+        out.push(plan.slot as u32);
+        out.push(plan.source as u32);
+        out.push(plan.keep as u32);
+        out.push(plan.rest.len() as u32);
+        out.push(0);
+        out.push(plan.draw as u32 + 1);
+        out.extend_from_slice(&plan.rest);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn zeros(count: usize) -> Vec<u32>
+    ensures { result ≡ specs.replicate count 0 }
+{
+    let mut out = Vec::new();
+    while out.len() < count { out.push(0); }
+    out
+}
+
+#[total]
+fn notes_of(plans: &[Plan]) -> Vec<u32>
+    requires { specs.Small_plans plans.now }
+    ensures { result ≡ specs.settings_words (specs.queries (specs.probes plans.now)) }
+{
+    let mut out = Vec::new();
+    let mut rest = plans;
+    while !rest.is_empty() {
+        out.push(rest[0].settings.len() as u32);
+        out.extend_from_slice(&rest[0].settings);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn all_bare(plans: &[Plan]) -> bool
+    ensures { result ≡ specs.all_bare (specs.probes plans.now) }
+{
+    let mut rest = plans;
+    while !rest.is_empty() {
+        if rest[0].settings.len() != 0 { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn message(gone: &[usize], plans: &[Plan]) -> Vec<u8>
+    requires { specs.All_below 65536 gone.now × specs.Small_plans plans.now × (length plans.now < 4294967296) × (specs.answers_wanted (specs.probes plans.now) ≡ length plans.now) }
+    ensures { result ≡ specs.message gone.now (specs.probes plans.now) }
+{
+    let mut words = Vec::new();
+    words.push(0);
+    words.push(0);
+    words.push(plans.len() as u32);
+    words.extend_from_slice(&backs(gone));
+    words.extend_from_slice(&entries(plans));
+    if !all_bare(plans) {
+        words.push(4294967295);
+        words.extend_from_slice(&zeros(gone.len()));
+        words.extend_from_slice(&notes_of(plans));
+    }
+    pack_four(&words)
+}
+
+#[total]
+fn start(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize>) -> Vec<Act<Port>>
+    requires { specs.Sound_with limits.now h.old held.old × (h.old.flight ≡ []) }
+    ensures { ((held.new, h.new), result) ≡ specs.start_of limits.now room.now held.old h.old }
+    ensures sound { specs.Sound_with limits.now h.new held.new }
+{
+    let mut acts = Vec::new();
+    if h.waiting.is_empty() { return acts; }
+    let waiting = std::mem::take(&mut h.waiting);
+    let (plans, flight, used, free) = choose(limits, room, &h.slots, waiting);
+    let gone = giving(room.step, &used, held, free);
+    give_back(&mut h.slots, held, &gone);
+    fill(&mut h.slots, held, &flight);
+    h.flight = flight;
+    acts.push(Act::Say(Either::Left(0), message(&gone, &plans)));
+    acts
+}
+
+#[total]
+fn take_letter(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize>, letter: &[u64]) -> Vec<Act<Port>>
+    requires { specs.Sound_with limits.now h.old held.old }
+    ensures { ((held.new, h.new), result) ≡ specs.letter_of limits.now room.now letter.now held.old h.old }
+    ensures sound { specs.Sound_with limits.now h.new held.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release(limits, h, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some((text, settings)) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text, left: letter[1] as usize, settings, tried: 0, right: 0, careful: false });
+    if h.flight.is_empty() { start(limits, room, h, held) } else { Vec::new() }
+}
+
+#[total]
+fn land(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize>, message: &[u8]) -> Vec<Act<Port>>
+    requires { specs.Sound_with limits.now h.old held.old }
+    ensures { ((held.new, h.new), result) ≡ specs.land_of limits.now room.now message.now held.old h.old }
+    ensures sound { specs.Sound_with limits.now h.new held.new }
+{
+    if h.flight.is_empty() { return Vec::new(); }
+    let flight = std::mem::take(&mut h.flight);
+    let words = unpack_four(message);
+    let short = words.len() < 2;
+    let bad = !short && words[1] != 0;
+    let payload = if short { &words[..0] } else { &words[2..] };
+    let (mut acts, mut continuing) = land_flight(limits, &mut h.slots, flight, payload, short, bad);
+    continuing.append(&mut h.waiting);
+    h.waiting = continuing;
+    let mut next = start(limits, room, h, held);
+    acts.append(&mut next);
+    acts
+}
+
+#[derive(Drop)]
+struct Pooled {
+    limits: Limits,
+    room: Room,
+    hands: Hands,
+    held: Vec<usize>,
+    ghost sound: { specs.Sound_with limits hands held },
+}
+
+impl<level l> Component<l, Port> for Pooled
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.running it.limits it.room it.held it.hands };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &self.room, &mut self.hands, &mut self.held, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, &self.room, &mut self.hands, &mut self.held, &message),
+            Event::Ended(Either::Left(0)) => {
+                self.hands.flight = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+pub fn pooled_open<level l>(ground: Ground, memory: Memory) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.pooled ground memory }
+{
+    let Ground { limits, settings: _, clients: _, first, rest: _ } = ground;
+    let places = lesser(first.seats, 65536);
+    let mut slots = Vec::new();
+    let mut held = Vec::new();
+    while slots.len() < places {
+        slots.push(Vec::new());
+        held.push(0);
+    }
+    Pooled {
+        limits,
+        room: Room { whole: memory.whole, step: memory.step },
+        hands: Hands { slots, flight: Vec::new(), waiting: Vec::new(), gone: false },
+        held,
+    }
+}

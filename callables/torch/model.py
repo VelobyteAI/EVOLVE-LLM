@@ -67,7 +67,7 @@ def cached(model, limits, budget):
     slots, dirty = Slots(*limits[:2]), set()
 
     def run(rows):
-        names, histories, tokens, wants = zip(*rows)
+        names, histories, tokens, wants, _ = zip(*rows)
         starts, sizes = [len(h) for h in histories], [len(t) for t in tokens]
         slots.place(names, starts, sizes)
         width, device = max(sizes), model.device
@@ -113,7 +113,7 @@ def recomputed(model, limits):
             whole = torch.tensor([history + tokens], device=model.device)
             return choose(model(whole, use_cache=False, logits_to_keep=want).logits[0], [want], limits[2])[0]
 
-        return [run(*row) if row[-1] else [] for _, *row in rows]
+        return [run(*row) if row[-1] else [] for _, *row, _ in rows]
 
     return forward, 1, None
 
@@ -132,7 +132,7 @@ def open(config, limits, budget):
         forward, modes, carry = cached(model, limits, budget)
     else:
         raise ValueError("this model does not use full attention throughout: set cache to false")
-    if forward(0, [], [(0, [], [0], 1)]) == [None]:
+    if forward(0, [], [(0, [], [0], 1, [])]) == [None]:
         raise ValueError("the model has no finite answer")
     places = config.get("places", 0) if carry else 0
-    return (forward, modes, [(os.getpid(), places, 0)], carry) if places else (forward, modes)
+    return (forward, modes, [(os.getppid(), places, 0)], carry) if places else (forward, modes)

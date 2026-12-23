@@ -72,7 +72,7 @@ Every reply is the model's most likely one. A `temperature` above 0 is refused, 
 | --- | --- |
 | `port`, and everything under `callable` | No proof. Make the files that carry them again, as below. |
 | A newer version of this repository | Everything from step 2 again. The worker, the callables and `callable.conf` have to come from one version. |
-| `capacity`, `context`, `max_tokens`, `default_tokens` | The last line of step 2 again, into an empty directory. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. |
+| `capacity`, `context`, `max_tokens`, `default_tokens` | The last line of step 2 again, into an empty directory. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. |
 | Another model | A profile in [`models`](models) |
 | Another engine | A name from [`framework/first/selections`](framework/first/selections), where a page says what each is for and how to compare it with this one |
 
@@ -89,9 +89,9 @@ With more conversations than `capacity`, a returning one is computed again from 
 
 ### Two copies of the model
 
-Make `callable` a list of two objects, each like the one that is there now. To give each its own GPU, begin its `command` with `"env", "CUDA_VISIBLE_DEVICES=0"` and `"env", "CUDA_VISIBLE_DEVICES=1"`. Each copy gets the same engine as the default. We have tried two copies with recorded answers only and an earlier engine, not on two GPUs.
+Make `callable` a list of two objects, each like the one that is there now. To give each its own GPU, begin its `command` with `"env", "CUDA_VISIBLE_DEVICES=0"` and `"env", "CUDA_VISIBLE_DEVICES=1"`. Each copy gets the same back as the default. The front is the one of [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils), so a few answers differ from the default, such as the error for a prompt that is too long. We have tried two copies with a made-up model on one machine, not on two GPUs.
 
-Build with `PROBLEM=spreading SELECTION=framework/first/spreading-log` before the last line of step 2. Every copy needs `capacity` sequences. If the first is lost, the server stops, and if another is, its requests move. With the default engine, the server refuses two copies at the start with exit 9.
+Build with `PROBLEM=spreading SELECTION=framework/first/spreading-log` before the last line of step 2. Every copy needs `capacity` sequences. A copy whose process dies is started again, and its requests only take longer. If it is lost for good, the others take over its requests, and nobody gets an error. But if that was the first copy, the server takes no new requests, finishes the ones it has and stops. [What clients see then](framework/first/README.md#more-than-one-callable). With the default engine, the server refuses two copies at the start with exit 9.
 
 A callable that isn't the model itself, such as [`ngram`](callables/ngram/README.md), gets `"trusted": false`. [What that means](framework/first/README.md#more-than-one-callable).
 

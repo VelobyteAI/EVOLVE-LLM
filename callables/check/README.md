@@ -20,6 +20,7 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 | `modes` | Every offered mode, alone and in turn |
 | `batches` | Random batches with guesses, forks and changing modes |
 | `stores` | The same texts beside random `save`, `find` and `keep` notes, also for places that do not exist. Skipped if no store is offered. |
+| `settings` | With `--settings WORDS` only: a text under these settings, whole, in pieces, with draws and beside entries without settings. `WORDS` are the words of one request, such as `0 1 49` for the value 1 of the first setting of the menu. They have to change something. |
 | `illegal` | With `--illegal` only: a token outside the vocabulary or an unlawful `want` fails its entry and nothing else. The interface does not ask for this. |
 | `answered` | No lawful entry fails |
 | `form` | Answers are in range, an entry fails in all its words or none, and nothing else is written |
@@ -31,4 +32,4 @@ The checker sees only choices. It cannot tell whether they are the right ones fo
 
 `check --flight` takes the same library, configuration and limits, and checks only [work in flight](../../framework/vendor/CALLABLE.md#work-in-flight). It makes 200 random calls one at a time, then sends them all before it reads an answer, then keeps at most two unanswered, each time in a new process. Half of the entries that go on from a text name a token still to come. All answers have to agree. The library has to offer both ways. With `--failing`, some entry has to fail, and the same ones each time. The [toy](toy.py) can answer late, as a device does.
 
-[test](test) runs the checker on a [toy callable](toy.c) with one deliberate fault at a time and requires the matching check to fail. It also breaks the [process](../process/README.md) child in several ways.
+[test](test) runs the checker on a [toy callable](toy.c) with one deliberate fault at a time and requires the matching check to fail. It also breaks the [process](../process/README.md) child in several ways. [dying.c](dying.c) is a child that ends at a chosen call, before, in the middle of or after its reply, on a token, or while it starts. `--settings WORDS` gives half of the entries in flight these words as their settings. `--against CONFIG` takes the answers of another configuration as the reference, here those of a child that lives. `--leave` closes the callable while its child is still starting.

@@ -1,0 +1,208 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use field_parts::{Answer, Fault, Found, Part, Share, found};
+use json_value::Refusal;
+use ordinary::Piece;
+use tokens::Tables;
+use tooled::{Message, Rendering};
+use tooled_json::{Chat, Which, read};
+
+pub trait Settled: Rendering {
+    type Kept;
+    ghost everywhere: { (it : Self) (one other : specs.Table) → Self-Rendering.holds it one → Self-Rendering.holds it other };
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn fault(name: &[u8], reason: &[u8]) -> Fault
+    ensures { result ≡ specs.fault name.now reason.now }
+{
+    Fault { name: copied(name), reason: copied(reason) }
+}
+
+#[total]
+fn offering(found: Found) -> Result<bool, Fault>
+    ensures { result ≡ specs.offering found }
+{
+    match found {
+        Found::Missing => Ok(true),
+        Found::Twice => Err(fault(b"\"tool_choice\"", b"")),
+        Found::One(v) => {
+            if v.as_slice() == b"null" || v.as_slice() == b"\"auto\"" { return Ok(true); }
+            if v.as_slice() == b"\"none\"" { return Ok(false); }
+            Err(fault(b"\"tool_choice\"", b"This server can't make the model call a tool. Use auto or none."))
+        }
+    }
+}
+
+#[total]
+fn several(found: Found) -> Result<(), Fault>
+    ensures { result ≡ specs.several found }
+{
+    match found {
+        Found::Missing => Ok(()),
+        Found::Twice => Err(fault(b"\"parallel_tool_calls\"", b"")),
+        Found::One(v) => {
+            if v.as_slice() == b"null" || v.as_slice() == b"true" { return Ok(()); }
+            Err(fault(b"\"parallel_tool_calls\"", b"This server can't keep the model from calling several tools at once."))
+        }
+    }
+}
+
+#[total]
+fn said_in(found: Found) -> Result<Vec<u8>, Fault>
+    ensures { result ≡ specs.said_in found }
+{
+    match found {
+        Found::One(v) => Ok(v),
+        Found::Missing | Found::Twice => Err(fault(b"\"messages\"", b"")),
+    }
+}
+
+#[total]
+fn tools_in(found: Found) -> Result<Vec<u8>, Fault>
+    ensures { result ≡ specs.tools_in found }
+{
+    match found {
+        Found::One(v) => Ok(v),
+        Found::Missing => Ok(copied(b"null")),
+        Found::Twice => Err(fault(b"\"tools\"", b"")),
+    }
+}
+
+#[total]
+fn broken(why: Refusal) -> Vec<u8>
+    ensures { result ≡ specs.broken why }
+{
+    match why {
+        Refusal::Malformed => copied(b"This isn't valid JSON."),
+        Refusal::Number => copied(b"A number here has more digits or another form than this server keeps."),
+        Refusal::Repeated => copied(b"An object here has the same name twice."),
+        Refusal::Deep => copied(b"This is nested too deeply."),
+        Refusal::Crowded => copied(b"An object here has too many members."),
+    }
+}
+
+#[total]
+fn faulty(why: tooled_json::Fault) -> Fault
+    ensures { result ≡ specs.faulty why }
+{
+    match why {
+        tooled_json::Fault::Json(Which::Messages, why) => fault(b"\"messages\"", &broken(why)),
+        tooled_json::Fault::Json(Which::Tools, why) => fault(b"\"tools\"", &broken(why)),
+        tooled_json::Fault::Messages => fault(b"\"messages\"", b"Messages must be a list of objects, each with the fields of its role. One here isn't, or has a field that this server doesn't support."),
+        tooled_json::Fault::Role => fault(b"\"messages\"", b"A message's role must be system, developer, user, assistant or tool."),
+        tooled_json::Fault::Content => fault(b"\"messages\"", b"A message's content must be a text or a list of text parts. Only an assistant's may be missing."),
+        tooled_json::Fault::Calls => fault(b"\"messages\"", b"A tool call must have the type function, a name, and as arguments a text with a JSON object."),
+        tooled_json::Fault::Arguments => fault(b"\"messages\"", b"The arguments of a tool call are nested too deeply or have too many members."),
+        tooled_json::Fault::Tools => fault(b"\"tools\"", b"Each tool must have the type function and a function with a name."),
+    }
+}
+
+#[total]
+fn finished(prompt: Option<Vec<u32>>) -> Result<Share, Fault>
+    ensures { result ≡ specs.finished prompt }
+{
+    match prompt {
+        Some(ids) => Ok(Share { prompt: Some(ids), stops: None, reasoning: None }),
+        None => Err(fault(b"\"messages\"", b"This conversation can't be written for this model. A text may contain one of the model's own markers, a function's name may have other characters than letters, digits, _ and -, or the messages may be in an order that the model doesn't know.")),
+    }
+}
+
+#[derive_where(Drop)]
+#[keyed_by(Settled)]
+struct Conversation<level l, R: Settled + Drop<l>>
+where
+    l >= 1,
+    logic l,
+{
+    how: R,
+    ghost ready: { (table : specs.Table) → R-Rendering.holds how table },
+}
+
+#[total]
+fn offered(offers: bool, tools: Vec<Vec<u8>>) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.offered offers tools }
+{
+    if offers { tools } else { Vec::new() }
+}
+
+#[total]
+fn answered(outcome: Result<Share, Fault>) -> Answer
+    ensures { result ≡ specs.answered outcome }
+{
+    match outcome {
+        Ok(share) => Answer { share, fault: None },
+        Err(fault) => Answer { share: Share { prompt: None, stops: None, reasoning: None }, fault: Some(fault) },
+    }
+}
+
+#[total]
+fn decide<level l, R: Settled + Drop<l>>(how: &mut R, t: &Tables, pieces: &[Piece]) -> Result<Share, Fault>
+where
+    l >= 1,
+    logic l
+    requires { ((table : specs.Table) → R-Rendering.holds how.old table) × specs.Data t.now.table × specs.Known_to (R-Rendering.form how.old) t.now.table }
+    ensures { result ≡ specs.reads (R-Rendering.form how.old) t.now.table pieces.now }
+    ensures same { R-Rendering.form how.new ≡ R-Rendering.form how.old }
+    ensures kept { (table : specs.Table) → R-Rendering.holds how.new table }
+    ensures speaks { specs.Speaks t.now.table (specs.answered result).share.prompt }
+{
+    let said = match said_in(found(b"\"messages\"", pieces)) {
+        Ok(said) => said,
+        Err(fault) => return Err(fault),
+    };
+    let tools = match tools_in(found(b"\"tools\"", pieces)) {
+        Ok(tools) => tools,
+        Err(fault) => return Err(fault),
+    };
+    if let Err(fault) = several(found(b"\"parallel_tool_calls\"", pieces)) { return Err(fault); }
+    let offers = match offering(found(b"\"tool_choice\"", pieces)) {
+        Ok(offers) => offers,
+        Err(fault) => return Err(fault),
+    };
+    let chat = match read(&said, &tools, 64, 256) {
+        Ok(chat) => chat,
+        Err(why) => return Err(faulty(why)),
+    };
+    let Chat { messages, tools } = chat;
+    let tools = offered(offers, tools);
+    finished(how.prompt(t, &tools, &messages))
+}
+
+impl<level l, R: Settled + Drop<l>> Part<l> for Conversation<l, R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.conversation (R-Rendering.form it.how) };
+
+    #[total]
+    fn takes(&self, name: &[u8]) -> bool {
+        name == b"\"messages\"" || name == b"\"tools\"" || name == b"\"tool_choice\"" || name == b"\"parallel_tool_calls\""
+    }
+
+    #[total]
+    fn reads(&mut self, t: &Tables, pieces: &[Piece]) -> Answer {
+        answered(decide(&mut self.how, t, pieces))
+    }
+}
+
+#[total]
+pub fn conversation_open<level l, R: Settled + Drop<l>>(how: R) -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { (table : specs.Table) → R-Rendering.holds how table }
+    ensures { result-Part.meaning result ≡ specs.conversation (R-Rendering.form how) }
+{
+    Conversation { how }
+}
