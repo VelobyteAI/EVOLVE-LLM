@@ -1,0 +1,162 @@
+from Rattle.prefilling.specs.Calling use ask_ahead
+from Rattle.contract.specs.Letters use text_in
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Component, Event
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended, idle
+from Rattle.law.specs.Packed use unpack
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+
+abbrev pub Near : Type 0
+Near = (Unit {0} ⊎ Unit {0}) ⊎ Unit {0}
+
+pub data Air : Type 0 where
+  resting : Air
+  flying : Air
+  dropped : Air
+
+pub record Running : Type 0 where
+  pub number : ℕ
+  pub left : ℕ
+
+pub record Hold (E : Type 0) : Type 0 where
+  pub dark : Bool
+  pub air : Air
+  pub held : List Bytes
+  pub open : List Running
+  pub extra : E
+
+abbrev pub to_port : Bytes → Act Near
+to_port m = say (inl (inl tt)) m
+
+abbrev pub to_front : Bytes → Act Near
+to_front m = say (inl (inr tt)) m
+
+abbrev pub to_back : Bytes → Act Near
+to_back m = say (inr tt) m
+
+abbrev pub number_in : Bytes → ℕ
+number_in [] = 0
+number_in (i ∷ _) = i
+
+abbrev pub words_in : Bytes → Bytes
+words_in (_ ∷ (_ ∷ raw)) = text_in raw
+words_in _ = []
+
+abbrev pub budget_in : Bytes → ℕ
+budget_in (_ ∷ (n ∷ _)) = n
+budget_in _ = 0
+
+abbrev pub number_of : Bytes → ℕ
+number_of q = number_in (unpack q)
+
+abbrev pub text_of : Bytes → Bytes
+text_of q = words_in (unpack q)
+
+abbrev pub running : Bytes → Running
+running q = record { number = number_of q; left = budget_in (unpack q) }
+
+abbrev pub all_running : List Bytes → List Running
+all_running [] = []
+all_running (q ∷ qs) = running q ∷ all_running qs
+
+abbrev pub runs : ℕ → List Running → Bool
+runs i [] = false
+runs i (a ∷ l) = cond (eqb a.number i) true (runs i l)
+
+abbrev pub closed : ℕ → List Running → List Running
+closed i [] = []
+closed i (a ∷ l) = cond (eqb a.number i) (closed i l) (a ∷ closed i l)
+
+abbrev pub shortened : ℕ → Running → List Running
+shortened zero a = []
+shortened (suc n) a = cond (ltb (suc n) a.left) [ record { number = a.number; left = a.left - suc n } ] []
+
+abbrev pub spoken : Bytes → List Running → List Running
+spoken [] l = l
+spoken (i ∷ ys) [] = []
+spoken (i ∷ ys) (a ∷ l) = cond (eqb a.number i) (shortened (length ys) a) [ a ] ++ spoken (i ∷ ys) l
+
+abbrev pub sizes : List Bytes → List ℕ
+sizes [] = []
+sizes (q ∷ qs) = length (text_of q) ∷ sizes qs
+
+abbrev pub passed : List Bytes → List (Act Near)
+passed [] = []
+passed (q ∷ qs) = to_back q ∷ passed qs
+
+abbrev pub is_held : ℕ → List Bytes → Bool
+is_held i [] = false
+is_held i (q ∷ qs) = cond (eqb (number_of q) i) true (is_held i qs)
+
+abbrev pub without : ℕ → List Bytes → List Bytes
+without i [] = []
+without i (q ∷ qs) = cond (eqb (number_of q) i) (without i qs) (q ∷ without i qs)
+
+abbrev pub first_is : ℕ → List Bytes → Bool
+first_is i [] = false
+first_is i (q ∷ _) = eqb (number_of q) i
+
+abbrev pub drops : ℕ → List Bytes → Air → Air
+drops i qs resting = resting
+drops i qs dropped = dropped
+drops i qs flying = cond (first_is i qs) dropped flying
+
+mod _ {E : Type 0} (chooses : E → Bytes → List ℕ → E × Bool) (tick : E → ℕ → E) where
+  abbrev pub Turn : Type 0
+  Turn = Hold E × List (Act Near)
+
+  abbrev pub launched : E → List Running → List Bytes → Turn
+  launched x l [] = (record { dark = false; air = resting; held = []; open = l; extra = x }, [])
+  launched x l (q ∷ qs) = (record { dark = false; air = flying; held = q ∷ qs; open = l; extra = x }, [ to_port (ask_ahead (text_of q)) ])
+
+  abbrev pub joined : Hold E → Bytes → Turn
+  joined s q = go s.air
+    where
+      abbrev go : Air → Turn
+      go resting = launched s.extra s.open (s.held ++ [ q ])
+      go flying = (record { dark = false; air = flying; held = s.held ++ [ q ]; open = s.open; extra = s.extra }, [])
+      go dropped = (record { dark = false; air = dropped; held = s.held ++ [ q ]; open = s.open; extra = s.extra }, [])
+
+  abbrev pub asked_here : Hold E → Bytes → Turn
+  asked_here s m =
+      let c = chooses s.extra (text_of m) (sizes s.held) in
+      let s2 : Hold E = record s { extra = c.0 } in
+      let past : Turn = (record s { open = s.open ++ [ running m ]; extra = c.0 }, [ to_back m ]) in
+      cond s.dark past (cond c.1 (joined s2 m) past)
+
+  abbrev pub let_go : Hold E → Bytes → ℕ → Turn
+  let_go s m i = cond (is_held i s.held) (record s { air = drops i s.held s.air; held = without i s.held }, [])
+      (cond (runs i s.open) (record s { open = closed i s.open }, [ to_back m ]) (s, []))
+
+  abbrev pub hears : Hold E → Bytes → Bytes → Turn
+  hears s m [] = (s, [])
+  hears s m (i ∷ []) = let_go s m i
+  hears s m (_ ∷ (_ ∷ _)) = asked_here s m
+
+  abbrev pub returned : Hold E → Turn
+  returned s = go s.air s.held
+    where
+      abbrev go : Air → List Bytes → Turn
+      go flying (q ∷ qs) = let r = launched s.extra (s.open ++ [ running q ]) qs in (r.0, to_back q ∷ r.1)
+      go _ qs = launched s.extra s.open qs
+
+  abbrev pub darkened : Hold E → Turn
+  darkened s = (record { dark = true; air = resting; held = []; open = s.open ++ all_running s.held; extra = s.extra }, passed s.held)
+
+  abbrev pub step : Hold E → Event Near → Turn
+  step s (heard (inl (inl _)) _) = cond s.dark (s, []) (returned s)
+  step s (ended (inl (inl _))) = darkened s
+  step s (heard (inl (inr _)) m) = hears s m (unpack m)
+  step s (ended (inl (inr _))) = (s, [])
+  step s (heard (inr _) m) = (record s { open = spoken (unpack m) s.open }, [ to_front m ])
+  step s (ended (inr _)) = (s, [ finish (inl (inr tt)) ])
+  step s (idle t) = (record s { extra = tick s.extra t }, [])
+
+  abbrev pub prefilling : Bool → E → Component Near
+  prefilling dark extra = record { State = Hold E; first = record { dark = dark; air = resting; held = []; open = []; extra = extra }; step = step }
