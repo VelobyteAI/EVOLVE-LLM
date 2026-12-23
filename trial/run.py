@@ -75,9 +75,18 @@ kinds = collections.Counter()
 for again, k, n, a, m, b in lost:
     t = taker(n, a, m, k); state = "writing" if writes(k, a) else "half-read"
     kinds[(state, "to nobody seen" if not t else "to a " + what(t[1], t[0]) + " one", "finished one still in the other call" if t and ghost(t[0]) else "none finished in the other call")] += 1
-wait = lambda want: sorted(first[k] - came[k[0]][k[1] - 1] for k in first if (k[0] in long_ones) == want and came[k[0]][k[1] - 1] < end)
-def ways(x): return f"{statistics.median(x):.2f}/{x[-1]:.2f}" if x else "-"
-print(f"{load} {clients}: replies {len(done)} refused {len(bad)} | in {secs:.0f} s: calls {len(inside)} entries/call {sum(len(c[2]) for c in inside) / len(inside):.2f} reply tokens {tokens} fed {sum(e[FED] for c in inside for e in c[2])} begun but resting/call {idle / len(inside):.2f} | writing: longest run {rows[0][0]}, over 2: {sum(r[0] > 2 for r in rows)} of {len(rows)}, over 20: {len(stood)} | calls with a finished one in the other {sum(ghost(c) for c in range(2, len(inside))) / len(inside):.0%} | lost {len(lost)} writing {sum(writes(x[1], x[3]) for x in lost)} tokens again {sum(x[0] for x in lost)} moved {moved} | first token median/max s: short {ways(wait(False))} long {ways(wait(True))}")
+times = [c[1] for c in calls]
+def wait(want):
+    # from the question to its first token, in seconds and in calls
+    s, n = [], []
+    for k in first:
+        asked_at = came[k[0]][k[1] - 1]
+        if (k[0] in long_ones) == want and asked_at < end: s.append(first[k] - asked_at); n.append(bisect.bisect(times, first[k]) - bisect.bisect(times, asked_at))
+    return sorted(s), sorted(n)
+def ways(x):
+    at = lambda v, p: v[min(len(v) - 1, int(p * len(v)))]
+    return "s " + "/".join(f"{at(x[0], p):.2f}" for p in (.5, .95, 1)) + " calls " + "/".join(str(at(x[1], p)) for p in (.5, .95, 1)) if x[0] else "-"
+print(f"{load} {clients}: replies {len(done)} refused {len(bad)} | in {secs:.0f} s: calls {len(inside)} entries/call {sum(len(c[2]) for c in inside) / len(inside):.2f} reply tokens {tokens} fed {sum(e[FED] for c in inside for e in c[2])} begun but resting/call {idle / len(inside):.2f} | writing: longest run {rows[0][0]}, over 2: {sum(r[0] > 2 for r in rows)} of {len(rows)}, over 20: {len(stood)} | calls with a finished one in the other {sum(ghost(c) for c in range(2, len(inside))) / len(inside):.0%} | lost {len(lost)} writing {sum(writes(x[1], x[3]) for x in lost)} tokens again {sum(x[0] for x in lost)} moved {moved} | first token median/95%/longest: short {ways(wait(False))} long {ways(wait(True))}")
 for r, x in kinds.most_common(): print(f"    {x} x {', '.join(r)}")
 for again, k, n, a, m, b in sorted(lost, key=lambda x: (not writes(x[1], x[3]), x[2] - x[4]))[:int(os.environ.get("SHOW", 4))]:
     t = taker(n, a, m, k)
