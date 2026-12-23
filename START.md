@@ -8,14 +8,11 @@ You need Linux on x86-64 with AVX2, `gcc`, `g++`, `jq`, `zstd`, [`uv`](https://d
 
 ```bash
 git clone --recurse-submodules https://github.com/VelobyteAI/EVOLVE-LLM && cd EVOLVE-LLM
-export WORK=$HOME/evolve-llm-work && mkdir -p "$WORK/layouts" "$WORK/image"
-export RATTLE_SDK=$WORK/toolchain RATTLE_LAYOUTS=$WORK/layouts EVOLVE_HOME=$WORK/proofs
+export WORK=$HOME/evolve-llm-work && mkdir -p "$WORK/image"
+export RATTLE_SDK=$WORK/toolchain EVOLVE_HOME=$WORK/proofs
 export NORMALIZATION_TABLES=$WORK/unicode-normalization-alignments-0.1.12/src/tables.rs
 
 evolve/evolve toolchain "$RATTLE_SDK" VelobyteAI/EVOLVE
-git init --quiet "$WORK/rattle"
-git -C "$WORK/rattle" fetch --quiet --depth 1 https://github.com/anthropics/rattle 3237c1496bb7566637d2bacf51c67d8c984d4e56
-git -C "$WORK/rattle" checkout --quiet FETCH_HEAD
 curl -fsSL https://static.crates.io/crates/unicode-normalization-alignments/unicode-normalization-alignments-0.1.12.crate | tar -xz -C "$WORK"
 
 uv python install 3.14
@@ -29,7 +26,6 @@ hf download Qwen/Qwen3-0.6B --revision c1899de289a04d12100db370d81485cdf75e47ca
 ## 2. Build
 
 ```bash
-RATTLE_SOURCE=$WORK/rattle/rattle RUN_RESULTS_DIR=$RATTLE_LAYOUTS framework/tools/layouts
 callables/build build/callables
 SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json RUN_RESULTS_DIR=$WORK/image framework/first/build
 ```
