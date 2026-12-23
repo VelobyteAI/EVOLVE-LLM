@@ -12,7 +12,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`log`](log) | Which one was chosen |
 | [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted. The worker is built for this one. |
 | [`build`](build), [`link`](link) | Realizing the selection, and linking it with the connector and the callable's host |
-| [`prove`](prove) | Proving the connector, the provider and the worker around a realized engine, without a tokenizer. The workflow for `try/` branches runs it, with [a sample profile](profile/sample.json). |
+| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, without a tokenizer. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin`, `case` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
 | [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
 
