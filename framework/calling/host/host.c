@@ -87,9 +87,13 @@ static void tell(uint32_t i, struct text name, const uint32_t *said) {
     const uint32_t *offer = said + 2;
     fprintf(stderr, "callable %u: %.*s, %s, %u sequences, draws up to %u tokens, %s name answers early, ", i, (int)name.size,
             (const char *)name.data, said[1] ? "trusted" : "untrusted", offer[3], offer[1], offer[2] ? "can" : "can't");
-    if (said[0] < 9) fputs("no stores", stderr);
-    for (uint32_t at = 6; at + 3 <= said[0]; at += 3)
-        fprintf(stderr, "%sstore %u with %u places%s", at > 6 ? ", " : "", said[1 + at], said[2 + at], said[3 + at] ? " that last" : "");
+    const uint32_t *menu = offer + 6, *store = menu + offer[5], *end = said + 1 + said[0];
+    fputs(offer[5] ? "settings " : "no settings, ", stderr);
+    while (menu < store) fputc((int)*menu++, stderr);
+    if (offer[5]) fputs(", ", stderr);
+    if (end - store < 3) fputs("no stores", stderr);
+    for (int more = 0; end - store >= 3; store += 3, more = 1)
+        fprintf(stderr, "%sstore %u with %u places%s", more ? ", " : "", store[0], store[1], store[2] ? " that last" : "");
     fputc('\n', stderr);
 }
 

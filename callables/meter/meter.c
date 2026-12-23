@@ -69,10 +69,10 @@ uint32_t callable_open(const uint8_t *config, size_t bytes, const uint32_t *limi
 
 uint32_t callable_extras(uint32_t *words, size_t room) {
     if (more) return more(words, room);
-    if (room < 2) return 0;
+    if (room < 3) return 0;
     words[0] = sequences;
-    words[1] = 0;
-    return 2;
+    words[1] = words[2] = 0;
+    return 3;
 }
 
 uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words, uint32_t *next, size_t next_words) {
