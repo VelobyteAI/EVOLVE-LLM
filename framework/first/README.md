@@ -37,7 +37,7 @@ The four functions of the callable's host are axioms. They say only that the fun
 A request may have any field. What happens depends on its value:
 
 * `null`, `false`, `0`, `0.0`, `""`, `[]` and `{}` ask for nothing, so the field is ignored, whatever it is. `max_tokens` and `max_completion_tokens` are the exception: there only `null` is.
-* `model`, `messages`, `stream`, `stop`, `max_tokens` and `max_completion_tokens` are served. A message may have the role `developer`, and its content may be a list of text parts. `stop` may be a list of one.
+* `model`, `messages`, `stream`, `stop`, `max_tokens` and `max_completion_tokens` are served. A message may have the role `developer`, and its content may be a list of text parts. They are joined with nothing between. vLLM puts a line break between them, so the same request can give another prompt there. `stop` may be a list of one.
 * `top_p`, `top_k`, `min_p`, `seed`, `user`, `metadata`, `store`, `service_tier`, `safety_identifier`, `prompt_cache_key`, `parallel_tool_calls` and `tool_choice` can't change a reply at temperature 0 without tools, so they are ignored.
 * `stream_options` is served when it holds `include_usage` and nothing else. Every stream carries its token counts, asked for or not: `usage` stands in the last chunk, the one with the `finish_reason`. It does not come in a chunk of its own with empty `choices`, as OpenAI sends it, so a client that looks for the counts only there misses them.
 * `temperature` above 0 is refused, unless the operator sets `"always_greedy": true` in the run configuration, which is `greedy` in the book. Then such a request gets the most likely tokens, as at temperature 0.
@@ -54,7 +54,11 @@ A prompt that is too long for the model still gets the bare error of today's fro
 * Without `max_tokens`, a reply is only as long as fits into the context.
 * If a port has `later`, the promise holds for a model that answers within the vocabulary. The worker doesn't check that.
 
+<<<<<<< HEAD
 Requests are otherwise read as above. For now the worker passes an empty menu of settings, so `temperature` and the like are treated as above, and HTTP is the only veil. So the approved promise, [`Always_direct`](../../library/engine/conversing/specs/Direct.antt), [follows](../../library/engine/hosting/specs/Keeping.antt). It has not served a model yet.
+=======
+Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. The problem names a veil that changes nothing. It has not served a model yet.
+>>>>>>> origin/serving/reply-port
 
 ## When the worker stops
 
@@ -68,10 +72,13 @@ Requests are otherwise read as above. For now the worker passes an empty menu of
 | 7 | The first callable is untrusted or has fewer sequences than `capacity`, or `capacity` is above 65536 |
 | 8 | The first callable was lost while serving. Start the worker again. |
 | 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
+| 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state |
 
 ## More than one callable
 
 `callable` in the run configuration may be a list. The first is the one the engine relies on. Each may have `"trusted": false`: an engine may use its answers only as guesses that a trusted callable checks. Without that line a callable is trusted, which means that you vouch that it computes the same model.
+
+All trusted callables have to give the same menu of settings. If two differ, none is opened (exit 5), and the message names both and the first difference. A setting travels as its place in the menu, so callables with different menus would read the same words differently.
 
 An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` and `conversing` assume one trusted callable and any number of others. [`spreading`](spreading) allows several trusted ones, each with a sequence for every client, and [its selection](spreading-log) shares the requests out among them. Build it with `PROBLEM=spreading SELECTION=framework/first/spreading-log`. If another callable than the first is lost, the worker goes on.
 

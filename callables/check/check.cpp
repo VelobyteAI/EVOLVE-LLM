@@ -364,10 +364,11 @@ struct Trial : Dice {
 
     void stores() {
         auto &check = begin("stores");
-        Words words(1024);
+        Words words(8192);
         auto count = supply.extras ? supply.extras(words.data(), words.size()) : 0;
-        if (count < 5 || !words[3]) return;
-        auto store = words[2], places = std::min(words[3], 6u);
+        auto first = count < 3 ? count : 3 + size_t{words[2]};
+        if (count < first + 3 || !words[first + 1]) return;
+        auto store = words[first], places = std::min(words[first + 1], 6u);
         for (uint32_t s = 0; s < supply.sequences; ++s) {
             auto &text = texts[s % texts.size()];
             supply.call({part(text, s, 0, size(text))});
