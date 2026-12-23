@@ -82,7 +82,7 @@ An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind
 | Everything under `callable` | No proof. Make the files that carry it again, as below. |
 | A newer version of this repository | Everything from step 2 again. The worker, the callables and `callable.conf` have to come from one version. |
 | `capacity`, `context`, `max_tokens`, `default_tokens` | A restart. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. |
-| Another model | A profile in [`models`](models) |
+| Another model | A profile in [`models`](models). No proof. Make the files that carry it, as below. |
 | Another engine | A name from [`framework/first/selections`](framework/first/selections), where a page says what each is for and how to compare it with this one |
 
 ```bash
