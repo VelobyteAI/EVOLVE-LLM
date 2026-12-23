@@ -17,4 +17,5 @@ A fourth thing decides how fast it is, not whether it guesses: the port should o
 ## What to choose
 
 * **`piece`** is how many tokens it asks the drafter for at a time. A small piece loses less after a wrong guess and leaves the drafter's sequences to other questions. It costs one more question for each piece, and a moment without guesses if the first port is faster.
+* It has run with recorded answers as the drafter, not yet with a real small model.
 * The drafter's own speed decides what all this brings. What has arrived when the next call starts is the guess; the engine never waits for it.
