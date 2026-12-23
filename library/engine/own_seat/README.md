@@ -15,7 +15,7 @@ The last token of a question is always computed again. So two sequences are equa
 
 ## Who can still copy when a prompt is asked again
 
-This list comes from reading their code. No example was computed for them.
+This list comes from reading their code. No example was computed for them. The backs among them are earlier forms, and [the table](../MECHANISMS.md#earlier-forms-of-a-back) says what to take instead.
 
 * **They choose source and seat themselves:** `back`, `coalesced`, `coalesce_skip`, `decode_first`, `draw_scaled`, `phase_draw`, `piggyback_decode`, `prefill_iso`, `prefix_grouped`, `prefix_lru`, `prefix_resume`, `priority_skip`, `full_policy`, `mega_policy`, `skip_mega`, `slot_pinned`, `chunked_picker`, `dual_flight`.
 * **They choose the seat, as advisers:** `apex_adviser`, `smart_apex_adviser`, `hrrn_adviser`, `preempt_adviser`, `wave_adviser`.

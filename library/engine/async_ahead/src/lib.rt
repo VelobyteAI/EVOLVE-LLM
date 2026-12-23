@@ -1,0 +1,730 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesced::{Port, best, lesser, make_used, pick_slot};
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use guessed::Question;
+use packing::{Limits, pack, pack_four, unpack, unpack_four};
+
+#[derive(Drop)]
+pub struct ProbeData {
+    pub slot: usize,
+    pub source: usize,
+    pub keep: usize,
+    pub rest: Vec<u32>,
+    pub settings: Vec<u32>,
+}
+
+#[derive(Drop)]
+pub struct FrontLeg {
+    pub slot: usize,
+    pub wanted: bool,
+    pub known: bool,
+    pub dirty: bool,
+    pub buffered: Option<u32>,
+    pub question: Question,
+}
+
+#[derive(Drop)]
+pub struct AheadLeg {
+    pub slot: usize,
+    pub pos: usize,
+    pub owner: u64,
+    pub wanted: bool,
+    pub settings: Vec<u32>,
+}
+
+#[derive(Drop)]
+pub struct AheadHands {
+    pub slots: Vec<Vec<u32>>,
+    pub turn: usize,
+    pub ticket: u32,
+    pub front: Vec<FrontLeg>,
+    pub ahead: Vec<AheadLeg>,
+    pub waiting: Vec<Question>,
+    pub gone: bool,
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn pushed_one(words: &[u32], tok: u32) -> Vec<u32>
+    ensures { result ≡ words.now ++ [ tok ] }
+{
+    let mut out = copied(words);
+    out.push(tok);
+    out
+}
+
+#[total]
+fn pushed_two(words: &[u32], a: u32, b: u32) -> Vec<u32>
+    ensures { result ≡ words.now ++ [ a, b ] }
+{
+    let mut out = copied(words);
+    out.push(a);
+    out.push(b);
+    out
+}
+
+#[total]
+fn ticket_of(m: &[u8]) -> u32
+    ensures { result ≡ specs.ticket m.now }
+{
+    let b0: u32 = if m.len() > 0 { m[0] as u32 } else { 0 };
+    let b1: u32 = if m.len() > 1 { m[1] as u32 } else { 0 };
+    let b2: u32 = if m.len() > 2 { m[2] as u32 } else { 0 };
+    let b3: u32 = if m.len() > 3 { m[3] as u32 } else { 0 };
+    b0 + 256 * (b1 + 256 * (b2 + 256 * b3))
+}
+
+#[total]
+fn flip_ticket(tk: u32) -> u32
+    ensures { result ≡ specs.flip_ticket tk }
+{
+    if tk == 0 { 1 } else { 0 }
+}
+
+#[total]
+fn front_of(words: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.front_of words.now }
+{
+    if words.is_empty() { return words; }
+    let rest = &words[1..];
+    if words[0] < rest.len() as u64 { &rest[..words[0] as usize] } else { rest }
+}
+
+#[total]
+fn back_of(words: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.back_of words.now }
+{
+    if words.is_empty() { return words; }
+    let rest = &words[1..];
+    if words[0] < rest.len() as u64 { &rest[words[0] as usize..] } else { &rest[rest.len()..] }
+}
+
+#[total]
+fn settings_in(raw: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.settings_in raw.now }
+{
+    if raw.is_empty() { return raw; }
+    if raw[0] == 4294967295 { front_of(&raw[1..]) } else { &raw[..0] }
+}
+
+#[total]
+fn text_in(raw: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.letter_text raw.now }
+{
+    if raw.is_empty() { return raw; }
+    if raw[0] == 4294967295 { back_of(back_of(&raw[1..])) } else { raw }
+}
+
+#[total]
+fn typed_copy(small: u64, words: &[u64]) -> Option<Vec<u32>>
+    requires { small ≤ 4294967296 }
+    ensures {
+        elim result [
+            | Some out ↦ (out ≡ words.now) × (specs.typed small words.now ≡ specs.true)
+            | None ↦ specs.typed small words.now ≡ specs.false
+        ]
+    }
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    while !rest.is_empty() {
+        if rest[0] >= small { return None; }
+        out.push(rest[0] as u32);
+        rest = &rest[1..];
+    }
+    Some(out)
+}
+
+#[total]
+fn sensible(limits: &Limits, raw: &[u64], left: u64) -> Option<(Vec<u32>, Vec<u32>)>
+    ensures {
+        elim result [
+            | Some both ↦ (both.0 ≡ specs.letter_text raw.now) × (both.1 ≡ specs.settings_in raw.now) × (specs.sensible limits.now raw.now left ≡ specs.true)
+            | None ↦ specs.sensible limits.now raw.now left ≡ specs.false
+        ]
+    }
+{
+    let words = text_in(raw);
+    let notes = settings_in(raw);
+    if words.is_empty() { return None; }
+    let Some(text) = typed_copy(limits.vocabulary as u64, words) else { return None; };
+    if left == 0 || left > limits.context as u64 || words.len() as u64 > limits.context as u64 - left { return None; }
+    if notes.len() > 524288 { return None; }
+    let Some(settings) = typed_copy(4294967296, notes) else { return None; };
+    Some((text, settings))
+}
+
+#[total]
+fn all_bare_probes(probes: &[ProbeData]) -> bool
+    ensures { result ≡ specs.all_bare_data probes.now }
+{
+    let mut rest = probes;
+    while !rest.is_empty() {
+        if !rest[0].settings.is_empty() { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn encode_probes(tk: u32, probes: &[ProbeData]) -> Vec<u8>
+    requires { specs.Small_probes probes.now × (length probes.now < 4294967296) }
+    ensures { result ≡ specs.wire_t tk (specs.to_probes probes.now) }
+{
+    let mut words = Vec::new();
+    words.push(tk);
+    words.push(0);
+    words.push(probes.len() as u32);
+    let mut rest = probes;
+    while !rest.is_empty() {
+        let p = &rest[0];
+        words.push(p.slot as u32);
+        words.push(p.source as u32);
+        words.push(p.keep as u32);
+        words.push(p.rest.len() as u32);
+        words.push(0);
+        words.push(1);
+        words.extend_from_slice(&p.rest);
+        rest = &rest[1..];
+    }
+    if !all_bare_probes(probes) {
+        words.push(4294967295);
+        let mut srest = probes;
+        while !srest.is_empty() {
+            let p = &srest[0];
+            words.push(p.settings.len() as u32);
+            words.extend_from_slice(&p.settings);
+            srest = &srest[1..];
+        }
+    }
+    pack_four(&words)
+}
+
+#[total]
+fn fits_batch(has_any: bool, words_len: usize, entry_words: usize, ans_len: usize, notes_len: usize, entry_notes: usize) -> bool
+    ensures { result ≡ specs.fits_batch has_any words_len entry_words ans_len notes_len entry_notes }
+{
+    !has_any || (entry_words <= 1048576 && words_len <= 1048576 - entry_words && ans_len < 1048576 && entry_notes <= 1048576 && notes_len <= 1048576 - entry_notes)
+}
+
+#[total]
+fn pick_front(
+    limits: &Limits,
+    slots: &[Vec<u32>],
+    max_batch: usize,
+    turn: usize,
+    waiting: Vec<Question>,
+) -> (Vec<ProbeData>, Vec<FrontLeg>, usize, Vec<Question>)
+    requires { (0 < length slots.now) × (turn < length slots.now) × (length slots.now ≤ specs.widest) × (0 < max_batch) × specs.All_fit limits.now waiting }
+    ensures {
+        let r = specs.pick_front limits.now max_batch slots.now turn waiting in
+        (specs.to_probes result.0 ≡ r.0) × (result.1 ≡ r.1) × (result.2 ≡ r.2) × (result.3 ≡ r.3)
+    }
+    ensures sound {
+        specs.Small_probes result.0 × specs.Front_slots slots.now result.1 × specs.All_fit_front limits.now result.1 × specs.All_fit limits.now result.3 × (result.2 < length slots.now) × (length result.0 ≤ length slots.now) × (specs.front_notes result.1 ≤ 1048576)
+    }
+{
+    let mut used = make_used(slots.len());
+    let mut cur_turn = turn;
+    let mut probes = Vec::new();
+    let mut legs = Vec::new();
+    let mut rem = Vec::new();
+    let mut words_len: usize = 0;
+    let mut ans_len: usize = 0;
+    let mut notes_len: usize = 0;
+    let mut count: usize = 0;
+    let mut stopped = false;
+    for q in waiting {
+        if stopped || count >= max_batch {
+            stopped = true;
+            rem.push(q);
+        } else {
+            let (source, shared) = best(slots, &q.text);
+            let keep = lesser(shared, q.text.len() - 1);
+            let rest_len = q.text.len() - keep;
+            let entry_words = 6 + rest_len;
+            let entry_notes = 1 + q.settings.len();
+            let chosen = if fits_batch(count > 0, words_len, entry_words, ans_len, notes_len, entry_notes) {
+                pick_slot(slots, &used, cur_turn, source, shared)
+            } else {
+                None
+            };
+            if let Some((slot, next_turn)) = chosen {
+                used[slot] = true;
+                cur_turn = next_turn;
+                let rest = copied(&q.text[keep..]);
+                let settings = copied(&q.settings);
+                probes.push(ProbeData { slot, source, keep, rest, settings });
+                words_len += entry_words;
+                ans_len += 1;
+                notes_len += entry_notes;
+                count += 1;
+                legs.push(FrontLeg { slot, wanted: true, known: true, dirty: false, buffered: None, question: q });
+            } else {
+                stopped = true;
+                rem.push(q);
+            }
+        }
+    }
+    (probes, legs, cur_turn, rem)
+}
+
+#[total]
+fn apply_front_slots(slots: &mut Vec<Vec<u32>>, legs: &[FrontLeg])
+    requires { specs.Front_slots slots.old legs.now }
+    ensures { slots.new ≡ specs.apply_front_slots slots.old legs.now }
+{
+    let mut rest = legs;
+    while !rest.is_empty() {
+        let s = rest[0].slot;
+        slots[s] = copied(&rest[0].question.text);
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn head_careful_front(front: &[FrontLeg]) -> bool
+    ensures { result ≡ specs.head_careful_front front.now }
+{
+    let mut rest = front;
+    while !rest.is_empty() {
+        if rest[0].wanted && rest[0].question.careful {
+            return true;
+        }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn build_ahead(front: &[FrontLeg]) -> (Vec<ProbeData>, Vec<AheadLeg>)
+    requires { specs.Small_front_slots front.now }
+    ensures {
+        let r = specs.build_ahead front.now in
+        (specs.to_probes result.0 ≡ r.0) × (result.1 ≡ r.1)
+    }
+    ensures sound {
+        specs.Small_probes result.0 × (length result.0 ≤ length front.now)
+    }
+{
+    let mut probes = Vec::new();
+    let mut legs = Vec::new();
+    let mut rest = front;
+    while !rest.is_empty() {
+        let fl = &rest[0];
+        if fl.known && fl.wanted && fl.buffered.is_none() && !fl.dirty && !fl.question.careful && fl.question.left >= 2 && fl.question.text.len() < 2147483648 {
+            let pos = fl.question.text.len();
+            let mut tok = Vec::new();
+            tok.push(2147483648u32 + (pos as u32));
+            let s1 = copied(&fl.question.settings);
+            let s2 = copied(&fl.question.settings);
+            probes.push(ProbeData { slot: fl.slot, source: fl.slot, keep: pos, rest: tok, settings: s1 });
+            legs.push(AheadLeg { slot: fl.slot, pos, owner: fl.question.owner, wanted: true, settings: s2 });
+        }
+        rest = &rest[1..];
+    }
+    (probes, legs)
+}
+
+#[total]
+fn start_ahead(limits: &Limits, later: bool, h: &mut AheadHands) -> Vec<Act<Port>>
+    requires { specs.AheadSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.start_ahead later h.old }
+    ensures sound { specs.AheadSound limits.now h.new }
+{
+    let mut acts = Vec::new();
+    if !later || !h.ahead.is_empty() || h.front.is_empty() || !h.waiting.is_empty() || h.gone || head_careful_front(&h.front) {
+        return acts;
+    }
+    let (probes, legs) = build_ahead(&h.front);
+    if probes.is_empty() {
+        return acts;
+    }
+    let tk = flip_ticket(h.ticket);
+    acts.push(Act::Say(Either::Left(0), encode_probes(tk, &probes)));
+    h.ahead = legs;
+    acts
+}
+
+#[total]
+fn start_front(limits: &Limits, later: bool, max_batch: usize, h: &mut AheadHands) -> Vec<Act<Port>>
+    requires { specs.AheadSound limits.now h.old × (0 < max_batch) }
+    ensures { (h.new, result) ≡ specs.start_front limits.now later max_batch h.old }
+    ensures sound { specs.AheadSound limits.now h.new }
+{
+    let mut acts = Vec::new();
+    if !h.front.is_empty() || h.waiting.is_empty() || h.gone {
+        return acts;
+    }
+    let waiting = std::mem::take(&mut h.waiting);
+    let (probes, legs, next_turn, rem) = pick_front(limits, &h.slots, max_batch, h.turn, waiting);
+    h.turn = next_turn;
+    h.waiting = rem;
+    if probes.is_empty() {
+        return acts;
+    }
+    apply_front_slots(&mut h.slots, &legs);
+    acts.push(Act::Say(Either::Left(0), encode_probes(h.ticket, &probes)));
+    h.front = legs;
+    let mut more = start_ahead(limits, later, h);
+    acts.append(&mut more);
+    acts
+}
+
+#[total]
+fn judge_one<'a>(limits: &Limits, short: bool, bad: bool, payload: &'a [u32]) -> (Option<u32>, bool, &'a [u32])
+    ensures {
+        let r = specs.judge_one limits.now short bad payload.now in
+        (result.0 ≡ r.0) × (result.1 ≡ r.1) × (result.2.now ≡ r.2)
+    }
+{
+    if short { return (None, true, payload); }
+    if bad { return (None, false, payload); }
+    if payload.is_empty() { return (None, true, payload); }
+    let w = payload[0];
+    let rest = &payload[1..];
+    if w == 4294967295 {
+        (None, false, rest)
+    } else if w < limits.vocabulary {
+        (Some(w), false, rest)
+    } else {
+        (None, true, rest)
+    }
+}
+
+#[total]
+fn tell_none(owner: u64) -> Act<Port>
+    ensures { result ≡ specs.say (specs.inr tt) (specs.pack [ owner ]) }
+{
+    let mut words = Vec::new();
+    words.push(owner);
+    Act::Say(Either::Right(()), pack(&words))
+}
+
+#[total]
+fn tell_one(owner: u64, a: u32) -> Act<Port>
+    ensures { result ≡ specs.say (specs.inr tt) (specs.pack [ owner, a ]) }
+{
+    let mut words = Vec::new();
+    words.push(owner);
+    words.push(a as u64);
+    Act::Say(Either::Right(()), pack(&words))
+}
+
+#[total]
+fn tell_two(owner: u64, a: u32, b: u32) -> Act<Port>
+    ensures { result ≡ specs.say (specs.inr tt) (specs.pack [ owner, a, b ]) }
+{
+    let mut words = Vec::new();
+    words.push(owner);
+    words.push(a as u64);
+    words.push(b as u64);
+    Act::Say(Either::Right(()), pack(&words))
+}
+
+#[total]
+fn land_ahead(limits: &Limits, h: &mut AheadHands, msg: &[u8])
+    requires { specs.AheadSound limits.now h.old }
+    ensures { h.new ≡ specs.land_ahead limits.now msg.now h.old }
+    ensures sound { specs.AheadSound limits.now h.new }
+{
+    let words = unpack_four(msg);
+    let short = words.len() < 2;
+    let bad = !short && words[1] != 0;
+    let mut payload: &[u32] = if short { &words[..0] } else { &words[2..] };
+    let front = std::mem::take(&mut h.front);
+    let ahead = std::mem::take(&mut h.ahead);
+    let mut arest: &[AheadLeg] = &ahead[..];
+    let mut out = Vec::new();
+    for mut fl in front {
+        if !arest.is_empty() && arest[0].slot == fl.slot {
+            let (tok, refused, next_p) = judge_one(limits, short, bad, payload);
+            payload = next_p;
+            if let Some(t2) = tok {
+                if !refused && fl.known {
+                    fl.buffered = Some(t2);
+                } else {
+                    fl.buffered = None;
+                    fl.dirty = true;
+                }
+            } else {
+                fl.buffered = None;
+                fl.dirty = true;
+            }
+            arest = &arest[1..];
+        }
+        out.push(fl);
+    }
+    h.front = out;
+}
+
+#[total]
+fn land_front(limits: &Limits, later: bool, max_batch: usize, h: &mut AheadHands, msg: &[u8]) -> Vec<Act<Port>>
+    requires { specs.AheadSound limits.now h.old × (0 < max_batch) }
+    ensures { (h.new, result) ≡ specs.land_front limits.now later max_batch msg.now h.old }
+    ensures sound { specs.AheadSound limits.now h.new }
+{
+    let words = unpack_four(msg);
+    let short = words.len() < 2;
+    let bad = !short && words[1] != 0;
+    let mut payload: &[u32] = if short { &words[..0] } else { &words[2..] };
+    let front = std::mem::take(&mut h.front);
+    let ahead = std::mem::take(&mut h.ahead);
+    let mut arest: &[AheadLeg] = &ahead[..];
+    let mut acts = Vec::new();
+    let mut new_front = Vec::new();
+    let mut retry_q = Vec::new();
+    let mut cont_q = Vec::new();
+    for fl in front {
+        let (tok, refused, next_p) = judge_one(limits, short, bad, payload);
+        payload = next_p;
+        if !arest.is_empty() && arest[0].slot == fl.slot {
+            let al_wanted = arest[0].wanted;
+            arest = &arest[1..];
+            if !fl.known {
+                h.slots[fl.slot] = Vec::new();
+                new_front.push(FrontLeg { slot: fl.slot, wanted: false, known: false, dirty: true, buffered: None, question: fl.question });
+            } else if let Some(t1) = tok {
+                if fl.wanted {
+                    acts.push(tell_one(fl.question.owner, t1));
+                }
+                let next_text = pushed_one(&fl.question.text, t1);
+                h.slots[fl.slot] = copied(&next_text);
+                let next_left = if fl.question.left > 0 { fl.question.left - 1 } else { 0 };
+                let keep_alive = fl.wanted && al_wanted && next_left > 0;
+                if next_left > 0 {
+                    let next_q = Question { owner: fl.question.owner, text: next_text, left: next_left, settings: fl.question.settings, tried: 0, right: 0, careful: false };
+                    new_front.push(FrontLeg { slot: fl.slot, wanted: keep_alive, known: true, dirty: false, buffered: None, question: next_q });
+                } else {
+                    new_front.push(FrontLeg { slot: fl.slot, wanted: false, known: false, dirty: true, buffered: None, question: fl.question });
+                }
+            } else if refused {
+                h.slots[fl.slot] = Vec::new();
+                let dummy_q = Question { owner: fl.question.owner, text: copied(&fl.question.text), left: fl.question.left, settings: copied(&fl.question.settings), tried: 0, right: 0, careful: false };
+                if fl.wanted {
+                    retry_q.push(Question { owner: fl.question.owner, text: fl.question.text, left: fl.question.left, settings: fl.question.settings, tried: 0, right: 0, careful: true });
+                }
+                new_front.push(FrontLeg { slot: fl.slot, wanted: false, known: false, dirty: true, buffered: None, question: dummy_q });
+            } else {
+                h.slots[fl.slot] = Vec::new();
+                if fl.wanted {
+                    acts.push(tell_none(fl.question.owner));
+                }
+                new_front.push(FrontLeg { slot: fl.slot, wanted: false, known: false, dirty: true, buffered: None, question: fl.question });
+            }
+        } else if !fl.known {
+            h.slots[fl.slot] = Vec::new();
+        } else if let Some(t1) = tok {
+            if let Some(t2) = fl.buffered {
+                if fl.wanted {
+                    acts.push(tell_two(fl.question.owner, t1, t2));
+                }
+                h.slots[fl.slot] = pushed_one(&fl.question.text, t1);
+                if fl.wanted && fl.question.left > 2 {
+                    let next_text = pushed_two(&fl.question.text, t1, t2);
+                    cont_q.push(Question { owner: fl.question.owner, text: next_text, left: fl.question.left - 2, settings: fl.question.settings, tried: 0, right: 0, careful: false });
+                }
+            } else {
+                if fl.wanted {
+                    acts.push(tell_one(fl.question.owner, t1));
+                }
+                if fl.dirty {
+                    h.slots[fl.slot] = Vec::new();
+                } else {
+                    h.slots[fl.slot] = copied(&fl.question.text);
+                }
+                if fl.wanted && fl.question.left > 1 {
+                    let next_text = pushed_one(&fl.question.text, t1);
+                    cont_q.push(Question { owner: fl.question.owner, text: next_text, left: fl.question.left - 1, settings: fl.question.settings, tried: 0, right: 0, careful: false });
+                }
+            }
+        } else if refused {
+            h.slots[fl.slot] = Vec::new();
+            if fl.wanted {
+                retry_q.push(Question { owner: fl.question.owner, text: fl.question.text, left: fl.question.left, settings: fl.question.settings, tried: 0, right: 0, careful: true });
+            }
+        } else {
+            h.slots[fl.slot] = Vec::new();
+            if fl.wanted {
+                acts.push(tell_none(fl.question.owner));
+            }
+        }
+    }
+    let mut old_wait = std::mem::take(&mut h.waiting);
+    let mut merged = retry_q;
+    merged.append(&mut cont_q);
+    merged.append(&mut old_wait);
+    h.waiting = merged;
+    if !new_front.is_empty() {
+        h.ticket = flip_ticket(h.ticket);
+        h.front = new_front;
+        let mut more = start_ahead(limits, later, h);
+        acts.append(&mut more);
+    } else {
+        let mut more = start_front(limits, later, max_batch, h);
+        acts.append(&mut more);
+    }
+    acts
+}
+
+#[total]
+fn release_ahead(limits: &Limits, h: &mut AheadHands, id: u64)
+    requires { specs.AheadSound limits.now h.old }
+    ensures { h.new ≡ specs.release_ahead id h.old }
+    ensures sound { specs.AheadSound limits.now h.new }
+{
+    let mut nf = Vec::new();
+    for mut fl in std::mem::take(&mut h.front) {
+        if fl.question.owner == id { fl.wanted = false; }
+        nf.push(fl);
+    }
+    h.front = nf;
+    let mut na = Vec::new();
+    for mut al in std::mem::take(&mut h.ahead) {
+        if al.owner == id { al.wanted = false; }
+        na.push(al);
+    }
+    h.ahead = na;
+    let mut nw = Vec::new();
+    for q in std::mem::take(&mut h.waiting) {
+        if q.owner != id { nw.push(q); }
+    }
+    h.waiting = nw;
+}
+
+#[total]
+fn take_letter(limits: &Limits, later: bool, max_batch: usize, h: &mut AheadHands, letter: &[u64]) -> Vec<Act<Port>>
+    requires { specs.AheadSound limits.now h.old × (0 < max_batch) }
+    ensures { (h.new, result) ≡ specs.take_letter limits.now later max_batch letter.now h.old }
+    ensures sound { specs.AheadSound limits.now h.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release_ahead(limits, h, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some((text, settings)) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text, left: letter[1] as usize, settings, tried: 0, right: 0, careful: false });
+    if h.front.is_empty() {
+        start_front(limits, later, max_batch, h)
+    } else {
+        Vec::new()
+    }
+}
+
+#[total]
+fn drop_all(limits: &Limits, h: &mut AheadHands) -> Vec<Act<Port>>
+    requires { specs.AheadSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.drop_all h.old }
+    ensures sound { specs.AheadSound limits.now h.new }
+{
+    h.front = Vec::new();
+    h.ahead = Vec::new();
+    h.waiting = Vec::new();
+    h.gone = true;
+    let mut acts = Vec::new();
+    acts.push(Act::Finish(Either::Right(())));
+    acts
+}
+
+#[total]
+fn empty_slots(n: usize) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.replicate n [] }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(Vec::new());
+        i += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct AsyncAhead {
+    limits: Limits,
+    later: bool,
+    max_batch: usize,
+    hands: AheadHands,
+    ghost sound: { specs.AheadSound limits hands × (0 < max_batch) },
+}
+
+impl<level l> Component<l, Port> for AsyncAhead
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.ahead_at it.limits it.later it.max_batch it.hands };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Idle(_) => Vec::new(),
+            Event::Ended(Either::Right(())) => Vec::new(),
+            Event::Ended(Either::Left(k)) => {
+                if k == 0 && !self.hands.gone {
+                    drop_all(&self.limits, &mut self.hands)
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::Heard(Either::Right(()), bytes) => {
+                let letter = unpack(&bytes);
+                take_letter(&self.limits, self.later, self.max_batch, &mut self.hands, &letter)
+            }
+            Event::Heard(Either::Left(k), bytes) => {
+                if k != 0 || self.hands.gone {
+                    return Vec::new();
+                }
+                let tk = ticket_of(&bytes);
+                if !self.hands.front.is_empty() && tk == self.hands.ticket {
+                    land_front(&self.limits, self.later, self.max_batch, &mut self.hands, &bytes)
+                } else if !self.hands.ahead.is_empty() && tk == flip_ticket(self.hands.ticket) {
+                    land_ahead(&self.limits, &mut self.hands, &bytes);
+                    Vec::new()
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+}
+
+#[total]
+pub fn async_ahead_open<level l>(ground: Ground, max_batch: u64) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MaxBatch max_batch }
+    ensures { result-Component.meaning result ≡ specs.async_ahead ground max_batch }
+{
+    let n = lesser(ground.first.seats, 65536);
+    let seats = if n == 0 { 1 } else { n };
+    let mb = if max_batch == 0 { 1 } else if max_batch > 4294967295 { 4294967295 } else { max_batch as usize };
+    AsyncAhead {
+        limits: ground.limits,
+        later: ground.first.later,
+        max_batch: mb,
+        hands: AheadHands {
+            slots: empty_slots(seats),
+            turn: 0,
+            ticket: 0,
+            front: Vec::new(),
+            ahead: Vec::new(),
+            waiting: Vec::new(),
+            gone: false,
+        },
+    }
+}
