@@ -6,42 +6,36 @@ This branch is for timing and is never merged. Its worker is proved for [`Always
 | --- | --- | --- |
 | [`within-log`](within-log) | `guessing` | `Always_backs`, through `backs_within` or `welcomes_within` |
 | [`within-drawing-log`](within-drawing-log) | `batched` | `welcome_old`, then `welcomes_within` |
-| [`within-ahead-log`](within-ahead-log) | `async_ahead` | `welcome_backs_within`. It claims only `Always_backs_within`, as `overlapped` will. |
+| [`within-ahead-log`](within-ahead-log) | `async_ahead` with 16 questions in a call, which [`wider_batch`](../../library/engine/wider_batch) allows | `welcome_backs_within`. It claims only `Always_backs_within`. |
+| [`within-overlapped-log`](within-overlapped-log) | `overlapped`, from commit ab148ca | `welcome_backs_within`, from `overlapped_does` |
 
-## Put `overlapped` in
+## Put another `overlapped` in
 
-1. Take the package and commit it. Its `package.evolve` needs a `know` whose conclusion is `(contract.Always_backs_within dialect ground (overlapped ground adviser))`. The problem gives `contract.Told dialect ground`, `narrowed.Plain ground` and `roomy.Few_ports ground`, and the selection gives `advising.Advises` of the adviser. Any other premise needs a statement that follows from these.
+The selection stays as it is while `package.evolve` keeps its `overlapped_does` and `overlapped_open`. If a term changes, it is the last argument of `joint.together` in [`within-overlapped-log`](within-overlapped-log).
 
-   ```bash
-   git fetch origin
-   git checkout -b try/within-overlapped origin/try/within-worker
-   git checkout origin/try/overlapped -- library/engine/overlapped
-   ```
+```bash
+git fetch origin
+git checkout -b build/within-NAME origin/build/within-overlapped
+git rm -rq library/engine/overlapped
+git checkout COMMIT -- library/engine/overlapped
+git commit -m "Trial: another overlapped"
+git push origin build/within-NAME
+```
 
-2. Write `framework/first/within-overlapped-log`. Only the last argument of `joint.together` differs from the other selections:
-
-   ```
-   (log
-     (state (serving.Told dialect (narrowed.narrowed ground)))
-     (state (contract.Narrowed ground (narrowed.narrowed ground)))
-     (bind engine (joint.together serving.Client serving.Handle packing.Channel (welcome.welcome book (front.front dialect)) (overlapped.overlapped ground (ranking.ranking (guessing.places ground) shortest_prefill.shortest_prefill least_recent.least_recent 512 64)))))
-   ```
-
-3. Add `within-overlapped` to the list of names in [`try.yml`](../../.github/workflows/try.yml) and push the branch. The run admits the package and links the worker.
-4. Set `SELECTION: framework/first/within-overlapped-log` in [`build.yml`](../../.github/workflows/build.yml) and push the commit as `build/within-overlapped`. `PROBLEM` and `SERVE_CONFIG` are set already.
+`build/within-overlapped-3` was made this way, from 03abacb. The run proves the package with the engine, links the worker for [the race](../../configs/qwen3-gpu-race.json) and keeps it for a week. That branch takes the facts of the model from `framework/first/profile/race.json` and not from the tokenizer, so the run doesn't depend on Hugging Face. They hold for this configuration only. For another back, change `SELECTION` in its `build.yml`. To admit the package too, push the change to a branch `try/NAME` made from this one. [`try.yml`](../../.github/workflows/try.yml) lists the selections that it links.
 
 ## Compare and time
 
-Fetch the new worker and one with `batched`, which starts no call before the last one is answered. `RUN` is the number of a build run.
+Fetch the new worker and one with `batched`, which starts no call before the last one is answered. Build both from the same commit of the default branch: `build/within-drawing-2` goes with `build/within-overlapped`. `RUN` is the number of a build run.
 
 ```bash
 callables/build build/callables
 gh run download RUN -n worker -D build/overlapped
 gh run download RUN -n worker -D build/drawing
-jq '.callable.config.dtype = "float32" | .callable.config.engine.gpu_memory_utilization = 0.945' configs/qwen3-gpu-race.json > build/exact.json
-cp configs/qwen3-gpu-race.json build/race.json
+jq '.port = 8123' configs/qwen3-gpu-race.json > build/race.json
+jq '.port = 8123 | .callable.config = {command: ["python3", "{root}/callables/process/serve.py", "{root}/callables/check/toy.py"], late: 40, draw: 0}' configs/qwen3-gpu-race.json > build/toy.json
 for back in overlapped drawing; do
-  for kind in exact race; do
+  for kind in toy race; do
     mkdir "build/$back-$kind"
     "$ASSET_PYTHON" -I -S framework/tools/profile.py "build/$kind.json" "build/$back-$kind"
     cp "build/$back/offline.verdict" "build/$back-$kind/"
@@ -49,20 +43,23 @@ for back in overlapped drawing; do
 done
 ```
 
-First the replies. `replies` has to be the same for both:
+First the tokens, without the card. The next token of [the toy](../../callables/check/toy.py) depends on every token before it and on their order, and it answers late, as a device does. `replies` has to be the same for both, for every workload:
 
 ```bash
-for back in drawing overlapped; do ./measure "build/$back-exact" build/exact.json WORKLOAD; done
+for work in workloads/*.jsonl; do for back in drawing overlapped; do ./measure "build/$back-toy" build/toy.json "$work"; done; done
 ```
 
-If it is, the time, in turn and more than once:
+On the card, equal replies are not the measure, not even at `float32`: where the model's two best tokens are almost equal, the shape of a batch decides, and `batched` can differ from itself between two rounds. Compare each token told with the model's own first choice for the same text instead. It may miss by rounding only. Take the token ids that `serve.py` answered: the text of a reply, encoded again, can give other tokens than those that were told, and then shows large misses that aren't there.
+
+Then the time, in turn and more than once:
 
 ```bash
 for round in 1 2; do for back in drawing overlapped; do ./measure "build/$back-race" build/race.json WORKLOAD; done; done
 ```
 
-`WORKLOAD` is a file like those in [`workloads`](../../workloads). For the time take 16 requests that all start at 0, with long replies and texts that share nothing. `async_ahead` sends a call ahead only while no question waits, so more requests than sequences show little of it.
+`WORKLOAD` is a file like those in [`workloads`](../../workloads). Take requests that all start at 0, with short prompts, long replies and texts that share nothing: 16 for full sequences and 64 for a queue. `async_ahead` sends a call ahead only while no question waits, so a queue shows little of it.
 
 * **Leave [the meter](../../callables/meter/README.md) out.** It doesn't pass on that the callable takes calls in flight, so nothing overlaps behind it. On this branch `measure` runs without its report and then prints times and the digest only.
-* The card has to be free. With 12 GB, `float32` and 16 sequences of 2048 tokens just fit.
+* **A slow client hides the difference.** `measure` reads each stream in Python while the worker runs. For tokens per second, use a client that only reads bytes and parses them afterwards.
+* The card has to be free.
 * The callable has to overlap calls itself. The one for vLLM does so since #204, which this branch contains.
