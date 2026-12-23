@@ -39,6 +39,14 @@ The replies have to have the same digest as those of the present selection.
 
 With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and realizes the present selection. It merges nothing.
 
+### Show that a new statement can be met
+
+A proof says: if the premises hold, the promise holds. If a premise can never hold, the proof is accepted all the same, and it promises nothing. No check finds that.
+
+So a new statement needs a **witness** if a problem file uses it or other packages will rest on it: one small, concrete case in which all premises are proved together, with the theorem applied to it. It stands beside the statement in `specs` and is checked with the package. A constant model that always gives the same token is often enough. A statement that only rewords one with a witness needs none.
+
+The reason is a mistake we made. A statement about shared memory asked something of every port, by number, and so also of ports that don't exist. A port that says nothing counts as one with no memory, and that could never meet the premise. The proof was complete, and it said nothing about the real program.
+
 ## Authority
 
 EVOLVE merges a pull request by itself if it only adds new packages to `library/engine` and every one of them is proved. An exact copy of a package under another name is left for a person. Whether an engine can use the package yet is a remark in the comment and no condition, so shared machinery and small contracts merge as well. Speed and usefulness aren't judged: the library is there to offer options. [EVOLVE says](evolve/docs/admission.md#use-it-in-another-repository) how it decides. For an author without write access, someone who has it must start the workflow.

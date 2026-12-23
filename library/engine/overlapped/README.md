@@ -8,7 +8,7 @@
 * **One trusted port.** No other port may be trusted.
 * **An adviser** that [`Advises`](../advising/specs/Lib.antt), such as [`ranking`](../ranking).
 
-No problem in [`framework/first`](../../../framework/first) asks for its promise, [`Always_backs_within`](../contract/README.md#naming-an-answer-still-to-come), yet. Until one does, EVOLVE can't choose it for a server.
+Its promise is [`Always_backs_within`](../contract/README.md#naming-an-answer-still-to-come). The problem [`conversing`](../../../framework/first/README.md#an-engine-for-chat-behind-veils) takes it, and [a selection](../../../framework/first/selections/overlapped) is ready. `welcoming` can't take it.
 
 ## When to take it
 
