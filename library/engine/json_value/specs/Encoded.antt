@@ -1,0 +1,121 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii, utf8_append, utf8_before, utf8_empty, utf8_encode
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar, IsUtf8, encode, encode_all
+from Rattle.json_value.specs.Good use All, Apart, Good, Result_good, parse_good
+from Rattle.json_value.specs.Number use part, run
+from Rattle.json_value.specs.Reading use parse, printed, tojson
+from Rattle.json_value.specs.Tree use Members, Value, Values, letter, letters, more_members, more_values, print, quote
+from Rattle.json_value.specs.Tree.Members use member, no_more
+from Rattle.json_value.specs.Tree.Value use list, null, number, object, truth
+from Rattle.json_value.specs.Tree.Values use none_left, value
+from Rattle.json_value.types use Refusal
+from Rattle.strings.specs.Decode use Bytes
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌∷◌, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Low : Bytes → Type 0
+Low [] = Unit {0}
+Low (b ∷ rest) = (b < 128) × Low rest
+
+front : (b : ℕ) (rest : Bytes) → b < 128 → IsUtf8 rest → IsUtf8 (b ∷ rest)
+front b rest low ok = utf8_before b rest (inl (omega only low), sym (ap (λ w. w ++ rest) (encode_ascii low))) ok
+
+low : (text : Bytes) → Low text → IsUtf8 text
+low [] _ = utf8_empty
+low (b ∷ rest) all = front b rest all.0 (low rest all.1)
+
+low_letter : (b : ℕ) → b < 128 → Low (letter b)
+low_letter b small = grind only small
+
+high_letter : (b : ℕ) → 93 ≤ b → letter b ≡ [ b ]
+high_letter b big = grind only big
+
+letters_append : (a b : Bytes) → letters (a ++ b) ≡ letters a ++ letters b
+letters_append [] _ = refl
+letters_append (x ∷ a) b = ap (λ t. letter x ++ t) (letters_append a b) ∙ sym (append_assoc (letter x) (letters a) (letters b))
+
+abbrev High : Bytes → Type 0
+High [] = Unit {0}
+High (b ∷ rest) = (93 ≤ b) × High rest
+
+high : (text : Bytes) → High text → letters text ≡ text
+high [] _ = refl
+high (b ∷ rest) all = ap (λ w. w ++ letters rest) (high_letter b all.0) ∙ ap (λ t. b ∷ t) (high rest all.1)
+
+high_encode : (c : ℕ) → 128 ≤ c → High (encode c)
+high_encode c big = grind only big
+
+one : (c : ℕ) → IsScalar c → IsUtf8 (letters (encode c))
+one c scalar =
+    let size : (c < 128) ⊎ (128 ≤ c) = omega in
+    elim size [
+      | inl small ↦ subst (λ w. IsUtf8 (letters w)) (sym (encode_ascii small))
+            (subst IsUtf8 (sym (append-nil (letter c))) (low (letter c) (low_letter c small)))
+      | inr big ↦ subst IsUtf8 (sym (high (encode c) (high_encode c big))) (utf8_encode c scalar)
+    ]
+
+each : (characters : List ℕ) → AreScalars characters → IsUtf8 (letters (encode_all characters))
+each [] _ = utf8_empty
+each (c ∷ rest) all = subst IsUtf8 (sym (letters_append (encode c) (encode_all rest)))
+    (utf8_append (one c all.0) (each rest all.1))
+
+quoted : (s : Bytes) → IsUtf8 s → IsUtf8 (quote s)
+quoted s ok = front 34 (letters s ++ [ 34 ]) omega
+    (utf8_append (subst (λ t. IsUtf8 (letters t)) (sym ok.2) (each ok.0 ok.1)) (front 34 [] omega utf8_empty))
+
+split : (c : Bool) (m k : ℕ) → cond c (suc m) 0 ≡ suc k → (c ≡ true) × (m ≡ k)
+split true _ _ e = (refl, omega only e)
+split false _ _ e = absurd (omega only e)
+
+digits_low : (n : Bytes) → run n ≡ length n → Low n
+digits_low [] _ = tt
+digits_low (b ∷ rest) all =
+    let both = split (part b) (run rest) (length rest) all in
+    (grind only both.0, digits_low rest both.1)
+
+mutual
+  pub encoded : (v : Value) (room : ℕ) → Good v room → IsUtf8 (print v)
+  encoded null _ _ = low (print null) omega
+  encoded (truth true) _ _ = low (print (truth true)) omega
+  encoded (truth false) _ _ = low (print (truth false)) omega
+  encoded (number []) _ own = absurd own
+  encoded (number (b ∷ n)) _ own = low (b ∷ n) (digits_low (b ∷ n) own.1)
+  encoded (Value.string s) _ ok = quoted s ok
+  encoded (list _) zero fails = absurd fails
+  encoded (list none_left) (suc _) _ = low [ 91, 93 ] omega
+  encoded (list (value v vs)) (suc room) good =
+      front 91 (print v ++ more_values vs) omega (utf8_append (encoded v room good.0) (values_encoded vs room good.1))
+  encoded (object _) zero fails = absurd fails
+  encoded (object no_more) (suc _) _ = low [ 123, 125 ] omega
+  encoded (object (member k v ms)) (suc room) good =
+      front 123 (quote k ++ (58 ∷ 32 ∷ (print v ++ more_members ms))) omega
+          (utf8_append (quoted k good.0) (front 58 (32 ∷ (print v ++ more_members ms)) omega
+              (front 32 (print v ++ more_members ms) omega
+                  (utf8_append (encoded v room good.2) (members_encoded ms room ([] ++ [ k ]) good.3)))))
+
+  values_encoded : (vs : Values) (room : ℕ) → All vs room → IsUtf8 (more_values vs)
+  values_encoded none_left _ _ = low [ 93 ] omega
+  values_encoded (value v vs) room good =
+      front 44 (32 ∷ (print v ++ more_values vs)) omega (front 32 (print v ++ more_values vs) omega
+          (utf8_append (encoded v room good.0) (values_encoded vs room good.1)))
+
+  members_encoded : (ms : Members) (room : ℕ) (seen : List Bytes) → Apart ms room seen → IsUtf8 (more_members ms)
+  members_encoded no_more _ _ _ = low [ 125 ] omega
+  members_encoded (member k v ms) room seen good =
+      front 44 (32 ∷ (quote k ++ (58 ∷ 32 ∷ (print v ++ more_members ms)))) omega
+          (front 32 (quote k ++ (58 ∷ 32 ∷ (print v ++ more_members ms))) omega
+              (utf8_append (quoted k good.0) (front 58 (32 ∷ (print v ++ more_members ms)) omega
+                  (front 32 (print v ++ more_members ms) omega
+                      (utf8_append (encoded v room good.2) (members_encoded ms room (seen ++ [ k ]) good.3))))))
+
+pub output : (room : ℕ) (text out : Bytes) → tojson room text ≡ Ok out → IsUtf8 out
+output room text out = go (parse room text) (parse_good room text)
+  where
+    go : (r : Result Value Refusal) → Result_good room r → printed r ≡ Ok out → IsUtf8 out
+    go (Err _) _ fails = absurd (cc only fails)
+    go (Ok v) good same =
+        let is : print v ≡ out = cc only same in subst IsUtf8 is (encoded v room good)

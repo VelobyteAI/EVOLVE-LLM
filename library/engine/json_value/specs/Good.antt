@@ -1,0 +1,232 @@
+from Prim.Native.Nat use ℕ, zero, suc
+from Rattle.core.specs.Lemmas.Text.Str use test_out
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use IsUtf8, encode
+from Rattle.json.specs.Escape use escape, expected, literal, seq, skip
+from Rattle.json_value.specs.Number use kept, part, run, starts
+from Rattle.json_value.specs.Reading use Pair, Reader, Reading, Row, a_list, a_string, a_word, after, an_object, any, as_members, as_values, ended, finished, keyed, mapped, pairs, parse, read, row, starting, then, too_deep, turn
+from Rattle.json_value.specs.Text use key, reads, string, within
+from Rattle.json_value.specs.Tree use Members, Value, Values
+from Rattle.json_value.specs.Tree.Members use member, no_more
+from Rattle.json_value.specs.Tree.Value use list, null, number, object, truth
+from Rattle.json_value.specs.Tree.Values use none_left, value
+from Rattle.json_value.types use Refusal
+from Rattle.strings.specs.Decode use Bytes
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, ltb
+from native.List use length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub Own : Bytes → Type 0
+Own [] = ⊥
+Own (b ∷ rest) = (starts b ≡ true) × (run (b ∷ rest) ≡ length (b ∷ rest)) × (kept (b ∷ rest) ≡ true)
+
+abbrev mutual
+  pub Good : Value → ℕ → Type 0
+  Good null _ = Unit {0}
+  Good (truth _) _ = Unit {0}
+  Good (number n) _ = Own n
+  Good (Value.string s) _ = IsUtf8 s
+  Good (list _) zero = ⊥
+  Good (list vs) (suc room) = All vs room
+  Good (object _) zero = ⊥
+  Good (object ms) (suc room) = Apart ms room []
+
+  pub All : Values → ℕ → Type 0
+  All none_left _ = Unit {0}
+  All (value v vs) room = Good v room × All vs room
+
+  pub Apart : Members → ℕ → List Bytes → Type 0
+  Apart no_more _ _ = Unit {0}
+  Apart (member k v ms) room seen =
+      IsUtf8 k × (within k seen ≡ false) × Good v room × Apart ms room (seen ++ [ k ])
+
+pub when : {A : Type 0} (c : Bool) (x y : A) → c ≡ true → cond c x y ≡ x
+when _ x y holds = ap (λ d. cond d x y) holds
+
+pub unless : {A : Type 0} (c : Bool) (x y : A) → c ≡ false → cond c x y ≡ y
+unless _ x y fails = ap (λ d. cond d x y) fails
+
+abbrev Holds : {A : Type 0} → (A → Type 0) → Reading A → Type 0
+Holds _ (Err _) = Unit {0}
+Holds P (Ok (a, _)) = P a
+
+abbrev Gives : {A : Type 0} → (A → Type 0) → Option (A × Bytes) → Type 0
+Gives _ none = Unit {0}
+Gives P (some (a, _)) = P a
+
+either : {A : Type 0} (P : A → Type 0) (c : Bool) (a b : Reading A) →
+    (c ≡ true → Holds P a) → (c ≡ false → Holds P b) → Holds P (cond c a b)
+either _ true _ _ holds _ = holds refl
+either _ false _ _ _ fails = fails refl
+
+chosen_one : {A : Type 0} (P : A → Type 0) (c : Bool) (a b : Option (A × Bytes)) →
+    (c ≡ true → Gives P a) → (c ≡ false → Gives P b) → Gives P (cond c a b)
+chosen_one _ true _ _ holds _ = holds refl
+chosen_one _ false _ _ _ fails = fails refl
+
+follows : {A B : Type 0} (Q : A → Type 0) (P : B → Type 0) (o : Option (A × Bytes)) (f : A → Bytes → Option (B × Bytes)) →
+    Gives Q o → ((a : A) (rest : Bytes) → Q a → Gives P (f a rest)) → Gives P (seq o f)
+follows _ _ none _ _ _ = tt
+follows _ _ (some (a, rest)) _ q next = next a rest q
+
+anything : {A : Type 0} (o : Option (A × Bytes)) → Gives (λ _. Unit {0}) o
+anything none = tt
+anything (some _) = tt
+
+reads_text : (n : ℕ) (out text : Bytes) → Gives IsUtf8 (reads n out text)
+reads_text zero _ _ = tt
+reads_text (suc n) _ [] = tt
+reads_text (suc n) out (b ∷ rest) =
+    chosen_one IsUtf8 (eqb b 34) _ _
+        (λ _. chosen_one IsUtf8 (is_utf8 out) (some (out, rest)) none (test_out out) (λ _. tt))
+        (λ _. chosen_one IsUtf8 (ltb b 32) none _ (λ _. tt)
+        (λ _. chosen_one IsUtf8 (eqb b 92) _ _
+            (λ _. follows (λ _. Unit {0}) IsUtf8 (escape rest) (λ c more. reads n (out ++ encode c) more)
+                (anything (escape rest)) (λ c more _. reads_text n (out ++ encode c) more))
+            (λ _. reads_text n (out ++ [ b ]) rest)))
+
+string_text : (text : Bytes) → Gives IsUtf8 (string text)
+string_text text = follows (λ _. Unit {0}) IsUtf8 (expected 34 text) (λ _ rest. reads (length rest) [] rest)
+    (anything (expected 34 text)) (λ _ rest _. reads_text (length rest) [] rest)
+
+key_text : (text : Bytes) → Gives IsUtf8 (key text)
+key_text text = follows IsUtf8 IsUtf8 (string text) (λ k rest. seq (expected 58 (skip rest)) (λ _ more. some (k, skip more)))
+    (string_text text)
+    (λ k rest ok. follows (λ _. Unit {0}) IsUtf8 (expected 58 (skip rest)) (λ _ more. some (k, skip more))
+        (anything (expected 58 (skip rest))) (λ _ _ _. ok))
+
+run_take : (text : Bytes) → run (take (run text) text) ≡ length (take (run text) text)
+run_take [] = refl
+run_take (b ∷ rest) = go (part b) refl (run_take rest)
+  where
+    go : (c : Bool) → part b ≡ c → run (take (run rest) rest) ≡ length (take (run rest) rest) →
+        run (take (cond c (suc (run rest)) 0) (b ∷ rest)) ≡ length (take (cond c (suc (run rest)) 0) (b ∷ rest))
+    go false _ _ = refl
+    go true holds later = when (part b) (suc (run (take (run rest) rest))) 0 holds ∙ ap suc later
+
+own : (b : ℕ) (rest : Bytes) → starts b ≡ true → kept (take (run (b ∷ rest)) (b ∷ rest)) ≡ true →
+    Own (take (run (b ∷ rest)) (b ∷ rest))
+own b rest first =
+    let inside : part b ≡ true = grind only first in
+    let size : run (b ∷ rest) ≡ suc (run rest) = when (part b) (suc (run rest)) 0 inside in
+    subst (λ n. kept (take n (b ∷ rest)) ≡ true → Own (take n (b ∷ rest))) (sym size)
+        (λ good. (first, when (part b) (suc (run (take (run rest) rest))) 0 inside ∙ ap suc (run_take rest), good))
+
+wrapped : {A B : Type 0} (P : A → Type 0) (Q : B → Type 0) (wrap : B → A) →
+    ((b : B) → Q b → P (wrap b)) → (r : Reading B) → Holds Q r → Holds P (mapped wrap r)
+wrapped _ _ _ _ (Err _) _ = tt
+wrapped _ _ _ next (Ok (b, _)) q = next b q
+
+turned : {A B : Type 0} (P : A → Type 0) (Q : B → Type 0) (last : A) (wrap : B → A) (later : Bytes → Reading B) →
+    P last → ((b : B) → Q b → P (wrap b)) → ((text : Bytes) → Holds Q (later text)) →
+    (t : Option (Bool × Bytes)) → Holds P (turn last wrap later t)
+turned _ _ _ _ _ _ _ _ none = tt
+turned _ _ _ _ _ end _ _ (some (true, _)) = end
+turned P Q _ wrap later _ next more (some (false, rest)) = wrapped P Q wrap next (later rest) (more rest)
+
+abbrev Fits : ℕ → Value → Type 0
+Fits room v = Good v room
+
+abbrev Row_good : ℕ → Row → Type 0
+Row_good room r = All (as_values r) room
+
+abbrev Pair_good : ℕ → List Bytes → Pair → Type 0
+Pair_good room seen p = Apart (as_members p) room seen
+
+row_step : (room n : ℕ) (one : Reader) → ((text : Bytes) → Holds (Row_good room) (row one n text)) →
+    (r : Reading Value) → Holds (Fits room) r →
+    Holds (Row_good room) (then r (λ v rest. turn (v, none_left) (λ more. (v, as_values more)) (row one n) (after 93 rest)))
+row_step _ _ _ _ (Err _) _ = tt
+row_step room n one later (Ok (v, rest)) good =
+    turned (Row_good room) (Row_good room) (v, none_left) (λ more. (v, as_values more)) (row one n)
+        (good, tt) (λ _ more. (good, more)) later (after 93 rest)
+
+row_good : (room : ℕ) (one : Reader) → ((text : Bytes) → Holds (Fits room) (one text)) →
+    (n : ℕ) (text : Bytes) → Holds (Row_good room) (row one n text)
+row_good _ _ _ zero _ = tt
+row_good room one good (suc n) text = row_step room n one (row_good room one good n) (one text) (good text)
+
+pair_step : (room n : ℕ) (one : Reader) (seen : List Bytes) (k : Bytes) → IsUtf8 k → within k seen ≡ false →
+    ((text : Bytes) → Holds (Pair_good room (seen ++ [ k ])) (pairs one n (seen ++ [ k ]) text)) →
+    (r : Reading Value) → Holds (Fits room) r →
+    Holds (Pair_good room seen) (then r (λ v rest.
+        turn (k, v, no_more) (λ more. (k, v, as_members more)) (pairs one n (seen ++ [ k ])) (after 125 rest)))
+pair_step _ _ _ _ _ _ _ _ (Err _) _ = tt
+pair_step room n one seen k ok new later (Ok (v, rest)) good =
+    turned (Pair_good room seen) (Pair_good room (seen ++ [ k ])) (k, v, no_more) (λ more. (k, v, as_members more))
+        (pairs one n (seen ++ [ k ])) (ok, new, good, tt) (λ _ more. (ok, new, good, more)) later (after 125 rest)
+
+named : {A : Type 0} (P : A → Type 0) (seen : List Bytes) (next : Bytes → Bytes → Reading A) (o : Option (Bytes × Bytes)) →
+    Gives IsUtf8 o → ((k start : Bytes) → IsUtf8 k → within k seen ≡ false → Holds P (next k start)) →
+    Holds P (keyed seen o next)
+named _ _ _ none _ _ = tt
+named P seen next (some (k, start)) ok later =
+    either P (within k seen) (Err Refusal.Repeated) (next k start) (λ _. tt) (later k start ok)
+
+pair_good : (room : ℕ) (one : Reader) → ((text : Bytes) → Holds (Fits room) (one text)) →
+    (n : ℕ) (seen : List Bytes) (text : Bytes) → Holds (Pair_good room seen) (pairs one n seen text)
+pair_good _ _ _ zero _ _ = tt
+pair_good room one good (suc n) seen text =
+    named (Pair_good room seen) seen (λ k start. then (one start) (λ v rest.
+        turn (k, v, no_more) (λ more. (k, v, as_members more)) (pairs one n (seen ++ [ k ])) (after 125 rest)))
+        (key text) (key_text text)
+        (λ k start ok new. pair_step room n one seen k ok new (pair_good room one good n (seen ++ [ k ])) (one start) (good start))
+
+string_good : (room : ℕ) (o : Option (Bytes × Bytes)) → Gives IsUtf8 o → Holds (Fits room) (a_string o)
+string_good _ none _ = tt
+string_good _ (some _) ok = ok
+
+word_good : (room : ℕ) (v : Value) → Good v room → (o : Option (Unit {0} × Bytes)) → Holds (Fits room) (a_word v o)
+word_good _ _ _ none = tt
+word_good _ _ good (some _) = good
+
+any_good : (room : ℕ) (a b : Reader) → ((text : Bytes) → Holds (Fits room) (a text)) →
+    ((text : Bytes) → Holds (Fits room) (b text)) → (text : Bytes) → Holds (Fits room) (any a b text)
+any_good _ _ _ _ _ [] = tt
+any_good room a b one two (x ∷ rest) =
+    let text = x ∷ rest in
+    let P = Fits room in
+    either P (eqb x 34) _ _ (λ _. string_good room (string text) (string_text text))
+    (λ _. either P (eqb x 91) _ _ (λ _. one (skip rest))
+    (λ _. either P (eqb x 123) _ _ (λ _. two (skip rest))
+    (λ _. either P (starts x) _ _ (λ first. either P (kept (take (run text) text)) _ _ (own x rest first) (λ _. tt))
+    (λ _. either P (eqb x 116) _ _ (λ _. word_good room (truth true) tt (literal (bytes "true") text))
+    (λ _. either P (eqb x 102) _ _ (λ _. word_good room (truth false) tt (literal (bytes "false") text))
+    (λ _. either P (eqb x 110) _ _ (λ _. word_good room null tt (literal (bytes "null") text)) (λ _. tt)))))))
+
+list_good : (room : ℕ) (one : Reader) → ((text : Bytes) → Holds (Fits room) (one text)) →
+    (text : Bytes) → Holds (Fits (suc room)) (a_list one text)
+list_good room one good text = either (Fits (suc room)) (starting 93 text) _ _ (λ _. tt)
+    (λ _. wrapped (Fits (suc room)) (Row_good room) (λ more. list (as_values more)) (λ _ q. q)
+        (row one (length text) text) (row_good room one good (length text) text))
+
+object_good : (room : ℕ) (one : Reader) → ((text : Bytes) → Holds (Fits room) (one text)) →
+    (text : Bytes) → Holds (Fits (suc room)) (an_object one text)
+object_good room one good text = either (Fits (suc room)) (starting 125 text) _ _ (λ _. tt)
+    (λ _. wrapped (Fits (suc room)) (Pair_good room []) (λ more. object (as_members more)) (λ _ q. q)
+        (pairs one (length text) [] text) (pair_good room one good (length text) [] text))
+
+read_good : (room : ℕ) (text : Bytes) → Holds (Fits room) (read room text)
+read_good zero = any_good zero too_deep too_deep (λ _. tt) (λ _. tt)
+read_good (suc room) = any_good (suc room) (a_list (read room)) (an_object (read room))
+    (list_good room (read room) (read_good room)) (object_good room (read room) (read_good room))
+
+abbrev pub Result_good : ℕ → Result Value Refusal → Type 0
+Result_good _ (Err _) = Unit {0}
+Result_good room (Ok v) = Good v room
+
+pub parse_good : (room : ℕ) (text : Bytes) → Result_good room (parse room text)
+parse_good room text = go (read room (skip text)) (read_good room (skip text))
+  where
+    last : (v : Value) (rest : Bytes) → Good v room → Result_good room (finished rest v)
+    last _ [] good = good
+    last _ (_ ∷ _) _ = tt
+
+    go : (r : Reading Value) → Holds (Fits room) r → Result_good room (ended r)
+    go (Err _) _ = tt
+    go (Ok (v, rest)) good = last v (skip rest) good
