@@ -97,6 +97,27 @@ static void tell(uint32_t i, struct text name, const uint32_t *said) {
     fputc('\n', stderr);
 }
 
+static int alike(const uint32_t *one, uint32_t i, const uint32_t *other, uint32_t j) {
+    uint32_t at = 6, end = 8 + (one[7] > other[7] ? one[7] : other[7]);
+    while (at < end && one[at] == other[at]) ++at;
+    if (at == end) return 1;
+    fprintf(stderr, "callables %u and %u are both trusted, but ", i, j);
+    if (at == 6) {
+        fprintf(stderr, "one takes up to %u words of settings and the other %u\n", one[6], other[6]);
+        return 0;
+    }
+    if (at == 7) at = 8;
+    while (at < 8 + one[7] && at < 8 + other[7] && one[at] == other[at]) ++at;
+    fprintf(stderr, "their menus differ from byte %u on: ", at - 8);
+    const uint32_t *menus[2] = {one, other};
+    for (int k = 0; k < 2; ++k) {
+        if (at >= 8 + menus[k][7]) fputs("nothing", stderr);
+        for (uint32_t c = at; c < 8 + menus[k][7] && c < at + 60; ++c) fputc((int)menus[k][c], stderr);
+        fputs(k ? "\n" : " and ", stderr);
+    }
+    return 0;
+}
+
 static void stop(uint32_t i, int grace) {
     if (port[i].pid <= 0) return;
     close(port[i].channel.line);
@@ -126,7 +147,9 @@ uint32_t llm_close(uint32_t count) {
 
 uint32_t llm_open(const uint8_t *config, size_t size, const uint32_t *limits, size_t count, uint32_t *said, size_t room) {
     struct text rest = {config, size};
-    size_t used = 2;
+    size_t used = 3;
+    uint32_t first = 0;
+    const uint32_t *menu = NULL;
     if (room < used || port || (wake = epoll_create1(EPOLL_CLOEXEC)) < 0) return 1;
     for (;;) {
         struct text name = next_line(&rest), settings = next_line(&rest), trust = next_line(&rest);
@@ -146,6 +169,7 @@ uint32_t llm_open(const uint8_t *config, size_t size, const uint32_t *limits, si
     said[0] = (uint32_t)wake;
     rest = (struct text){config, size};
     said[1] = ports;
+    if (getentropy(said + 2, sizeof *said)) goto failed;
     for (uint32_t i = 0; i < ports; ++i) {
         size_t more = ready(i, said + used, room - used);
         if (!more) goto failed;
@@ -153,6 +177,11 @@ uint32_t llm_open(const uint8_t *config, size_t size, const uint32_t *limits, si
         next_line(&rest);
         next_line(&rest);
         tell(i, name, said + used);
+        if (port[i].trusted && menu && !alike(menu, first, said + used, i)) goto failed;
+        if (port[i].trusted && !menu) {
+            menu = said + used;
+            first = i;
+        }
         used += more;
     }
     if (ports) return 0;
