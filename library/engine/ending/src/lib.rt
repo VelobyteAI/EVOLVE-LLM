@@ -1,7 +1,7 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use channels::finish;
+use marks::signed;
 use playing::Cover;
 
 #[derive(Drop)]
@@ -9,12 +9,6 @@ pub struct Spot<K> {
     pub state: K,
     pub owed: u8,
     pub shut: bool,
-}
-
-#[derive(Drop)]
-pub struct Going<K> {
-    pub spot: Spot<K>,
-    pub words: Vec<u8>,
 }
 
 pub trait Watching<level l> where l >= 1, logic l {
@@ -36,15 +30,13 @@ pub trait Watching<level l> where l >= 1, logic l {
 
     fn copy(&self, kept: &Self::Kept) -> Self::Kept
         ensures { view result ≡ view kept.now };
-
-    fn words(&self, id: u64, raw: &[u8]) -> Vec<u8>
-        ensures { result ≡ (watch self.now).words id raw.now };
 }
 
 #[total]
 pub fn pace(owed: u8, byte: u8) -> u8
     ensures { result ≡ specs.pace owed byte }
 {
+    if owed == 7 { return if byte == 252 { 0 } else { 7 }; }
     if owed == 8 { return if byte == 251 { 9 } else { 8 }; }
     if owed == 9 { return if byte == 251 { 0 } else { 9 }; }
     if byte < 128 { return 0; }
@@ -92,50 +84,51 @@ where
 }
 
 #[total]
-fn pass<level l, W: Watching<l>>(watch: &W, kept: Going<W::Kept>, more: Vec<u8>, lost: &[u8]) -> (Option<Going<W::Kept>>, Vec<u8>)
+fn pass<level l, W: Watching<l>>(watch: &W, kept: Spot<W::Kept>, more: Vec<u8>, lost: &[u8]) -> (Option<Spot<W::Kept>>, Vec<u8>)
 where
     l >= 1,
     logic l
-    ensures { (specs.going_if (W-Watching.view) result.0, result.1) ≡ specs.passing (W-Watching.watch watch.now) (specs.going_of (W-Watching.view) kept) more lost.now }
+    ensures { (specs.spot_if (W-Watching.view) result.0, result.1) ≡ specs.passing (W-Watching.watch watch.now) (specs.spot_of (W-Watching.view) kept) more lost.now }
 {
-    let Going { spot, words } = kept;
-    let mut out = Vec::new();
-    match run(watch, spot, &more) {
+    match run(watch, kept, &more) {
         (None, size) => {
+            let mut out = Vec::new();
             out.extend_from_bytes(&more[..size]);
-            out.push(finish());
-            out.extend_from_bytes(&words);
+            let mut whole = more;
+            whole.extend_from_bytes(lost);
+            out.extend_from_bytes(&signed(&whole));
             (None, out)
         }
         (Some(spot), _) => {
             let ahead = copied(watch, &spot);
             match run(watch, ahead, lost) {
                 (None, size) => {
+                    let mut out = Vec::new();
                     out.extend_from_bytes(&more);
                     out.extend_from_bytes(&lost[..size]);
-                    out.push(finish());
-                    out.extend_from_bytes(&words);
+                    let mut whole = more;
+                    whole.extend_from_bytes(lost);
+                    out.extend_from_bytes(&signed(&whole));
                     (None, out)
                 }
-                (Some(_), _) => (Some(Going { spot, words }), more),
+                (Some(_), _) => (Some(spot), more),
             }
         }
     }
 }
 
 #[total]
-fn close<level l, W: Watching<l>>(watch: &W, kept: &Going<W::Kept>, more: &[u8]) -> Vec<u8>
+fn close<level l, W: Watching<l>>(watch: &W, kept: &Spot<W::Kept>, more: &[u8]) -> Vec<u8>
 where
     l >= 1,
     logic l
-    ensures { result ≡ specs.closing (W-Watching.watch watch.now) (specs.going_of (W-Watching.view) kept.now) more.now }
+    ensures { result ≡ specs.closing (W-Watching.watch watch.now) (specs.spot_of (W-Watching.view) kept.now) more.now }
 {
     let mut out = Vec::new();
-    match run(watch, copied(watch, &kept.spot), more) {
+    match run(watch, copied(watch, kept), more) {
         (None, size) => {
             out.extend_from_bytes(&more[..size]);
-            out.push(finish());
-            out.extend_from_bytes(&kept.words);
+            out.extend_from_bytes(&signed(more));
         }
         (Some(_), _) => out.extend_from_bytes(more),
     }
@@ -151,27 +144,27 @@ impl<level l, W: Watching<l>> Cover<l> for EndingWhen<W>
 where
     l >= 1,
 {
-    type Kept = Going<W::Kept>;
-    ghost State = { specs.Going (W-Watching.State) };
-    ghost view = { specs.going_of (W-Watching.view) };
+    type Kept = Spot<W::Kept>;
+    ghost State = { specs.Spot (W-Watching.State) };
+    ghost view = { specs.spot_of (W-Watching.view) };
     ghost steps = { λ it. specs.entering (W-Watching.watch it.watch) };
     ghost sound = { λ it x. Unit {0} };
     ghost meaning = { λ it. specs.ending_when (W-Watching.meaning it.watch) };
     ghost whole = { λ it. specs.ap specs.ending_when (W-Watching.whole it.watch) };
 
     #[total]
-    fn enter(&self, id: u64, raw: &[u8]) -> Going<W::Kept> {
+    fn enter(&self, id: u64, raw: &[u8]) -> Spot<W::Kept> {
         let state = self.watch.first(id, raw);
-        Going { spot: Spot { state, owed: 0, shut: false }, words: self.watch.words(id, raw) }
+        Spot { state, owed: 7, shut: false }
     }
 
     #[total]
-    fn pass(&self, kept: Going<W::Kept>, more: Vec<u8>, lost: &[u8]) -> (Option<Going<W::Kept>>, Vec<u8>) {
+    fn pass(&self, kept: Spot<W::Kept>, more: Vec<u8>, lost: &[u8]) -> (Option<Spot<W::Kept>>, Vec<u8>) {
         pass(&self.watch, kept, more, lost)
     }
 
     #[total]
-    fn close(&self, kept: &Going<W::Kept>, more: &[u8]) -> Vec<u8> {
+    fn close(&self, kept: &Spot<W::Kept>, more: &[u8]) -> Vec<u8> {
         close(&self.watch, kept, more)
     }
 }
