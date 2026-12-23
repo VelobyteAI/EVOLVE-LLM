@@ -4,7 +4,7 @@ An engine keeps the texts it has computed, and a new question that begins like o
 
 **What stays visible, whatever the engine does:** that others are there at all. Their load makes everybody wait. How long their texts are, how much those share among themselves and how long the guesses for them are, decides how much room is left in a call and whose sequence is given up. And if [the callable](../../../framework/vendor/CALLABLE.md) shares computed texts between sequences by itself, nothing here helps: this package speaks of what the engine asks for, not of what the callable does.
 
-This is a statement with its lemmas. The first engine part that meets it is [`labelled`](../labelled).
+This is a statement about a back, with its lemmas. The first engine part that meets it is [`labelled`](../labelled). [`converses_apart`](../converses_apart) makes the same promise for a whole chat engine, and shows with two messages of Ann and Bob what goes wrong without it.
 
 ## What a label is
 
@@ -36,7 +36,7 @@ Every back that meets this is also a back in the sense of `Always_backs_within` 
 
 ## The place of the label
 
-The theorem holds for any number as `label`, but it only means what it should if the number is right. With the place of another setting, clients would be kept apart by their temperature, and with a place the menu doesn't have, nobody would be kept apart. So a problem that promises separate clients has to take the place from the menu and assume that the entry is there. That premise comes in a package of its own. It needs a menu that passes the word on to the engine: today the worker checks `"apart"` when it starts, but the engine's `Setting` holds only a name and a form.
+The theorem holds for any number as `label`, but it only means what it should if the number is right. With the place of another setting, clients would be kept apart by their temperature, and with a place the menu doesn't have, nobody would be kept apart. So a problem that promises separate clients has to take the place from the menu and assume that the entry is there. [`label_place`](../label_place) has both: the premise `Has_label`, with a program that checks it, and the place itself.
 
 **Today no problem file asks for labels.** So nobody can select a back for this promise yet.
 
