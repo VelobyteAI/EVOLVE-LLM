@@ -1,0 +1,68 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, clip, ordered, requests, turn};
+use routing::{Question, Router, Side};
+
+#[derive(Drop)]
+struct SessionCache {
+    rem_pct: u64,
+    owed_weight: u64,
+    pressure_pct: u64,
+}
+
+#[total]
+fn pressured(pressure_pct: u64, side: &Side) -> bool
+    requires { pressure_pct ≤ 100 }
+    ensures { result ≡ specs.pressured pressure_pct side.now }
+{
+    let held = clip(side.held) as u64;
+    let seats = clip(side.seats) as u64;
+    seats > 0 && held * 100 > seats * pressure_pct
+}
+
+#[total]
+fn eff_missing(rem_pct: u64, question: &Question, side: &Side) -> u64
+    requires { rem_pct ≤ 100 }
+    ensures { result ≡ specs.eff_missing rem_pct question.now side.now }
+{
+    let size = clip(question.text.len() as u64) as u64;
+    let rem_hit = ((clip(side.remembered) as u64) * rem_pct) / 100;
+    let total_hit = clip(side.cached) as u64 + rem_hit;
+    if size <= total_hit { 0 } else { size - total_hit }
+}
+
+#[total]
+fn score(rem_pct: u64, owed_weight: u64, pressure_pct: u64, question: &Question, side: &Side) -> u64
+    requires { (rem_pct ≤ 100) × (owed_weight ≤ 16) × (pressure_pct ≤ 100) }
+    ensures { result ≡ specs.score rem_pct owed_weight pressure_pct question.now side.now }
+{
+    let work = clip(side.queued) as u64 + (clip(side.owed) as u64) * owed_weight + eff_missing(rem_pct, question, side);
+    let base: u64 = if pressured(pressure_pct, side) { 9223372036854775808 } else { 0 };
+    base + work
+}
+
+impl Order for SessionCache {
+    ghost meaning = { λ it. specs.session_cache it.rem_pct it.owed_weight it.pressure_pct };
+
+    #[total]
+    fn rank(&self, question: &Question, place: usize, side: &Side) -> Option<Rank> {
+        let rp = if self.rem_pct <= 100 { self.rem_pct } else { 100 };
+        let ow = if self.owed_weight <= 16 { self.owed_weight } else { 16 };
+        let pp = if self.pressure_pct <= 100 { self.pressure_pct } else { 100 };
+        Some(Rank { first: score(rp, ow, pp, question, side), second: requests(side), third: turn(side) })
+    }
+}
+
+#[total]
+pub fn session_cache_router_open<level l>(rem_pct: u64, owed_weight: u64, pressure_pct: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.RemPct rem_pct }
+    requires { specs.OwedWeight owed_weight }
+    requires { specs.PressurePct pressure_pct }
+    ensures { result-Router.meaning result ≡ specs.session_cache_router rem_pct owed_weight pressure_pct }
+{
+    ordered(SessionCache { rem_pct, owed_weight, pressure_pct })
+}
