@@ -84,7 +84,7 @@ What happens to clients when a trusted callable fails, tried with two copies of 
 | --- | --- |
 | The process behind any copy, once | [It is started again](../../callables/process/README.md#failure). Replies are late and unchanged. |
 | Any copy but the first, for good | The others take over its open requests. Replies are late and unchanged. |
-| The first copy, for good | The replies under way are finished on the others, whole and unchanged. Then the worker ends with exit 8. A new client is neither served nor refused meanwhile: it waits, and its connection breaks when the worker ends. |
+| The first copy, for good | The replies under way are finished on the others, whole and unchanged. Then the worker ends with exit 8. A new client is refused at once. |
 
 So watch the process of the worker, start it again on exit 8, and give clients a limit on waiting for the first token.
 

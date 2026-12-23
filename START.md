@@ -42,7 +42,9 @@ GitHub can do it as well. Push a branch called `build/NAME` with [the engine](fr
 ./serve "$WORK/image" configs/qwen3-gpu-vllm-small.json
 ```
 
-It prints `ready` and its address. The first start can take several minutes, because vLLM compiles parts of itself, and `serve` says nothing of its own until then. Interrupt it to stop. It finishes the replies under way first.
+It prints `ready` and its address. The first start can take several minutes, because vLLM compiles parts of itself, and `serve` says nothing of its own until then. Interrupt it to stop. It finishes the replies under way first. From then on it refuses new clients at once, so that they can go elsewhere.
+
+To restart without refusing anybody, start the new server as soon as the old one is told to stop. It can take the same port while the old one finishes. Clients who connect then wait until its model is loaded. Both models have to fit on the card meanwhile. Where they do not, start the new one after the old one has ended, and clients are refused in between.
 
 ## 4. Ask
 
