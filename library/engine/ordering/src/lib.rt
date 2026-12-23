@@ -1,0 +1,115 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use routing::{Question, Router, Side};
+
+#[derive(Drop)]
+pub struct Rank {
+    pub first: u64,
+    pub second: u64,
+    pub third: u64,
+}
+
+pub trait Order {
+    ghost meaning: { Self → specs.Question → ℕ → specs.Side → specs.Option specs.Rank };
+
+    fn rank(&self, question: &Question, place: usize, side: &Side) -> Option<Rank>
+        ensures { result ≡ meaning self.now question.now place side.now };
+}
+
+#[total]
+pub fn clip(n: u64) -> u32
+    ensures { result ≡ specs.clip n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+pub fn turn(side: &Side) -> u64
+    ensures { result ≡ specs.turn side.now }
+{
+    18446744073709551615 - side.idle
+}
+
+#[total]
+pub fn requests(side: &Side) -> u64
+    ensures { result ≡ specs.requests side.now }
+{
+    clip(side.waiting) as u64 + clip(side.running) as u64
+}
+
+#[total]
+pub fn queue_first(side: &Side) -> Rank
+    ensures { result ≡ specs.queue_first side.now }
+{
+    let waiting = clip(side.waiting) as u64;
+    let running = clip(side.running) as u64;
+    Rank { first: side.queued, second: waiting * 4294967296 + running, third: turn(side) }
+}
+
+#[total]
+fn below(a: &Rank, b: &Rank) -> bool
+    ensures { result ≡ specs.below a.now b.now }
+{
+    if a.first != b.first { return a.first < b.first; }
+    if a.second != b.second { return a.second < b.second; }
+    a.third < b.third
+}
+
+#[total]
+fn better(at: usize, asked: Option<Rank>, best: Option<(usize, Rank)>) -> Option<(usize, Rank)>
+    ensures { result ≡ specs.better at asked best }
+{
+    let Some(rank) = asked else { return best; };
+    let Some((place, least)) = best else { return Some((at, rank)); };
+    if below(&rank, &least) { Some((at, rank)) } else { Some((place, least)) }
+}
+
+#[total]
+pub fn first_by<O: Order>(order: &O, question: &Question, sides: &[Side]) -> Option<usize>
+    ensures { result ≡ specs.first_by (O-Order.meaning order.now question.now) sides.now }
+{
+    let mut best = None;
+    let mut at = 0;
+    let mut rest = sides;
+    while !rest.is_empty() {
+        let side = &rest[0];
+        if !side.lost { best = better(at, order.rank(question, at, side), best); }
+        at += 1;
+        rest = &rest[1..];
+    }
+    match best {
+        None => None,
+        Some((place, _)) => Some(place),
+    }
+}
+
+#[derive(Drop)]
+struct Ordered<O> {
+    order: O,
+}
+
+impl<level l, O: Order> Router<l> for Ordered<O>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.ordered (O-Order.meaning it.order) };
+
+    #[total]
+    fn pick(&mut self, question: &Question, sides: &[Side]) -> usize {
+        match first_by(&self.order, question, sides) {
+            None => 0,
+            Some(place) => place,
+        }
+    }
+}
+
+#[total]
+pub fn ordered<level l, O: Order + Drop<l>>(order: O) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Router.meaning result ≡ specs.ordered (O-Order.meaning order) }
+{
+    Ordered { order }
+}
