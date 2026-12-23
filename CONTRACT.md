@@ -13,7 +13,7 @@ An engine is right if **everything it tells a client follows from answers that s
 * **Every whole request gets an end,** if the callable answers every call.
 * **Fields that would change the reply and aren't supported** are refused by name.
 
-[The list of fields](framework/first/README.md#an-engine-for-ordinary-clients) and [checked examples](library/engine/ordinary/specs/Examples.antt) say how a request is read. [`conversing`](library/engine/conversing) states the promise for chat with settings such as a temperature. No engine meets it yet.
+[The list of fields](framework/first/README.md#an-engine-for-ordinary-clients) and [checked examples](library/engine/ordinary/specs/Examples.antt) say how a request is read. [`conversing`](library/engine/conversing) states the promise for chat with settings such as a temperature. [`framework/first/conversing`](framework/first/README.md#an-engine-for-chat-behind-veils) asks for it with an empty list of settings.
 
 ## What a part has to prove
 
