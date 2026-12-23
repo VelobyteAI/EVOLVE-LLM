@@ -3,7 +3,7 @@
 
 use advised::{Advice, Adviser, best_row, later};
 use coalesced::Question as Plain;
-use coalesced::{Port, common, find_free, lesser};
+use coalesced::{Port, find_free, lesser};
 use component::{Act, Component, Either, Event};
 use contract::Ground;
 use guessed::Question;
@@ -208,19 +208,6 @@ fn goers(second: bool, seats: &[Seat], rides: &[Ride]) -> Vec<Choice>
 }
 
 #[total]
-fn shares_with(seats: &[Seat], text: &[u32]) -> Vec<usize>
-    ensures { result ≡ specs.row (specs.open_texts seats.now) text.now }
-{
-    let mut out = Vec::new();
-    let mut rest = seats;
-    while !rest.is_empty() {
-        out.push(if is_free(&rest[0]) { common(&rest[0].text, text) } else { 0 });
-        rest = &rest[1..];
-    }
-    out
-}
-
-#[total]
 fn own_row(home: usize, seats: &[Seat]) -> Vec<usize>
     requires { specs.All_short seats.now }
     ensures { result ≡ specs.own_row home 0 seats.now }
@@ -237,20 +224,153 @@ fn own_row(home: usize, seats: &[Seat]) -> Vec<usize>
 }
 
 #[total]
-fn rows_for(seats: &[Seat], choices: &[Choice]) -> Vec<Vec<usize>>
+fn opened(seats: Vec<Seat>) -> (Vec<Vec<u32>>, Vec<Seat>)
+    ensures texts { result.0 ≡ specs.open_texts seats }
+    ensures held { result.1 ≡ specs.emptied seats }
+{
+    let mut texts = Vec::new();
+    let mut held = Vec::new();
+    for seat in seats {
+        if is_free(&seat) {
+            let Seat { text, owed, last } = seat;
+            texts.push(text);
+            held.push(Seat { text: Vec::new(), owed, last });
+        } else {
+            texts.push(Vec::new());
+            held.push(seat);
+        }
+    }
+    (texts, held)
+}
+
+#[total]
+fn posed_one(choice: Choice) -> (Plain, Choice)
+    ensures asked { result.0 ≡ specs.posed_one choice }
+    ensures held { result.1 ≡ specs.unworded_one choice }
+{
+    match choice {
+        Choice::Fresh(q) => {
+            let Question { owner, text, left, settings, tried, right, careful } = q;
+            (Plain { owner, text, left }, Choice::Fresh(Question { owner, text: Vec::new(), left, settings, tried, right, careful }))
+        }
+        Choice::Ahead(r) => (Plain { owner: 0, text: Vec::new(), left: 0 }, Choice::Ahead(r)),
+    }
+}
+
+#[total]
+fn posed(choices: Vec<Choice>) -> (Vec<Plain>, Vec<Choice>)
+    ensures asked { result.0 ≡ specs.posed choices }
+    ensures held { result.1 ≡ specs.unworded choices }
+{
+    let mut asked = Vec::new();
+    let mut held = Vec::new();
+    for choice in choices {
+        let (question, other) = posed_one(choice);
+        asked.push(question);
+        held.push(other);
+    }
+    (asked, held)
+}
+
+#[total]
+fn text_out(texts: &mut Vec<Vec<u32>>, at: usize) -> Vec<u32>
+    ensures first { result ≡ specs.first_text (specs.drop at texts.old) }
+    ensures others { specs.drop (at + 1) texts.new ≡ specs.drop 1 (specs.drop at texts.old) }
+{
+    if at >= texts.len() { return Vec::new(); }
+    let place = &mut texts[at];
+    std::mem::take(place)
+}
+
+#[total]
+fn words_out(questions: &mut Vec<Plain>, at: usize) -> Vec<u32>
+    ensures first { result ≡ specs.first_text (specs.drop at (specs.texts_of questions.old)) }
+    ensures others { specs.drop (at + 1) (specs.texts_of questions.new) ≡ specs.drop 1 (specs.drop at (specs.texts_of questions.old)) }
+{
+    if at >= questions.len() { return Vec::new(); }
+    let place = &mut questions[at];
+    std::mem::take(&mut place.text)
+}
+
+#[total]
+fn refilled_seat(text: Vec<u32>, seat: Seat) -> Seat
+    ensures { result ≡ specs.refilled_seat text seat }
+{
+    if !is_free(&seat) { return seat; }
+    let Seat { text: _, owed, last } = seat;
+    Seat { text, owed, last }
+}
+
+#[total]
+fn refilled_seats(lent: Vec<Vec<u32>>, held: Vec<Seat>) -> Vec<Seat>
+    ensures { result ≡ specs.refilled_seats lent held }
+{
+    let mut texts = lent;
+    let mut out = Vec::new();
+    for seat in held {
+        let text = text_out(&mut texts, out.len());
+        out.push(refilled_seat(text, seat));
+    }
+    out
+}
+
+#[total]
+fn reworded_one(words: Vec<u32>, choice: Choice) -> Choice
+    ensures { result ≡ specs.reworded_one words choice }
+{
+    match choice {
+        Choice::Fresh(q) => {
+            let Question { owner, text: _, left, settings, tried, right, careful } = q;
+            Choice::Fresh(Question { owner, text: words, left, settings, tried, right, careful })
+        }
+        Choice::Ahead(r) => Choice::Ahead(r),
+    }
+}
+
+#[total]
+fn reworded(asked: Vec<Plain>, held: Vec<Choice>) -> Vec<Choice>
+    ensures { result ≡ specs.reworded (specs.texts_of asked) held }
+{
+    let mut questions = asked;
+    let mut out = Vec::new();
+    for choice in held {
+        let words = words_out(&mut questions, out.len());
+        out.push(reworded_one(words, choice));
+    }
+    out
+}
+
+#[total]
+fn joined_rows(shares: Vec<Vec<usize>>, seats: &[Seat], choices: &[Choice]) -> Vec<Vec<usize>>
     requires { specs.All_short seats.now }
-    ensures { result ≡ specs.rows_for seats.now choices.now }
+    ensures { result ≡ specs.joined_rows shares seats.now choices.now }
 {
     let mut out = Vec::new();
     let mut rest = choices;
-    while !rest.is_empty() {
+    for row in shares {
+        if rest.is_empty() { return out; }
         out.push(match &rest[0] {
-            Choice::Fresh(q) => shares_with(seats, &q.text),
+            Choice::Fresh(_) => row,
             Choice::Ahead(r) => own_row(r.slot, seats),
         });
         rest = &rest[1..];
     }
     out
+}
+
+#[total]
+fn rows_for(seats: &mut Vec<Seat>, choices: &mut Vec<Choice>) -> Vec<Vec<usize>>
+    requires { specs.All_short seats.old }
+    ensures seated { seats.new ≡ seats.old }
+    ensures kept { choices.new ≡ choices.old }
+    ensures rows { result ≡ specs.rows_for seats.old choices.old }
+{
+    let (texts, held) = opened(std::mem::take(seats));
+    let (asked, others) = posed(std::mem::take(choices));
+    let shares = share_table::table(&texts, &asked);
+    *seats = refilled_seats(texts, held);
+    *choices = reworded(asked, others);
+    joined_rows(shares, seats, choices)
 }
 
 #[total]
@@ -753,7 +873,7 @@ where
     if !may_start(h, later, second) { return Vec::new(); }
     let mut choices = choices_for(later, second, h);
     if choices.is_empty() { return Vec::new(); }
-    let rows = rows_for(&h.seats, &choices);
+    let rows = rows_for(&mut h.seats, &mut choices);
     let told = consulted(&mut h.seats, &mut choices, &rows, mind);
     let (loads, left) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, choices);
     h.waiting = left;
