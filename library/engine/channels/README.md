@@ -17,7 +17,7 @@ A play that tells text ends it with 255, also in its last words when the back is
 
 ## The order of the veils
 
-From the inside out, between the play that tells text and the veil that writes HTTP:
+From the inside out, between the play that tells text and the veil that writes HTTP, which is the one in [`conversing`](../conversing#what-a-veil-sees) or [`fields`](../fields):
 
 1. [`limit_thinking`](../limit_thinking) counts the reasoning, so it has to stand before the veil that may hide it.
 2. [`reasoning`](../reasoning) hides the reasoning, or lets it through.
