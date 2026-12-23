@@ -135,7 +135,7 @@ SERVE_CONFIG=configs/qwen3-cpu-metered.json CANDIDATES=build/candidates framewor
 ./measure $RUN_RESULTS_DIR/candidates/undrafted configs/qwen3-cpu-metered.json workloads/distinct.jsonl
 ```
 
-[measure](measure) sends the requests of a [workload](workloads) at their times and prints the time to the first content, the steps and tokens that the callable was asked for, and a digest of all replies. The [meter](callables/meter) counts, so the configuration has to name it. A policy may change every number except the digest. If the callable's arithmetic depends on the batch, the digest can change too. Compare tokens and steps before times, which vary with the load on the machine.
+[measure](measure) can also [talk to another server](workloads/README.md#compare-with-another-server). It sends the requests of a [workload](workloads) at their times and prints the time to the first content, the steps and tokens that the callable was asked for, and a digest of all replies. The [meter](callables/meter) counts, so the configuration has to name it. A policy may change every number except the digest. If the callable's arithmetic depends on the batch, the digest can change too. Compare tokens and steps before times, which vary with the load on the machine.
 
 ### The boundary
 
