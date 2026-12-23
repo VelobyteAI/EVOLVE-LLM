@@ -1,0 +1,200 @@
+pub from Rattle.awaited.types use Waiting
+pub from Rattle.awaited.specs.Queue use arrived, served_all, wanted_by
+pub from Rattle.shelved.types use Seen, Part, Line, Place, Shelf, Job, Best
+pub from Rattle.shelved.specs.Following use word, parts, texts, moved, leaving, arriving, sures, reach
+pub from Rattle.shelved.specs.Shelving use Plan, Plans, tick, since, nothing, best, touched, gains, lowest, written
+pub from Rattle.shelved.specs.Keeping use offered, first_store
+pub from Rattle.contract.types use Ground
+pub from Rattle.law.specs.Callable use Bytes
+pub from Rattle.scoring.specs use Score, Stored, at, Keeps
+pub from Rattle.watching.specs.Watching use Watcher, Watches, advance, answer
+from Rattle.watching.specs.Watching use at as watcher_at
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_or
+pub from native.List use drop
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+
+abbrev pub Slack : ℕ → Type 0
+Slack n = n ≤ 256
+
+pub slack_0 : Slack 0
+slack_0 = omega
+
+pub slack_16 : Slack 16
+slack_16 = omega
+
+pub slack_64 : Slack 64
+slack_64 = omega
+
+pub slack_256 : Slack 256
+slack_256 = omega
+
+abbrev pub Memory : Type 0
+Memory = List Line × (Shelf × List Waiting)
+
+abbrev pub ticked : Shelf → Shelf
+ticked s = record { places = s.places; clock = tick s.clock }
+
+abbrev pub empty_place : Place
+empty_place = record { text = []; last = 0; made = 0; uses = 0 }
+
+abbrev pub seen_by : List Waiting → ℕ → List Place → List Stored
+seen_by ws clock [] = []
+seen_by ws clock (p ∷ ps) = record { length = length p.text; idle = since clock p.last; age = since clock p.made; uses = p.uses; wanted = wanted_by p.text ws 0 } ∷ seen_by ws clock ps
+
+abbrev pub find_empty : List Place → ℕ → Option ℕ
+find_empty [] _ = none
+find_empty (p ∷ ps) i = cond (eqb (length p.text) 0) (some i) (find_empty ps (suc i))
+
+abbrev pub clear_at : List Place → ℕ → List Place
+clear_at [] _ = []
+clear_at (_ ∷ ps) zero = empty_place ∷ ps
+clear_at (p ∷ ps) (suc i) = p ∷ clear_at ps i
+
+abbrev pub cleared : Shelf → ℕ → Shelf
+cleared s i = record { places = clear_at s.places i; clock = s.clock }
+
+abbrev pub should_reclaim : List Waiting → Shelf → Best → ℕ → Bool
+should_reclaim ws s b slack =
+    cond (ltb b.index (length s.places))
+      (let txt = (get_or s.places b.index empty_place).text in
+       leb (length txt - b.share) slack && leb (wanted_by txt ws 0) slack)
+      false
+
+abbrev pub finds_exclusive : List Waiting → ℕ → ℕ → ℕ → List Part → List Bytes → Shelf → Bytes → Shelf × Bytes
+finds_exclusive ws store slack i (p ∷ ps) (text ∷ news) shelf out =
+    let b = best shelf.places text 0 nothing in
+    let next_shelf = cond (gains p text b.share)
+      (cond (should_reclaim ws shelf b slack) (cleared shelf b.index) (touched shelf b.index))
+      shelf in
+    let next_out = cond (gains p text b.share) (out ++ [ 2, word i, store, word b.index ]) out in
+    finds_exclusive ws store slack (suc i) ps news next_shelf next_out
+finds_exclusive _ _ _ _ _ _ shelf out = (shelf, out)
+
+abbrev pub pick : List Waiting → (w : Score Stored) → w.State → Shelf → ℕ → Best → w.State × ℕ
+pick ws w m shelf room b =
+    cond b.whole (m, b.index)
+      (elim (find_empty shelf.places 0) [
+        | some e ↦ (m, e)
+        | none ↦
+            cond (ltb (length shelf.places) room) (m, length shelf.places)
+              (let z = w.step m (seen_by ws shelf.clock shelf.places) in
+               (z.0, (lowest z.1 0 (0, 18446744073709551615)).0)) ])
+
+abbrev pub picked : List Waiting → Score Stored → Shelf → ℕ → Best → Score Stored × ℕ
+picked ws w shelf room b = let z = pick ws w w.first shelf room b in (at w z.0, z.1)
+
+abbrev pub put_one : List Waiting → Plan → ℕ → ℕ → (w : Score Stored) → w.State → Shelf × Bytes → Job → w.State × (Shelf × Bytes)
+put_one ws plan store room w m s job =
+    let b = best s.0.places job.text 0 nothing in
+    cond (eqb room 0) (m, s)
+      (cond (plan.wants (record { leaving = job.leaving; length = length job.text; known = b.share }))
+        (let z = pick ws w m s.0 room b in
+         (z.0, (written s.0 z.1 b.whole job.text, s.1 ++ (job.head ++ [ store, word z.1 ]))))
+        (m, s))
+
+abbrev pub put : List Waiting → Plan → ℕ → ℕ → Score Stored → Shelf × Bytes → Job → Score Stored × (Shelf × Bytes)
+put ws plan store room w s job = let z = put_one ws plan store room w w.first s job in (at w z.0, z.1)
+
+abbrev pub put_each : List Waiting → Plan → ℕ → ℕ → (w : Score Stored) → w.State → Shelf × Bytes → List Job → w.State × (Shelf × Bytes)
+put_each _ _ _ _ _ m s [] = (m, s)
+put_each ws plan store room w m s (job ∷ jobs) =
+    let z = put_one ws plan store room w m s job in
+    put_each ws plan store room w z.0 z.1 jobs
+
+abbrev pub put_all : List Waiting → Plan → ℕ → ℕ → Score Stored → Shelf × Bytes → List Job → Score Stored × (Shelf × Bytes)
+put_all ws plan store room w s jobs = let z = put_each ws plan store room w w.first s jobs in (at w z.0, z.1)
+
+pub picked_whole : (ws : List Waiting) (w : Score Stored) (shelf : Shelf) (room : ℕ) (b : Best) → b.whole ≡ true → picked ws w shelf room b ≡ (w, b.index)
+picked_whole ws w shelf room b on = rw on refl
+
+pub picked_empty : (ws : List Waiting) (w : Score Stored) (shelf : Shelf) (room : ℕ) (b : Best) (e : ℕ) → b.whole ≡ false → find_empty shelf.places 0 ≡ some e → picked ws w shelf room b ≡ (w, e)
+picked_empty ws w shelf room b e off got = rw (off, got) refl
+
+pub picked_room : (ws : List Waiting) (w : Score Stored) (shelf : Shelf) (room : ℕ) (b : Best) → b.whole ≡ false → find_empty shelf.places 0 ≡ none → ltb (length shelf.places) room ≡ true → picked ws w shelf room b ≡ (w, length shelf.places)
+picked_room ws w shelf room b off absent fit = rw (off, absent, fit) refl
+
+pub put_shut : (ws : List Waiting) (plan : Plan) (store room : ℕ) (w : Score Stored) (s : Shelf × Bytes) (job : Job) → room ≡ 0 → put ws plan store room w s job ≡ (w, s)
+put_shut ws plan store room w s job z = rw z refl
+
+pub put_plain : (ws : List Waiting) (plan : Plan) (store room : ℕ) (w : Score Stored) (s : Shelf × Bytes) (job : Job) →
+    plan.wants (record { leaving = job.leaving; length = length job.text; known = (best s.0.places job.text 0 nothing).share }) ≡ false →
+    put ws plan store room w s job ≡ (w, s)
+put_plain ws plan store room w s job off = rw off (go (eqb room 0))
+  where
+    go : (b : Bool) → ◌≡◌ {A = Score Stored × (Shelf × Bytes)} (let z = cond {A = w.State × (Shelf × Bytes)} b (w.first, s) (w.first, s) in (at w z.0, z.1)) (w, s)
+    go true = refl
+    go false = refl
+
+mod _ (g : Ground) (plan : Plan) (store room slack : ℕ) (w : Score Stored) where
+  abbrev pub shelving : w.State → Memory → ℕ → Bytes → w.State × (Shelf × Bytes)
+  shelving m s port ws =
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.0 port asked in
+      let left = served_all asked news s.1.1 in
+      let a = put_each s.1.1 plan store room w m (ticked s.1.0, []) (leaving s.0 port asked news) in
+      put_each left plan store room w a.0 (finds_exclusive left store slack 0 asked news a.1.0 a.1.1) (arriving 0 (sures asked news))
+
+  abbrev pub noting : w.State × Memory → ℕ → Bytes → (w.State × Memory) × Bytes
+  noting s port ws =
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.1.0 port asked in
+      let lines = moved s.1.0 port asked news in
+      let left = served_all asked news s.1.1.1 in
+      let c = shelving s.0 s.1 port ws in
+      cond (offered g port store) ((c.0, (lines, (c.1.0, left))), c.1.1) ((s.0, (lines, (s.1.1.0, left))), [])
+
+  abbrev pub keeping : Memory → Watcher
+  keeping s = record {
+      State = w.State × Memory; first = (w.first, s);
+      waits = λ z letter. (z.0, (z.1.0, (z.1.1.0, arrived z.1.1.1 letter)));
+      hears = λ z _ _. z; notes = noting }
+
+mod _ (g : Ground) (plan : Plan) (store room slack : ℕ) (w : Score Stored) (s : Memory) (port : ℕ) (ws : Bytes) where
+  abbrev asked : List Part
+  asked = parts (length (drop 3 ws)) (drop 3 ws)
+  abbrev news : List Bytes
+  news = texts s.0 port asked
+  abbrev lines : List Line
+  lines = moved s.0 port asked news
+  abbrev left : List Waiting
+  left = served_all asked news s.1.1
+
+  pub noted_so : (one two : Score Stored) (sh1 sh2 sh3 : Shelf) (out1 out2 out3 : Bytes) → offered g port store ≡ true →
+      (one, (sh1, out1)) ≡ put_all s.1.1 plan store room w (ticked s.1.0, []) (leaving s.0 port asked news) →
+      (sh2, out2) ≡ finds_exclusive left store slack 0 asked news sh1 out1 →
+      (two, (sh3, out3)) ≡ put_all left plan store room one (sh2, out2) (arriving 0 (sures asked news)) →
+      (keeping g plan store room slack two (lines, (sh3, left)) ≡ advance (keeping g plan store room slack w s) port ws) × (out3 ≡ answer (keeping g plan store room slack w s) port ws)
+  noted_so one two sh1 sh2 sh3 out1 out2 out3 on first second third =
+      let coming = arriving 0 (sures asked news) in
+      let a = put_all s.1.1 plan store room w (ticked s.1.0, []) (leaving s.0 port asked news) in
+      let f = finds_exclusive left store slack 0 asked news a.1.0 a.1.1 in
+      let found : (sh2, out2) ≡ f = second ∙ ap (λ z. finds_exclusive left store slack 0 asked news z.1.0 z.1.1) first in
+      let last : (two, (sh3, out3)) ≡ put_all left plan store room a.0 f coming =
+        third ∙ ap (λ z. put_all left plan store room z.0 (sh2, out2) coming) first ∙ ap (λ r. put_all left plan store room a.0 r coming) found in
+      let k = keeping g plan store room slack w s in
+      let c = shelving g plan store room slack w w.first s port ws in
+      let St = w.State × Memory in
+      (ap (λ z. keeping g plan store room slack z.0 (lines, (z.1.0, left))) last ∙
+         ap (λ b. watcher_at k (cond {A = St × Bytes} b ((c.0, (lines, (c.1.0, left))), c.1.1) ((w.first, (lines, (s.1.0, left))), [])).0) (sym on),
+       ap (λ z. z.1.1) last ∙ ap (λ b. (cond {A = St × Bytes} b ((c.0, (lines, (c.1.0, left))), c.1.1) ((w.first, (lines, (s.1.0, left))), [])).1) (sym on))
+
+  pub noted_not : offered g port store ≡ false →
+      (keeping g plan store room slack w (lines, (s.1.0, left)) ≡ advance (keeping g plan store room slack w s) port ws) × ([] ≡ answer (keeping g plan store room slack w s) port ws)
+  noted_not off =
+      let k = keeping g plan store room slack w s in
+      let c = shelving g plan store room slack w w.first s port ws in
+      let St = w.State × Memory in
+      (ap (λ b. watcher_at k (cond {A = St × Bytes} b ((c.0, (lines, (c.1.0, left))), c.1.1) ((w.first, (lines, (s.1.0, left))), [])).0) (sym off),
+       ap (λ b. (cond {A = St × Bytes} b ((c.0, (lines, (c.1.0, left))), c.1.1) ((w.first, (lines, (s.1.0, left))), [])).1) (sym off))
+
+abbrev pub awaited_exclusive : Ground → Plan → Score Stored → ℕ → Watcher
+awaited_exclusive g plan w slack =
+    keeping g plan (first_store g.first.stores).0 (first_store g.first.stores).1 slack w ([], (record { places = []; clock = 0 }, []))
+
+pub awaited_exclusive_watches : (g : Ground) (plan : Plan) (w : Score Stored) (slack : ℕ) → Plans plan → Keeps w → Slack slack → Watches (awaited_exclusive g plan w slack)
+awaited_exclusive_watches _ _ _ _ _ _ _ = tt
