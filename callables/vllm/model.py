@@ -156,7 +156,7 @@ def open(config, limits, budget):
 
         return read
 
-    first = forward(0, [], [(0, [], [0], 1, [])])
+    first = forward(0, [], [(0, [], [0] * min(length, budget), 1, [0, 3, *b"0.5", 1, 3, *b"0.5"])])
     while (answers := first()) is None:
         pass
     if answers == [None]:

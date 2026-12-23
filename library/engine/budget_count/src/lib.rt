@@ -1,0 +1,120 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::{Count, Seen};
+
+#[total]
+fn clamp_left(want: usize, left: usize) -> usize
+    ensures { result ≡ specs.clamp_left want left }
+{
+    if left <= 1 {
+        0
+    } else if want < left - 1 {
+        want
+    } else {
+        left - 1
+    }
+}
+
+#[total]
+fn cap_num(v: usize) -> u64
+    ensures { result ≡ specs.cap_num v }
+    ensures bound { result ≤ 1048576 }
+{
+    if v < 1048576 { v as u64 } else { 1048576 }
+}
+
+#[total]
+fn share_cap(token_budget: usize, max_draft: usize, running: usize) -> usize
+    ensures { result ≡ specs.share_cap token_budget max_draft running }
+{
+    let denom = if running == 0 { 1 } else { running };
+    let share = token_budget / denom;
+    if share <= 1 {
+        0
+    } else {
+        let draft = share - 1;
+        if draft < max_draft { draft } else { max_draft }
+    }
+}
+
+#[total]
+fn count_one(token_budget: usize, max_draft: usize, min_accept: usize, probing: bool, seen: &Seen) -> usize
+    requires { min_accept ≤ 100 }
+    ensures { result ≡ specs.count_one token_budget max_draft min_accept probing seen.now }
+{
+    if seen.fresh > 1 || seen.left <= 1 {
+        return 0;
+    }
+    let cap = share_cap(token_budget, max_draft, seen.running);
+    if cap == 0 {
+        return 0;
+    }
+    let want = if min_accept == 0 || seen.tried < 4 {
+        cap
+    } else {
+        let tried = cap_num(seen.tried);
+        let right = cap_num(seen.right);
+        let r = if right < tried { right } else { tried };
+        let rate = (r * 100) / tried;
+        if rate >= 60 || rate >= (min_accept as u64) * 2 {
+            cap
+        } else if rate >= (min_accept as u64) {
+            let half = cap / 2;
+            if half == 0 { 1 } else { half }
+        } else if probing {
+            if cap < 4 { cap } else { 4 }
+        } else {
+            0
+        }
+    };
+    clamp_left(want, seen.left)
+}
+
+#[derive(Drop)]
+struct BudgetCount {
+    token_budget: usize,
+    max_draft: usize,
+    min_accept: usize,
+    probe_every: usize,
+    phase: usize,
+    ghost small: { specs.TokenBudget token_budget × specs.MaxDraft max_draft × specs.MinAccept min_accept × specs.ProbeEvery probe_every × (phase < probe_every) },
+}
+
+impl<level l> Count<l> for BudgetCount
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.count_at (specs.budget_count it.token_budget it.max_draft it.min_accept it.probe_every) it.phase };
+
+    #[total]
+    fn count(&mut self, seen: &[Seen]) -> Vec<usize> {
+        let probing = self.phase == 0;
+        let next_phase = if self.phase + 1 < self.probe_every { self.phase + 1 } else { 0 };
+        self.phase = next_phase;
+        let mut out = Vec::new();
+        let mut rest = seen;
+        while !rest.is_empty() {
+            out.push(count_one(self.token_budget, self.max_draft, self.min_accept, probing, &rest[0]));
+            rest = &rest[1..];
+        }
+        out
+    }
+}
+
+#[total]
+pub fn budget_count_open<level l>(token_budget: u64, max_draft: u64, min_accept: u64, probe_every: u64) -> impl Count<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.TokenBudget token_budget × specs.MaxDraft max_draft × specs.MinAccept min_accept × specs.ProbeEvery probe_every }
+    ensures { result-Count.meaning result ≡ specs.budget_count token_budget max_draft min_accept probe_every }
+{
+    BudgetCount {
+        token_budget: token_budget as usize,
+        max_draft: max_draft as usize,
+        min_accept: min_accept as usize,
+        probe_every: probe_every as usize,
+        phase: 0,
+    }
+}

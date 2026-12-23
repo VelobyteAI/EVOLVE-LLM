@@ -37,10 +37,7 @@ class Slots(Cache):
 
     def carry(self, source, target, length):
         rows = [held for pair in self.store.values() for held in pair]
-        if source[0]:
-            text = self.shelf[source]
-        else:
-            text = [held[source[1]] for held in rows]
+        text = self.shelf[source] if source[0] else [held[source[1]] for held in rows]
         if target[0]:
             self.shelf[target] = [part[:, :length].to("cpu", copy=True) for part in text]
         else:
