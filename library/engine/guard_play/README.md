@@ -1,6 +1,6 @@
 # A game that shows standing replies
 
-The promise of an engine says that every reply is the right one and that it comes. It doesn't say how soon. So a part can be proved and still make a reply stand still for hundreds of calls. `guard_play` plays a back against a made-up model and says in words whether that happened.
+The promise of an engine says that every reply is the right one and that it comes. It doesn't say how soon. So a part can be proved and still make a reply stand still for a very long time. `guard_play` plays a back against a made-up model and says in words whether that happened.
 
 [`framework/first/guard`](../../../framework/first/guard) asks for a back and plays it:
 
