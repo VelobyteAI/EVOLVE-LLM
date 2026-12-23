@@ -1,0 +1,148 @@
+pub from Rattle.drafting.specs use Bytes, Guesser, Guesses, guesser_after, guesser_says
+from Rattle.guessed.types use Question
+pub from Rattle.own_guesses.specs.Owning use Own_text, Whole_or_none, either_way
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl
+from std.Path use ◌≡◌, refl
+
+abbrev pub MinBudget : ℕ → Type 0
+MinBudget n = n ≤ 65535
+
+abbrev pub MaxBudget : ℕ → Type 0
+MaxBudget n = n ≤ 65535
+
+abbrev pub AlphaPct : ℕ → Type 0
+AlphaPct n = n ≤ 100
+
+abbrev pub MinRatePct : ℕ → Type 0
+MinRatePct n = n ≤ 100
+
+abbrev pub Trial : ℕ → Type 0
+Trial n = n ≤ 65535
+
+pub min_budget_4 : MinBudget 4
+min_budget_4 = omega
+
+pub min_budget_8 : MinBudget 8
+min_budget_8 = omega
+
+pub min_budget_16 : MinBudget 16
+min_budget_16 = omega
+
+pub max_budget_16 : MaxBudget 16
+max_budget_16 = omega
+
+pub max_budget_32 : MaxBudget 32
+max_budget_32 = omega
+
+pub max_budget_64 : MaxBudget 64
+max_budget_64 = omega
+
+pub alpha_50 : AlphaPct 50
+alpha_50 = omega
+
+pub alpha_75 : AlphaPct 75
+alpha_75 = omega
+
+pub alpha_90 : AlphaPct 90
+alpha_90 = omega
+
+pub min_rate_0 : MinRatePct 0
+min_rate_0 = omega
+
+pub min_rate_20 : MinRatePct 20
+min_rate_20 = omega
+
+pub min_rate_40 : MinRatePct 40
+min_rate_40 = omega
+
+pub trial_4 : Trial 4
+trial_4 = omega
+
+pub trial_8 : Trial 8
+trial_8 = omega
+
+abbrev pub clip : ℕ → ℕ
+clip n = cond (leb n 65535) n 65535
+
+abbrev pub clip_long : ℕ → ℕ
+clip_long n = cond (leb n 4294967295) n 4294967295
+
+abbrev pub add_cap : ℕ → ℕ → ℕ
+add_cap a b =
+    let ca = cond (ltb a 1048576) a 1048576 in
+    let cb = cond (ltb b 1048576) b 1048576 in
+    let s = ca + cb in
+    cond (ltb s 1048576) s 1048576
+
+abbrev pub sum_tried : ℕ → List Question → ℕ
+sum_tried acc [] = acc
+sum_tried acc (q ∷ qs) = sum_tried (add_cap acc q.tried) qs
+
+abbrev pub sum_right : ℕ → List Question → ℕ
+sum_right acc [] = acc
+sum_right acc (q ∷ qs) = sum_right (add_cap acc q.right) qs
+
+abbrev pub next_ewma : ℕ → ℕ → List Question → ℕ
+next_ewma alpha prev qs =
+    let tried = sum_tried 0 qs in
+    cond (eqb tried 0)
+      prev
+      (let right = sum_right 0 qs in
+       let r = cond (ltb right tried) right tried in
+       let sample_raw = (r * 100) / tried in
+       let sample = cond (leb sample_raw 100) sample_raw 100 in
+       let raw = (prev * alpha + sample * (100 - alpha)) / 100 in
+       cond (leb raw 100) raw 100)
+
+abbrev pub eff_budget : ℕ → ℕ → ℕ → ℕ
+eff_budget min_b max_b ewma =
+    cond (leb max_b min_b)
+      min_b
+      (min_b + (((max_b - min_b) * ewma) / 100))
+
+abbrev pub passes : ℕ → ℕ → Question → Bool
+passes min_rate trial q = ltb q.tried trial || leb (clip min_rate * clip_long q.tried) (100 * clip_long q.right)
+
+abbrev pub cap_whole : ℕ → ℕ → ℕ → List Question → List Bytes → List Bytes
+cap_whole rem min_rate trial (q ∷ qs) (guess ∷ guesses) =
+    let take = not (eqb (length guess) 0) && (passes min_rate trial q && leb (length guess) rem) in
+    cond take guess [] ∷ cap_whole (cond take (rem - length guess) rem) min_rate trial qs guesses
+cap_whole _ _ _ _ _ = []
+
+abbrev pub ewma_budget_from : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Guesser → Guesser
+ewma_budget_from min_b max_b alpha min_rate trial ewma g = record {
+    State = g.State × ℕ;
+    first = (g.first, ewma);
+    step = λ s slots qs most.
+      let r = g.step s.0 slots qs most in
+      let ne = next_ewma alpha s.1 qs in
+      ((r.0, ne), cap_whole (eff_budget min_b max_b ne) min_rate trial qs r.1) }
+
+abbrev pub ewma_budget : ℕ → ℕ → ℕ → ℕ → ℕ → Guesser → Guesser
+ewma_budget min_b max_b alpha min_rate trial g = ewma_budget_from min_b max_b alpha min_rate trial 50 g
+
+pub ewma_budget_guesses : (min_b max_b alpha min_rate trial : ℕ) (g : Guesser) → MinBudget min_b → MaxBudget max_b → AlphaPct alpha → MinRatePct min_rate → Trial trial → Guesses g → Guesses (ewma_budget min_b max_b alpha min_rate trial g)
+ewma_budget_guesses _ _ _ _ _ _ _ _ _ _ _ _ = tt
+
+cap_whole_whole : (rule : Bytes → ℕ → Bytes) (rem min_rate trial : ℕ) (qs : List Question) (most : List ℕ) (guesses : List Bytes) →
+    Whole_or_none rule qs most guesses → Whole_or_none rule qs most (cap_whole rem min_rate trial qs guesses)
+cap_whole_whole rule rem min_rate trial (q ∷ qs) (n ∷ most) (guess ∷ guesses) (one, more) =
+    let take = not (eqb (length guess) 0) && (passes min_rate trial q && leb (length guess) rem) in
+    (either_way (λ g. (g ≡ []) ⊎ (g ≡ rule q.text n)) take guess [] one (inl refl),
+     cap_whole_whole rule (cond take (rem - length guess) rem) min_rate trial qs most guesses more)
+cap_whole_whole _ _ _ _ [] _ [] _ = tt
+cap_whole_whole _ _ _ _ (_ ∷ _) _ [] _ = tt
+cap_whole_whole _ _ _ _ [] _ (_ ∷ _) wrong = absurd wrong
+cap_whole_whole _ _ _ _ (_ ∷ _) [] (_ ∷ _) wrong = absurd wrong
+
+pub ewma_budget_is_own : (min_b max_b alpha min_rate trial : ℕ) (g : Guesser) → Own_text g → Own_text (ewma_budget min_b max_b alpha min_rate trial g)
+ewma_budget_is_own min_b max_b alpha min_rate trial g own = record {
+    rule = own.rule;
+    each = λ s slots qs most.
+      let ne = next_ewma alpha s.1 qs in
+      cap_whole_whole own.rule (eff_budget min_b max_b ne) min_rate trial qs most (g.step s.0 slots qs most).1 (own.each s.0 slots qs most) }
