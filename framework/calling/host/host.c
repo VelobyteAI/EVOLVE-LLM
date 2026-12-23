@@ -83,6 +83,16 @@ static size_t ready(uint32_t i, uint32_t *said, size_t room) {
     return get(i, said + 2, 4 * (size_t)head[1]) ? 2 + (size_t)head[1] : 0;
 }
 
+static void tell(uint32_t i, struct text name, const uint32_t *said) {
+    const uint32_t *offer = said + 2;
+    fprintf(stderr, "callable %u: %.*s, %s, %u sequences, draws up to %u tokens, %s name answers early, ", i, (int)name.size,
+            (const char *)name.data, said[1] ? "trusted" : "untrusted", offer[3], offer[1], offer[2] ? "can" : "can't");
+    if (said[0] < 9) fputs("no stores", stderr);
+    for (uint32_t at = 6; at + 3 <= said[0]; at += 3)
+        fprintf(stderr, "%sstore %u with %u places%s", at > 6 ? ", " : "", said[1 + at], said[2 + at], said[3 + at] ? " that last" : "");
+    fputc('\n', stderr);
+}
+
 static void stop(uint32_t i, int grace) {
     if (port[i].pid <= 0) return;
     close(port[i].channel.line);
@@ -130,10 +140,15 @@ uint32_t llm_open(const uint8_t *config, size_t size, const uint32_t *limits, si
         ++ports;
     }
     said[0] = (uint32_t)wake;
+    rest = (struct text){config, size};
     said[1] = ports;
     for (uint32_t i = 0; i < ports; ++i) {
         size_t more = ready(i, said + used, room - used);
         if (!more) goto failed;
+        struct text name = next_line(&rest);
+        next_line(&rest);
+        next_line(&rest);
+        tell(i, name, said + used);
         used += more;
     }
     if (ports) return 0;
