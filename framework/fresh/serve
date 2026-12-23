@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+config=${2:?usage: serve ANYTHING CONFIG}
+get() { jq -cr "$1 // empty" "$config"; }
+port=$(get .port) model=$(get .callable.config.model) graphs=$(get .callable.config.engine.compilation_config)
+backend=$(get .callable.config.engine.attention_backend) cache=$(get .callable.config.engine.kv_cache_memory_bytes)
+command=(vllm serve "$model" --revision "$(get .callable.config.engine.revision)" --host 127.0.0.1 --port "$port"
+    --dtype "$(get .callable.config.dtype)" --max-model-len "$(get .context)" --max-num-seqs "$(get .capacity)"
+    --gpu-memory-utilization "$(get .callable.config.engine.gpu_memory_utilization)"
+    --default-chat-template-kwargs '{"enable_thinking": false}'
+    --override-generation-config '{"temperature": 0, "top_p": 1, "top_k": -1}')
+if [[ $graphs ]]; then command+=(--compilation-config "$graphs"); fi
+if [[ $backend ]]; then command+=(--attention-backend "$backend"); fi
+if [[ $cache ]]; then command+=(--kv-cache-memory-bytes "$cache"); fi
+"${command[@]}" >&2 &
+child=$!
+trap 'kill -TERM "$child" 2> /dev/null || true; wait "$child" || true; exit 0' TERM INT
+until curl -sf "http://127.0.0.1:$port/health" > /dev/null; do
+    if ! kill -0 "$child" 2> /dev/null; then exit 1; fi
+    sleep 0.2
+done
+echo "ready http://127.0.0.1:$port/v1/chat/completions"
+wait "$child"

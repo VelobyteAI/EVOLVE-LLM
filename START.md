@@ -20,7 +20,7 @@ curl -fsSL https://static.crates.io/crates/unicode-normalization-alignments/unic
 uv python install 3.14
 export ASSET_PYTHON=$(uv python find 3.14)
 uv venv --python 3.12 "$WORK/vllm"
-uv pip install --python "$WORK/vllm/bin/python" vllm==0.34.0 openai
+uv pip install --python "$WORK/vllm/bin/python" -r callables/vllm/requirements.txt
 export PATH=$WORK/vllm/bin:$PATH
 hf download Qwen/Qwen3-0.6B --revision c1899de289a04d12100db370d81485cdf75e47ca
 ```

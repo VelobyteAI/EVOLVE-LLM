@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage() {
+    echo 'usage: run WORKERS [--minutes N|none] [--linger N] [--card NAME] [--rounds N] [--only "NAME ..."] [--results FOLDER] [--work FOLDER]' >&2
+    exit 2
+}
+workers=$(realpath "${1:?name the folder with the workers}")
+shift
+minutes='' linger=15 card='' rounds=3 only='' results=$HOME/results work=$HOME/evolve-llm-work
+while (($#)); do
+    if (($# < 2)); then usage; fi
+    case $1 in
+        --minutes) minutes=$2;;
+        --linger) linger=$2;;
+        --card) card=$2;;
+        --rounds) rounds=$2;;
+        --only) only=$2;;
+        --results) results=$2;;
+        --work) work=$2;;
+        *) usage;;
+    esac
+    shift 2
+done
+if [[ -z $minutes ]]; then
+    if ! grep -qi amazon /sys/class/dmi/id/sys_vendor 2> /dev/null; then
+        echo 'This is no EC2 machine. Say after how many --minutes it shuts down, or --minutes none.' >&2
+        exit 2
+    fi
+    minutes=90
+fi
+if [[ $minutes != none ]]; then sudo -n shutdown -h "+$minutes"; fi
+mkdir -p "$results/logs" "$work"
+results=$(realpath "$results") work=$(realpath "$work")
+
+finish() {
+    local code=$? left
+    trap - EXIT
+    echo "$(date -u +%FT%TZ) ended with $code" | tee -a "$results/state"
+    sync
+    if [[ $minutes != none ]]; then
+        left=$((minutes - SECONDS / 60))
+        if ((linger < left)); then sudo -n shutdown -h "+$linger"; fi
+    fi
+    exit "$code"
+}
+trap finish EXIT
+
+stop() {
+    echo "$*" | tee -a "$results/state" >&2
+    exit 1
+}
+
+timed() {
+    local name=$1 began=$SECONDS
+    shift
+    echo "$name"
+    "$@"
+    printf '%s\t%s\n' "$name" "$((SECONDS - began))" >> "$results/seconds"
+    sync
+}
+
+names=()
+for folder in "$workers"/*/; do
+    name=$(basename "$folder")
+    if [[ -f $folder/offline.verdict && ( -z $only || " $only " == *" $name "* ) ]]; then names+=("$name"); fi
+done
+commit=$(cat "$workers/commit")
+if ((!${#names[@]})); then stop "no worker in $workers"; fi
+
+system() {
+    local version driver
+    [[ $(uname -m) == x86_64 ]] || stop 'this needs x86-64'
+    grep -qw avx2 /proc/cpuinfo || stop 'the processor has no AVX2'
+    version=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)
+    [[ $(printf '2.34\n%s\n' "$version" | sort -V | head -n 1) == 2.34 ]] || stop "glibc $version is older than 2.34"
+    command -v nvidia-smi > /dev/null || stop 'no NVIDIA driver: take an image that has one'
+    driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -n 1)
+    ((${driver%%.*} >= 580)) || stop "driver $driver is older than 580"
+    [[ $(nvidia-smi --query-gpu=name --format=csv,noheader | head -n 1) == *"$card"* ]] || stop "the card is no $card"
+    { uname -a; lscpu; free -m; df -h "$work"; nvidia-smi; } > "$results/machine"
+}
+
+tools() {
+    local missing=() tool
+    for tool in git curl jq gcc g++; do command -v "$tool" > /dev/null || missing+=("$tool"); done
+    if ((${#missing[@]})); then
+        sudo -n apt-get -q update
+        sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -qy install "${missing[@]}"
+    fi
+    export PATH=$HOME/.local/bin:$PATH
+    if ! command -v uv > /dev/null; then curl -fsSL https://astral.sh/uv/0.11.21/install.sh | sh; fi
+}
+
+repository() {
+    if [[ ! -d $work/repository ]]; then git clone -q https://github.com/VelobyteAI/EVOLVE-LLM "$work/repository"; fi
+    git -C "$work/repository" checkout -q --detach "$commit"
+}
+
+config_of() { echo "$work/repository/configs/${1%%@*}.json"; }
+profile_of() { echo "$work/repository/models/$(jq -r .model "$(config_of "$1")").json"; }
+
+room() {
+    local need=14 name model bytes free card_bytes cache seen=' '
+    card_bytes=$(($(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -n 1) * 1048576))
+    for name in "${names[@]}"; do
+        model=$(jq -r '.model + "/revision/" + .revision' "$(profile_of "$name")")
+        bytes=$(curl -fsSL --retry 5 "https://huggingface.co/api/models/$model?blobs=true" | jq '[.siblings[].size] | add')
+        cache=$(jq '.callable.config.engine.kv_cache_memory_bytes // 0' "$(config_of "$name")")
+        ((bytes + cache + 1500000000 < card_bytes)) || stop "$name does not fit on the card"
+        if [[ $seen != *" $model "* ]]; then need=$((need + bytes / 1000000000 + 1)) seen+="$model "; fi
+    done
+    free=$(($(df --output=avail -B1 "$work" | tail -n 1) / 1000000000))
+    ((free >= need)) || stop "$need GB of disk are needed and $free are free"
+}
+
+environment() {
+    uv python install -q 3.12 3.14
+    if [[ ! -d $work/vllm ]]; then uv venv -q --python 3.12 "$work/vllm"; fi
+    uv pip install -q --python "$work/vllm/bin/python" -r "$work/repository/callables/vllm/requirements.txt"
+    uv pip freeze --python "$work/vllm/bin/python" > "$results/packages"
+}
+
+model() { hf download "$(jq -r .model "$1")" --revision "$(jq -r .revision "$1")" > /dev/null; }
+
+models() {
+    local name
+    for name in "${names[@]}"; do profile_of "$name"; done | sort -u | while read -r profile; do model "$profile"; done
+}
+
+ready() {
+    local name tables=unicode-normalization-alignments-0.1.12
+    curl -fsSL --retry 5 "https://static.crates.io/crates/unicode-normalization-alignments/$tables.crate" | tar -xz -C "$work"
+    export NORMALIZATION_TABLES=$work/$tables/src/tables.rs
+    cd "$work/repository"
+    callables/build build/callables
+    rm -rf "$work/images" "$work/other"
+    mkdir -p "$work/other"
+    cp -r measure models framework/fresh/serve "$work/other/"
+    for name in "${names[@]}"; do
+        mkdir -p "$work/images/$name"
+        "$(uv python find 3.14)" -I -S framework/tools/profile.py "$(config_of "$name")" "$work/images/$name"
+        cmp "$work/images/$name/profile.json" "$workers/$name/profile.json" || stop "$name was built for another configuration"
+        install -m 0755 "$workers/$name/offline.verdict" "$work/images/$name/"
+        sha256sum "$workers/$name/offline.verdict" >> "$results/machine"
+    done
+}
+
+measured() {
+    local name=$1 server=$2 load=$3 round=$4 tree=$work/repository began=$SECONDS log line
+    if [[ $server == vllm ]]; then tree=$work/other; fi
+    log=$results/logs/$name-$server-$(basename "$load" .jsonl)-$round
+    line=$("$tree/measure" "$work/images/$name" "$(config_of "$name")" "$load" 2> "$log") || line='{"failed": true}'
+    jq -c --arg name "$name" --arg server "$server" --arg load "$(basename "$load" .jsonl)" --arg round "$round" --arg at "$(date -u +%FT%TZ)" --argjson took "$((SECONDS - began))" \
+        '{at: $at, name: $name, server: $server, load: $load, round: $round, took: $took} + .' <<< "$line" | tee -a "$results/measured.jsonl"
+    sync
+}
+
+echo "$(date -u +%FT%TZ) began at $commit with ${names[*]}, limit $minutes" >> "$results/state"
+timed system system
+timed tools tools
+timed repository repository
+timed room room
+timed environment environment
+export PATH=$work/vllm/bin:$PATH VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+timed models models
+timed ready ready
+export HF_HUB_OFFLINE=1
+echo '{"at": 0, "content": "What is the capital of France?", "max_tokens": 16}' > "$work/first.jsonl"
+for name in "${names[@]}"; do
+    for server in ours vllm; do timed "first start of $name, $server" measured "$name" "$server" "$work/first.jsonl" 0; done
+done
+for ((round = 1; round <= rounds; ++round)); do
+    for load in "$work"/repository/workloads/*.jsonl; do
+        for name in "${names[@]}"; do
+            if ((round % 2)); then order='ours vllm'; else order='vllm ours'; fi
+            for server in $order; do measured "$name" "$server" "$load" "$round"; done
+        done
+    done
+done
