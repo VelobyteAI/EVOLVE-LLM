@@ -120,13 +120,13 @@ framework/first/build ask -p "$PWD/framework/first/welcoming" parts 4
 
 Without a term, `candidates` lists whole engines. Every setting multiplies that list, and it has a limit and may be cut, so an engine that is missing from it may still exist.
 
-**One of each kind.** To see what there is, ask for one engine with each part that fits an open place. `back` is such a place, and so are `router` and every other name that `parts` shows after `from`:
+**One of each kind.** `candidates` tries every setting of one engine before it goes on to the next. To see what there is, ask for one engine with each part that fits an open place, here `back`:
 
 ```bash
 framework/tools/one-of-each framework/first/conversing back OUT
 ```
 
-It writes one log for each part to `OUT`, ready for `SELECTION`, and says where it found none. A fourth argument keeps only the parts whose names match it. Each question gets `CLOCK` seconds, so a part without an engine may still have one.
+It writes one log for each part to `OUT`, ready for `SELECTION`, and says where it found none. A fourth argument keeps only the parts whose names match it. Each question gets `CLOCK` seconds, so a part without an engine may still have one. For a place further inside, set `WHOLE` to the engine around it, with a new name for whatever is open: `WHOLE='(engine (joint.together serving.Client serving.Handle packing.Channel front (running_ahead.running_ahead ground adviser first feed gather guesser count reach)))'` and `gather` lists the rules for starting ahead.
 
 **Several cards.** EVOLVE doesn't search for a function, and an engine for [`spreading`](spreading) needs one: the back for each port. This finds a back for one port first and then puts the routers around it:
 

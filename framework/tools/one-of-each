@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-usage='one-of-each PROBLEM PLACE OUT [PART]     DEPTH=4 CLOCK=60 LOG=FILE HELD=TERM'
+usage='one-of-each PROBLEM PLACE OUT [PART]     DEPTH=4 CLOCK=60 LOG=FILE WHOLE=TERM'
 [ $# -ge 3 ] || { echo "$usage" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../.." && pwd)
 problem=$(realpath "$1") place=$2 out=$3 part=${4:-.} before='(log)'
 begun=()
 if [ -n "${LOG:-}" ]; then begun=(-l "$(realpath "$LOG")"); before=$(tr -s '\n ' ' ' < "$LOG" | sed 's/ *$//'); fi
-held=(${HELD:+"$HELD"})
 export EVOLVE_SDK_DIR=$(realpath "${RATTLE_SDK:?}") EVOLVE_HOST=$root
 mkdir -p "$out"
 
@@ -14,36 +13,46 @@ ask() {
     timeout -k 5 "$1" "$root/evolve/evolve" ask -p "$problem" "${begun[@]}" "${@:2}"
 }
 
-heads() {
-    awk -v name=" $place)" '/^  \(place / { on = index($0, name) } on && /^    \((fit|values) /' |
-        sed -E 's/^    \(fit \([a-z_0-9]+ \(?([a-z_0-9]+\.).*/\1/; t; /^    \(fit /d; s/^    \(values //; :a; s/\(([^() ]+)[^()]*\)/\1/; ta' |
-        grep -oE '(^| )[a-z_0-9]+\.' | tr -d ' .' | awk '!seen[$0]++' | grep -E "$part"
+terms='function term(s,   k, c, d) { if (substr(s, 1, 1) != "(") { match(s, /^[^ ()]+/); return substr(s, 1, RLENGTH) }
+    for (k = 1; k <= length(s); k++) { c = substr(s, k, 1); d += (c == "(") - (c == ")"); if (!d) return substr(s, 1, k) } }'
+
+fitting() {
+    awk -v name="$place" "$terms"'
+        function show(t,   kind) { kind = t; sub(/^\(/, "", kind); sub(/[ )].*/, "", kind)
+            if (kind !~ /\./ || seen[kind]++) return
+            split(kind, half, "."); print (half[1] == half[2] ? half[1] : kind) "\t" t }
+        /^  \(place / { on = index($0, " " name ")") }
+        on && index($0, "    (fit (" name " ") == 1 { show(term(substr($0, length(name) + 12))) }
+        on && /^    \(values / { s = substr($0, 13); while (t = term(s)) { show(t); s = substr(s, length(t) + 1); sub(/^ +/, "", s) } }' |
+        awk -F '\t' -v part="$part" '$1 ~ part'
 }
 
-logs() {
-    tr -s '\n ' ' ' < "$1" | awk '{ while (i = index($0, "(log ")) { d = 0
-        for (k = i; k <= length($0); k++) { c = substr($0, k, 1); d += (c == "(") - (c == ")"); if (!d) break }
-        print substr($0, i + 5, k - i - 5); $0 = substr($0, k + 1) } }'
+whole() {
+    awk -v name="$place" "$terms"'
+        /^  \(place / { at = $2 }
+        at == 1 && /^    \(fit / { s = substr($0, 10)
+            if (index(s, "(" name " ") == 1) { print "(" name " " name ")"; exit }
+            if (index(s, "(from " name " ")) { print term(s); exit } }'
 }
 
 parts=$(ask 300 parts "${DEPTH:-4}")
+whole=${WHOLE:-$(whole <<< "$parts")}
+[ -n "$whole" ] || { echo "no whole has a place $place: name it with WHOLE" >&2; exit 1; }
 said=$(mktemp)
 trap 'rm -f "$said"' EXIT
-for kind in $(heads <<< "$parts"); do
-    for budget in 1 64; do
-        status=0
-        ask "${CLOCK:-60}" --budget "$budget" resting "$kind" "${DEPTH:-4}" "${held[@]}" > "$said" 2>&1 || status=$?
-        found=$(logs "$said" | awk -v kind="$kind" '$0 ~ ("[( ]" kind "[.]") { print; exit }')
-        if [ -n "$found" ]; then
-            printf '%s %s)\n' "${before%)}" "$found" > "$out/$kind"
-            echo "$kind: $out/$kind"
-            continue 2
-        fi
-        [ "$status" -eq 0 ] || break
-    done
+while IFS=$'\t' read -r kind fit; do
+    status=0
+    held=$(awk -v name="$place" -v fit="$fit" '{ s = $0; at = match(s, "[ ]" name "[ )]"); print substr(s, 1, at) fit substr(s, at + 1 + length(name)) }' <<< "$whole")
+    ask "${CLOCK:-60}" --budget 1 candidates "${DEPTH:-4}" "$held" > "$said" 2>&1 < /dev/null || status=$?
+    found=$(tr -s '\n ' ' ' < "$said" | awk "$terms"'{ i = index($0, "(log "); if (i) print substr(term(substr($0, i)), 6) }')
+    if [ -n "$found" ]; then
+        printf '%s %s\n' "${before%)}" "$found" > "$out/$kind"
+        echo "$kind: $out/$kind"
+        continue
+    fi
     case "$status" in
         0) echo "$kind: nothing found $(grep -oE '\(stopped [a-z]+\)' "$said" | tr '\n' ' ')" ;;
         124 | 137) echo "$kind: nothing found in ${CLOCK:-60} seconds" ;;
         *) echo "$kind: $(head -c 300 "$said")" ;;
     esac
-done
+done < <(fitting <<< "$parts")
