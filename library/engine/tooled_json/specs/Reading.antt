@@ -1,0 +1,231 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tooled_json.specs.Numbers use starts_number
+from Rattle.tooled_json.specs.Shape use Node
+from Rattle.tooled_json.specs.Shape.Node use items, members, plain, words
+from Rattle.tooled_json.types use Fault, Place
+from Rattle.tooled.types use Call, Message, Speaker
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub same : Bytes → Bytes → Bool
+same = list_eq eqb
+
+abbrev pub expected : Place → Bytes → Bool
+expected Place.Part name = same name (bytes "type") || same name (bytes "text")
+expected Place.Call name = same name (bytes "id") || same name (bytes "type") || same name (bytes "function")
+expected Place.Function name = same name (bytes "name") || same name (bytes "arguments")
+expected Place.Asking name = same name (bytes "role") || same name (bytes "content")
+expected Place.Answering name = same name (bytes "role") || same name (bytes "content") || same name (bytes "reasoning") || same name (bytes "reasoning_content") || same name (bytes "tool_calls")
+expected Place.Tool name = same name (bytes "role") || same name (bytes "content") || same name (bytes "tool_call_id") || same name (bytes "name")
+
+abbrev pub speaker : Bytes → Option (Speaker × Place)
+speaker name =
+    cond (same name (bytes "system") || same name (bytes "developer")) (some (Speaker.System, Place.Asking))
+    (cond (same name (bytes "user")) (some (Speaker.User, Place.Asking))
+    (cond (same name (bytes "assistant")) (some (Speaker.Assistant, Place.Answering))
+    (cond (same name (bytes "tool")) (some (Speaker.Tool, Place.Tool)) none)))
+
+abbrev pub or_else : {A B : Type 0} → B → Option A → (A → B) → B
+or_else other none _ = other
+or_else _ (some a) next = next a
+
+abbrev pub and_then : {A B : Type 0} → Result A Fault → (A → Result B Fault) → Result B Fault
+and_then (Err e) _ = Err e
+and_then (Ok a) next = next a
+
+abbrev pub empty : {A : Type 0} → List A → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+abbrev pub as_many : {A : Type 0} → Node A → Option (List A)
+as_many (items all) = some all
+as_many (members _) = none
+as_many (words _) = none
+as_many (plain _) = none
+
+abbrev pub as_named : {A : Type 0} → Node A → Option (List (Bytes × A))
+as_named (items _) = none
+as_named (members all) = some all
+as_named (words _) = none
+as_named (plain _) = none
+
+abbrev pub as_words : {A : Type 0} → Node A → Option Bytes
+as_words (items _) = none
+as_words (members _) = none
+as_words (words s) = some s
+as_words (plain _) = none
+
+abbrev pub is_null : {A : Type 0} → Node A → Bool
+is_null (items _) = false
+is_null (members _) = false
+is_null (words _) = false
+is_null (plain n) = same n (bytes "null")
+
+abbrev pub nothing : {A : Type 0} → Node A → Bool
+nothing (items all) = empty all
+nothing (members all) = empty all
+nothing (words s) = empty s
+nothing (plain n) = same n (bytes "null") || same n (bytes "false") || same n (bytes "0") || same n (bytes "0.0")
+
+abbrev pub is_number : {A : Type 0} → Node A → Bool
+is_number (items _) = false
+is_number (members _) = false
+is_number (words _) = false
+is_number (plain n) = starts_number n
+
+abbrev pub counted : Place → Bytes → Bool
+counted Place.Call name = same name (bytes "index")
+counted Place.Part _ = false
+counted Place.Function _ = false
+counted Place.Asking _ = false
+counted Place.Answering _ = false
+counted Place.Tool _ = false
+
+abbrev pub allowed : {A : Type 0} → (A → Node A) → Place → Bytes → A → Bool
+allowed look place name a = expected place name || (counted place name && is_number (look a)) || nothing (look a)
+
+abbrev pub filled : Option Bytes → Bytes
+filled none = bytes "{}"
+filled (some []) = bytes "{}"
+filled (some (b ∷ rest)) = b ∷ rest
+
+abbrev pub agreed : Option Bytes → Option Bytes → Option (Option Bytes)
+agreed none two = some two
+agreed (some one) none = some (some one)
+agreed (some one) (some two) = cond (same one two) (some (some one)) none
+
+abbrev pub find : {A : Type 0} → Bytes → List (Bytes × A) → Option A
+find _ [] = none
+find name (f ∷ rest) = cond (same f.0 name) (some f.1) (find name rest)
+
+abbrev pub clean : {A : Type 0} → (A → Node A) → Place → List (Bytes × A) → Bool
+clean _ _ [] = true
+clean look place (f ∷ rest) = cond (allowed look place f.0 f.1) (clean look place rest) false
+
+abbrev pub required : {A : Type 0} → (A → Node A) → Bytes → List (Bytes × A) → Option Bytes
+required look name fields = or_else none (find name fields) (λ a. as_words (look a))
+
+abbrev pub given : Option Bytes → Option (Option Bytes)
+given none = none
+given (some s) = some (some s)
+
+abbrev pub optional : {A : Type 0} → (A → Node A) → Bytes → List (Bytes × A) → Option (Option Bytes)
+optional look name fields = or_else (some none) (find name fields) (λ a. cond (is_null (look a)) (some none) (given (as_words (look a))))
+
+abbrev pub part : {A : Type 0} → (A → Node A) → A → Option Bytes
+part look a = or_else none (as_named (look a)) (λ fields.
+    cond (clean look Place.Part fields)
+        (or_else none (required look (bytes "type") fields) (λ kind. cond (same kind (bytes "text")) (required look (bytes "text") fields) none))
+        none)
+
+abbrev pub parts : {A : Type 0} → (A → Node A) → Bytes → List A → Option Bytes
+parts _ out [] = some out
+parts look out (a ∷ rest) = or_else none (part look a) (λ more. parts look (out ++ more) rest)
+
+abbrev pub body : {A : Type 0} → (A → Node A) → Node A → Option Bytes
+body look (items all) = parts look [] all
+body _ (members _) = none
+body _ (words s) = some s
+body _ (plain _) = none
+
+abbrev pub silence : Bool → Option Bytes
+silence silent = cond silent (some []) none
+
+abbrev pub content : {A : Type 0} → (A → Node A) → Bool → List (Bytes × A) → Option Bytes
+content look silent fields = or_else (silence silent) (find (bytes "content") fields) (λ a. cond (is_null (look a)) (silence silent) (body look (look a)))
+
+abbrev pub is_function : Option Bytes → Bool
+is_function none = true
+is_function (some kind) = same kind (bytes "function")
+
+mod _ {A : Type 0} (look : A → Node A) (fine : Bytes → Bool) where
+  abbrev pub function : Option Bytes → List (Bytes × A) → Result Call Fault
+  function id fields = cond (clean look Place.Function fields)
+      (or_else (Err Fault.Calls) (required look (bytes "name") fields) (λ name.
+       or_else (Err Fault.Calls) (optional look (bytes "arguments") fields) (λ arguments.
+          cond (fine (filled arguments)) (Ok (record { id = id; name = name; arguments = filled arguments })) (Err Fault.Arguments))))
+      (Err Fault.Calls)
+
+  abbrev pub call : A → Result Call Fault
+  call a = or_else (Err Fault.Calls) (as_named (look a)) (λ fields.
+      cond (clean look Place.Call fields)
+          (or_else (Err Fault.Calls) (optional look (bytes "type") fields) (λ kind.
+              cond (is_function kind)
+                  (or_else (Err Fault.Calls) (optional look (bytes "id") fields) (λ id.
+                   or_else (Err Fault.Calls) (find (bytes "function") fields) (λ inner.
+                   or_else (Err Fault.Calls) (as_named (look inner)) (function id))))
+                  (Err Fault.Calls)))
+          (Err Fault.Calls))
+
+  abbrev pub each_call : List Call → List A → Result (List Call) Fault
+  each_call out [] = Ok out
+  each_call out (a ∷ rest) = and_then (call a) (λ one. each_call (out ++ [ one ]) rest)
+
+  abbrev pub calls : List (Bytes × A) → Result (List Call) Fault
+  calls fields = or_else (Ok []) (find (bytes "tool_calls") fields) (λ a.
+      cond (is_null (look a)) (Ok []) (or_else (Err Fault.Calls) (as_many (look a)) (each_call [])))
+
+  abbrev pub finish : Speaker → Place → Bytes → List (Bytes × A) → Result Message Fault
+  finish who Place.Answering text fields =
+      or_else (Err Fault.Messages) (optional look (bytes "reasoning") fields) (λ one.
+      or_else (Err Fault.Messages) (optional look (bytes "reasoning_content") fields) (λ two.
+      or_else (Err Fault.Messages) (agreed one two) (λ reasoning.
+          and_then (calls fields) (λ all. Ok (record { speaker = who; text = text; reasoning = reasoning; calls = all; answers = none })))))
+  finish who Place.Tool text fields =
+      or_else (Err Fault.Messages) (optional look (bytes "tool_call_id") fields) (λ answers.
+          Ok (record { speaker = who; text = text; reasoning = none; calls = []; answers = answers }))
+  finish who Place.Part text _ = Ok (record { speaker = who; text = text; reasoning = none; calls = []; answers = none })
+  finish who Place.Call text _ = Ok (record { speaker = who; text = text; reasoning = none; calls = []; answers = none })
+  finish who Place.Function text _ = Ok (record { speaker = who; text = text; reasoning = none; calls = []; answers = none })
+  finish who Place.Asking text _ = Ok (record { speaker = who; text = text; reasoning = none; calls = []; answers = none })
+
+  abbrev pub answering : Place → Bool
+  answering Place.Answering = true
+  answering Place.Tool = false
+  answering Place.Part = false
+  answering Place.Call = false
+  answering Place.Function = false
+  answering Place.Asking = false
+
+  abbrev pub spoken : List (Bytes × A) → Speaker × Place → Result Message Fault
+  spoken fields who = cond (clean look who.1 fields)
+      (or_else (Err Fault.Content) (content look (answering who.1) fields) (λ text. finish who.0 who.1 text fields))
+      (Err Fault.Messages)
+
+  abbrev pub message : A → Result Message Fault
+  message a = or_else (Err Fault.Messages) (as_named (look a)) (λ fields.
+      or_else (Err Fault.Role) (required look (bytes "role") fields) (λ role.
+      or_else (Err Fault.Role) (speaker role) (spoken fields)))
+
+  abbrev pub each_message : List Message → List A → Result (List Message) Fault
+  each_message out [] = Ok out
+  each_message out (a ∷ rest) = and_then (message a) (λ one. each_message (out ++ [ one ]) rest)
+
+  abbrev pub messages : A → Result (List Message) Fault
+  messages a = or_else (Err Fault.Messages) (as_many (look a)) (each_message [])
+
+mod _ {A : Type 0} (look : A → Node A) where
+  abbrev pub some_words : Option Bytes → Bool
+  some_words none = false
+  some_words (some _) = true
+
+  abbrev pub tool : A → Bool
+  tool a = or_else false (as_named (look a)) (λ fields.
+      or_else false (required look (bytes "type") fields) (λ kind.
+      cond (same kind (bytes "function"))
+          (or_else false (find (bytes "function") fields) (λ inner.
+           or_else false (as_named (look inner)) (λ function. some_words (required look (bytes "name") function))))
+          false))
+
+  abbrev pub all_tools : List A → List A → Result (List A) Fault
+  all_tools all [] = Ok all
+  all_tools all (a ∷ rest) = cond (tool a) (all_tools all rest) (Err Fault.Tools)
+
+  abbrev pub tools : A → Result (List A) Fault
+  tools a = cond (is_null (look a)) (Ok []) (or_else (Err Fault.Tools) (as_many (look a)) (λ all. all_tools all all))
