@@ -116,14 +116,26 @@ fn copied_owed(owed: &[(usize, usize)]) -> Vec<(usize, usize)>
 }
 
 #[total]
-fn seen_text(text: &[u32], owed: usize) -> Vec<u32>
-    ensures { result ≡ text.now ++ specs.standing_for (length text.now) owed }
+fn seen_text(text: Vec<u32>, owed: usize) -> Vec<u32>
+    ensures { result ≡ text ++ specs.standing_for (length text) owed }
 {
-    let mut out = copied(text);
+    let mut out = text;
     let mut left = owed;
     while left > 0 {
         out.push(2147483648);
         left -= 1;
+    }
+    out
+}
+
+#[total]
+fn shortened(text: Vec<u32>, by: usize) -> Vec<u32>
+    ensures { result ≡ specs.shortened text by }
+{
+    let mut out = text;
+    if by > 0 && by <= out.len() {
+        let at = out.len() - by;
+        let _ = out.split_off(at);
     }
     out
 }
@@ -242,13 +254,29 @@ fn rows_for(seats: &[Seat], choices: &[Choice]) -> Vec<Vec<usize>>
 }
 
 #[total]
-fn shown_seats(seats: &[Seat]) -> Vec<Vec<u32>>
-    ensures { result ≡ specs.shown_seats seats.now }
+fn lent_seats(seats: Vec<Seat>) -> (Vec<Vec<u32>>, Vec<Seat>)
+    ensures shown { result.0 ≡ specs.shown_seats seats }
+    ensures bare { result.1 ≡ specs.bared_seats seats }
+{
+    let mut shown = Vec::new();
+    let mut bare = Vec::new();
+    for seat in seats {
+        let Seat { text, owed, last } = seat;
+        shown.push(seen_text(text, owed.len()));
+        bare.push(Seat { text: Vec::new(), owed, last });
+    }
+    (shown, bare)
+}
+
+#[total]
+fn seats_back(shown: Vec<Vec<u32>>, bare: &[Seat]) -> Vec<Seat>
+    ensures { result ≡ specs.seats_back shown bare.now }
 {
     let mut out = Vec::new();
-    let mut rest = seats;
-    while !rest.is_empty() {
-        out.push(seen_text(&rest[0].text, rest[0].owed.len()));
+    let mut rest = bare;
+    for text in shown {
+        if rest.is_empty() { return out; }
+        out.push(Seat { text: shortened(text, rest[0].owed.len()), owed: copied_owed(&rest[0].owed), last: rest[0].last });
         rest = &rest[1..];
     }
     out
@@ -262,26 +290,91 @@ fn less(a: usize, b: usize) -> usize
 }
 
 #[total]
-fn shown_question(choice: &Choice) -> Plain
-    ensures { result ≡ specs.shown_question choice.now }
+fn lent_choice(choice: Choice) -> (Plain, Choice)
+    ensures shown { result.0 ≡ specs.shown_question choice }
+    ensures bare { result.1 ≡ specs.bared_choice choice }
 {
     match choice {
-        Choice::Fresh(q) => Plain { owner: q.owner, text: copied(&q.text), left: q.left },
-        Choice::Ahead(r) => Plain { owner: r.question.owner, text: seen_text(&r.question.text, r.before.len()), left: less(r.question.left, r.before.len()) },
+        Choice::Fresh(q) => {
+            let Question { owner, text, left, settings, tried, right, careful } = q;
+            (Plain { owner, text, left }, Choice::Fresh(Question { owner, text: Vec::new(), left, settings, tried, right, careful }))
+        }
+        Choice::Ahead(r) => {
+            let Ride { slot, draw, before, wanted, question } = r;
+            let Question { owner, text, left, settings, tried, right, careful } = question;
+            let owed = before.len();
+            let question = Question { owner, text: Vec::new(), left, settings, tried, right, careful };
+            (Plain { owner, text: seen_text(text, owed), left: less(left, owed) }, Choice::Ahead(Ride { slot, draw, before, wanted, question }))
+        }
     }
 }
 
 #[total]
-fn shown_questions(choices: &[Choice]) -> Vec<Plain>
-    ensures { result ≡ specs.shown_questions choices.now }
+fn worded(text: Vec<u32>, q: &Question) -> Question
+    ensures { result ≡ specs.worded text q.now }
+{
+    Question { owner: q.owner, text, left: q.left, settings: copied(&q.settings), tried: q.tried, right: q.right, careful: q.careful }
+}
+
+#[total]
+fn choice_back(text: Vec<u32>, bare: &Choice) -> Choice
+    ensures { result ≡ specs.choice_back text bare.now }
+{
+    match bare {
+        Choice::Fresh(q) => Choice::Fresh(worded(text, q)),
+        Choice::Ahead(r) => {
+            let whole = shortened(text, r.before.len());
+            Choice::Ahead(Ride { slot: r.slot, draw: r.draw, before: copied_owed(&r.before), wanted: r.wanted, question: worded(whole, &r.question) })
+        }
+    }
+}
+
+#[total]
+fn lent_choices(choices: Vec<Choice>) -> (Vec<Plain>, Vec<Choice>)
+    ensures shown { result.0 ≡ specs.shown_questions choices }
+    ensures bare { result.1 ≡ specs.bared_choices choices }
+{
+    let mut shown = Vec::new();
+    let mut bare = Vec::new();
+    for choice in choices {
+        let (question, other) = lent_choice(choice);
+        shown.push(question);
+        bare.push(other);
+    }
+    (shown, bare)
+}
+
+#[total]
+fn choices_back(shown: Vec<Plain>, bare: &[Choice]) -> Vec<Choice>
+    ensures { result ≡ specs.choices_back shown bare.now }
 {
     let mut out = Vec::new();
-    let mut rest = choices;
-    while !rest.is_empty() {
-        out.push(shown_question(&rest[0]));
+    let mut rest = bare;
+    for question in shown {
+        if rest.is_empty() { return out; }
+        let Plain { owner: _, text, left: _ } = question;
+        out.push(choice_back(text, &rest[0]));
         rest = &rest[1..];
     }
     out
+}
+
+#[total]
+fn consulted<level l, A: Adviser<l>>(seats: &mut Vec<Seat>, choices: &mut Vec<Choice>, rows: &[Vec<usize>], mind: &mut A) -> Vec<Advice>
+where
+    l >= 1,
+    logic l
+    ensures seated { seats.new ≡ seats.old }
+    ensures kept { choices.new ≡ choices.old }
+    ensures advice { result ≡ specs.answer (A-Adviser.meaning mind.old) (specs.shown_seats seats.old) (specs.shown_questions choices.old) rows.now }
+    ensures state { A-Adviser.meaning mind.new ≡ specs.advance (A-Adviser.meaning mind.old) (specs.shown_seats seats.old) (specs.shown_questions choices.old) rows.now }
+{
+    let (texts, bare_seats) = lent_seats(std::mem::take(seats));
+    let (questions, bare) = lent_choices(std::mem::take(choices));
+    let told = mind.advise(&texts, &questions, rows);
+    *seats = seats_back(texts, &bare_seats);
+    *choices = choices_back(questions, &bare);
+    told
 }
 
 #[total]
@@ -658,10 +751,10 @@ where
     }
 {
     if !may_start(h, later, second) { return Vec::new(); }
-    let choices = choices_for(later, second, h);
+    let mut choices = choices_for(later, second, h);
     if choices.is_empty() { return Vec::new(); }
     let rows = rows_for(&h.seats, &choices);
-    let told = mind.advise(&shown_seats(&h.seats), &shown_questions(&choices), &rows);
+    let told = consulted(&mut h.seats, &mut choices, &rows, mind);
     let (loads, left) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, choices);
     h.waiting = left;
     let mut acts = Vec::new();
