@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+work=$(mktemp -d)
+gcc -std=gnu11 -O2 -I framework/vendor -shared -fPIC -o "$work/crowd.so" trial/crowd.c
+cp -r "$1" "$work/image"
+chmod +x "$work/image/offline.verdict"
+printf '%s\n\ntrusted' "$work/crowd.so" > "$work/image/callable.conf"
+url=http://127.0.0.1:$(jq -r .port "$2")/v1/chat/completions
+ulimit -n 4096
+limits() { python3 -c 'import struct, sys; open(sys.argv[1], "wb").write(struct.pack("<6I", *map(int, sys.argv[2:])))' "$work/image/limits.bin" "$@"; }
+ask() { curl -s --max-time 60 --data-binary "$1" "$url" | jq -c '.usage // .error.message'; }
+hi='"messages": [{"role": "user", "content": "Hi"}]'
+serve() {
+    limits "$@"
+    echo "== context $1, most $2, usual $3, sequences $4, request $5, greedy $6"
+    ./serve "$work/image" "$config" 2> "$work/said" > "$work/ready" &
+    server=$!
+    for _ in $(seq 100); do if grep -q '^ready' "$work/ready" || ! kill -0 $server 2> /dev/null; then break; fi; sleep 0.1; done
+    if kill -0 $server 2> /dev/null; then
+        ask "{$hi}"
+        ask "{$hi, \"max_tokens\": 300}"
+        ask "{$hi, \"temperature\": 0.7}"
+        ask "{\"messages\": [{\"role\": \"user\", \"content\": \"$(printf 'word %.0s' $(seq 600))\"}]}"
+        kill -INT $server
+    fi
+    code=0
+    wait $server || code=$?
+    grep -o 'trusted, [0-9]* sequences' "$work/said" || true
+    echo "exit $code"
+}
+config=$2
+serve 1024 256 64 4 65536 0
+serve 512 400 7 32 65536 1
+serve 4096 2048 64 256 1000 0
+serve 1024 256 300 4 65536 0
+serve 1024 256 64 0 65536 0
+serve 2000000 256 64 4 65536 0
+for seats in 32 256; do
+    limits 1024 256 64 "$seats" 65536 0
+    python3 trial/crowd.py "$work/image" "$config" "$seats"
+done
