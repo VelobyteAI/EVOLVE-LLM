@@ -62,7 +62,7 @@ A question from front to back is a number, a budget and the text, as today. If i
 | How a client asks for settings, priority or a session | not defined yet. It needs a wider `Dialect`; a front has nothing to put there until then. |
 | The meaning of settings | open. To a proof they are words that the model's `next` depends on. |
 
-Proved: a message has only one reading (`one_call`), and an engine for today's contract, given the [`narrow`](specs/Before.antt) of the ground, meets this one where only the first port is trusted and has a sequence for every client (`engine_before`). So every engine that today's halves make is one here.
+Proved: a message has only one reading (`one_call`), and an engine for today's contract meets this one where only the first port is trusted and has a sequence for every client (`engine_before`). The host makes its room from the ground with [`narrow_room`](src/lib.rt). So every engine that today's halves make is one here.
 
 Not proved yet: that today's fronts can be joined with backs written for this contract.
 
