@@ -1,0 +1,152 @@
+use channels::{answered, begins, finish};
+use chat::Decoder;
+use conversing::{Meant, Menu, Wanted, heard};
+use ordinary::Book;
+use playing::{Opening, Plays, Question};
+use reply::push_u64;
+use strings::settled;
+use talk::{Dialect, Prompting};
+
+#[derive(Drop)]
+pub struct Telling {
+    created: u64,
+    settings: Vec<u32>,
+    text: Vec<u32>,
+    budget: usize,
+    stream: bool,
+    stop: String,
+    heard: Vec<u32>,
+    decoder: Decoder,
+}
+
+#[derive(Drop)]
+pub struct Teller<P> {
+    pub dialect: Dialect,
+    pub book: Book,
+    pub menu: Menu,
+    pub how: P,
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_copies(words);
+    out
+}
+
+#[total]
+fn paged(mut wire: Vec<u8>) -> Vec<u8>
+    ensures { result ≡ specs.page wire }
+{
+    let mut out = Vec::new();
+    out.push(answered());
+    out.append(&mut wire);
+    out
+}
+
+#[total]
+fn head(out: &mut Vec<u8>, stream: bool, created: u64, prompt: usize)
+    ensures { out.new ≡ out.old ++ specs.heading stream created prompt }
+{
+    out.push(if stream { 1 } else { 0 });
+    push_u64(out, created);
+    out.push(32);
+    push_u64(out, prompt as u64);
+    out.push(begins());
+}
+
+#[total]
+fn sign(out: &mut Vec<u8>, how: u8, tokens: usize)
+    ensures { out.new ≡ out.old ++ specs.sign how tokens }
+{
+    out.push(finish());
+    out.push(how);
+    push_u64(out, tokens as u64);
+    out.push(32);
+}
+
+#[total]
+fn broken(line: &Telling) -> Vec<u8>
+    ensures { result ≡ specs.sign 2 (length line.now.heard) }
+{
+    let mut out = Vec::new();
+    sign(&mut out, 2, line.heard.len());
+    out
+}
+
+#[total]
+fn step(t: &Dialect, line: Telling, token: u32) -> (Telling, bool)
+    requires { specs.Ready t.now × specs.Follows t.now line × (token < specs.vocabulary t.now) }
+    ensures { specs.Stepped t.now line token result.0 result.1 }
+{
+    let Telling { created, settings, text, budget, stream, stop, mut heard, mut decoder } = line;
+    heard.push(token);
+    let full = heard.len() == budget;
+    let stopped = match decoder.step(t.tables(), t.template(), token, stop.as_bytes(), full) {
+        Some(stopped) => stopped,
+        None => true,
+    };
+    (Telling { created, settings, text, budget, stream, stop, heard, decoder }, stopped)
+}
+
+#[total]
+fn advance(t: &Dialect, line: Telling, token: u32) -> (Option<Telling>, Vec<u8>)
+    requires { specs.Ready t.now × specs.Follows t.now line }
+    ensures { (specs.seen_if specs.reply_of result.0, result.1) ≡ specs.went t.now (specs.reply_of line) token }
+    ensures kept { specs.Sound_if (specs.Follows t.now) result.0 }
+{
+    if token >= t.vocabulary() { return (None, broken(&line)); }
+    let mut out = Vec::new();
+    let mut from = 0;
+    if line.heard.is_empty() {
+        head(&mut out, line.stream, line.created, line.text.len());
+    } else {
+        from = settled(&line.decoder.text, line.stop.len());
+    }
+    let (line, stopped) = step(t, line, token);
+    if stopped || line.heard.len() == line.budget {
+        out.extend_from_bytes(&line.decoder.text[from..]);
+        sign(&mut out, if stopped { 1 } else { 0 }, line.heard.len());
+        return (None, out);
+    }
+    let to = settled(&line.decoder.text, line.stop.len());
+    out.extend_from_bytes(&line.decoder.text[from..to]);
+    (Some(line), out)
+}
+
+impl<level l, P: Prompting + Drop<l>> Plays<l, Telling> for Teller<P>
+where
+    l >= 1,
+{
+    ghost Line = { specs.Reply };
+    ghost view = { specs.reply_of };
+    ghost script = { λ it. specs.script it.dialect it.book it.menu };
+    ghost fits = { λ it. specs.Ready it.dialect × specs.Sensible it.menu × P-Prompting.holds it.how it.dialect.template it.dialect.tables.table };
+    ghost sound = { λ it x. specs.Follows it.dialect x };
+
+    #[total]
+    fn hear(&mut self, id: u64, now: u64, raw: &[u8]) -> Opening<Telling> {
+        match heard(&self.dialect, &self.book, &self.menu, &mut self.how, id, raw) {
+            Meant::Waits(need) => Opening::Waits(need),
+            Meant::Tells(wire) => Opening::Ends(paged(wire)),
+            Meant::Wants(wanted) => {
+                let Wanted { settings, text, budget, stream, stop } = wanted;
+                let asked = Question { settings: copied(&settings), text: copied(&text), budget };
+                let decoder = Decoder::new(self.dialect.template());
+                Opening::Asks(asked, Telling { created: now, settings, text, budget, stream, stop, heard: Vec::new(), decoder })
+            }
+        }
+    }
+
+    #[total]
+    fn next(&self, line: Telling, token: u32) -> (Option<Telling>, Vec<u8>) {
+        advance(&self.dialect, line, token)
+    }
+
+    #[total]
+    fn lost(&self, line: &Telling) -> Vec<u8> {
+        broken(line)
+    }
+}
