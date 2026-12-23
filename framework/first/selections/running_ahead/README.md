@@ -21,7 +21,7 @@ It is built for another problem than the default, [`conversing`](../../README.md
 | `measure` prints | Expect |
 | --- | --- |
 | `wall`, the time for the whole load | shorter |
-| `slowest_gap`, the longest pause within a reply | about the same, also when long prompts come in, as long as no more requests are open than there are sequences |
+| `slowest_gap`, the longest pause within a reply | about the same, also when long prompts come in |
 
 Compare it without the [meter](../../../../callables/meter/README.md), behind which no two calls overlap.
 

@@ -28,9 +28,9 @@ The engine doesn't weigh this itself. The guesser and the count do:
 
 ## Who keeps a sequence
 
-A question that waited for the check of its guess isn't in any call for a moment, and its sequence is free. A new question could take it. Then the first one would have to be computed again from its beginning, and every shorter question could pass it meanwhile. So the engine doesn't leave the choice to the adviser alone:
+A question that waited for the check of its guess isn't in any call for a moment, and its sequence is free. So is that of a long prompt between two pieces. A new question could take it. Then the first one would have to be computed again from its beginning, and every shorter question could pass it meanwhile. So the engine doesn't leave the choice to the adviser alone:
 
-* **A waiting question whose text still stands in a free sequence keeps it.** The engine goes by the text: all of it but the last token has to be there. So a new question that repeats a stored text keeps that sequence too.
+* **A waiting question keeps a free sequence if all that is stored there is the beginning of its text.** The engine goes by the text alone. So a new question that goes on from a finished one, such as the next turn of a chat, keeps that sequence too. Each question keeps one at most, the one that holds the most of its text.
 * **A new question** gets the sequence that the adviser names, if it is free and nobody keeps it, and otherwise the first such one.
 * **If there is none,** the oldest question makes the next call wait until the one that is out has landed. That is one call at most, and then it gets a sequence. The others wait for their turn.
 

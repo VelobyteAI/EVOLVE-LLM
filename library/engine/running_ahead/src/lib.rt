@@ -926,33 +926,49 @@ where
 }
 
 #[total]
-fn stands(whole: usize, shared: usize) -> bool
-    ensures { result ≡ specs.stands whole shared }
+fn sizes_of(seats: &[Seat]) -> Vec<usize>
+    ensures { result ≡ specs.sizes_of seats.now }
 {
-    whole > 0 && shared > 0 && whole - 1 <= shared
+    let mut out = Vec::new();
+    let mut rest = seats;
+    while !rest.is_empty() {
+        out.push(rest[0].text.len());
+        rest = &rest[1..];
+    }
+    out
 }
 
 #[total]
-fn first_shared(shares: &[usize]) -> usize
-    ensures { result ≡ specs.first_shared shares.now }
+fn longer(at: usize, shared: usize, best: Option<(usize, usize)>) -> Option<(usize, usize)>
+    ensures { result ≡ specs.longer at shared best }
 {
-    if shares.is_empty() { 0 } else { shares[0] }
+    match best {
+        None => Some((at, shared)),
+        Some(b) => if b.1 < shared { Some((at, shared)) } else { Some(b) },
+    }
 }
 
 #[total]
-fn lives(whole: usize, used: &[bool], shares: &[usize]) -> Option<usize>
-    ensures { result ≡ specs.lives whole 0 used.now shares.now }
+fn lives(used: &[bool], sizes: &[usize], shares: &[usize]) -> Option<usize>
+    ensures { result ≡ specs.place_of (specs.lives specs.none 0 used.now sizes.now shares.now) }
 {
+    let mut best = None;
     let mut at = 0;
     let mut rest = used;
+    let mut whole = sizes;
     let mut left = shares;
     while !rest.is_empty() {
-        if !rest[0] && stands(whole, first_shared(left)) { return Some(at); }
+        let shared = next_cap(left);
+        if !rest[0] && shared > 0 && next_cap(whole) == shared { best = longer(at, shared, best); }
         at += 1;
         rest = &rest[1..];
+        whole = later(whole);
         left = later(left);
     }
-    None
+    match best {
+        Some((p, _)) => Some(p),
+        None => None,
+    }
 }
 
 #[total]
@@ -965,35 +981,23 @@ fn take_seat(used: &mut Vec<bool>, seat: Option<usize>)
 }
 
 #[total]
-fn whole_of(choice: &Choice) -> usize
-    ensures { result ≡ specs.whole_of choice.now }
+fn claim_of(used: &[bool], sizes: &[usize], rows: &[Vec<usize>], choice: &Choice) -> Option<usize>
+    ensures { result ≡ specs.claim_of used.now sizes.now (specs.next_row rows.now) choice.now }
 {
-    match choice {
-        Choice::Fresh(q, _, _, _, home) => match home {
-            None => q.text.len(),
-            Some(_) => 0,
-        },
-        Choice::Ahead(_) => 0,
-    }
+    if !is_new(choice) { return None; }
+    if rows.is_empty() { lives(used, sizes, &[]) } else { lives(used, sizes, &rows[0]) }
 }
 
 #[total]
-fn next_lives(whole: usize, used: &[bool], rows: &[Vec<usize>]) -> Option<usize>
-    ensures { result ≡ specs.lives whole 0 used.now (specs.next_row rows.now) }
-{
-    if rows.is_empty() { lives(whole, used, &[]) } else { lives(whole, used, &rows[0]) }
-}
-
-#[total]
-fn claims(used: Vec<bool>, rows: &[Vec<usize>], choices: &[Choice]) -> (Vec<Option<usize>>, Vec<bool>)
-    ensures { result ≡ (specs.claims used rows.now choices.now, specs.claimed used rows.now choices.now) }
+fn claims(used: Vec<bool>, sizes: &[usize], rows: &[Vec<usize>], choices: &[Choice]) -> (Vec<Option<usize>>, Vec<bool>)
+    ensures { result ≡ (specs.claims used sizes.now rows.now choices.now, specs.claimed used sizes.now rows.now choices.now) }
 {
     let mut out = Vec::new();
     let mut used = used;
     let mut rest = choices;
     let mut left = rows;
     while !rest.is_empty() {
-        let seat = next_lives(whole_of(&rest[0]), &used, left);
+        let seat = claim_of(&used, sizes, left, &rest[0]);
         take_seat(&mut used, seat);
         out.push(seat);
         rest = &rest[1..];
@@ -1072,10 +1076,10 @@ fn laid_one(first: bool, claim: Option<usize>, new: Option<usize>, fresh: bool, 
 }
 
 #[total]
-fn spared(used: Vec<bool>, rows: &[Vec<usize>], told: Vec<Advice>, choices: &[Choice]) -> Vec<Advice>
-    ensures { result ≡ specs.spared used rows.now told choices.now }
+fn spared(seats: &[Seat], rows: &[Vec<usize>], told: Vec<Advice>, choices: &[Choice]) -> Vec<Advice>
+    ensures { result ≡ specs.spared seats.now rows.now told choices.now }
 {
-    let (held, used) = claims(used, rows, choices);
+    let (held, used) = claims(used_in(seats), &sizes_of(seats), rows, choices);
     laid(used, &held, &told, choices)
 }
 
@@ -1108,10 +1112,11 @@ fn open_row(seats: &[Seat], text: &[u32]) -> Vec<usize>
 fn no_place(owner: u64, seats: &[Seat], waiting: &[Question]) -> bool
     ensures { result ≡ specs.no_place owner seats.now (specs.used_in seats.now) waiting.now }
 {
+    let sizes = sizes_of(seats);
     let mut used = used_in(seats);
     let mut rest = waiting;
     while !rest.is_empty() {
-        let seat = lives(rest[0].text.len(), &used, &open_row(seats, &rest[0].text));
+        let seat = lives(&used, &sizes, &open_row(seats, &rest[0].text));
         if rest[0].owner == owner && seat.is_some() { return false; }
         take_seat(&mut used, seat);
         rest = &rest[1..];
@@ -1154,7 +1159,7 @@ where
         let told = consulted(&slots, &mut goes, &rows, &mut self.adviser);
         *seats = seats_back(slots, &bare_seats);
         let (told, cuts) = paced(self.reach, &goes, &rows, told, &mut self.first, &mut self.feed);
-        let told = spared(used_in(seats), &rows, told, &goes);
+        let told = spared(seats, &rows, told, &goes);
         Considered { goes, rows, told, cuts }
     }
 }
