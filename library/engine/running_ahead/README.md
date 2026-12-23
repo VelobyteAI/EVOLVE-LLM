@@ -28,10 +28,10 @@ The engine doesn't weigh this itself. The guesser and the count do:
 
 ## Who keeps a sequence
 
-A question that waited for the check of its guess isn't in any call for a moment, and its sequence is free. So is that of a long prompt between two pieces. A new question could take it. Then the first one would have to be computed again from its beginning, and every shorter question could pass it meanwhile. So the engine doesn't leave the choice to the adviser alone:
+A question that waited for the check of its guess isn't in any call for a moment, and its sequence is free. So is that of a long prompt between two pieces. A new question could take it. Then the first one would have to be computed again from its beginning, and every shorter question could pass it meanwhile. So the engine settles first who keeps a sequence, and the adviser orders the others:
 
 * **A waiting question keeps a free sequence if all that is stored there is the beginning of its text.** The engine goes by the text alone. So a new question that goes on from a finished one, such as the next turn of a chat, keeps that sequence too. Each question keeps one at most, the one that holds the most of its text. An empty sequence belongs to nobody.
-* **Who keeps one always goes,** as far as the rules for pieces give it tokens. A place in the call isn't left empty for a new question that has no sequence.
+* **Who keeps one always goes,** as far as the rules for pieces give it tokens. The adviser has no last word about it. So the next turn of a chat goes ahead of older new questions if it keeps the finished reply's sequence, though not of the oldest one.
 * **A new question** gets the sequence that the adviser names, if it is free and nobody keeps it, and otherwise the first such one.
 * **If there is none,** the oldest question makes the next call wait until the one that is out has landed. That is one call at most, however many questions keep a sequence, and then it gets one. The others wait for their turn.
 
@@ -50,7 +50,7 @@ A call that is held back starts as soon as the other has landed, and then the gr
 Two rules say how large a piece may be. Both count the tokens that still have to be computed, without those that some sequence already holds.
 
 * **`first`** is asked about the oldest waiting question alone, for example [`fixed_chunk`](../fixed_chunk) at `256`. If the prompt is longer than that, only a piece goes. With `0` the oldest goes whole.
-* **`feed`** is asked about everything that could go in the call, for example [`shared_budget`](../shared_budget) at `512`. It cuts the other new questions. One that gets nothing waits for a later call.
+* **`feed`** is asked about everything that could go in the call, for example [`shared_budget`](../shared_budget) at `512`. It cuts the other new questions. One that gets nothing waits for a later call. A reply that needs only its last token computed goes even then, so `feed` can't stop it.
 
 A question that goes ahead always goes. `feed` can't hold it back or cut it.
 
