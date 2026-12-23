@@ -1,0 +1,97 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
+from Rattle.core.specs.Lemmas.Text.Utf8 use utf8_empty
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use IsScalar, encode
+from Rattle.core.specs.Text.Utf8Error use BeginsCharacter, IsError, IsErrorLen
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.stopped_chat.specs.Greatest use Last, greatest
+from Rattle.strings.specs.Decode use Bytes, Consumed, Decoded, IsUtf8, replacement
+from Rattle.strings.specs.Decode.Consumed use replace, start
+from Rattle.strings.specs.Decode.Decoded use flush, hold, valid
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, length-drop, take, take-append-drop, take-append_of_le, take-length, take_of_length-le
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use none, some
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+
+abbrev matches : Bytes → ℕ → Bool
+matches xs c = (ltb c 0xd800 || leb 0xe000 c) && text_eq (take (length xs) (encode c)) xs
+
+from_prefix : (xs : Bytes) (c : ℕ) → IsScalar c → take (length xs) (encode c) ≡ xs → BeginsCharacter xs
+from_prefix xs c scalar eq = (c, drop (length xs) (encode c), scalar, sym (take-append-drop (length xs) (encode c)) ∙ ap (λ ys. ys ++ drop (length xs) (encode c)) eq)
+
+begins_or : (xs : Bytes) → BeginsCharacter xs ⊎ (BeginsCharacter xs → ⊥)
+begins_or xs = elim (greatest (matches xs) 0x10ffff) [
+  | inl (c, size, yes, _) ↦ inl (from_prefix xs c (grind only (yes, size)) ((text_eq-eq (take (length xs) (encode c)) xs).0 (grind only yes)))
+  | inr never ↦ inr (λ h.
+      let prefix = ap (take (length xs)) h.3 ∙ take-append_of_le (length xs) xs h.1 omega ∙ take-length xs in
+      let ok = (text_eq-eq (take (length xs) (encode h.0)) xs).1 prefix in
+      never h.0 (grind only h.2) (grind only (ok, h.2))) ]
+
+abbrev told : {A : Type 0} → A ⊎ (A → ⊥) → Bool
+told (inl _) = true
+told (inr _) = false
+
+told_yes : {A : Type 0} (o : A ⊎ (A → ⊥)) → told o ≡ true → A
+told_yes (inl a) _ = a
+told_yes (inr _) wrong = absurd (cc wrong)
+
+yes_told : {A : Type 0} (o : A ⊎ (A → ⊥)) → A → told o ≡ true
+yes_told (inl _) _ = refl
+yes_told (inr never) a = absurd (never a)
+
+abbrev fits : Bytes → ℕ → Bool
+fits xs k = leb 1 k && (eqb k 1 || told (begins_or (take k xs)))
+
+wrong_part : (xs : Bytes) → 0 < length xs → (BeginsCharacter xs → ⊥) → (k : ℕ) × IsErrorLen xs (some k)
+wrong_part xs full never = elim (greatest (fits xs) (length xs)) [
+  | inl (k, le, yes, last) ↦ (k, (grind only yes, le, part k yes, further k le last))
+  | inr none_at ↦ absurd (none_at 1 (omega only full) refl) ]
+  where
+    part : (k : ℕ) → fits xs k ≡ true → (k ≡ 1) ⊎ BeginsCharacter (take k xs)
+    part k yes = go (eqb k 1) refl (told (begins_or (take k xs))) refl
+      where
+        go : (a : Bool) → eqb k 1 ≡ a → (b : Bool) → told (begins_or (take k xs)) ≡ b → (k ≡ 1) ⊎ BeginsCharacter (take k xs)
+        go true is _ _ = inl (grind only is)
+        go false _ true is = inr (told_yes (begins_or (take k xs)) is)
+        go false one false two = absurd (cc (sym (rw (one, two) at yes)))
+    further : (k : ℕ) → k ≤ length xs → ((j : ℕ) → k < j → j ≤ length xs → fits xs j ≡ true → ⊥) → BeginsCharacter (take (k + 1) xs) → ⊥
+    further k le last h = elim (let split : (k + 1 ≤ length xs) ⊎ (length xs ≤ k + 1) = omega in split) [
+      | inl room ↦ last (k + 1) omega room (let b = yes_told (begins_or (take (k + 1) xs)) h in grind only b)
+      | inr small ↦ never (subst BeginsCharacter (take_of_length-le xs {i = k + 1} small) h) ]
+
+abbrev pub Done : Bytes → Bytes → Bool → Type 0
+Done input prior last = (rest text : Bytes) × Decoded input prior last rest text
+
+on_from : (fuel : ℕ) (input prior rest text : Bytes) (last : Bool) → length rest ≤ fuel → Consumed input prior rest text → Done input prior last
+on_from fuel input prior rest text last few so = go (is_utf8 rest) refl (greatest (λ i. is_utf8 (take i rest)) (length rest)) last fuel few
+  where
+    go : (b : Bool) → is_utf8 rest ≡ b → Last (λ i. is_utf8 (take i rest)) (length rest) → (last : Bool) (fuel : ℕ) → length rest ≤ fuel → Done input prior last
+    go true is _ last fuel _ = ([], text ++ rest, valid so (test_out rest is))
+    go false _ (inr never) last fuel _ = absurd (never 0 omega (test_in utf8_empty))
+    go false is (inl (n, le, yes, top)) last fuel few =
+        let short : n < length rest = elim (let split : (n < length rest) ⊎ (n ≡ length rest) = omega only le in split) [
+              | inl less ↦ less
+              | inr same ↦ absurd (cc (sym is ∙ ap is_utf8 (sym (take-length rest) ∙ ap (λ k. take k rest) (sym same)) ∙ yes)) ] in
+        let good : IsUtf8 (take n rest) = test_out (take n rest) yes in
+        let left : 0 < length (drop n rest) = omega only (length-drop n rest, short) in
+        let far : (j : ℕ) → n < j → j ≤ length rest → IsUtf8 (take j rest) → ⊥ = λ j more small h. top j more small (test_in h) in
+        elim (begins_or (drop n rest)) [
+          | inl b ↦ held last (short, (le, good, far), b)
+          | inr never ↦
+              let w = wrong_part (drop n rest) left never in
+              next fuel (n + w.0) (omega only (few, short, w.1.0)) (omega only (short, w.1.0)) (replace so (short, (le, good, far), w.1)) ]
+      where
+        held : (last : Bool) → IsError rest n none → Done input prior last
+        held true e = ([], (text ++ take n rest) ++ replacement, flush so e)
+        held false e = (drop n rest, text ++ take n rest, hold so e)
+        next : (fuel k : ℕ) → 0 < fuel → 0 < k → Consumed input prior (drop k rest) ((text ++ take n rest) ++ replacement) → Done input prior last
+        next zero k wrong _ _ = absurd (omega only wrong)
+        next (suc f) k _ some_k c = on_from f input prior (drop k rest) ((text ++ take n rest) ++ replacement) last (omega only (length-drop k rest, few, some_k)) c
+
+pub decodes : (input prior : Bytes) (last : Bool) → Done input prior last
+decodes input prior last = on_from (length input) input prior input prior last omega start
