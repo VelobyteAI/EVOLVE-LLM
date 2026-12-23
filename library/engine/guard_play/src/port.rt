@@ -1,0 +1,327 @@
+use packing::{pack_four, unpack_four};
+
+const LATER: u32 = 2147483648;
+const NOTES: u32 = 4294967295;
+const FAILED: u32 = 4294967295;
+const READ_IN_A_ROUND: usize = 256;
+
+#[derive(Drop)]
+struct Query {
+    slot: usize,
+    source: usize,
+    keep: usize,
+    want: usize,
+    rest: Vec<u32>,
+}
+
+#[derive(Drop)]
+struct Held {
+    text: Vec<u32>,
+    lost: bool,
+}
+
+#[derive(Drop)]
+struct Written {
+    slot: usize,
+    held: Held,
+}
+
+#[derive(Drop)]
+pub struct Due {
+    pub at: usize,
+    pub message: Vec<u8>,
+    pub failed: Vec<usize>,
+}
+
+#[derive(Drop)]
+pub struct Rule {
+    pub kinds: u32,
+    pub odd: usize,
+}
+
+#[derive(Drop)]
+pub struct Faults {
+    pub first: usize,
+    pub every: usize,
+    pub whole: bool,
+}
+
+#[derive(Drop)]
+struct Question {
+    client: usize,
+    text: Vec<u32>,
+    stored: usize,
+}
+
+#[derive(Drop)]
+pub struct Desk {
+    held: Vec<Held>,
+    questions: Vec<Question>,
+    due: Vec<Due>,
+    busy_until: usize,
+    rule: Rule,
+    faults: Faults,
+    pub calls: usize,
+    pub again: usize,
+}
+
+#[total]
+pub fn number(value: u64) -> Vec<u8> {
+    let mut left = value;
+    let mut digits: Vec<u8> = Vec::new();
+    for i in 0..20usize {
+        if i == 0 || left > 0 {
+            digits.push(48 + (left % 10) as u8);
+            left = left / 10;
+        }
+    }
+    let mut out = Vec::new();
+    let count = digits.len();
+    for i in 0..count {
+        out.push(digits[count - 1 - i]);
+    }
+    out
+}
+
+#[total]
+pub fn empty_desk(seats: usize, rule: Rule, faults: Faults) -> Desk {
+    let mut held = Vec::new();
+    for _ in 0..seats {
+        held.push(Held { text: Vec::new(), lost: false });
+    }
+    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, rule, faults, calls: 0, again: 0 }
+}
+
+#[total]
+fn front<'a>(text: &'a [u32], count: usize) -> &'a [u32] {
+    if count < text.len() { &text[..count] } else { text }
+}
+
+#[total]
+fn next_token(text: &[u32], rule: &Rule) -> u32 {
+    let n = text.len();
+    let kinds = rule.kinds;
+    let odd = rule.odd;
+    if kinds == 0 { return 3; }
+    if odd > 0 && n % odd == 0 { return 903 + (n % 97) as u32; }
+    let last = if n > 0 { text[n - 1] } else { 0 };
+    let before = if n > 1 { text[n - 2] } else { 0 };
+    (last % 1000 * 31 + before % 1000 * 17 + 7) % kinds % 900 + 3
+}
+
+#[total]
+fn queries(words: &[u32]) -> Vec<Query> {
+    let mut out = Vec::new();
+    let mut rest = words;
+    while rest.len() >= 6 {
+        if rest[0] == NOTES { return out; }
+        let room = rest.len() - 6;
+        let told = rest[3] as usize;
+        let count = if told < room { told } else { room };
+        out.push(Query { slot: rest[0] as usize, source: rest[1] as usize, keep: rest[2] as usize, want: rest[5] as usize, rest: rest[6..6 + count].to_vec() });
+        rest = &rest[6 + count..];
+    }
+    out
+}
+
+#[total]
+fn held_in(held: &[Held], slot: usize) -> Held {
+    if slot < held.len() { Held { text: held[slot].text.to_vec(), lost: held[slot].lost } } else { Held { text: Vec::new(), lost: false } }
+}
+
+#[total]
+fn leans(query: &Query) -> bool {
+    if query.keep > 0 { return true; }
+    for i in 0..query.rest.len() {
+        if query.rest[i] >= LATER { return true; }
+    }
+    false
+}
+
+#[total]
+fn fails(faults: &Faults, calls: usize, entry: usize, entries: usize) -> bool {
+    if faults.every == 0 || calls < faults.first { return false; }
+    let since = calls - faults.first;
+    if since % faults.every != 0 { return false; }
+    faults.whole || entries > 0 && since / faults.every % entries == entry
+}
+
+#[total]
+fn no_answer(want: usize, out: &mut Vec<u32>) {
+    for _ in 0..want {
+        out.push(FAILED);
+    }
+}
+
+#[total]
+fn written(old: &[u32], query: &Query, rule: &Rule) -> Vec<u32> {
+    let mut text = front(old, query.keep).to_vec();
+    for i in 0..query.rest.len() {
+        let word = query.rest[i];
+        if word >= LATER { text.push(next_token(front(old, (word - LATER) as usize), rule)); } else { text.push(word); }
+    }
+    text
+}
+
+#[total]
+fn answer(text: &[u32], want: usize, rule: &Rule, out: &mut Vec<u32>) {
+    let end = text.len();
+    let begin = if want < end { end - want } else { 0 };
+    for i in begin..end {
+        out.push(next_token(front(text, i + 1), rule));
+    }
+}
+
+#[total]
+fn common(a: &[u32], b: &[u32]) -> usize {
+    for i in 0..a.len() {
+        if i >= b.len() { return i; }
+        if a[i] != b[i] { return i; }
+    }
+    a.len()
+}
+
+#[total]
+fn whole_text(prompt: &[u32], budget: usize, rule: &Rule) -> Vec<u32> {
+    let mut text = prompt.to_vec();
+    for _ in 0..budget {
+        text.push(next_token(&text, rule));
+    }
+    text
+}
+
+#[total]
+fn alike(text: &[u32], one: usize, other: usize) -> bool {
+    one < text.len() && other < text.len() && text[one] == text[other]
+}
+
+#[total]
+fn copied(text: &[u32], from: usize, have: usize) -> usize {
+    for i in 1..5usize {
+        if from < i || have < i { return 0; }
+        if !alike(text, from - i, have - i) { return 0; }
+    }
+    for i in 0..16usize {
+        if !alike(text, from.saturating_add(i), have.saturating_add(i)) { return i; }
+    }
+    16
+}
+
+#[total]
+pub fn yardstick(prompt: &[u32], budget: usize, rule: &Rule) -> usize {
+    let text = whole_text(prompt, budget, rule);
+    let mut have = prompt.len();
+    let mut calls = 0usize;
+    for _ in 0..budget {
+        if have < text.len() {
+            let mut best = 0usize;
+            for from in 4..have {
+                let right = copied(&text, from, have);
+                if right > best { best = right; }
+            }
+            have = have.saturating_add(best).saturating_add(1);
+            calls = calls.saturating_add(1);
+        }
+    }
+    calls
+}
+
+#[total]
+pub fn follow(desk: &mut Desk, client: usize, prompt: &[u32], budget: usize) {
+    let text = whole_text(prompt, budget, &desk.rule);
+    desk.questions.push(Question { client, text, stored: 0 });
+}
+
+#[total]
+fn whose(questions: &[Question], text: &[u32], guessed: usize) -> (usize, usize) {
+    let mut found = questions.len();
+    let mut most = 0usize;
+    let mut part = 0usize;
+    for i in 0..questions.len() {
+        let right = common(text, &questions[i].text);
+        let stored = questions[i].stored;
+        if right.saturating_add(guessed) >= text.len() && stored < right && (found == questions.len() || stored > most) {
+            found = i;
+            most = stored;
+            part = right;
+        }
+    }
+    (found, part)
+}
+
+#[total]
+fn read_again(questions: &mut Vec<Question>, text: &[u32], kept: usize, guessed: usize) -> usize {
+    let (which, right) = whose(questions, text, guessed);
+    if which >= questions.len() { return 0; }
+    let before = questions[which].stored;
+    questions[which].stored = right;
+    before.saturating_sub(kept)
+}
+
+#[total]
+fn forget(questions: &mut Vec<Question>, text: &[u32], failed: &mut Vec<usize>) {
+    let mut found = questions.len();
+    let mut most = 0usize;
+    for i in 0..questions.len() {
+        let right = common(text, &questions[i].text);
+        if right > most {
+            found = i;
+            most = right;
+        }
+    }
+    if found < questions.len() {
+        questions[found].stored = 0;
+        failed.push(questions[found].client);
+    }
+}
+
+#[total]
+fn put(held: &mut Vec<Held>, slot: usize, one: Held) {
+    if slot < held.len() { held[slot] = one; }
+}
+
+#[total]
+pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
+    let words = unpack_four(message);
+    if words.len() < 3 { return; }
+    let mut out = Vec::new();
+    out.push(words[0]);
+    out.push(0);
+    let mut made = Vec::new();
+    let mut failed = Vec::new();
+    let mut read = 0usize;
+    let mut entry = 0usize;
+    let asked = queries(&words[3..]);
+    let entries = asked.len();
+    for query in asked {
+        let old = held_in(&desk.held, query.source);
+        let text = written(&old.text, &query, &desk.rule);
+        let lost = old.lost && leans(&query) || fails(&desk.faults, desk.calls, entry, entries);
+        if lost {
+            no_answer(query.want, &mut out);
+            forget(&mut desk.questions, &text, &mut failed);
+        } else {
+            answer(&text, query.want, &desk.rule, &mut out);
+            let kept = if query.keep < old.text.len() { query.keep } else { old.text.len() };
+            let again = read_again(&mut desk.questions, &text, kept, query.want.saturating_sub(1));
+            desk.again = desk.again.saturating_add(again);
+        }
+        read = read.saturating_add(query.rest.len());
+        entry = entry.saturating_add(1);
+        made.push(Written { slot: query.slot, held: Held { text, lost } });
+    }
+    for one in made {
+        put(&mut desk.held, one.slot, one.held);
+    }
+    let begin = if desk.busy_until > now { desk.busy_until } else { now };
+    desk.busy_until = begin.saturating_add(1).saturating_add(read / READ_IN_A_ROUND);
+    desk.calls = desk.calls.saturating_add(1);
+    desk.due.push(Due { at: desk.busy_until.saturating_add(1), message: pack_four(&out), failed });
+}
+
+#[total]
+pub fn answered(desk: &mut Desk, now: usize) -> Option<Due> {
+    if desk.due.is_empty() { return None; }
+    if desk.due[0].at > now { return None; }
+    Some(desk.due.remove(0))
+}

@@ -15,11 +15,12 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the workers for `welcoming` (`worker`) and `conversing` (`worker-conversing`) for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
-| [`profile`](profile) | The facts of the model and the run. [`generate`](profile/generate) fills them into the files beside it. The only crate that differs between models. |
+| [`guard`](guard) | A problem that takes any back and [plays it against a made-up model](../../library/engine/guard_play), to show replies that stand still. `log` binds the back of `welcoming-log`, `ahead` binds `running_ahead`, and `flagged` holds one that has to be flagged. `try` proves and plays them all. |
+| [`profile`](profile) | The facts of the model. The limits in them are nought and are replaced by those the worker reads. [`generate`](profile/generate) fills them into the files beside it. The only crate that differs between models. |
 
 ## What is proved
 
-At every system call, the worker's log is explained by a run of some component that keeps the promise of the problem it was built for (for `welcoming`, that it serves ordinary clients: [`Always_welcomes`](../../library/engine/welcome)) with the dialect it opened, the ground it describes and the book of the configuration, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
+At every system call, the worker's log is explained by a run of some component that keeps the promise of the problem it was built for (for `welcoming`, that it serves ordinary clients: [`Always_welcomes`](../../library/engine/welcome)) with the dialect it opened, the ground it describes and the book of the configuration, and that dialect states the facts of the profile with the limits the worker read, and the table it read. The log shows both: an opening of `limits.bin` and one of `tokens.bin`, and the reads that brought exactly these bytes (`Read_in`). [`serve`](../../serve) writes `limits.bin` from the run configuration, six words of four bytes. If the worker cannot use what it reads, it stops and has served nobody. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
 
 The promise rests on what the callables offer. A worker starts only if offers exist that satisfy those conditions, and `Whole` carries the proof for the offers that the worker reads off its own callables (`possible`). So the promise isn't empty for want of an offer.
 
@@ -70,14 +71,15 @@ Some clients send these by themselves, whatever the program asked for. The error
 | `Transfer-Encoding: chunked` | Programs that don't say how long the body is, such as Node's `http.request` without a length | 400 |
 | A header name twice, or bytes beyond ASCII in a value | Few | 400 |
 
-curl of today, Python's `openai` and `requests` and Node's `fetch` send none of them. `GET` requests are only refused for `HTTP/1.0`. [nginx with the right lines](../../START.md#3-serve) takes care of the first five.
+curl of today, Python's `openai` and `requests` and Node's `fetch` send none of them. `GET` requests are only refused for `HTTP/1.0`. [nginx with the right lines](../../PROXY.md#nginx) takes care of the first five.
 
 ## When the worker stops
 
 | Exit | Why |
 | --- | --- |
 | 0 | It was asked to |
-| 2, 3 | `tokens.bin` can't be read, or doesn't fit the profile it was built for |
+| 2 | `limits.bin` or `tokens.bin` can't be read |
+| 3 | A limit can't be: the line above says which and why. Without a line, `tokens.bin` doesn't fit the profile the worker was built for |
 | 4 | `callable.conf` can't be read |
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
