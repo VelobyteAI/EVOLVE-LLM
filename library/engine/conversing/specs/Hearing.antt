@@ -1,6 +1,6 @@
-from Rattle.conversing.specs.Wishes use Wishes, ignored, others, wishes
-from Rattle.conversing.specs.Wishes.Wishes use granted, denied
-from Rattle.conversing.types use Menu
+from Rattle.conversing.specs.Wishes use ignored, others, wishes
+from Rattle.conversing.types use Menu, wishing-Wishes as Wishes
+from Rattle.conversing.types.wishing-Wishes use Granted, Denied, Unlisted
 from Rattle.chat.specs.Prepare use prompt
 from Rattle.core.specs.Numbers.Decimal use of_natural as decimal
 from Rattle.http.specs.Framing use frame
@@ -10,8 +10,8 @@ from Rattle.json.specs.Message use equal
 from Rattle.json.types use Request as Input
 from Rattle.law.specs.Chat use Request
 from Rattle.ordinary.specs.Pieces use pieces
-from Rattle.ordinary.specs.Plain use any, fields
-from Rattle.ordinary.specs.Read use got, malformed, refused, stranger, unread
+from Rattle.ordinary.specs.Plain use any, begun, fields
+from Rattle.ordinary.specs.Read use got, malformed, stranger, unread
 from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book, plain-Order as Order, read-Reading as Reading
 from Rattle.ordinary.types.plain-Order use Bad, Refused, Plain
 from Rattle.ordinary.types.plain-Order use Stranger as Unknown
@@ -24,7 +24,7 @@ from Rattle.talk.specs.Speech use fine
 from Rattle.talk.types use dialect-Dialect as Dialect
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
 from native.Bool use eqb, leb
-from native.List use length
+from native.List use drop, length, take
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
@@ -45,6 +45,14 @@ too_long context prompt budget = json (bytes "HTTP/1.1 400 Bad Request\r\n")
     ((((((bytes "{\"error\":{\"message\":\"This model's maximum context length is " ++ decimal context) ++ bytes " tokens. The messages take ") ++ decimal prompt) ++ bytes " and the reply needs ") ++ decimal (cond (eqb budget 0) 1 budget)) ++
       bytes ".\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":\"context_length_exceeded\"}}")
 
+abbrev pub bare : Bytes → Bytes
+bare name = take (length name - 2) (drop 1 name)
+
+abbrev pub refused : Bytes → Bytes
+refused name = json (bytes "HTTP/1.1 400 Bad Request\r\n")
+    ((((bytes "{\"error\":{\"message\":\"This server does not support the value given for " ++ bare name) ++
+      bytes ".\",\"type\":\"invalid_request_error\",\"param\":") ++ name) ++ bytes ",\"code\":\"unsupported_value\"}}")
+
 abbrev pub bounded : List Piece → Bool
 bounded [] = false
 bounded (p ∷ ps) = (any p.name [ bytes "\"max_tokens\"", bytes "\"max_completion_tokens\"" ] && cond (equal p.value (bytes "null")) false true) || bounded ps
@@ -52,20 +60,20 @@ bounded (p ∷ ps) = (any p.name [ bytes "\"max_tokens\"", bytes "\"max_completi
 abbrev pub least : ℕ → ℕ → ℕ
 least a b = cond (leb a b) a b
 
-mod _ (dialect : Dialect) (book : Book) (menu : Menu) (client : ℕ) where
-  abbrev pub allowance : Bool → ℕ → ℕ → ℕ
-  allowance true wanted _ = wanted
-  allowance false wanted size = least wanted (dialect.context - size)
+abbrev pub allowance : ℕ → Bool → ℕ → ℕ → ℕ
+allowance context true wanted _ = wanted
+allowance context false wanted size = least wanted (context - size)
 
+mod _ (dialect : Dialect) where
   abbrev pub sized : Bytes → Input → Bytes → ℕ → Heard
   sized settings r ids budget =
       let q = request (record r { budget = budget }) ids in
-      cond (leb 1 budget && leb (length ids + budget) dialect.context) (cond (fine dialect q) (wants settings q) (told_by (refused (bytes "\"messages\""))))
+      cond (leb 1 budget && leb (length ids + budget) dialect.context) (cond (fine dialect q) (wants settings q) (tells (refused (bytes "\"messages\""))))
         (tells (too_long dialect.context (length ids) budget))
 
   abbrev pub prompted : Bytes → Bool → Input → Option Bytes → Heard
-  prompted settings limited r none = told_by (refused (bytes "\"messages\""))
-  prompted settings limited r (some ids) = sized settings r ids (allowance limited r.budget (length ids))
+  prompted settings limited r none = tells (refused (bytes "\"messages\""))
+  prompted settings limited r (some ids) = sized settings r ids (allowance dialect.context limited r.budget (length ids))
 
   abbrev pub parsed : Bytes → Bool → Option Input → Heard
   parsed settings limited none = told_by malformed
@@ -73,14 +81,16 @@ mod _ (dialect : Dialect) (book : Book) (menu : Menu) (client : ℕ) where
 
   abbrev pub ordered : Bytes → Bool → Order → Heard
   ordered settings limited Bad = told_by malformed
-  ordered settings limited (Refused name) = told_by (refused name)
+  ordered settings limited (Refused name) = tells (refused name)
   ordered settings limited Unknown = told_by stranger
   ordered settings limited (Plain body) = parsed settings limited (read_json dialect.terms body)
 
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) (client : ℕ) where
   abbrev pub settled : List Piece → Option Bytes → Wishes → Heard
-  settled all (some name) _ = told_by (refused name)
-  settled all none (denied name) = told_by (refused name)
-  settled all none (granted settings) = ordered settings (bounded all) (fields book false (bytes "{\"model\":" ++ book.model) (others menu.settings all))
+  settled all (some name) _ = tells (refused name)
+  settled all none (Denied name) = tells (refused name)
+  settled all none Unlisted = told_by stranger
+  settled all none (Granted settings) = ordered dialect settings (bounded all) (fields book false (begun book) (others menu.settings all))
 
   abbrev pub opened : Option (List Piece) → Heard
   opened none = told_by malformed

@@ -12,11 +12,12 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`log`](log) | Which one was chosen |
 | [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted |
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | The same for [ordinary clients](#an-engine-for-ordinary-clients), and its selection. **The worker is built for this one.** |
-| [`guessing-log`](guessing-log) | Another selection for `welcoming`: it guesses the next tokens from the text itself and has the callable check four at a time. Good where replies repeat what was said, such as edits to code. Slower than the default for new text on a GPU, where a callable can draw many tokens in one call. |
+| [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
+| [`admits`](admits) | For each problem, the check that the callables are what it assumes. Another problem needs one of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
-| [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
+| [`profile`](profile) | The facts of the model and the run. [`generate`](profile/generate) fills them into the files beside it. The only crate that differs between models. |
 
 ## What is proved
 
@@ -52,8 +53,15 @@ A prompt that is too long for the model still gets the bare error of today's fro
 | 4 | `callable.conf` can't be read |
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
-| 7 | The first callable has fewer sequences than `capacity`, or `capacity` is above 65536 |
+| 7 | The first callable is untrusted or has fewer sequences than `capacity`, or `capacity` is above 65536 |
 | 8 | The first callable was lost while serving. Start the worker again. |
+| 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
+
+## More than one callable
+
+`callable` in the run configuration may be a list. The first is the one the engine relies on. Each may have `"trusted": false`: an engine may use its answers only as guesses that a trusted callable checks. Without that line a callable is trusted, which means that you vouch that it computes the same model.
+
+An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` assumes one trusted callable and any number of others. [`spreading`](spreading) allows several trusted ones, each with a sequence for every client, and [its selection](spreading-log) shares the requests out among them. Build it with `PROBLEM=spreading SELECTION=framework/first/spreading-log`. If another callable than the first is lost, the worker goes on.
 
 ## Build and run
 
@@ -77,10 +85,15 @@ framework/first/build ask -p "$PWD/framework/first/welcoming" parts 4
 ```
 
 1. `parts` lists each open place of an engine once, with everything in the library that fits it. `values` are finished choices. A `fit` is a part with open settings, and `from` says at which place each of them is chosen. Pick one entry for each place and write them as one term.
-2. Copy [`welcoming-log`](welcoming-log) and put the term in place of the one that it binds to `engine`. Keep its two `state` lines.
-3. Build the worker with `SELECTION` set to that file, or let [GitHub](../../START.md) do it.
+2. Ask for the selection of that engine:
 
-For [`problem`](problem), which has only one front and one back, `ask … candidates 4 '(engine TERM)'` prints the whole log. Without a term, `candidates` lists whole engines. Every setting multiplies that list, and it has a limit and may be cut, so an engine that is missing from it may still exist.
+   ```bash
+   framework/first/build ask -p "$PWD/framework/first/welcoming" candidates 4 '(engine TERM)'
+   ```
+
+3. Put the `(log …)` it prints into a file. Build the worker with `SELECTION` set to that file, or let [GitHub](../../START.md) do it.
+
+Without a term, `candidates` lists whole engines. Every setting multiplies that list, and it has a limit and may be cut, so an engine that is missing from it may still exist.
 
 To use a part that is proved equal to another one, choose the engine with the other one first and exchange it afterwards. `remembering`, for example, is equal to `front`. The refusal gate is proved around `front`, so an engine that names `remembering` inside the gate from the start is refused. With `front` in the log, one more line exchanges it:
 

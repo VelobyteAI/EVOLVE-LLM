@@ -4,7 +4,11 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
 #include <unistd.h>
+
+enum { header = 6, took = 3, tell = 4 };
 
 static struct {
     uint32_t (*open)(const uint8_t *, size_t, const uint32_t *, size_t, uint32_t *, size_t);
@@ -17,7 +21,21 @@ static struct {
 } callable;
 
 static int line;
-static uint32_t work[3 + widest], answers[3 + widest];
+static uint32_t work[3 + widest], answers[3 + widest + 2];
+
+static struct call {
+    uint32_t ticket, wanted, tells;
+    uint64_t asked;
+} *calls;
+
+static size_t flying, seats;
+static uint64_t last;
+
+static uint64_t microseconds(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000 + (uint64_t)now.tv_nsec / 1000;
+}
 
 static void end(int status) {
     callable.close();
@@ -43,10 +61,51 @@ static void put(const void *data, size_t bytes) {
 }
 
 static void answer(uint32_t ticket, uint32_t status, uint32_t count) {
+    uint64_t now = microseconds();
+    size_t i = 0;
+    while (i < flying && calls[i].ticket != ticket) ++i;
+    if (i < flying) {
+        struct call c = calls[i];
+        calls[i] = calls[--flying];
+        if (c.tells && !status && count >= c.wanted) {
+            uint32_t *report = answers + 3 + c.wanted;
+            uint64_t since = now - (c.asked > last ? c.asked : last);
+            memmove(report + 2, report, 4 * (size_t)(count - c.wanted));
+            report[0] = took;
+            report[1] = since > UINT32_MAX ? UINT32_MAX : (uint32_t)since;
+            count += 2;
+        }
+        last = now;
+    }
     answers[0] = ticket;
     answers[1] = status;
     answers[2] = status ? 0 : count;
     put(answers, 4 * (3 + (size_t)answers[2]));
+}
+
+static uint32_t tells(const uint32_t *more, size_t words, size_t entries) {
+    size_t at = 0;
+    while (entries-- && at < words) at += 1 + (size_t)more[at];
+    while (at < words && more[at] && more[at] < tell) at += more[at] == 1 ? 5 : 4;
+    return at < words && more[at] == tell;
+}
+
+static size_t noticed(size_t words) {
+    const uint32_t *batch = work + 3;
+    size_t at = 0, entries = 0;
+    while (words - at >= header && batch[at] != UINT32_MAX && batch[at + 3] <= words - at - header) {
+        at += header + (size_t)batch[at + 3];
+        ++entries;
+    }
+    int marked = at < words && batch[at] == UINT32_MAX;
+    if (flying == seats) {
+        struct call *more = realloc(calls, (2 * seats + 8) * sizeof *calls);
+        if (!more) end(1);
+        calls = more;
+        seats = 2 * seats + 8;
+    }
+    calls[flying++] = (struct call){work[0], work[2], marked && tells(batch + at + 1, words - at - 1, entries), microseconds()};
+    return marked && !callable.extras ? at : words;
 }
 
 static size_t question(void) {
@@ -54,7 +113,7 @@ static size_t question(void) {
     get(&size, sizeof size);
     if (size < 1 || size > 3 + widest) end(1);
     get(work, 4 * (size_t)size);
-    if (size > 3 && work[2] <= widest) return size - 3;
+    if (size > 3 && work[2] <= widest) return noticed(size - 3);
     answer(work[0], CALLABLE_FAILED, 0);
     return 0;
 }

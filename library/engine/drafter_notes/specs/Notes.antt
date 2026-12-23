@@ -1,0 +1,118 @@
+from Rattle.drafting.specs use Guesser
+from Rattle.drafter_notes.types use Line, Notes, Wish
+from Rattle.guessed.specs.Hands use Hands, Leg, Question, Track, Air, Kept, fed, lesser
+from Rattle.law.specs.Callable use Bytes
+from Rattle.packing.types use Limits
+from Rattle.talk.specs.Speech use typed
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+abbrev pub last_ticket : ℕ
+last_ticket = 18446744073709551615
+
+abbrev pub agree : Bytes → Bytes → Bool
+agree [] _ = true
+agree (_ ∷ _) [] = true
+agree (x ∷ xs) (y ∷ ys) = eqb x y && agree xs ys
+
+abbrev pub useful : Line → Wish → Bool
+useful l w = eqb l.owner w.owner && (agree l.text w.text && (ltb 0 l.due || ltb (length w.text) (length l.text)))
+
+abbrev pub needed : List Wish → Line → Bool
+needed [] _ = false
+needed (w ∷ ws) l = useful l w || needed ws l
+
+abbrev pub served : List Line → Wish → Bool
+served [] _ = false
+served (l ∷ ls) w = useful l w || served ls w
+
+abbrev pub kept : List Wish → List Line → List Line
+kept ws [] = []
+kept ws (l ∷ ls) = cond (needed ws l) (l ∷ kept ws ls) (kept ws ls)
+
+abbrev pub dropped : List Wish → List Line → List Bytes
+dropped ws [] = []
+dropped ws (l ∷ ls) = cond (not (needed ws l) && ltb 0 l.due) ([ l.ticket ] ∷ dropped ws ls) (dropped ws ls)
+
+abbrev pub taken : ℕ → ℕ → Bytes → Bytes
+taken small zero _ = []
+taken small (suc n) [] = []
+taken small (suc n) (y ∷ ys) = cond (ltb y small) (y ∷ taken small n ys) []
+
+abbrev pub due_after : ℕ → Bytes → ℕ
+due_after due [] = 0
+due_after due (y ∷ ys) = due - length (y ∷ ys)
+
+mod _ (limits : Limits) (piece : ℕ) where
+  abbrev pub amount : Wish → ℕ
+  amount w = lesser w.left piece
+
+  abbrev pub able : Bool → ℕ → Wish → Bool
+  able gone next w = not gone && (ltb next last_ticket && (ltb 0 (length w.text) && (ltb 0 (amount w) && (typed limits.vocabulary w.text && leb (length w.text + amount w) limits.context))))
+
+  abbrev pub new_line : ℕ → Wish → Line
+  new_line next w = record { owner = w.owner; ticket = next; text = w.text; due = amount w }
+
+  abbrev pub posed : ℕ → Wish → Bytes
+  posed next w = next ∷ (amount w ∷ w.text)
+
+  abbrev pub ask_all : Bool → List Wish → List Line → ℕ → List Line × ℕ × List Bytes
+  ask_all gone [] lines next = (lines, next, [])
+  ask_all gone (w ∷ ws) lines next =
+      cond (not (served lines w) && able gone next w)
+        (let r = ask_all gone ws (lines ++ [ new_line next w ]) (suc next) in (r.0, r.1, posed next w ∷ r.2))
+        (ask_all gone ws lines next)
+
+  abbrev pub tend : List Wish → Notes → Notes × List Bytes
+  tend ws n = let r = ask_all n.gone ws (kept ws n.lines) n.next in
+      (record { lines = r.0; next = r.1; gone = n.gone }, dropped ws n.lines ++ r.2)
+
+mod _ (limits : Limits) where
+  abbrev pub longer : Bytes → Line → Line
+  longer ys l = record { owner = l.owner; ticket = l.ticket; text = l.text ++ taken limits.vocabulary (limits.context - length l.text) ys; due = due_after l.due ys }
+
+  abbrev pub noted : ℕ → Bytes → List Line → List Line
+  noted ticket ys [] = []
+  noted ticket ys (l ∷ ls) = cond (eqb l.ticket ticket) (longer ys l) l ∷ noted ticket ys ls
+
+  abbrev pub hear_letter : Bytes → Notes → Notes
+  hear_letter [] n = n
+  hear_letter (ticket ∷ ys) n = record { lines = noted ticket ys n.lines; next = n.next; gone = n.gone }
+
+abbrev pub closed : Notes → Notes
+closed n = record { lines = n.lines; next = n.next; gone = true }
+
+abbrev pub guess_from : List Line → ℕ → Bytes → Bytes
+guess_from [] _ _ = []
+guess_from (l ∷ ls) owner text = cond (eqb l.owner owner && (agree l.text text && ltb (length text) (length l.text))) (drop (length text) l.text) (guess_from ls owner text)
+
+abbrev pub guesses : List Line → List Question → List Bytes
+guesses ls [] = []
+guesses ls (q ∷ qs) = guess_from ls q.owner q.text ∷ guesses ls qs
+
+abbrev pub noter : Notes → Guesser
+noter n = record { State = Notes; first = n; step = λ m _ qs _. (m, guesses m.lines qs) }
+
+abbrev pub no_guess : Guesser
+no_guess = record { State = Unit {0}; first = tt; step = λ m _ _ _. (m, []) }
+
+abbrev pub wish_of : Question → Wish
+wish_of q = record { owner = q.owner; text = q.text; left = q.left }
+
+abbrev pub ahead_of : Leg → Wish
+ahead_of l = record { owner = l.question.owner; text = fed l.question l.guess; left = l.question.left - length l.guess }
+
+abbrev pub flight_wishes : List Track → List Wish
+flight_wishes [] = []
+flight_wishes (Air l ∷ ts) = cond l.wanted (ahead_of l ∷ flight_wishes ts) (flight_wishes ts)
+flight_wishes (Kept k ∷ ts) = cond k.wanted (wish_of k.question ∷ flight_wishes ts) (flight_wishes ts)
+
+abbrev pub waiting_wishes : List Question → List Wish
+waiting_wishes [] = []
+waiting_wishes (q ∷ qs) = wish_of q ∷ waiting_wishes qs
+
+abbrev pub wishes_of : Hands → List Wish
+wishes_of h = flight_wishes h.flight ++ waiting_wishes h.waiting

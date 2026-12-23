@@ -2,7 +2,11 @@
 
 ## A component cannot say that it has more to do
 
-`join` passes one letter at each idle turn. The connector sees only that nothing was said, so it turns 64 times without a pause before it lets `poll` wait up to 5 ms. A chain of more than 64 letters with nothing said outside is slowed to one letter for each wait. An answer from `step` such as "call me again" would remove both numbers.
+`join` passes one letter at each idle turn, and the connector sees only what was said outside. So before it looks at the lines, it takes idle turns until `SILENT` in a row have said nothing, at most `TURNS` after the first. A letter from one half to the other says nothing outside, so one silent turn isn't the end. Rounds without anything to do are repeated 64 times without a pause before `poll` may wait up to 5 ms.
+
+These numbers are guesses about the component. A longer chain of silent letters still waits for the next round, and every round without work pays for its silent turns. An answer such as "call me again" would remove them.
+
+It needs no change to the law. A component may be given any number of idle turns, so the connector can take the answer as a hint that nobody has to prove: a wrong one costs time, never truth. It could be a trait of its own beside `Component`, with one function that says whether something waits. `join` would say whether its queue is empty or a half has more. What stands in the way is that a selected engine is an opaque `Component`: the opener of every package that holds another component would have to pass the answer on, and EVOLVE's statement of the result would have to name the second trait.
 
 ## The clock counts whole seconds
 

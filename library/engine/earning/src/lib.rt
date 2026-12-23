@@ -1,0 +1,180 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Guesser;
+use guessed::Question;
+
+#[total]
+fn clip(n: usize) -> usize
+    ensures { result ≡ specs.clip n }
+    ensures small { result ≤ 65535 }
+{
+    if n <= 65535 { n } else { 65535 }
+}
+
+#[total]
+fn plus(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.plus a b }
+{
+    let more = clip(b);
+    if a <= 4294967295 - more { a + more } else { 4294967295 }
+}
+
+#[total]
+fn percent(q: &Question) -> usize
+    requires { specs.eqb q.now.tried 0 ≡ specs.false }
+    ensures { result ≡ specs.percent q.now }
+{
+    let right = if q.right <= 4294967295 { q.right } else { 4294967295 };
+    100 * right / q.tried
+}
+
+#[total]
+fn added(s: (usize, usize, usize), q: &Question, guess: &[u32]) -> (usize, usize, usize)
+    ensures { result ≡ specs.added s q.now guess.now }
+{
+    let (fed, asked, gained) = s;
+    if guess.is_empty() { return (fed, asked, gained); }
+    let size = clip(guess.len());
+    let fed = plus(fed, size + 1);
+    if q.tried == 0 { return (fed, asked, gained); }
+    (fed, plus(asked, 1), plus(gained, size * clip(percent(q))))
+}
+
+#[total]
+fn weighed(waiting: &[Question], guesses: &[Vec<u32>]) -> (usize, usize, usize)
+    ensures { result ≡ specs.weighed (0, 0, 0) waiting.now guesses.now }
+{
+    let mut s = (0, 0, 0);
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return s; }
+        s = added(s, &rest[0], &left[0]);
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    s
+}
+
+#[total]
+fn worth(share: usize, often: usize, free: usize, quiet: usize, s: (usize, usize, usize)) -> bool
+    ensures { result ≡ specs.worth share often free quiet s }
+{
+    let (fed, asked, gained) = s;
+    fed <= free || often <= quiet || asked == 0 || clip(share) * clip(asked) < gained
+}
+
+#[total]
+fn counted(most: &[usize]) -> usize
+    ensures { result ≡ specs.counted 0 most.now }
+{
+    let mut n = 0;
+    let mut rest = most;
+    while !rest.is_empty() {
+        n = if rest[0] == 0 { n } else { plus(n, 1) };
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
+fn worth_all(share: usize, often: usize, free: usize, quiet: usize, all: usize, s: (usize, usize, usize)) -> bool
+    ensures { result ≡ specs.worth_all share often free quiet all s }
+{
+    let (fed, asked, gained) = s;
+    fed <= free || often <= quiet || asked == 0 || clip(share) * clip(all) < gained
+}
+
+#[total]
+fn silent(guesses: &[Vec<u32>]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.silent guesses.now }
+{
+    let mut out = Vec::new();
+    let mut rest = guesses;
+    while !rest.is_empty() {
+        out.push(Vec::new());
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Earning<G> {
+    share: usize,
+    often: usize,
+    free: usize,
+    quiet: usize,
+    guesser: G,
+    ghost small: { often ≤ 65535 },
+}
+
+impl<level l, G: Guesser<l>> Guesser<l> for Earning<G>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.earning_at it.share it.often it.free (G-Guesser.meaning it.guesser) it.quiet };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let guesses = self.guesser.guess(slots, waiting, most);
+        let s = weighed(waiting, &guesses);
+        if worth(self.share, self.often, self.free, self.quiet, s) {
+            self.quiet = 0;
+            return guesses;
+        }
+        self.quiet += 1;
+        silent(&guesses)
+    }
+}
+
+#[total]
+pub fn earning_open<level l, G: Guesser<l> + Drop<l>>(share: u64, often: u64, free: u64, guesser: G) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Share share × specs.Often often × specs.Free free }
+    ensures { result-Guesser.meaning result ≡ specs.earning share often free (G-Guesser.meaning guesser) }
+{
+    Earning { share: share as usize, often: often as usize, free: free as usize, quiet: 0, guesser }
+}
+
+#[derive(Drop)]
+struct EarningAll<G> {
+    share: usize,
+    often: usize,
+    free: usize,
+    quiet: usize,
+    guesser: G,
+    ghost small: { often ≤ 65535 },
+}
+
+impl<level l, G: Guesser<l>> Guesser<l> for EarningAll<G>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.earning_all_at it.share it.often it.free (G-Guesser.meaning it.guesser) it.quiet };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let guesses = self.guesser.guess(slots, waiting, most);
+        let s = weighed(waiting, &guesses);
+        if worth_all(self.share, self.often, self.free, self.quiet, counted(most), s) {
+            self.quiet = 0;
+            return guesses;
+        }
+        self.quiet += 1;
+        silent(&guesses)
+    }
+}
+
+#[total]
+pub fn earning_all_open<level l, G: Guesser<l> + Drop<l>>(share: u64, often: u64, free: u64, guesser: G) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Share share × specs.Often often × specs.Free free }
+    ensures { result-Guesser.meaning result ≡ specs.earning_all share often free (G-Guesser.meaning guesser) }
+{
+    EarningAll { share: share as usize, often: often as usize, free: free as usize, quiet: 0, guesser }
+}

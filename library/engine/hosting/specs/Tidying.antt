@@ -1,0 +1,130 @@
+from Rattle.conversing.specs.Tidy use Stage, follows, fresh, left, starts, tidied, tidy, turn
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar, encode, encode_all, last_bits
+from Rattle.response.specs.Render use begins
+from Rattle.strings.specs.Decode use Bytes, IsUtf8
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+
+abbrev pub Opens : Bytes → Type 0
+Opens [] = Unit {0}
+Opens (b ∷ _) = begins true b ≡ true
+
+opens_append : (x y : Bytes) → Opens x → Opens y → Opens (x ++ y)
+opens_append [] y _ ok = ok
+opens_append (_ ∷ _) y ok _ = ok
+
+abbrev Leads : Bytes → Type 0
+Leads [] = ⊥
+Leads (b ∷ _) = 191 < b
+
+abbrev pub Good : Bytes → ℕ → Type 0
+Good held zero = Unit {0}
+Good held (suc _) = Leads held
+
+abbrev Turned : Bytes × Stage → Type 0
+Turned x = Opens x.0 × Good x.1.held x.1.need
+
+leads_more : (held : Bytes) (b : ℕ) → Leads held → Leads (held ++ [ b ])
+leads_more [] b wrong = absurd wrong
+leads_more (_ ∷ _) b ok = ok
+
+leads_open : (held : Bytes) (b : ℕ) → Leads held → Opens (held ++ [ b ])
+leads_open [] b wrong = absurd wrong
+leads_open (x ∷ _) b ok = grind only ok
+
+starts_good : (b : ℕ) → Turned (starts b)
+starts_good b = go (ltb b 128) refl (ltb b 192) refl (ltb b 224) (ltb b 240) (ltb b 248)
+  where
+    go : (one : Bool) → ltb b 128 ≡ one → (two : Bool) → ltb b 192 ≡ two → (three four five : Bool) → Turned (
+        cond one ([ b ], fresh) (cond two ([], fresh) (cond three ([], record { held = [ b ]; need = 1 }) (cond four ([], record { held = [ b ]; need = 2 })
+          (cond five ([], record { held = [ b ]; need = 3 }) ([], fresh))))))
+    go true small _ _ _ _ _ = (grind only small, tt)
+    go false _ true _ _ _ _ = (tt, tt)
+    go false _ false big true _ _ = (tt, grind only big)
+    go false _ false big false true _ = (tt, grind only big)
+    go false _ false big false false true = (tt, grind only big)
+    go false _ false big false false false = (tt, tt)
+
+follows_good : (held : Bytes) (n b : ℕ) → Leads held → Turned (follows held n b)
+follows_good held zero b ok = (leads_open held b ok, tt)
+follows_good held (suc n) b ok = (tt, leads_more held b ok)
+
+turn_good : (held : Bytes) (need b : ℕ) → Good held need → Turned (turn held need b)
+turn_good held zero b _ = starts_good b
+turn_good held (suc n) b ok = go (leb 128 b && ltb b 192)
+  where
+    go : (c : Bool) → Turned (cond c (follows held n b) (starts b))
+    go true = follows_good held n b ok
+    go false = starts_good b
+
+pub tidied_opens : (s : Stage) (t : Bytes) → Good s.held s.need → Opens (tidied s t)
+tidied_opens s [] _ = tt
+tidied_opens s (b ∷ t) ok = let r = turn_good s.held s.need b ok in opens_append (turn s.held s.need b).0 (tidied (turn s.held s.need b).1 t) r.0 (tidied_opens (turn s.held s.need b).1 t r.1)
+
+pub left_good : (s : Stage) (t : Bytes) → Good s.held s.need → Good (left s t).held (left s t).need
+left_good s [] ok = ok
+left_good s (b ∷ t) ok = left_good (turn s.held s.need b).1 t (turn_good s.held s.need b ok).1
+
+pub tidied_on : (s : Stage) (a b : Bytes) → tidied s (a ++ b) ≡ tidied s a ++ tidied (left s a) b
+tidied_on s [] b = refl
+tidied_on s (x ∷ a) b = ap ((turn s.held s.need x).0 ++◌) (tidied_on (turn s.held s.need x).1 a b) ∙
+    sym (append_assoc (turn s.held s.need x).0 (tidied (turn s.held s.need x).1 a) (tidied (left (turn s.held s.need x).1 a) b))
+
+pub tidy_on : (a b : Bytes) → (r : Bytes) × (tidy (a ++ b) ≡ tidy a ++ r) × Opens r
+tidy_on a b = (tidied (left fresh a) b, tidied_on fresh a b, tidied_opens (left fresh a) b (left_good fresh a tt))
+
+one : (x : ℕ) (t : Bytes) → x < 128 → tidy (x ∷ t) ≡ x ∷ tidy t
+one x t small = let a : ltb x 128 ≡ true = grind only small in rw a refl
+
+mod _ (y : ℕ) (inner : (128 ≤ y) × (y < 192)) where
+  low : leb 128 y ≡ true
+  low = grind only inner
+
+  high : ltb y 192 ≡ true
+  high = grind only inner
+
+  goes : (held : Bytes) (n : ℕ) (t : Bytes) → tidied (record { held = held; need = suc n }) (y ∷ t) ≡ (follows held n y).0 ++ tidied (follows held n y).1 t
+  goes held n t = rw (low, high) refl
+
+two : (x y : ℕ) (t : Bytes) → 192 ≤ x → x < 224 → (128 ≤ y) × (y < 192) → tidy (x ∷ (y ∷ t)) ≡ x ∷ (y ∷ tidy t)
+two x y t from to iy =
+    let a : ltb x 128 ≡ false = grind only from in let b : ltb x 192 ≡ false = grind only from in let c : ltb x 224 ≡ true = grind only to in
+    rw (a, b, c) (goes y iy [ x ] 0 t)
+
+three : (x y z : ℕ) (t : Bytes) → 224 ≤ x → x < 240 → (128 ≤ y) × (y < 192) → (128 ≤ z) × (z < 192) → tidy (x ∷ (y ∷ (z ∷ t))) ≡ x ∷ (y ∷ (z ∷ tidy t))
+three x y z t from to iy iz =
+    let a : ltb x 128 ≡ false = grind only from in let b : ltb x 192 ≡ false = grind only from in let c : ltb x 224 ≡ false = grind only from in let d : ltb x 240 ≡ true = grind only to in
+    rw (a, b, c, d) (goes y iy [ x ] 1 (z ∷ t) ∙ goes z iz [ x, y ] 0 t)
+
+four : (x y z w : ℕ) (t : Bytes) → 240 ≤ x → x < 248 → (128 ≤ y) × (y < 192) → (128 ≤ z) × (z < 192) → (128 ≤ w) × (w < 192) →
+    tidy (x ∷ (y ∷ (z ∷ (w ∷ t)))) ≡ x ∷ (y ∷ (z ∷ (w ∷ tidy t)))
+four x y z w t from to iy iz iw =
+    let a : ltb x 128 ≡ false = grind only from in let b : ltb x 192 ≡ false = grind only from in let c : ltb x 224 ≡ false = grind only from in
+    let d : ltb x 240 ≡ false = grind only from in let e : ltb x 248 ≡ true = grind only to in
+    rw (a, b, c, d, e) (goes y iy [ x ] 2 (z ∷ (w ∷ t)) ∙ goes z iz [ x, y ] 1 (w ∷ t) ∙ goes w iw [ x, y, z ] 0 t)
+
+bits : (n : ℕ) → (128 ≤ last_bits n) × (last_bits n < 192)
+bits n = (omega, omega)
+
+character : (c : ℕ) (t : Bytes) → IsScalar c → tidy (encode c ++ t) ≡ encode c ++ tidy t
+character c t ok = go (ltb c 0x80) refl (ltb c 0x800) refl (ltb c 0x1_0000) refl
+  where
+    top : c < 0x11_0000
+    top = grind only ok
+    go : (p : Bool) → ltb c 0x80 ≡ p → (q : Bool) → ltb c 0x800 ≡ q → (r : Bool) → ltb c 0x1_0000 ≡ r →
+        let e = cond p [ c ] (cond q [ 0xc0 + c / 0x40, last_bits c ] (cond r [ 0xe0 + c / 0x1000, last_bits (c / 0x40), last_bits c ]
+          [ 0xf0 + c / 0x4_0000, last_bits (c / 0x1000), last_bits (c / 0x40), last_bits c ])) in tidy (e ++ t) ≡ e ++ tidy t
+    go true is _ _ _ _ = one c t (grind only is)
+    go false _ true is _ _ = two (0xc0 + c / 0x40) (last_bits c) t omega (let small : c < 0x800 = grind only is in omega only small) (bits c)
+    go false _ false _ true is = three (0xe0 + c / 0x1000) (last_bits (c / 0x40)) (last_bits c) t omega (let small : c < 0x1_0000 = grind only is in omega only small) (bits (c / 0x40)) (bits c)
+    go false _ false _ false _ = four (0xf0 + c / 0x4_0000) (last_bits (c / 0x1000)) (last_bits (c / 0x40)) (last_bits c) t omega (omega only top) (bits (c / 0x1000)) (bits (c / 0x40)) (bits c)
+
+all : (cps : List ℕ) → AreScalars cps → tidy (encode_all cps) ≡ encode_all cps
+all [] _ = refl
+all (c ∷ cps) (ok, more) = character c (encode_all cps) ok ∙ ap (encode c ++◌) (all cps more)
+
+pub tidy_same : (text : Bytes) → IsUtf8 text → tidy text ≡ text
+tidy_same text (cps, scalars, is) = subst (λ t. tidy t ≡ t) (sym is) (all cps scalars)

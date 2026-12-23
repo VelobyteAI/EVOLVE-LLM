@@ -2,8 +2,9 @@
 #![never_panics]
 
 use advised::{Advice, Adviser, advised_open, best_row, later};
-use coalesced::{Port, Question, common};
+use coalesced::{Port, Question, common, lesser};
 use component::Component;
+use own_seat::{home_seat, source_for};
 use scoring::{Asked, Score, Stored};
 use serving::Room;
 
@@ -204,25 +205,32 @@ fn source_of(shares: &[Vec<usize>], j: usize) -> (usize, usize)
 }
 
 #[total]
-fn at_home(slots: &[Vec<u32>], free: &[bool], source: usize, shared: usize) -> bool
-    ensures { result ≡ specs.at_home slots.now free.now (source, shared) }
+fn keep_of(waiting: &[Question], shares: &[Vec<usize>], j: usize) -> usize
+    ensures { result ≡ specs.keep_of waiting.now shares.now j }
 {
-    let length = if source < slots.len() { slots[source].len() } else { 0 };
-    let free = if source < free.len() { free[source] } else { false };
-    0 < shared && shared == length && free
+    let (_, shared) = source_of(shares, j);
+    let length = if j < waiting.len() { waiting[j].text.len() } else { 0 };
+    lesser(shared, if length > 0 { length - 1 } else { 0 })
 }
 
 #[total]
-fn go_home(slots: &[Vec<u32>], shares: &[Vec<usize>], picked: &[usize], free: &mut Vec<bool>, seated: &mut Vec<usize>)
-    ensures { (free.new, seated.new) ≡ specs.go_home slots.now shares.now picked.now (free.old, seated.old) }
+fn home_of(slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>], free: &[bool], j: usize) -> Option<usize>
+    ensures { result ≡ specs.home_seat (specs.keep_of waiting.now shares.now j) free.now (specs.get_or shares.now j []) slots.now }
+{
+    let keep = keep_of(waiting, shares, j);
+    if j < shares.len() { home_seat(keep, free, &shares[j], slots) } else { home_seat(keep, free, &[], slots) }
+}
+
+#[total]
+fn go_home(slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>], picked: &[usize], free: &mut Vec<bool>, seated: &mut Vec<usize>)
+    ensures { (free.new, seated.new) ≡ specs.go_home slots.now waiting.now shares.now picked.now (free.old, seated.old) }
 {
     let mut rest = picked;
     while !rest.is_empty() {
         let j = rest[0];
-        let (source, shared) = source_of(shares, j);
-        if at_home(slots, free, source, shared) {
-            mark(free, source, false);
-            put(seated, j, source);
+        if let Some(seat) = home_of(slots, waiting, shares, free, j) {
+            mark(free, seat, false);
+            put(seated, j, seat);
         }
         rest = &rest[1..];
     }
@@ -248,15 +256,17 @@ fn find_seats(seats: usize, worths: &[u64], picked: &[usize], free: &mut Vec<boo
 }
 
 #[total]
-fn touch(shares: &[Vec<usize>], seated: &[usize], picked: &[usize], marks: &mut Vec<bool>)
-    ensures { marks.new ≡ specs.touch shares.now seated.now picked.now marks.old }
+fn touch(waiting: &[Question], shares: &[Vec<usize>], seated: &[usize], picked: &[usize], marks: &mut Vec<bool>)
+    ensures { marks.new ≡ specs.touch waiting.now shares.now seated.now picked.now marks.old }
 {
     let mut rest = picked;
     while !rest.is_empty() {
         let j = rest[0];
         let (source, shared) = source_of(shares, j);
-        mark(marks, nth(seated, j, 0), true);
-        if 0 < shared { mark(marks, source, true); }
+        let seat = nth(seated, j, 0);
+        let mine = if j < shares.len() { nth(&shares[j], seat, 0) } else { 0 };
+        mark(marks, seat, true);
+        if 0 < shared { mark(marks, source_for(keep_of(waiting, shares, j), mine, seat, source), true); }
         rest = &rest[1..];
     }
 }
@@ -374,10 +384,10 @@ fn decide(budget: usize, share: usize, slots: &[Vec<u32>], waiting: &[Question],
     let picked = admitted(waiting, asked, scores, budget, share, seats);
     let mut free = flags(seats, true);
     let mut seated = filled(waiting.len(), seats);
-    go_home(slots, shares, &picked, &mut free, &mut seated);
+    go_home(slots, waiting, shares, &picked, &mut free, &mut seated);
     find_seats(seats, worths, &picked, &mut free, &mut seated, &mut notes.uses, &mut notes.ages);
     let mut marks = flags(seats, false);
-    touch(shares, &seated, &picked, &mut marks);
+    touch(waiting, shares, &seated, &picked, &mut marks);
     notes.idle = aged(&marks, &notes.idle);
     notes.ages = grown(&notes.ages);
     notes.uses = counted(&marks, &notes.uses);
