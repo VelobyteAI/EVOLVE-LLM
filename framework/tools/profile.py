@@ -130,9 +130,7 @@ def build(run, profile, files):
                   scan=max(len(tokens), len(merges) // 16, len(trie) // 16),
                   nfc=nfc, template=template, eos=eos, skip=skip,
                   channels=[tokens.index(b"<think>"), tokens.index(b"</think>")],
-                  literal_markers=profile.get("literal_markers", False),
-                  request=run.get("request", 2**16), greedy=run.get("always_greedy", False),
-                  **{key: run[key] for key in ("context", "max_tokens", "default_tokens", "capacity")})
+                  literal_markers=profile.get("literal_markers", False))
     return layout, words(offsets) + b"".join(pieces)
 
 
