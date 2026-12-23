@@ -16,6 +16,9 @@ EVOLVE packages for [the engine's problem](../../framework/first/problem). Each 
 | [`back`](back) | A back. It resumes the sequence with the longest common prefix, answers one question at a time, and draws as many tokens in a call as the callable offers. |
 | [`batched`](batched) | A back that answers up to as many questions in a call as there are sequences. [The selected engine](../../framework/first/log) uses it. |
 | [`pairs`](pairs) | No part of an engine: a proof that a back can batch the questions of two clients |
+| [`ordinary`](ordinary) | How a request from an ordinary OpenAI client is read, with [examples](ordinary/specs/Examples.antt) that are checked |
+| [`porter`](porter), [`welcome`](welcome) | A reader before any front. It passes a plain request on, and answers `/v1/models`, `/health` and refused fields itself. |
+| [`narrowed`](narrowed) | Today's `Room`, made from the ground of [the wider contract](contract/README.md) |
 
 Halves that EVOLVE merged since are not in this table. `candidates 3` lists every engine they make.
 
