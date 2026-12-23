@@ -1,5 +1,4 @@
 #include "runner.h"
-#include "callable.h"
 #include <dlfcn.h>
 #include <poll.h>
 #include <stdio.h>
@@ -21,7 +20,7 @@ static struct {
 } callable;
 
 static int line;
-static uint32_t work[3 + widest], answers[3 + widest + 2];
+static uint32_t work[longest], answers[3 + widest + 2];
 
 static struct call {
     uint32_t ticket, wanted, tells;
@@ -111,7 +110,7 @@ static size_t noticed(size_t words) {
 static size_t question(void) {
     uint32_t size;
     get(&size, sizeof size);
-    if (size < 1 || size > 3 + widest) end(1);
+    if (size < 1 || size > longest) end(1);
     get(work, 4 * (size_t)size);
     if (size > 3 && work[2] <= widest) return noticed(size - 3);
     answer(work[0], CALLABLE_FAILED, 0);

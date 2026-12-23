@@ -17,7 +17,7 @@ The callable writes two offers.
 
 ## Step
 
-`callable_step(mode, batch, batch_words, next, next_words)` carries out one step in a mode below `modes`. `batch` holds entries one after another, each `sequence, source, keep, count, draw, want` followed by `count` tokens.
+`callable_step(mode, batch, batch_words, next, next_words)` carries out one step in a mode below `modes`. `batch` holds entries one after another, each `sequence, source, keep, count, draw, want` followed by `count` tokens. `batch_words` is at most `CALLABLE_WORDS`: 1,048,576 for the entries with their tokens, 393,216 for [texts given back](../../library/engine/shared_memory/README.md#what-a-port-has-to-accept), which no callable gets yet, one for the word before the settings, and 1,048,576 for [the settings and notes](#settings-stores-and-reports).
 
 | Word | Meaning |
 | --- | --- |

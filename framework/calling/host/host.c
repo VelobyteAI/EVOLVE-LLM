@@ -192,7 +192,11 @@ failed:
 }
 
 uint32_t llm_submit(uint32_t to, const uint32_t *work, size_t words) {
-    if (to >= ports || port[to].pid <= 0 || words > 3 + widest) return 1;
+    if (to >= ports || port[to].pid <= 0) return 1;
+    if (words > longest) {
+        fprintf(stderr, "callable %u is given up: the engine sent it %zu words, and a message has at most %d\n", to, words, longest);
+        return 1;
+    }
     uint32_t size = (uint32_t)words;
     channel_put(&port[to].channel, &size, 1);
     channel_put(&port[to].channel, work, words);
