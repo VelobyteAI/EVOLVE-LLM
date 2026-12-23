@@ -21,7 +21,7 @@ The engine doesn't weigh this itself. The guesser and the count do:
 * **[`worthwhile`](../worthwhile)** with a gain of `100` lets a question guess only while its guesses have brought more than one right token on average.
 * **[`earning`](../earning) doesn't fit.** It decides for the whole call and doesn't count the call that a guess costs. Up to `free` tokens it lets every guess through, so with few questions bad guesses keep them all from going ahead, for good.
 
-**No second chance.** Both rules let all questions guess once more after a while. Here that try is lost for a question that goes ahead. It is asked for a guess while its last answer is still out, sits out one call for it, and by the time the answer is there the rule says no again. So a question that `worthwhile` has stopped doesn't guess again, even if its text begins to repeat itself later. The try costs it one call each time, which is little with `often` at `64`. With `earning` and `often` at `1` nobody would ever go ahead.
+**A second chance.** `worthwhile` lets all questions guess once more after a while, for one ask of the guesser. Here that try is lost for a question that goes ahead. It is asked for a guess while its last answer is still out and sits out one call for it. By the time the answer is there, the rule says no again. So take [`second_chance`](../second_chance) with `tries` at `2` instead: it is the same rule with a longer try, and the guess goes out at the second ask. For questions that never repeat themselves, a try then costs two calls instead of one, which is little with `often` at `64`. The second try of `earning` is lost in the same way, and with `often` at `1` nobody would ever go ahead.
 
 ## What it needs
 
