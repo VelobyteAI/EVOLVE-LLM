@@ -65,13 +65,13 @@ A callable needs none of this. One that has it exports `callable_extras(words, r
 | `settings` | The most words of settings that an entry may have |
 | `name, places, lasting` for each store | A store keeps computed texts outside the sequences. Ports that give the same name share it. `lasting` is 1 if it outlives the process. |
 
-A batch may then have more after its entries: the word 4294967295, for each entry the length of its settings and the settings, and then notes up to the end of the batch. The connector passes all of it on without reading it. A callable that offers no settings and no stores never gets that word.
+A batch may then have more after its entries: the word 4294967295, for each entry the length of its settings and the settings, and then notes up to the end of the batch. The connector passes all of it on. A callable without `callable_extras` never gets that word: the connector cuts the batch there, so an engine may always send notes.
 
 * **Settings** are what the answer depends on besides the text, such as a temperature, a seed or an adapter. An answer claims to be right for that text under those settings.
 * **Notes** ask for something that changes no answer. [Their words](../../library/engine/notes/specs/Lib.antt) are `save` (copy a text to a store, in the order written and all before the entries), `find` (look there for the start of an entry's text; an entry may have several, and the longest that agrees counts), `keep` (leave the entry's text there when it is done) and `tell` (add a report). Leave out any that you cannot follow.
 * An entry that hopes to use a stored text spells out its whole text with `keep` zero. Reuse only the part whose tokens, settings and model agree with what you find, and compute the rest. A copy that is missing, was overwritten or cannot be read is no failure.
 * `want` may be zero if `draw` is zero. The entry is then computed and answers nothing.
-* A **report** is any words after the answers that `callable_collect` hands back. `count` includes them. `callable_step` has no room for one.
+* A **report** is any words after the answers that `callable_collect` hands back. `count` includes them. `callable_step` has no room for one. If the notes have a `tell`, the connector itself puts `3, microseconds` before the report, for every callable: the time from the call, or from the answer before it if that came later, to the answer. A call that failed has no report.
 
 ## What the answers depend on
 
