@@ -236,22 +236,39 @@ fn own_row(home: usize, seats: &[Seat]) -> Vec<usize>
 
 #[total]
 fn opened(seats: Vec<Seat>) -> (Vec<Vec<u32>>, Vec<Seat>)
-    ensures texts { result.0 ≡ specs.open_texts seats }
-    ensures held { result.1 ≡ specs.emptied seats }
+    ensures texts { result.0 ≡ specs.all_texts seats }
+    ensures held { result.1 ≡ specs.bared_seats seats }
 {
     let mut texts = Vec::new();
     let mut held = Vec::new();
     for seat in seats {
-        if is_free(&seat) {
-            let Seat { text, owed, last } = seat;
-            texts.push(text);
-            held.push(Seat { text: Vec::new(), owed, last });
-        } else {
-            texts.push(Vec::new());
-            held.push(seat);
-        }
+        let Seat { text, owed, last } = seat;
+        texts.push(text);
+        held.push(Seat { text: Vec::new(), owed, last });
     }
     (texts, held)
+}
+
+#[total]
+fn allowed(reach: usize, seat: &Seat, shared: usize) -> usize
+    ensures { result ≡ specs.allowed reach seat.now shared }
+{
+    if is_free(seat) { return shared; }
+    if seat.last.is_some() { lesser(reach, shared) } else { 0 }
+}
+
+#[total]
+fn leant(reach: usize, seats: &[Seat], row: Vec<usize>) -> Vec<usize>
+    ensures { result ≡ specs.leant reach seats.now row }
+{
+    let mut out = Vec::new();
+    let mut rest = seats;
+    for shared in row {
+        if rest.is_empty() { return out; }
+        out.push(allowed(reach, &rest[0], shared));
+        rest = &rest[1..];
+    }
+    out
 }
 
 #[total]
@@ -260,9 +277,9 @@ fn posed_one(choice: Choice) -> (Plain, Choice)
     ensures held { result.1 ≡ specs.unworded_one choice }
 {
     match choice {
-        Choice::Fresh(q, guess) => {
+        Choice::Fresh(q, guess, reach) => {
             let Question { owner, text, left, settings, tried, right, careful } = q;
-            (Plain { owner, text, left }, Choice::Fresh(Question { owner, text: Vec::new(), left, settings, tried, right, careful }, guess))
+            (Plain { owner, text, left }, Choice::Fresh(Question { owner, text: Vec::new(), left, settings, tried, right, careful }, guess, reach))
         }
         Choice::Ahead(r) => (Plain { owner: 0, text: Vec::new(), left: 0 }, Choice::Ahead(r)),
     }
@@ -304,23 +321,14 @@ fn words_out(questions: &mut Vec<Plain>, at: usize) -> Vec<u32>
 }
 
 #[total]
-fn refilled_seat(text: Vec<u32>, seat: Seat) -> Seat
-    ensures { result ≡ specs.refilled_seat text seat }
-{
-    if !is_free(&seat) { return seat; }
-    let Seat { text: _, owed, last } = seat;
-    Seat { text, owed, last }
-}
-
-#[total]
 fn refilled_seats(lent: Vec<Vec<u32>>, held: Vec<Seat>) -> Vec<Seat>
-    ensures { result ≡ specs.refilled_seats lent held }
+    ensures { result ≡ specs.filled_seats lent held }
 {
     let mut texts = lent;
     let mut out = Vec::new();
     for seat in held {
-        let text = text_out(&mut texts, out.len());
-        out.push(refilled_seat(text, seat));
+        let Seat { text: _, owed, last } = seat;
+        out.push(Seat { text: text_out(&mut texts, out.len()), owed, last });
     }
     out
 }
@@ -330,9 +338,9 @@ fn reworded_one(words: Vec<u32>, choice: Choice) -> Choice
     ensures { result ≡ specs.reworded_one words choice }
 {
     match choice {
-        Choice::Fresh(q, guess) => {
+        Choice::Fresh(q, guess, reach) => {
             let Question { owner, text: _, left, settings, tried, right, careful } = q;
-            Choice::Fresh(Question { owner, text: words, left, settings, tried, right, careful }, guess)
+            Choice::Fresh(Question { owner, text: words, left, settings, tried, right, careful }, guess, reach)
         }
         Choice::Ahead(r) => Choice::Ahead(r),
     }
@@ -361,7 +369,7 @@ fn joined_rows(shares: Vec<Vec<usize>>, seats: &[Seat], choices: &[Choice]) -> V
     for row in shares {
         if rest.is_empty() { return out; }
         out.push(match &rest[0] {
-            Choice::Fresh(_, _) => row,
+            Choice::Fresh(_, _, reach) => leant(*reach, seats, row),
             Choice::Ahead(r) => own_row(r.slot, seats),
         });
         rest = &rest[1..];
@@ -426,9 +434,9 @@ fn lent_question(choice: Choice) -> (Question, Choice)
     ensures bare { result.1 ≡ specs.hollow choice }
 {
     match choice {
-        Choice::Fresh(q, guess) => {
+        Choice::Fresh(q, guess, reach) => {
             let hollow = hollowed(&q);
-            (q, Choice::Fresh(hollow, guess))
+            (q, Choice::Fresh(hollow, guess, reach))
         }
         Choice::Ahead(r) => {
             let Ride { slot, draw, before, guess, leans, wanted, question } = r;
@@ -467,7 +475,7 @@ fn question_back(question: Question, bare: &Choice) -> Choice
     ensures { result ≡ specs.question_back question bare.now }
 {
     match bare {
-        Choice::Fresh(_, guess) => Choice::Fresh(question, copied(guess)),
+        Choice::Fresh(_, guess, reach) => Choice::Fresh(question, copied(guess), *reach),
         Choice::Ahead(r) => {
             let Question { owner, text, left: _, settings, tried, right, careful } = question;
             let question = Question { owner, text, left: r.question.left, settings, tried, right, careful };
@@ -569,8 +577,8 @@ fn aim(goes: &mut Vec<Choice>, rows: &mut Vec<Vec<usize>>, choice: Choice, guess
     ensures rows { rows.new ≡ rows.old ++ specs.row_if (specs.aim choice guess) row }
 {
     match choice {
-        Choice::Fresh(q, _) => {
-            goes.push(Choice::Fresh(q, guess));
+        Choice::Fresh(q, _, reach) => {
+            goes.push(Choice::Fresh(q, guess, reach));
             rows.push(row);
         }
         Choice::Ahead(r) => {
@@ -611,9 +619,9 @@ fn lent_choice(choice: Choice) -> (Plain, Choice)
     ensures bare { result.1 ≡ specs.bared_choice choice }
 {
     match choice {
-        Choice::Fresh(q, guess) => {
+        Choice::Fresh(q, guess, reach) => {
             let Question { owner, text, left, settings, tried, right, careful } = q;
-            (Plain { owner, text, left }, Choice::Fresh(Question { owner, text: Vec::new(), left, settings, tried, right, careful }, guess))
+            (Plain { owner, text, left }, Choice::Fresh(Question { owner, text: Vec::new(), left, settings, tried, right, careful }, guess, reach))
         }
         Choice::Ahead(r) => {
             let Ride { slot, draw, before, guess, leans, wanted, question } = r;
@@ -637,7 +645,7 @@ fn choice_back(text: Vec<u32>, bare: &Choice) -> Choice
     ensures { result ≡ specs.choice_back text bare.now }
 {
     match bare {
-        Choice::Fresh(q, guess) => Choice::Fresh(worded(text, q), copied(guess)),
+        Choice::Fresh(q, guess, reach) => Choice::Fresh(worded(text, q), copied(guess), *reach),
         Choice::Ahead(r) => {
             let whole = shortened(text, r.before.len());
             Choice::Ahead(Ride { slot: r.slot, draw: r.draw, before: copied_owed(&r.before), guess: copied(&r.guess), leans: r.leans, wanted: r.wanted, question: worded(whole, &r.question) })
@@ -690,8 +698,33 @@ where
     told
 }
 
+#[total]
+fn reaching(reach: usize, choices: Vec<Choice>) -> Vec<Choice>
+    ensures { result ≡ specs.reaching reach choices }
+{
+    let mut out = Vec::new();
+    for choice in choices {
+        out.push(reached(reach, choice));
+    }
+    out
+}
+
+#[total]
+fn reached(reach: usize, choice: Choice) -> Choice
+    ensures { result ≡ specs.reached reach choice }
+{
+    match choice {
+        Choice::Fresh(q, guess, _) => {
+            let far = if q.careful { 0 } else { reach };
+            Choice::Fresh(q, guess, far)
+        }
+        Choice::Ahead(r) => Choice::Ahead(r),
+    }
+}
+
 #[derive(Drop)]
 struct Minds<A, G, C> {
+    reach: usize,
     adviser: A,
     guesser: G,
     count: C,
@@ -701,11 +734,11 @@ impl<level l, A: Adviser<l>, G: Guesser<l>, C: Count<l>> Thinker<l> for Minds<A,
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.mind_of (A-Adviser.meaning it.adviser) (G-Guesser.meaning it.guesser) (C-Count.meaning it.count) };
+    ghost meaning = { λ it. specs.mind_of it.reach (A-Adviser.meaning it.adviser) (G-Guesser.meaning it.guesser) (C-Count.meaning it.count) };
 
     #[total]
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, choices: Vec<Choice>) -> Considered {
-        let mut choices = choices;
+        let mut choices = reaching(self.reach, choices);
         let all = rows_for(seats, &mut choices);
         let (slots, bare_seats) = lent_seats(std::mem::take(seats));
         let (asked, bare) = lent_questions(choices);
@@ -760,7 +793,7 @@ fn planned(most: usize, best: (usize, usize), hint: usize, choice: &Choice) -> P
 {
     let cap = lesser(most, hint);
     match choice {
-        Choice::Fresh(q, guess) => {
+        Choice::Fresh(q, guess, _) => {
             let keep = lesser(best.1, less(q.text.len(), 1));
             let draw = if guess.is_empty() { lesser(cap, less(q.left, 1)) } else { 0 };
             Plan { source: best.0, keep, draw, more: guess.len(), fed: (q.text.len() + guess.len()) - keep, notes: q.settings.len() }
@@ -779,10 +812,10 @@ fn load_with(plan: Plan, mine: usize, slot: usize, choice: Choice) -> Load
 {
     let Plan { source, keep, draw, more: _, fed: _, notes: _ } = plan;
     match choice {
-        Choice::Fresh(q, guess) => {
+        Choice::Fresh(q, guess, reach) => {
             let mut rest = if keep < q.text.len() { copied(&q.text[keep..]) } else { Vec::new() };
             rest.extend_from_slice(&guess);
-            Load { ride: Ride { slot, draw, before: Vec::new(), guess, leans: false, wanted: true, question: q }, source: source_for(keep, mine, slot, source), keep, rest }
+            Load { ride: Ride { slot, draw, before: Vec::new(), guess, leans: reach > 0, wanted: true, question: q }, source: source_for(keep, mine, slot, source), keep, rest }
         }
         Choice::Ahead(r) => {
             let Ride { slot, draw: _, before, guess: _, leans: _, wanted: _, question } = r;
@@ -812,7 +845,7 @@ fn seat_for(used: &[bool], hint: usize, choice: &Choice) -> Option<usize>
     ensures { result ≡ specs.seat_for used.now hint choice.now }
 {
     match choice {
-        Choice::Fresh(_, _) => settle(used, hint),
+        Choice::Fresh(_, _, _) => settle(used, hint),
         Choice::Ahead(r) => Some(r.slot),
     }
 }
@@ -830,7 +863,7 @@ fn grown(sums: &Tally, plan: &Plan) -> Tally
 fn turn_down(kept: &mut Vec<Question>, choice: Choice)
     ensures { kept.new ≡ kept.old ++ specs.turned_down specs.none choice }
 {
-    if let Choice::Fresh(q, _) = choice { kept.push(q); }
+    if let Choice::Fresh(q, _, _) = choice { kept.push(q); }
 }
 
 #[total]
@@ -1045,14 +1078,14 @@ fn choices_for(later: bool, second: bool, h: &mut Flights) -> Vec<Choice>
     if eldest {
         let (first, others) = pulled(h.turns[0], waiting);
         waiting = others;
-        if let Some(q) = first { out.push(Choice::Fresh(q, Vec::new())); }
+        if let Some(q) = first { out.push(Choice::Fresh(q, Vec::new(), 0)); }
     }
     if later {
         let mut on = if second { goers(false, &h.seats, &h.one) } else { goers(true, &h.seats, &h.two) };
         out.append(&mut on);
     }
     for q in waiting {
-        out.push(Choice::Fresh(q, Vec::new()));
+        out.push(Choice::Fresh(q, Vec::new(), 0));
     }
     out
 }
@@ -1790,11 +1823,12 @@ where
 }
 
 #[total]
-pub fn running_ahead_open<level l, A: Adviser<l> + Drop<l>, G: Guesser<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, adviser: A, guesser: G, count: C) -> impl Component<l, Port> + Drop<l>
+pub fn running_ahead_open<level l, A: Adviser<l> + Drop<l>, G: Guesser<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, adviser: A, guesser: G, count: C, reach: u64) -> impl Component<l, Port> + Drop<l>
 where
     l >= 1,
     logic l
-    ensures { result-Component.meaning result ≡ specs.running_ahead ground (A-Adviser.meaning adviser) (G-Guesser.meaning guesser) (C-Count.meaning count) }
+    requires { specs.Reach reach }
+    ensures { result-Component.meaning result ≡ specs.running_ahead ground (A-Adviser.meaning adviser) (G-Guesser.meaning guesser) (C-Count.meaning count) reach }
 {
     let Ground { limits, settings: _, clients: _, first, rest: _ } = ground;
     let places = lesser(first.seats, 65536);
@@ -1807,6 +1841,6 @@ where
         most: first.draws,
         later: first.later,
         hands: Flights { seats, one: Vec::new(), two: Vec::new(), waiting: Vec::new(), turns: Vec::new(), gone: false },
-        mind: Minds { adviser, guesser, count },
+        mind: Minds { reach: reach as usize, adviser, guesser, count },
     }
 }
