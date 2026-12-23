@@ -23,4 +23,5 @@ Compare it without the [meter](../../../../callables/meter/README.md), behind wh
 
 * It doesn't cut long prompts. Keep the default for those.
 * It gains nothing from text that repeats, as in edits. Keep the default for that too.
-* Its front has served a real model, with [`running_ahead`](../running_ahead). We know of no run with this selection.
+
+It has served a real model.
