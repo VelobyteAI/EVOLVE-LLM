@@ -76,3 +76,7 @@ A place may read several orders from one message, and nothing stops an engine fr
 The contract that EVOLVE selects by speaks of models whose `legal` and `fault` are functions to `Bool` ([`Model`](../serving/specs/Lib.antt)). The law allows any predicate, but a statement about all of those is in `Type 1`, and a `Prop` of EVOLVE is in `Type 0`.
 
 A front and a back are joined by the one letter format of `packing`. `split_serves` holds for any `Private`, but EVOLVE does not find a value that only the premises mention, so another format needs a joining package of its own.
+
+## What Rattle cannot say yet
+
+The invariant of a struct can't name what a trait states of its values. `ghost sound: { P-Prompting.holds how … }` in a `struct Front<P: Prompting>` is refused: "no module, record or data type `P-Prompting` is in scope" ([run 51261732604](https://github.com/VelobyteAI/EVOLVE-LLM/actions/runs/51261732604)). A function can name it. So [`front`](../front) offers its step as a function, `turn`, and each front with another tokenizer needs a struct of its own around it. Without the limit, one front could hold any tokenizer, as an argument that EVOLVE chooses.
