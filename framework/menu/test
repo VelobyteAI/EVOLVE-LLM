@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+image=${1:?usage: test IMAGE CONFIG} config=${2:?usage: test IMAGE CONFIG}
+work=$(mktemp -d)
+server=
+trap '[[ -z $server ]] || kill -INT "$server" 2> /dev/null || true; rm -rf "$work"' EXIT
+gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I "$here/../vendor" -shared -fPIC -o "$work/said.so" "$here/said.c"
+cp -r "$image" "$work/image"
+chmod +x "$work/image/offline.verdict"
+url=http://127.0.0.1:$(jq -r .port "$config")
+
+start() {
+    printf '%s\n%s\ntrusted\n%s' "$work/said.so" "$1" "${2:-}" > "$work/image/callable.conf"
+    : > "$work/said"
+    "$here/../../serve" "$work/image" "$config" > "$work/ready" 2> "$work/said" &
+    server=$!
+    for _ in $(seq 100); do
+        if grep -q '^ready' "$work/ready" || ! kill -0 "$server" 2> /dev/null; then break; fi
+        sleep 0.1
+    done
+}
+
+stop() {
+    code=0
+    kill -INT "$server" 2> /dev/null || true
+    wait "$server" || code=$?
+    server=
+}
+
+wrong() {
+    echo "FAIL $1: $2"
+    cat "$work/said"
+    exit 1
+}
+
+refuses() {
+    start "$2"
+    stop
+    [[ $code == 10 ]] || wrong "$1" "exit $code, not 10"
+    echo "ok   $1 is refused"
+}
+
+promises_nothing() {
+    start "$2" "${3:-}"
+    stop
+    [[ $code == 11 ]] || wrong "$1" "exit $code, not 11"
+    grep -qx "$4" "$work/said" || wrong "$1" "it does not say: $4"
+    echo "ok   $1 is refused"
+}
+
+asks() {
+    curl -s -o "$work/reply" -w '%{http_code}' --data-binary "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"max_tokens\": 1, $1}" "$url/v1/chat/completions"
+}
+
+passes() {
+    local name=$1 menu=$2
+    shift 2
+    start "$menu"
+    grep -q '^ready' "$work/ready" || wrong "$name" 'it did not start'
+    while (($#)) && [[ ${PROBLEM:-welcoming} == conversing ]]; do
+        : > "$work/reply"
+        status=$(asks "$1")
+        [[ $status == "$2" ]] || wrong "$name" "$1 gives $status, not $2"
+        [[ $3 == - ]] || grep -qx "settings $3" "$work/said" || wrong "$name" "$1 does not arrive as $3"
+        shift 3
+    done
+    stop
+    [[ $code == 0 ]] || wrong "$name" "exit $code"
+    echo "ok   $name"
+}
+
+same='"state": "same"'
+number="{\"form\": \"number\", $same}"
+passes 'no menu' ''
+passes 'an empty object' '{}' '"temperature": 0' 200 -
+passes 'the menu of callables/vllm' "{\"temperature\": $number, \"top_p\": $number, \"top_k\": $number, \"min_p\": $number, \"seed\": $number}" \
+    '"temperature": 0.7, "seed": 42' 200 '0 3 48 46 55 4 2 52 50' \
+    '"seed": 1, "min_p": 0, "top_k": 5, "top_p": 1, "temperature": 2' 200 '0 1 50 1 1 49 2 1 53 3 1 48 4 1 49' \
+    '"temperature": "hot"' 400 - '"logit_bias": {"5": 1}' 400 -
+passes 'a list of allowed values' "{\"kind\": {\"form\": [\"a\", \"b c\"], \"state\": \"compared\"}}" \
+    '"kind": "b c"' 200 '0 5 34 98 32 99 34' '"kind": "b"' 400 -
+passes 'text and anything' "{\"one\": {\"form\": \"text\", $same}, \"two\": {$same, \"form\": \"anything\"}}" \
+    '"two": [1], "one": "x"' 200 '0 3 34 120 34 1 3 91 49 93' '"one": 1' 400 -
+refuses 'an unknown form' "{\"a\": {\"form\": \"colour\", $same}}"
+refuses 'an entry without a form' "{\"a\": {$same}}"
+refuses 'an entry without a state' '{"a": {"form": "number"}}'
+refuses 'an unknown state' '{"a": {"form": "number", "state": "other"}}'
+refuses 'another key in an entry' "{\"a\": {\"form\": \"number\", $same, \"most\": 1}}"
+refuses 'an entry that is no object' '{"a": "number"}'
+refuses 'a broken text' "{\"a\": $number"
+refuses 'something after the object' "{\"a\": $number} x"
+refuses 'a list as menu' "[$number]"
+refuses 'a name twice' "{\"a\": $number, \"a\": $number}"
+refuses 'an escape in a name' "{\"\\u0061\": $number}"
+refuses 'a name without quotes' "{a: $number}"
+refuses 'an empty name' "{\"\": $number}"
+few='a callable has too many sequences: at most 65536'
+passes '65536 sequences' '#65536'
+promises_nothing '65537 sequences' '#65537' '' "$few"
+promises_nothing '65537 sequences of an untrusted callable' '' "$work/said.so"$'\n#65537\nuntrusted' "$few"

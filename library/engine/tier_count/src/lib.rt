@@ -1,0 +1,105 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::{Count, Seen};
+
+#[total]
+fn clamp_left(want: usize, left: usize) -> usize
+    ensures { result ≡ specs.clamp_left want left }
+{
+    if left <= 1 {
+        0
+    } else if want < left - 1 {
+        want
+    } else {
+        left - 1
+    }
+}
+
+#[total]
+fn cap_num(v: usize) -> u64
+    ensures { result ≡ specs.cap_num v }
+    ensures bound { result ≤ 1048576 }
+{
+    if v < 1048576 { v as u64 } else { 1048576 }
+}
+
+#[total]
+fn count_one(base: usize, high: usize, hi_pct: usize, lo_pct: usize, lo_batch: usize, probing: bool, seen: &Seen) -> usize
+    requires { (hi_pct ≤ 100) × (lo_pct ≤ 100) }
+    ensures { result ≡ specs.count_one base high hi_pct lo_pct lo_batch probing seen.now }
+{
+    if seen.fresh > 1 || seen.left <= 1 {
+        return 0;
+    }
+    let want = if seen.tried < 4 {
+        base
+    } else {
+        let tried = cap_num(seen.tried);
+        let right = cap_num(seen.right);
+        let r = if right < tried { right } else { tried };
+        let rate = (r * 100) / tried;
+        if rate >= (hi_pct as u64) && seen.running <= lo_batch {
+            high
+        } else if lo_pct == 0 || rate >= (lo_pct as u64) {
+            base
+        } else if probing {
+            base
+        } else {
+            0
+        }
+    };
+    clamp_left(want, seen.left)
+}
+
+#[derive(Drop)]
+struct TierCount {
+    base: usize,
+    high: usize,
+    hi_pct: usize,
+    lo_pct: usize,
+    lo_batch: usize,
+    probe: usize,
+    phase: usize,
+    ghost small: { specs.BaseDraft base × specs.HighDraft high × specs.HighPct hi_pct × specs.LowPct lo_pct × specs.LowBatch lo_batch × specs.ProbeEvery probe × (phase < probe) },
+}
+
+impl<level l> Count<l> for TierCount
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.count_at (specs.tier_count it.base it.high it.hi_pct it.lo_pct it.lo_batch it.probe) it.phase };
+
+    #[total]
+    fn count(&mut self, seen: &[Seen]) -> Vec<usize> {
+        let probing = self.phase == 0;
+        let next_phase = if self.phase + 1 < self.probe { self.phase + 1 } else { 0 };
+        self.phase = next_phase;
+        let mut out = Vec::new();
+        let mut rest = seen;
+        while !rest.is_empty() {
+            out.push(count_one(self.base, self.high, self.hi_pct, self.lo_pct, self.lo_batch, probing, &rest[0]));
+            rest = &rest[1..];
+        }
+        out
+    }
+}
+
+#[total]
+pub fn tier_count_open<level l>(base: u64, high: u64, hi_pct: u64, lo_pct: u64, lo_batch: u64, probe: u64) -> impl Count<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.BaseDraft base × specs.HighDraft high × specs.HighPct hi_pct × specs.LowPct lo_pct × specs.LowBatch lo_batch × specs.ProbeEvery probe }
+    ensures { result-Count.meaning result ≡ specs.tier_count base high hi_pct lo_pct lo_batch probe }
+{
+    TierCount {
+        base: base as usize,
+        high: high as usize,
+        hi_pct: hi_pct as usize,
+        lo_pct: lo_pct as usize,
+        lo_batch: lo_batch as usize,
+        probe: probe as usize,
+        phase: 0,
+    }
+}

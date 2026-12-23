@@ -6,21 +6,28 @@
 
 A running question has one token that is not computed yet. So `shortest_prefill` ranks it ahead of any new question, however short. As long as the running questions fill every place, a new one waits until one of them ends. `take_turns` ranks by how many calls a question has waited, so a new one comes in soon, and a running one gives up its sequence for it and is computed again.
 
+## When a prompt is stored whole
+
+A score sees how many tokens of a question are stored, and that may be all of them, for instance when the same prompt is asked again. The length less the stored part is then 0, although a call always computes at least one token. Rank by it, but never take 0 for "nothing to do".
+
 ## The budget, and long prompts
 
 `budget` bounds the tokens that a call has to compute. A question joins only if all its tokens that aren't stored yet still fit. Only the oldest question goes in whatever its length.
 
 So a prompt with more new tokens than the budget never goes beside another question. It waits until it is the oldest, and long prompts with different beginnings are answered one after another, however many sequences are free. Prompts that begin alike don't show this, because most of their tokens are stored.
 
-* **`budget_max`** if whole prompts may be long, as with `guessing` and `advised`. Nobody waits for the budget, but a long prompt holds up the running replies for its call.
-* **`budget_max` with `cut_guessing`**, which cuts prompts, so that the size of the pieces bounds the call and not the budget.
+* **`budget_max` with `cut_guessing`** if many clients send long prompts. It cuts them, so the size of the pieces bounds the call and not the budget, and running replies go on beside them.
+* **`budget_max`** with whole prompts, as in `guessing` and `advised`, only for few clients. Nobody waits for the budget, but nothing bounds a call either: while one runs, new prompts gather, and the next call takes them all. Running replies stand still that long, and the call may be more than the device can hold.
 * **`budget_512`** only if no prompt has more new tokens than that, or if long prompts may wait.
 
 The same holds for `ranking`, which gives these rules as an adviser.
 
+Cutting doesn't help a long prompt that isn't in the call at all. With `shortest_prefill`, and more open questions than sequences, every shorter question goes first. So a long prompt waits until it is the oldest question, and if it had begun while a sequence was free, it may lose what was computed.
+
 ## What to choose
 
 * **`take_turns`** if short questions arrive while long ones run. A new question gets its first text much sooner.
+* **`response_ratio`** if long prompts come among many short questions. A question's rank rises while it waits, so a long prompt gets its turn sooner. The short ones wait longer for it.
 * **`shortest_prefill`** if the work done counts more than the wait. Every time that `take_turns` gives up a sequence, its text is computed again. With many more questions than sequences that's most of the work.
 
 The replies are the same either way.

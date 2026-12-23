@@ -11,17 +11,20 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`problem`](problem) | What is asked for: any component that always serves |
 | [`log`](log) | Which one was chosen |
 | [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted |
-| [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | The same for [ordinary clients](#an-engine-for-ordinary-clients), and its selection. **The worker is built for this one.** |
+| [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | The same for [ordinary clients](#an-engine-for-ordinary-clients), and its selection. **The worker is built for this one by default.** |
+| [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |
-| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
-| [`admits`](admits) | For each problem, the check that the callables are what it assumes. Another problem needs one of its own; `PROBLEM` names it to `build` and `prove`. |
+| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the workers for `welcoming` (`worker`) and `conversing` (`worker-conversing`) for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
+| [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
 | [`profile`](profile) | The facts of the model and the run. [`generate`](profile/generate) fills them into the files beside it. The only crate that differs between models. |
 
 ## What is proved
 
-At every system call, the worker's log is explained by a run of some component that serves ordinary clients ([`Always_welcomes`](../../library/engine/welcome)) with the dialect it opened, the ground it describes and the book of the configuration, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
+At every system call, the worker's log is explained by a run of some component that keeps the promise of the problem it was built for (for `welcoming`, that it serves ordinary clients: [`Always_welcomes`](../../library/engine/welcome)) with the dialect it opened, the ground it describes and the book of the configuration, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
+
+The promise rests on what the callables offer. A worker starts only if offers exist that satisfy those conditions, and `Whole` carries the proof for the offers that the worker reads off its own callables (`possible`). So the promise isn't empty for want of an offer.
 
 The component may be a different one at each moment, as far as the claim says. For a finite run that makes no difference: [`grown`](../connect/specs/Growing.antt) shows that what explains the run's last moment explains every earlier one. That every client gets an end [is not stated for the selected engine](../connect/OPEN.md#an-endless-run-of-a-selected-engine).
 
@@ -36,13 +39,24 @@ The four functions of the callable's host are axioms. They say only that the fun
 A request may have any field. What happens depends on its value:
 
 * `null`, `false`, `0`, `0.0`, `""`, `[]` and `{}` ask for nothing, so the field is ignored, whatever it is. `max_tokens` and `max_completion_tokens` are the exception: there only `null` is.
-* `model`, `messages`, `stream`, `stop`, `max_tokens` and `max_completion_tokens` are served. A message may have the role `developer`, and its content may be a list of text parts. `stop` may be a list of one.
+* `model`, `messages`, `stream`, `stop`, `max_tokens` and `max_completion_tokens` are served. A message may have the role `developer`, and its content may be a list of text parts. They are joined with nothing between. vLLM puts a line break between them, so the same request can give another prompt there. `stop` may be a list of one.
 * `top_p`, `top_k`, `min_p`, `seed`, `user`, `metadata`, `store`, `service_tier`, `safety_identifier`, `prompt_cache_key`, `parallel_tool_calls` and `tool_choice` can't change a reply at temperature 0 without tools, so they are ignored.
 * `stream_options` is served when it holds `include_usage` and nothing else. Every stream carries its token counts, asked for or not: `usage` stands in the last chunk, the one with the `finish_reason`. It does not come in a chunk of its own with empty `choices`, as OpenAI sends it, so a client that looks for the counts only there misses them.
 * `temperature` above 0 is refused, unless the operator sets `"always_greedy": true` in the run configuration, which is `greedy` in the book. Then such a request gets the most likely tokens, as at temperature 0.
 * Any other field is refused with an error that names it. For a field nobody here has heard of that is the honest side: we can't know what the client expects of it.
 
 A prompt that is too long for the model still gets the bare error of today's front.
+
+## An engine for chat behind veils
+
+[`conversing`](conversing) asks for [`Always_converses`](../../library/engine/conversing), the promise that is to take the place of the others. Build it with `PROBLEM=conversing SELECTION=framework/first/conversing-log`. It differs from `welcoming` in this:
+
+* **Any back will do**, also one that names answers still to come, such as [`overlapped`](selections/overlapped).
+* The error for a prompt that doesn't fit names the limit and both sizes.
+* Without `max_tokens`, a reply is only as long as fits into the context.
+* If a port has `later`, the promise holds for a model that answers within the vocabulary. The worker doesn't check that.
+
+Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. The problem names a veil that changes nothing. It has not served a model yet.
 
 ## When the worker stops
 
@@ -56,12 +70,16 @@ A prompt that is too long for the model still gets the bare error of today's fro
 | 7 | The first callable is untrusted or has fewer sequences than `capacity`, or `capacity` is above 65536 |
 | 8 | The first callable was lost while serving. Start the worker again. |
 | 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
+| 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state |
+| 11 | No callable could keep what the proof assumes of it, so the worker would promise nothing. `context` may be at most 1,048,566 tokens and the vocabulary 2,147,483,648. A callable may have at most 65,536 sequences, an untrusted one too, and has to offer a mode. The line above says which it was. |
 
 ## More than one callable
 
 `callable` in the run configuration may be a list. The first is the one the engine relies on. Each may have `"trusted": false`: an engine may use its answers only as guesses that a trusted callable checks. Without that line a callable is trusted, which means that you vouch that it computes the same model.
 
-An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` assumes one trusted callable and any number of others. [`spreading`](spreading) allows several trusted ones, each with a sequence for every client, and [its selection](spreading-log) shares the requests out among them. Build it with `PROBLEM=spreading SELECTION=framework/first/spreading-log`. If another callable than the first is lost, the worker goes on.
+All trusted callables have to give the same menu of settings. If two differ, none is opened (exit 5), and the message names both and the first difference. A setting travels as its place in the menu, so callables with different menus would read the same words differently.
+
+An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` and `conversing` assume one trusted callable and any number of others. [`spreading`](spreading) allows several trusted ones, each with a sequence for every client, and [its selection](spreading-log) shares the requests out among them. Build it with `PROBLEM=spreading SELECTION=framework/first/spreading-log`. If another callable than the first is lost, the worker goes on.
 
 ## Build and run
 

@@ -10,22 +10,23 @@ Remove this page when the work is done.
 | A play behind a veil keeps the veiled rule; veils stack; veils with state | `playing`: `veils`, `alike`, `stacked_keeps`, programs `Behind` and `Stacked` |
 | The text play keeps its rule and is firm; what it has told starts every way it can end | `hosting`: `chatting`, `firm`, `every_end` in `Telling` |
 | The HTTP veil is clear for any bytes | `hosting`: `http_clear` |
-| Behind the HTTP veil alone, the rule is the one that was approved | `hosting`: `unveiled` |
+| Whoever keeps the promise with veils that change nothing keeps the approved one | `hosting`: `keeps_direct` |
+| The program of the HTTP veil | `hosting`: `Http`, `wire_keeps` |
 | The text play behind clear veils and HTTP, joined with any back of `Always_backs_within`, gives `Always_converses` for those veils | `hosting`: `hosts`, `halves_converse` |
 | The same front with an empty menu and any back of `plain.Plain_backs` | `hosting`: `plain_hosts`, `plain_converse` |
 | A back can be moved to any hall with the same model | `hosting`: `back_moves` |
 | The program of the text play, over any `Prompting` | `hosting`: `Teller` |
 | Marks that no UTF-8 text contains | `channels`: `unmarked` |
 | A program that reads a request for `conversing`, over any `Prompting`; `Named` settings; refusals that name the field | `conversing`: `heard`, `Means` |
+| The front as a component that EVOLVE selects, and a problem for it beside the old ones | `hosting_open`, `framework/first/conversing` |
 
 What the text play tells is in [`conversing`](../conversing/README.md#what-a-veil-sees).
 
 ## Steps
 
-1. The HTTP veil as a program, a `Cover` for `http`. Its difficulty: the veil reads `created` from the bytes, the rule lets that be any number, and the program has 64 bits. Then the front as a component: a struct with the play and the `Hall`.
-2. One problem file for `Always_converses` in place of `problem`, `single`, `welcoming` and `several`. The old ones stay until it stands. The workflow asks `problem`, `single` and `welcoming` by name.
+1. The way a request is read becomes an argument of the promise and of the front, with room for notes to the back.
+2. The wish of a client, a list of stop texts, and the veils that serve them. The problem names those veils, so that no selection can ignore what a client asked for.
+3. Reasoning is told between marks instead of being dropped.
+4. `conversing` takes the place of `problem`, `single`, `several` and `welcoming` once it has served a model, and `spreading` then asks for the same promise. It needs a menu from the callable for settings, and then can't assume an empty one.
 
-## Decided, to be written with it
-
-* **Veils.** In the problem file they are a parameter like the engine, with `Clears` as a premise, so that a person picks hiding, stops and limits by selection, and the promise names what was picked. Contributors: `Keeps cover veil` is what a cover has to show.
-* **Several replies** come after this. They need a front with more than one letter for a line.
+**Several replies** come after this. They need a front with more than one letter for a line.

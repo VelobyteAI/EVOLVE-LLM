@@ -1,0 +1,89 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use waiting::{Order, Waiting};
+
+#[derive(Drop)]
+struct HrrnOrder {
+    out_weight: u64,
+    age_scale: u64,
+    short_cap: u64,
+    reserved: u64,
+    ghost small: { (out_weight ≤ 4) × (age_scale ≤ 1024) × (short_cap ≤ 4294967295) × (reserved ≤ 4294967295) },
+}
+
+#[total]
+fn clip_w(n: u64) -> u64
+    ensures { result ≡ specs.clip_w n }
+    ensures small { result ≤ 65535 }
+{
+    if n <= 65535 { n } else { 65535 }
+}
+
+#[total]
+fn work_of(out_weight: u64, w: &Waiting) -> u64
+    requires { out_weight ≤ 4 }
+    ensures { result ≡ specs.work_of out_weight w.now }
+    ensures small { result ≤ 327676 }
+{
+    1 + clip_w(w.length) + out_weight * clip_w(w.allowance)
+}
+
+#[total]
+fn num_of(out_weight: u64, age_scale: u64, w: &Waiting) -> u64
+    requires { (out_weight ≤ 4) × (age_scale ≤ 1024) }
+    ensures { result ≡ specs.num_of out_weight age_scale w.now }
+    ensures small { result ≤ 67435516 }
+{
+    work_of(out_weight, w) + clip_w(w.waited) * age_scale
+}
+
+#[total]
+fn first_of(out_weight: u64, age_scale: u64, short_cap: u64, reserved: u64, free: u64, waiting: &[Waiting]) -> Option<u64>
+    requires { (out_weight ≤ 4) × (age_scale ≤ 1024) × (short_cap ≤ 4294967295) × (reserved ≤ 4294967295) }
+    ensures { result ≡ specs.first_of out_weight age_scale short_cap reserved free waiting.now }
+{
+    if waiting.is_empty() { return None; }
+    let mut best_work = work_of(out_weight, &waiting[0]);
+    let mut best_num = num_of(out_weight, age_scale, &waiting[0]);
+    let mut best_waited = waiting[0].waited;
+    let mut at = 0;
+    let mut here = 1;
+    let mut rest = &waiting[1..];
+    while !rest.is_empty() {
+        let w = work_of(out_weight, &rest[0]);
+        let n = num_of(out_weight, age_scale, &rest[0]);
+        if best_num * w < n * best_work {
+            best_work = w;
+            best_num = n;
+            best_waited = rest[0].waited;
+            at = here;
+        }
+        here += 1;
+        rest = &rest[1..];
+    }
+    if best_work <= short_cap || best_waited >= 1 || reserved < free { Some(at) } else { None }
+}
+
+impl<level l> Order<l> for HrrnOrder
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.hrrn_order it.out_weight it.age_scale it.short_cap it.reserved };
+
+    #[total]
+    fn next(&mut self, waiting: &[Waiting], free: u64) -> Option<u64> {
+        first_of(self.out_weight, self.age_scale, self.short_cap, self.reserved, free, waiting)
+    }
+}
+
+#[total]
+pub fn hrrn_order_open<level l>(out_weight: u64, age_scale: u64, short_cap: u64, reserved: u64) -> impl Order<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.OutWeight out_weight × specs.AgeScale age_scale × specs.ShortCap short_cap × specs.Reserved reserved }
+    ensures { result-Order.meaning result ≡ specs.hrrn_order out_weight age_scale short_cap reserved }
+{
+    HrrnOrder { out_weight, age_scale, short_cap, reserved }
+}

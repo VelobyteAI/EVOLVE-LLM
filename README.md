@@ -24,6 +24,8 @@ clients ── connect ── the selected engine ── connect ── calling 
 
 One [file](configs) names the [model](models), its tokenizer files, the limits, the port and the callable.
 
+A model's profile also says how a prompt ends. [`qwen3.json`](models/qwen3.json) ends it with an empty think block, so the model answers without thinking first, as with `enable_thinking=false` in Qwen's own template. That template and vLLM leave thinking on by default.
+
 | Setting | Meaning |
 | --- | --- |
 | `context`, `max_tokens`, `default_tokens` | The longest sequence, and the largest and the usual reply |
@@ -36,7 +38,7 @@ The limits, `request` and `always_greedy` are part of what is proved, so a chang
 
 ## Measure
 
-`./measure BUILD CONFIG WORKLOAD` runs one of the [workloads](workloads) and prints times, what the callable was asked for, and a digest of the replies. Two engines for the same model and data type give the same digest at `float32`. Use a [configuration with the meter](configs/qwen3-cpu-metered.json).
+`./measure BUILD CONFIG WORKLOAD` runs one of the [workloads](workloads) and prints times and a digest of the replies. If the configuration has the [meter](callables/meter/README.md), it also prints what the callable was asked for. Two engines for the same model and data type give the same digest at `float32`. Use a [configuration with the meter](configs/qwen3-cpu-metered.json).
 
 ## Limits
 

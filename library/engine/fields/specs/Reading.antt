@@ -1,0 +1,151 @@
+from Rattle.bytewise.specs.Reading use Reader, Rules, reader_of, retelling
+from Rattle.playing.specs.Covering use Cover
+from Rattle.conversing.specs.Tale use amounts, broke_off, figure, number, stamps, stopped
+from Rattle.conversing.specs.Tidy use Stage, turn
+from Rattle.conversing.specs.Wire use first
+from Rattle.fields.specs.Sorting use at_mark, longer, named, put
+from Rattle.fields.specs.Writing use call, escaped, events, is_empty, reason
+from Rattle.fields.types use Body, Carried, Channel, Part, Piece, Sums
+from Rattle.fields.types.Channel use Answers
+from Rattle.fields.types.Part use Counts, Dates, Early, Nothing, Page, Signs, Text
+from Rattle.fields.types.Piece use Argued, Calls, Mused, Said
+from Rattle.response.specs.Render use breakdown, chunk, failure, identify, json, opening, usage
+from Rattle.strings.specs.Decode use Bytes
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub some_in : Bytes → Bool
+some_in count = cond (is_empty count) false true
+
+abbrev pub content_part : Bytes → Bool → Bool → Bytes
+content_part answer thinks any = cond (is_empty answer && (any || thinks)) (bytes "null") (bytes "\"" ++ (answer ++ bytes "\""))
+
+abbrev pub thought_part : Bytes → Bytes
+thought_part musing = cond (is_empty musing) [] (bytes ",\"reasoning\":\"" ++ (musing ++ bytes "\""))
+
+abbrev pub calls_part : Bytes → Bool → Bytes
+calls_part calls any = cond any (bytes ",\"tool_calls\":[" ++ (calls ++ bytes "]")) []
+
+abbrev pub shut_calls : Bytes → Bool → Bytes
+shut_calls calls any = calls ++ cond any (bytes "\"}}") []
+
+abbrev pub message_of : Bytes → Bytes → Bytes → Bool → Bytes
+message_of answer musing calls any =
+    bytes "{\"role\":\"assistant\",\"content\":" ++ (content_part answer (some_in musing) any ++ (thought_part musing ++ (calls_part calls any ++ bytes "}")))
+
+abbrev pub no_sums : Sums
+no_sums = record { count = []; answer = []; thought = []; calls = [] }
+
+abbrev pub saved : Bool → Bytes → Bytes → Bytes
+saved stream old new = cond stream old (old ++ new)
+
+abbrev pub opens_call : ℕ → ℕ → Bytes → Bytes → Bytes
+opens_call id created count name = cond (some_in count) (bytes "\"}},") [] ++ (bytes "{" ++ call id created (length count) name)
+
+mod _ (stream : Bool) (id created : ℕ) where
+  abbrev pub adds : Sums → Piece → Sums
+  adds s (Said c) = record { count = s.count; answer = saved stream s.answer (escaped c); thought = s.thought; calls = s.calls }
+  adds s (Mused c) = record { count = s.count; answer = s.answer; thought = saved stream s.thought (escaped c); calls = s.calls }
+  adds s (Calls name) = record { count = 1 ∷ s.count; answer = s.answer; thought = s.thought; calls = saved stream s.calls (opens_call id created s.count name) }
+  adds s (Argued c) = record { count = s.count; answer = s.answer; thought = s.thought; calls = saved stream s.calls (escaped c) }
+
+  abbrev pub brings : Sums → List Piece → Sums
+  brings s [] = s
+  brings s (p ∷ ps) = brings (adds s p) ps
+
+abbrev pub now_of : Channel → Bytes → ℕ → List Piece
+now_of c character b = cond (leb 248 b) (named c b) (put c character)
+
+abbrev pub next_of : Channel → Bytes → ℕ → Channel
+next_of c character b = cond (leb 248 b) (at_mark c b) (longer c character)
+
+abbrev pub now : Channel → Stage → ℕ → List Piece
+now c s b = now_of c (turn s.held s.need b).0 b
+
+abbrev pub next : Channel → Stage → ℕ → Channel
+next c s b = next_of c (turn s.held s.need b).0 b
+
+abbrev pub listed_one : Option Piece → List Piece
+listed_one none = []
+listed_one (some p) = p ∷ []
+
+abbrev pub stage : Body → Stage
+stage b = record { held = b.held; need = b.need }
+
+abbrev pub goes_on : ℕ → Body → ℕ → Body
+goes_on id b x = record {
+    stream = b.stream; created = b.created; prompt = b.prompt; channel = next b.channel (stage b) x;
+    held = (turn b.held b.need x).1.held; need = (turn b.held b.need x).1.need; sums = brings b.stream id b.created b.sums (now b.channel (stage b) x) }
+
+abbrev pub begun : Bool → ℕ → ℕ → Body
+begun stream created prompt = record { stream = stream; created = created; prompt = prompt; channel = Answers; held = []; need = 0; sums = no_sums }
+
+abbrev pub breaks : Bool → Bytes
+breaks stream = cond stream (breakdown []) (failure 500)
+
+abbrev pub done : Bytes
+done = bytes "}\n\ndata: [DONE]\n\n"
+
+abbrev pub said_all : Sums → Bytes
+said_all s = message_of s.answer s.thought (s.calls ++ cond (some_in s.count) (bytes "\"}}") []) (some_in s.count)
+
+abbrev pub first_part : ℕ → Part
+first_part b = cond (eqb b 254) (Page []) (cond (leb b 1) (Dates (eqb b 1) 0) Early)
+
+mod _ (name : Bytes) (id : ℕ) where
+  abbrev pub shown : Bool → ℕ → ℕ → List Piece → Bytes
+  shown stream created index ps = cond stream (events id created (chunk name id created) index ps) []
+
+  abbrev pub concludes : ℕ → Bytes → Bytes
+  concludes created why = chunk name id created ++ (bytes "{},\"finish_reason\":\"" ++ (why ++ bytes "\"}]"))
+
+  abbrev pub encloses : ℕ → Bytes → Bytes → Bytes
+  encloses created message why = identify name [] id created (bytes "chat.completion") ++ (bytes "\"message\":" ++ (message ++ (bytes ",\"finish_reason\":\"" ++ (why ++ bytes "\"}]"))))
+
+  abbrev pub completes : Body → ℕ → Bool → Bytes
+  completes b sampled by_itself =
+      let why = reason by_itself (some_in b.sums.count) in
+      cond b.stream (usage (concludes b.created why) b.prompt sampled ++ done)
+        (json (bytes "HTTP/1.1 200 OK\r\n") (usage (encloses b.created (said_all b.sums) why) b.prompt sampled ++ bytes "}"))
+
+  abbrev pub ends : Body → Bytes → Bytes
+  ends b [] = breaks b.stream
+  ends b (how ∷ tokens) = cond (eqb how broke_off) (breaks b.stream) (completes b (first (number amounts 0 tokens)) (eqb how stopped))
+
+  abbrev pub step_in : Part → ℕ → Part × Bytes
+  step_in Nothing b = (first_part b, [])
+  step_in (Page wire) b = (Page (wire ++ [ b ]), [])
+  step_in Early b = (Early, [])
+  step_in (Dates stream n) b = (cond (figure b) (Dates stream ((n * 10 + (b - 48)) % stamps)) (Counts stream n 0), [])
+  step_in (Counts stream created n) b =
+      cond (figure b) (Counts stream created ((n * 10 + (b - 48)) % amounts), [])
+        (Text (begun stream created n), cond stream (opening name id created) [])
+  step_in (Text body) b =
+      cond (eqb b 255) (Signs body [], []) (Text (goes_on id body b), shown body.stream body.created (length body.sums.count) (now body.channel (stage body) b))
+  step_in (Signs body signs) b = (Signs body (signs ++ [ b ]), [])
+
+  abbrev pub rest_in : Part → Bytes
+  rest_in Nothing = []
+  rest_in (Page wire) = wire
+  rest_in Early = failure 500
+  rest_in (Dates _ _) = failure 500
+  rest_in (Counts _ _ _) = failure 500
+  rest_in (Text body) = ends body []
+  rest_in (Signs body signs) = ends body signs
+
+abbrev pub step : Bytes → Carried → ℕ → Carried × Bytes
+step name s b = (record { id = s.id; part = (step_in name s.id s.part b).0 }, (step_in name s.id s.part b).1)
+
+abbrev pub rules : Bytes → Rules Carried
+rules name = record { first = λ id _. record { id = id; part = Nothing }; step = step name; rest = λ s. rest_in name s.id s.part }
+
+abbrev pub reader : Bytes → Reader
+reader name = reader_of (rules name)
+
+abbrev pub writing : Bytes → Cover
+writing name = retelling (reader name)
