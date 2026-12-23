@@ -125,6 +125,100 @@ pub fn shown(slots: &[Vec<u32>], shares: &[Vec<usize>]) -> Vec<Vec<u32>>
 }
 
 #[total]
+fn lent(waiting: Vec<Question>) -> (Vec<Plain>, Vec<Question>)
+    ensures plain { result.0 ≡ specs.plainly waiting }
+    ensures bare { result.1 ≡ specs.bared waiting }
+{
+    let mut plain = Vec::new();
+    let mut bare = Vec::new();
+    for q in waiting {
+        let Question { owner, text, left, settings, tried, right, careful } = q;
+        plain.push(Plain { owner, text, left });
+        bare.push(Question { owner, text: Vec::new(), left, settings, tried, right, careful });
+    }
+    (plain, bare)
+}
+
+#[total]
+fn returned(plain: Vec<Plain>, bare: &[Question]) -> Vec<Question>
+    ensures { result ≡ specs.returned plain bare.now }
+{
+    let mut out = Vec::new();
+    let mut rest = bare;
+    for p in plain {
+        if rest.is_empty() { return out; }
+        let Plain { owner: _, text, left: _ } = p;
+        out.push(Question { owner: rest[0].owner, text, left: rest[0].left, settings: copied(&rest[0].settings), tried: rest[0].tried, right: rest[0].right, careful: rest[0].careful });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn split(held: Vec<u32>, most: usize) -> (Vec<u32>, Vec<u32>)
+    ensures { result ≡ (specs.viewed held most, specs.tail_of held most) }
+{
+    let mut front = held;
+    if most > 0 && most <= front.len() && front.len() - most <= 64 {
+        let tail = front.split_off(most);
+        return (front, tail);
+    }
+    (front, Vec::new())
+}
+
+#[total]
+fn trimmed(slots: Vec<Vec<u32>>, shares: &[Vec<usize>]) -> (Vec<Vec<u32>>, Vec<Vec<u32>>)
+    ensures fronts { result.0 ≡ specs.shown slots shares.now }
+    ensures tails { result.1 ≡ specs.tails_from slots shares.now 0 }
+{
+    let mut fronts = Vec::new();
+    let mut tails = Vec::new();
+    for held in slots {
+        let most = longest(shares, fronts.len());
+        let (front, tail) = split(held, most);
+        fronts.push(front);
+        tails.push(tail);
+    }
+    (fronts, tails)
+}
+
+#[total]
+fn mended(fronts: Vec<Vec<u32>>, tails: &[Vec<u32>]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.mended fronts tails.now }
+{
+    let mut out = Vec::new();
+    let mut rest = tails;
+    for front in fronts {
+        if rest.is_empty() { return out; }
+        let mut whole = front;
+        whole.extend_from_slice(&rest[0]);
+        out.push(whole);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn told<level l, A: Adviser<l>>(slots: &mut Vec<Vec<u32>>, waiting: &mut Vec<Question>, adviser: &mut A) -> (Vec<Vec<usize>>, Vec<Advice>)
+where
+    l >= 1,
+    logic l
+    ensures held { slots.new ≡ slots.old }
+    ensures asked { waiting.new ≡ waiting.old }
+    ensures shares { result.0 ≡ specs.table slots.old (specs.plainly waiting.old) }
+    ensures advice { result.1 ≡ specs.answer (A-Adviser.meaning adviser.old) (specs.shown slots.old (specs.table slots.old (specs.plainly waiting.old))) (specs.plainly waiting.old) (specs.table slots.old (specs.plainly waiting.old)) }
+    ensures state { A-Adviser.meaning adviser.new ≡ specs.advance (A-Adviser.meaning adviser.old) (specs.shown slots.old (specs.table slots.old (specs.plainly waiting.old))) (specs.plainly waiting.old) (specs.table slots.old (specs.plainly waiting.old)) }
+{
+    let (plain, bare) = lent(std::mem::take(waiting));
+    let shares = table(slots, &plain);
+    let (view, tails) = trimmed(std::mem::take(slots), &shares);
+    let advice = adviser.advise(&view, &plain, &shares);
+    *slots = mended(view, &tails);
+    *waiting = returned(plain, &bare);
+    (shares, advice)
+}
+
+#[total]
 fn next_best(shares: &[Vec<usize>]) -> (usize, usize)
     ensures { result ≡ specs.best_row (specs.next_row shares.now) 0 (0, 0) }
 {
@@ -406,11 +500,8 @@ where
 {
     let mut acts = Vec::new();
     if h.waiting.is_empty() { return acts; }
-    let waiting = std::mem::take(&mut h.waiting);
-    let plain = plainly(&waiting);
-    let shares = table(&h.slots, &plain);
-    let view = shown(&h.slots, &shares);
-    let advice = adviser.advise(&view, &plain, &shares);
+    let mut waiting = std::mem::take(&mut h.waiting);
+    let (shares, advice) = told(&mut h.slots, &mut waiting, adviser);
     let counts = count.count(&look(waiting.len(), &shares, &waiting));
     let caps = caps_of(&counts, &waiting);
     let says = guesser.guess(&h.slots, &waiting, &caps);
