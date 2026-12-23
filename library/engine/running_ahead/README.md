@@ -42,7 +42,7 @@ Four theorems guard this, for any adviser, any guesser and any rules:
 * `keeps_its_own_here`: whoever keeps a free sequence finds it still free when its turn comes, and goes there if it goes.
 * `nobody_yields`: nobody gives up a sequence while another one is busy, or while there is a free one that nobody keeps.
 * `keepers_go`: whoever keeps a sequence goes, whatever the adviser says.
-* `writers_go`: if it needs only one token, it goes whatever `feed` says, too. Only the limits of a call's size can still leave it out.
+* `writers_go_here`: if it needs only one token, it goes whatever `feed` says, too. Only the limits of a call's size can still leave it out.
 
 The first one assumes that whoever stands first has a place if another call is out. The engine checks that before each start and otherwise waits. That its check is enough for this assumption isn't proved yet. A new question that repeats a stored text lacks at most one token as well, so it counts as a reply in the middle of writing.
 
