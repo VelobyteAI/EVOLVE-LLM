@@ -14,7 +14,7 @@ A component is told the time in seconds. A policy that waits for a few milliseco
 
 ## A component does not learn of a connection
 
-It first hears of a client with the client's first bytes. A client that says nothing holds one of the 512 places, and only the connector can let it go, which it does when it is told to stop. An event for a new connection would let the component decide.
+It first hears of a client with the client's first bytes. A client that says nothing holds one of the 512 places, and only the connector can let it go. It does so when it is told to stop, and when all places are taken and somebody else knocks: then the one who has been silent longest gives way. An event for a new connection would let the component decide.
 
 Until then the connector ignores what a component says to a client it has not heard from, `finish` included, and that client may still speak. `Closed` proves that nothing comes from a closed client for a component that `Serves`, since such a component finishes only clients it has heard. For any other component it could be false.
 

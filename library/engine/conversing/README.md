@@ -22,6 +22,7 @@ The bytes are the JSON value as the client wrote it. Nobody between the client a
 
 * A reply under its settings, with token counts. In a stream they come in the last chunk.
 * `/v1/models` and `/health`; status 400 for a request that can't be read, 404 for another path or model, all as `ordinary` words them. A field that isn't supported gets status 400 with its name in the message.
+  **Known:** some requests get the right status with the wrong reason. If the JSON is fine but the chat in it isn't, as with an empty list of `messages`, `messages` twice, both token limits at once, `"stop": [""]` or half a surrogate pair, the error still speaks of `Content-Length` and JSON. `ordered` in [`hearing.rt`](src/hearing.rt) knows only one answer for all that can't be read. A better one changes its statement, on which the readers of other packages rest.
 * `context_length_exceeded` with the limit and both sizes, if the prompt and the tokens asked for don't fit. Without `max_tokens`, a reply is only as long as fits.
 * Status 429 only if the house was full when the request arrived.
 * If the ports fail, status 500, or in a stream what the reply has said so far and then an error. Nothing is shown that this client's own reply didn't hold.

@@ -187,6 +187,15 @@ fn entry(entries: &mut Vec<u8>, fd: u32, low: u8, high: u8)
     entries.extend_from_bytes(&[a, b, c, d, low, high, 0, 0]);
 }
 
+#[total]
+fn yields(lines: &Vec<Line>) -> bool {
+    if lines.len() < MOST { return true; }
+    for line in lines {
+        if let Stage::Quiet = line.stage { return true; }
+    }
+    false
+}
+
 fn watch(lines: &Vec<Line>, door: u32, control: u32, wake: u32, draining: bool, rest: u32) -> (bool, Vec<u8>)
     requires { length lines.now ≤ 512 }
     always io { specs.Own (specs.Looking io.old) io.log }
@@ -194,7 +203,7 @@ fn watch(lines: &Vec<Line>, door: u32, control: u32, wake: u32, draining: bool, 
 {
     let mut entries = Vec::new();
     entry(&mut entries, if draining { u32::MAX } else { control }, 0, 32);
-    entry(&mut entries, if draining || lines.len() >= MOST { u32::MAX } else { door }, 1, 0);
+    entry(&mut entries, if draining || !yields(lines) { u32::MAX } else { door }, 1, 0);
     entry(&mut entries, wake, 1, 0);
     for i in 0..lines.len() {
         let line = &lines[i];
@@ -215,19 +224,42 @@ fn named(entries: &Vec<u8>, at: usize) -> bool
 }
 
 #[total]
+fn knocks(entries: &Vec<u8>) -> bool {
+    entries.len() > 15 && (entries[14] != 0 || entries[15] != 0)
+}
+
+#[total]
+fn silent(lines: &Vec<Line>, entries: &Vec<u8>) -> u64
+    requires { length lines.now ≤ 512 }
+{
+    let mut oldest = 0;
+    for i in 0..lines.len() {
+        if let Stage::Quiet = lines[i].stage {
+            if !named(entries, i) && (oldest == 0 || lines[i].id < oldest) { oldest = lines[i].id; }
+        }
+    }
+    oldest
+}
+
+#[total]
+fn first(lines: &Vec<Line>, id: u64) -> bool {
+    !lines.is_empty() && lines[0].id == id
+}
+
+#[total]
 fn due(line: &Line, draining: bool) -> bool {
     line.sent < line.out.len() || match line.stage { Stage::Quiet => draining, Stage::Open => false, Stage::Ending | Stage::Lost => true }
 }
 
 #[total]
-fn resting(lines: &Vec<Line>, entries: &Vec<u8>, from: usize, most: usize, draining: bool) -> usize
+fn resting(lines: &Vec<Line>, entries: &Vec<u8>, from: usize, most: usize, draining: bool, leaving: u64) -> usize
     requires { from + most ≤ 512 }
     ensures { result ≤ most }
     ensures size { result ≤ length lines.now }
 {
     let mut count = 0;
     while count < most {
-        if count >= lines.len() || due(&lines[count], draining) || named(entries, from + count) { return count; }
+        if count >= lines.len() || due(&lines[count], draining) || lines[count].id == leaving || named(entries, from + count) { return count; }
         count += 1;
     }
     count
@@ -505,6 +537,7 @@ where
     let mut seen = Vec::new();
     while !draining || !room.lines.is_empty() {
         let mut busy = settle(&mut room);
+        let leaving = if room.lines.len() >= MOST && knocks(&seen) { silent(&room.lines, &seen) } else { 0 };
         if admit(&mut room, door, draining, barred) { busy = true; }
         barred = draining;
         let left = owing(&room.lines);
@@ -514,7 +547,7 @@ where
         let all = room.lines.len();
         let mut done = 0;
         while done < all && !room.lines.is_empty() {
-            let count = if late { 0 } else { resting(&room.lines, &seen, done, all - done, draining) };
+            let count = if late { 0 } else { resting(&room.lines, &seen, done, all - done, draining, leaving) };
             if count > 0 {
                 pass(&mut room, count);
                 done += count;
@@ -523,7 +556,8 @@ where
                 busy = true;
                 done += 1;
             } else {
-                if visit(&mut room, draining) { busy = true; }
+                let over = draining || first(&room.lines, leaving);
+                if visit(&mut room, over) { busy = true; }
                 done += 1;
             }
         }
