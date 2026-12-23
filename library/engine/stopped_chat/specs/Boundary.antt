@@ -1,0 +1,81 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar, encode, encode_all, last_bits
+from Rattle.marks.specs.Fit use Fit, any_of, closes, either, fit, same
+from Rattle.marks.specs.Fit.Fit use hit, maybe, no
+from Rattle.marks.specs.Resuming use held_is
+from Rattle.marks.specs.Seek use End, gate, over, seek, step, turn
+from Rattle.strings.specs.Decode use Bytes, IsUtf8
+from Rattle.strings.specs.Settled use back, back_stop, clip, inner, settled, settled_edge
+from Rattle.tokens.specs.Range use Valid
+from native.Bool use leb, ltb
+from native.List use get_or, length, lengths, take, take_left
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+
+lead : (a : ℕ) (ms : Bytes) → IsUtf8 (a ∷ ms) → (leb 128 a && ltb a 192) ≡ false
+lead a ms (cps, scalars, is) = go cps scalars is
+  where
+    by : (c : ℕ) (rest : Bytes) → IsScalar c → (p : Bool) → ltb c 0x80 ≡ p → (q r : Bool) →
+        a ∷ ms ≡ cond p [ c ] (cond q [ 0xc0 + c / 0x40, last_bits c ] (cond r [ 0xe0 + c / 0x1000, last_bits (c / 0x40), last_bits c ]
+          [ 0xf0 + c / 0x4_0000, last_bits (c / 0x1000), last_bits (c / 0x40), last_bits c ])) ++ rest → (leb 128 a && ltb a 192) ≡ false
+    by c rest ok true small _ _ is = let one : a ≡ c = cc is in grind only (one, small)
+    by c rest ok false _ true _ is = let one : a ≡ 0xc0 + c / 0x40 = cc is in let big : 192 ≤ a = omega only one in grind only big
+    by c rest ok false _ false true is = let one : a ≡ 0xe0 + c / 0x1000 = cc is in let big : 192 ≤ a = omega only one in grind only big
+    by c rest ok false _ false false is = let one : a ≡ 0xf0 + c / 0x4_0000 = cc is in let big : 192 ≤ a = omega only one in grind only big
+    go : (cps : List ℕ) → AreScalars cps → a ∷ ms ≡ encode_all cps → (leb 128 a && ltb a 192) ≡ false
+    go [] _ wrong = absurd (cc wrong)
+    go (c ∷ cps) (ok, _) is = by c (encode_all cps) ok (ltb c 0x80) refl (ltb c 0x800) (ltb c 0x1_0000) is
+
+first_fits : (stop : Bytes) (x : ℕ) (xs : Bytes) → closes x ≡ false → any_of (stop ∷ []) (x ∷ xs) ≡ maybe → (ms : Bytes) × (stop ≡ x ∷ ms)
+first_fits [] x xs _ wrong = absurd (cc wrong)
+first_fits (a ∷ ms) x xs going is = go (closes x) going (same a x) refl is
+  where
+    go : (e : Bool) → e ≡ false → (b : Bool) → same a x ≡ b → either (cond e maybe (cond b (fit ms xs) no)) no ≡ maybe → (more : Bytes) × (a ∷ ms ≡ x ∷ more)
+    go true wrong _ _ _ = absurd (cc wrong)
+    go false _ true at _ = let one : a ≡ x = grind only at in (ms, ap (◌∷ ms) one)
+    go false _ false _ wrong = absurd (cc wrong)
+
+abbrev Starting : Bytes → Bytes → Type 0
+Starting stop held = (held ≡ []) ⊎ ((x : ℕ) × (xs ms : Bytes) × (held ≡ x ∷ xs) × (stop ≡ x ∷ ms))
+
+held_starts : (stop : Bytes) (on : Bool) (text held : Bytes) → Valid 248 text → (seek (any_of (stop ∷ [])) on text).end ≡ End.missing held → Starting stop held
+held_starts stop on [] held _ is = let none_held : held ≡ [] = cc is in inl none_held
+held_starts stop on (x ∷ xs) held (small, more) is = go (closes x) going on (any_of (stop ∷ []) (x ∷ xs)) refl is (held_starts stop (turn on x) xs held more)
+  where
+    going : closes x ≡ false
+    going = grind only small
+    go : (e : Bool) → e ≡ false → (b : Bool) (f : Fit) → any_of (stop ∷ []) (x ∷ xs) ≡ f → (over e x xs (step (gate b f) x xs (seek (any_of (stop ∷ [])) (turn on x) xs))).end ≡ End.missing held →
+        ((seek (any_of (stop ∷ [])) (turn on x) xs).end ≡ End.missing held → Starting stop held) → Starting stop held
+    go true wrong _ _ _ _ _ = absurd (cc wrong)
+    go false _ false _ _ is deeper = deeper is
+    go false _ true no _ is deeper = deeper is
+    go false _ true (hit _) _ wrong _ = absurd (cc wrong)
+    go false _ true maybe at is _ =
+        let whole : held ≡ x ∷ xs = cc is in
+        let f = first_fits stop x xs going at in inr (x, xs, f.0, whole, f.1)
+
+here : (front : Bytes) (x : ℕ) (xs : Bytes) → get_or (front ++ (x ∷ xs)) (length front) 0 ≡ x
+here [] x xs = refl
+here (_ ∷ front) x xs = here front x xs
+
+pub front_whole : (stop : Bytes) (on : Bool) (text held : Bytes) → IsUtf8 stop → IsUtf8 text → Valid 248 text → (seek (any_of (stop ∷ [])) on text).end ≡ End.missing held →
+    IsUtf8 (seek (any_of (stop ∷ [])) on text).before
+front_whole stop on text held word ok plain is = go (held_starts stop on text held plain is)
+  where
+    front : Bytes
+    front = (seek (any_of (stop ∷ [])) on text).before
+    whole : text ≡ front ++ held
+    whole = held_is (any_of (stop ∷ [])) on text held is
+    go : Starting stop held → IsUtf8 front
+    go (inl nothing) = subst IsUtf8 (whole ∙ ap (front ++◌) nothing ∙ append-nil front) ok
+    go (inr (x, xs, ms, held_so, stop_so)) =
+        let word_so : IsUtf8 (x ∷ ms) = subst IsUtf8 stop_so word in
+        let text_so : text ≡ front ++ (x ∷ xs) = whole ∙ ap (front ++◌) held_so in
+        let byte : get_or text (length front) 0 ≡ x = ap (λ t. get_or t (length front) 0) text_so ∙ here front x xs in
+        let edge : inner text (length front) ≡ false = grind only (byte, lead x ms word_so) in
+        let size : length text - (length held + 1 - 1) ≡ length front = grind only (whole, lengths) in
+        let spot : settled text (length held + 1) ≡ length front = ap (back text) size ∙ back_stop text (length front) edge in
+        let cut = (clip text (settled text (length held + 1)) ok (settled_edge text (length held + 1))).0 in
+        subst IsUtf8 (ap (λ n. take n text) spot ∙ ap (take (length front)) whole ∙ take_left front held) cut
