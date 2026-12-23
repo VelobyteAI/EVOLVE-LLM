@@ -12,8 +12,8 @@ A running question has one token that is not computed yet. So `shortest_prefill`
 
 So a prompt with more new tokens than the budget never goes beside another question. It waits until it is the oldest, and long prompts with different beginnings are answered one after another, however many sequences are free. Prompts that begin alike don't show this, because most of their tokens are stored.
 
-* **`budget_max`** if whole prompts may be long, as with `guessing` and `advised`. Nobody waits for the budget, but a long prompt holds up the running replies for its call.
-* **`budget_max` with `cut_guessing`**, which cuts prompts, so that the size of the pieces bounds the call and not the budget.
+* **`budget_max` with `cut_guessing`** if many clients send long prompts. It cuts them, so the size of the pieces bounds the call and not the budget, and running replies go on beside them.
+* **`budget_max`** with whole prompts, as in `guessing` and `advised`, only for few clients. Nobody waits for the budget, but nothing bounds a call either: while one runs, new prompts gather, and the next call takes them all. Running replies stand still that long, and the call may be more than the device can hold.
 * **`budget_512`** only if no prompt has more new tokens than that, or if long prompts may wait.
 
 The same holds for `ranking`, which gives these rules as an adviser.
