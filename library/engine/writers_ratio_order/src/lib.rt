@@ -1,0 +1,80 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use scoring::{Asked, Rate, Score, fresh, one_by_one};
+
+#[total]
+fn cap_m(n: usize) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn cap_w(n: usize) -> u64
+    ensures { result ≡ specs.cap_w n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn owed_of(seen: &Asked) -> u64
+    ensures { result ≡ specs.owed_of seen.now }
+    ensures small { result ≤ 1048576 }
+{
+    let a = cap_m(seen.allowance);
+    let g = cap_m(seen.given);
+    if g < a { a - g } else { 0 }
+}
+
+#[total]
+fn rate_one(mw: u64, ow: u64, wb: u64, seen: &Asked) -> u64
+    requires { (mw ≤ 256) × (ow ≤ 8) × (wb ≤ 64) }
+    ensures { result ≡ specs.rate_one mw ow wb seen.now }
+{
+    let fr = fresh(seen);
+    if seen.given > 0 {
+        return if fr <= 1 { 0 } else { 1 };
+    }
+    let f = cap_m(fr);
+    let c = cap_m(seen.cached);
+    let miss_raw = (f * 100) / (f + c + 1);
+    let miss_pct = if miss_raw <= 100 { miss_raw } else { 100 };
+    let work = f + owed_of(seen) * ow + miss_pct * mw;
+    let denom = 16 + cap_w(seen.waited) * wb;
+    2 + (work * 16) / denom
+}
+
+#[derive(Drop)]
+struct WritersRatioOrder {
+    miss_weight: u64,
+    out_weight: u64,
+    wait_boost: u64,
+    ghost small: { specs.MissWeight miss_weight × specs.OutWeight out_weight × specs.WaitBoost wait_boost },
+}
+
+impl Rate<Asked> for WritersRatioOrder {
+    ghost meaning = { λ it seen. specs.rate_one it.miss_weight it.out_weight it.wait_boost seen };
+
+    #[total]
+    fn rate(&self, seen: &Asked) -> u64 {
+        rate_one(self.miss_weight, self.out_weight, self.wait_boost, seen)
+    }
+}
+
+#[total]
+pub fn writers_ratio_order_open<level l>(mw: u64, ow: u64, wb: u64) -> impl Score<l, Asked> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MissWeight mw × specs.OutWeight ow × specs.WaitBoost wb }
+    ensures { result-Score.meaning result ≡ specs.writers_ratio_order mw ow wb }
+{
+    one_by_one(WritersRatioOrder {
+        miss_weight: mw,
+        out_weight: ow,
+        wait_boost: wb,
+    })
+}

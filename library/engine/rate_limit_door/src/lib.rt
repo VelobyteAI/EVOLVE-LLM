@@ -1,0 +1,104 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use refusing::{Door, Seen};
+
+#[total]
+fn clip_u(n: usize) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn clip_64(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn clip_bg(n: u64) -> u64
+    ensures { result ≡ specs.clip_bg n }
+    ensures bound { result ≤ 4194304 }
+{
+    if n <= 4194304 { n } else { 4194304 }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn mul_small(a: u64, b: u64) -> u64
+    requires { (a ≤ 1048576) × (b ≤ 32) }
+    ensures { result ≡ a * b }
+    ensures bound { result ≤ 33554432 }
+{
+    a * b
+}
+
+#[derive(Drop)]
+struct RateLimitDoor {
+    refill: u64,
+    burst_cap: u64,
+    fast_burst: u64,
+    fast_work: u64,
+    out_weight: u64,
+    max_queue_mul: u64,
+    bucket: u64,
+    ghost small: { (bucket ≤ 4194304) × specs.Refill refill × specs.BurstCap burst_cap × specs.FastBurst fast_burst × specs.FastWork fast_work × specs.OutWeight out_weight × specs.MaxQueueMul max_queue_mul },
+}
+
+impl<level l> Door<l> for RateLimitDoor
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.rate_limit_door it.refill it.burst_cap it.fast_burst it.fast_work it.out_weight it.max_queue_mul) it.bucket };
+
+    #[total]
+    fn refuses(&mut self, seen: &Seen) -> bool {
+        let sv = clip_u(seen.serving);
+        let c = clip_u(seen.seats);
+        let p = clip_u(seen.prompt);
+        let a = clip_64(seen.allowance);
+        let work = p + mul_small(a, self.out_weight);
+        let cooled = less(self.bucket, self.refill);
+        let charged = clip_bg(cooled + work);
+        let hard_q = mul_small(c, self.max_queue_mul) <= sv;
+        let cap = if work <= self.fast_work { self.fast_burst } else { self.burst_cap };
+        let refuse = if sv < c {
+            false
+        } else if hard_q {
+            true
+        } else {
+            cap < cooled + work
+        };
+        self.bucket = if refuse { cooled } else { charged };
+        refuse
+    }
+}
+
+#[total]
+pub fn rate_limit_door_open<level l>(rf: u64, bc: u64, fb: u64, fw: u64, ow: u64, mq: u64) -> impl Door<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Refill rf × specs.BurstCap bc × specs.FastBurst fb × specs.FastWork fw × specs.OutWeight ow × specs.MaxQueueMul mq }
+    ensures { result-Door.meaning result ≡ specs.rate_limit_door rf bc fb fw ow mq }
+{
+    RateLimitDoor {
+        refill: rf,
+        burst_cap: bc,
+        fast_burst: fb,
+        fast_work: fw,
+        out_weight: ow,
+        max_queue_mul: mq,
+        bucket: 0,
+    }
+}

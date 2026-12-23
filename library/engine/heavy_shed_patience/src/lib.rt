@@ -1,0 +1,141 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use expiring::{Asker, Patience};
+
+#[total]
+fn cap_m(n: u64) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn cap_p(n: usize) -> u64
+    ensures { result ≡ specs.cap_p n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn add_cap(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.add_cap a b }
+    ensures small { result ≤ 16777216 }
+{
+    let ca = if a < 16777216 { a } else { 16777216 };
+    let cb = if b < 16777216 { b } else { 16777216 };
+    let s = ca + cb;
+    if s < 16777216 { s } else { 16777216 }
+}
+
+#[total]
+fn waited_of(now: u64, since: u64) -> u64
+    ensures { result ≡ specs.waited_of now since }
+{
+    if since < now { now - since } else { 0 }
+}
+
+#[total]
+fn work_of(ow: u64, a: &Asker) -> u64
+    requires { ow ≤ 8 }
+    ensures { result ≡ specs.work_of ow a.now }
+    ensures small { result ≤ 9437184 }
+{
+    cap_p(a.prompt) + cap_m(a.allowance) * ow
+}
+
+#[total]
+fn sum_work(ow: u64, askers: &[Asker]) -> u64
+    requires { ow ≤ 8 }
+    ensures { result ≡ specs.sum_work ow 0 askers.now }
+{
+    let mut acc: u64 = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        acc = add_cap(acc, work_of(ow, &rest[0]));
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn score_of(overloaded: bool, hard_sec: u64, min_wait: u64, ow: u64, now: u64, a: &Asker) -> u64
+    requires { ow ≤ 8 }
+    ensures { result ≡ specs.score_of overloaded hard_sec min_wait ow now a.now }
+{
+    if !a.free {
+        return 0;
+    }
+    let w = waited_of(now, a.since);
+    if hard_sec <= w {
+        16777216 + cap_m(w)
+    } else if overloaded && min_wait <= w {
+        1 + work_of(ow, a)
+    } else {
+        0
+    }
+}
+
+#[total]
+fn pick_heavy(overloaded: bool, hard_sec: u64, min_wait: u64, ow: u64, now: u64, askers: &[Asker]) -> Option<usize>
+    requires { ow ≤ 8 }
+    ensures { result ≡ specs.pick_heavy overloaded hard_sec min_wait ow now false 0 0 0 askers.now }
+{
+    let mut has = false;
+    let mut best_idx: usize = 0;
+    let mut best_score: u64 = 0;
+    let mut place: usize = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        let s = score_of(overloaded, hard_sec, min_wait, ow, now, &rest[0]);
+        if 0 < s && (!has || best_score < s) {
+            has = true;
+            best_idx = place;
+            best_score = s;
+        }
+        place += 1;
+        rest = &rest[1..];
+    }
+    if has { Some(best_idx) } else { None }
+}
+
+#[derive(Drop)]
+struct HeavyShedPatience {
+    hard_sec: u64,
+    min_wait: u64,
+    tok_cap: u64,
+    out_weight: u64,
+    ghost small: { specs.HardSec hard_sec × specs.MinWaitSec min_wait × specs.TokCap tok_cap × specs.OutWeight out_weight },
+}
+
+impl<level l> Patience<l> for HeavyShedPatience
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.heavy_shed_patience it.hard_sec it.min_wait it.tok_cap it.out_weight };
+
+    #[total]
+    fn gives_up(&mut self, now: u64, askers: &[Asker]) -> Option<usize> {
+        let total = sum_work(self.out_weight, askers);
+        let overloaded = self.tok_cap <= total;
+        pick_heavy(overloaded, self.hard_sec, self.min_wait, self.out_weight, now, askers)
+    }
+}
+
+#[total]
+pub fn heavy_shed_patience_open<level l>(hs: u64, mw: u64, tc: u64, ow: u64) -> impl Patience<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.HardSec hs × specs.MinWaitSec mw × specs.TokCap tc × specs.OutWeight ow }
+    ensures { result-Patience.meaning result ≡ specs.heavy_shed_patience hs mw tc ow }
+{
+    HeavyShedPatience {
+        hard_sec: hs,
+        min_wait: mw,
+        tok_cap: tc,
+        out_weight: ow,
+    }
+}

@@ -20,15 +20,15 @@ Remove this page when the work is done.
 | A program that reads a request for `conversing`, over any `Prompting`; `Named` settings; refusals that name the field | `conversing`: `heard`, `Means` |
 | The way a request is read is an argument of the promise and of the front, with notes for the back; so is the outermost veil | `conversing`: `Reader`, `Reads`, `chat_reader_open`; `hosting`: `hosting_open` |
 | The gate that refuses a new question, before this front and with any door | `gates`: `gated_hosts`, program `refusing.gate_open` |
+| The gate that gives up a waiting question, before this front and with any rule | `gates`: `expiring_hosts`, program `expiring.expiring_open` |
 | The front as a component that EVOLVE selects, and a problem for it beside the old ones | `hosting_open`, `framework/first/conversing` |
 
 What the text play tells is in [`conversing`](../conversing/README.md#what-a-veil-sees).
 
 ## Steps
 
-1. A gate that lets a waiting question expire, for the policies that `expiring` takes today.
-2. The wish of a client, a list of stop texts, and the veils that serve them. The problem names those veils, so that no selection can ignore what a client asked for.
-3. Reasoning is told between marks instead of being dropped.
-4. `conversing` takes the place of `welcoming`, which needs the gate.
+1. The wish of a client, a list of stop texts, and the veils that serve them. The problem names those veils, so that no selection can ignore what a client asked for.
+2. Reasoning is told between marks instead of being dropped.
+3. `conversing` takes the place of `welcoming`.
 
 **Several replies** come after this. They need a front with more than one letter for a line.

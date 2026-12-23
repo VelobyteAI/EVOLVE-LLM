@@ -42,7 +42,8 @@ The limits, `request` and `always_greedy` are part of what is proved, so a chang
 
 ## Limits
 
-* Replies are the model's most likely tokens. Sampling, tools and several replies are refused by name.
+* With the default engine, replies are the model's most likely tokens, and a `temperature` above 0 is refused by name. An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils) passes `temperature`, `seed` and the like on to a callable that takes them.
+* Tools and several replies are refused by name.
 * The worker listens on 127.0.0.1 and has no keys. Put a proxy in front of it.
 * Requests wait when all sequences are in use. The library has parts that refuse instead, which the default selection doesn't use.
 * If the callable is lost, the worker exits with 8, so that whatever supervises it can start it again.
