@@ -1,0 +1,224 @@
+pub from Rattle.batched.types use Question, Leg, Hands
+from Rattle.batched.specs.Place use text_in
+from Rattle.site.specs.Layout use Entry, words_of, answers_wanted, wire
+from Rattle.site.specs.Verdicts use judge
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Event, Component
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended
+from Rattle.law.specs.Packed use pack, unpack, unpack_four
+from Rattle.law.specs.Work use Verdict
+from Rattle.law.specs.Work.Verdict use settled, passing
+from Rattle.talk.specs.Speech use typed
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, take, drop, set, get_or, replicate
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from Rattle.packing.types use Limits
+
+abbrev pub Port : Type 0
+Port = ℕ ⊎ Unit {0}
+
+abbrev pub Acts : Type 0
+Acts = List (Act Port)
+
+abbrev pub filled : Bytes → Bool
+filled [] = false
+filled (_ ∷ _) = true
+
+abbrev pub common : Bytes → Bytes → ℕ
+common (x ∷ xs) (y ∷ ys) = cond (eqb x y) (suc (common xs ys)) 0
+common _ _ = 0
+
+abbrev pub best_of : List Bytes → Bytes → ℕ → ℕ × ℕ → ℕ × ℕ
+best_of [] text i r = r
+best_of (s ∷ ss) text i r = best_of ss text (suc i) (cond (ltb r.1 (common s text)) (i, common s text) r)
+
+abbrev pub lesser : ℕ → ℕ → ℕ
+lesser a b = cond (leb a b) a b
+
+abbrev pub no_used : ℕ → List Bool
+no_used n = replicate n false
+
+abbrev pub find_free : List Bool → ℕ → ℕ → Option ℕ
+find_free used i zero = none
+find_free used i (suc k) = cond (get_or used i true) (find_free used (suc i) k) (some i)
+
+abbrev pub or_else : {A : Type 0} → Option A → Option A → Option A
+or_else (some x) _ = some x
+or_else none y = y
+
+abbrev pub free_slot : List Bool → ℕ → Option ℕ
+free_slot used turn = or_else (find_free used turn (length used - turn)) (find_free used 0 turn)
+
+abbrev pub next_turn_of : ℕ → ℕ → ℕ
+next_turn_of n slot = cond (ltb (suc slot) n) (suc slot) 0
+
+abbrev pub pick_slot : List Bytes → List Bool → ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+pick_slot slots used turn source shared =
+    cond (not (get_or used source true) && eqb shared (length (text_in slots source)))
+      (some (source, turn))
+      (elim (free_slot used turn) [
+        | none ↦ none
+        | some slot ↦ some (slot, next_turn_of (length slots) slot) ])
+
+abbrev pub entry_words : Entry → Bytes
+entry_words e = e.slot ∷ (e.source ∷ (e.keep ∷ (length e.rest ∷ (e.draw ∷ (suc e.draw ∷ e.rest)))))
+
+abbrev pub apply_slots : List Bytes → List Leg → List Bytes
+apply_slots slots [] = slots
+apply_slots slots (l ∷ ls) = apply_slots (set slots l.slot l.question.text) ls
+
+abbrev pub sensible : (limits : Limits) → Bytes → ℕ → Bool
+sensible limits raw n = filled raw && (typed limits.vocabulary raw && (ltb 0 n && leb (length raw + n) limits.context))
+
+abbrev pub said_by : Verdict → Option Bytes
+said_by (settled r) = r
+said_by passing = none
+
+abbrev pub passes : Verdict → Bool
+passes (settled _) = false
+passes passing = true
+
+abbrev pub tokens_in : Option Bytes → Bytes
+tokens_in none = []
+tokens_in (some ys) = ys
+
+abbrev pub held_now : Bytes → ℕ → Option Bytes → Bytes
+held_now text draw none = []
+held_now text draw (some ys) = text ++ take draw ys
+
+abbrev pub voices_from : (limits : Limits) → Bool → Bool → Bytes → List Leg → List Verdict
+voices_from limits short bad payload [] = []
+voices_from limits short bad payload (l ∷ ls) =
+    let w = suc l.draw in
+    cond short (passing ∷ voices_from limits short bad payload ls)
+      (cond bad (settled none ∷ voices_from limits short bad payload ls)
+        (judge limits w (take w payload) ∷ voices_from limits short bad (drop w payload) ls))
+
+abbrev pub voices_words : (limits : Limits) → Bytes → List Leg → List Verdict
+voices_words limits (_ ∷ (status ∷ payload)) air = voices_from limits false (not (eqb status 0)) payload air
+voices_words limits _ air = voices_from limits true false [] air
+
+abbrev pub voices : (limits : Limits) → Bytes → List Leg → List Verdict
+voices limits m air = voices_words limits (unpack_four m) air
+
+abbrev pub update_slots : List Bytes → List Leg → List Verdict → List Bytes
+update_slots slots (l ∷ ls) (v ∷ vs) = update_slots (set slots l.slot (held_now (text_in slots l.slot) l.draw (said_by v))) ls vs
+update_slots slots _ _ = slots
+
+abbrev pub leg_tell : Leg → Verdict → Acts
+leg_tell l v = cond (l.wanted && not (passes v)) [ say (inr tt) (pack (l.question.owner ∷ tokens_in (said_by v))) ] []
+
+abbrev pub batch_tells : List Leg → List Verdict → Acts
+batch_tells (l ∷ ls) (v ∷ vs) = leg_tell l v ++ batch_tells ls vs
+batch_tells _ _ = []
+
+abbrev pub onward_q : Question → Option Bytes → List Question
+onward_q q none = []
+onward_q q (some ys) = cond (leb q.left (length ys)) [] [ record { owner = q.owner; text = q.text ++ ys; left = q.left - length ys } ]
+
+abbrev pub leg_advance : Leg → Verdict → List Question
+leg_advance l passing = cond l.wanted [ l.question ] []
+leg_advance l (settled r) = cond l.wanted (onward_q l.question r) []
+
+abbrev pub batch_advance : List Leg → List Verdict → List Question
+batch_advance (l ∷ ls) (v ∷ vs) = leg_advance l v ++ batch_advance ls vs
+batch_advance _ _ = []
+
+abbrev pub release_air : ℕ → List Leg → List Leg
+release_air i [] = []
+release_air i (l ∷ ls) = record { slot = l.slot; draw = l.draw; wanted = l.wanted && not (eqb l.question.owner i); question = l.question } ∷ release_air i ls
+
+abbrev pub without : ℕ → List Question → List Question
+without i [] = []
+without i (q ∷ qs) = cond (eqb q.owner i) (without i qs) (q ∷ without i qs)
+
+abbrev pub release : ℕ → Hands → Hands
+release i s = record s { air = release_air i s.air; waiting = without i s.waiting }
+
+abbrev pub queued : Hands → Question → Hands
+queued s q = record s { waiting = s.waiting ++ [ q ] }
+
+abbrev pub active_of : List Leg → List Question
+active_of [] = []
+active_of (l ∷ ls) = cond l.wanted (l.question ∷ active_of ls) (active_of ls)
+
+abbrev pub queue_of : Hands → List Question
+queue_of s = active_of s.air ++ s.waiting
+
+abbrev pub lost : Hands → Hands × Acts
+lost s = (record { slots = s.slots; turn = s.turn; air = []; waiting = []; gone = true }, [ finish (inr tt) ])
+
+abbrev pub empty_hands : ℕ → Hands
+empty_hands n = record { slots = replicate n []; turn = 0; air = []; waiting = []; gone = false }
+
+abbrev pub Batch_acc : Type 0
+Batch_acc = List Entry × List Leg × List Question × ℕ
+
+abbrev pub pick_step : List Bytes → ℕ → List Bool → ℕ → ℕ → ℕ → Bool → List Question → Batch_acc
+pick_step slots most used turn wlen alen stopped [] = ([], [], [], turn)
+pick_step slots most used turn wlen alen true (q ∷ qs) =
+    let r = pick_step slots most used turn wlen alen true qs in (r.0, r.1, q ∷ r.2, r.3)
+pick_step slots most used turn wlen alen false (q ∷ qs) =
+    let b = best_of slots q.text 0 (0, 0) in
+    let keep = lesser b.1 (length q.text - 1) in
+    let rest = drop keep q.text in
+    let draw = lesser most (q.left - 1) in
+    let ew = 6 + (length q.text - keep) in
+    let ea = suc draw in
+    let fits = eqb wlen 0 || (leb (wlen + ew) 1048576 && leb (alen + ea) 1048576) in
+    elim (cond fits (pick_slot slots used turn b.0 b.1) none) [
+      | none ↦ (let r = pick_step slots most used turn wlen alen true qs in (r.0, r.1, q ∷ r.2, r.3))
+      | some p ↦
+          let e : Entry = record { slot = p.0; source = b.0; keep = keep; draw = draw; rest = rest } in
+          let l : Leg = record { slot = p.0; draw = draw; wanted = true; question = q } in
+          let r = pick_step slots most (set used p.0 true) p.1 (wlen + ew) (alen + ea) false qs in
+          (e ∷ r.0, l ∷ r.1, r.2, r.3) ]
+
+abbrev pub pick_batch : (limits : Limits) → List Bytes → ℕ → ℕ → List Question → Batch_acc
+pick_batch limits slots most turn qs = pick_step slots most (no_used (length slots)) turn 0 0 false qs
+
+mod _ (limits : Limits) (most : ℕ) where
+  abbrev pub started : List Question → Hands → Hands × Acts
+  started [] s = (s, [])
+  started (q ∷ qs) s =
+      let r = pick_batch limits s.slots most s.turn (q ∷ qs) in
+      let next : Hands = record { slots = apply_slots s.slots r.1; turn = r.3; air = r.1; waiting = r.2; gone = s.gone } in
+      (next, cond (eqb (length r.1) 0) [] [ say (inl 0) (wire 0 0 r.0) ])
+
+  abbrev pub start : Hands → Hands × Acts
+  start s = started s.waiting s
+
+  abbrev pub unless_busy : List Leg → Hands → Hands × Acts
+  unless_busy [] s = start s
+  unless_busy (_ ∷ _) s = (s, [])
+
+  abbrev pub ask : ℕ → ℕ → Bytes → Hands → Hands × Acts
+  ask i n raw s = cond (not s.gone && sensible limits raw n) (unless_busy s.air (queued s (record { owner = i; text = raw; left = n }))) (s, [])
+
+  abbrev pub take_letter : Bytes → Hands → Hands × Acts
+  take_letter [] s = (s, [])
+  take_letter (i ∷ []) s = (release i s, [])
+  take_letter (i ∷ (n ∷ raw)) s = ask i n raw s
+
+  abbrev pub landed : List Leg → List Verdict → Hands → Hands
+  landed air vs s = record {
+      slots = update_slots s.slots air vs; turn = s.turn; air = [];
+      waiting = batch_advance air vs ++ s.waiting; gone = s.gone }
+
+  abbrev pub land : List Leg → List Verdict → Hands → Hands × Acts
+  land [] vs s = (s, [])
+  land (l ∷ ls) vs s = let z = start (landed (l ∷ ls) vs s) in (z.0, batch_tells (l ∷ ls) vs ++ z.1)
+
+  abbrev pub handle : Hands → Event Port → Hands × Acts
+  handle s (heard (inr _) m) = take_letter (unpack m) s
+  handle s (heard (inl zero) m) = land s.air (voices limits m s.air) s
+  handle s (ended (inl zero)) = lost s
+  handle s _ = (s, [])
+
+  abbrev pub hands : ℕ → Component Port
+  hands n = record { State = Hands; first = empty_hands n; step = handle }
