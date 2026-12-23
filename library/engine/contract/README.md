@@ -70,7 +70,7 @@ A question from front to back is a number, a budget and the text, as today. If i
 
 ## Naming an answer still to come
 
-A call must be legal whatever the answer it names turns out to be. Models are quantified without a bound on `next`, so no back can name such an answer for every model. [`Always_backs_within`](specs/Within.antt) adds the premise that a model of a ground that has a port with `later` answers below the vocabulary. Without such a port the premise is empty. Every back for `Always_backs` is one for this statement (`backs_within`), and `halves_within` joins it with any front of `Always_fronts`.
+A call must be legal whatever the answer it names turns out to be. Models are quantified without a bound on `next`, so no back can name such an answer for every model. [`Always_backs_within`](specs/Within.antt) adds the premise that a model of a ground that has a port with `later` answers below the vocabulary. Without such a port the premise is empty. [`Always_converses`](../conversing/README.md) takes the same premise, so an engine for it may name answers to come. `Always_serves`, `Always_right` and `Always_welcomes` don't, so theirs may not. Every back for `Always_backs` is one for this statement (`backs_within`), and `halves_within` joins it with any front of `Always_fronts`.
 
 The premise is a promise of the callable that offers `later`. Nobody else can keep it: the model computes with the answer before anyone has read it.
 
