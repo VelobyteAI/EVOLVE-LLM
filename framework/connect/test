@@ -37,8 +37,11 @@ ask() {
 start first
 worker=$(pgrep -P "${servers[0]}")
 used() { awk '{print $14 + $15}' "/proc/$worker/stat"; }
+exec {early}<> "/dev/tcp/127.0.0.1/$port"
+body='{"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1}'
+printf 'POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %s\r\n\r\n{' "${#body}" >&"$early"
 silent=()
-for _ in $(seq 512); do
+for _ in $(seq 511); do
     exec {client}<> "/dev/tcp/127.0.0.1/$port"
     silent+=("$client")
 done
@@ -48,10 +51,16 @@ sleep 2
 spent=$(($(used) - before))
 ((spent < 2 * $(getconf CLK_TCK) / 4)) || wrong "a full house keeps the worker busy: $spent ticks in two seconds"
 echo 'ok   a full house leaves the worker at rest'
-exec {silent[0]}>&-
-[[ $(ask short 1) == 200 ]] || wrong 'a new client is not served once a place is free'
-echo 'ok   a new client is served once a place is free'
-for client in "${silent[@]:1}"; do exec {client}>&-; done
+for _ in 1 2 3; do [[ $(ask short 1) == 200 ]] || wrong 'a new client is not served in a house full of silent ones'; done
+echo 'ok   a new client is served in a house full of silent ones'
+if timeout 1 cat <&"${silent[510]}" > /dev/null; then wrong 'the last of the silent clients had to go'; fi
+timeout 1 cat <&"${silent[0]}" > /dev/null || wrong 'the first of the silent clients did not have to go'
+echo 'ok   the one who has been silent longest gives way'
+printf '%s' "${body:1}" >&"$early"
+timeout 10 cat <&"$early" | grep -q '^HTTP/1.1 200' || wrong 'a client who had begun to ask was let go'
+echo 'ok   a client who has begun to ask stays'
+exec {early}>&-
+for client in "${silent[@]}"; do exec {client}>&-; done
 asked=()
 for i in 1 2 3; do
     ask "long$i" "$tokens" > "$work/code$i" &
