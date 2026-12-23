@@ -1,0 +1,105 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, clip, ordered, turn};
+use question_notes::rank_of;
+use routing::{Question, Router, Side};
+
+#[derive(Drop)]
+struct RankRouter {
+    usual: u64,
+    fast_lanes: u64,
+    tier_penalty: u64,
+    util_weight: u64,
+    fail_weight: u64,
+}
+
+#[total]
+fn miss_cost(question: &Question, side: &Side) -> u64
+    ensures { result ≡ specs.miss_cost question.now side.now }
+    ensures small { result ≤ 17179869184 }
+{
+    let size = clip(question.text.len() as u64) as u64;
+    let hit = clip(side.cached) as u64;
+    let miss = if size <= hit { 0 } else { size - hit };
+    let rem = clip(side.remembered) as u64;
+    let l2_hit = if rem < miss { rem } else { miss };
+    (miss - l2_hit) * 4 + l2_hit
+}
+
+#[total]
+fn util_pct(side: &Side) -> u64
+    ensures { result ≡ specs.util_pct side.now }
+    ensures small { result ≤ 858993459200 }
+{
+    let seats = clip(side.seats) as u64;
+    let cap = if seats == 0 { 1 } else { seats };
+    let load = (clip(side.running) as u64) + (clip(side.waiting) as u64);
+    (load * 100) / cap
+}
+
+#[total]
+fn queue_cost(side: &Side) -> u64
+    ensures { result ≡ specs.queue_cost side.now }
+    ensures small { result ≤ 8589934592 }
+{
+    let seats = clip(side.seats) as u64;
+    let cap = if seats == 0 { 1 } else { seats };
+    ((clip(side.queued) as u64) + (clip(side.owed) as u64)) / cap
+}
+
+#[total]
+fn health_cost(fail_weight: u64, side: &Side) -> u64
+    requires { fail_weight ≤ 1024 }
+    ensures { result ≡ specs.health_cost fail_weight side.now }
+    ensures small { result ≤ 102400 }
+{
+    let told = clip(side.told) as u64;
+    if told == 0 { return 0; }
+    let failed = clip(side.failed) as u64;
+    let capped = if failed < told { failed } else { told };
+    let rate = (capped * 100) / told;
+    let pct = if rate <= 100 { rate } else { 100 };
+    pct * fail_weight
+}
+
+#[total]
+fn score(usual: u64, lanes: u64, pen: u64, uw: u64, fw: u64, question: &Question, place: usize, side: &Side) -> u64
+    requires { (pen ≤ 65536) × (uw ≤ 64) × (fw ≤ 1024) }
+    ensures { result ≡ specs.score usual lanes pen uw fw question.now place side.now }
+{
+    let high = usual < rank_of(usual, &question.notes);
+    let mc = miss_cost(question, side);
+    let uc = util_pct(side) * uw;
+    let qc = queue_cost(side);
+    let hc = health_cost(fw, side);
+    if high {
+        mc + uc * 2 + qc * 4 + hc * 2
+    } else {
+        let lane_pen = if (place as u64) < lanes { pen } else { 0 };
+        mc + uc + qc + hc + lane_pen
+    }
+}
+
+impl Order for RankRouter {
+    ghost meaning = { λ it. specs.rank_order it.usual it.fast_lanes it.tier_penalty it.util_weight it.fail_weight };
+
+    #[total]
+    fn rank(&self, question: &Question, place: usize, side: &Side) -> Option<Rank> {
+        let pen = if self.tier_penalty <= 65536 { self.tier_penalty } else { 65536 };
+        let uw = if self.util_weight <= 64 { self.util_weight } else { 64 };
+        let fw = if self.fail_weight <= 1024 { self.fail_weight } else { 1024 };
+        Some(Rank { first: score(self.usual, self.fast_lanes, pen, uw, fw, question, place, side), second: util_pct(side), third: turn(side) })
+    }
+}
+
+#[total]
+pub fn rank_router_open<level l>(usual: u64, lanes: u64, pen: u64, uw: u64, fw: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usual usual × specs.FastLanes lanes × specs.TierPenalty pen × specs.UtilWeight uw × specs.FailWeight fw }
+    ensures { result-Router.meaning result ≡ specs.rank_router usual lanes pen uw fw }
+{
+    ordered(RankRouter { usual, fast_lanes: lanes, tier_penalty: pen, util_weight: uw, fail_weight: fw })
+}

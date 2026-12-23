@@ -1,0 +1,253 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use awaited::{Waiting, arrived, served_all};
+use coalesced::common;
+use contract::Ground;
+use scoring::{Score, Stored};
+use serving::Handle;
+use shelved::{Best, Job, Line, Part, Place, Plan, Seen, Shelf, best, coming, leaving, lowest, moved, offered, parts, reach, since, texts, tick, touch, write};
+use watching::Watcher;
+
+#[total]
+fn word(n: usize) -> u32
+    ensures { result ≡ specs.word n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn queries(words: &[u32]) -> &[u32]
+    ensures { result.now ≡ specs.drop 3 words.now }
+{
+    if words.len() < 3 { &words[words.len()..] } else { &words[3..] }
+}
+
+#[total]
+fn gains(part: &Part, text: &[u32], share: usize) -> bool
+    ensures { result ≡ specs.gains part.now text.now share }
+{
+    let most = reach(part, text.len()).1;
+    if share < most { part.keep < share } else { part.keep < most }
+}
+
+#[total]
+fn wanted_by(text: &[u32], waiting: &[Waiting]) -> usize
+    ensures { result ≡ specs.wanted_by text.now waiting.now 0 }
+{
+    let mut most: usize = 0;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        let share = common(text, &rest[0].text);
+        if most < share { most = share; }
+        rest = &rest[1..];
+    }
+    most
+}
+
+#[total]
+fn seen_by(waiting: &[Waiting], shelf: &Shelf) -> Vec<Stored>
+    ensures { result ≡ specs.seen_by waiting.now shelf.now.clock shelf.now.places }
+{
+    let mut out = Vec::new();
+    let mut rest = &shelf.places[..];
+    while !rest.is_empty() {
+        out.push(Stored { length: rest[0].text.len(), idle: since(shelf.clock, rest[0].last), age: since(shelf.clock, rest[0].made), uses: rest[0].uses, wanted: wanted_by(&rest[0].text, waiting) });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn find_empty(places: &[Place]) -> Option<usize>
+    ensures { result ≡ specs.find_empty places.now 0 }
+{
+    let mut i: usize = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        if rest[0].text.is_empty() { return Some(i); }
+        i += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn clear_at(shelf: &mut Shelf, index: usize)
+    ensures { shelf.new ≡ specs.cleared shelf.old index }
+{
+    if index < shelf.places.len() {
+        let place = &mut shelf.places[index];
+        place.text = Vec::new();
+        place.last = 0;
+        place.made = 0;
+        place.uses = 0;
+    }
+}
+
+#[total]
+fn should_reclaim(waiting: &[Waiting], shelf: &Shelf, found: &Best, slack: usize) -> bool
+    ensures { result ≡ specs.should_reclaim waiting.now shelf.now found.now slack }
+{
+    if found.index < shelf.places.len() {
+        let p = &shelf.places[found.index];
+        let tail = less(p.text.len(), found.share);
+        let demand = wanted_by(&p.text, waiting);
+        tail <= slack && demand <= slack
+    } else {
+        false
+    }
+}
+
+#[total]
+fn finds_exclusive(waiting: &[Waiting], shelf: &mut Shelf, store: u32, slack: usize, asked: &[Part], news: &[Vec<u32>], out: &mut Vec<u32>)
+    ensures { (shelf.new, out.new) ≡ specs.finds_exclusive waiting.now store slack 0 asked.now news.now shelf.old out.old }
+{
+    let mut i: usize = 0;
+    let mut rest = asked;
+    let mut to = news;
+    while !rest.is_empty() {
+        if to.is_empty() { return; }
+        let found = best(&shelf.places, &to[0]);
+        if gains(&rest[0], &to[0], found.share) {
+            out.push(2);
+            out.push(word(i));
+            out.push(store);
+            out.push(word(found.index));
+            if should_reclaim(waiting, shelf, &found, slack) {
+                clear_at(shelf, found.index);
+            } else {
+                touch(shelf, found.index);
+            }
+        }
+        i += 1;
+        rest = &rest[1..];
+        to = &to[1..];
+    }
+}
+
+#[total]
+fn pick<level l, W: Score<l, Stored>>(waiting: &[Waiting], worth: &mut W, shelf: &Shelf, room: usize, found: &Best) -> usize
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, result) ≡ specs.picked waiting.now (W-Score.meaning worth.old) shelf.now room found.now }
+{
+    if found.whole { return found.index; }
+    if let Some(empty) = find_empty(&shelf.places) { return empty; }
+    if shelf.places.len() < room { return shelf.places.len(); }
+    lowest(&worth.score(&seen_by(waiting, shelf)))
+}
+
+#[total]
+fn put<level l, W: Score<l, Stored>, P: Plan<l>>(waiting: &[Waiting], plan: &P, worth: &mut W, shelf: &mut Shelf, store: u32, room: usize, job: Job, out: &mut Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (shelf.new, out.new)) ≡ specs.put waiting.now (P-Plan.meaning plan.now) store room (W-Score.meaning worth.old) (shelf.old, out.old) job }
+{
+    let Job { leaving, head, text } = job;
+    let found = best(&shelf.places, &text);
+    if room == 0 { return; }
+    if !plan.wants(&Seen { leaving, length: text.len(), known: found.share }) { return; }
+    let index = pick(waiting, worth, shelf, room, &found);
+    out.extend_from_slice(&head);
+    out.push(store);
+    out.push(word(index));
+    write(shelf, index, found.whole, text);
+}
+
+#[total]
+fn put_all<level l, W: Score<l, Stored>, P: Plan<l>>(waiting: &[Waiting], plan: &P, worth: &mut W, shelf: &mut Shelf, store: u32, room: usize, jobs: Vec<Job>, out: &mut Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (shelf.new, out.new)) ≡ specs.put_all waiting.now (P-Plan.meaning plan.now) store room (W-Score.meaning worth.old) (shelf.old, out.old) jobs }
+{
+    for job in jobs {
+        put(waiting, plan, worth, shelf, store, room, job, out);
+    }
+}
+
+#[derive(Drop)]
+struct AwaitedExclusive<P, W> {
+    ground: Ground,
+    plan: P,
+    worth: W,
+    store: u32,
+    room: usize,
+    slack: usize,
+    lines: Vec<Line>,
+    shelf: Shelf,
+    waiting: Vec<Waiting>,
+}
+
+impl<level l, P: Plan<l>, W: Score<l, Stored>> Watcher<l> for AwaitedExclusive<P, W>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.keeping it.ground (P-Plan.meaning it.plan) it.store it.room it.slack (W-Score.meaning it.worth) (it.lines, (it.shelf, it.waiting)) };
+
+    #[total]
+    fn waits(&mut self, letter: &[u64]) {
+        let waiting = std::mem::take(&mut self.waiting);
+        self.waiting = arrived(waiting, letter);
+    }
+
+    #[total]
+    fn hears(&mut self, port: Handle, words: &[u32]) {}
+
+    #[total]
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32> {
+        let mut out = Vec::new();
+        let asked = parts(queries(words));
+        let news = texts(&self.lines, port, &asked);
+        if !offered(&self.ground, port, self.store) {
+            let waiting = std::mem::take(&mut self.waiting);
+            self.waiting = served_all(&asked, &news, waiting);
+            let lines = std::mem::take(&mut self.lines);
+            self.lines = moved(lines, port, &asked, news);
+            return out;
+        }
+        self.shelf.clock = tick(self.shelf.clock);
+        let going = leaving(&self.lines, port, &asked, &news);
+        put_all(&self.waiting, &self.plan, &mut self.worth, &mut self.shelf, self.store, self.room, going, &mut out);
+        let waiting = std::mem::take(&mut self.waiting);
+        self.waiting = served_all(&asked, &news, waiting);
+        finds_exclusive(&self.waiting, &mut self.shelf, self.store, self.slack, &asked, &news, &mut out);
+        let fresh = coming(&asked, &news);
+        put_all(&self.waiting, &self.plan, &mut self.worth, &mut self.shelf, self.store, self.room, fresh, &mut out);
+        let lines = std::mem::take(&mut self.lines);
+        self.lines = moved(lines, port, &asked, news);
+        out
+    }
+}
+
+#[total]
+pub fn awaited_exclusive_open<level l, P: Plan<l> + Drop<l>, W: Score<l, Stored> + Drop<l>>(ground: Ground, plan: P, worth: W, slack: u64) -> impl Watcher<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Slack slack }
+    ensures { result-Watcher.meaning result ≡ specs.awaited_exclusive ground (P-Plan.meaning plan) (W-Score.meaning worth) slack }
+{
+    let (store, room) = if ground.first.stores.is_empty() { (0, 0) } else { (ground.first.stores[0].name, ground.first.stores[0].places as usize) };
+    AwaitedExclusive {
+        ground,
+        plan,
+        worth,
+        store,
+        room,
+        slack: slack as usize,
+        lines: Vec::new(),
+        shelf: Shelf { places: Vec::new(), clock: 0 },
+        waiting: Vec::new(),
+    }
+}
