@@ -27,7 +27,7 @@ git submodule update --init evolve
 export RATTLE_SDK=/path/to/toolchain EVOLVE_HOME=/path/to/keep/proofs RUN_RESULTS_DIR=$(mktemp -d)
 framework/first/build format NAME
 framework/first/build admit NAME
-framework/first/build ask --budget 512 -p "$PWD/framework/first/problem" candidates 3
+framework/first/build ask -p "$PWD/framework/first/problem" candidates 3
 ```
 
 `format` prints the form that `package.evolve` has to have. `admit` proves the package. `candidates` has to list an engine with the new part as a complete log. To run that engine, copy its log to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
@@ -42,7 +42,7 @@ The replies have to have the same digest as those of the present selection.
 
 ## Authority
 
-EVOLVE merges a pull request by itself if it only adds new packages to `library/engine`, every one of them is proved, [the engine's problem](framework/first/problem) gains a candidate, every new package is needed for one, and no candidate is lost. [EVOLVE says](evolve/docs/admission.md#use-it-in-another-repository) how it decides. For an author without write access, someone who has it must start the workflow.
+EVOLVE merges a pull request by itself if it only adds new packages to `library/engine` and every one of them is proved. An exact copy of a package under another name is left for a person. Whether an engine can use the package yet is a remark in the comment and no condition, so shared machinery and small contracts merge as well. Speed and usefulness aren't judged: the library is there to offer options. [EVOLVE says](evolve/docs/admission.md#use-it-in-another-repository) how it decides. For an author without write access, someone who has it must start the workflow.
 
 Everything else requires human review: an edit to an existing package, the contract, the submodule, `evolve.host`, the workflow, the build tools, the callables and any other file. A merge adds to the library and selects nothing. It conveys no deployment permission. The framework, caller law, existing library meanings, pins, foreign assumptions, review policy, build logic and verification environment are protected. Do not evaluate untrusted submissions with the research compiler on a shared host.
 
