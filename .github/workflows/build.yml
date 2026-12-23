@@ -11,7 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SELECTION: framework/first/welcoming-log
+  PROBLEM: conversing
+  SELECTION: framework/first/conversing-log
   SERVE_CONFIG: configs/qwen3-cpu-metered.json
 
 jobs:
@@ -62,7 +63,19 @@ jobs:
             ${{ runner.temp }}/worker
             !${{ runner.temp }}/worker/engine
           retention-days: 7
-      - name: Start the worker with one menu of settings after the other
-        run: framework/menu/test "$RUNNER_TEMP/worker" "$SERVE_CONFIG"
-      - name: Stop the worker amid long replies
-        run: framework/connect/test "$RUNNER_TEMP/worker" "$SERVE_CONFIG"
+      - name: The prompt for several text parts, by vLLM's renderer and by our worker
+        run: |
+          callables/build build/callables
+          export HF_HOME="$RUNNER_TEMP/hub" UV_CACHE_DIR="$RUNNER_TEMP/uv-cache"
+          uv venv -q --python 3.12 "$RUNNER_TEMP/vllm" && uv pip install -q --python "$RUNNER_TEMP/vllm/bin/python" vllm==0.34.0
+          "$RUNNER_TEMP/vllm/bin/python" -c 'import importlib.metadata as m; print({n: m.version(n) for n in ("vllm", "transformers", "tokenizers", "jinja2")})'
+          PATH="$RUNNER_TEMP/vllm/bin:$PATH" "$RUNNER_TEMP/vllm/bin/vllm" launch render Qwen/Qwen3-0.6B --revision c1899de289a04d12100db370d81485cdf75e47ca --port 18391 > "$RUNNER_TEMP/render.log" 2>&1 &
+          server=$!
+          for _ in $(seq 180); do curl -sf -o /dev/null http://127.0.0.1:18391/health && break; kill -0 $server 2> /dev/null || break; sleep 1; done
+          grep -iE "content format|version" "$RUNNER_TEMP/render.log" || true
+          place=$(jq -r .assets "$SERVE_CONFIG"); place=${place/#\~/$HOME}
+          "$RUNNER_TEMP/vllm/bin/python" trial/parts.py "$RUNNER_TEMP/worker" "$place/tokenizer.json" 18391 || bad=1
+          grep -iE "content format" "$RUNNER_TEMP/render.log" || true
+          tail -n 25 "$RUNNER_TEMP/render.log" | cut -c1-300
+          kill $server || true
+          exit ${bad:-0}
