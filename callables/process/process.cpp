@@ -18,7 +18,7 @@ extern char **environ;
 
 namespace {
 constexpr int patience = 10000;
-constexpr size_t header = 6;
+constexpr size_t header = 6, most_offers = 1024;
 
 struct Reader {
     const char *at;
@@ -184,9 +184,11 @@ struct Child {
 
     bool receive(uint32_t *out, size_t words, uint32_t &status) {
         uint32_t head[2];
-        if (!move(false, head, sizeof head) || head[1] != (head[0] ? 0 : words)) return false;
+        if (!move(false, head, sizeof head) || (head[0] ? head[1] != 0 : head[1] < words)) return false;
         status = head[0];
-        return status || move(false, out, words * sizeof *out);
+        if (status) return true;
+        std::vector<uint32_t> report(head[1] - words);
+        return move(false, out, words * sizeof *out) && move(false, report.data(), report.size() * sizeof *out);
     }
 
     void stop(int grace) {
@@ -212,6 +214,7 @@ struct Asked {
 
 Child child;
 uint32_t vocabulary, later;
+std::vector<uint32_t> extras;
 channel flight{-1, -1, 1, {}, {}};
 std::deque<Asked> asked;
 
@@ -222,9 +225,11 @@ bool ranged(const uint32_t *next, size_t count) {
 }
 
 bool offered(uint32_t *offers) {
-    uint32_t head[2], words[3] = {};
-    if (!child.move(false, head, sizeof head) || head[0] || head[1] < 2 || head[1] > 3) return false;
-    if (!child.move(false, words, head[1] * sizeof *words)) return false;
+    uint32_t head[2];
+    if (!child.move(false, head, sizeof head) || head[0] || head[1] < 2 || head[1] > most_offers) return false;
+    std::vector<uint32_t> words(std::max<size_t>(head[1], 3));
+    if (!child.move(false, words.data(), head[1] * sizeof(uint32_t))) return false;
+    if (words.size() > 4) extras.assign(words.begin() + 3, words.end());
     offers[0] = words[0];
     offers[1] = words[1];
     later = words[2];
@@ -233,7 +238,7 @@ bool offered(uint32_t *offers) {
 
 bool sound(const uint32_t *batch, size_t words, size_t wanted) {
     size_t place = 0, total = 0;
-    while (place < words) {
+    while (place < words && batch[place] != UINT32_MAX) {
         if (words - place < header) return false;
         size_t count = batch[place + 3];
         if (!count || count > words - place - header) return false;
@@ -253,6 +258,7 @@ extern "C" uint32_t callable_open(const uint8_t *config, size_t bytes, const uin
     uint32_t head[4] = {limits[0], limits[1], limits[2], static_cast<uint32_t>(bytes)};
     std::string body(text, bytes);
     vocabulary = limits[2];
+    extras = {limits[0], 0};
     if (child.start(command) && child.move(true, head, sizeof head) && child.move(true, body.data(), bytes) &&
         offered(offers)) return 0;
     child.stop(0);
@@ -270,6 +276,12 @@ extern "C" uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t w
     if (good && (status || ranged(next, wanted))) return status;
     child.stop(0);
     return 1;
+}
+
+extern "C" uint32_t callable_extras(uint32_t *words, size_t room) {
+    if (extras.size() > room) return 0;
+    std::copy(extras.begin(), extras.end(), words);
+    return static_cast<uint32_t>(extras.size());
 }
 
 extern "C" int callable_begin(uint32_t *names) {
@@ -303,15 +315,17 @@ extern "C" uint32_t callable_collect(uint32_t *ticket, uint32_t *count, uint32_t
     if (!channel_has(&flight, 2)) return flight.closed ? broken() : 0;
     uint32_t head[2];
     channel_peek(&flight, head, 2);
-    if (asked.empty() || asked.front().wanted > room || head[1] != (head[0] ? 0 : asked.front().wanted)) return broken();
+    if (asked.empty() || std::max(asked.front().wanted, head[1]) > room) return broken();
+    uint32_t wanted = asked.front().wanted;
+    if (head[0] ? head[1] != 0 : head[1] < wanted) return broken();
     if (!channel_has(&flight, 2 + size_t{head[1]})) return flight.closed ? broken() : 0;
     *ticket = asked.front().ticket;
-    *count = asked.front().wanted;
+    *count = head[0] ? wanted : head[1];
     asked.pop_front();
     channel_take(&flight, head, 2);
     if (head[0]) std::fill_n(next, *count, CALLABLE_FAILED);
     else channel_take(&flight, next, *count);
-    return ranged(next, *count) ? CALLABLE_ANSWER : broken();
+    return ranged(next, wanted) ? CALLABLE_ANSWER : broken();
 }
 
 extern "C" uint32_t callable_close() {
