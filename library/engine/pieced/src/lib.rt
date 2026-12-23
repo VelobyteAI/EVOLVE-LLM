@@ -1,0 +1,145 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesce_skip::{SkipHands, Track, apply_slots_flight, land_flight, release_skip};
+use coalesced::{Port, Question, sensible};
+use component::{Act, Component, Either, Event};
+use packing::{Limits, pack_four, unpack, unpack_four};
+use serving::Room;
+
+pub trait Picker<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Picker };
+
+    fn pick(&mut self, limits: &Limits, slots: &[Vec<u32>], waiting: Vec<Question>) -> (Vec<u32>, usize, Vec<Track>)
+        requires { (0 < length slots.now) × (length slots.now ≤ specs.widest) × specs.All_fit limits.now waiting }
+        ensures state { meaning self.new ≡ specs.advance (meaning self.old) slots.now waiting }
+        ensures answer {
+            let r = specs.answer (meaning self.old) slots.now waiting in
+            (result.0 ≡ specs.words_of r.0) × (result.1 ≡ specs.answers_wanted r.0) × (result.2 ≡ r.1)
+        }
+        ensures sound { specs.Air_slots slots.now (specs.air_of result.2) × specs.All_fit_flight limits.now result.2 × (result.1 < 4294967296) };
+}
+
+#[total]
+fn start<level l, P: Picker<l>>(limits: &Limits, h: &mut SkipHands, mind: &mut P) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.SkipSound limits.now h.old × (h.old.flight ≡ []) }
+    ensures { (h.new, result) ≡ specs.start_skip limits.now (specs.chosen_by (P-Picker.meaning mind.old)) h.old }
+    ensures thought { P-Picker.meaning mind.new ≡ specs.minded (P-Picker.meaning mind.old) (specs.case_from h.old.slots h.old.waiting) }
+    ensures sound { specs.SkipSound limits.now h.new }
+{
+    let mut acts = Vec::new();
+    if h.waiting.is_empty() { return acts; }
+    let waiting = std::mem::take(&mut h.waiting);
+    let (entries, answers_len, flight) = mind.pick(limits, &h.slots, waiting);
+    apply_slots_flight(&mut h.slots, &flight);
+    h.flight = flight;
+    if h.flight.is_empty() { return acts; }
+    let mut words = Vec::new();
+    words.push(0);
+    words.push(0);
+    words.push(answers_len as u32);
+    words.extend_from_slice(&entries);
+    acts.push(Act::Say(Either::Left(0), pack_four(&words)));
+    acts
+}
+
+#[total]
+fn take_letter<level l, P: Picker<l>>(limits: &Limits, h: &mut SkipHands, mind: &mut P, letter: &[u64]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.SkipSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.take_letter_skip limits.now (specs.chosen_by (P-Picker.meaning mind.old)) letter.now h.old }
+    ensures thought { P-Picker.meaning mind.new ≡ specs.minded (P-Picker.meaning mind.old) (specs.case_letter limits.now letter.now h.old) }
+    ensures sound { specs.SkipSound limits.now h.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release_skip(limits, h, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some(text) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text, left: letter[1] as usize });
+    if h.flight.is_empty() { start(limits, h, mind) } else { Vec::new() }
+}
+
+#[total]
+fn land<level l, P: Picker<l>>(limits: &Limits, h: &mut SkipHands, mind: &mut P, message: &[u8]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.SkipSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.land_skip limits.now (specs.chosen_by (P-Picker.meaning mind.old)) h.old.flight (specs.voices limits.now message.now (specs.air_of h.old.flight)) h.old }
+    ensures thought { P-Picker.meaning mind.new ≡ specs.minded (P-Picker.meaning mind.old) (specs.case_land h.old.flight (specs.voices limits.now message.now (specs.air_of h.old.flight)) h.old) }
+    ensures sound { specs.SkipSound limits.now h.new }
+{
+    if h.flight.is_empty() { return Vec::new(); }
+    let flight = std::mem::take(&mut h.flight);
+    let words = unpack_four(message);
+    let short_msg = words.len() < 2;
+    let bad_status = !short_msg && words[1] != 0;
+    let payload = if short_msg { &words[..0] } else { &words[2..] };
+    let (mut acts, mut continuing) = land_flight(limits, &mut h.slots, flight, payload, short_msg, bad_status);
+    continuing.append(&mut h.waiting);
+    h.waiting = continuing;
+    let mut next = start(limits, h, mind);
+    acts.append(&mut next);
+    acts
+}
+
+#[derive(Drop)]
+struct Pieced<P> {
+    limits: Limits,
+    hands: SkipHands,
+    mind: P,
+    ghost sound: { specs.SkipSound limits hands },
+}
+
+impl<level l, P: Picker<l>> Component<l, Port> for Pieced<P>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.hands_at it.limits it.hands (P-Picker.meaning it.mind) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &mut self.hands, &mut self.mind, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, &mut self.hands, &mut self.mind, &message),
+            Event::Ended(Either::Left(0)) => {
+                self.hands.flight = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+pub fn pieced_open<level l, P: Picker<l> + Drop<l>>(room: Room, picker: P) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usable room }
+    ensures { result-Component.meaning result ≡ specs.pieced room (P-Picker.meaning picker) }
+{
+    let Room { limits, seats, ..  } = room;
+    let mut slots = Vec::new();
+    while slots.len() < seats {
+        slots.push(Vec::new());
+    }
+    Pieced {
+        limits,
+        hands: SkipHands { slots, turn: 0, flight: Vec::new(), waiting: Vec::new(), gone: false },
+        mind: picker,
+    }
+}
