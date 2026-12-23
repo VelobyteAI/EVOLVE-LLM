@@ -39,6 +39,8 @@ The replies have to have the same digest as those of the present selection.
 
 With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and realizes the present selection. It merges nothing.
 
+Give every argument of a part a premise that names its values, even one that asks nothing of them, as `Guesses` does for guessers. Without it EVOLVE's search can't choose a value for that argument, and it finds no engine that needs the part.
+
 ### Show that a new statement can be met
 
 A proof says: if the premises hold, the promise holds. If a premise can never hold, the proof is accepted all the same, and it promises nothing. No check finds that.
