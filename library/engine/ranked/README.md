@@ -24,6 +24,12 @@ The same holds for `ranking`, which gives these rules as an adviser.
 
 Cutting doesn't help a long prompt that isn't in the call at all. With `shortest_prefill`, and more open questions than sequences, every shorter question goes first. So a long prompt waits until it is the oldest question, and if it had begun while a sequence was free, it may lose what was computed.
 
+## Questions that begin alike
+
+If two questions begin with the same tokens, it's enough to compute them once. So a question sits out one call if one that is already in the call begins with the same `share` tokens, and fewer than `share` of its own are stored. In the next call it starts from what the other one has computed.
+
+A question that lacks at most one token never waits for that, since there is nothing to save. That holds for a reply that is being written, and also for a new question whose text is all stored but one token. If its twin is in the same call, both compute that one token, which does no harm.
+
 ## What to choose
 
 * **`take_turns`** if short questions arrive while long ones run. A new question gets its first text much sooner.
