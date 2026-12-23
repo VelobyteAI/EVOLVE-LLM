@@ -13,35 +13,35 @@ from vllm.v1.kv_cache_interface import is_full_attention_spec
 def choose(worker, output, updates, wants, vocabulary, launched):
     import torch
 
-    runner, finite, chosen = worker.model_runner, [], []
+    runner, chosen = worker.model_runner, []
     with torch.inference_mode():
-        if updates:
-            for name, start, tokens in updates:
-                index, end = runner.req_states.req_id_to_index[name], start + len(tokens)
-                runner.req_states.all_token_ids.stage_write(index, start, tokens)
-                runner.req_states.prefill_len.np[index] = end
-                runner.req_states.total_len.stage_write_elem(index, end)
-                runner.req_states.num_computed_tokens.stage_write_elem(index, start)
-            runner.req_states.apply_staged_writes()
+        for name, start, tokens in updates:
+            index, end = runner.req_states.req_id_to_index[name], start + len(tokens)
+            runner.req_states.all_token_ids.stage_write(index, start, tokens)
+            runner.req_states.prefill_len.np[index] = end
+            runner.req_states.total_len.stage_write_elem(index, end)
+            runner.req_states.num_computed_tokens.stage_write_elem(index, start)
+        updates and runner.req_states.apply_staged_writes()
         runner.execute_model(output, is_profile=launched)
         state, runner.execute_model_state = runner.execute_model_state, None
         batch = state.input_batch
         reads = [max(1, wants[name]) for name in batch.req_ids]
-        places, spec = batch.logits_indices, output.scheduled_spec_decode_tokens
-        if len(places) != sum(reads) or any(r > 1 and len(spec.get(n, ())) != r - 1 for n, r in zip(batch.req_ids, reads)):
-            ends = batch.query_start_loc_np[1:].tolist()
-            places = torch.cat([torch.arange(end - n, end) for end, n in zip(ends, reads)]).to(places.device)
-        for part in state.hidden_states[places].split(1024):
+        hidden = state.hidden_states[: output.total_num_scheduled_tokens]
+        if sum(reads) != output.total_num_scheduled_tokens:
+            places, spec = batch.logits_indices, output.scheduled_spec_decode_tokens
+            if len(places) != sum(reads) or any(r > 1 and len(spec.get(n, ())) != r - 1 for n, r in zip(batch.req_ids, reads)):
+                places = torch.cat([torch.arange(end - n, end) for end, n in zip(batch.query_start_loc_np[1:].tolist(), reads)]).to(places.device)
+            hidden = state.hidden_states[places]
+        for part in hidden.split(1024):
             logits = runner.model.compute_logits(part)
             if logits is None:
                 continue
             if logits.shape[-1] != vocabulary:
                 raise ValueError(f"the model has {logits.shape[-1]} tokens and the worker expects {vocabulary}")
             value, index = logits.max(-1)
-            finite += value.isfinite().tolist()
-            chosen += index.tolist()
+            chosen += torch.where(value.isfinite(), index, -1).tolist()
     spans = {name: slice(end - n, end) for name, n, end in zip(batch.req_ids, reads, accumulate(reads))}
-    return chosen and {name: chosen[span][: wants[name]] if all(finite[span]) else None for name, span in spans.items()}
+    return chosen and {name: None if -1 in chosen[span] else chosen[span][: wants[name]] for name, span in spans.items()}
 
 
 def open(config, limits, budget):
