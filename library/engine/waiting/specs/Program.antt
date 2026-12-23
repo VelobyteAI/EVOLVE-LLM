@@ -1,0 +1,148 @@
+from Rattle.component.specs use Component, advance, answer
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Event
+from Rattle.law.specs.Packed use unpack
+from Rattle.spread.specs.Acting use Port, plus
+from Rattle.spread.types use Ask
+from Rattle.waiting.specs.Carry use step_same
+from Rattle.waiting.specs.Ordering use Clock, Order, policy
+from Rattle.waiting.specs.Room use Room
+from Rattle.waiting.types use House, Waiting
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from native.List use length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+use Rattle.component.specs as component
+use Rattle.waiting.specs.Ordering as ordering
+use Rattle.waiting.specs.Room as room
+
+abbrev pub seats_lit : ℕ → List Bool → List ℕ → ℕ
+seats_lit total [] _ = total
+seats_lit total (_ ∷ _) [] = total
+seats_lit total (b ∷ gates) (n ∷ seats) = seats_lit (cond b (plus total n) total) gates seats
+
+abbrev pub limit_of : House → List Bool → ℕ
+limit_of t gates = plus (seats_lit 0 gates t.seats) t.ahead
+
+abbrev pub Mind : Type 1
+Mind = Order × Clock
+
+abbrev pub Rooms : Type 1
+Rooms = Room (Component Port) Mind
+
+abbrev pub says : ℕ → Component Port → Event Port → List (Act Port)
+says _ c e = answer c e
+
+abbrev pub add : Component Port → ℕ → Event Port → Component Port
+add c _ e = advance c e
+
+abbrev pub ask : Order → List Waiting → ℕ → Order × Option ℕ
+ask o seen free = (ordering.advance o seen free, ordering.answer o seen free)
+
+abbrev pub rooms : Component Port → Order → List Bool → List Ask → List Ask → ℕ → ℕ → List ℕ → Rooms
+rooms c o gates asks pend passed now came =
+    record { base = record { logs = c; gates = gates; asks = asks; extra = (o, record { now = now; came = came }) }; pend = pend; passed = passed }
+
+abbrev pub Turn : Type 1
+Turn = Rooms × List (Act Port)
+
+mod _ (t : House) where
+  abbrev pub visits : Event Port → Rooms → Turn
+  visits e y = room.lift says add (policy ask) (limit_of t) t.every y.pend y.passed (room.visit says add (policy ask) (limit_of t) t.every e y.base)
+
+  abbrev pub most : List Bool → ℕ
+  most = room.most says add (policy ask) (limit_of t) t.every
+
+  abbrev pub more : Rooms → Bool
+  more = room.more says add (policy ask) (limit_of t) t.every
+
+  abbrev pub choice : Bool → ℕ → ℕ → Option ℕ → Option ℕ
+  choice = room.choice says add (policy ask) (limit_of t) t.every
+
+  abbrev pub spots : Rooms → Rooms × Option ℕ
+  spots y =
+      let z = room.spot says add (policy ask) (limit_of t) t.every y.pend y in
+      (record y { base = record y.base { extra = z.0 } }, z.1)
+
+  abbrev pub sends_from : List Ask → ℕ → Rooms → Turn
+  sends_from [] k y = (y, [])
+  sends_from (a ∷ rest) k y = room.sends says add (policy ask) (limit_of t) t.every k a rest y.base.extra y
+
+  abbrev pub sends : ℕ → Rooms → Turn
+  sends k y = sends_from y.pend k y
+
+  abbrev pub admits : ℕ → Rooms → Turn
+  admits = room.admit says add (policy ask) (limit_of t) t.every
+
+  abbrev pub downs : Event Port → Rooms → Turn
+  downs e y = room.down says add (policy ask) (limit_of t) t.every e y.base.gates y
+
+  abbrev pub hears : Bytes → Rooms → Turn
+  hears b y = room.hear says add (policy ask) (limit_of t) t.every b (unpack b) y
+
+  abbrev pub enters : Event Port → Rooms → Turn
+  enters e y = room.enter says add (policy ask) (limit_of t) t.every (room.watched says add (policy ask) (limit_of t) t.every y e) e
+
+  abbrev pub steps : Rooms → Event Port → Turn
+  steps = room.step says add (policy ask) (limit_of t) t.every
+
+  pub admit_full : (n : ℕ) (y : Rooms) → more y ≡ false → admits (suc n) y ≡ (y, [])
+  admit_full n y full = go y.pend
+    where
+      go : (l : List Ask) → room.one_by_one says add (policy ask) (limit_of t) t.every (admits n) l y ≡ (y, [])
+      go [] = refl
+      go (a ∷ rest) =
+          let z = room.spot says add (policy ask) (limit_of t) t.every (a ∷ rest) y in
+          ap (λ b. cond b (room.turn says add (policy ask) (limit_of t) t.every (admits n) a rest z.0 z.1 y) (y, [])) full
+
+  pub admit_empty : (n : ℕ) (y : Rooms) → y.pend ≡ [] → admits (suc n) y ≡ (y, [])
+  admit_empty n y empty = ap (λ l. room.one_by_one says add (policy ask) (limit_of t) t.every (admits n) l y) empty
+
+  abbrev pub after_spot : ℕ → Rooms → Option ℕ → Turn
+  after_spot n y none = (y, [])
+  after_spot n y (some k) = ((admits n (sends k y).0).0, (sends k y).1 ++ (admits n (sends k y).0).1)
+
+  pub admit_spot : (n : ℕ) (y : Rooms) → 0 < length y.pend → more y ≡ true → admits (suc n) y ≡ after_spot n (spots y).0 (spots y).1
+  admit_spot n y some_wait on = go y.pend refl some_wait
+    where
+      turned : (a : Ask) (rest : List Ask) (e : Mind) (o : Option ℕ) → room.turn says add (policy ask) (limit_of t) t.every (admits n) a rest e o (record y { pend = a ∷ rest }) ≡
+          after_spot n (record y { pend = a ∷ rest; base = record y.base { extra = e } }) o
+      turned a rest e none = refl
+      turned a rest e (some k) = refl
+      go : (l : List Ask) → y.pend ≡ l → 0 < length l → room.one_by_one says add (policy ask) (limit_of t) t.every (admits n) l y ≡ after_spot n (spots y).0 (spots y).1
+      go [] _ wrong = absurd (omega only wrong)
+      go (a ∷ rest) is _ =
+          let z = room.spot says add (policy ask) (limit_of t) t.every (a ∷ rest) y in
+          let y_ : Rooms = record y { pend = a ∷ rest } in
+          let same : y_ ≡ y = ap (λ l. record y { pend = l }) (sym is) in
+          ap (λ b. cond b (room.turn says add (policy ask) (limit_of t) t.every (admits n) a rest z.0 z.1 y) (y, [])) on ∙
+            ap (λ y. room.turn says add (policy ask) (limit_of t) t.every (admits n) a rest z.0 z.1 y) (sym same) ∙ turned a rest z.0 z.1 ∙ ap (λ y. after_spot n (spots y).0 (spots y).1) same
+
+mod _ (t : House) (c : Component Port) (o : Order) where
+  abbrev pub live_says : ℕ → c.State → Event Port → List (Act Port)
+  live_says _ x e = (c.step x e).1
+
+  abbrev pub live_add : c.State → ℕ → Event Port → c.State
+  live_add x _ e = (c.step x e).0
+
+  abbrev pub live_step : Room c.State (o.State × Clock) → Event Port → Room c.State (o.State × Clock) × List (Act Port)
+  live_step = room.step live_says live_add (policy o.step) (limit_of t) t.every
+
+  pub live_goes : (x : Room c.State (o.State × Clock)) (e : Event Port) →
+      steps t (record { base = record { logs = component.at c x.base.logs; gates = x.base.gates; asks = x.base.asks; extra = (ordering.at o x.base.extra.0, x.base.extra.1) }; pend = x.pend; passed = x.passed }) e ≡
+        (record { base = record { logs = component.at c (live_step x e).0.base.logs; gates = (live_step x e).0.base.gates; asks = (live_step x e).0.base.asks;
+            extra = (ordering.at o (live_step x e).0.base.extra.0, (live_step x e).0.base.extra.1) }; pend = (live_step x e).0.pend; passed = (live_step x e).0.passed }, (live_step x e).1)
+  live_goes = step_same live_says live_add o.step says add ask (component.at c) (ordering.at o) (λ _ _. refl) (λ _ _. refl) (λ _ _ _. refl) (limit_of t) t.every
+
+abbrev pub waiting_at : House → Rooms → Component Port
+waiting_at t y = record {
+    State = Room y.base.logs.State (y.base.extra.0.State × Clock);
+    first = record { base = record { logs = y.base.logs.first; gates = y.base.gates; asks = y.base.asks; extra = (y.base.extra.0.first, y.base.extra.1) }; pend = y.pend; passed = y.passed };
+    step = live_step t y.base.logs y.base.extra.0 }
+
+pub waiting_moves : (t : House) (y : Rooms) (e : Event Port) → (advance (waiting_at t y) e ≡ waiting_at t (steps t y e).0) × (answer (waiting_at t y) e ≡ (steps t y e).1)
+waiting_moves t y e =
+    let same = live_goes t y.base.logs y.base.extra.0 (waiting_at t y).first e in
+    (sym (ap (λ z. waiting_at t z.0) same), sym (ap (λ z. z.1) same))
