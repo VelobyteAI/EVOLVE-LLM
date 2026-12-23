@@ -208,7 +208,10 @@ struct Trial {
         for (int trial = 0; trial < 4; ++trial) {
             auto keep = between(1, cut);
             Entry fork{spare, 0, keep, slice(a.tokens, keep, size(a))};
+            supply.call({part(b, spare, 0, size(b))});
             same(check, a, keep, supply.call({fork})[0], "a fork");
+            auto back = between(1, keep);
+            same(check, a, back, supply.call({part(a, spare, back, size(a))})[0], "a fork cut back into its copy");
         }
         same(check, a, cut, supply.call({part(a, 0, cut, size(a))})[0], "a source after its forks");
         for (bool swapped : {false, true}) {

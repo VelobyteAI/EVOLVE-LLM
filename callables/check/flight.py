@@ -23,15 +23,16 @@ def opened(library, config, limits):
 def plan(limits, seed):
     random.seed(seed)
     steps, sizes = [], [0] * limits[0]
-    for _ in range(60):
-        batch = []
+    for _ in range(200):
+        batch, before = [], list(sizes)
         for sequence in random.sample(range(limits[0]), random.randint(1, limits[0])):
-            keep = random.choice([0, sizes[sequence]])
+            source = random.choice([sequence, sequence, sequence, random.randrange(limits[0])])
+            keep = random.choice([0, before[source], before[source], random.randint(0, before[source])])
             if keep + 3 > limits[1]:
                 keep = 0
             tokens = [random.randrange(limits[2]) for _ in range(random.randint(1, 3))]
             chosen = keep and random.random() < 0.5
-            batch.append((sequence, keep, tokens, chosen))
+            batch.append((sequence, source, keep, tokens, chosen))
             sizes[sequence] = keep + len(tokens)
         steps.append(batch)
     return steps
@@ -39,38 +40,41 @@ def plan(limits, seed):
 
 def flatten(batch, first):
     out = []
-    for sequence, keep, tokens, chosen in batch:
-        head = first(sequence, keep) if chosen else tokens[0]
-        out += [sequence, sequence, keep, len(tokens), 0, len(tokens), head, *tokens[1:]]
-    return words(out), sum(len(tokens) for _, _, tokens, _ in batch)
+    for sequence, source, keep, tokens, chosen in batch:
+        head = first(source, keep) if chosen else tokens[0]
+        out += [sequence, source, keep, len(tokens), 0, len(tokens), head, *tokens[1:]]
+    return words(out), sum(len(tokens) for *_, tokens, _ in batch)
 
 
 def alone(library, config, limits, steps, out):
-    code, last, results = opened(library, config, limits), {}, []
+    code, known, results = opened(library, config, limits), {}, []
     for batch in steps:
-        flat, want = flatten(batch, lambda sequence, keep: last[sequence])
+        flat, want = flatten(batch, lambda source, keep: known[source][keep - 1])
         answers = (c_uint32 * want)()
         if code.callable_step(0, flat, len(flat), answers, want):
             sys.exit("callable_step failed")
         results.append(list(answers))
-        at = 0
-        for sequence, _, tokens, _ in batch:
+        at, before = 0, dict(known)
+        for sequence, source, keep, tokens, _ in batch:
+            known[sequence] = before.get(source, [])[:keep] + answers[at : at + len(tokens)]
             at += len(tokens)
-            last[sequence] = answers[at - 1]
     code.callable_close()
     out.send(results)
 
 
-def together(library, config, limits, steps, out):
+def together(library, config, limits, steps, window, out):
     code, later, results = opened(library, config, limits), c_uint32(), {}
     watch = code.callable_begin(byref(later))
     if watch < 0 or not later.value:
         sys.exit("it cannot name later tokens")
-    for ticket, batch in enumerate(steps):
-        flat, want = flatten(batch, lambda sequence, keep: LATER + keep)
-        if code.callable_submit(ticket, 0, flat, len(flat), want):
-            sys.exit("the callable died")
+    sent = 0
     while len(results) < len(steps):
+        if sent < min(len(steps), len(results) + window):
+            flat, want = flatten(steps[sent], lambda source, keep: LATER + keep)
+            if code.callable_submit(sent, 0, flat, len(flat), want):
+                sys.exit("the callable died")
+            sent += 1
+            continue
         ticket, count, answers = c_uint32(), c_uint32(), (c_uint32 * 4096)()
         state = code.callable_collect(byref(ticket), byref(count), answers, 4096)
         if state == FAILED:
@@ -99,7 +103,12 @@ def run(work, *args):
 if __name__ == "__main__":
     library, config, limits = sys.argv[1], open(sys.argv[2], "rb").read(), [int(word) for word in sys.argv[3:6]]
     steps = plan(limits, 7)
-    one, many = run(alone, library, config, limits, steps), run(together, library, config, limits, steps)
-    good = one is not None and many is not None and one == many and not any(FAILED in answers for answers in one)
-    print(f"{'ok  ' if good else 'FAIL'} flight {len(steps)} calls sent before any answer was read")
+    failing = len(sys.argv) > 6
+    one = run(alone, library, config, limits, steps)
+    good = one is not None and failing == any(FAILED in answers for answers in one)
+    for window in (len(steps), 2):
+        many = run(together, library, config, limits, steps, window)
+        same = good and one == many
+        print(f"{'ok  ' if same else 'FAIL'} flight {len(steps)} calls, up to {window} at once")
+        good = good and same
     sys.exit(not good)

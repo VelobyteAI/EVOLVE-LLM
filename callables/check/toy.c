@@ -5,7 +5,7 @@
 
 enum { header = 6, most = 64, longest = 4096 };
 
-static uint32_t limit[3], held[most][longest], before[most][longest], sizes[most], old[most], answers[longest], calls;
+static uint32_t limit[3], held[most][longest], before[most][longest], sizes[most], old[most], copied[most], answers[longest], calls;
 static char fault[32];
 
 static int is(const char *name) {
@@ -48,6 +48,8 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
         if (keep + count + draw > limit[1]) keep = limit[1] - count - draw;
         if (is("snapshot")) memmove(history, held[source], keep * sizeof *history);
         else memcpy(history, before[source], keep * sizeof *history);
+        if (is("cut") && source == sequence && keep < copied[sequence]) history[0] ^= keep > 0;
+        if (source != sequence || keep < copied[sequence]) copied[sequence] = keep;
         if (is("steal") && source != sequence) sizes[source] = 0, memset(held[source], 0, sizeof held[source]);
         for (uint32_t i = 0; i < count; ++i) bad |= tokens[i] >= limit[2];
         if (bad && !is("illegal")) {

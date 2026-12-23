@@ -14,7 +14,7 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 | `rollback` | Continuing after wrong guesses were forgotten |
 | `reuse` | A used sequence started afresh |
 | `idle` | A sequence that sat out while others ran |
-| `forks` | A fork, its source afterwards, and two sequences exchanged in one step |
+| `forks` | A fork, the fork cut back into what was copied, its source afterwards, and two sequences exchanged in one step |
 | `draws` | Tokens the callable draws itself. Skipped if it offers none. |
 | `wants` | The last few answers only, with draws and in changing modes |
 | `modes` | Every offered mode, alone and in turn |
@@ -28,6 +28,6 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 
 The checker sees only choices. It cannot tell whether they are the right ones for the model, whether ties go to the lowest index, or whether a hang will end. Compare a model with another implementation for the first.
 
-[flight.py](flight.py) takes the same library, configuration and limits. It sends sixty calls before it reads an answer, half of their entries naming a token still to come, and compares the answers with those of one call at a time. The library has to offer both.
+[flight.py](flight.py) takes the same library, configuration and limits. It sends two hundred calls, first all at once and then with at most two unanswered, and compares the answers with those of one call at a time. Many entries name a token still to come, copy another sequence, are cut back or start afresh. The library has to offer both. A sixth argument says that some entries are meant to fail.
 
 [test](test) runs the checker on a [toy callable](toy.c) with one deliberate fault at a time and requires the matching check to fail. It also breaks the [process](../process/README.md) child in several ways.
