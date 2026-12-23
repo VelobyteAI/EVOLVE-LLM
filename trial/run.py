@@ -1,0 +1,123 @@
+"""Plays a load against a worker with a made-up model of 16 sequences and says which reply stood still or lost its sequence, and why."""
+import bisect, collections, http.client, json, os, random, shutil, signal, statistics, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+image, load, clients, secs = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+kind = {"silent": "fresh", "stops": "fresh"}.get(load, load); PORT = 18377; CHATS = 0 if load != "chats" else int(os.environ.get("CHATS", 40)); PAUSE = float(os.environ.get("PAUSE", 0)); HEAD = 3 if load in ("chats", "twice") else 7
+here = Path(__file__).resolve().parent; root = here.parent
+f = Path(tempfile.mkdtemp()) / "image"; shutil.copytree(image, f); (f / "offline.verdict").chmod(0o755); log = f / "calls"
+(f / "callable.conf").write_text("\n".join([str(root / "build/callables/process.so"), json.dumps({"command": ["python3", str(here / "child.py"), str(log), "0.003", kind]}), "trusted"]))
+(f / "conf.json").write_text(json.dumps({"port": PORT}))
+if load in ("chats", "twice"):
+    profile = json.loads((f / "profile.json").read_text()); profile["template"]["close"] = profile["template"]["close"][:3]; (f / "profile.json").write_text(json.dumps(profile))
+env = {**os.environ, "ENDS": "1", **({"PLAIN": "1"} if load == "silent" else {}), **({"ENDS_AT": "9,30"} if load == "stops" else {})}
+p = subprocess.Popen([root / "serve", f, f / "conf.json"], stdout=subprocess.PIPE, stderr=open(f / "err", "w"), text=True, env=env)
+if "ready" not in p.stdout.readline(): print(load, "did not start:", (f / "err").read_text()[-600:]); sys.exit(1)
+begin = time.time(); end = begin + secs; came, done, first, bad = collections.defaultdict(list), {}, {}, []
+def words(r, n): return "".join(f" w{r.randrange(9999)}" for _ in range(n))
+told = {}
+def ask(name, messages, most, tag=None):
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=300); came[name].append(time.time()); key = (name, len(came[name])); said = told[key] = []; text = ""
+    c.request("POST", "/v1/chat/completions", json.dumps({"messages": messages, "max_tokens": most, "stream": True, **({"tag": tag} if tag else {})})); a = c.getresponse()
+    if a.status != 200: bad.append((a.status, a.read()[:200]))
+    for l in a:
+        if l.startswith(b"data: {"):
+            new = json.loads(l[6:])["choices"][0]["delta"].get("content")
+            if new: text += new; said.append(time.time()); first.setdefault(key, time.time())
+    done[key] = time.time(); return text
+long_ones = set()
+def client(i):
+    r = random.Random(i); n = 0; time.sleep(0.01 * i)
+    while time.time() < end:
+        n += 1; name = f"{i} {n}"
+        if i < CHATS:
+            said = []
+            for turn in range(4):
+                said.append({"role": "user", "content": (name if turn == 0 else "") + words(r, 6)}); said.append({"role": "assistant", "content": ask(name, said, 340)}); time.sleep(PAUSE)
+            continue
+        if load == "same":
+            # three clients ask the same question, one shortly after the other
+            r = random.Random(i // 3 * 1000 + n); name = f"{i // 3} {n}"; time.sleep(0.02 * (i % 3))
+            ask(name, [{"role": "user", "content": name + words(r, r.choice([8, 12, 20]))}], 340); continue
+        if load == "twice" and i < 24:
+            # an older question that goes on from the whole reply, and then the reply's own question once more
+            q = {"role": "user", "content": name + words(r, 8)}; text = ask(name, [q], 340)
+            older = threading.Thread(target=ask, args=(name, [q, {"role": "assistant", "content": text}, {"role": "user", "content": words(r, 6)}], 340))
+            older.start(); time.sleep(0.005); ask(name, [q], 340); older.join(); continue
+        if load == "full": ask(name, [{"role": "user", "content": name + words(r, 12)}], 340, "x" * r.randrange(50000, 64000)); continue
+        if load == "guessers": size, most = (r.randrange(265, 330) if i % 3 == 0 else r.choice([8, 12, 20])), 340
+        elif load == "long": size, most = r.randrange(160, 250), 340
+        elif load == "beside": size, most = (r.randrange(265, 330) if i % 3 == 0 else r.choice([8, 12, 20])), 340
+        elif load == "writers": size, most = (r.randrange(265, 330) if i >= 12 else 8), 340
+        else: size, most = (120 if kind == "edit" or (kind == "mix" and r.random() < .3) else r.choice([8, 12, 20, 40])), 900
+        if size > 100: long_ones.add(name)
+        ask(name, [{"role": "user", "content": name + words(r, size)}], most)
+T = [threading.Thread(target=client, args=(i,)) for i in range(clients)]
+[t.start() for t in T]; [t.join() for t in T]; p.send_signal(signal.SIGINT); p.wait(30)
+S, SRC, KEEP, FED, WANT, NAME, REPLY, LEN, HEADS, RIGHT, STOP, NAMED = range(12)
+calls = [json.loads(l) for l in open(log)]; where = collections.defaultdict(list); inside = [c for c in calls if c[1] < end]
+def whose(e, at):
+    # which turn of a chat; a reply's last entry can still be read after the next turn was asked
+    if e[NAME] not in came: return None
+    turn = max(1, bisect.bisect(came[e[NAME]], at))
+    return (e[NAME], turn - 1 if turn > 1 and e[HEADS] == turn - 1 and e[FED] <= 5 else turn)
+for n, at, rec in calls:
+    for e in rec:
+        if whose(e, at): where[whose(e, at)].append((n, at, e))
+writes = lambda k, e: e[HEADS] == k[1] and e[REPLY] >= HEAD
+rows, lost, moved = [], [], 0; idle = 0
+for k, v in where.items():
+    for (n, at, a), (m, bt, b) in zip(v, v[1:]):
+        idle += max(0, min(m, len(inside)) - n - 2)
+        if writes(k, a): rows.append((m - n, k, n, a, m, b))
+        moved += a[S] != b[S]
+        # what is known to be right once the entry's guess is checked
+        sure = a[LEN] - (max(a[WANT], 1) - 1); again = sure - b[KEEP]
+        if again > 8: lost.append((again, k, n, a, m, b))
+seen = [c[1] for c in calls]; pauses = sorted(((bisect.bisect(seen, b) - bisect.bisect(seen, a), k, a, b) for k, v in told.items() for a, b in zip(v, v[1:])), key=lambda x: -x[0])
+rows.sort(key=lambda r: -r[0]); stood = [r for r in rows if r[0] > 20]
+tokens = sum(max([e[REPLY] for _, at, e in v if at < end and writes(k, e)] or [HEAD]) - HEAD for k, v in where.items())
+def what(k, n):
+    before = [e for x, _, e in where[k] if x < n]
+    return "new" if not before else "running" if writes(k, before[-1]) else "half-read"
+def taker(n, a, m, k):
+    return next(((c, whose(e, at), e) for c, at, rec in calls[n + 1:m + 1] for e in rec if e[S] == a[S] and whose(e, at) not in (None, k)), None)
+def ghost(c):
+    # a reply that has ended by a stop, with an entry still in the other call
+    return any(any(x < c - 1 and o[STOP] and writes(whose(e, calls[c - 1][1]), o) for x, _, o in where.get(whose(e, calls[c - 1][1]), [])) for e in calls[c - 1][2])
+kinds = collections.Counter()
+for again, k, n, a, m, b in lost:
+    t = taker(n, a, m, k); state = "writing" if writes(k, a) else "half-read"
+    kinds[(state, "to nobody seen" if not t else "to a " + what(t[1], t[0]) + " one", "finished one still in the other call" if t and ghost(t[0]) else "none finished in the other call")] += 1
+times = [c[1] for c in calls]
+def wait(want):
+    # from the question to its first token, in seconds and in calls
+    s, n = [], []
+    for k in first:
+        asked_at = came[k[0]][k[1] - 1]
+        if (k[0] in long_ones) == want and asked_at < end: s.append(first[k] - asked_at); n.append(bisect.bisect(times, first[k]) - bisect.bisect(times, asked_at))
+    return sorted(s), sorted(n)
+def ways(x):
+    at = lambda v, p: v[min(len(v) - 1, int(p * len(v)))]
+    return "s " + "/".join(f"{at(x[0], p):.2f}" for p in (.5, .95, 1)) + " calls " + "/".join(str(at(x[1], p)) for p in (.5, .95, 1)) if x[0] else "-"
+print(f"{load} {clients}: replies {len(done)} refused {len(bad)} | in {secs:.0f} s: calls {len(inside)} entries/call {sum(len(c[2]) for c in inside) / len(inside):.2f} reply tokens {tokens} fed {sum(e[FED] for c in inside for e in c[2])} begun but resting/call {idle / len(inside):.2f} | writing: longest run {rows[0][0]}, over 2: {sum(r[0] > 2 for r in rows)} of {len(rows)}, over 20: {len(stood)} | calls with a finished one in the other {sum(ghost(c) for c in range(2, len(inside))) / len(inside):.0%} | lost {len(lost)} writing {sum(writes(x[1], x[3]) for x in lost)} tokens again {sum(x[0] for x in lost)} moved {moved} | first token median/95%/longest: short {ways(wait(False))} long {ways(wait(True))}")
+if load == "twice": print(f"    replies written while an older question that begins with them waited: {sum((n, 3) in first and (n, 2) in first and came[n][1] < came[n][2] < done[(n, 3)] < first[(n, 2)] for n in came)}")
+if load == "same": print(f"    questions asked again while a copy was writing: {sum(first.get((n, j), 9e18) < came[n][j] < done[(n, j)] for n in came for j in range(1, len(came[n])))}")
+sent = [e for c in inside for e in c[2] if e[WANT] > 1]
+between = sum(1 for v in where.values() for (_, _, a), (_, _, b), (_, _, c) in zip(v, v[1:], v[2:]) if a[WANT] > 1 and b[NAMED] and c[WANT] > 1)
+print(f"    replies done in the time {sum(t < end for t in done.values())}, pieces of text told {sum(t < end for v in told.values() for t in v)}, guesses sent {len(sent)}, tokens guessed {sum(e[WANT] - 1 for e in sent)}, right {sum(e[RIGHT] for e in sent)}, went ahead without a guess between two guesses {between}")
+print(f"    at the client: longest pause in calls {[x[0] for x in pauses[:5]]}, over 20: {sum(x[0] > 20 for x in pauses)}, over 4: {sum(x[0] > 4 for x in pauses)} of {len(pauses)}")
+if load in ("same", "twice", "full"):
+    for d, k, a, b in pauses[:int(os.environ.get("SHOW", 4))]:
+        lo, hi = bisect.bisect(seen, a), bisect.bisect(seen, b)
+        print(f"    ^ {k}: {d} calls, {lo}..{hi}: " + " | ".join(f"{x - lo}: " + " ".join(f"s{e[S]}<{e[SRC]} {e[KEEP]}+{e[FED]}w{e[WANT]}" for e in calls[x][2] if e[NAME] == k[0]) for x in range(max(0, lo - 3), min(len(calls), hi + 1)) if any(e[NAME] == k[0] for e in calls[x][2]))[:700])
+if load in ("same", "twice"): kinds.clear(); lost.clear(); rows.clear()
+for r, x in kinds.most_common(): print(f"    {x} x {', '.join(r)}")
+for again, k, n, a, m, b in sorted(lost, key=lambda x: (not writes(x[1], x[3]), x[2] - x[4]))[:int(os.environ.get("SHOW", 4))]:
+    t = taker(n, a, m, k)
+    print(f"    - {k[0]}.{k[1]} {'writing' if writes(k, a) else 'half-read'}, last in call {n} seq {a[S]} keep {a[KEEP]} fed {a[FED]} want {a[WANT]} right {a[RIGHT]}; back in call {m} seq {b[S]} from {b[SRC]} keep {b[KEEP]} fed {b[FED]}, {again} again" + (f"; seq taken in call {t[0]} by {t[1][0]}.{t[1][1]} ({what(t[1], t[0])}, from {t[2][SRC]} keep {t[2][KEEP]} fed {t[2][FED]}, came {came[t[1][0]][t[1][1] - 1] - came[k[0]][k[1] - 1]:+.2f} s), finished one in the other call: {ghost(t[0])}; entries {[len(calls[x][2]) for x in range(max(0, n), min(len(calls), n + 5))]}" if t else ""))
+for d, k, n, a, m, b in [r for r in rows if r[0] > 2][:int(os.environ.get("SHOW", 4))]:
+    print(f"    ~ {k[0]}.{k[1]} writing, waited {d}: last in call {n} seq {a[S]} keep {a[KEEP]} fed {a[FED]} want {a[WANT]} right {a[RIGHT]}; back in call {m} seq {b[S]} from {b[SRC]} keep {b[KEEP]} fed {b[FED]}; calls between " + " | ".join(" ".join(f"{e[S]}:{e[FED]}" for e in calls[x][2]) for x in range(n + 1, min(m, n + 4))))
+if load == "chats": print("    next turns that began on their chat's stored text:", sum(v[0][2][KEEP] > 60 for k, v in where.items() if k[1] > 1), "of", sum(k[1] > 1 for k in where))
+if bad: print("   ", bad[:2])
+if os.environ.get("LOG"): shutil.copy(log, os.environ["LOG"])
+shutil.rmtree(f.parent)
