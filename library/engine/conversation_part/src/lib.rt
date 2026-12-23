@@ -1,7 +1,7 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use field_parts::{Fault, Part, Share};
+use field_parts::{Answer, Fault, Part, Share};
 use json_value::Refusal;
 use ordinary::Piece;
 use tokens::Tables;
@@ -162,6 +162,48 @@ fn offered(offers: bool, tools: Vec<Vec<u8>>) -> Vec<Vec<u8>>
     if offers { tools } else { Vec::new() }
 }
 
+#[total]
+fn answered(outcome: Result<Share, Fault>) -> Answer
+    ensures { result ≡ specs.answered outcome }
+{
+    match outcome {
+        Ok(share) => Answer { share, fault: None },
+        Err(fault) => Answer { share: Share { prompt: None, stops: None, reasoning: None }, fault: Some(fault) },
+    }
+}
+
+#[total]
+fn decide<level l, R: Settled + Drop<l>>(how: &mut R, t: &Tables, pieces: &[Piece]) -> Result<Share, Fault>
+where
+    l >= 1,
+    logic l
+    requires { ((table : specs.Table) → R-Rendering.holds how.old table) × specs.Data t.now.table }
+    ensures { result ≡ specs.reads (R-Rendering.form how.old) t.now.table pieces.now }
+    ensures same { R-Rendering.form how.new ≡ R-Rendering.form how.old }
+    ensures kept { (table : specs.Table) → R-Rendering.holds how.new table }
+{
+    let said = match said_in(found(b"\"messages\"", pieces)) {
+        Ok(said) => said,
+        Err(fault) => return Err(fault),
+    };
+    let tools = match tools_in(found(b"\"tools\"", pieces)) {
+        Ok(tools) => tools,
+        Err(fault) => return Err(fault),
+    };
+    if let Err(fault) = several(found(b"\"parallel_tool_calls\"", pieces)) { return Err(fault); }
+    let offers = match offering(found(b"\"tool_choice\"", pieces)) {
+        Ok(offers) => offers,
+        Err(fault) => return Err(fault),
+    };
+    let chat = match read(&said, &tools, 64, 256) {
+        Ok(chat) => chat,
+        Err(why) => return Err(faulty(why)),
+    };
+    let Chat { messages, tools } = chat;
+    let tools = offered(offers, tools);
+    finished(how.prompt(t, &tools, &messages))
+}
+
 impl<level l, R: Settled + Drop<l>> Part<l> for Conversation<l, R>
 where
     l >= 1,
@@ -174,27 +216,8 @@ where
     }
 
     #[total]
-    fn reads(&mut self, t: &Tables, pieces: &[Piece]) -> Result<Share, Fault> {
-        let said = match said_in(found(b"\"messages\"", pieces)) {
-            Ok(said) => said,
-            Err(fault) => return Err(fault),
-        };
-        let tools = match tools_in(found(b"\"tools\"", pieces)) {
-            Ok(tools) => tools,
-            Err(fault) => return Err(fault),
-        };
-        if let Err(fault) = several(found(b"\"parallel_tool_calls\"", pieces)) { return Err(fault); }
-        let offers = match offering(found(b"\"tool_choice\"", pieces)) {
-            Ok(offers) => offers,
-            Err(fault) => return Err(fault),
-        };
-        let chat = match read(&said, &tools, 64, 256) {
-            Ok(chat) => chat,
-            Err(why) => return Err(faulty(why)),
-        };
-        let Chat { messages, tools } = chat;
-        let tools = offered(offers, tools);
-        finished(self.how.prompt(t, &tools, &messages))
+    fn reads(&mut self, t: &Tables, pieces: &[Piece]) -> Answer {
+        answered(decide(&mut self.how, t, pieces))
     }
 }
 
