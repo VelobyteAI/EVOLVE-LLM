@@ -1,22 +1,23 @@
 from Rattle.law.specs.Once use Plain, one_run
 from Rattle.guessed.specs.Place use House
+from Rattle.guessed.specs.Words use raw_in, raw_in_join
 from Rattle.site.specs.Place use Offer, place, Answers, plain_place
 from Rattle.widening.specs use wider
 from Rattle.law.specs.Callable use Bytes
-from Rattle.law.specs.Component use Event, Trace
+from Rattle.law.specs.Component use Act, Event, Item, Trace
 from Rattle.law.specs.Component.Act use say
 from Rattle.law.specs.Component.Event use heard, ended
 from Rattle.law.specs.Component.Item use took, gave
 from Rattle.law.specs.Conversation use Hall, Place, Calls, Runs, Orderly
 from Rattle.law.specs.Conversation.Runs use opened, aside, ask, reply, lost
 from Rattle.law.specs.Ports use first_ports, first_append
-from Rattle.law.specs.Snoc use orderly_more, orderly_none
+from Rattle.law.specs.Snoc use orderly_more, orderly_none, split
 from Rattle.law.specs.Truth use Proper
 from Rattle.law.specs.Work use Order, Desk, Reply, Told, clear, ordered
 from Prim.Native.Nat use ℕ, suc
 from std.Bool use Bool, true, false
 from std.List use List, [], ◌∷◌, ◌++◌, append-nil
-from std.Logic use ◌⊎◌, inl
+from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, sym, ap, ◌∙◌, subst
 from Rattle.packing.types use Limits
 
@@ -25,6 +26,8 @@ pub record Site (limits : Limits) : Type 1 where
   pub rooms : Hall
   pub longest : ℕ
   pub asks : ℕ → Desk → Bytes → List Order → Type 0
+  pub Said : List (Act (Unit {0})) → Desk → List Order → Type 0
+  pub said_later : (l more : List (Act (Unit {0}))) (d : Desk) (os : List Order) → Said l d os → Said (l ++ more) d os
   pub one : (k : ℕ) (d : Desk) (m : Bytes) (os ps : List Order) → asks k d m os → asks k d m ps → os ≡ ps
 
 abbrev pub below : {limits : Limits} → Site limits → House
@@ -43,12 +46,34 @@ mod _ (limits : Limits) (hall : Site limits) where
   pub once : Plain W
   once = record { one_order = hall.one; one_reply = (plain_place limits hall.offers hall.rooms).one_reply }
 
+  abbrev pub All_said : T → Type 0
+  All_said t = (k : ℕ) (before later : Calls W) (m : Bytes) → calls t ≡ before ++ (gave (say k m) ∷ later) → (d : Desk) (over : Bool) → Runs W k before d over →
+      (os : List Order) → hall.asks k d m os → hall.Said (raw_in t) d os
+
+  said_none : All_said []
+  said_none k [] later m wrong _ _ _ _ _ = absurd (cc wrong)
+  said_none k (_ ∷ _) later m wrong _ _ _ _ _ = absurd (cc wrong)
+
+  heard_more : (t u : T) → ({d : Desk} {os : List Order} → hall.Said (raw_in t) d os → hall.Said (raw_in (t ++ u)) d os)
+  heard_more t u {d} {os} ok = subst (λ l. hall.Said l d os) (sym (raw_in_join t u)) (hall.said_later (raw_in t) (raw_in u) d os ok)
+
+  said_aside : (t u : T) → calls u ≡ [] → All_said t → All_said (t ++ u)
+  said_aside t u nil old k before later m eq d over run os ok =
+      heard_more t u (old k before later m (sym (first_append t u ∙ ap (calls t ++◌) nil ∙ append-nil (calls t)) ∙ eq) d over run os ok)
+
+  said_took : (t u : T) (x : Event ℕ) → calls u ≡ [ took x ] → All_said t → All_said (t ++ u)
+  said_took t u x is old k before later m eq d over run os ok =
+      elim (split (calls t) before later (took x) (gave (say k m)) (sym (first_append t u ∙ ap (calls t ++◌) is) ∙ eq)) [
+        | inl r ↦ absurd (cc r.1)
+        | inr r ↦ heard_more t u (old k before r.0 m r.1 d over run os ok) ]
+
   pub record Line (t : T) (over : Bool) (d : Desk) : Type 0 where
     pub runs : Runs W 0 (calls t) d over
     pub orderly : (k : ℕ) → Orderly W k (calls t)
+    pub said : All_said t
 
   pub line_first : Line [] false clear
-  line_first = record { runs = opened; orderly = λ k. orderly_none W k }
+  line_first = record { runs = opened; orderly = λ k. orderly_none W k; said = said_none }
 
   mod _ {t : T} {over : Bool} {d : Desk} (l : Line t over d) where
     pub only_desk : {e : Desk} {o : Bool} → Runs W 0 (calls t) e o → (e ≡ d) × (o ≡ over)
@@ -56,7 +81,7 @@ mod _ (limits : Limits) (hall : Site limits) where
 
     pub line_aside : (u : T) → calls u ≡ [] → Line (t ++ u) over d
     line_aside u nil = let same : calls t ≡ calls (t ++ u) = sym (first_append t u ∙ ap (calls t ++◌) nil ∙ append-nil (calls t)) in
-        record { runs = subst (λ l. Runs W 0 l d over) same l.runs; orderly = λ k. subst (Orderly W k) same (l.orderly k) }
+        record { runs = subst (λ l. Runs W 0 l d over) same l.runs; orderly = λ k. subst (Orderly W k) same (l.orderly k); said = said_aside t u nil l.said }
 
     heard_only : (x : Event ℕ) (k : ℕ) → Orderly W k (calls t ++ [ took x ])
     heard_only x k = orderly_more W k (calls t) (took x) (l.orderly k) ((λ _ wrong _ _ _. absurd (cc wrong)), (λ wrong. cc wrong))
@@ -64,28 +89,38 @@ mod _ (limits : Limits) (hall : Site limits) where
     pub line_stranger : (k : ℕ) (m : Bytes) → Line (t ++ [ took (heard (inl (suc k)) m) ]) over d
     line_stranger k m = let same = sym (first_append t [ took (heard (inl (suc k)) m) ]) in record {
         runs = subst (λ l. Runs W 0 l d over) same (aside l.runs (took (heard (suc k) m)) (λ wrong. cc wrong));
-        orderly = λ j. subst (Orderly W j) same (heard_only (heard (suc k) m) j) }
+        orderly = λ j. subst (Orderly W j) same (heard_only (heard (suc k) m) j); said = said_took t [ took (heard (inl (suc k)) m) ] (heard (suc k) m) refl l.said }
 
     pub line_stranger_lost : (k : ℕ) → Line (t ++ [ took (ended (inl (suc k))) ]) over d
     line_stranger_lost k = let same = sym (first_append t [ took (ended (inl (suc k))) ]) in record {
         runs = subst (λ l. Runs W 0 l d over) same (aside l.runs (took (ended (suc k))) (λ wrong. cc wrong));
-        orderly = λ j. subst (Orderly W j) same (heard_only (ended (suc k)) j) }
+        orderly = λ j. subst (Orderly W j) same (heard_only (ended (suc k)) j); said = said_took t [ took (ended (inl (suc k))) ] (ended (suc k)) refl l.said }
 
   mod _ {t : T} {d : Desk} (l : Line t false d) where
-    pub line_ask : (m : Bytes) (os : List Order) → hall.asks 0 d m os → Proper hall.rooms.talker.terms d os → Line (t ++ [ gave (say (inl 0) m) ]) false (ordered d os)
-    line_ask m os asks proper = let same = sym (first_append t [ gave (say (inl 0) m) ]) in record {
+    pub line_ask : (m : Bytes) (os : List Order) → hall.asks 0 d m os → Proper hall.rooms.talker.terms d os → hall.Said (raw_in t) d os → Line (t ++ [ gave (say (inl 0) m) ]) false (ordered d os)
+    line_ask m os asks proper says = let same = sym (first_append t [ gave (say (inl 0) m) ]) in record {
         runs = subst (λ l. Runs W 0 l (ordered d os) false) same (ask l.runs m os asks);
         orderly = λ k. subst (Orderly W k) same (orderly_more W k (calls t) (gave (say 0 m)) (l.orderly k)
           ((λ n eq e o run.
             let mine : 0 ≡ k = cc eq in let words : m ≡ n = cc eq in
             let r = only_desk l (subst (λ k. Runs W k (calls t) e o) (sym mine) run) in
             (r.1, os, subst (λ k. hall.asks k e n os) mine (subst (λ m. hall.asks 0 e m os) words (subst (λ d. hall.asks 0 d m os) (sym r.0) asks)), subst (λ d. Proper hall.rooms.talker.terms d os) (sym r.0) proper)),
-           (λ wrong. cc wrong))) }
+           (λ wrong. cc wrong))); said = said_ask }
+      where
+        said_ask : All_said (t ++ [ gave (say (inl 0) m) ])
+        said_ask k before later n eq e over run ps ok =
+            elim (split (calls t) before later (gave (say 0 m)) (gave (say k n)) (sym (first_append t [ gave (say (inl 0) m) ]) ∙ eq)) [
+              | inl r ↦ (let mine : 0 ≡ k = cc r.1 in let words : m ≡ n = cc r.1 in
+                  let there = subst (λ b. Runs W 0 b e over) (sym r.0) (subst (λ k. Runs W k before e over) (sym mine) run) in
+                  let desk = (only_desk l there).0 in
+                  let ok2 : hall.asks 0 d m ps = subst (λ n. hall.asks 0 d n ps) (sym words) (subst (λ e. hall.asks 0 e n ps) desk (subst (λ k. hall.asks k e n ps) (sym mine) ok)) in
+                  heard_more t [ gave (say (inl 0) m) ] (subst (λ e. hall.Said (raw_in t) e ps) (sym desk) (subst (hall.Said (raw_in t) d) (hall.one 0 d m os ps asks ok2) says)))
+              | inr r ↦ heard_more t [ gave (say (inl 0) m) ] (l.said k before r.0 n r.1 e over run ps ok) ]
 
     pub line_reply : (m : Bytes) (rs : List Reply) (e : Desk) → Answers limits d m rs → Told d rs e → Line (t ++ [ took (heard (inl 0) m) ]) false e
     line_reply m rs e answers told = let same = sym (first_append t [ took (heard (inl 0) m) ]) in record {
-        runs = subst (λ l. Runs W 0 l e false) same (reply l.runs m rs answers told); orderly = λ k. subst (Orderly W k) same (heard_only l (heard 0 m) k) }
+        runs = subst (λ l. Runs W 0 l e false) same (reply l.runs m rs answers told); orderly = λ k. subst (Orderly W k) same (heard_only l (heard 0 m) k); said = said_took t [ took (heard (inl 0) m) ] (heard 0 m) refl l.said }
 
     pub line_lost : Line (t ++ [ took (ended (inl 0)) ]) true d
     line_lost = let same = sym (first_append t [ took (ended (inl 0)) ]) in record {
-        runs = subst (λ l. Runs W 0 l d true) same (lost l.runs); orderly = λ k. subst (Orderly W k) same (heard_only l (ended 0) k) }
+        runs = subst (λ l. Runs W 0 l d true) same (lost l.runs); orderly = λ k. subst (Orderly W k) same (heard_only l (ended 0) k); said = said_took t [ took (ended (inl 0)) ] (ended 0) refl l.said }
