@@ -1,0 +1,173 @@
+pub from Rattle.advised.specs use Adviser, Advice, advice_at, best_row
+pub from Rattle.advising.specs use Advises
+from Rattle.coalesced.types use Question
+from Rattle.coalesced.specs.Hands use common, lesser, no_used
+from Rattle.law.specs.Callable use Bytes
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, get_or, set
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+abbrev pub TokenBudget : ℕ → Type 0
+TokenBudget n = (128 ≤ n) × (n ≤ 16384)
+
+abbrev pub MaxPrefills : ℕ → Type 0
+MaxPrefills n = (1 ≤ n) × (n ≤ 16)
+
+abbrev pub ShortCut : ℕ → Type 0
+ShortCut n = (1 ≤ n) × (n ≤ 4096)
+
+abbrev pub WarmShare : ℕ → Type 0
+WarmShare n = (1 ≤ n) × (n ≤ 4096)
+
+pub token_budget_256 : TokenBudget 256
+token_budget_256 = (omega, omega)
+
+pub token_budget_512 : TokenBudget 512
+token_budget_512 = (omega, omega)
+
+pub token_budget_1024 : TokenBudget 1024
+token_budget_1024 = (omega, omega)
+
+pub token_budget_2048 : TokenBudget 2048
+token_budget_2048 = (omega, omega)
+
+pub max_prefills_1 : MaxPrefills 1
+max_prefills_1 = (omega, omega)
+
+pub max_prefills_2 : MaxPrefills 2
+max_prefills_2 = (omega, omega)
+
+pub max_prefills_4 : MaxPrefills 4
+max_prefills_4 = (omega, omega)
+
+pub short_cut_16 : ShortCut 16
+short_cut_16 = (omega, omega)
+
+pub short_cut_64 : ShortCut 64
+short_cut_64 = (omega, omega)
+
+pub short_cut_128 : ShortCut 128
+short_cut_128 = (omega, omega)
+
+pub warm_share_32 : WarmShare 32
+warm_share_32 = (omega, omega)
+
+pub warm_share_64 : WarmShare 64
+warm_share_64 = (omega, omega)
+
+pub warm_share_128 : WarmShare 128
+warm_share_128 = (omega, omega)
+
+abbrev pub bump_cap : ℕ → ℕ
+bump_cap v = cond (ltb v 1048576) (suc v) 1048576
+
+abbrev pub add_cap : ℕ → ℕ → ℕ
+add_cap a b =
+    let ca = cond (ltb a 1048576) a 1048576 in
+    let cb = cond (ltb b 1048576) b 1048576 in
+    let s = ca + cb in
+    cond (ltb s 1048576) s 1048576
+
+abbrev pub align_idle_from : List ℕ → ℕ → ℕ → List ℕ
+align_idle_from _ _ zero = []
+align_idle_from idle i (suc k) =
+    cond (ltb i (length idle)) (bump_cap (get_or idle i 0)) 0 ∷ align_idle_from idle (suc i) k
+
+abbrev pub has_peer_from : List Bytes → ℕ → ℕ → ℕ → ℕ → Bool
+has_peer_from _ _ _ _ zero = false
+has_peer_from slots idx warm_share j (suc k) =
+    cond (not (eqb j idx) && leb warm_share (common (get_or slots idx []) (get_or slots j [])))
+      true
+      (has_peer_from slots idx warm_share (suc j) k)
+
+abbrev pub slot_score : List Bytes → List ℕ → ℕ → ℕ → ℕ
+slot_score slots idle i warm_share =
+    cond (eqb (length (get_or slots i [])) 0)
+      4194304
+      (let id_c = cond (ltb (get_or idle i 0) 1048576) (get_or idle i 0) 1048576 in
+       cond (has_peer_from slots i warm_share 0 (length slots)) (2097152 + id_c) id_c)
+
+abbrev pub scan_lru : List Bytes → List Bool → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ
+scan_lru _ _ _ _ _ zero best_slot _ _ = best_slot
+scan_lru slots used idle warm_share i (suc k) best_slot best_score found =
+    cond (get_or used i true)
+      (scan_lru slots used idle warm_share (i + 1) k best_slot best_score found)
+      (let sc = slot_score slots idle i warm_share in
+       cond (not found || ltb best_score sc)
+         (scan_lru slots used idle warm_share (i + 1) k i sc true)
+         (scan_lru slots used idle warm_share (i + 1) k best_slot best_score found))
+
+abbrev pub pick_seat_lru : List Bytes → List Bool → List ℕ → ℕ → ℕ → ℕ → ℕ
+pick_seat_lru slots used idle source shared warm_share =
+    cond (ltb source (length slots) && not (get_or used source true) && eqb shared (length (get_or slots source [])))
+      source
+      (scan_lru slots used idle warm_share 0 (length slots) 0 0 false)
+
+abbrev pub empty_q : Question
+empty_q = record { owner = 0; text = []; left = 0 }
+
+abbrev pub shares_with_chosen : List Question → List Bool → Bytes → ℕ → ℕ → Bool
+shares_with_chosen waiting chosen text warm_share j = go (length chosen - j) j
+  where
+    go : ℕ → ℕ → Bool
+    go zero _ = false
+    go (suc k) idx =
+        cond (get_or chosen idx false && leb warm_share (common (get_or waiting idx empty_q).text text))
+          true
+          (go k (suc idx))
+
+abbrev pub decide_one : ℕ → ℕ → ℕ → ℕ → List Question → List (List ℕ) → List Bool → ℕ → ℕ → ℕ → Bool × (Bool × (ℕ × (ℕ × (ℕ × ℕ))))
+decide_one token_budget max_prefills short_cut warm_share waiting shares chosen budget_used pfs_used i =
+    let best = cond (ltb i (length shares)) (best_row (get_or shares i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or waiting i empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let is_pf = ltb short_cut rest_len in
+    let draw = cond is_pf 0 4294967295 in
+    let is_warm = leb warm_share keep in
+    let cold_dup = not is_warm && shares_with_chosen waiting chosen txt warm_share 0 in
+    let next_b = add_cap budget_used rest_len in
+    let fits_pf = not is_pf || (ltb pfs_used max_prefills && leb next_b token_budget) in
+    let want_go = eqb i 0 || (not cold_dup && fits_pf) in
+    (want_go, (is_pf, (rest_len, (draw, (best.0, best.1)))))
+
+abbrev pub step_one : ℕ → ℕ → ℕ → ℕ → List Bytes → List Question → List (List ℕ) → List Bool → List ℕ → List Bool → ℕ → ℕ → ℕ → List Bool × (List ℕ × (List Bool × (ℕ × (ℕ × Advice))))
+step_one token_budget max_prefills short_cut warm_share slots waiting shares used idle chosen budget_used pfs_used i =
+    let d = decide_one token_budget max_prefills short_cut warm_share waiting shares chosen budget_used pfs_used i in
+    let want_go = d.0 in
+    let is_pf = d.1.0 in
+    let rest_len = d.1.1.0 in
+    let draw = d.1.1.1.0 in
+    let source = d.1.1.1.1.0 in
+    let shared = d.1.1.1.1.1 in
+    cond want_go
+      (let seat = pick_seat_lru slots used idle source shared warm_share in
+       cond (ltb seat (length slots) && not (get_or used seat true))
+         (set used seat true, (set idle seat 0, (chosen ++ [ true ], (add_cap budget_used rest_len, (cond is_pf (bump_cap pfs_used) pfs_used, record { go = true; seat = seat; draw = draw })))))
+         (used, (idle, (chosen ++ [ false ], (budget_used, (pfs_used, record { go = false; seat = 0; draw = draw }))))))
+      (used, (idle, (chosen ++ [ false ], (budget_used, (pfs_used, record { go = false; seat = 0; draw = draw })))))
+
+abbrev pub step_loop : ℕ → ℕ → ℕ → ℕ → List Bytes → List Question → List (List ℕ) → List Bool → List ℕ → List Bool → ℕ → ℕ → ℕ → ℕ → List ℕ × List Advice
+step_loop _ _ _ _ _ _ _ _ idle _ _ _ _ zero = (idle, [])
+step_loop token_budget max_prefills short_cut warm_share slots waiting shares used idle chosen budget_used pfs_used i (suc k) =
+    let r = step_one token_budget max_prefills short_cut warm_share slots waiting shares used idle chosen budget_used pfs_used i in
+    let rest = step_loop token_budget max_prefills short_cut warm_share slots waiting shares r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k in
+    (rest.0, r.1.1.1.1.1 ∷ rest.1)
+
+abbrev pub step_budget : ℕ → ℕ → ℕ → ℕ → List ℕ → List Bytes → List Question → List (List ℕ) → List ℕ × List Advice
+step_budget token_budget max_prefills short_cut warm_share st slots waiting shares =
+    let n = length slots in
+    let idle0 = align_idle_from st 0 n in
+    step_loop token_budget max_prefills short_cut warm_share slots waiting shares (no_used n) idle0 [] 0 0 0 (length waiting)
+
+abbrev pub prefill_budget_adviser : ℕ → ℕ → ℕ → ℕ → Adviser
+prefill_budget_adviser token_budget max_prefills short_cut warm_share = record {
+    State = List ℕ;
+    first = [];
+    step = step_budget token_budget max_prefills short_cut warm_share }
+
+pub prefill_budget_advises : (token_budget max_prefills short_cut warm_share : ℕ) → TokenBudget token_budget → MaxPrefills max_prefills → ShortCut short_cut → WarmShare warm_share → Advises (prefill_budget_adviser token_budget max_prefills short_cut warm_share)
+prefill_budget_advises _ _ _ _ _ _ _ _ = tt
