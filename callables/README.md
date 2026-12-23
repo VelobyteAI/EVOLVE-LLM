@@ -17,7 +17,7 @@ To add your own, export the three functions from a shared library, or write a Py
 
 ## Configurations for GPU nodes
 
-**Neither of these has ever been run.** No GPU was available where they were written. Treat them as starting points.
+**The first two have never been run.** No GPU was available where they were written. Treat them as starting points. The third has served a model on one card.
 
 | Configuration | What it asks for |
 | --- | --- |
