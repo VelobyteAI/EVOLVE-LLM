@@ -43,6 +43,8 @@ After the queries come the notes. [`notes`](../notes/specs/Lib.antt) has four:
 | `keep q s` | leave query `q`'s text at `s` when it is done, drawn tokens included |
 | `tell` | add a report |
 
+A message may hold several `find` notes for one query: the longest text that agrees wins. `save` notes are carried out in the order written, all before the queries. No proof depends on either.
+
 A report is the words that follow the tokens of an answer. Today's reading of an answer already ignores them.
 
 **A kept text is never trusted by its place.** The port knows the whole text of a query, since it knows the text of its own sequences. It compares the tokens, the settings that change the state, and the model with what it finds, reuses the part that agrees if that is longer than what the query keeps, and computes the rest. So a place may be reused, overwritten, empty or written by another machine or an earlier run, and no claim becomes false. A port that can't do it now lets the query pass, as today, and may not do so for ever.
