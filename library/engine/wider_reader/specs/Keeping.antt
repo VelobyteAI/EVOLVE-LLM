@@ -1,0 +1,146 @@
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌+◌
+from Rattle.conversing.specs.Hearing use Heard, allowance, bounded, refused, sized, told_by, too_long
+from Rattle.conversing.specs.Hearing.Heard use tells, waits, wants
+from Rattle.conversing.specs.Meaning use gets
+from Rattle.conversing.specs.Readers use Reads, complete
+from Rattle.conversing.specs.Wishes use Sensible, ignored, others, wishes
+from Rattle.conversing.types use Menu, wishing-Wishes as Wishes
+from Rattle.conversing.types.wishing-Wishes use Denied, Granted, Unlisted
+from Rattle.field_parts.specs.Parts use Part, asks, left
+from Rattle.field_parts.types use Fault
+from Rattle.hosting.specs.Granting use Fits, Granted as Granted_so, grants
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Open use pending, still_open
+from Rattle.json.specs.Body use read_json
+from Rattle.json.types use Request as Input
+from Rattle.json_value.specs.Good use unless
+from Rattle.law.specs.Chat use Request
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Read use got, unread
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book, plain-Order as Order, read-Reading as Reading
+from Rattle.ordinary.types.plain-Order use Bad, Plain, Refused, Stranger
+from Rattle.ordinary.types.read-Reading use Passes, Tells, Waits
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.talk.specs.Speech use fine
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Rattle.wider_reader.specs.Framing use at_open, at_shut
+from Rattle.wider_reader.specs.Hearing use Spoken, asked, framed, opened, or_shown, order_of, ordered, plainly, prompted, reader_of, settled, tell, teller
+from native.Bool use leb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, []
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+mod _ (dialect : Dialect) (menu : Menu) where
+  abbrev Sound : Heard → Type 0
+  Sound waits = ⊥
+  Sound (tells _) = Unit {0}
+  Sound (wants settings q) = (fine dialect q ≡ true) × Fits menu settings × (q.stop ≡ [])
+
+  mod _ (settings : Bytes) (fits : Fits menu settings) where
+    sound_size : (stream : Bool) (ids : Bytes) (budget : ℕ) → Sound (sized dialect settings stream [] ids budget)
+    sound_size stream ids budget = go (leb 1 budget && leb (length ids + budget) dialect.context) (fine dialect q) refl
+      where
+        q : Request
+        q = record { prompt = ids; budget = budget; stream = stream; stop = []; choice = [] }
+
+        go : (a b : Bool) → fine dialect q ≡ b → Sound (cond a (cond b (wants settings q) (tells (refused (bytes "\"messages\"")))) (tells (too_long dialect.context (length ids) budget)))
+        go false _ _ = tt
+        go true false _ = tt
+        go true true ok = (ok, fits, refl)
+
+    sound_asked : (limited : Bool) (prompt : Option Bytes) (r : Option Input) → Sound (asked dialect settings limited prompt r)
+    sound_asked _ _ none = tt
+    sound_asked _ none (some _) = tt
+    sound_asked limited (some ids) (some r) = sound_size r.stream ids (allowance dialect.context limited r.budget (length ids))
+
+    sound_order : (limited : Bool) (prompt : Option Bytes) (o : Order) → Sound (ordered dialect settings limited prompt o)
+    sound_order _ _ Bad = tt
+    sound_order _ _ (Refused _) = tt
+    sound_order _ _ Stranger = tt
+    sound_order limited prompt (Plain body) = sound_asked limited prompt (read_json dialect.terms body)
+
+  sound_settled : (book : Book) (skipped : Option Bytes) (w : Wishes) → Granted_so menu w → (limited : Bool) (fault : Option Fault) (prompt : Option Bytes) (rest : List Piece) →
+      Sound (settled dialect book skipped w limited fault prompt rest)
+  sound_settled _ (some _) _ _ _ _ _ _ = tt
+  sound_settled _ none (Denied _) _ _ _ _ _ = tt
+  sound_settled _ none Unlisted _ _ _ _ _ = tt
+  sound_settled _ none (Granted _) _ _ (some _) _ _ = tt
+  sound_settled book none (Granted settings) fits limited none prompt rest = sound_order settings fits limited prompt (order_of book rest)
+
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) (part : Part) (sensible : Sensible menu) where
+  abbrev T : ℕ → Bytes → Spoken
+  T = tell dialect book menu part
+
+  sound_opened : (client : ℕ) (all : Option (List Piece)) → Sound dialect menu (opened dialect book menu part client all).heard
+  sound_opened _ none = tt
+  sound_opened client (some all) =
+      let rest = others menu.settings all in
+      let answer = asks part dialect.tables.table rest in
+      sound_settled dialect menu book (ignored menu.settings rest) (wishes menu client 0 menu.settings all [])
+          (grants menu sensible client 0 menu.settings all [] (let few = sensible.few in omega only few) (omega, tt))
+          (bounded all) answer.fault answer.share.prompt (left part.names rest)
+
+  abbrev Sound_or_told : Heard → Type 0
+  Sound_or_told waits = Unit {0}
+  Sound_or_told (tells _) = Unit {0}
+  Sound_or_told (wants settings q) = Sound dialect menu (wants settings q)
+
+  told_ok : (r : Reading) → Sound_or_told (told_by r)
+  told_ok Waits = tt
+  told_ok (Tells _) = tt
+  told_ok (Passes _) = tt
+
+  weaker : (h : Heard) → Sound dialect menu h → Sound_or_told h
+  weaker waits _ = tt
+  weaker (tells _) _ = tt
+  weaker (wants _ _) ok = ok
+
+  all_sound : (client : ℕ) (raw : Bytes) → Sound_or_told (T client raw).heard
+  all_sound client raw = by (gets raw) (pending book.request raw) (frame book.request raw)
+    where
+      by : (a b : Bool) (f : Option Bytes) → Sound_or_told (cond a (plainly (told_by (got book raw))) (cond b (plainly waits) (framed dialect book menu part client raw f))).heard
+      by true _ _ = told_ok (got book raw)
+      by false true _ = tt
+      by false false none = told_ok (unread raw)
+      by false false (some body) = weaker (opened dialect book menu part client (pieces true body)).heard (sound_opened client (pieces true body))
+
+  complete_so : (h : Heard) → Sound dialect menu h → complete h ≡ true
+  complete_so waits wrong = absurd wrong
+  complete_so (tells _) _ = refl
+  complete_so (wants _ _) _ = refl
+
+  same_wait : (i j : ℕ) (raw : Bytes) → complete (T i raw).heard ≡ complete (T j raw).heard
+  same_wait i j raw = by (gets raw) (pending book.request raw) (frame book.request raw)
+    where
+      by : (a b : Bool) (f : Option Bytes) →
+          complete (cond a (plainly (told_by (got book raw))) (cond b (plainly waits) (framed dialect book menu part i raw f))).heard ≡
+          complete (cond a (plainly (told_by (got book raw))) (cond b (plainly waits) (framed dialect book menu part j raw f))).heard
+      by true _ _ = refl
+      by false true _ = refl
+      by false false none = refl
+      by false false (some body) = complete_so (opened dialect book menu part i (pieces true body)).heard (sound_opened i (pieces true body))
+          ∙ sym (complete_so (opened dialect book menu part j (pieces true body)).heard (sound_opened j (pieces true body)))
+
+  nothing_sent : complete (T 0 []).heard ≡ false
+  nothing_sent = ap (λ s. complete s.heard) (at_open dialect book menu part 0 [] refl
+      (still_open book.request [] (inl ((λ i at. absurd (omega only (at.0, at.1))), omega))))
+
+  pub wider_reads : (longest : ℕ) → menu.longest ≤ longest → Reads dialect longest (reader_of (teller dialect book menu part))
+  wider_reads longest enough = record {
+      unread = nothing_sent; same = same_wait;
+      well = λ client raw settings q is. let w = subst Sound_or_told is (all_sound client raw) in (w.0, omega only (w.1.0, enough), w.1.1);
+      noted = λ _ _. omega }
+
+  pub stop_left_out : (client : ℕ) (raw settings : Bytes) (q : Request) → (T client raw).heard ≡ wants settings q → q.stop ≡ []
+  stop_left_out client raw settings q is = let w = subst Sound_or_told is (all_sound client raw) in w.2
+
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) (part : Part) (client : ℕ) where
+  pub reasoning_told : (raw body : Bytes) (all : List Piece) → gets raw ≡ false → pending book.request raw ≡ false → frame book.request raw ≡ some body → pieces true body ≡ some all →
+      (tell dialect book menu part client raw).reasoning ≡ or_shown (asks part dialect.tables.table (others menu.settings all)).share.reasoning
+  reasoning_told raw body all off shut whole split =
+      ap (λ s. s.reasoning) (at_shut dialect book menu part client raw off shut) ∙ ap (λ f. (framed dialect book menu part client raw f).reasoning) whole
+          ∙ ap (λ p. (opened dialect book menu part client p).reasoning) split
