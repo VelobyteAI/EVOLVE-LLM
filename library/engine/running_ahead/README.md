@@ -10,7 +10,7 @@ A long prompt goes in pieces, one in each call, so that the replies already runn
 
 * **Replies that repeat much of their prompt or of themselves**, such as edits, mixed with replies to fresh texts. Each question goes the way that suits it.
 * **Long prompts beside running replies.** `overlapped` sends a prompt whole, and the replies stand still while it is computed.
-* **Only short, fresh texts:** take `overlapped`. Without guesses, and with `reach` at `0`, both do exactly the same, as is proved, and `overlapped` doesn't ask a guesser.
+* **Only short, fresh texts:** take `overlapped`. Without guesses, with `reach` at `0` and with a rule that always starts the next call, both do exactly the same, as is proved, and `overlapped` doesn't ask a guesser.
 * **Questions that begin like a reply that is still running**, for example with the same instructions. With `reach` above `0` they take over what is already computed. `overlapped` can only do that with a sequence at rest.
 * **A callable that doesn't take names for tokens to come** (`later`): take [`cut_guessing`](../cut_guessing). `running_ahead` would send one call at a time there.
 
@@ -25,6 +25,14 @@ The engine doesn't weigh this itself. The guesser and the count do:
 * **[`earning`](../earning) doesn't fit.** It decides for the whole call and doesn't count the call that a guess costs. Up to `free` tokens it lets every guess through, so with few questions bad guesses keep them all from going ahead, for good.
 
 **A second chance.** `worthwhile` lets all questions guess once more after a while, for one ask of the guesser. Here that try is lost for a question that goes ahead. It is asked for a guess while its last answer is still out and sits out one call for it. By the time the answer is there, the rule says no again. So take [`second_chance`](../second_chance) with `tries` at `2` instead: it is the same rule with a longer try, and the guess goes out at the second ask. For questions that never repeat themselves, a try then costs two calls instead of one, which is little with `often` at `64`. The second try of `earning` is lost in the same way, and with `often` at `1` nobody would ever go ahead.
+
+## One group or two
+
+A question that guesses waits for the call that is out. The others don't. So the questions can fall into two groups whose calls take turns, each of them half empty, and that may take longer than one full call.
+
+The rule `gather` decides about it. While one call is out, it says whether the next may start beside it. It sees how many questions of that call would go on in the next one, how many entries are out, and how many questions wait. [`enough_ahead`](../enough_ahead) starts the next call only if enough of them go on. With `0` it always does.
+
+A call that is held back starts as soon as the other has landed, and then the groups are together again. A rule that always says no gives one call at a time. It can't stop the engine, because it isn't asked while nothing is out.
 
 ## Pieces of long prompts
 
@@ -56,7 +64,7 @@ The number `reach` says how many tokens a new question may take over from a sequ
 
 * **A callable that takes names for tokens to come**, for example [`process`](../../../callables/process/README.md).
 * **One trusted port.** No other port may be trusted.
-* **An adviser** that [`Advises`](../advising/specs/Lib.antt), such as [`ranking`](../ranking), **two rules for pieces** that [`Feeds`](../feeding/specs/Lib.antt), as above, **a guesser** and **a count**, such as [`fixed_count`](../fixed_count).
+* **An adviser** that [`Advises`](../advising/specs/Lib.antt), such as [`ranking`](../ranking), **two rules for pieces** that [`Feeds`](../feeding/specs/Lib.antt), as above, **a rule for the next call**, such as [`enough_ahead`](../enough_ahead), **a guesser** and **a count**, such as [`fixed_count`](../fixed_count).
 
 ## When something goes wrong
 
@@ -66,7 +74,7 @@ It behaves as `overlapped` does, with these additions:
 * **A question fails that was allowed to start from a running sequence:** it is asked once more, as said above.
 * **A call fails for now:** its questions are asked again, without a guess and without starting from a running sequence.
 
-It is proved that every question ends in one of two ways: with its answer, or with word that it failed. That holds for any guesser, any count and any two rules for pieces, however bad the guesses or the sizes are. The proof relies on the callable to answer its calls and not to put off the same question for ever.
+It is proved that every question ends in one of two ways: with its answer, or with word that it failed. That holds for any guesser, any count, any two rules for pieces and any rule for the next call, however bad the guesses or the sizes are. The proof relies on the callable to answer its calls and not to put off the same question for ever.
 
 ## What is missing
 

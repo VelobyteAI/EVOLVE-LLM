@@ -8,6 +8,7 @@ use component::{Act, Component, Either, Event};
 use contract::Ground;
 use drafting::{Count, Guesser, Seen};
 use feeding::Portion;
+use gathering::{Crowd, Gathering};
 use guessed::Question;
 use overlapped::{Heard, Seat};
 use own_seat::source_for;
@@ -81,6 +82,9 @@ pub struct Thought {
 
 pub trait Thinker<level l> where l >= 1, logic l {
     ghost meaning: { Self → specs.Mind };
+
+    fn gathers(&self, seen: &Crowd) -> bool
+        ensures { result ≡ (meaning self.now).gathers seen.now };
 
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, choices: Vec<Choice>) -> Considered
         requires { specs.All_short seats.old }
@@ -922,20 +926,26 @@ where
 }
 
 #[derive(Drop)]
-struct Minds<A, F, D, G, C> {
+struct Minds<A, F, D, W, G, C> {
     reach: usize,
     adviser: A,
     first: F,
     feed: D,
+    gather: W,
     guesser: G,
     count: C,
 }
 
-impl<level l, A: Adviser<l>, F: Score<l, Portion>, D: Score<l, Portion>, G: Guesser<l>, C: Count<l>> Thinker<l> for Minds<A, F, D, G, C>
+impl<level l, A: Adviser<l>, F: Score<l, Portion>, D: Score<l, Portion>, W: Gathering<l>, G: Guesser<l>, C: Count<l>> Thinker<l> for Minds<A, F, D, W, G, C>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.mind_of it.reach (A-Adviser.meaning it.adviser) (F-Score.meaning it.first) (D-Score.meaning it.feed) (G-Guesser.meaning it.guesser) (C-Count.meaning it.count) };
+    ghost meaning = { λ it. specs.mind_of it.reach (A-Adviser.meaning it.adviser) (F-Score.meaning it.first) (D-Score.meaning it.feed) (W-Gathering.meaning it.gather) (G-Guesser.meaning it.guesser) (C-Count.meaning it.count) };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.gather.goes(seen)
+    }
 
     #[total]
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, choices: Vec<Choice>) -> Considered {
@@ -1465,10 +1475,19 @@ fn put_flight(h: &mut Flights, second: bool, rides: Vec<Ride>)
 }
 
 #[total]
-fn may_start(h: &Flights, later: bool, second: bool) -> bool
-    ensures { result ≡ (specs.nobody_flies (specs.flight second h.now) && (later || specs.nobody_flies (specs.flight (specs.not second) h.now))) }
+fn may_start<level l, M: Thinker<l>>(h: &Flights, mind: &M, later: bool, second: bool) -> bool
+where
+    l >= 1,
+    logic l
+    requires { specs.Steady h.now }
+    ensures { result ≡ (specs.nobody_flies (specs.flight second h.now) && specs.joins later (M-Thinker.meaning mind.now).gathers second h.now) }
 {
-    flight_of(h, second).is_empty() && (later || flight_of(h, !second).is_empty())
+    if !flight_of(h, second).is_empty() { return false; }
+    let out = flight_of(h, !second);
+    if out.is_empty() { return true; }
+    if !later { return false; }
+    let on = going_on(later, second, h);
+    mind.gathers(&Crowd { ahead: on.len(), out: out.len(), waiting: h.waiting.len() })
 }
 
 #[total]
@@ -1566,7 +1585,7 @@ where
         (h.new ≡ z.0.0) × (M-Thinker.meaning mind.new ≡ specs.mind_at (M-Thinker.meaning mind.old) z.0.1) × (result ≡ z.1)
     }
 {
-    if !may_start(h, later, second) { return Vec::new(); }
+    if !may_start(h, mind, later, second) { return Vec::new(); }
     let choices = choices_for(later, second, h);
     if choices.is_empty() { return Vec::new(); }
     let Thought { goes, rows, told, led, led_for } = considered(limits.vocabulary, h, mind, second, choices);
@@ -2262,12 +2281,12 @@ where
 }
 
 #[total]
-pub fn running_ahead_open<level l, A: Adviser<l> + Drop<l>, F: Score<l, Portion> + Drop<l>, D: Score<l, Portion> + Drop<l>, G: Guesser<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, adviser: A, first: F, feed: D, guesser: G, count: C, reach: u64) -> impl Component<l, Port> + Drop<l>
+pub fn running_ahead_open<level l, A: Adviser<l> + Drop<l>, F: Score<l, Portion> + Drop<l>, D: Score<l, Portion> + Drop<l>, W: Gathering<l> + Drop<l>, G: Guesser<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, adviser: A, first: F, feed: D, gather: W, guesser: G, count: C, reach: u64) -> impl Component<l, Port> + Drop<l>
 where
     l >= 1,
     logic l
     requires { specs.Reach reach }
-    ensures { result-Component.meaning result ≡ specs.running_ahead ground (A-Adviser.meaning adviser) (F-Score.meaning first) (D-Score.meaning feed) (G-Guesser.meaning guesser) (C-Count.meaning count) reach }
+    ensures { result-Component.meaning result ≡ specs.running_ahead ground (A-Adviser.meaning adviser) (F-Score.meaning first) (D-Score.meaning feed) (W-Gathering.meaning gather) (G-Guesser.meaning guesser) (C-Count.meaning count) reach }
 {
     let Ground { limits, settings: _, clients: _, first: port, rest: _ } = ground;
     let places = lesser(port.seats, 65536);
@@ -2280,6 +2299,6 @@ where
         most: port.draws,
         later: port.later,
         hands: Flights { seats, one: Vec::new(), two: Vec::new(), waiting: Vec::new(), turns: Vec::new(), gone: false, led: 0, led_for: 0 },
-        mind: Minds { reach: reach as usize, adviser, first, feed, guesser, count },
+        mind: Minds { reach: reach as usize, adviser, first, feed, gather, guesser, count },
     }
 }
