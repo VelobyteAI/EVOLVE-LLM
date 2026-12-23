@@ -53,7 +53,7 @@ A prompt that is too long for the model still gets the bare error of today's fro
 * Without `max_tokens`, a reply is only as long as fits into the context.
 * If a port has `later`, the promise holds for a model that answers within the vocabulary. The worker doesn't check that.
 
-Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. The problem names a veil that changes nothing. It has not served a model yet.
+Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. So a `temperature` in the menu is always taken, and `always_greedy` changes nothing about it. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. HTTP is the only veil. So the approved promise, [`Always_direct`](../../library/engine/conversing/specs/Direct.antt), [follows](../../library/engine/hosting/specs/Keeping.antt). It has not served a model yet.
 
 ## When the worker stops
 
@@ -84,7 +84,7 @@ What happens to clients when a trusted callable fails, tried with two copies of 
 | --- | --- |
 | The process behind any copy, once | [It is started again](../../callables/process/README.md#failure). Replies are late and unchanged. |
 | Any copy but the first, for good | The others take over its open requests. Replies are late and unchanged. |
-| The first copy, for good | The replies under way are finished on the others, whole and unchanged. Then the worker ends with exit 8. A new client is neither served nor refused meanwhile: it waits, and its connection breaks when the worker ends. |
+| The first copy, for good | The replies under way are finished on the others, whole and unchanged. Then the worker ends with exit 8. A new client is refused at once. |
 
 So watch the process of the worker, start it again on exit 8, and give clients a limit on waiting for the first token.
 
@@ -127,3 +127,9 @@ To use a part that is proved equal to another one, choose the engine with the ot
 ```
 
 `SITE` is the place of `front` in the engine. `offers` lists the places where a part can be exchanged.
+
+In an engine for `conversing`, the reader is exchanged instead, and `SITE` is the place of `conversing.chat_reader`:
+
+```
+(rewrite SITE recollection.chat_recalls 0 forth (pieces 256))
+```
