@@ -32,7 +32,29 @@ The count is taken after a message. A back can't see what happens in between, so
 
 A port that needs memory for either takes it off the size it tells. The size told is what the texts may fill, not all the memory there is.
 
+**What it has to accept.** A message is made of words of four bytes. At most, one to a port that shares has:
+
+| Part | Words |
+| --- | --- |
+| its head: ticket, mode, answers wanted | 3 |
+| the real entries, six words each and their tokens | 1,048,576 |
+| the texts given back, six words each | 6 × 65,536 = 393,216 |
+| the mark before the settings | 1 |
+| the settings of all entries, one word each and what they say, and the notes | 1,048,576 |
+
+That's 2,490,372 words, a little under 10 MB. The part for texts given back is the only one that today's ports don't have. A text given back is an entry like the others among the settings, with a length of zero.
+
 A message that isn't lawful is promised nothing. Its entries fail.
+
+## How many sequences to open
+
+With a pool, the number of sequences isn't the memory divided by the context any more. It only bounds how many texts can be held at once, up to 65,536.
+
+* **Where to start:** the size of the pool divided by the usual length of a finished text, prompt and reply together, rounded up to a step. That many run without often standing in each other's way.
+* **More than that** helps if most texts are still short, or to keep finished texts for questions that go on from them. Too many running at once means that texts grow until they no longer all fit. Then the youngest gives way, and its text is computed again.
+* **What to watch:** how often a question that had begun gives way, compared with how many finish. If it happens often, open fewer. If it never happens and questions wait, open more. A back that shares should count it.
+
+The oldest question always goes on, however many there are. Its reserve is its text and what it may still say, and `the_oldest_always_finishes` says why that is enough.
 
 ## Engines of today
 
