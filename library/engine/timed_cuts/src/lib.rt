@@ -1,0 +1,255 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use feeding::Portion;
+use scoring::Score;
+use shared_budget::shared_budget_open;
+
+#[derive(Drop)]
+pub struct Pace {
+    pub budget: u64,
+    pub good: u64,
+    pub bad: u64,
+    pub calm: u64,
+    pub planned: u64,
+    pub beyond: u64,
+}
+
+#[total]
+fn least(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.least a b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn most(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.most a b }
+{
+    if a < b { b } else { a }
+}
+
+#[total]
+fn clip(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n < 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn fitting(target: u32, sent: u64, took: u64) -> u64
+    ensures { result ≡ specs.fitting target sent took }
+    ensures bound { result ≤ 1048576 }
+{
+    let all = clip(sent) * target as u64;
+    let time = if took == 0 { 1 } else { took };
+    clip(all / time)
+}
+
+#[total]
+fn slow(p: Pace, sent: u64) -> Pace
+    ensures { result ≡ specs.slow p sent }
+{
+    let good = if sent <= p.good { sent / 2 } else { p.good };
+    let bad = if 16 < sent && (p.bad == 0 || sent < p.bad) { sent } else { p.bad };
+    Pace { budget: p.budget, good, bad, calm: 0, planned: p.planned, beyond: p.beyond }
+}
+
+#[total]
+fn fast(p: Pace, sent: u64) -> Pace
+    ensures { result ≡ specs.fast p sent }
+{
+    let good = most(p.good, sent);
+    let bad = if p.bad <= good { 0 } else { p.bad };
+    Pace { budget: p.budget, good, bad, calm: p.calm, planned: p.planned, beyond: p.beyond }
+}
+
+#[total]
+fn wider(p: Pace) -> Pace
+    ensures { result ≡ specs.wider p }
+{
+    let bad = if p.calm < 63 || p.bad == 0 { p.bad } else { clip(p.bad) + clip(p.bad) / 2 };
+    let calm = if p.calm < 63 { p.calm + 1 } else { 0 };
+    Pace { budget: p.budget, good: p.good, bad, calm, planned: p.planned, beyond: p.beyond }
+}
+
+#[total]
+fn between(good: u64, bad: u64, n: u64) -> u64
+    ensures { result ≡ specs.between good bad n }
+{
+    if bad == 0 { return n; }
+    let (low, high) = (clip(good), clip(bad));
+    least(n, if low + 4 < high { (low + high) / 2 } else { good })
+}
+
+#[total]
+fn settled(target: u32, p: Pace, sent: u64, took: u64) -> Pace
+    ensures { result ≡ specs.settled target p sent took }
+{
+    let fits = fitting(target, sent, took);
+    let next = if p.budget == 0 { fits } else { (clip(p.budget) + fits) / 2 };
+    let budget = most(between(p.good, p.bad, next), 16);
+    Pace { budget, good: p.good, bad: p.bad, calm: p.calm, planned: p.planned, beyond: p.beyond }
+}
+
+#[total]
+fn learned(target: u32, p: Pace, sent: u64, took: u64) -> Pace
+    ensures { result ≡ specs.learned target p sent took }
+{
+    if (target as u64) < took { return settled(target, slow(p, sent), sent, took); }
+    let small = clip(sent) + clip(sent) < p.budget;
+    let next = fast(p, sent);
+    if small { next } else { settled(target, wider(next), sent, took) }
+}
+
+#[total]
+fn heard(target: u32, p: Pace, sent: u64, took: u64) -> Pace
+    ensures { result ≡ specs.heard target p sent took }
+{
+    if sent == 0 { return p; }
+    let beyond = less(sent, p.planned);
+    learned(target, Pace { budget: p.budget, good: p.good, bad: p.bad, calm: p.calm, planned: p.planned, beyond }, sent, took)
+}
+
+#[total]
+fn taken(target: u32, p: Pace, sent: u64, facts: &[Portion]) -> Pace
+    ensures { result ≡ specs.taken target p sent facts.now }
+{
+    let mut now = p;
+    let mut rest = facts;
+    while !rest.is_empty() {
+        if rest[0].place == 3 { now = heard(target, now, sent, rest[0].fresh as u64); }
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+fn planning(p: Pace, n: u64) -> Pace
+    ensures { result ≡ specs.planning p n }
+{
+    Pace { budget: p.budget, good: p.good, bad: p.bad, calm: p.calm, planned: n, beyond: p.beyond }
+}
+
+#[total]
+fn room_first(start: u64, p: &Pace) -> u64
+    ensures { result ≡ specs.room_first start p.now }
+{
+    if p.budget == 0 { start } else { most(less(p.budget, p.beyond), 16) }
+}
+
+#[total]
+fn room_all(start: u64, p: &Pace) -> u64
+    ensures { result ≡ specs.room_all start p.now }
+{
+    if p.budget == 0 { clip(start) + clip(start) } else { less(p.budget, p.beyond) }
+}
+
+#[total]
+fn handed(seen: &[Portion], sizes: &[u64]) -> u64
+    ensures { result ≡ specs.handed 0 seen.now sizes.now }
+{
+    let mut sum: u64 = 0;
+    let mut rest = seen;
+    let mut left = sizes;
+    while !rest.is_empty() && !left.is_empty() {
+        sum = clip(sum) + clip(least(rest[0].fresh as u64, left[0]));
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    sum
+}
+
+#[total]
+fn blank() -> Pace
+    ensures { result ≡ specs.blank }
+{
+    Pace { budget: 0, good: 0, bad: 0, calm: 0, planned: 0, beyond: 0 }
+}
+
+#[derive(Drop)]
+struct TimedFirst {
+    target: u32,
+    start: u64,
+    pace: Pace,
+}
+
+impl<level l> Score<l, Portion> for TimedFirst
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.first_at it.target it.start it.pace };
+
+    #[total]
+    fn score(&mut self, seen: &[Portion]) -> Vec<u64> {
+        let mut sizes = Vec::new();
+        if seen.is_empty() { return sizes; }
+        let pace = std::mem::replace(&mut self.pace, blank());
+        if seen[0].place != 0 {
+            self.pace = taken(self.target, pace, seen[0].fresh as u64, &seen[1..]);
+            return sizes;
+        }
+        let room = room_first(self.start, &pace);
+        self.pace = planning(pace, least(seen[0].fresh as u64, room));
+        sizes.push(room);
+        sizes
+    }
+}
+
+#[derive(Drop)]
+struct TimedRest {
+    target: u32,
+    start: u64,
+    pace: Pace,
+}
+
+impl<level l> Score<l, Portion> for TimedRest
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.rest_at it.target it.start it.pace };
+
+    #[total]
+    fn score(&mut self, seen: &[Portion]) -> Vec<u64> {
+        if seen.is_empty() { return Vec::new(); }
+        let pace = std::mem::replace(&mut self.pace, blank());
+        if seen[0].place != 0 {
+            self.pace = taken(self.target, pace, seen[0].fresh as u64, &seen[1..]);
+            return Vec::new();
+        }
+        let mut sharing = shared_budget_open::<l>(room_all(self.start, &pace));
+        let sizes = sharing.score(seen);
+        self.pace = planning(pace, handed(seen, &sizes));
+        sizes
+    }
+}
+
+#[total]
+pub fn timed_first_open<level l>(target: u64, start: u64) -> impl Score<l, Portion> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Millis target × specs.Start start }
+    ensures { result-Score.meaning result ≡ specs.timed_first target start }
+{
+    TimedFirst { target: (target * 1000) as u32, start, pace: blank() }
+}
+
+#[total]
+pub fn timed_rest_open<level l>(target: u64, start: u64) -> impl Score<l, Portion> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Millis target × specs.Start start }
+    ensures { result-Score.meaning result ≡ specs.timed_rest target start }
+{
+    TimedRest { target: (target * 1000) as u32, start, pace: blank() }
+}
