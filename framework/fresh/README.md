@@ -29,7 +29,7 @@ loads/b/1-burst.jsonl
 
 Each server starts once in a round and runs all loads of that round. **So it is warm from the second load on, ours and vLLM's alike:** kernels are compiled, and both may still hold texts of earlier loads. Give each load its own prompts, or a later one profits from an earlier one. The very first load is a single short question. Begin with loads that you don't count, one with long prompts alone and in groups and another with many short ones, because vLLM compiles separate kernels for several numbers of sequences.
 
-`measure` sends every request at its time and doesn't wait for replies. Its numbers are for a load as a whole, so it can't tell the edits from the stories in a mixed one.
+`measure` sends every request at its time and doesn't wait for replies. Its numbers are for a load as a whole, so it can't tell the edits from the stories in a mixed one. A client of your own can: if the folder of loads holds a Python file called `client`, that is called instead, with the server's address, the model and the file of the load. It prints one JSON object.
 
 ## Run
 
