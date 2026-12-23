@@ -31,6 +31,7 @@ The engine doesn't weigh this itself. The guesser and the count do:
 A question that waited for the check of its guess isn't in any call for a moment, and its sequence is free. So is that of a long prompt between two pieces. A new question could take it. Then the first one would have to be computed again from its beginning, and every shorter question could pass it meanwhile. So the engine doesn't leave the choice to the adviser alone:
 
 * **A waiting question keeps a free sequence if all that is stored there is the beginning of its text.** The engine goes by the text alone. So a new question that goes on from a finished one, such as the next turn of a chat, keeps that sequence too. Each question keeps one at most, the one that holds the most of its text. An empty sequence belongs to nobody.
+* **Who keeps one always goes,** as far as the rules for pieces give it tokens. A place in the call isn't left empty for a new question that has no sequence.
 * **A new question** gets the sequence that the adviser names, if it is free and nobody keeps it, and otherwise the first such one.
 * **If there is none,** the oldest question makes the next call wait until the one that is out has landed. That is one call at most, however many questions keep a sequence, and then it gets one. The others wait for their turn.
 
