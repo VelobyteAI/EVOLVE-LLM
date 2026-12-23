@@ -5,9 +5,11 @@ mod loads;
 mod port;
 
 use component::{Act, Component, Either, Event};
-use loads::{Load, Wish, same_question};
+use contract::Ground;
+use guard_ground::ground_with;
+use loads::{Load, Wish, one_alone, same_question};
 use packing::{Channel, pack, unpack};
-use port::{Desk, answered, asked, empty_desk, mark, number};
+use port::{Desk, Rule, answered, asked, empty_desk, follow, mark, number};
 use serving::Handle;
 
 type Port = Either<Handle, Channel>;
@@ -59,6 +61,7 @@ struct Tally {
     finished: bool,
     failed: usize,
     rounds: usize,
+    calls: usize,
     longest: usize,
     again: usize,
     trace: Vec<u8>,
@@ -90,13 +93,14 @@ fn comes(clients: &[Client], which: usize, now: usize) -> bool {
 }
 
 #[total]
-fn letter(clients: &mut Vec<Client>, which: usize) -> Vec<u8> {
+fn letter(clients: &mut Vec<Client>, desk: &mut Desk, which: usize) -> Vec<u8> {
     let mut words: Vec<u64> = Vec::new();
     words.push(which as u64);
     if which < clients.len() {
         clients[which].asked = true;
         words.push(clients[which].wish.budget as u64);
         let prompt = clients[which].wish.prompt.to_vec();
+        follow(desk, &prompt, clients[which].wish.budget);
         for word in prompt {
             words.push(word as u64);
         }
@@ -186,19 +190,19 @@ fn tally(clients: &[Client], desk: &Desk, rounds: usize) -> Tally {
         if clients[i].over && clients[i].got < clients[i].wish.budget { failed = failed.saturating_add(1); }
         if clients[i].longest > longest { longest = clients[i].longest; }
     }
-    Tally { finished: all_over(clients), failed, rounds, longest, again: desk.again, trace: traced(clients, desk) }
+    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, longest, again: desk.again, trace: traced(clients, desk) }
 }
 
 #[total]
-fn play<level l, C: Component<l, Port> + Drop<l>>(back: C, load: Load, kinds: u32) -> Tally
+fn play<level l, C: Component<l, Port> + Drop<l>>(back: C, load: Load, seats: usize) -> Tally
 where
     l >= 1,
     logic l
 {
     let mut back = back;
-    let Load { wishes, rounds } = load;
+    let Load { rule, wishes, rounds } = load;
     let mut clients = clients_of(wishes);
-    let mut desk = empty_desk(SEATS, kinds);
+    let mut desk = empty_desk(seats, rule);
     for now in 0..rounds {
         if all_over(&clients) { return tally(&clients, &desk, now); }
         if let Some(message) = answered(&mut desk, now) {
@@ -209,7 +213,7 @@ where
         let there = clients.len();
         for which in 0..there {
             if comes(&clients, which, now) {
-                let message = letter(&mut clients, which);
+                let message = letter(&mut clients, &mut desk, which);
                 let acts = back.step(Event::Heard(Either::Right(()), message));
                 take(acts, &mut desk, &mut clients, now);
             }
@@ -228,9 +232,9 @@ fn drawn(input: &[u8]) -> u64 {
 }
 
 #[total]
-fn repeating(input: &[u8]) -> bool {
+fn holds(input: &[u8], sign: u8) -> bool {
     for i in 0..input.len() {
-        if input[i] == 114 { return true; }
+        if input[i] == sign { return true; }
     }
     false
 }
@@ -247,32 +251,56 @@ fn count(told: &Tally) -> u64 {
 }
 
 #[total]
-fn sentence(told: &Tally) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"\nThe same question from three clients: ");
-    if !told.finished {
-        out.extend_from_slice(b"replies were not finished.\n");
-    } else if told.failed > 0 {
-        out.extend_from_slice(b"replies broke off.\n");
-    } else if told.longest > SITS_OUT {
-        out.extend_from_slice(b"a reply stood still for a long time.\n");
-    } else {
-        out.extend_from_slice(b"no reply stood still for long.\n");
-    }
-    out
+fn rule_in(input: &[u8]) -> Rule {
+    if holds(input, 112) { return Rule { kinds: 11, odd: 37 }; }
+    if holds(input, 114) { return Rule { kinds: 11, odd: 0 }; }
+    Rule { kinds: 997, odd: 0 }
 }
 
 #[total]
-pub fn played_open<level l, C: Component<l, Port> + Drop<l>>(back: C, input: Vec<u8>) -> impl Report<l> + Drop<l>
+fn say(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
+    out.push(10);
+    out.extend_from_slice(name);
+    if !told.finished {
+        out.extend_from_slice(b"replies were not finished.");
+    } else if told.failed > 0 {
+        out.extend_from_slice(b"replies broke off.");
+    } else if told.longest > SITS_OUT {
+        out.extend_from_slice(b"a reply stood still for a long time.");
+    } else {
+        out.extend_from_slice(b"no reply stood still for long.");
+    }
+}
+
+#[total]
+fn traced_out(out: &mut Vec<u8>, told: &Tally) {
+    out.push(10);
+    out.push(35);
+    mark(out, 114, told.rounds);
+    mark(out, 99, told.calls);
+    mark(out, 108, told.longest);
+    mark(out, 97, told.again);
+    out.extend_from_slice(&told.trace);
+}
+
+#[total]
+pub fn played_open<level l, C: Component<l, Port> + Drop<l>, F: Fn(Ground) -> C + Drop<l>>(back_for: F, input: Vec<u8>) -> impl Report<l> + Drop<l>
 where
     l >= 1,
     logic l
-    ensures { result-Report.meaning result ≡ specs.played (C-Component.meaning back) input }
+    ghost back_for_meant: { specs.Ground → specs.Component (specs.Either specs.Handle specs.Channel) }
+    requires back_for_able { (ground : specs.Ground) → specs.Told specs.small_dialect ground → specs.Alone ground → F-Fn.pre back_for ground }
+    requires back_for_sound { (ground : specs.Ground) (made : C) → F-Fn.post back_for ground made → C-Component.meaning made ≡ back_for_meant ground }
+    ensures { result-Report.meaning result ≡ specs.played back_for_meant input }
 {
-    let told = play(back, same_question(drawn(&input)), if repeating(&input) { 11 } else { 997 });
-    let mut text = number(count(&told));
-    let words = sentence(&told);
-    text.extend_from_slice(&words);
-    text.extend_from_slice(&told.trace);
+    let draw = drawn(&input);
+    let same = play(back_for(ground_with(SEATS)), same_question(draw, rule_in(&input)), SEATS);
+    let alone = play(back_for(ground_with(1)), one_alone(draw), 1);
+    let mut text = number(count(&same).saturating_add(count(&alone)));
+    say(&mut text, b"The same question from three clients: ", &same);
+    say(&mut text, b"One client alone: ", &alone);
+    traced_out(&mut text, &same);
+    traced_out(&mut text, &alone);
+    text.push(10);
     Written { text }
 }
