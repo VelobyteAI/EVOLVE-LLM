@@ -5,11 +5,11 @@ from Rattle.coalesced.specs.Hands use common, lesser
 from Rattle.coalesced.specs.Place use text_in
 from Rattle.running_ahead.specs.Book use Answered_already, Call, Ledger, Leg, Rides
 from Rattle.overlapped.specs.Book use View
-from Rattle.running_ahead.specs.Choosing use Known_start, Seat_is, ahead_entry, ahead_move, all_of, start_known, take_front
+from Rattle.running_ahead.specs.Choosing use Known_start, Seat_is, ahead_entry, ahead_move, all_of, start_known, take_front, Firm_start, long_enough, start_firm, start_leaning
 from Rattle.overlapped.specs.Codes use code
 from Rattle.running_ahead.specs.Leaving use move_of
 from Rattle.overlapped.specs.Leaving use seat_in
-from Rattle.running_ahead.specs.Moving use One, Within, plain_one
+from Rattle.running_ahead.specs.Moving use One, Within, plain_one, Based, Certain
 from Rattle.guessed.specs.Lines use W
 from Rattle.law.specs.Resuming use Starts
 from Rattle.overlapped.specs.Owing use own
@@ -46,24 +46,50 @@ goers b seats p (r ∷ rs) = cond (may_go_on r && sits (seat_in seats r.slot) (c
 
 abbrev pub freshly : List Question → List Choice
 freshly [] = []
-freshly (q ∷ qs) = Fresh q [] ∷ freshly qs
+freshly (q ∷ qs) = Fresh q [] 0 ∷ freshly qs
+
+abbrev pub lean_text : ℕ → Seat → Bytes
+lean_text reach s = cond (is_free s) s.text (elim s.last [ | none ↦ [] | some _ ↦ take reach s.text ])
+
+abbrev pub lean_texts : ℕ → List Seat → List Bytes
+lean_texts reach [] = []
+lean_texts reach (s ∷ ss) = lean_text reach s ∷ lean_texts reach ss
+
+pub take_none : (t : Bytes) → take 0 t ≡ []
+take_none [] = refl
+take_none (_ ∷ _) = refl
+
+pub lean_none : (seats : List Seat) → lean_texts 0 seats ≡ open_texts seats
+lean_none [] = refl
+lean_none (s ∷ ss) = ap (◌∷ lean_texts 0 ss) (go (is_free s) s.last) ∙ ap (open_text s ∷◌) (lean_none ss)
+  where
+    go : (z : Bool) (o : Option ℕ) → cond z s.text (elim o [ | none ↦ [] | some _ ↦ take 0 s.text ]) ≡ cond z s.text []
+    go true _ = refl
+    go false none = refl
+    go false (some _) = take_none s.text
+
+cut_low : (k r : ℕ) (t : Bytes) → k ≤ length (take r t) → (take k (take r t) ≡ take k t) × (k ≤ r) × (k ≤ length t)
+cut_low zero r t _ = (take_none (take r t) ∙ sym (take_none t), omega, omega)
+cut_low (suc k) zero t wrong = absurd (let n = ap length (take_none t) in omega only (wrong, n))
+cut_low (suc k) (suc r) [] wrong = absurd (omega only wrong)
+cut_low (suc k) (suc r) (x ∷ t) small = let z = cut_low k r t (omega only small) in let a = z.1 in let b = z.2 in (ap (x ∷◌) z.0, omega only a, omega only b)
 
 abbrev pub row_for : List Seat → Choice → List ℕ
-row_for seats (Fresh q guess) = row (open_texts seats) q.text
+row_for seats (Fresh q guess reach) = row (lean_texts reach seats) q.text
 row_for seats (Ahead r) = own_row r.slot 0 seats
 
 abbrev pub rows_for : List Seat → List Choice → List (List ℕ)
 rows_for seats [] = []
 rows_for seats (c ∷ cs) = row_for seats c ∷ rows_for seats cs
 
-texts_size : (seats : List Seat) → length (open_texts seats) ≡ length seats
-texts_size [] = refl
-texts_size (_ ∷ ss) = ap suc (texts_size ss)
+texts_size : (reach : ℕ) (seats : List Seat) → length (lean_texts reach seats) ≡ length seats
+texts_size reach [] = refl
+texts_size reach (_ ∷ ss) = ap suc (texts_size reach ss)
 
-open_at : (seats : List Seat) (s : ℕ) → text_in (open_texts seats) s ≡ open_text (seat_in seats s)
-open_at [] s = refl
-open_at (_ ∷ _) zero = refl
-open_at (_ ∷ ss) (suc s) = open_at ss s
+open_at : (reach : ℕ) (seats : List Seat) (s : ℕ) → text_in (lean_texts reach seats) s ≡ lean_text reach (seat_in seats s)
+open_at reach [] s = refl
+open_at reach (_ ∷ _) zero = refl
+open_at reach (_ ∷ ss) (suc s) = open_at reach ss s
 
 row_at : (texts : List Bytes) (text : Bytes) (s : ℕ) → get_or (row texts text) s 0 ≡ common (text_in texts s) text
 row_at [] text s = refl
@@ -135,61 +161,71 @@ mod _ (limits : Limits) (hall : House) {d : Desk} {gens : ℕ → ℕ} {views : 
   Sound_question q = Fit_question limits q × Valid limits.vocabulary q.text
 
   abbrev pub Open_to : Choice → Type 0
-  Open_to (Fresh q _) = Sound_question q
+  Open_to (Fresh q _ _) = Sound_question q
   Open_to (Ahead r) = (row : List ℕ) (hint : ℕ) → Fine (load_of most row hint r.slot (Ahead r))
 
   abbrev pub All_open : List Choice → Type 0
   All_open [] = Unit {0}
   All_open (c ∷ cs) = Open_to c × All_open cs
 
-  Started : Question → ℕ → Type 0
-  Started q slot = (let from = start_from (row (open_texts seats) q.text) in let keep = lesser from.1 (length q.text - 1) in let src = source_for keep (get_or (row (open_texts seats) q.text) slot 0) slot from.0 in
-      (keep < length q.text) × (src < length seats) × ((o : Option ℕ) × From d src keep o × Starts (W limits hall.offers hall.rooms) d o keep (take keep q.text) × Rests d o × ((j : ℕ) → o ≡ some j → Answered_already limits hall d j)))
+  Started : ℕ → Question → ℕ → Type 0
+  Started reach q slot = (let from = start_from (row (lean_texts reach seats) q.text) in let keep = lesser from.1 (length q.text - 1) in let src = source_for keep (get_or (row (lean_texts reach seats) q.text) slot 0) slot from.0 in
+      (keep < length q.text) × (src < length seats) × ((o : Option ℕ) × From d src keep o × Certain limits hall d o keep (take keep q.text) × Rests d o × Based limits hall d o keep × (ltb 0 reach ≡ false → (j : ℕ) → o ≡ some j → Answered_already limits hall d j)))
 
-  started_at : (q : Question) → Sound_question q → (slot : ℕ) → slot < length seats → Started q slot
+  started_at : (reach : ℕ) (q : Question) → Sound_question q → (slot : ℕ) → slot < length seats → Started reach q slot
   unfolding Started
-  started_at q ((some_text, some_left, room, slim), valid) slot fit = (short, src_good.0, begin)
+  started_at reach q ((some_text, some_left, room, slim), valid) slot fit = (short, src_good.0, begin)
     where
       from : ℕ × ℕ
-      from = start_from (row (open_texts seats) q.text)
+      from = start_from (row (lean_texts reach seats) q.text)
       keep : ℕ
       keep = lesser from.1 (length q.text - 1)
       short : keep < length q.text
       short = let a = lesser_right from.1 (length q.text - 1) in omega only (a, some_text)
-      good : Good (open_texts seats) q.text from
-      good = subst (Good (open_texts seats) q.text) (sym (row_best (open_texts seats) q.text 0 (0, 0))) (best_is_good (open_texts seats) q.text (subst (0 <◌) (sym (texts_size seats)) some_seat))
+      good : Good (lean_texts reach seats) q.text from
+      good = subst (Good (lean_texts reach seats) q.text) (sym (row_best (lean_texts reach seats) q.text 0 (0, 0))) (best_is_good (lean_texts reach seats) q.text (subst (0 <◌) (sym (texts_size reach seats)) some_seat))
       src : ℕ
-      src = source_for keep (get_or (row (open_texts seats) q.text) slot 0) slot from.0
-      src_good : (src < length seats) × (keep ≤ common (text_in (open_texts seats) src) q.text)
-      src_good = elim (either_source keep (get_or (row (open_texts seats) q.text) slot 0) slot from.0) [
-        | inl (small, is) ↦ subst (λ s. (s < length seats) × (keep ≤ common (text_in (open_texts seats) s) q.text)) (sym is) (fit, subst (keep ≤◌) (row_at (open_texts seats) q.text slot) small)
-        | inr is ↦ subst (λ s. (s < length seats) × (keep ≤ common (text_in (open_texts seats) s) q.text)) (sym is)
-            (subst (from.0 <◌) (texts_size seats) good.0, let a = lesser_left from.1 (length q.text - 1) in let b = good.1 in omega only (a, b)) ]
-      agree : take keep (open_text (seat_in seats src)) ≡ take keep q.text
-      agree = subst (λ t. take keep t ≡ take keep q.text) (open_at seats src) (shared_front (text_in (open_texts seats) src) q.text keep src_good.1)
+      src = source_for keep (get_or (row (lean_texts reach seats) q.text) slot 0) slot from.0
+      src_good : (src < length seats) × (keep ≤ common (text_in (lean_texts reach seats) src) q.text)
+      src_good = elim (either_source keep (get_or (row (lean_texts reach seats) q.text) slot 0) slot from.0) [
+        | inl (small, is) ↦ subst (λ s. (s < length seats) × (keep ≤ common (text_in (lean_texts reach seats) s) q.text)) (sym is) (fit, subst (keep ≤◌) (row_at (lean_texts reach seats) q.text slot) small)
+        | inr is ↦ subst (λ s. (s < length seats) × (keep ≤ common (text_in (lean_texts reach seats) s) q.text)) (sym is)
+            (subst (from.0 <◌) (texts_size reach seats) good.0, let a = lesser_left from.1 (length q.text - 1) in let b = good.1 in omega only (a, b)) ]
+      agree : take keep (lean_text reach (seat_in seats src)) ≡ take keep q.text
+      agree = subst (λ t. take keep t ≡ take keep q.text) (open_at reach seats src) (shared_front (text_in (lean_texts reach seats) src) q.text keep src_good.1)
       near : src < widest
       near = let a = src_good.0 in omega only (a, few)
       Begin : ℕ → Type 0
-      Begin k = Known_start limits hall d f Out l src near (seat_in seats src) (linked src near) k q.text
+      Begin k = Known_start limits hall d f Out l src near (seat_in seats src) (linked src near) (ltb 0 reach) k q.text
       begin : Begin keep
-      begin = go (is_free (seat_in seats src)) refl keep refl
+      begin = go (is_free here) refl keep refl
         where
-          go : (z : Bool) → is_free (seat_in seats src) ≡ z → (k : ℕ) → keep ≡ k → Begin keep
+          here : Seat
+          here = seat_in seats src
+          firm : (n : ℕ) → Firm_start limits hall d f Out l src near here (linked src near) n q.text → Begin n
+          firm n = start_firm limits hall d f Out l src near here (linked src near) (ltb 0 reach) n q.text
+          blank : (k : ℕ) (t : Bytes) → 0 < length t → take (suc k) [] ≡ take (suc k) t → ⊥
+          blank k [] wrong _ = omega only wrong
+          blank k (_ ∷ _) _ wrong = cc wrong
+          cut : (o : Option ℕ) → take keep (cond false here.text (elim o [ | none ↦ [] | some _ ↦ take reach here.text ])) ≡ take keep q.text → here.last ≡ o → (k : ℕ) → keep ≡ suc k → Begin keep
+          cut none same _ k some_kept = absurd (blank k q.text (omega only (short, some_kept)) (subst (λ n. take n [] ≡ take n q.text) some_kept same))
+          cut (some c) same busy k some_kept =
+              let within = long_enough keep (take reach here.text) q.text same (omega only short) in
+              let z = cut_low keep reach here.text within in
+              let low = z.1 in let some_reach : 0 < reach = omega only (low, some_kept) in
+              start_leaning limits hall d f Out l src near here (linked src near) c busy (ltb 0 reach) (grind only some_reach) keep q.text (omega only some_kept) z.2 (sym z.0 ∙ same)
+          go : (z : Bool) → is_free here ≡ z → (k : ℕ) → keep ≡ k → Begin keep
           go true free _ _ =
-              let m = free_means (seat_in seats src) free in
-              start_known limits hall d f Out l src near (seat_in seats src) (linked src near) keep q.text m.0 m.1
-                (subst (λ z. take keep (cond z (seat_in seats src).text []) ≡ take keep q.text) free agree) short
-          go false _ zero none_kept = subst Begin (sym none_kept) (none, refl, refl, tt, λ j wrong. absurd (cc wrong))
-          go false busy (suc k) some_kept = absurd (blank q.text (omega only (short, some_kept)) (subst (λ n. take n [] ≡ take n q.text) some_kept (subst (λ z. take keep (cond z (seat_in seats src).text []) ≡ take keep q.text) busy agree)))
-            where
-              blank : (t : Bytes) → 0 < length t → take (suc k) [] ≡ take (suc k) t → ⊥
-              blank [] wrong _ = omega only wrong
-              blank (_ ∷ _) _ wrong = cc wrong
+              let m = free_means here free in
+              firm keep (start_known limits hall d f Out l src near here (linked src near) keep q.text m.0 m.1
+                (subst (λ z. take keep (cond z here.text (elim here.last [ | none ↦ [] | some _ ↦ take reach here.text ])) ≡ take keep q.text) free agree) short)
+          go false _ zero none_kept = subst Begin (sym none_kept) (firm 0 (none, refl, refl, tt, λ j wrong. absurd (cc wrong)))
+          go false busy (suc k) some_kept = cut here.last (subst (λ z. take keep (cond z here.text (elim here.last [ | none ↦ [] | some _ ↦ take reach here.text ])) ≡ take keep q.text) busy agree) refl k some_kept
 
-  pub able_fresh : (q : Question) (guess : Bytes) → Sound_question q → length guess < q.left → Valid limits.vocabulary guess → (hint slot : ℕ) → slot < length seats →
-      Fine (load_of most (row (open_texts seats) q.text) hint slot (Fresh q guess))
+  pub able_fresh : (reach : ℕ) (q : Question) (guess : Bytes) → Sound_question q → length guess < q.left → Valid limits.vocabulary guess → (hint slot : ℕ) → slot < length seats →
+      Fine (load_of most (row (lean_texts reach seats) q.text) hint slot (Fresh q guess reach))
   unfolding Started
-  able_fresh q guess ((some_text, some_left, room, slim), valid) few_guessed valid_guess hint slot fit =
+  able_fresh reach q guess ((some_text, some_left, room, slim), valid) few_guessed valid_guess hint slot fit =
       let short_room = suited.suits.short in
       let whole_size : length (joined q.text guess) ≡ length q.text + length guess = ap length (joined_is q.text guess) ∙ length-append q.text guess in
       let size = length-drop keep (joined q.text guess) in
@@ -197,7 +233,7 @@ mod _ (limits : Limits) (hall : House) {d : Desk} {gens : ℕ → ℕ} {views : 
       let more = with_guess guess few_guessed in let more0 = more.0 in let more1 = more.1 in
       let start = begin in record {
         one = plain_one limits hall d suited (move_of f load) (subst (Valid limits.vocabulary) (sym (joined_is q.text guess)) (valid-append limits.vocabulary q.text guess valid valid_guess)) refl (omega only (short, whole_size)) refl
-            (omega only (room, whole_size, few_guessed)) start.0 start.1 (subst (Starts (W limits hall.offers hall.rooms) d start.0 keep) (sym front) start.2) start.3 start.4 more.2;
+            (omega only (room, whole_size, few_guessed)) start.0 start.1 (subst (Certain limits hall d start.0 keep) (sym front) start.2) start.3 start.4 start.5 more.2;
         outs = λ o at. absurd (nowhere o at); slot_in = fit; source_in = begun.1; ahead = inl refl; draw_in = more0; enough_rest = omega only (size, short, whole_size);
         within_left = more1; fits = (some_text, some_left, room, slim); valid = valid; one_way = alone guess;
         light = (omega only (size, room, short_room, whole_size, few_guessed), omega only (more1, room, short_room), omega only (slim)) }
@@ -206,16 +242,16 @@ mod _ (limits : Limits) (hall : House) {d : Desk} {gens : ℕ → ℕ} {views : 
       nowhere o ([], _, wrong) = cc wrong
       nowhere o (_ ∷ _, _, wrong) = cc wrong
       load : Load
-      load = load_of most (row (open_texts seats) q.text) hint slot (Fresh q guess)
+      load = load_of most (row (lean_texts reach seats) q.text) hint slot (Fresh q guess reach)
       keep : ℕ
       keep = load.keep
-      begun : Started q slot
-      begun = started_at q ((some_text, some_left, room, slim), valid) slot fit
+      begun : Started reach q slot
+      begun = started_at reach q ((some_text, some_left, room, slim), valid) slot fit
       short : keep < length q.text
       short = begun.0
-      begin : (o : Option ℕ) × From d load.source keep o × Starts (W limits hall.offers hall.rooms) d o keep (take keep q.text) × Rests d o × ((j : ℕ) → o ≡ some j → Answered_already limits hall d j)
+      begin : (o : Option ℕ) × From d load.source keep o × Certain limits hall d o keep (take keep q.text) × Rests d o × Based limits hall d o keep × (ltb 0 reach ≡ false → (j : ℕ) → o ≡ some j → Answered_already limits hall d j)
       begin = begun.2
-      alone : (guess : Bytes) → One_way (load_of most (row (open_texts seats) q.text) hint slot (Fresh q guess)).ride
+      alone : (guess : Bytes) → One_way (load_of most (row (lean_texts reach seats) q.text) hint slot (Fresh q guess reach)).ride
       alone [] = inl refl
       alone (_ ∷ _) = inr (refl, refl)
       drawn : ℕ
