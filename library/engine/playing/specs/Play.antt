@@ -1,0 +1,134 @@
+from Rattle.playing.specs.Post use Ask
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Component, Event
+from Rattle.law.specs.Component.Act use finish, say
+from Rattle.law.specs.Component.Event use ended, heard, idle
+from Rattle.law.specs.Engine use Port
+from Rattle.law.specs.Packed use pack, unpack
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+
+pub data Opening (Line : Type 0) : Type 0 where
+  waits : Opening Line
+  ends : Bytes → Opening Line
+  asks : Ask → Line → Opening Line
+
+pub record Play : Type 1 where
+  pub Line : Type 0
+  pub hear : ℕ → ℕ → Bytes → Opening Line
+  pub next : Line → ℕ → Option Line × Bytes
+  pub lost : Line → Bytes
+
+abbrev pub clamped : ℕ → ℕ
+clamped y = cond (ltb y 4294967295) y 4294967295
+
+mod _ (Line : Type 0) where
+  pub data Stage : Type 0 where
+    reading : Bytes → Stage
+    going : Line → Stage
+
+  pub record Client : Type 0 where
+    pub id : ℕ
+    pub stage : Stage
+
+  pub record Room : Type 0 where
+    pub clients : List Client
+    pub now : ℕ
+    pub gone : Bool
+
+  abbrev pub taken : ℕ → List Client → Option Stage × List Client
+  taken i [] = (none, [])
+  taken i (c ∷ cs) = cond (eqb c.id i) (some c.stage, cs) ((taken i cs).0, c ∷ (taken i cs).1)
+
+  abbrev pub seat : ℕ → Stage → List Client → List Client
+  seat i s cs = cs ++ [ record { id = i; stage = s } ]
+
+  abbrev pub with_clients : Room → List Client → Room
+  with_clients r cs = record { clients = cs; now = r.now; gone = r.gone }
+
+abbrev pub Acts : Type 0
+Acts = List (Act (Port (Unit {0})))
+
+abbrev pub shut : ℕ → Bytes → Acts
+shut i m = [ say (inl i) m, finish (inl i) ]
+
+abbrev pub to_back : Bytes → Act (Port (Unit {0}))
+to_back l = say (inr tt) (pack l)
+
+abbrev pub aloud : ℕ → Bytes → Acts
+aloud i [] = []
+aloud i (b ∷ m) = [ say (inl i) (b ∷ m) ]
+
+mod _ (play : Play) where
+  abbrev pub follow_on : Option play.Line × Bytes → (play.Line → Option play.Line × Bytes) → Option play.Line × Bytes
+  follow_on (none, out) later = (none, out)
+  follow_on (some l, out) later = ((later l).0, out ++ (later l).1)
+
+  abbrev pub tells : play.Line → Bytes → Option play.Line × Bytes
+  tells l [] = (some l, [])
+  tells l (y ∷ more) = follow_on (play.next l (clamped y)) (λ l2. tells l2 more)
+
+mod _ (play : Play) (write : Ask → Bytes) where
+  abbrev Place : Type 0
+  Place = Room play.Line
+
+  abbrev Guests : Type 0
+  Guests = List (Client play.Line)
+
+  abbrev pub asked_first : ℕ → Place → Guests → Ask → play.Line → Place × Acts
+  asked_first i r cs a l = cond r.gone (with_clients play.Line r cs, shut i (play.lost l))
+      (with_clients play.Line r (seat play.Line i (going l) cs), [ to_back (i ∷ (a.budget ∷ write a)) ])
+
+  abbrev pub begun : ℕ → Bytes → Place → Guests → Opening play.Line → Place × Acts
+  begun i raw r cs waits = (with_clients play.Line r (seat play.Line i (reading raw) cs), [])
+  begun i raw r cs (ends w) = (with_clients play.Line r cs, shut i w)
+  begun i raw r cs (asks a l) = asked_first i r cs a l
+
+  abbrev pub weighed : ℕ → Bytes → Place → Guests → Place × Acts
+  weighed i raw r cs = begun i raw r cs (play.hear i r.now raw)
+
+  abbrev pub listens : ℕ → Bytes → Place → Option (Stage play.Line) × Guests → Place × Acts
+  listens i m r (none, cs) = weighed i m r cs
+  listens i m r (some (reading raw), cs) = weighed i (raw ++ m) r cs
+  listens i m r (some (going l), cs) = (with_clients play.Line r (seat play.Line i (going l) cs), [])
+
+  abbrev pub leaves : ℕ → Place → Option (Stage play.Line) × Guests → Place × Acts
+  leaves i r (none, cs) = (with_clients play.Line r cs, [])
+  leaves i r (some (reading _), cs) = (with_clients play.Line r cs, [])
+  leaves i r (some (going _), cs) = (with_clients play.Line r cs, [ to_back [ i ] ])
+
+  abbrev pub answered : ℕ → Place → Guests → Option play.Line × Bytes → Place × Acts
+  answered i r cs (some l, part) = (with_clients play.Line r (seat play.Line i (going l) cs), aloud i part)
+  answered i r cs (none, part) = (with_clients play.Line r cs, shut i part ++ [ to_back [ i ] ])
+
+  abbrev pub spoken_to : ℕ → Bytes → Place → Option (Stage play.Line) × Guests → Place × Acts
+  spoken_to i ys r (none, cs) = (with_clients play.Line r cs, [])
+  spoken_to i ys r (some (reading raw), cs) = (with_clients play.Line r (seat play.Line i (reading raw) cs), [])
+  spoken_to i [] r (some (going l), cs) = (with_clients play.Line r cs, shut i (play.lost l))
+  spoken_to i (y ∷ ys) r (some (going l), cs) = answered i r cs (tells play l (y ∷ ys))
+
+  abbrev pub letter : Place → Bytes → Place × Acts
+  letter r [] = (r, [])
+  letter r (i ∷ ys) = spoken_to i ys r (taken play.Line i r.clients)
+
+  abbrev pub swept_one : Client play.Line → Stage play.Line → Guests × Acts → Guests × Acts
+  swept_one c (reading _) r = (c ∷ r.0, r.1)
+  swept_one c (going l) r = (r.0, shut c.id (play.lost l) ++ r.1)
+
+  abbrev pub swept : Guests → Guests × Acts
+  swept [] = ([], [])
+  swept (c ∷ cs) = swept_one c c.stage (swept cs)
+
+  abbrev pub receive : Place → Event (Port (Unit {0})) → Place × Acts
+  receive r (heard (inl i) m) = listens i m r (taken play.Line i r.clients)
+  receive r (ended (inl i)) = leaves i r (taken play.Line i r.clients)
+  receive r (heard (inr _) m) = letter r (unpack m)
+  receive r (ended (inr _)) = let s = swept r.clients in (record { clients = s.0; now = r.now; gone = true }, s.1)
+  receive r (idle t) = (record { clients = r.clients; now = t; gone = r.gone }, [])
+
+  abbrev pub performs : Component (Port (Unit {0}))
+  performs = record { State = Room play.Line; first = record { clients = []; now = 0; gone = false }; step = receive }

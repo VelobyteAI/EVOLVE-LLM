@@ -1,0 +1,70 @@
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Chat use Contract, Reason, Request, answer, healthy
+from Rattle.law.specs.Chat.Reason use stop, limit
+from Rattle.law.specs.Chat.Result use reply, failure
+from Rattle.law.specs.Endpoint use Generated
+from Rattle.law.specs.Endpoint.Generated use begin, more
+from Rattle.talk.specs.Replay use step, stopped as cut_off, failed as broke_off
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌
+from native.Bool use leb
+from native.List use drop, length, lengths, take, take-append-drop
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌, ◌++◌, append-nil, append_assoc
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+
+pub starts_of : (total wire : Bytes) → total ≡ take (length total) wire → (more : Bytes) × (wire ≡ total ++ more)
+starts_of total wire same = (drop (length total) wire, sym (take-append-drop (length total) wire) ∙ ap (◌++ drop (length total) wire) (sym same))
+
+mod _ (C : Contract) (q : Request) where
+  abbrev nxt : Bytes → ℕ
+  nxt ys = C.model.next q.choice (q.prompt ++ ys)
+
+  abbrev pub Answers : (ℕ → Bool) → Bytes → ℕ → Type 0
+  Answers fault ys m = (answer C q fault ys m ≡ failure) ⊎ ((text : Bytes) × (used : ℕ) × (why : Reason) × (answer C q fault ys m ≡ reply text used why) × (answer C q healthy ys m ≡ reply text used why))
+
+  pub answers : (fault : ℕ → Bool) (m : ℕ) (ys : Bytes) → Answers fault ys m
+  answers fault zero ys = inr (C.final_text ys, length ys, limit, refl, refl)
+  answers fault (suc m) ys = by (answers fault m (ys ++ [ nxt ys ])) (fault (length ys)) refl (C.cut q (ys ++ [ nxt ys ])) refl
+    where
+      by : Answers fault (ys ++ [ nxt ys ]) m → (b : Bool) → fault (length ys) ≡ b → (v : Option Bytes) → C.cut q (ys ++ [ nxt ys ]) ≡ v → Answers fault ys (suc m)
+      by _ true bad _ _ = inl (broke_off C q fault ys (length ys) (suc m) refl bad omega)
+      by (inl fails) false ok none at = inl (step C q fault ys m ok at ∙ fails)
+      by (inr (text, used, why, a, b)) false ok none at = inr (text, used, why, step C q fault ys m ok at ∙ a, step C q healthy ys m refl at ∙ b)
+      by _ false ok (some text) at = inr (text, length (ys ++ [ nxt ys ]), stop, cut_off C q fault ys text m ok at, cut_off C q healthy ys text m refl at)
+
+  never_fails : (m : ℕ) (ys : Bytes) → answer C q healthy ys m ≡ failure → ⊥
+  never_fails zero ys wrong = cc wrong
+  never_fails (suc m) ys is = go (never_fails m (ys ++ [ nxt ys ])) (C.cut q (ys ++ [ nxt ys ])) refl
+    where
+      go : (answer C q healthy (ys ++ [ nxt ys ]) m ≡ failure → ⊥) → (v : Option Bytes) → C.cut q (ys ++ [ nxt ys ]) ≡ v → ⊥
+      go again none at = again (sym (step C q healthy ys m refl at) ∙ is)
+      go again (some text) at = cc (sym (cut_off C q healthy ys text m refl at) ∙ is)
+
+  abbrev pub Replies : Type 0
+  Replies = (text : Bytes) × (used : ℕ) × (why : Reason) × (answer C q healthy [] q.budget ≡ reply text used why)
+
+  pub healthy_replies : Replies
+  healthy_replies = elim (answers healthy q.budget []) [
+      | inl wrong ↦ absurd (never_fails q.budget [] wrong)
+      | inr r ↦ (r.0, r.1, r.2, r.3) ]
+
+  same_length : {xs ys : Bytes} → Generated C q xs → Generated C q ys → length xs ≡ length ys → xs ≡ ys
+  same_length begin begin _ = refl
+  same_length begin (more {ys} _ _) wrong = absurd (grind only (lengths, wrong))
+  same_length (more {ys = xs} _ _) begin wrong = absurd (grind only (lengths, wrong))
+  same_length (more {ys = xs} a _) (more {ys} b _) same =
+      let shorter : length xs ≡ length ys = grind only (lengths, same) in ap (λ l. l ++ [ nxt l ]) (same_length a b shorter)
+
+  none_in : (l : Bytes) → length l ≤ 0 → l ≡ []
+  none_in [] _ = refl
+  none_in (_ ∷ _) wrong = absurd (omega only wrong)
+
+  pub extends : {zs prior : Bytes} → Generated C q zs → Generated C q prior → length zs ≤ length prior → (rest : Bytes) × (prior ≡ zs ++ rest)
+  extends {zs} made begin le = ([], sym (append-nil zs ∙ none_in zs le))
+  extends {zs} made (more {ys} b keep) le = go (leb (length zs) (length ys)) refl (extends made b)
+    where
+      go : (b : Bool) → leb (length zs) (length ys) ≡ b → (length zs ≤ length ys → (rest : Bytes) × (ys ≡ zs ++ rest)) → (rest : Bytes) × (ys ++ [ nxt ys ] ≡ zs ++ rest)
+      go true small again = let r = again (grind only small) in (r.0 ++ [ nxt ys ], ap (◌++ [ nxt ys ]) r.1 ∙ append_assoc zs r.0 [ nxt ys ])
+      go false off _ = let full : length zs ≡ length (ys ++ [ nxt ys ]) = grind only (lengths, off, le) in ([], sym (append-nil zs ∙ same_length made (more b keep) full))

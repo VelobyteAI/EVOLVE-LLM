@@ -1,0 +1,65 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, clip, ordered, requests, turn};
+use routing::{Question, Router, Side};
+
+#[derive(Drop)]
+struct PhaseSplit {
+    prefill_ratio: u64,
+    decode_scale: u64,
+}
+
+#[total]
+fn prefill_heavy(ratio: u64, question: &Question) -> bool
+    requires { ratio ≤ 16 }
+    ensures { result ≡ specs.prefill_heavy ratio question.now }
+{
+    let prompt = clip(question.text.len() as u64) as u64;
+    let allow = clip(question.allowance) as u64;
+    allow == 0 || prompt >= allow * ratio
+}
+
+#[total]
+fn missing(question: &Question, side: &Side) -> u64
+    ensures { result ≡ specs.missing question.now side.now }
+{
+    let size = clip(question.text.len() as u64) as u64;
+    let hit = clip(side.cached) as u64;
+    if size <= hit { 0 } else { size - hit }
+}
+
+impl Order for PhaseSplit {
+    ghost meaning = { λ it. specs.phase_split it.prefill_ratio it.decode_scale };
+
+    #[total]
+    fn rank(&self, question: &Question, place: usize, side: &Side) -> Option<Rank> {
+        let ratio = if self.prefill_ratio <= 16 { self.prefill_ratio } else { 16 };
+        let scale = if self.decode_scale <= 256 { self.decode_scale } else { 256 };
+        if prefill_heavy(ratio, question) {
+            Some(Rank {
+                first: clip(side.queued) as u64 + missing(question, side),
+                second: requests(side),
+                third: turn(side),
+            })
+        } else {
+            Some(Rank {
+                first: clip(side.owed) as u64 + requests(side) * scale,
+                second: clip(side.held) as u64,
+                third: turn(side),
+            })
+        }
+    }
+}
+
+#[total]
+pub fn phase_split_router_open<level l>(prefill_ratio: u64, decode_scale: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.PrefillRatio prefill_ratio }
+    requires { specs.DecodeScale decode_scale }
+    ensures { result-Router.meaning result ≡ specs.phase_split_router prefill_ratio decode_scale }
+{
+    ordered(PhaseSplit { prefill_ratio, decode_scale })
+}

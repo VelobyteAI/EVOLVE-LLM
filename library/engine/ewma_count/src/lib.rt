@@ -1,0 +1,113 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::{Count, Seen};
+
+#[total]
+fn clamp_left(want: usize, left: usize) -> usize
+    ensures { result ≡ specs.clamp_left want left }
+{
+    if left <= 1 {
+        0
+    } else if want < left - 1 {
+        want
+    } else {
+        left - 1
+    }
+}
+
+#[total]
+fn add_cap(acc: u64, v: usize) -> u64
+    requires { acc ≤ 1048576 }
+    ensures { result ≡ specs.add_cap acc v }
+    ensures bound { result ≤ 1048576 }
+{
+    let a = if v < 1048576 { v as u64 } else { 1048576 };
+    if acc + a < 1048576 { acc + a } else { 1048576 }
+}
+
+#[total]
+fn next_ewma(prev: u64, seen: &[Seen]) -> u64
+    requires { prev ≤ 1024 }
+    ensures { result ≡ specs.next_ewma prev seen.now }
+    ensures bound { result ≤ 1024 }
+{
+    let mut right: u64 = 0;
+    let mut tried: u64 = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        right = add_cap(right, rest[0].right);
+        tried = add_cap(tried, rest[0].tried);
+        rest = &rest[1..];
+    }
+    if tried < 4 {
+        return prev;
+    }
+    let raw = (right * 1024) / tried;
+    let inst = if raw < 1024 { raw } else { 1024 };
+    (prev * 3 + inst) / 4
+}
+
+#[total]
+fn count_one(max_guesses: usize, max_batch: usize, fresh_cut: usize, ewma: u64, seen: &Seen) -> usize
+    requires { (max_guesses ≤ 64) × (ewma ≤ 1024) }
+    ensures { result ≡ specs.count_one max_guesses max_batch fresh_cut ewma seen.now }
+{
+    if seen.fresh > fresh_cut || seen.running > max_batch || seen.left <= 1 {
+        return 0;
+    }
+    let scaled = ((max_guesses as u64 * ewma) / 1024) as usize;
+    let want = if ewma < 128 {
+        0
+    } else if scaled == 0 {
+        1
+    } else {
+        scaled
+    };
+    clamp_left(want, seen.left)
+}
+
+#[derive(Drop)]
+struct EwmaCount {
+    max_guesses: usize,
+    max_batch: usize,
+    fresh_cut: usize,
+    ewma: u64,
+    ghost ok: { (max_guesses ≤ 64) × (ewma ≤ 1024) },
+}
+
+impl<level l> Count<l> for EwmaCount
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.count_at (specs.ewma_count it.max_guesses it.max_batch it.fresh_cut) it.ewma };
+
+    #[total]
+    fn count(&mut self, seen: &[Seen]) -> Vec<usize> {
+        let next = next_ewma(self.ewma, seen);
+        self.ewma = next;
+        let mut out = Vec::new();
+        let mut rest = seen;
+        while !rest.is_empty() {
+            out.push(count_one(self.max_guesses, self.max_batch, self.fresh_cut, next, &rest[0]));
+            rest = &rest[1..];
+        }
+        out
+    }
+}
+
+#[total]
+pub fn ewma_count_open<level l>(max_guesses: u64, max_batch: u64, fresh_cut: u64) -> impl Count<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MaxGuesses max_guesses × specs.MaxBatch max_batch × specs.FreshCut fresh_cut }
+    ensures { result-Count.meaning result ≡ specs.ewma_count max_guesses max_batch fresh_cut }
+{
+    EwmaCount {
+        max_guesses: max_guesses as usize,
+        max_batch: max_batch as usize,
+        fresh_cut: fresh_cut as usize,
+        ewma: 768,
+    }
+}

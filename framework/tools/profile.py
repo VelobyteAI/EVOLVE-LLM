@@ -131,8 +131,8 @@ def build(run, profile, files):
                   nfc=nfc, template=template, eos=eos, skip=skip,
                   channels=[tokens.index(b"<think>"), tokens.index(b"</think>")],
                   literal_markers=profile.get("literal_markers", False),
-                  request=run.get("request", 2**16),
-                  **{key: run[key] for key in ("context", "max_tokens", "default_tokens", "capacity", "connections")})
+                  request=run.get("request", 2**16), greedy=run.get("always_greedy", False),
+                  **{key: run[key] for key in ("context", "max_tokens", "default_tokens", "capacity")})
     return layout, words(offsets) + b"".join(pieces)
 
 
@@ -148,12 +148,9 @@ def main(path, out):
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
         raise ValueError("table digest mismatch")
     assets = (base / Path(run["assets"]).expanduser()).resolve()
-    lines = []
-    for part in (run["callable"], run.get("drafter")):
-        path = str((base / Path(part["library"]).expanduser()).resolve()) if part else ""
-        lines += [path, settings(part, assets) if part else ""]
-    case = b"".join(run[key].to_bytes(2, "little") for key in ("port", "quota", "chunk"))
-    outputs = {"tokens.bin": tokens, "case": case, "callable.conf": "\n".join(lines).encode(),
+    part = run["callable"]
+    lines = [str((base / Path(part["library"]).expanduser()).resolve()), settings(part, assets)]
+    outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(),
                "profile.json": (json.dumps(layout, indent=2) + "\n").encode()}
     for name, data in outputs.items():
         with (out / name).open("xb") as f:

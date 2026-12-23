@@ -1,0 +1,507 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use packing::{Channel, Limits, pack, unpack};
+use routing::{Question, Router, Side};
+use serving::Handle;
+
+pub type Port = Either<Handle, Channel>;
+
+#[derive(Drop)]
+pub struct Ask {
+    pub owner: u64,
+    pub side: usize,
+    pub left: u64,
+    pub given: u64,
+    pub words: Vec<u64>,
+}
+
+#[derive(Drop)]
+pub struct Table {
+    pub sides: Vec<usize>,
+    pub homes: Vec<u32>,
+    pub seats: Vec<u64>,
+    pub ports: u32,
+}
+
+#[total]
+fn plus(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.plus a b }
+{
+    if b <= 18446744073709551615 - a { a + b } else { 18446744073709551615 }
+}
+
+#[total]
+fn copied(words: &[u64]) -> Vec<u64>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn side_of(table: &Table, port: usize) -> usize
+    ensures { result ≡ (specs.layout table.now).side port }
+{
+    let count = table.homes.len();
+    if port < table.sides.len() && table.sides[port] < count { table.sides[port] } else { count }
+}
+
+#[total]
+fn home_of(table: &Table, side: usize) -> u32
+    ensures { result ≡ (specs.layout table.now).outer side 0 }
+{
+    if side < table.homes.len() { table.homes[side] } else { table.ports }
+}
+
+#[total]
+fn lit_any(gates: &[bool]) -> bool
+    ensures { result ≡ specs.any_lit gates.now }
+{
+    let mut rest = gates;
+    while !rest.is_empty() {
+        if rest[0] { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn awake(table: &Table, gates: &[bool], side: usize) -> bool
+    ensures { result ≡ specs.awake (specs.layout table.now) gates.now side }
+{
+    let mut at = 0;
+    let mut rest = gates;
+    while !rest.is_empty() {
+        if rest[0] && side_of(table, at) == side { return true; }
+        rest = &rest[1..];
+        at += 1;
+    }
+    false
+}
+
+#[total]
+fn chosen(table: &Table, gates: &[bool], side: usize) -> usize
+    ensures { result ≡ specs.chosen (specs.layout table.now) gates.now side }
+{
+    if awake(table, gates, side) && side < table.homes.len() { return side; }
+    let mut at = table.homes.len();
+    while at > 0 {
+        at -= 1;
+        if awake(table, gates, at) { return at; }
+    }
+    0
+}
+
+#[total]
+fn darken(gates: &mut Vec<bool>, port: usize)
+    ensures { gates.new ≡ specs.darken gates.old port }
+{
+    if port < gates.len() { gates[port] = false; }
+}
+
+#[total]
+fn noted(words: &[u64], asks: Vec<Ask>) -> Vec<Ask>
+    ensures { result ≡ specs.noted words.now asks }
+{
+    if words.is_empty() { return asks; }
+    let owner = words[0];
+    let more = &words[1..];
+    let count = more.len() as u64;
+    let mut out = Vec::new();
+    for ask in asks {
+        if ask.owner == owner {
+            if count > 0 && count < ask.left {
+                let Ask { owner, side, left, given, words: mut text } = ask;
+                text.extend_from_slice(more);
+                out.push(Ask { owner, side, left: left - count, given: plus(given, count), words: text });
+            }
+        } else {
+            out.push(ask);
+        }
+    }
+    out
+}
+
+#[total]
+fn tallied(on: bool, acts: &[Act<Port>], asks: Vec<Ask>) -> Vec<Ask>
+    ensures { result ≡ specs.tallied on acts.now asks }
+{
+    if !on { return asks; }
+    let mut asks = asks;
+    let mut rest = acts;
+    while !rest.is_empty() {
+        if let Act::Say(Either::Right(_), message) = &rest[0] {
+            asks = noted(&unpack(message), asks);
+        }
+        rest = &rest[1..];
+    }
+    asks
+}
+
+#[total]
+fn parted(side: usize, asks: Vec<Ask>) -> (Vec<Ask>, Vec<Ask>)
+    ensures { result ≡ (specs.on_side side asks, specs.off_side side asks) }
+{
+    let mut on = Vec::new();
+    let mut off = Vec::new();
+    for ask in asks {
+        if ask.side == side { on.push(ask); } else { off.push(ask); }
+    }
+    (on, off)
+}
+
+#[total]
+fn without(owner: u64, asks: Vec<Ask>) -> Vec<Ask>
+    ensures { result ≡ specs.without owner asks }
+{
+    let mut out = Vec::new();
+    for ask in asks {
+        if ask.owner != owner { out.push(ask); }
+    }
+    out
+}
+
+#[total]
+fn whose(owner: u64, asks: &[Ask]) -> Option<usize>
+    ensures { result ≡ specs.whose owner asks.now }
+{
+    let mut rest = asks;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return Some(rest[0].side); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn letter(ask: &Ask) -> Vec<u8>
+    ensures { result ≡ specs.letter ask.now }
+{
+    let mut words = Vec::new();
+    words.push(ask.owner);
+    words.push(ask.left);
+    words.extend_from_slice(&ask.words);
+    pack(&words)
+}
+
+#[total]
+fn shown(table: &Table, side: usize, on: bool, acts: Vec<Act<Port>>) -> Vec<Act<Port>>
+    ensures { result ≡ specs.shown (specs.layout table.now) side on acts }
+{
+    let home = home_of(table, side);
+    let mut out = Vec::new();
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(_), message) => out.push(Act::Say(Either::Left(home), message)),
+            Act::Finish(Either::Left(_)) => out.push(Act::Finish(Either::Left(home))),
+            Act::Say(Either::Right(channel), message) => if on { out.push(Act::Say(Either::Right(channel), message)); },
+            Act::Finish(Either::Right(_)) => {}
+        }
+    }
+    out
+}
+
+#[total]
+fn front_of(words: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.front_of words.now }
+{
+    if words.is_empty() { return words; }
+    let rest = &words[1..];
+    if words[0] < rest.len() as u64 { &rest[..words[0] as usize] } else { rest }
+}
+
+#[total]
+fn back_of(words: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.back_of words.now }
+{
+    if words.is_empty() { return words; }
+    let rest = &words[1..];
+    if words[0] < rest.len() as u64 { &rest[words[0] as usize..] } else { &rest[rest.len()..] }
+}
+
+#[total]
+fn question(now: u64, ask: &Ask) -> Question
+    ensures { result ≡ specs.question now ask.now }
+{
+    let raw = &ask.words[..];
+    if !raw.is_empty() && raw[0] == 4294967295 {
+        let rest = back_of(&raw[1..]);
+        Question { text: copied(back_of(rest)), settings: copied(front_of(&raw[1..])), notes: copied(front_of(rest)), given: ask.given, allowance: ask.left, now }
+    } else {
+        Question { text: copied(raw), settings: Vec::new(), notes: Vec::new(), given: ask.given, allowance: ask.left, now }
+    }
+}
+
+#[total]
+fn met(view: Side, ask: &Ask) -> Side
+    ensures { result ≡ specs.met view ask.now }
+{
+    let size = ask.words.len() as u64;
+    let Side { lost, seats, running, waiting, queued, held, owed, cached, remembered, told, failed, idle } = view;
+    if running < seats {
+        Side { lost, seats, running: running + 1, waiting, queued, held: plus(held, size), owed: plus(owed, ask.left), cached, remembered, told, failed, idle }
+    } else {
+        Side { lost, seats, running, waiting: plus(waiting, 1), queued: plus(queued, size), held: plus(held, size), owed: plus(owed, ask.left), cached, remembered, told, failed, idle }
+    }
+}
+
+#[total]
+fn view(lost: bool, seats: u64, side: usize, asks: &[Ask]) -> Side
+    ensures { result ≡ specs.watched side (specs.empty_view lost seats) asks.now }
+{
+    let mut view = Side { lost, seats, running: 0, waiting: 0, queued: 0, held: 0, owed: 0, cached: 0, remembered: 0, told: 0, failed: 0, idle: 0 };
+    let mut rest = asks;
+    while !rest.is_empty() {
+        if rest[0].side == side { view = met(view, &rest[0]); }
+        rest = &rest[1..];
+    }
+    view
+}
+
+#[total]
+fn views(table: &Table, gates: &[bool], asks: &[Ask]) -> Vec<Side>
+    ensures { result ≡ specs.views table.now gates.now asks.now }
+{
+    let mut out = Vec::new();
+    while out.len() < table.homes.len() {
+        let side = out.len();
+        let seats = if side < table.seats.len() { table.seats[side] } else { 0 };
+        out.push(view(!awake(table, gates, side), seats, side, asks));
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Team<C, R> {
+    table: Table,
+    gates: Vec<bool>,
+    backs: Vec<C>,
+    asks: Vec<Ask>,
+    router: R,
+    now: u64,
+}
+
+#[total]
+fn visit<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, side: usize, event: Event<Port>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { team.new.table ≡ team.old.table }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.visits team.old.table side event (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+{
+    let on = awake(&team.table, &team.gates, side);
+    let acts = if side < team.backs.len() { team.backs[side].step(event) } else { Vec::new() };
+    let asks = std::mem::take(&mut team.asks);
+    team.asks = tallied(on, &acts, asks);
+    shown(&team.table, side, on, acts)
+}
+
+#[total]
+fn give<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, ask: Ask, message: Vec<u8>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { team.new.table ≡ team.old.table }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.gives team.old.table ask message (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+{
+    let sides = views(&team.table, &team.gates, &team.asks);
+    let asked = question(team.now, &ask);
+    let wish = team.router.pick(&asked, &sides);
+    let side = chosen(&team.table, &team.gates, wish);
+    let Ask { owner, side: _, left, given, words } = ask;
+    team.asks.push(Ask { owner, side, left, given, words });
+    visit(team, side, Event::Heard(Either::Right(()), message))
+}
+
+#[total]
+fn moves<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, wait: Vec<Ask>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { team.new.table ≡ team.old.table }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.moves team.old.table wait (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+{
+    let mut out = Vec::new();
+    for ask in wait {
+        let message = letter(&ask);
+        let mut acts = give(team, ask, message);
+        out.append(&mut acts);
+    }
+    out
+}
+
+#[total]
+fn settle<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, wait: Vec<Ask>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { team.new.table ≡ team.old.table }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.settles team.old.table wait (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+{
+    if lit_any(&team.gates) { return moves(team, wait); }
+    team.asks = Vec::new();
+    let mut out = Vec::new();
+    out.push(Act::Finish(Either::Right(())));
+    out
+}
+
+#[total]
+fn lose<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, side: usize, event: Event<Port>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { team.new.table ≡ team.old.table }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.loses team.old.table side event (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+{
+    let asks = std::mem::take(&mut team.asks);
+    let (on, off) = parted(side, asks);
+    team.asks = off;
+    let mut out = visit(team, side, event);
+    let mut more = settle(team, on);
+    out.append(&mut more);
+    out
+}
+
+#[total]
+fn hear<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, message: Vec<u8>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { team.new.table ≡ team.old.table }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.hears team.old.table message (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+{
+    let words = unpack(&message);
+    if words.is_empty() { return Vec::new(); }
+    let owner = words[0];
+    if words.len() == 1 {
+        return match whose(owner, &team.asks) {
+            None => Vec::new(),
+            Some(side) => {
+                let asks = std::mem::take(&mut team.asks);
+                team.asks = without(owner, asks);
+                visit(team, side, Event::Heard(Either::Right(()), message))
+            }
+        };
+    }
+    if !lit_any(&team.gates) { return Vec::new(); }
+    let ask = Ask { owner, side: 0, left: words[1], given: 0, words: copied(&words[2..]) };
+    give(team, ask, message)
+}
+
+#[total]
+fn wake<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, time: u64) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    ensures still { team.new.table ≡ team.old.table }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.now, result) ≡ specs.wakes team.old.table (length team.old.table.homes) time (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.now) }
+{
+    let mut out = Vec::new();
+    let count = team.table.homes.len();
+    let mut side = 0;
+    while side < count {
+        let mut acts = visit(team, side, Event::Idle(time));
+        out.append(&mut acts);
+        side += 1;
+    }
+    out
+}
+
+impl<level l, C: Component<l, Port>, R: Router<l>> Component<l, Port> for Team<C, R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.crewed it.table (specs.crew_of it.gates (specs.meanings (C-Component.meaning) it.backs) it.asks (R-Router.meaning it.router) it.now) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Left(port), message) => {
+                let side = side_of(&self.table, port as usize);
+                if side < self.table.homes.len() { visit(self, side, Event::Heard(Either::Left(0), message)) } else { Vec::new() }
+            }
+            Event::Ended(Either::Left(port)) => {
+                darken(&mut self.gates, port as usize);
+                let side = side_of(&self.table, port as usize);
+                if side < self.table.homes.len() {
+                    if awake(&self.table, &self.gates, side) { visit(self, side, Event::Ended(Either::Left(0))) } else { lose(self, side, Event::Ended(Either::Left(0))) }
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::Heard(Either::Right(_), message) => hear(self, message),
+            Event::Ended(Either::Right(_)) => Vec::new(),
+            Event::Idle(time) => {
+                self.now = time;
+                wake(self, time)
+            }
+        }
+    }
+}
+
+#[total]
+fn divided(limits: Limits, settings: u32, clients: usize, ports: Vec<contract::Port>) -> (Table, Vec<bool>, Vec<Ground>)
+    requires { length ports < 4294967296 }
+    ensures { result ≡ (specs.table_from 0 0 ports, specs.gates_of ports, specs.grounds_with limits settings clients ports) }
+{
+    let mut table = Table { sides: Vec::new(), homes: Vec::new(), seats: Vec::new(), ports: 0 };
+    let mut gates = Vec::new();
+    let mut grounds = Vec::new();
+    for port in ports {
+        gates.push(port.trusted);
+        if port.trusted {
+            table.sides.push(table.homes.len());
+            table.homes.push(table.ports);
+            table.seats.push(port.seats as u64);
+            let own = Limits { vocabulary: limits.vocabulary, context: limits.context };
+            grounds.push(Ground { limits: own, settings, clients, first: port, rest: Vec::new() });
+        } else {
+            table.sides.push(18446744073709551615);
+        }
+        table.ports += 1;
+    }
+    (table, gates, grounds)
+}
+
+#[total]
+fn each_open<level l, C: Component<l, Port> + Drop<l>, F: Fn(Ground) -> C + Drop<l>>(make: &F, grounds: Vec<Ground>) -> Vec<C>
+where
+    l >= 1,
+    logic l
+    ghost meant: { specs.Ground → specs.Component specs.Port }
+    requires all_ready { specs.All_ready grounds }
+    requires able { (ground : specs.Ground) → specs.Ready ground → F-Fn.pre make.now ground }
+    requires sound { (ground : specs.Ground) (made : C) → F-Fn.post make.now ground made → C-Component.meaning made ≡ meant ground }
+    ensures { specs.meanings (C-Component.meaning) result ≡ specs.each_back meant grounds }
+{
+    let mut out = Vec::new();
+    for ground in grounds {
+        out.push(make(ground));
+    }
+    out
+}
+
+#[total]
+pub fn spread_open<level l, C: Component<l, Port> + Drop<l>, F: Fn(Ground) -> C + Drop<l>, R: Router<l> + Drop<l>>(make: F, router: R, ground: Ground) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ghost make_meant: { specs.Ground → specs.Component specs.Port }
+    requires given { specs.Ready ground }
+    requires make_able { (ground : specs.Ground) → specs.Ready ground → F-Fn.pre make ground }
+    requires make_sound { (ground : specs.Ground) (made : C) → F-Fn.post make ground made → C-Component.meaning made ≡ make_meant ground }
+    ensures { result-Component.meaning result ≡ specs.spreading make_meant (R-Router.meaning router) ground }
+{
+    let Ground { limits, settings, clients, first, rest } = ground;
+    let mut rest = rest;
+    let mut ports = Vec::new();
+    ports.push(first);
+    ports.append(&mut rest);
+    let (table, gates, grounds) = divided(limits, settings, clients, ports);
+    let backs = each_open(&make, grounds);
+    Team { table, gates, backs, asks: Vec::new(), router, now: 0 }
+}
