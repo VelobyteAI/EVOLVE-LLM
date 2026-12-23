@@ -36,7 +36,7 @@ For [`several`](../../../framework/first/several): more than one decoding port, 
   (bind engine (joint.together serving.Client serving.Handle packing.Channel (front.front dialect) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (spread.spreading back_for (least_loaded.least_loaded 4) least_recent.least_recent (prefilling.lacking ground))) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
 ```
 
-For [`welcoming`](../../../framework/first/welcoming), with one decoding port. The problem has to assume `(roomy.Few_ports ground)` as well.
+For [`welcoming`](../../../framework/first/welcoming), with one decoding port:
 
 ```
 (log
