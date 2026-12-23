@@ -1,0 +1,84 @@
+pub from Rattle.expiring.types use Asker
+from Rattle.front.specs.Reception use Acts, shut
+from Rattle.refusing.specs.Gating use asks, words
+from Rattle.response.specs.Render use failure
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.law.specs.Component use Component, Event
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended, idle
+from Rattle.law.specs.Engine use Port
+from Rattle.law.specs.Packed use unpack
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb, leb
+from native.List use length, take, get_elem?
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+
+pub record Patience : Type 1 where
+  pub State : Type 0
+  pub first : State
+  pub step : State → ℕ × List Asker → State × Option ℕ
+
+abbrev pub Decides : Patience → Type 0
+Decides _ = Unit {0}
+
+abbrev pub lacks : ℕ → List ℕ → Bool
+lacks i [] = true
+lacks i (c ∷ cs) = not (eqb i c) && lacks i cs
+
+abbrev pub without : ℕ → List Asker → List Asker
+without i [] = []
+without i (a ∷ l) = cond (eqb i a.id) (without i l) (a ∷ without i l)
+
+abbrev pub held : Bool → Asker → Asker
+held keep a = record { id = a.id; since = a.since; prompt = a.prompt; allowance = a.allowance; crowd = a.crowd; open = a.open && keep }
+
+abbrev pub begun : ℕ → List Asker → List Asker
+begun i [] = []
+begun i (a ∷ l) = held (not (eqb i a.id)) a ∷ begun i l
+
+abbrev pub answered : Bytes → List Asker → List Asker
+answered [] l = l
+answered (i ∷ _) l = begun i l
+
+abbrev pub cleared : List Asker → Acts → List Asker
+cleared l [] = l
+cleared l (finish (inl i) ∷ acts) = cleared (without i l) acts
+cleared l (finish (inr _) ∷ acts) = cleared l acts
+cleared l (say _ _ ∷ acts) = cleared l acts
+
+abbrev pub spared : Asker → List Asker → List Asker
+spared w [] = []
+spared w (a ∷ l) = cond (eqb w.id a.id) (spared w l) (held (lacks w.id a.crowd && lacks a.id w.crowd) a ∷ spared w l)
+
+abbrev pub ids : List Asker → List ℕ
+ids [] = []
+ids (a ∷ l) = a.id ∷ ids l
+
+abbrev pub fresh_asker : ℕ → ℕ → ℕ → List Asker → Bytes → Asker
+fresh_asker seats i now l (_ ∷ (budget ∷ prompt)) = record { id = i; since = now; prompt = length prompt; allowance = budget; crowd = ids (take seats l); open = leb seats (length l) }
+fresh_asker seats i now l _ = record { id = i; since = now; prompt = 0; allowance = 0; crowd = ids (take seats l); open = leb seats (length l) }
+
+abbrev pub pick_from : List Asker → Option ℕ → Option Asker
+pick_from l none = none
+pick_from l (some k) = elim (get_elem? l k) [ | none ↦ none | some a ↦ cond a.open (some a) none ]
+
+mod _ {C D : Type 0} (seats : ℕ) (inner : C → Event (Port (Unit {0})) → C × Acts) (patience : D → ℕ × List Asker → D × Option ℕ) where
+  abbrev pub greeted : ℕ → C × Acts → ℕ → List Asker → D → (C × ℕ × List Asker × D) × Acts
+  greeted i z now l d = ((z.0, now, cond (asks z.1) (l ++ [ fresh_asker seats i now l (words z.1) ]) l, d), z.1)
+
+  abbrev pub given_up : C × Acts → ℕ → List Asker → D → Option Asker → (C × ℕ × List Asker × D) × Acts
+  given_up z now l d none = ((z.0, now, l, d), z.1)
+  given_up z now l d (some w) = let y = inner z.0 (ended (inl w.id)) in ((y.0, now, spared w l, d), z.1 ++ (shut w.id (failure 429) ++ y.1))
+
+  abbrev pub move : C × ℕ × List Asker × D → Event (Port (Unit {0})) → (C × ℕ × List Asker × D) × Acts
+  move (c, now, l, d) (heard (inl i) m) = let z = inner c (heard (inl i) m) in greeted i z now (cleared l z.1) d
+  move (c, now, l, d) (ended (inl i)) = let z = inner c (ended (inl i)) in ((z.0, now, cleared (without i l) z.1, d), z.1)
+  move (c, now, l, d) (heard (inr p) m) = let z = inner c (heard (inr p) m) in ((z.0, now, cleared (answered (unpack m) l) z.1, d), z.1)
+  move (c, now, l, d) (ended (inr p)) = let z = inner c (ended (inr p)) in ((z.0, now, [], d), z.1)
+  move (c, now, l, d) (idle t) = let z = inner c (idle t) in let l2 = cleared l z.1 in let v = patience d (t, l2) in given_up z t l2 v.0 (pick_from l2 v.1)
+
+abbrev pub gate : ℕ → Patience → ℕ → List Asker → Component (Port (Unit {0})) → Component (Port (Unit {0}))
+gate seats p now l c = record { State = c.State × ℕ × List Asker × p.State; first = (c.first, now, l, p.first); step = move seats c.step p.step }
