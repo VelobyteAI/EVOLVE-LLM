@@ -6,11 +6,12 @@ use connect::Models;
 ghost { from native.List use get_or };
 
 const ANSWERED: u32 = 1;
-const PORTS: usize = 2;
 const WIDEST: usize = 1048576;
+const FACTS: usize = 4096;
+const SAID: usize = 65536;
 
 unsafe extern "C" {
-    safe fn llm_open(config: &[u8], limits: &[u32], offers: &mut [u32]) -> u32
+    safe fn llm_open(config: &[u8], limits: &[u32], said: &mut [u32]) -> u32
         spec {
             λ run. total (λ _ _ _ _. no_effects) (λ _ _ _ _. ⊤) run (λ _ _ _ _ _. ⊤)
         };
@@ -31,6 +32,23 @@ unsafe extern "C" {
         };
 }
 
+#[derive(Drop)]
+pub struct Store {
+    pub name: u32,
+    pub places: u32,
+    pub lasting: bool,
+}
+
+#[derive(Drop)]
+pub struct Offer {
+    pub modes: u32,
+    pub draw: u32,
+    pub later: bool,
+    pub seats: u32,
+    pub settings: u32,
+    pub stores: Vec<Store>,
+}
+
 pub struct Callables {
     waiting: Vec<(u32, Vec<u8>)>,
     lost: Vec<u32>,
@@ -43,7 +61,7 @@ pub struct Callables {
 impl Drop for Callables {
     #[total]
     fn drop(&mut self) {
-        let _ = llm_close(PORTS as u32);
+        let _ = llm_close(0);
     }
 }
 
@@ -119,15 +137,64 @@ fn find(waiting: &Vec<(u32, Vec<u8>)>, port: u32, wanted: u32) -> Option<usize>
     None
 }
 
+#[total]
+fn word(words: &[u32], i: usize) -> u32 {
+    if i < words.len() { words[i] } else { 0 }
+}
+
+#[total]
+fn past(words: &[u32], count: usize) -> &[u32]
+    ensures { length result.now ≤ length words.now - count }
+{
+    if count < words.len() { &words[count..] } else { &words[..0] }
+}
+
+#[total]
+fn offer(said: &[u32]) -> Offer {
+    let mut stores = Vec::new();
+    let mut rest = past(said, 5);
+    while rest.len() >= 3 {
+        stores.push(Store { name: rest[0], places: rest[1], lasting: rest[2] != 0 });
+        rest = &rest[3..];
+    }
+    Offer { modes: word(said, 0), draw: word(said, 1), later: word(said, 2) != 0, seats: word(said, 3), settings: word(said, 4), stores }
+}
+
+#[total]
+fn offers(said: &[u32]) -> Vec<Offer> {
+    let mut out = Vec::new();
+    let mut rest = past(said, 2);
+    while !rest.is_empty() && rest[0] != 0 {
+        let size = (rest[0] as usize).min(rest.len() - 1);
+        out.push(offer(&rest[1..size + 1]));
+        rest = &rest[size + 1..];
+    }
+    out
+}
+
+#[total]
+fn first_words(offers: &Vec<Offer>, i: usize) -> [u32; 3] {
+    if i < offers.len() { [offers[i].modes, offers[i].draw, offers[i].later as u32] } else { [0, 0, 0] }
+}
+
 impl Callables {
+    #[total]
+    pub fn open_all(config: &[u8], limits: &[u32]) -> Option<(Callables, Vec<Offer>)>
+        ensures { elim result [ Some made ↦ specs.desk made.0 ≡ specs.empty | None ↦ ⊤ ] }
+    {
+        let mut said = vec![0u32; SAID];
+        if llm_open(config, limits, &mut said) != 0 { return None; }
+        let made = Callables { waiting: Vec::new(), lost: Vec::new(), refused: Vec::new(), room: Vec::new(), wake: word(&said, 0) };
+        Some((made, offers(&said)))
+    }
+
     #[total]
     pub fn open(config: &[u8], limits: &[u32]) -> Option<(Callables, [u32; 6])>
         ensures { elim result [ Some made ↦ specs.desk made.0 ≡ specs.empty | None ↦ ⊤ ] }
     {
-        let mut offers = [0u32; 7];
-        if llm_open(config, limits, &mut offers) != 0 { return None; }
-        let [wake, modes, draw, later, other_modes, other_draw, other_later] = offers;
-        let made = Callables { waiting: Vec::new(), lost: Vec::new(), refused: Vec::new(), room: Vec::new(), wake };
+        let (made, offers) = Callables::open_all(config, limits)?;
+        let [modes, draw, later] = first_words(&offers, 0);
+        let [other_modes, other_draw, other_later] = first_words(&offers, 1);
         Some((made, [modes, draw, later, other_modes, other_draw, other_later]))
     }
 
@@ -150,7 +217,7 @@ impl Models for Callables {
         if among(port, &self.lost) { return; }
         let work = words(&message);
         if work.len() >= 3 {
-            let wanted = (work[2] as usize).min(WIDEST);
+            let wanted = (work[2] as usize).min(WIDEST) + FACTS;
             if wanted > self.room.len() { self.room = vec![0u32; wanted]; }
         }
         if llm_submit(port, &work) != 0 { self.refused.push(port); }
@@ -174,5 +241,10 @@ impl Models for Callables {
     #[total]
     fn wakes(&self) -> u32 {
         self.wake
+    }
+
+    #[total]
+    fn broken(&self) -> bool {
+        among(0, &self.lost)
     }
 }
