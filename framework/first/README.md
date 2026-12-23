@@ -54,7 +54,7 @@ A prompt that is too long for the model still gets the bare error of today's fro
 * Without `max_tokens`, a reply is only as long as fits into the context.
 * If a port has `later`, the promise holds for a model that answers within the vocabulary. The worker doesn't check that.
 
-Requests are otherwise read as above. For now the worker passes an empty menu of settings, so `temperature` and the like are treated as above, and the problem names a veil that changes nothing. It has not served a model yet.
+Requests are otherwise read as above. For now the worker passes an empty menu of settings, so `temperature` and the like are treated as above, and HTTP is the only veil. So the approved promise, [`Always_direct`](../../library/engine/conversing/specs/Direct.antt), [follows](../../library/engine/hosting/specs/Keeping.antt). It has not served a model yet.
 
 ## When the worker stops
 

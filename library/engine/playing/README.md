@@ -30,7 +30,7 @@ A veil that read the whole text again at every token would take time that grows 
 
 ## The program
 
-A program for a play implements the trait [`Plays`](src/lib.rt). `L` is what the program keeps for a reply. `view` says which line of the play that stands for, so a decoder or a cache can live in it unseen. `fits` says what must hold of the play itself. `hear` gives a question's settings, text and budget apart; the front writes them as the letters want them.
+A program for a play implements the trait [`Plays`](src/lib.rt). `L` is what the program keeps for a reply. `view` says which line of the play that stands for, so a decoder or a cache can live in it unseen. `fits` says what must hold of the play itself. `hear` gives a question's settings, notes, text and budget apart; the front writes them as the letters want them.
 
 A program for a veil implements the trait [`Cover`](src/cover.rt), and `Behind { cover, play }` is again a play. `pass` gets the last words of the inner play as well, since a veil may end the reply on seeing them.
 
