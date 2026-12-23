@@ -93,9 +93,11 @@ fn add_own(out: &mut Vec<(usize, usize)>, call: usize, count: usize)
     ensures { out.new ≡ out.old ++ specs.own call 0 count }
 {
     let mut at = 0;
-    while at < count {
+    let mut left = count;
+    while left > 0 {
         out.push((call, at));
         at += 1;
+        left -= 1;
     }
 }
 
@@ -114,15 +116,12 @@ fn copied_owed(owed: &[(usize, usize)]) -> Vec<(usize, usize)>
 
 #[total]
 fn seen_text(text: &[u32], owed: usize) -> Vec<u32>
-    requires { length text.now + owed ≤ 2147483648 }
     ensures { result ≡ text.now ++ specs.standing_for (length text.now) owed }
 {
     let mut out = copied(text);
     let mut left = owed;
-    let mut at = text.len();
     while left > 0 {
-        out.push(2147483648 + at as u32);
-        at += 1;
+        out.push(2147483648);
         left -= 1;
     }
     out
@@ -164,7 +163,8 @@ fn may_go_on(ride: &Ride) -> bool
     requires { specs.Calm ride.now }
     ensures { result ≡ specs.may_go_on ride.now }
 {
-    ride.wanted && ride.before.len() + (ride.draw + 1) < ride.question.left
+    let due = ride.before.len() + (ride.draw + 1);
+    ride.wanted && due < ride.question.left && ride.question.text.len() + due <= 2147483648
 }
 
 #[total]
@@ -242,7 +242,6 @@ fn rows_for(seats: &[Seat], choices: &[Choice]) -> Vec<Vec<usize>>
 
 #[total]
 fn shown_seats(seats: &[Seat]) -> Vec<Vec<u32>>
-    requires { specs.All_short seats.now }
     ensures { result ≡ specs.shown_seats seats.now }
 {
     let mut out = Vec::new();
@@ -263,7 +262,6 @@ fn less(a: usize, b: usize) -> usize
 
 #[total]
 fn shown_question(choice: &Choice) -> Plain
-    requires { specs.Short_choice choice.now }
     ensures { result ≡ specs.shown_question choice.now }
 {
     match choice {
@@ -274,7 +272,6 @@ fn shown_question(choice: &Choice) -> Plain
 
 #[total]
 fn shown_questions(choices: &[Choice]) -> Vec<Plain>
-    requires { specs.All_short_choices choices.now }
     ensures { result ≡ specs.shown_questions choices.now }
 {
     let mut out = Vec::new();
@@ -718,23 +715,51 @@ fn fill(second: bool, heard: &[Heard], text: &mut Vec<u32>, owed: &mut Vec<(usiz
 }
 
 #[total]
+fn seat_after(second: bool, heard: &[Heard], seat: Seat) -> Seat
+    ensures { result ≡ specs.seat_after (specs.near_of second (specs.verdicts heard.now)) seat }
+{
+    let Seat { text, owed, last } = seat;
+    let mut text = text;
+    let mut owed = owed;
+    let (left, lost) = match last {
+        None => (None, false),
+        Some(call) => {
+            let (told, spoiled) = spoils(second, heard, call);
+            (if told { None } else { Some(call) }, spoiled)
+        }
+    };
+    if !lost && fill(second, heard, &mut text, &mut owed) {
+        Seat { text, owed, last: left }
+    } else {
+        Seat { text: Vec::new(), owed: Vec::new(), last: left }
+    }
+}
+
+#[total]
 fn seats_after(second: bool, heard: &[Heard], seats: &mut Vec<Seat>)
     ensures { seats.new ≡ specs.seats_after (specs.near_of second (specs.verdicts heard.now)) seats.old }
 {
-    let mut at = 0;
-    while at < seats.len() {
-        let seat = &mut seats[at];
-        let mut lost = false;
-        if let Some(call) = seat.last {
-            let (told, spoiled) = spoils(second, heard, call);
-            if told { seat.last = None; }
-            lost = spoiled;
-        }
-        if lost || !fill(second, heard, &mut seat.text, &mut seat.owed) {
-            seat.text = Vec::new();
-            seat.owed = Vec::new();
-        }
-        at += 1;
+    let mut out = Vec::new();
+    for seat in std::mem::take(seats) {
+        out.push(seat_after(second, heard, seat));
+    }
+    *seats = out;
+}
+
+#[total]
+fn ride_after(second: bool, heard: &[Heard], ride: Ride) -> Ride
+    ensures { result ≡ specs.ride_after (specs.near_of second (specs.verdicts heard.now)) ride }
+{
+    let Ride { slot, draw, before, wanted, question } = ride;
+    let mut before = before;
+    let Question { owner, text, left, settings, tried, right, careful } = question;
+    let mut text = text;
+    let size = text.len();
+    if fill(second, heard, &mut text, &mut before) {
+        let left = less(left, less(text.len(), size));
+        Ride { slot, draw, before, wanted, question: Question { owner, text, left, settings, tried, right, careful } }
+    } else {
+        Ride { slot, draw, before: Vec::new(), wanted: false, question: Question { owner, text, left, settings, tried, right, careful } }
     }
 }
 
@@ -742,18 +767,11 @@ fn seats_after(second: bool, heard: &[Heard], seats: &mut Vec<Seat>)
 fn rides_after(second: bool, heard: &[Heard], rides: &mut Vec<Ride>)
     ensures { rides.new ≡ specs.rides_after (specs.near_of second (specs.verdicts heard.now)) rides.old }
 {
-    let mut at = 0;
-    while at < rides.len() {
-        let ride = &mut rides[at];
-        let size = ride.question.text.len();
-        if fill(second, heard, &mut ride.question.text, &mut ride.before) {
-            ride.question.left = less(ride.question.left, ride.question.text.len() - size);
-        } else {
-            ride.before = Vec::new();
-            ride.wanted = false;
-        }
-        at += 1;
+    let mut out = Vec::new();
+    for ride in std::mem::take(rides) {
+        out.push(ride_after(second, heard, ride));
     }
+    *rides = out;
 }
 
 #[total]
@@ -897,11 +915,13 @@ fn turns_after(rides: &[Ride], heard: &[Heard], turns: &mut Vec<u64>)
 fn drop_rides(rides: &mut Vec<Ride>, id: u64)
     ensures { rides.new ≡ specs.dropped_by id rides.old }
 {
-    let mut at = 0;
-    while at < rides.len() {
-        if rides[at].question.owner == id { rides[at].wanted = false; }
-        at += 1;
+    let mut out = Vec::new();
+    for ride in std::mem::take(rides) {
+        let Ride { slot, draw, before, wanted, question } = ride;
+        let wanted = wanted && question.owner != id;
+        out.push(Ride { slot, draw, before, wanted, question });
     }
+    *rides = out;
 }
 
 #[total]
@@ -996,7 +1016,7 @@ fn take_letter<level l, A: Adviser<l>>(limits: &Limits, h: &mut Flights, mind: &
 where
     l >= 1,
     logic l
-    requires { specs.Steady h.old × (limits.now.context ≤ 1048576) }
+    requires { specs.Steady h.old }
     ensures {
         let z = specs.take_letter limits.now most later (A-Adviser.meaning mind.old) letter.now (h.old, (A-Adviser.meaning mind.old).first) in
         (h.new ≡ z.0.0) × (A-Adviser.meaning mind.new ≡ specs.at (A-Adviser.meaning mind.old) z.0.1) × (result ≡ z.1)
@@ -1037,7 +1057,7 @@ struct Overlapped<A> {
     later: bool,
     hands: Flights,
     mind: A,
-    ghost steady: { specs.Steady hands × (limits.context ≤ 1048576) },
+    ghost steady: { specs.Steady hands },
 }
 
 impl<level l, A: Adviser<l>> Component<l, Port> for Overlapped<A>
@@ -1075,12 +1095,12 @@ pub fn overlapped_open<level l, A: Adviser<l> + Drop<l>>(ground: Ground, adviser
 where
     l >= 1,
     logic l
-    requires { specs.Sized_ground ground }
     ensures { result-Component.meaning result ≡ specs.overlapped ground (A-Adviser.meaning adviser) }
 {
     let Ground { limits, settings: _, clients: _, first, rest: _ } = ground;
+    let places = lesser(first.seats, 65536);
     let mut seats = Vec::new();
-    while seats.len() < first.seats {
+    while seats.len() < places {
         seats.push(Seat { text: Vec::new(), owed: Vec::new(), last: None });
     }
     Overlapped {
