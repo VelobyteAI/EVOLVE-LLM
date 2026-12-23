@@ -1,0 +1,202 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Adviser, later};
+use coalesce_skip::Track;
+use coalesced::Question;
+use contract::Ground;
+use feeding::Portion;
+use listening::Mind;
+use packing::Limits;
+use portioned::{list_portions, table, walk};
+use reports::Fact;
+use scoring::Score;
+
+#[derive(Drop)]
+pub struct Pace {
+    pub budget: u64,
+    pub sent: u64,
+}
+
+#[total]
+fn clip(n: u64) -> u32
+    ensures { result ≡ specs.clip n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn fitting(target: u32, sent: u64, took: u32) -> u32
+    ensures { result ≡ specs.fitting target sent took }
+{
+    let all = clip(sent) as u64 * target as u64;
+    let time = if took == 0 { 1 } else { took as u64 };
+    clip(all / time)
+}
+
+#[total]
+fn teaches(target: u32, budget: u64, sent: u64, took: u32) -> bool
+    ensures { result ≡ specs.teaches target budget sent took }
+{
+    if budget == 0 { return 16 <= sent; }
+    if sent == 0 { return false; }
+    target < took || budget / 2 <= sent
+}
+
+#[total]
+fn learned(target: u32, budget: u64, sent: u64, took: u32) -> u64
+    ensures { result ≡ specs.learned target budget sent took }
+{
+    if !teaches(target, budget, sent, took) { return budget; }
+    let fits = fitting(target, sent, took) as u64;
+    let next = if budget == 0 { fits } else { (clip(budget) as u64 + fits) / 2 };
+    if next < 16 { 16 } else { next }
+}
+
+#[total]
+fn hear(target: u32, pace: Pace, facts: &[Fact]) -> Pace
+    ensures { result ≡ specs.hear target pace facts.now }
+{
+    let mut pace = pace;
+    let mut rest = facts;
+    while !rest.is_empty() {
+        if let Fact::Took(took) = &rest[0] {
+            pace = Pace { budget: learned(target, pace.budget, pace.sent, *took), sent: 0 };
+        }
+        rest = &rest[1..];
+    }
+    pace
+}
+
+#[total]
+fn next_size(sizes: &[u64]) -> u64
+    ensures { result ≡ specs.next_size sizes.now }
+{
+    if sizes.is_empty() { 0 } else { sizes[0] }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.less a b }
+{
+    if a < b { 0 } else { a - b }
+}
+
+#[total]
+fn least(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.least a b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn share(left: u64, fed: bool) -> u64
+    ensures { result ≡ specs.share left fed }
+{
+    if left < 16 { if fed { 0 } else { 16 } } else { left }
+}
+
+#[total]
+fn capped(budget: u64, seen: &[Portion], sizes: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.capped budget false seen.now sizes.now }
+{
+    let mut out = Vec::new();
+    let mut left = budget;
+    let mut fed = false;
+    let mut rest = seen;
+    let mut sizes = sizes;
+    while !rest.is_empty() {
+        let fresh = rest[0].fresh as u64;
+        let size = next_size(sizes);
+        if !rest[0].goes {
+            out.push(size);
+        } else if rest[0].place == 0 || fresh <= 16 {
+            out.push(size);
+            left = less(left, fresh);
+            fed = fed || 16 < fresh;
+        } else {
+            let part = least(size, share(left, fed));
+            out.push(part);
+            left = less(left, least(fresh, part));
+            fed = true;
+        }
+        rest = &rest[1..];
+        sizes = later(sizes);
+    }
+    out
+}
+
+#[total]
+fn limited(budget: u64, seen: &[Portion], sizes: Vec<u64>) -> Vec<u64>
+    ensures { result ≡ specs.limited budget seen.now sizes }
+{
+    if budget == 0 { sizes } else { capped(budget, seen, &sizes) }
+}
+
+#[total]
+fn sent_in(words: usize, flight: &[Track]) -> u64
+    ensures { result ≡ specs.sent_in words flight.now }
+{
+    let mut left = words as u64;
+    let mut rest = flight;
+    while !rest.is_empty() {
+        if let Track::Air(_) = &rest[0] { left = less(left, 6); }
+        rest = &rest[1..];
+    }
+    left
+}
+
+#[total]
+fn asking(asks: bool) -> Vec<u32>
+    ensures { result ≡ specs.asking asks }
+{
+    let mut out = Vec::new();
+    if asks { out.push(4); }
+    out
+}
+
+#[derive(Drop)]
+struct Paced<A, F> {
+    most: usize,
+    asks: bool,
+    target: u32,
+    mind: A,
+    feed: F,
+    pace: Pace,
+}
+
+impl<level l, A: Adviser<l>, F: Score<l, Portion>> Mind<l> for Paced<A, F>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.pacer it.most it.asks it.target (A-Adviser.meaning it.mind) (F-Score.meaning it.feed) it.pace };
+
+    #[total]
+    fn hears(&mut self, facts: &[Fact]) {
+        let old = std::mem::replace(&mut self.pace, Pace { budget: 0, sent: 0 });
+        self.pace = hear(self.target, old, facts);
+    }
+
+    #[total]
+    fn pick(&mut self, limits: &Limits, slots: &[Vec<u32>], waiting: Vec<Question>) -> (Vec<u32>, usize, Vec<Track>, Vec<u32>) {
+        let shares = table(slots, &waiting);
+        let advice = self.mind.advise(slots, &waiting, &shares);
+        let portions = list_portions(&waiting, &shares, &advice);
+        let sizes = limited(self.pace.budget, &portions, self.feed.score(&portions));
+        let (words, answers, flight) = walk(limits, slots, self.most, waiting, &shares, &advice, &sizes);
+        self.pace.sent = sent_in(words.len(), &flight);
+        (words, answers, flight, asking(self.asks))
+    }
+}
+
+#[total]
+pub fn paced_open<level l, A: Adviser<l> + Drop<l>, F: Score<l, Portion> + Drop<l>>(ground: Ground, adviser: A, feed: F, target: u64) -> impl Mind<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Millis target }
+    ensures { result-Mind.meaning result ≡ specs.paced ground (A-Adviser.meaning adviser) (F-Score.meaning feed) target }
+{
+    let asks = ground.settings != 0 || !ground.first.stores.is_empty();
+    Paced { most: ground.first.draws, asks, target: (target * 1000) as u32, mind: adviser, feed, pace: Pace { budget: 0, sent: 0 } }
+}
