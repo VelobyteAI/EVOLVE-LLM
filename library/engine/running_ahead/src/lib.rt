@@ -1223,19 +1223,172 @@ fn open_row(seats: &[Seat], text: &[u32]) -> Vec<usize>
 }
 
 #[total]
-fn no_place(owner: u64, seats: &[Seat], waiting: &[Question]) -> bool
-    ensures { result ≡ specs.no_place owner seats.now (specs.used_in seats.now) waiting.now }
+fn open_rows(seats: &[Seat], waiting: &[Question]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.open_rows seats.now waiting.now }
 {
-    let sizes = sizes_of(seats);
-    let mut used = used_in(seats);
+    let mut out = Vec::new();
     let mut rest = waiting;
     while !rest.is_empty() {
-        let seat = lives(&used, &sizes, &open_row(seats, &rest[0].text));
-        if rest[0].owner == owner && seat.is_some() { return false; }
-        take_seat(&mut used, seat);
+        out.push(open_row(seats, &rest[0].text));
         rest = &rest[1..];
     }
-    all_used(&used)
+    out
+}
+
+#[total]
+fn waiting_rows(seats: &[Seat], waiting: &[Question]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.rows_for seats.now (specs.freshly waiting.now) }
+{
+    open_rows(seats, waiting)
+}
+
+#[total]
+fn home_of(used: &[bool], sizes: &[usize], rows: &[Vec<usize>]) -> Option<usize>
+    ensures { result ≡ specs.home_of used.now sizes.now (specs.next_row rows.now) }
+{
+    if rows.is_empty() { lives(used, sizes, &[]) } else { lives(used, sizes, &rows[0]) }
+}
+
+#[total]
+fn place_for(owner: u64, used: &[bool], sizes: &[usize], rows: &[Vec<usize>], waiting: &[Question]) -> bool
+    ensures { result ≡ specs.place_for owner used.now sizes.now rows.now waiting.now }
+{
+    let mut rest = waiting;
+    let mut left = rows;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return home_of(used, sizes, left).is_some(); }
+        rest = &rest[1..];
+        left = later(left);
+    }
+    false
+}
+
+#[total]
+fn taken_up(used: Vec<bool>, sizes: &[usize], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<bool>
+    ensures { result ≡ specs.taken_up used sizes.now rows.now waiting.now }
+{
+    let mut used = used;
+    let mut rest = waiting;
+    let mut left = rows;
+    while !rest.is_empty() {
+        let seat = home_of(&used, sizes, left);
+        take_seat(&mut used, seat);
+        rest = &rest[1..];
+        left = later(left);
+    }
+    used
+}
+
+#[total]
+fn taken_beside(owner: u64, used: Vec<bool>, sizes: &[usize], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<bool>
+    ensures { result ≡ specs.taken_beside owner used sizes.now rows.now waiting.now }
+{
+    let mut used = used;
+    let mut rest = waiting;
+    let mut left = rows;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return taken_up(used, sizes, later(left), &rest[1..]); }
+        let seat = home_of(&used, sizes, left);
+        take_seat(&mut used, seat);
+        rest = &rest[1..];
+        left = later(left);
+    }
+    used
+}
+
+#[total]
+fn full_for(owner: u64, used: Vec<bool>, sizes: &[usize], rows: &[Vec<usize>], waiting: &[Question]) -> bool
+    ensures { result ≡ specs.full_for owner used sizes.now rows.now waiting.now }
+{
+    if place_for(owner, &used, sizes, rows, waiting) { return false; }
+    all_used(&taken_beside(owner, used, sizes, rows, waiting))
+}
+
+#[total]
+fn no_place(owner: u64, seats: &[Seat], waiting: &[Question]) -> bool
+    ensures { result ≡ specs.no_place owner seats.now waiting.now }
+{
+    full_for(owner, used_in(seats), &sizes_of(seats), &waiting_rows(seats, waiting), waiting)
+}
+
+#[total]
+fn first_place(used: &[bool], sizes: &[usize], rows: &[Vec<usize>], choices: &[Choice]) -> bool
+    ensures { result ≡ specs.first_place used.now sizes.now rows.now choices.now }
+{
+    let mut rest = choices;
+    let mut left = rows;
+    while !rest.is_empty() {
+        if is_new(&rest[0]) { return claim_of(used, sizes, left, &rest[0]).is_some(); }
+        rest = &rest[1..];
+        left = later(left);
+    }
+    false
+}
+
+#[total]
+fn homeless(used: Vec<bool>, sizes: &[usize], rows: &[Vec<usize>], choices: &[Choice]) -> bool
+    ensures { result ≡ specs.homeless used sizes.now rows.now choices.now }
+{
+    if first_place(&used, sizes, rows, choices) { return false; }
+    let (_, all) = claims(used, sizes, rows, choices);
+    all_used(&all)
+}
+
+#[total]
+fn crowded_out(seats: &[Seat], rows: &[Vec<usize>], choices: &[Choice]) -> bool
+    ensures { result ≡ specs.crowded_out seats.now rows.now choices.now }
+{
+    if leads(choices) { return false; }
+    homeless(used_in(seats), &sizes_of(seats), rows, choices)
+}
+
+#[total]
+fn rides_on(choice: &Choice) -> bool
+    ensures { result ≡ specs.rides_on choice.now }
+{
+    match choice {
+        Choice::Fresh(_, _, _, _, _) => false,
+        Choice::Ahead(_) => true,
+    }
+}
+
+#[total]
+fn all_guess(small: u32, caps: &[usize], says: &[Vec<u32>], asked: &[Question], bare: &[Choice]) -> bool
+    ensures { result ≡ specs.all_guess small caps.now says.now asked.now bare.now }
+{
+    let mut caps = caps;
+    let mut says = says;
+    let mut rest = asked;
+    let mut left = bare;
+    while !rest.is_empty() {
+        if left.is_empty() { return true; }
+        if rides_on(&left[0]) && guess_for(small, caps, says, &rest[0]).is_empty() { return false; }
+        caps = later(caps);
+        says = later(says);
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    true
+}
+
+#[total]
+fn first_quiet(says: Vec<Vec<u32>>) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.first_quiet says }
+{
+    let mut out = Vec::new();
+    let mut first = true;
+    for guess in says {
+        out.push(if first { Vec::new() } else { guess });
+        first = false;
+    }
+    out
+}
+
+#[total]
+fn spoken(full: bool, small: u32, caps: &[usize], says: Vec<Vec<u32>>, asked: &[Question], bare: &[Choice]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.spoken full small caps.now says asked.now bare.now }
+{
+    if full && all_guess(small, caps, &says, asked, bare) { first_quiet(says) } else { says }
 }
 
 #[derive(Drop)]
@@ -1264,11 +1417,13 @@ where
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, choices: Vec<Choice>) -> Considered {
         let mut choices = reaching(self.reach, choices);
         let all = rows_for(seats, &mut choices);
+        let full = crowded_out(seats, &all, &choices);
         let (slots, bare_seats) = lent_seats(std::mem::take(seats));
         let (asked, bare) = lent_questions(choices);
         let counts = self.count.count(&look(asked.len(), &all, &asked));
         let caps = caps_of(&counts, &asked);
         let says = self.guesser.guess(&slots, &asked, &caps);
+        let says = spoken(full, small, &caps, says, &asked, &bare);
         let (mut goes, rows) = aims(small, &caps, &says, asked, &bare, &all);
         let told = consulted(&slots, &mut goes, &rows, &mut self.adviser);
         *seats = seats_back(slots, &bare_seats);
