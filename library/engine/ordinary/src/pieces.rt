@@ -1,0 +1,116 @@
+#[derive(Drop)]
+pub struct Piece {
+    pub name: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+#[total]
+pub fn span(text: &[u8]) -> usize
+    ensures { result ≡ specs.span text.now }
+    ensures size { result ≤ length text.now }
+{
+    let mut rest = text;
+    let mut n = 0usize;
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    while !rest.is_empty() {
+        let b = rest[0];
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                if depth == 0 { return n + 1; }
+                quoted = false;
+            }
+        } else if b == b'"' {
+            quoted = true;
+        } else if b == b'{' || b == b'[' {
+            depth += 1;
+        } else if b == b'}' || b == b']' {
+            if depth == 0 { return n; }
+            if depth == 1 { return n + 1; }
+            depth -= 1;
+        } else if depth == 0 && matches!(b, b',' | b':' | b' ' | b'\t' | b'\n' | b'\r') {
+            return n;
+        }
+        n += 1;
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
+pub fn skip(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.skip text.now }
+    ensures size { length result.now ≤ length text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if !matches!(rest[0], b' ' | b'\t' | b'\n' | b'\r') { return rest; }
+        rest = &rest[1..];
+    }
+    rest
+}
+
+#[total]
+pub fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn valued(name: Vec<u8>, text: &[u8]) -> Option<(Piece, &[u8])>
+    ensures { elim result [ | Some r ↦ specs.valued name text.now ≡ Some (r.0, r.1.now) | None ↦ specs.valued name text.now ≡ None ] }
+{
+    let n = span(text);
+    if n == 0 { return None; }
+    Some((Piece { name, value: copied(&text[..n]) }, skip(&text[n..])))
+}
+
+#[total]
+fn piece(keyed: bool, text: &[u8]) -> Option<(Piece, &[u8])>
+    ensures { elim result [ | Some r ↦ specs.piece keyed text.now ≡ Some (r.0, r.1.now) | None ↦ specs.piece keyed text.now ≡ None ] }
+{
+    if !keyed { return valued(Vec::new(), text); }
+    let n = span(text);
+    let after = skip(&text[n..]);
+    if after.is_empty() { return None; }
+    if after[0] != b':' { return None; }
+    valued(copied(&text[..n]), skip(&after[1..]))
+}
+
+#[total]
+pub fn pieces(keyed: bool, text: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.pieces keyed text.now }
+{
+    let open = if keyed { b'{' } else { b'[' };
+    let close = if keyed { b'}' } else { b']' };
+    let text = skip(text);
+    if text.is_empty() { return None; }
+    if text[0] != open { return None; }
+    let mut rest = skip(&text[1..]);
+    if rest.is_empty() { return None; }
+    if rest[0] == close {
+        return if skip(&rest[1..]).is_empty() { Some(Vec::new()) } else { None };
+    }
+    let mut fuel = rest.len();
+    let mut out = Vec::new();
+    while fuel > 0 {
+        fuel -= 1;
+        let (one, after) = piece(keyed, rest)?;
+        out.push(one);
+        if after.is_empty() { return None; }
+        if after[0] == close {
+            return if skip(&after[1..]).is_empty() { Some(out) } else { None };
+        }
+        if after[0] != b',' { return None; }
+        rest = skip(&after[1..]);
+    }
+    None
+}
