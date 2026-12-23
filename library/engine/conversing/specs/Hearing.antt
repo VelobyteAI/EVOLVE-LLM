@@ -1,0 +1,94 @@
+from Rattle.conversing.specs.Wishes use Wishes, ignored, others, wishes
+from Rattle.conversing.specs.Wishes.Wishes use granted, denied
+from Rattle.conversing.types use Menu
+from Rattle.chat.specs.Prepare use prompt
+from Rattle.core.specs.Numbers.Decimal use of_natural as decimal
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Open use pending
+from Rattle.json.specs.Body use read_json
+from Rattle.json.specs.Message use equal
+from Rattle.json.types use Request as Input
+from Rattle.law.specs.Chat use Request
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use any, fields
+from Rattle.ordinary.specs.Read use got, malformed, refused, stranger, unread
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book, plain-Order as Order, read-Reading as Reading
+from Rattle.ordinary.types.plain-Order use Bad, Refused, Plain
+from Rattle.ordinary.types.plain-Order use Stranger as Unknown
+from Rattle.ordinary.types.read-Reading use Waits, Tells, Passes
+from Rattle.response.specs.Render use json
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.talk.specs.Profile use request
+from Rattle.talk.specs.Speech use fine
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+pub data Heard : Type 0 where
+  waits : Heard
+  tells : Bytes → Heard
+  wants : Bytes → Request → Heard
+
+abbrev pub told_by : Reading → Heard
+told_by Waits = waits
+told_by (Tells wire) = tells wire
+told_by (Passes _) = waits
+
+abbrev pub too_long : ℕ → ℕ → ℕ → Bytes
+too_long context prompt budget = json (bytes "HTTP/1.1 400 Bad Request\r\n")
+    ((((((bytes "{\"error\":{\"message\":\"This model's maximum context length is " ++ decimal context) ++ bytes " tokens. The messages take ") ++ decimal prompt) ++ bytes " and the reply needs ") ++ decimal (cond (eqb budget 0) 1 budget)) ++
+      bytes ".\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":\"context_length_exceeded\"}}")
+
+abbrev pub bounded : List Piece → Bool
+bounded [] = false
+bounded (p ∷ ps) = (any p.name [ bytes "\"max_tokens\"", bytes "\"max_completion_tokens\"" ] && cond (equal p.value (bytes "null")) false true) || bounded ps
+
+abbrev pub least : ℕ → ℕ → ℕ
+least a b = cond (leb a b) a b
+
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) (client : ℕ) where
+  abbrev pub allowance : Bool → ℕ → ℕ → ℕ
+  allowance true wanted _ = wanted
+  allowance false wanted size = least wanted (dialect.context - size)
+
+  abbrev pub sized : Bytes → Input → Bytes → ℕ → Heard
+  sized settings r ids budget =
+      let q = request (record r { budget = budget }) ids in
+      cond (leb 1 budget && leb (length ids + budget) dialect.context) (cond (fine dialect q) (wants settings q) (told_by (refused (bytes "\"messages\""))))
+        (tells (too_long dialect.context (length ids) budget))
+
+  abbrev pub prompted : Bytes → Bool → Input → Option Bytes → Heard
+  prompted settings limited r none = told_by (refused (bytes "\"messages\""))
+  prompted settings limited r (some ids) = sized settings r ids (allowance limited r.budget (length ids))
+
+  abbrev pub parsed : Bytes → Bool → Option Input → Heard
+  parsed settings limited none = told_by malformed
+  parsed settings limited (some r) = prompted settings limited r (prompt dialect.template dialect.tables.table r.messages)
+
+  abbrev pub ordered : Bytes → Bool → Order → Heard
+  ordered settings limited Bad = told_by malformed
+  ordered settings limited (Refused name) = told_by (refused name)
+  ordered settings limited Unknown = told_by stranger
+  ordered settings limited (Plain body) = parsed settings limited (read_json dialect.terms body)
+
+  abbrev pub settled : List Piece → Option Bytes → Wishes → Heard
+  settled all (some name) _ = told_by (refused name)
+  settled all none (denied name) = told_by (refused name)
+  settled all none (granted settings) = ordered settings (bounded all) (fields book false (bytes "{\"model\":" ++ book.model) (others menu.settings all))
+
+  abbrev pub opened : Option (List Piece) → Heard
+  opened none = told_by malformed
+  opened (some all) = settled all (ignored menu.settings (others menu.settings all)) (wishes menu client 0 menu.settings all [])
+
+  abbrev pub framed : Bytes → Option Bytes → Heard
+  framed raw none = told_by (unread raw)
+  framed raw (some body) = opened (pieces true body)
+
+  abbrev pub hear : Bytes → Heard
+  hear raw = cond (starts_with eqb raw (bytes "GET ")) (told_by (got book raw)) (cond (pending book.request raw) waits (framed raw (frame book.request raw)))

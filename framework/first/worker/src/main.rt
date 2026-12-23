@@ -1,12 +1,14 @@
 #![targets("x86_64-linux")]
 
-use calling::Callables;
+use calling::{Callables, Offer};
 use connect::serve;
+use contract::{Ground, Port};
 use std::os::linux;
-use profile::facts;
+use profile::{facts, greedy};
 use selected_engine::selected_engine;
-use serving::{Room, room};
-use talk::Dialect;
+use serving::{WIDEST, limits};
+use talk::{Dialect, Facts};
+use welcome::Book;
 
 fn load(path: &[u8], size: usize) -> Option<Vec<u8>>
     requires { specs.Known path.now }
@@ -38,16 +40,39 @@ fn ready() -> bool
     linux::recvfrom_no_address(3, &mut command, 0, 0) == 1
 }
 
-fn work<level l>(dialect: Dialect, room: Room, models: Callables)
+#[total]
+fn ground(dialect: &Dialect, offer: &Offer) -> Option<Ground>
+    ensures { elim result [ Some ground ↦ specs.Fitting dialect.now ground | None ↦ ⊤ ] }
+{
+    let clients = dialect.seats();
+    let seats = offer.seats as usize;
+    if clients > WIDEST || seats < clients { return None; }
+    let first = Port { trusted: true, seats, draws: offer.draw as usize, modes: offer.modes as usize, later: offer.later, stores: Vec::new() };
+    Some(Ground { limits: limits(dialect), settings: 0, clients, first, rest: Vec::new() })
+}
+
+#[total]
+fn book(facts: Facts, greedy: bool) -> Book
+    ensures { result ≡ specs.book_of facts greedy }
+{
+    let Facts { layout: _, template: _, terms, context: _, request, seats: _ } = facts;
+    let mut model = Vec::new();
+    model.push(34);
+    model.extend_from_slice(&terms.model);
+    model.push(34);
+    Book { model, most: terms.most, request, greedy }
+}
+
+fn work<level l>(dialect: Dialect, ground: Ground, book: Book, models: Callables) -> bool
 where
     l >= 2,
     logic l
-    requires { specs.Sound dialect × specs.Told dialect room }
+    requires { specs.Sound dialect × specs.Fitting dialect ground × specs.Keeps dialect book }
     requires desk { specs.desk models ≡ specs.empty }
     requires io { specs.Unserved 4 io.old }
-    always io { specs.Own (specs.Claim (specs.Meets dialect room) 4) io.log }
+    always io { specs.Own (specs.Claim (specs.Meets dialect ground book) 4) io.log }
 {
-    serve(selected_engine(dialect, room), models, 4, 3);
+    serve(selected_engine(dialect, ground, book), models, 4, 3)
 }
 
 fn main<level l>() -> u8
@@ -56,14 +81,14 @@ where
     logic l
     always io { specs.Own specs.Whole io.log }
 {
-    let facts = facts();
-    let Some(bytes) = load(b"tokens.bin\0", facts.layout.size) else { return 2; };
-    let Some(dialect) = Dialect::open(facts, bytes) else { return 3; };
+    let told = facts();
+    let Some(bytes) = load(b"tokens.bin\0", told.layout.size) else { return 2; };
+    let Some(dialect) = Dialect::open(told, bytes) else { return 3; };
     let Some(config) = load(b"callable.conf\0", 65536) else { return 4; };
     let limits = [dialect.seats() as u32, dialect.context(), dialect.vocabulary()];
-    let Some((models, offers)) = Callables::open(&config, &limits) else { return 5; };
-    let Some(room) = room(&dialect, offers[1] as usize) else { return 7; };
+    let Some((models, offers)) = Callables::open_all(&config, &limits) else { return 5; };
+    if offers.is_empty() { return 7; }
+    let Some(ground) = ground(&dialect, &offers[0]) else { return 7; };
     if !ready() { return 6; }
-    work(dialect, room, models);
-    0
+    if work(dialect, ground, book(facts(), greedy()), models) { 8 } else { 0 }
 }

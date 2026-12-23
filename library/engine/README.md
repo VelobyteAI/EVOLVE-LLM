@@ -18,12 +18,14 @@ EVOLVE packages for [the engine's problem](../../framework/first/problem). Each 
 | [`pairs`](pairs) | No part of an engine: a proof that a back can batch the questions of two clients |
 | [`ordinary`](ordinary) | How a request from an ordinary OpenAI client is read, with [examples](ordinary/specs/Examples.antt) that are checked |
 | [`porter`](porter), [`welcome`](welcome) | A reader before any front. It passes a plain request on, and answers `/v1/models`, `/health` and refused fields itself. |
+| [`rules`](rules) | What an engine owes a client, for any kind of question. Every engine for today's contract meets it. |
+| [`conversing`](conversing) | What a client of a chat with settings is promised. No front meets it yet. |
 | [`narrowed`](narrowed) | Today's `Room`, made from the ground of [the wider contract](contract/README.md) |
 
-Halves that EVOLVE merged since are not in this table. `candidates 3` lists every engine they make.
+Halves that EVOLVE merged since are not in this table. [`parts` shows](../../framework/first/README.md#choose-an-engine) where each of them fits.
 
-* To add only a policy, start from [`scoring`](scoring), [`advised`](advised) and [`ranked`](ranked): a back that takes any advice, and one that orders questions and gives up texts by two scores.
-* [`refusing`](refusing) is a front that can refuse a request with status 429. A rule such as [`waiting_limit`](waiting_limit) decides when.
+* To add only a policy, start from [`scoring`](scoring), [`advised`](advised) and [`ranked`](ranked): a back that takes any advice, and one that orders questions and gives up texts by two scores. A policy says in a `know` that it fits. Give it variables and premises if it works with every setting, or with every other part, that meets the premises: `parts` then offers all of them. A `know` without variables is one finished choice, such as `(know waits_16 () () ((Waiting 16)))` for a value to try.
+* [`refusing`](refusing) is a front that can refuse a request with status 429. A rule such as [`waiting_limit`](waiting_limit) decides when. Its term `gated` takes the front as an argument, but `gated_does` covers `front.front` only. For another front the promise needs a statement of its own, or a proof that this front is equal to `front.front`.
 * [`prompt_memory`](prompt_memory) keeps the tokens of earlier turns. It needs a front that takes it. If clients share one memory, a client can tell from the time of a reply that someone sent the same text before, as with stored prefixes.
 
 [Mechanisms to pick from](MECHANISMS.md) lists what vLLM and SGLang do, and which of it a package can do here today.

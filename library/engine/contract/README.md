@@ -43,6 +43,8 @@ After the queries come the notes. [`notes`](../notes/specs/Lib.antt) has four:
 | `keep q s` | leave query `q`'s text at `s` when it is done, drawn tokens included |
 | `tell` | add a report |
 
+A message may hold several `find` notes for one query: the longest text that agrees wins. `save` notes are carried out in the order written, all before the queries. No proof depends on either.
+
 A report is the words that follow the tokens of an answer. Today's reading of an answer already ignores them.
 
 **A kept text is never trusted by its place.** The port knows the whole text of a query, since it knows the text of its own sequences. It compares the tokens, the settings that change the state, and the model with what it finds, reuses the part that agrees if that is longer than what the query keeps, and computes the rest. So a place may be reused, overwritten, empty or written by another machine or an earlier run, and no claim becomes false. A port that can't do it now lets the query pass, as today, and may not do so for ever.
@@ -57,6 +59,16 @@ That the bytes in a store are what was put there is part of trusting the port th
 
 A question from front to back is a number, a budget and the text, as today. If its first word is 4294967295, then the length of the settings, the settings, the length of the notes, the notes and the text follow.
 
+## Refusing a request that waits
+
+A status 429 may come long after the request did. The promise asks for an explanation of each trace by itself, so a front needn't decide on arrival. Three things must hold when it refuses:
+
+* The house was full when the request arrived: at least as many others were being served as there are seats.
+* None of the others counted for that has been refused by then. So a front has to remember who filled the house for whom, and may not refuse both.
+* Nothing has been sent to the client. After the first bytes of a reply the 429 is no longer possible.
+
+A front that has already asked its back releases the question. A request that found a free seat has to be answered, however long it waits. No package does this yet. `is_told` in [`refusing`](../refusing/specs/Refusing.antt) proves the step that sends the 429, after any trace in which the request is marked as refused.
+
 ## Firm and not
 
 | Definition | State |
@@ -65,20 +77,23 @@ A question from front to back is a number, a budget and the text, as today. If i
 | `Calls`, `Query`, the wire above | firm |
 | `letters`: a text with settings and notes | firm |
 | `Trusted`, `Offered`, `Fits_port`, `place` | firm |
-| `Ground`, `Port`, `Store`, `Told`, `Narrowed` | firm, but fields may be added. Read the fields you need and never build one. |
+| `Ground`, `Port`, `Store` | firm, but fields may be added. Read the fields you need and never build one. |
+| `Told`, `Narrowed` | firm, with no new fields: packages prove them, and a new field would leave such a proof incomplete |
 | `notes`: the words of notes and reports | firm. More kinds may be added; a port ignores the notes from the first kind it doesn't know. |
 | How a client asks for settings, priority or a session | not defined yet. It needs a wider `Dialect`; a front has nothing to put there until then. |
 | The meaning of settings | open. To a proof they are words that the model's `next` depends on. |
 
+A new field in `Ground`, `Port` or `Store` leaves a merged package proved if the package only reads the others, and if no frozen definition starts to use the new field. No merged package builds one of the three; the host does, in its [worker](../../../framework/first/worker/src/main.rt), and changes with them. That was found by searching and isn't proved, so whoever adds a field proves every package that uses `contract` again in one run.
+
 Proved: a message has only one reading (`one_call`), and an engine for today's contract meets this one where only the first port is trusted and has a sequence for every client (`engine_before`). The host makes its room from the ground with [`narrow_room`](src/lib.rt). So every engine that today's halves make is one here.
 
-Not proved yet: that today's fronts can be joined with backs written for this contract.
+Today's fronts can be joined with backs written for this contract: `mixed_serve` in [`mixed`](../mixed) proves it.
 
 [`single`](../../../framework/first/single) asks EVOLVE for an engine where only the first port is trusted, and today's halves are found for it. [`several`](../../../framework/first/several) asks for one that serves with any number of trusted ports.
 
 ## What it opens
 
-Of the 67 host-side mechanisms that need something first, 37 could be written as packages.
+Of the 66 host-side mechanisms that need something first, 37 could be written as packages.
 
 | Idea | Mechanisms | Count |
 | --- | --- | --- |
@@ -92,7 +107,7 @@ Of the 67 host-side mechanisms that need something first, 37 could be written as
 
 The last five and most of the settings also wait for a wider `Dialect`.
 
-30 stay out:
+29 stay out:
 
 | Mechanism | Why | What would open it |
 | --- | --- | --- |
@@ -101,7 +116,6 @@ The last five and most of the settings also wait for a wider `Dialect`.
 | Compiling grammars, filling masks in parallel, jumping over forced text, limits on thinking | A package can't know what a grammar allows. Filling in parallel also needs threads. | A meaning for grammars in the contract |
 | Log-probabilities, beam search, embeddings and rewards as results, hidden states | An answer is a token | Answers of other kinds |
 | Images, embeddings as prompts, an engine for images | A text is a list of tokens | A symbol that names stored content |
-| Late refusal of a waiting request | The law allows a refusal only when the request arrives | A new case in what a client is promised |
 | Tool-call parsers, several replies, requests in parts | They change the client's format | A wider `Dialect` |
 | Block diffusion | A token depends on later ones | Another law |
 | Nine changes to the host: sleeping, draining, processes, threads, shared memory, snapshots, sleep and wake, new weights, new code | They belong to the connector or the operator | Not a package |
