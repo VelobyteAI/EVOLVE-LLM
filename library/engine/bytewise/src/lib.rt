@@ -1,0 +1,92 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.List use ◌++◌ };
+
+use playing::Cover;
+
+pub trait Reader<level l> where l >= 1, logic l {
+    type Kept: Drop<l>;
+    ghost State: { Type 0 };
+    ghost view: { Self-Kept → State };
+    ghost rules: { Self → specs.Rules State };
+    ghost meaning: { Self → specs.Reader };
+    ghost whole: { (it : Self) → meaning it ≡ specs.reader_of (rules it) };
+
+    fn first(&self, id: u64, raw: &[u8]) -> Self::Kept
+        ensures { view result ≡ (rules self.now).first id raw.now };
+
+    fn step(&self, kept: Self::Kept, byte: u8, out: &mut Vec<u8>) -> Self::Kept
+        ensures { view result ≡ ((rules self.now).step (view kept) byte).0 }
+        ensures told { out.new ≡ out.old ++ ((rules self.now).step (view kept) byte).1 };
+
+    fn copy(&self, kept: &Self::Kept) -> Self::Kept
+        ensures { view result ≡ view kept.now };
+
+    fn rest(&self, kept: &Self::Kept) -> Vec<u8>
+        ensures { result ≡ (rules self.now).rest (view kept.now) };
+}
+
+#[total]
+fn read<level l, R: Reader<l>>(reader: &R, kept: R::Kept, text: &[u8]) -> (R::Kept, Vec<u8>)
+where
+    l >= 1,
+    logic l
+    ensures { (R-Reader.view result.0, result.1) ≡ specs.read (R-Reader.rules reader.now) (R-Reader.view kept) text.now }
+{
+    let mut state = kept;
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let byte = rest[0];
+        state = reader.step(state, byte, &mut out);
+        rest = &rest[1..];
+    }
+    (state, out)
+}
+
+#[derive(Drop)]
+struct Retelling<R> {
+    reader: R,
+}
+
+impl<level l, R: Reader<l>> Cover<l> for Retelling<R>
+where
+    l >= 1,
+{
+    type Kept = R::Kept;
+    ghost State = { R-Reader.State };
+    ghost view = { R-Reader.view };
+    ghost steps = { λ it. specs.entering (R-Reader.rules it.reader) };
+    ghost sound = { λ it x. Unit {0} };
+    ghost meaning = { λ it. specs.retelling (R-Reader.meaning it.reader) };
+    ghost whole = { λ it. specs.ap specs.retelling (R-Reader.whole it.reader) };
+
+    #[total]
+    fn enter(&self, id: u64, raw: &[u8]) -> R::Kept {
+        self.reader.first(id, raw)
+    }
+
+    #[total]
+    fn pass(&self, kept: R::Kept, more: Vec<u8>, lost: &[u8]) -> (Option<R::Kept>, Vec<u8>) {
+        let (kept, out) = read(&self.reader, kept, &more);
+        (Some(kept), out)
+    }
+
+    #[total]
+    fn close(&self, kept: &R::Kept, more: &[u8]) -> Vec<u8> {
+        let (kept, mut out) = read(&self.reader, self.reader.copy(kept), more);
+        out.extend_from_bytes(&self.reader.rest(&kept));
+        out
+    }
+}
+
+#[total]
+pub fn retelling_open<level l, R: Reader<l> + Drop<l>>(reader: R) -> impl Cover<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Cover.meaning result ≡ specs.retelling (R-Reader.meaning reader) }
+{
+    Retelling { reader }
+}

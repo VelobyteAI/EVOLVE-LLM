@@ -1,20 +1,33 @@
+import atexit
 import os
 
 
 def open(config, limits, budget):
-    state, shelf = {}, {}
+    state, shelf, last, late, fail, seen = {}, {}, {}, config.get("late", 0), config.get("fail"), []
+
+    def run(moves, rows):
+        state.update([(target, state[source][:keep]) for source, target, keep in moves])
+        results = []
+        for name, past, new, want in rows:
+            if past != state.get(name, [])[: len(past)]:
+                raise ValueError("the history is not what the sequence holds")
+            text = state[name] = past + ([last[name]] if new == [-1] else new)
+            chosen = [hash(tuple(text[: end + 1])) % limits[2] for end in range(len(text) - want, len(text))]
+            last[name] = chosen[0 if config.get("stale") else -1] if want else None
+            results.append(None if fail and any(token % fail == 0 for token in chosen) else chosen)
+        return results
 
     def forward(mode, moves, rows):
         if any(len(history) >= config.get("death", limits[1]) for _, history, *_ in rows):
             os._exit(1)
-        state.update({target: state[source][:keep] for source, target, keep in moves})
-        for name, past, new, _ in rows:
-            state[name] = state.get(name, [])[: len(past)] + new
-        return [[hash(tuple(state[name][: len(state[name]) - i])) % limits[2] for i in reversed(range(want))] for name, _, _, want in rows]
+        seen.extend(new for _, _, new, _ in rows if new == [-1])
+        work, waits = [(name, list(history), new, want) for name, history, new, want in rows], [None] * late
+        return (lambda: waits.pop() if waits else run(moves, work)) if late else run(moves, work)
 
     def carry(source, target, length):
         text = (shelf[source] if source[0] else state[source[1]])[:length]
         text = text[: len(text) - config.get("lost", 0)]
         shelf.update({target: text}) if target[0] else state.update({target[1]: text})
 
-    return forward, 1, [(1, config.get("places", 0), 0)], carry
+    atexit.register(lambda: print(len(seen), "open tokens", flush=True))
+    return forward, 1, [(os.getpid(), config.get("places", 0), 0)], carry

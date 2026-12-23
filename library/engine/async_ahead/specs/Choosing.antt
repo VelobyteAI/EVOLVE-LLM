@@ -1,0 +1,396 @@
+from Rattle.async_ahead.specs.Hands use FrontLeg, AheadLeg, pick_step, pick_front, apply_front_slots, can_ahead, build_ahead, fits_batch, active_front
+from Rattle.async_ahead.specs.Sounds use Front_slots_n, Front_slots, All_fit_front, front_notes, Small_front_slots
+from Rattle.coalesced.specs.Hands use common, best_of, lesser, no_used, pick_slot
+from Rattle.coalesced.specs.Choosing use shared_front, Good, best_is_good, lesser_left, lesser_right, pick_slot_some, pick_slot_hit, no_used_len, no_used_at, free_count, free_count_le, free_count_set
+from Rattle.guessed.specs.Hands use Question
+from Rattle.guessed.specs.Place use Probe, Fits, Not_replacing, fed_words, answers_wanted, noted_words
+from Rattle.guessed.specs.Sounds use All_fit
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Private use In, not_in_nil
+from Rattle.packing.types use Limits
+from Rattle.site.specs.Names use widest
+from Rattle.site.specs.Place use names_later, most_words
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, take, drop, set, get_or, length-set, length-drop, length-append, get_or-set_same, get_or-set-ne
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌, true≢false
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+abbrev pub Distinct_front : List FrontLeg → Type 0
+Distinct_front [] = Unit {0}
+Distinct_front (fl ∷ fls) = ((x : FrontLeg) → In x fls → x.slot ≡ fl.slot → ⊥) × Distinct_front fls
+
+abbrev pub Flies_f : List FrontLeg → ℕ → Type 0
+Flies_f fls s = (x : FrontLeg) × In x fls × (x.slot ≡ s)
+
+abbrev pub Sub_ahead : List AheadLeg → List FrontLeg → Type 0
+Sub_ahead [] _ = Unit {0}
+Sub_ahead (_ ∷ _) [] = ⊥
+Sub_ahead (al ∷ als) (fl ∷ fls) =
+    ((al.slot ≡ fl.slot) × (al.pos ≡ length fl.question.text) × (al.owner ≡ fl.question.owner) ×
+     (al.settings ≡ fl.question.settings) × (fl.known ≡ true) × (fl.buffered ≡ none) ×
+     (fl.dirty ≡ false) × (2 ≤ fl.question.left) × (length fl.question.text < names_later) ×
+     Sub_ahead als fls)
+    ⊎ ((al.slot ≡ fl.slot → ⊥) × Sub_ahead (al ∷ als) fls)
+
+pub apply_front_slots_len : (slots : List Bytes) (fls : List FrontLeg) → length (apply_front_slots slots fls) ≡ length slots
+apply_front_slots_len slots [] = refl
+apply_front_slots_len slots (fl ∷ fls) = apply_front_slots_len (set slots fl.slot fl.question.text) fls ∙ length-set slots fl.slot fl.question.text
+
+pub apply_front_slots_other : (slots : List Bytes) (fls : List FrontLeg) (s : ℕ) → (Flies_f fls s → ⊥) → get_or (apply_front_slots slots fls) s [] ≡ get_or slots s []
+apply_front_slots_other slots [] _ _ = refl
+apply_front_slots_other slots (fl ∷ fls) s off =
+    apply_front_slots_other (set slots fl.slot fl.question.text) fls s (λ (x, (b, a, eq), sm). off (x, (fl ∷ b, a, ap (fl ∷◌) eq), sm)) ∙
+    get_or-set-ne slots fl.slot s fl.question.text [] (λ sm. off (fl, ([], fls, refl), sm))
+
+pub apply_front_slots_at : (slots : List Bytes) (fls : List FrontLeg) → Front_slots slots fls → Distinct_front fls → (x : FrontLeg) → In x fls →
+    get_or (apply_front_slots slots fls) x.slot [] ≡ x.question.text
+apply_front_slots_at _ [] _ _ x at = absurd (not_in_nil x at)
+apply_front_slots_at slots (fl ∷ fls) (lt, fls_lt) (uniq, fls_uniq) x ([], _, eq) =
+    let same : fl ≡ x = cc eq in
+    let off : Flies_f fls fl.slot → ⊥ = λ (y, at, sm). uniq y at sm in
+    subst (λ z. get_or (apply_front_slots (set slots fl.slot fl.question.text) fls) z.slot [] ≡ z.question.text) same
+      (apply_front_slots_other (set slots fl.slot fl.question.text) fls fl.slot off ∙ get_or-set_same slots fl.slot fl.question.text [] lt)
+apply_front_slots_at slots (fl ∷ fls) (_, fls_lt) (_, fls_uniq) x (_ ∷ b, a, eq) =
+    apply_front_slots_at (set slots fl.slot fl.question.text) fls
+      (subst (λ n. Front_slots_n n fls) (sym (length-set slots fl.slot fl.question.text)) fls_lt) fls_uniq x (b, a, cc eq)
+
+pub build_ahead_len : (fls : List FrontLeg) → (length (build_ahead fls).0 ≡ length (build_ahead fls).1) × (length (build_ahead fls).0 ≤ length fls)
+build_ahead_len [] = (refl, omega)
+build_ahead_len (fl ∷ fls) = go (can_ahead fl) (build_ahead_len fls)
+  where
+    p : Probe
+    p = record { slot = fl.slot; source = fl.slot; keep = length fl.question.text; draw = 0; rest = [ names_later + length fl.question.text ]; settings = fl.question.settings }
+    a : AheadLeg
+    a = record { slot = fl.slot; pos = length fl.question.text; owner = fl.question.owner; wanted = true; settings = fl.question.settings }
+    go : (b : Bool) → (length (build_ahead fls).0 ≡ length (build_ahead fls).1) × (length (build_ahead fls).0 ≤ length fls) →
+        (length (cond {A = List Probe × List AheadLeg} b (p ∷ (build_ahead fls).0, a ∷ (build_ahead fls).1) (build_ahead fls)).0 ≡
+         length (cond {A = List Probe × List AheadLeg} b (p ∷ (build_ahead fls).0, a ∷ (build_ahead fls).1) (build_ahead fls)).1) ×
+        (length (cond {A = List Probe × List AheadLeg} b (p ∷ (build_ahead fls).0, a ∷ (build_ahead fls).1) (build_ahead fls)).0 ≤ suc (length fls))
+    go true (eq, le) = (ap suc eq, omega only le)
+    go false (eq, le) = (eq, omega only le)
+
+pub build_ahead_words : (fls : List FrontLeg) → fed_words (build_ahead fls).0 ≤ 7 * length fls
+build_ahead_words [] = omega
+build_ahead_words (fl ∷ fls) = go (can_ahead fl) (build_ahead_words fls)
+  where
+    p : Probe
+    p = record { slot = fl.slot; source = fl.slot; keep = length fl.question.text; draw = 0; rest = [ names_later + length fl.question.text ]; settings = fl.question.settings }
+    a : AheadLeg
+    a = record { slot = fl.slot; pos = length fl.question.text; owner = fl.question.owner; wanted = true; settings = fl.question.settings }
+    go : (b : Bool) → fed_words (build_ahead fls).0 ≤ 7 * length fls →
+        fed_words (cond {A = List Probe × List AheadLeg} b (p ∷ (build_ahead fls).0, a ∷ (build_ahead fls).1) (build_ahead fls)).0 ≤ 7 * suc (length fls)
+    go true le = omega only le
+    go false le = omega only le
+
+pub build_ahead_answers : (fls : List FrontLeg) → answers_wanted (build_ahead fls).0 ≡ length (build_ahead fls).0
+build_ahead_answers [] = refl
+build_ahead_answers (fl ∷ fls) = go (can_ahead fl) (build_ahead_answers fls)
+  where
+    p : Probe
+    p = record { slot = fl.slot; source = fl.slot; keep = length fl.question.text; draw = 0; rest = [ names_later + length fl.question.text ]; settings = fl.question.settings }
+    a : AheadLeg
+    a = record { slot = fl.slot; pos = length fl.question.text; owner = fl.question.owner; wanted = true; settings = fl.question.settings }
+    go : (b : Bool) → answers_wanted (build_ahead fls).0 ≡ length (build_ahead fls).0 →
+        answers_wanted (cond {A = List Probe × List AheadLeg} b (p ∷ (build_ahead fls).0, a ∷ (build_ahead fls).1) (build_ahead fls)).0 ≡
+        length (cond {A = List Probe × List AheadLeg} b (p ∷ (build_ahead fls).0, a ∷ (build_ahead fls).1) (build_ahead fls)).0
+    go true eq = omega only eq
+    go false eq = eq
+
+pub build_ahead_notes : (fls : List FrontLeg) → noted_words (build_ahead fls).0 ≤ front_notes fls
+build_ahead_notes [] = omega
+build_ahead_notes (fl ∷ fls) = go (can_ahead fl) (build_ahead_notes fls)
+  where
+    p : Probe
+    p = record { slot = fl.slot; source = fl.slot; keep = length fl.question.text; draw = 0; rest = [ names_later + length fl.question.text ]; settings = fl.question.settings }
+    a : AheadLeg
+    a = record { slot = fl.slot; pos = length fl.question.text; owner = fl.question.owner; wanted = true; settings = fl.question.settings }
+    go : (b : Bool) → noted_words (build_ahead fls).0 ≤ front_notes fls →
+        noted_words (cond {A = List Probe × List AheadLeg} b (p ∷ (build_ahead fls).0, a ∷ (build_ahead fls).1) (build_ahead fls)).0 ≤ (1 + length fl.question.settings) + front_notes fls
+    go true le =
+        let app = length-append fl.question.settings (Rattle.calls.specs.Wire.settings_words (Rattle.guessed.specs.Place.queries (build_ahead fls).0)) in
+        omega only (le, app)
+    go false le = omega only le
+
+abbrev pub Used_free_p : List Bool → List Probe → Type 0
+Used_free_p _ [] = Unit {0}
+Used_free_p used (p ∷ ps) = (p.slot < length used) × (get_or used p.slot true ≡ false) × Used_free_p used ps
+
+pub used_set_free_p : (used : List Bool) (s : ℕ) (ps : List Probe) → s < length used → Used_free_p (set used s true) ps → Used_free_p used ps × Not_replacing s ps
+used_set_free_p _ _ [] _ _ = (tt, tt)
+used_set_free_p used s (p ∷ ps) s_lt (lt, free, more) =
+    let p_lt : p.slot < length used = subst (p.slot <◌) (length-set used s true) lt in
+    let off : p.slot ≡ s → ⊥ = λ same. true≢false (sym (get_or-set_same used s true true s_lt) ∙ ap (λ k. get_or (set used s true) k true) (sym same) ∙ free) in
+    let was : get_or used p.slot true ≡ false = sym (get_or-set-ne used s p.slot true true (λ same. off (sym same))) ∙ free in
+    let r = used_set_free_p used s ps s_lt more in
+    ((p_lt, was, r.0), (off, r.1))
+
+abbrev pub Matched_p : List Bytes → List Probe → List FrontLeg → Type 0
+Matched_p _ [] [] = Unit {0}
+Matched_p slots (p ∷ ps) (fl ∷ fls) =
+    (p.slot ≡ fl.slot) × (fl.wanted ≡ true) × (fl.known ≡ true) × (fl.dirty ≡ false) × (fl.buffered ≡ none) ×
+    (p.source < length slots) × (p.keep ≤ length (get_or slots p.source [])) × (p.keep < length fl.question.text) ×
+    (p.draw ≡ 0) × (p.rest ≡ drop p.keep fl.question.text) × (take p.keep (get_or slots p.source []) ≡ take p.keep fl.question.text) ×
+    (p.settings ≡ fl.question.settings) × Matched_p slots ps fls
+Matched_p _ _ _ = ⊥
+
+pub not_replacing_front : (s : ℕ) (slots : List Bytes) (ps : List Probe) (fls : List FrontLeg) → Matched_p slots ps fls → Not_replacing s ps → (x : FrontLeg) → In x fls → x.slot ≡ s → ⊥
+not_replacing_front _ _ [] [] _ _ x at _ = not_in_nil x at
+not_replacing_front _ _ [] (_ ∷ _) wrong _ _ _ _ = wrong
+not_replacing_front _ _ (_ ∷ _) [] wrong _ _ _ _ = wrong
+not_replacing_front s slots (p ∷ ps) (fl ∷ fls) (sl, _, _, _, _, _, _, _, _, _, _, _, more) (off, no_more) x ([], _, eq) same =
+    let e : fl ≡ x = cc eq in off (sl ∙ ap (λ z. z.slot) e ∙ same)
+not_replacing_front s slots (p ∷ ps) (fl ∷ fls) (_, _, _, _, _, _, _, _, _, _, _, _, more) (_, no_more) x (_ ∷ b, a, eq) same =
+    not_replacing_front s slots ps fls more no_more x (b, a, cc eq) same
+
+pub record PickFrontOk (limits : Limits) (slots : List Bytes) (used : List Bool) (wlen alen nlen : ℕ) (qs : List Question) (r : List Probe × List FrontLeg × ℕ × List Question) : Type 0 where
+  pub matched : Matched_p slots r.0 r.1
+  pub free : Used_free_p used r.0
+  pub distinct : Distinct_front r.1
+  pub slots_ok : Front_slots slots r.1
+  pub fit_front : All_fit_front limits r.1
+  pub fit_rem : All_fit limits r.3
+  pub turn_ok : r.2 < length slots
+  pub count_le : length r.0 ≤ free_count used
+  pub words_ok : (length r.0 ≡ 0) ⊎ (wlen + fed_words r.0 ≤ most_words)
+  pub ans_ok : (length r.0 ≡ 0) ⊎ (alen + answers_wanted r.0 ≤ most_words)
+  pub notes_ok : (length r.0 ≡ 0) ⊎ (nlen + noted_words r.0 ≤ most_words)
+  pub fnotes_eq : front_notes r.1 ≡ noted_words r.0
+  pub queue_same : active_front r.1 ++ r.3 ≡ qs
+
+pub active_matched : (slots : List Bytes) (ps : List Probe) (fls : List FrontLeg) → Matched_p slots ps fls →
+    (fl : FrontLeg) → In fl fls → fl.wanted ≡ true × fl.known ≡ true
+active_matched _ [] [] _ fl at = absurd (not_in_nil fl at)
+active_matched _ [] (_ ∷ _) wrong _ _ = absurd wrong
+active_matched _ (_ ∷ _) [] wrong _ _ = absurd wrong
+active_matched slots (p ∷ ps) (f ∷ fls) (_, w, k, _, _, _, _, _, _, _, _, _, more) fl ([], _, eq) =
+    let e : f ≡ fl = cc eq in subst (λ z. z.wanted ≡ true × z.known ≡ true) e (w, k)
+active_matched slots (p ∷ ps) (f ∷ fls) (_, _, _, _, _, _, _, _, _, _, _, _, more) fl (_ ∷ b, a, eq) =
+    active_matched slots ps fls more fl (b, a, cc eq)
+
+pub pick_step_ok : (limits : Limits) (max_batch : ℕ) (slots : List Bytes) (used : List Bool) (turn wlen alen nlen count : ℕ) (stopped : Bool) (qs : List Question) →
+    0 < length slots → length used ≡ length slots → turn < length slots →
+    limits.context + 6 ≤ most_words →
+    (count ≡ 0 → (wlen ≡ 0) × (alen ≡ 0) × (nlen ≡ 0)) →
+    All_fit limits qs →
+    PickFrontOk limits slots used wlen alen nlen qs (pick_step limits max_batch slots used turn wlen alen nlen count stopped qs)
+pick_step_ok _ _ _ _ turn _ _ _ _ _ [] _ _ t_lt _ _ _ = record {
+    matched = tt; free = tt; distinct = tt; slots_ok = tt; fit_front = tt; fit_rem = tt;
+    turn_ok = omega only t_lt; count_le = omega; words_ok = inl refl; ans_ok = inl refl; notes_ok = inl refl; fnotes_eq = refl; queue_same = refl }
+pick_step_ok limits max_batch slots used turn wlen alen nlen count stopped (q ∷ qs) s_pos u_len t_lt short z0 (qfit, qsfit) =
+    let ih_skip = pick_step_ok limits max_batch slots used turn wlen alen nlen count true qs s_pos u_len t_lt short z0 qsfit in
+    let ih_take : (s t2 ew en : ℕ) → length (set used s true) ≡ length slots → t2 < length slots →
+        PickFrontOk limits slots (set used s true) (wlen + ew) (suc alen) (nlen + en) qs
+          (pick_step limits max_batch slots (set used s true) t2 (wlen + ew) (suc alen) (nlen + en) (suc count) false qs) =
+        λ s t2 ew en u2 t2_lt. pick_step_ok limits max_batch slots (set used s true) t2 (wlen + ew) (suc alen) (nlen + en) (suc count) false qs s_pos u2 t2_lt short (λ z. absurd (omega only z)) qsfit in
+    go_stop ih_skip ih_take (stopped || leb max_batch count) refl
+  where
+    turn_res : (t2 : ℕ) → t2 < length slots → cond (eqb (length qs) 0) turn t2 < length slots
+    turn_res t2 t2_lt = by (eqb (length qs) 0)
+      where
+        by : (b : Bool) → cond b turn t2 < length slots
+        by true = t_lt
+        by false = t2_lt
+    skip_case : PickFrontOk limits slots used wlen alen nlen qs (pick_step limits max_batch slots used turn wlen alen nlen count true qs) →
+        PickFrontOk limits slots used wlen alen nlen (q ∷ qs)
+        (let r = pick_step limits max_batch slots used turn wlen alen nlen count true qs in (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3))
+    skip_case r =
+        record {
+          matched = r.matched; free = r.free; distinct = r.distinct; slots_ok = r.slots_ok; fit_front = r.fit_front;
+          fit_rem = (qfit, r.fit_rem); turn_ok = turn_res (pick_step limits max_batch slots used turn wlen alen nlen count true qs).2 r.turn_ok;
+          count_le = r.count_le; words_ok = r.words_ok; ans_ok = r.ans_ok; notes_ok = r.notes_ok; fnotes_eq = r.fnotes_eq;
+          queue_same = go_qs r.matched r.queue_same }
+      where
+        stop_nil : (st : Bool) → st ≡ true → (qs2 : List Question) → (pick_step limits max_batch slots used turn wlen alen nlen count st qs2).1 ≡ []
+        stop_nil _ _ [] = refl
+        stop_nil true _ (q2 ∷ qs2) = stop_nil true refl qs2
+        stop_nil false wrong _ = absurd (cc wrong)
+        go_qs : Matched_p slots (pick_step limits max_batch slots used turn wlen alen nlen count true qs).0 (pick_step limits max_batch slots used turn wlen alen nlen count true qs).1 →
+            active_front (pick_step limits max_batch slots used turn wlen alen nlen count true qs).1 ++ (pick_step limits max_batch slots used turn wlen alen nlen count true qs).3 ≡ qs →
+            active_front (pick_step limits max_batch slots used turn wlen alen nlen count true qs).1 ++ (q ∷ (pick_step limits max_batch slots used turn wlen alen nlen count true qs).3) ≡ q ∷ qs
+        go_qs _ eq =
+            let nil1 = stop_nil true refl qs in
+            let eq2 : (pick_step limits max_batch slots used turn wlen alen nlen count true qs).3 ≡ qs = rw nil1 at eq in
+            rw nil1 (ap (q ∷◌) eq2)
+    go_stop : PickFrontOk limits slots used wlen alen nlen qs (pick_step limits max_batch slots used turn wlen alen nlen count true qs) →
+        ((s t2 ew en : ℕ) → length (set used s true) ≡ length slots → t2 < length slots →
+         PickFrontOk limits slots (set used s true) (wlen + ew) (suc alen) (nlen + en) qs
+           (pick_step limits max_batch slots (set used s true) t2 (wlen + ew) (suc alen) (nlen + en) (suc count) false qs)) →
+        (b : Bool) → (stopped || leb max_batch count) ≡ b →
+        PickFrontOk limits slots used wlen alen nlen (q ∷ qs)
+          (cond b
+            (let r = pick_step limits max_batch slots used turn wlen alen nlen count true qs in (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3))
+            (let best = best_of slots q.text 0 (0, 0) in
+             let keep = lesser best.1 (length q.text - 1) in
+             let rest_len = length q.text - keep in
+             let entry_words = 6 + rest_len in
+             let entry_notes = 1 + length q.settings in
+             let chosen = cond (fits_batch (ltb 0 count) wlen entry_words alen nlen entry_notes) (pick_slot slots used turn best.0 best.1) none in
+             elim chosen [
+               | none ↦ let r = pick_step limits max_batch slots used turn wlen alen nlen count true qs in (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3)
+               | some p ↦
+                   let probe : Probe = record { slot = p.0; source = best.0; keep = keep; draw = 0; rest = drop keep q.text; settings = q.settings } in
+                   let leg : FrontLeg = record { slot = p.0; wanted = true; known = true; dirty = false; buffered = none; question = q } in
+                   let r = pick_step limits max_batch slots (set used p.0 true) p.1 (wlen + entry_words) (suc alen) (nlen + entry_notes) (suc count) false qs in
+                   (probe ∷ r.0, leg ∷ r.1, cond (eqb (length qs) 0) p.1 r.2, r.3) ]))
+    go_stop r_skip _ true _ = skip_case r_skip
+    go_stop r_skip r_take false _ =
+        go_fit (fits_batch (ltb 0 count) wlen entry_words alen nlen entry_notes) refl
+      where
+        best : ℕ × ℕ
+        best = best_of slots q.text 0 (0, 0)
+        bg : Good slots q.text best
+        bg = best_is_good slots q.text s_pos
+        keep : ℕ
+        keep = lesser best.1 (length q.text - 1)
+        rest_len : ℕ
+        rest_len = length q.text - keep
+        entry_words : ℕ
+        entry_words = 6 + rest_len
+        entry_notes : ℕ
+        entry_notes = 1 + length q.settings
+        go_fit : (fb : Bool) → fits_batch (ltb 0 count) wlen entry_words alen nlen entry_notes ≡ fb →
+            PickFrontOk limits slots used wlen alen nlen (q ∷ qs)
+              (elim (cond fb (pick_slot slots used turn best.0 best.1) none) [
+                | none ↦ let r = pick_step limits max_batch slots used turn wlen alen nlen count true qs in (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3)
+                | some p ↦
+                    let probe : Probe = record { slot = p.0; source = best.0; keep = keep; draw = 0; rest = drop keep q.text; settings = q.settings } in
+                    let leg : FrontLeg = record { slot = p.0; wanted = true; known = true; dirty = false; buffered = none; question = q } in
+                    let r = pick_step limits max_batch slots (set used p.0 true) p.1 (wlen + entry_words) (suc alen) (nlen + entry_notes) (suc count) false qs in
+                    (probe ∷ r.0, leg ∷ r.1, cond (eqb (length qs) 0) p.1 r.2, r.3) ])
+        go_fit false _ = skip_case r_skip
+        go_fit true fb_ok = go_pick (pick_slot slots used turn best.0 best.1) refl
+          where
+            fit_bounds : (wlen + entry_words ≤ most_words) × (alen + 1 ≤ most_words) × (nlen + entry_notes ≤ most_words)
+            fit_bounds = by_cnt (ltb 0 count) refl
+              where
+                by_cnt : (cpos : Bool) → ltb 0 count ≡ cpos → (wlen + entry_words ≤ most_words) × (alen + 1 ≤ most_words) × (nlen + entry_notes ≤ most_words)
+                by_cnt false cz =
+                    let c0 : count ≡ 0 = grind only cz in
+                    let zs = z0 c0 in
+                    let qroom = qfit.2 in
+                    let qslim = qfit.3 in
+                    (omega only (zs.0, short, qroom), omega only zs.1, omega only (zs.2, qslim))
+                by_cnt true cpos =
+                    let fb2 = rw cpos at fb_ok in
+                    (grind only fb2, grind only fb2, grind only fb2)
+            go_pick : (ch : Option (ℕ × ℕ)) → pick_slot slots used turn best.0 best.1 ≡ ch →
+                PickFrontOk limits slots used wlen alen nlen (q ∷ qs)
+                  (elim ch [
+                    | none ↦ let r = pick_step limits max_batch slots used turn wlen alen nlen count true qs in (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3)
+                    | some p ↦
+                        let probe : Probe = record { slot = p.0; source = best.0; keep = keep; draw = 0; rest = drop keep q.text; settings = q.settings } in
+                        let leg : FrontLeg = record { slot = p.0; wanted = true; known = true; dirty = false; buffered = none; question = q } in
+                        let r = pick_step limits max_batch slots (set used p.0 true) p.1 (wlen + entry_words) (suc alen) (nlen + entry_notes) (suc count) false qs in
+                        (probe ∷ r.0, leg ∷ r.1, cond (eqb (length qs) 0) p.1 r.2, r.3) ])
+            go_pick none _ = skip_case r_skip
+            go_pick (some p) ch_eq =
+                let pk = pick_slot_some slots used turn best.0 best.1 p u_len t_lt bg.0 ch_eq in
+                let p_u : p.0 < length used = subst (p.0 <◌) (sym u_len) pk.0 in
+                let u2_len : length (set used p.0 true) ≡ length slots = length-set used p.0 true ∙ u_len in
+                let rec = r_take p.0 p.1 entry_words entry_notes u2_len pk.2 in
+                let uf = used_set_free_p used p.0 (pick_step limits max_batch slots (set used p.0 true) p.1 (wlen + entry_words) (suc alen) (nlen + entry_notes) (suc count) false qs).0 p_u rec.free in
+                let kl : keep ≤ best.1 = lesser_left best.1 (length q.text - 1) in
+                let kr : keep ≤ length q.text - 1 = lesser_right best.1 (length q.text - 1) in
+                let qpos = qfit.0 in
+                let k_lt : keep < length q.text = omega only (kr, qpos) in
+                let rest_len_eq : length (drop keep q.text) ≡ rest_len = length-drop keep q.text in
+                let probe : Probe = record { slot = p.0; source = best.0; keep = keep; draw = 0; rest = drop keep q.text; settings = q.settings } in
+                let leg : FrontLeg = record { slot = p.0; wanted = true; known = true; dirty = false; buffered = none; question = q } in
+                let r_raw = pick_step limits max_batch slots (set used p.0 true) p.1 (wlen + entry_words) (suc alen) (nlen + entry_notes) (suc count) false qs in
+                let fc_eq : suc (free_count (set used p.0 true)) ≡ free_count used = free_count_set used p.0 p_u pk.1 in
+                let w_app = length-append (drop keep q.text) (Rattle.site.specs.Layout.words_of (Rattle.calls.specs.Wire.entries_of (Rattle.guessed.specs.Place.queries r_raw.0))) in
+                let n_app = length-append q.settings (Rattle.calls.specs.Wire.settings_words (Rattle.guessed.specs.Place.queries r_raw.0)) in
+                let words_res : wlen + fed_words (probe ∷ r_raw.0) ≤ most_words = elim rec.words_ok [
+                    | inl z ↦ let nil0 = nil_of r_raw.0 z in rw nil0 (let b = fit_bounds.0 in let an = ap length (append-nil (drop keep q.text)) in omega only (b, rest_len_eq, an))
+                    | inr ok ↦ omega only (ok, rest_len_eq, w_app) ] in
+                let ans_res : alen + answers_wanted (probe ∷ r_raw.0) ≤ most_words = elim rec.ans_ok [
+                    | inl z ↦ let nil0 = nil_of r_raw.0 z in rw nil0 (let b = fit_bounds.1 in omega only b)
+                    | inr ok ↦ omega only ok ] in
+                let notes_res : nlen + noted_words (probe ∷ r_raw.0) ≤ most_words = elim rec.notes_ok [
+                    | inl z ↦ let nil0 = nil_of r_raw.0 z in rw nil0 (let b = fit_bounds.2 in let an = ap length (append-nil q.settings) in omega only (b, an))
+                    | inr ok ↦ omega only (ok, n_app) ] in
+                let t_ok : cond (eqb (length qs) 0) p.1 r_raw.2 < length slots =
+                    elim_bool (eqb (length qs) 0) p.1 r_raw.2 pk.2 rec.turn_ok in
+                let cm_le : common (get_or slots best.0 []) q.text ≤ length (get_or slots best.0 []) = common_left (get_or slots best.0 []) q.text in
+                record {
+                  matched = (refl, refl, refl, refl, refl, bg.0, omega only (kl, bg.1, cm_le), k_lt, refl, refl, shared_front (get_or slots best.0 []) q.text keep (omega only (kl, bg.1)), refl, rec.matched);
+                  free = (p_u, pk.1, uf.0);
+                  distinct = (not_replacing_front p.0 slots r_raw.0 r_raw.1 rec.matched uf.1, rec.distinct);
+                  slots_ok = (pk.0, rec.slots_ok);
+                  fit_front = (((λ _. qfit), λ _ wrong. absurd (cc wrong)), rec.fit_front);
+                  fit_rem = rec.fit_rem;
+                  turn_ok = t_ok;
+                  count_le = let cl = rec.count_le in omega only (cl, fc_eq);
+                  words_ok = inr words_res;
+                  ans_ok = inr ans_res;
+                  notes_ok = inr notes_res;
+                  fnotes_eq = let fn = rec.fnotes_eq in omega only (fn, n_app);
+                  queue_same = ap (q ∷◌) rec.queue_same }
+              where
+                common_left : (a b : Bytes) → common a b ≤ length a
+                common_left [] _ = omega
+                common_left (_ ∷ _) [] = omega
+                common_left (x ∷ a) (y ∷ b) = by_eq (eqb x y) (common_left a b)
+                  where
+                    by_eq : (e : Bool) → common a b ≤ length a → cond e (suc (common a b)) 0 ≤ suc (length a)
+                    by_eq true le = omega only le
+                    by_eq false _ = omega
+                nil_of : (xs : List Probe) → length xs ≡ 0 → xs ≡ []
+                nil_of [] _ = refl
+                nil_of (_ ∷ _) bad = absurd (omega only bad)
+                elim_bool : (b : Bool) (x y : ℕ) → x < length slots → y < length slots → cond b x y < length slots
+                elim_bool true _ _ xl _ = xl
+                elim_bool false _ _ _ yl = yl
+
+pub pick_front_ok : (limits : Limits) (max_batch : ℕ) (slots : List Bytes) (turn : ℕ) (qs : List Question) →
+    0 < length slots → turn < length slots → limits.context + 6 ≤ most_words → All_fit limits qs →
+    PickFrontOk limits slots (no_used (length slots)) 0 0 0 qs (pick_front limits max_batch slots turn qs)
+pick_front_ok _ _ _ turn [] _ t_lt _ _ = record {
+    matched = tt; free = tt; distinct = tt; slots_ok = tt; fit_front = tt; fit_rem = tt;
+    turn_ok = t_lt; count_le = omega; words_ok = inl refl; ans_ok = inl refl; notes_ok = inl refl; fnotes_eq = refl; queue_same = refl }
+pick_front_ok limits max_batch slots turn (q ∷ qs) s_pos t_lt short fit =
+    pick_step_ok limits max_batch slots (no_used (length slots)) turn 0 0 0 0 false (q ∷ qs) s_pos (no_used_len (length slots)) t_lt short (λ _. (refl, refl, refl)) fit
+
+pub pick_front_nonempty : (limits : Limits) (max_batch : ℕ) (slots : List Bytes) (turn : ℕ) (q : Question) (qs : List Question) →
+    0 < max_batch → 0 < length slots → turn < length slots →
+    0 < length (pick_front limits max_batch slots turn (q ∷ qs)).0
+pick_front_nonempty limits max_batch slots turn q qs mb_pos s_pos t_lt =
+    let mb_f : leb max_batch 0 ≡ false = grind only mb_pos in
+    let best = best_of slots q.text 0 (0, 0) in
+    let ch = pick_slot slots (no_used (length slots)) turn best.0 best.1 in
+    go ch refl mb_f
+  where
+    best : ℕ × ℕ
+    best = best_of slots q.text 0 (0, 0)
+    go : (ch : Option (ℕ × ℕ)) → pick_slot slots (no_used (length slots)) turn best.0 best.1 ≡ ch → leb max_batch 0 ≡ false →
+        0 < length (pick_front limits max_batch slots turn (q ∷ qs)).0
+    go none ch_eq _ =
+        absurd (pick_slot_hit slots (no_used (length slots)) turn best.0 best.1 0 (no_used_len (length slots)) t_lt s_pos (no_used_at (length slots) 0 s_pos) ch_eq)
+    go (some p) ch_eq mb_f =
+        rw (mb_f, ch_eq) omega
+
+pub pick_front_head : (limits : Limits) (max_batch : ℕ) (slots : List Bytes) (turn : ℕ) (q : Question) (qs : List Question) →
+    0 < max_batch → 0 < length slots → turn < length slots →
+    let r = pick_front limits max_batch slots turn (q ∷ qs) in
+    (p0 : Probe) × (ps : List Probe) × (fl0 : FrontLeg) × (fls : List FrontLeg) ×
+    (r.0 ≡ p0 ∷ ps) × (r.1 ≡ fl0 ∷ fls) × (fl0.wanted ≡ true) × (fl0.question ≡ q)
+pick_front_head limits max_batch slots turn q qs mb_pos s_pos t_lt =
+    let mb_f : leb max_batch 0 ≡ false = grind only mb_pos in
+    let best = best_of slots q.text 0 (0, 0) in
+    let ch = pick_slot slots (no_used (length slots)) turn best.0 best.1 in
+    go ch refl mb_f
+  where
+    best : ℕ × ℕ
+    best = best_of slots q.text 0 (0, 0)
+    go : (ch : Option (ℕ × ℕ)) → pick_slot slots (no_used (length slots)) turn best.0 best.1 ≡ ch → leb max_batch 0 ≡ false →
+        let r = pick_front limits max_batch slots turn (q ∷ qs) in
+        (p0 : Probe) × (ps : List Probe) × (fl0 : FrontLeg) × (fls : List FrontLeg) ×
+        (r.0 ≡ p0 ∷ ps) × (r.1 ≡ fl0 ∷ fls) × (fl0.wanted ≡ true) × (fl0.question ≡ q)
+    go none ch_eq _ =
+        absurd (pick_slot_hit slots (no_used (length slots)) turn best.0 best.1 0 (no_used_len (length slots)) t_lt s_pos (no_used_at (length slots) 0 s_pos) ch_eq)
+    go (some p) ch_eq mb_f =
+        rw (mb_f, ch_eq) (_, _, _, _, refl, refl, refl, refl)
