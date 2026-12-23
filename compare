@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+workers=${1:?usage: compare WORKERS OUT} out=${2:?usage: compare WORKERS OUT}
+config=$root/configs/qwen3-cpu-metered.json
+port=$(jq -r .port "$config")
+work=$(mktemp -d)
+mkdir -p "$out"
+server=
+trap '[[ -z $server ]] || kill -INT "$server" 2> /dev/null || true' EXIT
+"$root/callables/build" "$work/lib"
+gcc -std=gnu11 -O2 -I "$root/framework/vendor" -shared -fPIC -o "$work/slow.so" "$root/framework/connect/slow.c"
+sed '/^MENU = /d' "$root/callables/check/toy.py" > "$work/plain.py"
+number='{"form": "number", "state": "same"}'
+sed "s|^MENU = .*|MENU = {\"temperature\": $number, \"seed\": $number}|" "$root/callables/check/toy.py" > "$work/menu.py"
+toy() { echo "{\"command\": [\"python3\", \"$root/callables/process/serve.py\", \"$work/$1.py\"]}"; }
+
+start() {
+    rm -rf "$work/image"
+    cp -r "$workers/$1" "$work/image"
+    chmod +x "$work/image/offline.verdict"
+    printf '%s\n%s\ntrusted' "$2" "$3" > "$work/image/callable.conf"
+    : > "$work/ready"
+    "$root/serve" "$work/image" "$config" > "$work/ready" 2> "$work/said" &
+    server=$!
+    for _ in $(seq 300); do grep -q '^ready' "$work/ready" && return; sleep 0.1; done
+    echo "FAIL $1 does not start"; cat "$work/said"; exit 1
+}
+stop() {
+    local code=0
+    kill -INT "$server"
+    wait "$server" || code=$?
+    server=
+    echo "stop $1: exit $code"
+}
+send() {
+    local place=$1
+    shift
+    (
+        exec 3<> "/dev/tcp/127.0.0.1/$port" || exit 0
+        first=1
+        for part in "$@"; do
+            [[ $first == 1 ]] || sleep 0.03
+            first=0
+            base64 -d <<< "$part" >&3 2> /dev/null || break
+        done
+        code=0
+        timeout "${patience:-4}" cat <&3 > "$place" 2> /dev/null || code=$?
+        [[ $code != 124 ]] || echo waits >> "$place"
+    ) || true
+}
+mapfile -t cases < <(jq -r '.parts | join(" ")' "$root/raw.jsonl")
+mapfile -t names < <(jq -r .name "$root/raw.jsonl")
+all() {
+    mkdir -p "$out/$1"
+    start "$2" "$work/lib/process.so" "$(toy "$3")"
+    for i in "${!cases[@]}"; do send "$out/$1/$i" ${cases[i]}; done
+    stop "$1"
+}
+mask() { sed -E 's/chatcmpl-[0-9]+/chatcmpl-0/g; s/"created":[0-9]+/"created":0/g; s/^Content-Length: [0-9]+/Content-Length: 0/' "$1"; }
+code() { local c; c=$(head -1 "$1" | tr -d '\0\r' | cut -c1-40); [[ $c == HTTP* ]] && echo "$c" | cut -d' ' -f2 || echo "${c:-nothing}"; }
+differ() {
+    local n=0
+    echo "== $1 against $2"
+    declare -A kinds=()
+    for i in "${!cases[@]}"; do
+        local a=$out/$1/$i b=$out/$2/$i kind
+        [[ -e $a ]] || : > "$a"
+        [[ -e $b ]] || : > "$b"
+        kind=${names[i]%%:*}; [[ $kind == random* ]] && kind=random
+        if cmp -s <(mask "$a") <(mask "$b"); then kinds["$kind same"]=$((${kinds["$kind same"]:-0} + 1)); continue; fi
+        n=$((n + 1))
+        if [[ $(code "$a") == 400 && $(code "$b") == 400 ]]; then
+            local x y
+            x=$(tail -1 "$a" | jq -c '[.error.param, .error.code]' 2> /dev/null || echo ?)
+            y=$(tail -1 "$b" | jq -c '[.error.param, .error.code]' 2> /dev/null || echo ?)
+            if [[ $x == "$y" ]]; then kinds["$kind other words"]=$((${kinds["$kind other words"]:-0} + 1)); continue; fi
+            kinds["$kind other reason"]=$((${kinds["$kind other reason"]:-0} + 1))
+            echo "REASON ${names[i]} | $(tail -1 "$a" | cut -c1-150) | $(tail -1 "$b" | cut -c1-230)"
+        else
+            kinds["$kind OTHER"]=$((${kinds["$kind OTHER"]:-0} + 1))
+            echo "OTHER ${names[i]} | $(code "$a") | $(code "$b") | $(tail -1 "$a" | tr -d '\0' | cut -c1-200) | $(tail -1 "$b" | tr -d '\0' | cut -c1-200)"
+        fi
+    done
+    for k in "${!kinds[@]}"; do echo "$k: ${kinds[$k]}"; done | sort
+    echo "$n of ${#cases[@]} differ"
+}
+
+for w in welcoming conversing welcoming-greedy conversing-greedy; do all "$w" "$w" plain; done
+all again welcoming plain
+differ welcoming again
+differ welcoming conversing
+differ welcoming-greedy conversing-greedy
+differ welcoming welcoming-greedy | tail -40
+differ conversing conversing-greedy | tail -40
+
+ask() { curl -s --max-time 60 -H 'Expect:' --data-binary "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"max_tokens\": 24, $1}" "http://127.0.0.1:$port/v1/chat/completions"; }
+text() { ask "$1" | jq -c '.choices[0].message.content'; }
+start conversing "$work/lib/process.so" "$(toy menu)"
+a=$(text '"temperature": 0.7, "seed": 5'); b=$(text '"temperature": 0.7, "seed": 5'); c=$(text '"temperature": 0.7, "seed": 6'); d=$(text '"temperature": 0.7'); e=$(text '"temperature": 0.7'); f=$(text '"temperature": 0.8, "seed": 5')
+[[ $a == "$b" ]] && echo 'ok   the same seed gives the same reply' || echo 'FAIL same seed'
+[[ $a != "$c" && $a != "$f" ]] && echo 'ok   another seed or temperature gives another reply' || echo 'FAIL other seed'
+[[ $d != "$e" ]] && echo 'ok   without a seed each request gets its own' || echo 'FAIL no seed'
+stop 'conversing with seeds'
+
+for w in welcoming conversing; do
+    start "$w" "$work/slow.so" ''
+    body='{"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 200, "stream": true}'
+    for round in 1 2 3; do
+        jobs=()
+        for i in $(seq 12); do (curl -s -N --max-time "0.$((i % 9 + 1))" -H 'Expect:' --data-binary "$body" "http://127.0.0.1:$port/v1/chat/completions" > /dev/null || true) & jobs+=($!); done
+        wait "${jobs[@]}"
+    done
+    for i in $(seq 20); do (exec 3<> "/dev/tcp/127.0.0.1/$port"; printf 'POST /v1/chat/completions HTTP/1.1\r\nContent-Len' >&3) || true; done
+    began=$(date +%s%N)
+    ask '"stream": false' | sed -E 's/chatcmpl-[0-9]+/chatcmpl-0/; s/"created":[0-9]+/"created":0/' > "$out/left-$w"
+    echo "$w after 36 clients left a reply and 20 a request: $((($(date +%s%N) - began) / 1000000)) ms, $(jq -c .usage "$out/left-$w")"
+    stop "$w after clients left"
+done
+cmp "$out/left-welcoming" "$out/left-conversing" && echo 'ok   the reply after them is the same'
+PROBLEM=conversing "$root/framework/menu/test" "$workers/conversing" "$config"
