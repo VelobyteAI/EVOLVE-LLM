@@ -16,8 +16,6 @@ The callable has to take names for tokens to come (`later`), and to overlap call
 
 It is built for another problem than the default, [`conversing`](../../README.md#an-engine-for-chat-behind-veils), and has another front.
 
-**Known fault: a reply can stand still for a noticeable time while others go on.** It can happen when more requests are open than the callable has sequences. A reply whose guess is being checked can then lose its sequence to a waiting request, and has to be computed again. The text stays right. This is being mended. Until then, give the callable as many sequences as you expect requests at once, or take the default.
-
 ## What to look at
 
 | `measure` prints | Expect |

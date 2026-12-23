@@ -10,7 +10,7 @@ A long prompt goes in pieces, one in each call, so that the replies already runn
 
 * **Replies that repeat much of their prompt or of themselves**, such as edits, mixed with replies to fresh texts. Each question goes the way that suits it.
 * **Long prompts beside running replies.** `overlapped` sends a prompt whole, and the replies stand still while it is computed.
-* **Only short, fresh texts:** take `overlapped`. Without guesses, with `reach` at `0` and with a rule that always starts the next call, both do exactly the same, as is proved, and `overlapped` doesn't ask a guesser.
+* **Only short, fresh texts:** without guesses, with `reach` at `0` and with a rule that always starts the next call, it works like `overlapped`. One thing is different: `overlapped` takes any free sequence for a new question, also one whose question isn't finished. `running_ahead` [leaves it to its question](#who-keeps-a-sequence).
 * **Questions that begin like a reply that is still running**, for example with the same instructions. With `reach` above `0` they take over what is already computed. `overlapped` can only do that with a sequence at rest.
 * **A callable that doesn't take names for tokens to come** (`later`): take [`cut_guessing`](../cut_guessing). `running_ahead` would send one call at a time there.
 
@@ -25,6 +25,16 @@ The engine doesn't weigh this itself. The guesser and the count do:
 * **[`earning`](../earning) doesn't fit.** It decides for the whole call and doesn't count the call that a guess costs. Up to `free` tokens it lets every guess through, so with few questions bad guesses keep them all from going ahead, for good.
 
 **A second chance.** `worthwhile` lets all questions guess once more after a while, for one ask of the guesser. Here that try is lost for a question that goes ahead. It is asked for a guess while its last answer is still out and sits out one call for it. By the time the answer is there, the rule says no again. So take [`second_chance`](../second_chance) with `tries` at `2` instead: it is the same rule with a longer try, and the guess goes out at the second ask. For questions that never repeat themselves, a try then costs two calls instead of one, which is little with `often` at `64`. The second try of `earning` is lost in the same way, and with `often` at `1` nobody would ever go ahead.
+
+## Who keeps a sequence
+
+A question that waited for the check of its guess isn't in any call for a moment, and its sequence is free. A new question could take it. Then the first one would have to be computed again from its beginning, and every shorter question could pass it meanwhile. So the engine doesn't leave the choice to the adviser alone:
+
+* **A waiting question whose text still stands in a free sequence keeps it.** The engine goes by the text: all of it but the last token has to be there. So a new question that repeats a stored text keeps that sequence too.
+* **A new question** gets the sequence that the adviser names, if it is free and nobody keeps it, and otherwise the first such one.
+* **If there is none,** the oldest question makes the next call wait until the one that is out has landed. That is one call at most, and then it gets a sequence. The others wait for their turn.
+
+A question can still lose its sequence after a failure, because then nobody knows what is stored there.
 
 ## One group or two
 
