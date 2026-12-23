@@ -1,0 +1,132 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Guesser;
+use guessed::Question;
+
+#[total]
+fn clip(n: usize) -> usize
+    ensures { result ≡ specs.clip n }
+    ensures small { result ≤ 65535 }
+{
+    if n <= 65535 { n } else { 65535 }
+}
+
+#[total]
+fn clip_long(n: usize) -> usize
+    ensures { result ≡ specs.clip_long n }
+    ensures small { result ≤ 4294967295 }
+{
+    if n <= 4294967295 { n } else { 4294967295 }
+}
+
+#[total]
+fn tier_of(high_pct: usize, min_pct: usize, trial: usize, q: &Question) -> usize
+    ensures { result ≡ specs.tier_of high_pct min_pct trial q.now }
+{
+    if q.tried < trial {
+        1
+    } else if clip(high_pct) * clip_long(q.tried) <= 100 * clip_long(q.right) {
+        2
+    } else if clip(min_pct) * clip_long(q.tried) <= 100 * clip_long(q.right) {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn high_left(budget: usize, high_pct: usize, min_pct: usize, trial: usize, waiting: &[Question], guesses: &[Vec<u32>]) -> usize
+    ensures { result ≡ specs.high_left budget high_pct min_pct trial waiting.now guesses.now }
+{
+    let mut rem = budget;
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return rem; }
+        let g = &left[0];
+        if !g.is_empty() && tier_of(high_pct, min_pct, trial, &rest[0]) == 2 && g.len() <= rem {
+            rem -= g.len();
+        }
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    rem
+}
+
+#[total]
+fn alloc_two_tier(budget: usize, mid_rem: usize, high_pct: usize, min_pct: usize, trial: usize, waiting: &[Question], guesses: &[Vec<u32>]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.alloc_two_tier budget mid_rem high_pct min_pct trial waiting.now guesses.now }
+{
+    let mut out = Vec::new();
+    let mut rem_hi = budget;
+    let mut rem_mid = mid_rem;
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return out; }
+        let g = &left[0];
+        let t = tier_of(high_pct, min_pct, trial, &rest[0]);
+        if !g.is_empty() && t == 2 && g.len() <= rem_hi {
+            rem_hi -= g.len();
+            out.push(copied(g));
+        } else if !g.is_empty() && t == 1 && g.len() <= rem_mid {
+            rem_mid -= g.len();
+            out.push(copied(g));
+        } else {
+            out.push(Vec::new());
+        }
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct PriorityBudget<G> {
+    budget: usize,
+    high_pct: usize,
+    min_pct: usize,
+    trial: usize,
+    guesser: G,
+}
+
+impl<level l, G: Guesser<l>> Guesser<l> for PriorityBudget<G>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.priority_budget it.budget it.high_pct it.min_pct it.trial (G-Guesser.meaning it.guesser) };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let guesses = self.guesser.guess(slots, waiting, most);
+        let mid_rem = high_left(self.budget, self.high_pct, self.min_pct, self.trial, waiting, &guesses);
+        alloc_two_tier(self.budget, mid_rem, self.high_pct, self.min_pct, self.trial, waiting, &guesses)
+    }
+}
+
+#[total]
+pub fn priority_budget_open<level l, G: Guesser<l> + Drop<l>>(budget: u64, high_pct: u64, min_pct: u64, trial: u64, guesser: G) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.TokenBudget budget × specs.HighPct high_pct × specs.MinPct min_pct × specs.Trial trial }
+    ensures { result-Guesser.meaning result ≡ specs.priority_budget budget high_pct min_pct trial (G-Guesser.meaning guesser) }
+{
+    PriorityBudget {
+        budget: budget as usize,
+        high_pct: high_pct as usize,
+        min_pct: min_pct as usize,
+        trial: trial as usize,
+        guesser,
+    }
+}

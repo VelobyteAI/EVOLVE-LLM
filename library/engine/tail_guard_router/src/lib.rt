@@ -1,0 +1,103 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, clip, ordered, turn};
+use question_notes::rank_of;
+use routing::{Question, Router, Side};
+
+#[derive(Drop)]
+struct TailGuard {
+    short_out: u64,
+    straggler_depth: u64,
+    straggler_pen: u64,
+    queue_weight: u64,
+    store_cost: u64,
+    fail_weight: u64,
+}
+
+#[total]
+fn cache_cost(store_cost: u64, question: &Question, side: &Side) -> u64
+    requires { store_cost ≤ 4 }
+    ensures { result ≡ specs.cache_cost store_cost question.now side.now }
+    ensures small { result ≤ 34359738360 }
+{
+    let size = clip(question.text.len() as u64) as u64;
+    let hit = clip(side.cached) as u64;
+    let miss = if size <= hit { 0 } else { size - hit };
+    let rem = clip(side.remembered) as u64;
+    let l2_hit = if rem < miss { rem } else { miss };
+    let base = (miss - l2_hit) * 4 + l2_hit * store_cost;
+    if question.given > 0 { base * 2 } else { base }
+}
+
+#[total]
+fn straggler_cost(short_out: u64, straggler_depth: u64, straggler_pen: u64, question: &Question, side: &Side) -> u64
+    requires { straggler_pen ≤ 16 }
+    ensures { result ≡ specs.straggler_cost short_out straggler_depth straggler_pen question.now side.now }
+    ensures small { result ≤ 65536 }
+{
+    if short_out < question.allowance { return 0; }
+    let running = clip(side.running) as u64;
+    let denom = if running == 0 { 1 } else { running };
+    let avg_owed = (clip(side.owed) as u64) / denom;
+    if avg_owed <= straggler_depth { return 0; }
+    let excess = avg_owed - straggler_depth;
+    let capped = if excess < 4096 { excess } else { 4096 };
+    capped * straggler_pen
+}
+
+#[total]
+fn load_cost(queue_weight: u64, question: &Question, side: &Side) -> u64
+    requires { queue_weight ≤ 16 }
+    ensures { result ≡ specs.load_cost queue_weight question.now side.now }
+    ensures small { result ≤ 275012122624 }
+{
+    let seats = clip(side.seats) as u64;
+    let cap = if seats == 0 { 1 } else { seats };
+    let avg = (clip(side.queued) as u64 + clip(side.owed) as u64) / cap;
+    let avg_c = if avg < 8589934592 { avg } else { 8589934592 };
+    let w = clip(side.waiting) as u64;
+    let w_c = if w < 65535 { w } else { 65535 };
+    let base = (avg_c + w_c * 64) * queue_weight;
+    if 1000 < rank_of(1000, &question.notes) { base * 2 } else { base }
+}
+
+#[total]
+fn health_cost(fail_weight: u64, side: &Side) -> u64
+    requires { fail_weight ≤ 1024 }
+    ensures { result ≡ specs.health_cost fail_weight side.now }
+    ensures small { result ≤ 102400 }
+{
+    let told = clip(side.told) as u64;
+    if told == 0 { return 0; }
+    let failed = clip(side.failed) as u64;
+    let capped = if failed < told { failed } else { told };
+    let rate = (capped * 100) / told;
+    let pct = if rate <= 100 { rate } else { 100 };
+    pct * fail_weight
+}
+
+impl Order for TailGuard {
+    ghost meaning = { λ it. specs.tail_rank it.short_out it.straggler_depth it.straggler_pen it.queue_weight it.store_cost it.fail_weight };
+
+    #[total]
+    fn rank(&self, question: &Question, _place: usize, side: &Side) -> Option<Rank> {
+        let sp = if self.straggler_pen <= 16 { self.straggler_pen } else { 16 };
+        let qw = if self.queue_weight <= 16 { self.queue_weight } else { 16 };
+        let sc = if self.store_cost <= 4 { self.store_cost } else { 4 };
+        let fw = if self.fail_weight <= 1024 { self.fail_weight } else { 1024 };
+        let total = cache_cost(sc, question, side) + straggler_cost(self.short_out, self.straggler_depth, sp, question, side) + load_cost(qw, question, side) + health_cost(fw, side);
+        Some(Rank { first: total, second: clip(side.owed) as u64, third: turn(side) })
+    }
+}
+
+#[total]
+pub fn tail_guard_router_open<level l>(so: u64, sd: u64, sp: u64, qw: u64, sc: u64, fw: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.ShortOut so × specs.StragglerDepth sd × specs.StragglerPen sp × specs.QueueWeight qw × specs.StoreCost sc × specs.FailWeight fw }
+    ensures { result-Router.meaning result ≡ specs.tail_guard_router so sd sp qw sc fw }
+{
+    ordered(TailGuard { short_out: so, straggler_depth: sd, straggler_pen: sp, queue_weight: qw, store_cost: sc, fail_weight: fw })
+}

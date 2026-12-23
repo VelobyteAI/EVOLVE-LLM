@@ -1,0 +1,204 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use routing::{Question, Router, Side};
+
+#[total]
+fn clip(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn lesser(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.lesser a b }
+    ensures bound { result ≤ b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn mul_cap(a: u64, b: u64) -> u64
+    requires { (a ≤ 1048576) × (b ≤ 16) }
+    ensures { result ≡ a * b }
+    ensures bound { result ≤ 16777216 }
+{
+    a * b
+}
+
+#[total]
+fn decayed(deficit: &[u64], decay_pct: u64, n: usize) -> Vec<u64>
+    ensures { result ≡ specs.decayed_from deficit.now decay_pct 0 n }
+    ensures len { length result ≡ n }
+{
+    let dp = lesser(decay_pct, 100);
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    let mut left = n;
+    while left > 0 {
+        let prev = if i < deficit.len() { clip(deficit[i]) } else { 0 };
+        out.push((prev * dp) / 100);
+        i += 1;
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn miss_of(qlen: u64, side: &Side) -> u64
+    ensures { result ≡ specs.miss_of qlen side.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let sz = clip(qlen);
+    let hit = clip(side.cached) + clip(side.remembered) / 2;
+    less(sz, hit)
+}
+
+#[total]
+fn work_per_seat(qlen: u64, allowance: u64, out_weight: u64, side: &Side) -> u64
+    ensures { result ≡ specs.work_per_seat qlen allowance out_weight side.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let ow = lesser(out_weight, 16);
+    let seats = clip(side.seats);
+    let cap = if seats == 0 { 1 } else { seats };
+    let w = miss_of(qlen, side) + mul_cap(clip(allowance), ow);
+    clip(w / cap)
+}
+
+#[total]
+fn circuit_pen(failed: u64) -> u64
+    ensures { result ≡ specs.circuit_pen failed }
+    ensures bound { result ≤ 1099511627776 }
+{
+    if failed > 0 { 1099511627776 } else { 0 }
+}
+
+#[total]
+fn sat_pen(side: &Side) -> u64
+    ensures { result ≡ specs.sat_pen side.now }
+    ensures bound { result ≤ 1073741824 }
+{
+    if side.seats > 0 && clip(side.running) + clip(side.waiting) >= clip(side.seats) * 2 { 1073741824 } else { 0 }
+}
+
+#[total]
+fn side_cost(deficit_weight: u64, cache_weight: u64, out_weight: u64, qlen: u64, side: &Side, d_val: u64) -> u64
+    ensures { result ≡ specs.side_cost deficit_weight cache_weight out_weight qlen side.now d_val }
+{
+    let dw = lesser(deficit_weight, 16);
+    let cw = lesser(cache_weight, 16);
+    let ow = lesser(out_weight, 16);
+    let miss = miss_of(qlen, side);
+    let c_term = mul_cap(miss, cw);
+    let d_term = mul_cap(clip(d_val), dw);
+    let seats = clip(side.seats);
+    let cap = if seats == 0 { 1 } else { seats };
+    let q_term = (clip(side.queued) + mul_cap(clip(side.owed), ow)) / cap;
+    circuit_pen(side.failed) + sat_pen(side) + c_term + d_term + q_term
+}
+
+#[total]
+fn rot_dist(at: usize, turn: usize, n: usize) -> usize
+    requires { at < n }
+    ensures { result ≡ specs.rot_dist at turn n }
+{
+    let t = if turn < n { turn } else { 0 };
+    if t <= at { at - t } else { (n - t) + at }
+}
+
+#[total]
+fn choose_side(deficit_weight: u64, cache_weight: u64, out_weight: u64, qlen: u64, turn: usize, sides: &[Side], deficit: &[u64]) -> usize
+    ensures { result ≡ specs.choose_side deficit_weight cache_weight out_weight qlen turn sides.now deficit.now }
+{
+    let n = sides.len();
+    let mut best: Option<(usize, (u64, usize))> = None;
+    let mut at: usize = 0;
+    let mut rest = sides;
+    while !rest.is_empty() {
+        let side = &rest[0];
+        if !side.lost {
+            let d_val = if at < deficit.len() { deficit[at] } else { 0 };
+            let cost = side_cost(deficit_weight, cache_weight, out_weight, qlen, side, d_val);
+            let rd = rot_dist(at, turn, n);
+            best = match best {
+                None => Some((at, (cost, rd))),
+                Some((place, (least, best_rd))) =>
+                    if cost < least || (cost == least && rd < best_rd) {
+                        Some((at, (cost, rd)))
+                    } else {
+                        Some((place, (least, best_rd)))
+                    },
+            };
+        }
+        at += 1;
+        rest = &rest[1..];
+    }
+    match best {
+        None => 0,
+        Some((place, _)) => place,
+    }
+}
+
+#[derive(Drop)]
+struct DeficitCacheRouter {
+    decay_pct: u64,
+    deficit_weight: u64,
+    cache_weight: u64,
+    out_weight: u64,
+    deficit: Vec<u64>,
+    turn: usize,
+}
+
+impl<level l> Router<l> for DeficitCacheRouter
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.router_at (specs.deficit_cache_router it.decay_pct it.deficit_weight it.cache_weight it.out_weight) (it.deficit, it.turn) };
+
+    #[total]
+    fn pick(&mut self, question: &Question, sides: &[Side]) -> usize {
+        let n = sides.len();
+        let qlen = question.text.len() as u64;
+        let mut next_def = decayed(&self.deficit, self.decay_pct, n);
+        let chosen = choose_side(self.deficit_weight, self.cache_weight, self.out_weight, qlen, self.turn, sides, &next_def);
+        let next_turn = if chosen < n {
+            let add = work_per_seat(qlen, question.allowance, self.out_weight, &sides[chosen]);
+            let cur = clip(next_def[chosen]);
+            next_def[chosen] = clip(cur + add);
+            if chosen + 1 < n { chosen + 1 } else { 0 }
+        } else {
+            0
+        };
+        self.deficit = next_def;
+        self.turn = next_turn;
+        chosen
+    }
+}
+
+#[total]
+pub fn deficit_cache_router_open<level l>(decay_pct: u64, deficit_weight: u64, cache_weight: u64, out_weight: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.DecayPct decay_pct × specs.DeficitWeight deficit_weight × specs.CacheWeight cache_weight × specs.OutWeight out_weight }
+    ensures { result-Router.meaning result ≡ specs.deficit_cache_router decay_pct deficit_weight cache_weight out_weight }
+{
+    DeficitCacheRouter {
+        decay_pct,
+        deficit_weight,
+        cache_weight,
+        out_weight,
+        deficit: Vec::new(),
+        turn: 0,
+    }
+}

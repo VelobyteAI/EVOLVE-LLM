@@ -1,0 +1,270 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use feeding::Portion;
+use hearing_cuts::is_report;
+use scoring::Score;
+use shared_budget::shared_budget_open;
+
+#[derive(Drop)]
+pub struct SlopeState {
+    pub budget: u64,
+    pub planned: u64,
+    pub beyond: u64,
+    pub known_free: bool,
+    pub free_toks: u64,
+}
+
+#[total]
+fn least(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.least a b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn most(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.most a b }
+{
+    if a < b { b } else { a }
+}
+
+#[total]
+fn clip(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n < 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn clip_tok(n: u64) -> u64
+    ensures { result ≡ specs.clip_tok n }
+    ensures bound { result ≤ 65536 }
+{
+    if n < 65536 { n } else { 65536 }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn start_budget(min_budget: u64) -> u64
+    ensures { result ≡ specs.start_budget min_budget }
+{
+    let m = clip(min_budget);
+    clip(m + m)
+}
+
+#[total]
+fn learned(target: u32, alpha: u64, min_budget: u64, max_budget: u64, cur: u64, sent: u64, took: u64) -> u64
+    ensures { result ≡ specs.learned target alpha min_budget max_budget cur sent took }
+{
+    let base = if cur == 0 { start_budget(min_budget) } else { clip(cur) };
+    let al = if alpha <= 100 { alpha } else { 100 };
+    let floor = clip(min_budget);
+    let ceil = most(clip(max_budget), floor);
+    let s = clip_tok(sent);
+    let denom = if took == 0 { 1 } else { took };
+    let raw_est = (s * (target as u64)) / denom;
+    let est = most(least(raw_est, ceil), floor);
+    let blended = (base * al + est * (100 - al)) / 100;
+    if took <= target as u64 {
+        if s + s >= base {
+            most(least(blended, ceil), floor)
+        } else {
+            base
+        }
+    } else {
+        most(least(blended, est), floor)
+    }
+}
+
+#[total]
+fn heard(target: u32, alpha: u64, min_budget: u64, max_budget: u64, p: SlopeState, sent: u64, took: u64) -> SlopeState
+    ensures { result ≡ specs.heard target alpha min_budget max_budget p sent took }
+{
+    if sent == 0 { return p; }
+    let beyond = less(sent, p.planned);
+    let next_b = learned(target, alpha, min_budget, max_budget, p.budget, sent, took);
+    SlopeState { budget: next_b, planned: p.planned, beyond, known_free: p.known_free, free_toks: p.free_toks }
+}
+
+#[total]
+fn taken(target: u32, alpha: u64, min_budget: u64, max_budget: u64, p: SlopeState, sent: u64, facts: &[Portion]) -> SlopeState
+    ensures { result ≡ specs.taken target alpha min_budget max_budget p sent facts.now }
+{
+    let mut now = p;
+    let mut rest = facts;
+    while !rest.is_empty() {
+        if rest[0].place == 3 {
+            now = heard(target, alpha, min_budget, max_budget, now, sent, rest[0].fresh as u64);
+        } else if rest[0].place == 4 {
+            now.known_free = true;
+            now.free_toks = rest[0].fresh as u64;
+        }
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+fn planning(p: SlopeState, n: u64) -> SlopeState
+    ensures { result ≡ specs.planning p n }
+{
+    SlopeState { budget: p.budget, planned: n, beyond: p.beyond, known_free: p.known_free, free_toks: p.free_toks }
+}
+
+#[total]
+fn mem_cap(budget: u64, reserve: u64, p: &SlopeState) -> u64
+    ensures { result ≡ specs.mem_cap budget reserve p.now }
+{
+    if p.known_free {
+        least(budget, less(p.free_toks, reserve))
+    } else {
+        budget
+    }
+}
+
+#[total]
+fn room_first(min_budget: u64, reserve: u64, p: &SlopeState) -> u64
+    ensures { result ≡ specs.room_first min_budget reserve p.now }
+{
+    let floor = clip(min_budget);
+    let time_b = if p.budget == 0 { start_budget(min_budget) } else { most(less(p.budget, p.beyond), floor) };
+    most(mem_cap(time_b, reserve, p), floor)
+}
+
+#[total]
+fn room_all(min_budget: u64, reserve: u64, p: &SlopeState) -> u64
+    ensures { result ≡ specs.room_all min_budget reserve p.now }
+{
+    let time_b = if p.budget == 0 {
+        let s = start_budget(min_budget);
+        clip(s + s)
+    } else {
+        less(p.budget, p.beyond)
+    };
+    mem_cap(time_b, reserve, p)
+}
+
+#[total]
+fn handed(seen: &[Portion], sizes: &[u64]) -> u64
+    ensures { result ≡ specs.handed 0 seen.now sizes.now }
+{
+    let mut sum: u64 = 0;
+    let mut rest = seen;
+    let mut left = sizes;
+    while !rest.is_empty() && !left.is_empty() {
+        sum = clip(sum) + clip(least(rest[0].fresh as u64, left[0]));
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    sum
+}
+
+#[total]
+fn share_out<level l>(tokens: u64, seen: &[Portion]) -> Vec<u64>
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.hand_out (specs.remaining tokens seen.now) seen.now }
+{
+    let mut sharing = shared_budget_open::<l>(tokens);
+    sharing.score(seen)
+}
+
+#[total]
+fn blank() -> SlopeState
+    ensures { result ≡ specs.blank }
+{
+    SlopeState { budget: 0, planned: 0, beyond: 0, known_free: false, free_toks: 0 }
+}
+
+#[derive(Drop)]
+struct SlopeFirst {
+    target: u32,
+    alpha: u64,
+    min_budget: u64,
+    max_budget: u64,
+    reserve: u64,
+    state: SlopeState,
+}
+
+impl<level l> Score<l, Portion> for SlopeFirst
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.first_at it.target it.alpha it.min_budget it.max_budget it.reserve it.state };
+
+    #[total]
+    fn score(&mut self, seen: &[Portion]) -> Vec<u64> {
+        let mut sizes = Vec::new();
+        if seen.is_empty() { return sizes; }
+        let st = std::mem::replace(&mut self.state, blank());
+        if is_report(seen) {
+            self.state = taken(self.target, self.alpha, self.min_budget, self.max_budget, st, seen[0].fresh as u64, &seen[1..]);
+            return sizes;
+        }
+        let room = room_first(self.min_budget, self.reserve, &st);
+        self.state = planning(st, least(seen[0].fresh as u64, room));
+        sizes.push(room);
+        sizes
+    }
+}
+
+#[derive(Drop)]
+struct SlopeRest {
+    target: u32,
+    alpha: u64,
+    min_budget: u64,
+    max_budget: u64,
+    reserve: u64,
+    state: SlopeState,
+}
+
+impl<level l> Score<l, Portion> for SlopeRest
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.rest_at it.target it.alpha it.min_budget it.max_budget it.reserve it.state };
+
+    #[total]
+    fn score(&mut self, seen: &[Portion]) -> Vec<u64> {
+        if seen.is_empty() { return Vec::new(); }
+        let st = std::mem::replace(&mut self.state, blank());
+        if is_report(seen) {
+            self.state = taken(self.target, self.alpha, self.min_budget, self.max_budget, st, seen[0].fresh as u64, &seen[1..]);
+            return Vec::new();
+        }
+        let sizes = share_out::<l>(room_all(self.min_budget, self.reserve, &st), seen);
+        self.state = planning(st, handed(seen, &sizes));
+        sizes
+    }
+}
+
+#[total]
+pub fn slope_first_open<level l>(target: u64, alpha: u64, min_budget: u64, max_budget: u64, reserve: u64) -> impl Score<l, Portion> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.TargetMs target × specs.AlphaPct alpha × specs.MinBudget min_budget × specs.MaxBudget max_budget × specs.Reserve reserve }
+    ensures { result-Score.meaning result ≡ specs.slope_first target alpha min_budget max_budget reserve }
+{
+    SlopeFirst { target: (target * 1000) as u32, alpha, min_budget, max_budget, reserve, state: blank() }
+}
+
+#[total]
+pub fn slope_rest_open<level l>(target: u64, alpha: u64, min_budget: u64, max_budget: u64, reserve: u64) -> impl Score<l, Portion> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.TargetMs target × specs.AlphaPct alpha × specs.MinBudget min_budget × specs.MaxBudget max_budget × specs.Reserve reserve }
+    ensures { result-Score.meaning result ≡ specs.slope_rest target alpha min_budget max_budget reserve }
+{
+    SlopeRest { target: (target * 1000) as u32, alpha, min_budget, max_budget, reserve, state: blank() }
+}

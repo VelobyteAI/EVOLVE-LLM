@@ -6,7 +6,7 @@ Reads the JSON of `messages` and `tools` in a chat request. It gives the message
 
 Arguments that are nested too deeply or have too many members are refused instead. They may be whole and valid, so `{}` would lose them without a word.
 
-**Arguments with the same name twice are refused, too**, as in `{"x":1,"x":2}`. vLLM keeps the last value, but neither is surely the one that was meant. If a model writes such a call, every later turn of that conversation is refused, because the client sends the call back each time. The reader says `Fault::Arguments` for all three cases. An operator would see a conversation that worked until a call and then gets the same refusal every time.
+Arguments with the same name twice, as in `{"x":1,"x":2}`, go into the prompt as they stand, so the model sees what it wrote. vLLM keeps only the last value.
 
 [`meaning`](specs/Meaning.antt) says what a request means, as a plain function of the two JSON values, and [`Reading`](specs/Reading.antt) has its rules. The program is proved to follow it.
 

@@ -1,0 +1,101 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use refusing::{Door, Seen};
+
+#[total]
+fn clip_u(n: usize) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn clip_64(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn mul_small(a: u64, b: u64) -> u64
+    requires { (a ≤ 1048576) × (b ≤ 32) }
+    ensures { result ≡ a * b }
+    ensures bound { result ≤ 33554432 }
+{
+    a * b
+}
+
+#[total]
+fn refilled(tokens: u64, refill: u64, cap: u64) -> u64
+    requires { (tokens ≤ 4194304) × (refill ≤ 1048576) × (cap ≤ 4194304) }
+    ensures { result ≡ specs.refilled tokens refill cap }
+    ensures bound { result ≤ 4194304 }
+{
+    let sum = tokens + refill;
+    if sum <= cap { sum } else { cap }
+}
+
+#[derive(Drop)]
+struct BucketDoor {
+    cap: u64,
+    refill: u64,
+    short_work: u64,
+    out_weight: u64,
+    max_queue_mul: u64,
+    tokens: u64,
+    ghost small: { (tokens ≤ 4194304) × specs.BucketCap cap × specs.Refill refill × specs.ShortWork short_work × specs.OutWeight out_weight × specs.MaxQueueMul max_queue_mul },
+}
+
+impl<level l> Door<l> for BucketDoor
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.bucket_door it.cap it.refill it.short_work it.out_weight it.max_queue_mul) it.tokens };
+
+    #[total]
+    fn refuses(&mut self, seen: &Seen) -> bool {
+        let sv = clip_u(seen.serving);
+        let c = clip_u(seen.seats);
+        let p = clip_u(seen.prompt);
+        let a = clip_64(seen.allowance);
+        let work = p + mul_small(a, self.out_weight);
+        let avail = refilled(self.tokens, self.refill, self.cap);
+        if sv < c {
+            self.tokens = avail;
+            false
+        } else if mul_small(c, self.max_queue_mul) <= sv {
+            self.tokens = avail;
+            true
+        } else if work <= avail {
+            self.tokens = avail - work;
+            false
+        } else if work <= self.short_work {
+            self.tokens = 0;
+            false
+        } else {
+            self.tokens = avail;
+            true
+        }
+    }
+}
+
+#[total]
+pub fn bucket_door_open<level l>(cap: u64, refill: u64, short_work: u64, out_weight: u64, max_queue_mul: u64) -> impl Door<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.BucketCap cap × specs.Refill refill × specs.ShortWork short_work × specs.OutWeight out_weight × specs.MaxQueueMul max_queue_mul }
+    ensures { result-Door.meaning result ≡ specs.bucket_door cap refill short_work out_weight max_queue_mul }
+{
+    BucketDoor {
+        cap,
+        refill,
+        short_work,
+        out_weight,
+        max_queue_mul,
+        tokens: cap,
+    }
+}
