@@ -2,10 +2,10 @@
 import bisect, collections, http.client, json, os, random, shutil, signal, statistics, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 image, load, clients, secs = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
-kind = {"silent": "fresh", "stops": "fresh", "leave": "mix"}.get(load, load); PORT = 18377; CHATS = 0 if load != "chats" else int(os.environ.get("CHATS", 40)); PAUSE = float(os.environ.get("PAUSE", 0)); HEAD = 3 if load in ("chats", "twice") else 7
+kind = {"silent": "fresh", "stops": "fresh", "leave": "mix", "fails": "mix"}.get(load, load); PORT = 18377; CHATS = 0 if load != "chats" else int(os.environ.get("CHATS", 40)); PAUSE = float(os.environ.get("PAUSE", 0)); HEAD = 3 if load in ("chats", "twice") else 7
 here = Path(__file__).resolve().parent; root = here.parent
 f = Path(tempfile.mkdtemp()) / "image"; shutil.copytree(image, f); (f / "offline.verdict").chmod(0o755); log = f / "calls"
-(f / "callable.conf").write_text("\n".join([str(root / "build/callables/process.so"), json.dumps({"command": ["python3", str(here / "child.py"), str(log), "0.003", kind]}), "trusted"]))
+(f / "callable.conf").write_text("\n".join([str(root / "build/callables/process.so"), json.dumps({"command": ["python3", str(here / "child.py"), str(log), "0.003", "fails" if load == "fails" else kind]}), "trusted"]))
 (f / "conf.json").write_text(json.dumps({"port": PORT}))
 if load in ("chats", "twice"):
     profile = json.loads((f / "profile.json").read_text()); profile["template"]["close"] = profile["template"]["close"][:3]; (f / "profile.json").write_text(json.dumps(profile))
@@ -67,7 +67,7 @@ def plays(i):
 T = [threading.Thread(target=client, args=(i,)) for i in range(clients)]
 [t.start() for t in T]; [t.join() for t in T]; early = p.poll(); p.send_signal(signal.SIGINT); p.wait(30)
 print(f"    the worker {'lived through the play' if early is None else f'ENDED BY ITSELF with exit {early}'}, over {time.time() - begin:.0f} s; largest call {max([int(x) for x in open(str(log) + ".sizes")] or [0])} words")
-S, SRC, KEEP, FED, WANT, NAME, REPLY, LEN, HEADS, RIGHT, STOP, NAMED = range(12)
+S, SRC, KEEP, FED, WANT, NAME, REPLY, LEN, HEADS, RIGHT, STOP, NAMED, FAILED = range(13)
 calls = [json.loads(l) for l in open(log)]; where = collections.defaultdict(list); inside = [c for c in calls if c[1] < end]
 def whose(e, at):
     # which turn of a chat; a reply's last entry can still be read after the next turn was asked
@@ -113,17 +113,20 @@ def wait(want):
 def ways(x):
     at = lambda v, p: v[min(len(v) - 1, int(p * len(v)))]
     return "s " + "/".join(f"{at(x[0], p):.2f}" for p in (.5, .95, 1)) + " calls " + "/".join(str(at(x[1], p)) for p in (.5, .95, 1)) if x[0] else "-"
+whole = [(v[-1][0] - v[0][0] + 1, v[-1][2][REPLY] - HEAD) for k, v in where.items() if k in done and done[k] < end and v[-1][2][REPLY] > HEAD]
 if os.environ.get("VERDICT"):
     # in the loads where the same text is asked more than once, the log can't tell who read what
     twice = 0 if load in ("same", "twice") else sum(x[0] for x in lost if x[4] < len(inside))
-    Path(os.environ["VERDICT"]).write_text(json.dumps({"ended": early, "pause": pauses[0][0] if pauses else 0, "again": round(100 * twice / max(1, sum(e[FED] for c in inside for e in c[2])))}))
+    Path(os.environ["VERDICT"]).write_text(json.dumps({"ended": early, "pause": pauses[0][0] if pauses else 0, "per100": 100 * sum(x[0] for x in whole) / max(1, sum(x[1] for x in whole)), "right": sum(e[RIGHT] for c in inside for e in c[2] if e[WANT] > 1) / max(1, tokens), "again": round(100 * twice / max(1, sum(e[FED] for c in inside for e in c[2])))}))
 print(f"{load} {clients}: replies {len(done)} refused {len(bad)} | in {secs:.0f} s: calls {len(inside)} entries/call {sum(len(c[2]) for c in inside) / len(inside):.2f} reply tokens {tokens} fed {sum(e[FED] for c in inside for e in c[2])} begun but resting/call {idle / len(inside):.2f} | writing: longest run {rows[0][0]}, over 2: {sum(r[0] > 2 for r in rows)} of {len(rows)}, over 20: {len(stood)} | calls with a finished one in the other {sum(ghost(c) for c in range(2, len(inside))) / len(inside):.0%} | lost {len(lost)} writing {sum(writes(x[1], x[3]) for x in lost)} tokens again {sum(x[0] for x in lost)} moved {moved} | first token median/95%/longest: short {ways(wait(False))} long {ways(wait(True))}")
 if load == "twice": print(f"    replies written while an older question that begins with them waited: {sum((n, 3) in first and (n, 2) in first and came[n][1] < came[n][2] < done[(n, 3)] < first[(n, 2)] for n in came)}")
 if load == "same": print(f"    questions asked again while a copy was writing: {sum(first.get((n, j), 9e18) < came[n][j] < done[(n, j)] for n in came for j in range(1, len(came[n])))}")
+if load == "fails":
+    broke = [(k, a, b) for k, v in where.items() for (_, _, a), (_, _, b) in zip(v, v[1:]) if a[FAILED]]
+    print(f"    failed entries {sum(e[FAILED] for c in calls for e in c[2])}, of questions that went on {len(broke)}, in another sequence {sum(a[S] != b[S] for _, a, b in broke)}; answered with word that it failed {len(bad)}")
 if left:
     after = [sum(at > gone + .02 for _, at, _ in where.get(k, [])) for k, gone in left.items()]
     print(f"    clients that left {len(left)}, before their first token {sum(k not in first for k in left)}; entries for them more than 20 ms later: {sum(after)}, most for one {max(after)}")
-whole = [(v[-1][0] - v[0][0] + 1, v[-1][2][REPLY] - HEAD) for k, v in where.items() if k in done and done[k] < end and v[-1][2][REPLY] > HEAD]
 print(f"    calls for each 100 tokens of a reply {100 * sum(x[0] for x in whole) / max(1, sum(x[1] for x in whole)):.2f} in {len(whole)} whole replies")
 sent = [e for c in inside for e in c[2] if e[WANT] > 1]
 between = sum(1 for v in where.values() for (_, _, a), (_, _, b), (_, _, c) in zip(v, v[1:], v[2:]) if a[WANT] > 1 and b[NAMED] and c[WANT] > 1)

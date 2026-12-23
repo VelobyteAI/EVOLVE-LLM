@@ -52,6 +52,8 @@ if __name__ == "__main__":
     for x in lists(read(text)):
         if x[2] and x[2][0][2] in at:
             spot = x[2][at[x[2][0][2]]]
+            # an order goes inside the rule that puts replies that have begun first
+            if place == "order" and isinstance(spot[2], list) and spot[2][0][2] == "begun_first.begun_first" and name != "begun_first": spot = spot[2][-1]
             # a guesser goes inside the rule that says who may guess
             if place == "guesser" and isinstance(spot[2], list) and spot[2][0][2] == "second_chance.second_chance": spot = spot[2][-1]
             start, end, _ = spot; print(text[:start] + term + text[end:], end=""); print(f"{place}: {text[start:end]} becomes {term}", file=sys.stderr); break

@@ -14,7 +14,8 @@ d = b""
 while len(d) < size: d += line.recv(size - len(d))
 MENU = json.dumps({"tag": {"form": "text", "state": "same"}}).encode() if kind == "full" else b""
 reply(0, [1, 0, 1, *([seqs, 65536, len(MENU), *MENU] if MENU else [])])
-kind = {"full": "fresh", "same": "fresh", "twice": "chats", "even": "guessers", "leave": "mix"}.get(kind, kind)
+kind = {"full": "fresh", "same": "fresh", "twice": "chats", "even": "guessers", "leave": "mix", "fails": "mix"}.get(kind, kind)
+FAILS = sys.argv[3] == "fails"; FAILED = 0xFFFFFFFF
 LATER, MARK = 1 << 31, 151644
 def h(*x): return zlib.crc32(repr(x).encode())
 def heads(t):
@@ -67,7 +68,12 @@ while True:
     while at < len(b) and b[at] != 0xFFFFFFFF:
         s, src, keep, c, dr, w = b[at:at + 6]; es.append((s, src, keep, b[at + 6:at + 6 + c].tolist(), w)); at += 6 + c
     old = {k: v for k, v in texts.items()}; ans = []; rec = []
+    broken = FAILS and h("call", call) % 40 == 0
     for s, src, keep, tk, w in es:
+        if broken or keep > len(old.get(src) or []) and FAILS or FAILED in tk or FAILS and h("entry", call, s) % 400 == 0:
+            # what builds on a failed text fails as well
+            q = asked((old.get(src) or [])[:keep] + tk) or asked(old.get(src) or [])
+            texts[s] = []; ans += [FAILED] * w; rec.append([s, src, keep, len(tk), w, q, 0, 0, 0, 0, 0, 0, 1]); continue
         base = old.get(src, []); 
         if keep > len(base): sys.exit(f"holds {len(base)} not {keep}")
         named = any(x >= LATER for x in tk); tk = [nxt(base, x - LATER) if x >= LATER else x for x in tk]
@@ -76,6 +82,6 @@ while True:
         right = 0
         while right < w - 1 and whole[len(whole) - w + 1 + right] == said[right]: right += 1
         m = heads(whole[:len(whole) - max(w, 1) + 1])
-        rec.append([s, src, keep, len(tk), w, asked(whole), len(whole) - m[-1] if m else 0, len(whole), len(m), right, int(151645 in said[:right + 1]), int(named)])
+        rec.append([s, src, keep, len(tk), w, asked(whole), len(whole) - m[-1] if m else 0, len(whole), len(m), right, int(151645 in said[:right + 1]), int(named), 0])
     log.write(json.dumps([call, time.time(), rec]) + "\n"); call += 1
     time.sleep(max(0, due - time.time())); reply(0, ans)
