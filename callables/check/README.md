@@ -29,6 +29,6 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 
 The checker sees only choices. It cannot tell whether they are the right ones for the model, whether ties go to the lowest index, or whether a hang will end. Compare a model with another implementation for the first.
 
-[flight.py](flight.py) takes the same library, configuration and limits. It sends sixty calls before it reads an answer, half of their entries naming a token still to come, and compares the answers with those of one call at a time. The library has to offer both.
+`check --flight` takes the same library, configuration and limits, and checks only [work in flight](../../framework/vendor/CALLABLE.md#work-in-flight). It makes 200 random calls one at a time, then sends them all before it reads an answer, then keeps at most two unanswered, each time in a new process. Half of the entries that go on from a text name a token still to come. All answers have to agree. The library has to offer both ways. With `--failing`, some entry has to fail, and the same ones each time.
 
 [test](test) runs the checker on a [toy callable](toy.c) with one deliberate fault at a time and requires the matching check to fail. It also breaks the [process](../process/README.md) child in several ways.
