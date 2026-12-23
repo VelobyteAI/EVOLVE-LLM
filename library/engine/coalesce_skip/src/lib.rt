@@ -1,0 +1,433 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesced::{Leg, Port, Question, best, common, lesser, make_used, pick_slot, push_entry, sensible};
+use component::{Act, Component, Either, Event};
+use packing::{Limits, pack, pack_four, unpack, unpack_four};
+use serving::Room;
+
+#[derive(Drop)]
+pub struct Held {
+    pub wanted: bool,
+    pub question: Question,
+}
+
+#[derive(Drop)]
+pub enum Track {
+    Air(Leg),
+    Kept(Held),
+}
+
+#[derive(Drop)]
+pub struct SkipHands {
+    pub slots: Vec<Vec<u32>>,
+    pub turn: usize,
+    pub flight: Vec<Track>,
+    pub waiting: Vec<Question>,
+    pub gone: bool,
+}
+
+#[total]
+fn typed_slice(vocab: u32, words: &[u32]) -> bool
+    ensures { result ≡ specs.typed vocab words.now }
+{
+    let mut rest = words;
+    while !rest.is_empty() {
+        if rest[0] >= vocab {
+            return false;
+        }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn copy_slice(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    while !rest.is_empty() {
+        out.push(rest[0]);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+pub fn flight_shares(flight: &[Track], text: &[u32], min_share: usize) -> bool
+    ensures { result ≡ specs.flight_shares flight.now text.now min_share }
+{
+    let mut rest = flight;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Track::Air(leg) => {
+                if common(&leg.question.text, text) >= min_share {
+                    return true;
+                }
+            }
+            Track::Kept(_) => {}
+        }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+pub fn apply_slots_flight(slots: &mut Vec<Vec<u32>>, flight: &[Track])
+    requires { specs.Air_slots slots.old (specs.air_of flight.now) }
+    ensures { slots.new ≡ specs.apply_slots slots.old (specs.air_of flight.now) }
+{
+    let mut rest = flight;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Track::Air(leg) => {
+                slots[leg.slot] = copy_slice(&leg.question.text);
+            }
+            Track::Kept(_) => {}
+        }
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn is_cold_dup_flight(flight: &[Track], text: &[u32], keep: usize, min_share: usize) -> bool
+    ensures { result ≡ (specs.ltb keep min_share && specs.flight_shares flight.now text.now min_share) }
+{
+    keep < min_share && flight_shares(flight, text, min_share)
+}
+
+#[total]
+fn fits_skip(
+    empty: bool,
+    words_len: usize,
+    entry_words: usize,
+    answers_len: usize,
+    entry_ans: usize,
+    in_tokens: usize,
+    rest_len: usize,
+    token_budget: usize,
+    cold_dup: bool,
+) -> bool
+    ensures { result ≡ (empty || (specs.leb (words_len + entry_words) 1048576 && specs.leb (answers_len + entry_ans) 1048576 && specs.leb (in_tokens + rest_len) token_budget && specs.not cold_dup)) }
+{
+    if empty {
+        true
+    } else {
+        words_len <= 1048576
+            && entry_words <= 1048576 - words_len
+            && answers_len <= 1048576
+            && entry_ans <= 1048576 - answers_len
+            && in_tokens <= token_budget
+            && rest_len <= token_budget - in_tokens
+            && !cold_dup
+    }
+}
+
+#[total]
+fn pick_batch(
+    limits: &Limits,
+    slots: &[Vec<u32>],
+    most: usize,
+    token_budget: usize,
+    min_share: usize,
+    turn: usize,
+    waiting: Vec<Question>,
+) -> (Vec<u32>, usize, Vec<Track>, usize)
+    requires { (turn < length slots.now) × (length slots.now ≤ specs.widest) × specs.All_fit limits.now waiting }
+    ensures {
+        let r = specs.pick_batch_s limits.now most token_budget min_share slots.now turn waiting in
+        (result.0 ≡ specs.words_of r.0) × (result.1 ≡ specs.answers_wanted r.0) × (result.2 ≡ r.1) × (result.3 ≡ r.2)
+    }
+    ensures sound {
+        specs.Air_slots slots.now (specs.air_of result.2) × specs.All_fit_flight limits.now result.2 × (result.3 < length slots.now) × (result.1 < 4294967296)
+    }
+{
+    let mut used = make_used(slots.len());
+    let mut cur_turn = turn;
+    let mut words = Vec::new();
+    let mut words_len: usize = 0;
+    let mut answers_len: usize = 0;
+    let mut in_tokens: usize = 0;
+    let mut flight = Vec::new();
+    let mut has_any = false;
+    for q in waiting {
+        let (source, shared) = best(slots, &q.text);
+        let picked = pick_slot(slots, &used, cur_turn, source, shared);
+        let keep = lesser(shared, q.text.len() - 1);
+        let rest_len = q.text.len() - keep;
+        let draw = lesser(most, q.left - 1);
+        let entry_words = 6 + rest_len;
+        let entry_ans = draw + 1;
+        let cold_dup = is_cold_dup_flight(&flight, &q.text, keep, min_share);
+        let fits = fits_skip(!has_any, words_len, entry_words, answers_len, entry_ans, in_tokens, rest_len, token_budget, cold_dup);
+        let chosen = if fits { picked } else { None };
+        if let Some((slot, next_turn)) = chosen {
+            used[slot] = true;
+            cur_turn = next_turn;
+            push_entry(&mut words, slot, source, keep, draw, &q.text[keep..]);
+            words_len += entry_words;
+            answers_len += entry_ans;
+            in_tokens += rest_len;
+            has_any = true;
+            flight.push(Track::Air(Leg { slot, draw, wanted: true, question: q }));
+        } else {
+            flight.push(Track::Kept(Held { wanted: true, question: q }));
+        }
+    }
+    (words, answers_len, flight, cur_turn)
+}
+
+#[total]
+fn start(limits: &Limits, h: &mut SkipHands, most: usize, token_budget: usize, min_share: usize) -> Vec<Act<Port>>
+    requires { specs.SkipSound limits.now h.old × (h.old.flight ≡ []) }
+    ensures { (h.new, result) ≡ specs.start_s limits.now most token_budget min_share h.old }
+    ensures sound { specs.SkipSound limits.now h.new }
+{
+    let mut acts = Vec::new();
+    if h.waiting.is_empty() { return acts; }
+    let waiting = std::mem::take(&mut h.waiting);
+    let (entry_words, answers_len, flight, next_turn) = pick_batch(limits, &h.slots, most, token_budget, min_share, h.turn, waiting);
+    apply_slots_flight(&mut h.slots, &flight);
+    h.turn = next_turn;
+    h.flight = flight;
+    if h.flight.is_empty() { return acts; }
+    let mut msg_words = Vec::new();
+    msg_words.push(0);
+    msg_words.push(0);
+    msg_words.push(answers_len as u32);
+    msg_words.extend_from_slice(&entry_words);
+    acts.push(Act::Say(Either::Left(0), pack_four(&msg_words)));
+    acts
+}
+
+#[total]
+fn release_flight(limits: &Limits, flight: &mut Vec<Track>, id: u64)
+    requires { specs.All_fit_flight limits.now flight.old }
+    ensures { flight.new ≡ specs.release_flight id flight.old }
+    ensures sound { specs.All_fit_flight limits.now flight.new }
+{
+    let mut kept = Vec::new();
+    for item in std::mem::take(flight) {
+        match item {
+            Track::Air(leg) => {
+                let wanted = leg.wanted && leg.question.owner != id;
+                kept.push(Track::Air(Leg { slot: leg.slot, draw: leg.draw, wanted, question: leg.question }));
+            }
+            Track::Kept(h) => {
+                let wanted = h.wanted && h.question.owner != id;
+                kept.push(Track::Kept(Held { wanted, question: h.question }));
+            }
+        }
+    }
+    *flight = kept;
+}
+
+#[total]
+fn release_waiting(limits: &Limits, waiting: &mut Vec<Question>, id: u64)
+    requires { specs.All_fit limits.now waiting.old }
+    ensures { waiting.new ≡ specs.without id waiting.old }
+    ensures sound { specs.All_fit limits.now waiting.new }
+{
+    let mut kept = Vec::new();
+    for q in std::mem::take(waiting) {
+        if q.owner != id { kept.push(q); }
+    }
+    *waiting = kept;
+}
+
+#[total]
+pub fn release_skip(limits: &Limits, h: &mut SkipHands, id: u64)
+    requires { specs.SkipSound limits.now h.old }
+    ensures { h.new ≡ specs.release_skip id h.old }
+    ensures sound { specs.SkipSound limits.now h.new }
+{
+    release_flight(limits, &mut h.flight, id);
+    release_waiting(limits, &mut h.waiting, id);
+}
+
+#[total]
+fn take_letter(limits: &Limits, h: &mut SkipHands, most: usize, token_budget: usize, min_share: usize, letter: &[u64]) -> Vec<Act<Port>>
+    requires { specs.SkipSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.take_letter_s limits.now most token_budget min_share letter.now h.old }
+    ensures sound { specs.SkipSound limits.now h.new }
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release_skip(limits, h, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some(text) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text, left: letter[1] as usize });
+    if h.flight.is_empty() { start(limits, h, most, token_budget, min_share) } else { Vec::new() }
+}
+
+#[total]
+fn letter_for(owner: u64, answer: &Option<Vec<u32>>) -> Act<Port>
+    ensures { result ≡ specs.say (specs.inr tt) (specs.pack (owner ∷ specs.tokens_in answer.now)) }
+{
+    let mut words = Vec::new();
+    words.push(owner);
+    if let Some(tokens) = answer {
+        let mut rest = &tokens[..];
+        while !rest.is_empty() {
+            words.push(rest[0] as u64);
+            rest = &rest[1..];
+        }
+    }
+    Act::Say(Either::Right(()), pack(&words))
+}
+
+#[total]
+fn judge_chunk(limits: &Limits, want: usize, chunk: &[u32]) -> (Option<Vec<u32>>, bool)
+    ensures { result ≡ (specs.said_by (specs.judge limits.now want chunk.now), specs.passes (specs.judge limits.now want chunk.now)) }
+{
+    if !chunk.is_empty() && chunk[0] == 4294967295 { return (None, false); }
+    if chunk.len() != want || !typed_slice(limits.vocabulary, chunk) { return (None, true); }
+    (Some(copy_slice(chunk)), false)
+}
+
+#[total]
+pub fn land_flight(
+    limits: &Limits,
+    slots: &mut Vec<Vec<u32>>,
+    flight: Vec<Track>,
+    words: &[u32],
+    short_msg: bool,
+    bad_status: bool,
+) -> (Vec<Act<Port>>, Vec<Question>)
+    requires { specs.Air_slots slots.old (specs.air_of flight) × specs.All_fit_flight limits.now flight }
+    ensures {
+        let air = specs.air_of flight in
+        let vs = specs.voices_from limits.now short_msg bad_status words.now air in
+        (slots.new ≡ specs.update_slots slots.old air vs) × (result.0 ≡ specs.batch_tells air vs) × (result.1 ≡ specs.flight_advance flight vs)
+    }
+    ensures sound { (length slots.new ≡ length slots.old) × specs.All_fit limits.now result.1 }
+{
+    let mut payload = words;
+    let mut acts = Vec::new();
+    let mut continuing = Vec::new();
+    for item in flight {
+        match item {
+            Track::Kept(h) => {
+                if h.wanted {
+                    continuing.push(h.question);
+                }
+            }
+            Track::Air(leg) => {
+                let want = leg.draw + 1;
+                let (answer, passing) = if short_msg {
+                    (None, true)
+                } else if bad_status {
+                    (None, false)
+                } else {
+                    let take_n = lesser(want, payload.len());
+                    let chunk = &payload[..take_n];
+                    payload = &payload[take_n..];
+                    judge_chunk(limits, want, chunk)
+                };
+                match &answer {
+                    None => slots[leg.slot] = Vec::new(),
+                    Some(tokens) => {
+                        let more = lesser(leg.draw, tokens.len());
+                        slots[leg.slot].extend_from_slice(&tokens[..more]);
+                    }
+                }
+                if leg.wanted {
+                    if passing {
+                        continuing.push(leg.question);
+                    } else {
+                        acts.push(letter_for(leg.question.owner, &answer));
+                        if let Some(tokens) = answer {
+                            let mut q = leg.question;
+                            if tokens.len() < q.left {
+                                q.text.extend_from_slice(&tokens);
+                                q.left -= tokens.len();
+                                continuing.push(q);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (acts, continuing)
+}
+
+#[total]
+fn land(limits: &Limits, h: &mut SkipHands, most: usize, token_budget: usize, min_share: usize, message: &[u8]) -> Vec<Act<Port>>
+    requires { specs.SkipSound limits.now h.old }
+    ensures { (h.new, result) ≡ specs.land_s limits.now most token_budget min_share h.old.flight (specs.voices limits.now message.now (specs.air_of h.old.flight)) h.old }
+    ensures sound { specs.SkipSound limits.now h.new }
+{
+    if h.flight.is_empty() { return Vec::new(); }
+    let flight = std::mem::take(&mut h.flight);
+    let words = unpack_four(message);
+    let short_msg = words.len() < 2;
+    let bad_status = !short_msg && words[1] != 0;
+    let payload = if short_msg { &words[..0] } else { &words[2..] };
+    let (mut acts, mut continuing) = land_flight(limits, &mut h.slots, flight, payload, short_msg, bad_status);
+    continuing.append(&mut h.waiting);
+    h.waiting = continuing;
+    let mut next = start(limits, h, most, token_budget, min_share);
+    acts.append(&mut next);
+    acts
+}
+
+#[derive(Drop)]
+struct CoalesceSkip {
+    limits: Limits,
+    hands: SkipHands,
+    most: usize,
+    token_budget: usize,
+    min_share: usize,
+    ghost sound: { specs.SkipSound limits hands },
+}
+
+impl<level l> Component<l, Port> for CoalesceSkip
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.hands_s it.limits it.most it.token_budget it.min_share 0) it.hands };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &mut self.hands, self.most, self.token_budget, self.min_share, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, &mut self.hands, self.most, self.token_budget, self.min_share, &message),
+            Event::Ended(Either::Left(0)) => {
+                self.hands.flight = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+pub fn coalesce_skip_open<level l>(room: Room, token_budget: u64, min_share: u64) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usable room × specs.TokenBudget token_budget × specs.MinShare min_share }
+    ensures { result-Component.meaning result ≡ specs.coalesce_skip room token_budget min_share }
+{
+    let Room { limits, seats, draws: most } = room;
+    let mut slots = Vec::new();
+    while slots.len() < seats {
+        slots.push(Vec::new());
+    }
+    CoalesceSkip {
+        limits,
+        hands: SkipHands { slots, turn: 0, flight: Vec::new(), waiting: Vec::new(), gone: false },
+        most,
+        token_budget: token_budget as usize,
+        min_share: min_share as usize,
+    }
+}

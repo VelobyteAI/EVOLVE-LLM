@@ -1,0 +1,164 @@
+pub from Rattle.coalesce_skip.types use Held, Track, SkipHands
+pub from Rattle.coalesce_skip.types.Track use Air, Kept
+pub from Rattle.coalesced.types use Question, Leg
+pub from Rattle.coalesced.specs.Hands use Port, Acts, filled, common, best_of, lesser, no_used, pick_slot, entry_words, apply_slots, sensible, said_by, passes, tokens_in, held_now, voices_from, voices, update_slots, leg_tell, batch_tells, onward_q, leg_advance, release_air, without, active_of
+from Rattle.coalesced.specs.Place use text_in
+from Rattle.site.specs.Layout use Entry, words_of, answers_wanted, wire
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Event, Component
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended
+from Rattle.law.specs.Packed use unpack
+from Rattle.law.specs.Work use Verdict
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, drop, set, replicate
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap
+from Rattle.packing.types use Limits
+
+abbrev pub air_of : List Track → List Leg
+air_of [] = []
+air_of (Air l ∷ ts) = l ∷ air_of ts
+air_of (Kept _ ∷ ts) = air_of ts
+
+abbrev pub queue_flight : List Track → List Question
+queue_flight [] = []
+queue_flight (Air l ∷ ts) = cond l.wanted (l.question ∷ queue_flight ts) (queue_flight ts)
+queue_flight (Kept k ∷ ts) = cond k.wanted (k.question ∷ queue_flight ts) (queue_flight ts)
+
+abbrev pub head_flying : List Track → Bool
+head_flying [] = false
+head_flying (Air l ∷ ts) = cond l.wanted true (head_flying ts)
+head_flying (Kept k ∷ ts) = cond k.wanted false (head_flying ts)
+
+abbrev pub release_flight : ℕ → List Track → List Track
+release_flight i [] = []
+release_flight i (Air l ∷ ts) = Air (record { slot = l.slot; draw = l.draw; wanted = l.wanted && not (eqb l.question.owner i); question = l.question }) ∷ release_flight i ts
+release_flight i (Kept k ∷ ts) = Kept (record { wanted = k.wanted && not (eqb k.question.owner i); question = k.question }) ∷ release_flight i ts
+
+abbrev pub flight_advance : List Track → List Verdict → List Question
+flight_advance [] _ = []
+flight_advance (Kept k ∷ ts) vs = cond k.wanted [ k.question ] [] ++ flight_advance ts vs
+flight_advance (Air l ∷ ts) (v ∷ vs) = leg_advance l v ++ flight_advance ts vs
+flight_advance (Air _ ∷ _) [] = []
+
+abbrev pub release_skip : ℕ → SkipHands → SkipHands
+release_skip i s = record s { flight = release_flight i s.flight; waiting = without i s.waiting }
+
+abbrev pub queued_skip : SkipHands → Question → SkipHands
+queued_skip s q = record s { waiting = s.waiting ++ [ q ] }
+
+abbrev pub queue_of : SkipHands → List Question
+queue_of s = queue_flight s.flight ++ s.waiting
+
+abbrev pub lost_skip : SkipHands → SkipHands × Acts
+lost_skip s = (record { slots = s.slots; turn = s.turn; flight = []; waiting = []; gone = true }, [ finish (inr tt) ])
+
+abbrev pub empty_skip : ℕ → SkipHands
+empty_skip n = record { slots = replicate n []; turn = 0; flight = []; waiting = []; gone = false }
+
+abbrev pub flight_shares : List Track → Bytes → ℕ → Bool
+flight_shares [] _ _ = false
+flight_shares (Air l ∷ ts) text min_share = leb min_share (common l.question.text text) || flight_shares ts text min_share
+flight_shares (Kept _ ∷ ts) text min_share = flight_shares ts text min_share
+
+abbrev pub Skip_acc : Type 0
+Skip_acc = List Entry × List Track × ℕ
+
+abbrev pub Skip_picker : Type 0
+Skip_picker = List Bytes → ℕ → List Question → Skip_acc
+
+pub air_of_append : (a b : List Track) → air_of (a ++ b) ≡ air_of a ++ air_of b
+air_of_append [] _ = refl
+air_of_append (Air l ∷ a) b = ap (l ∷◌) (air_of_append a b)
+air_of_append (Kept _ ∷ a) b = air_of_append a b
+
+pub air_of_release : (i : ℕ) (ts : List Track) → air_of (release_flight i ts) ≡ release_air i (air_of ts)
+air_of_release i [] = refl
+air_of_release i (Air l ∷ ts) = ap (record { slot = l.slot; draw = l.draw; wanted = l.wanted && not (eqb l.question.owner i); question = l.question } ∷◌) (air_of_release i ts)
+air_of_release i (Kept _ ∷ ts) = air_of_release i ts
+
+abbrev pub pick_step_s : List Bytes → ℕ → ℕ → ℕ → List Track → List Bool → ℕ → ℕ → ℕ → ℕ → Bool → List Question → Skip_acc
+pick_step_s slots most token_budget min_share fl_acc used turn wlen alen in_tok has_any [] = ([], [], turn)
+pick_step_s slots most token_budget min_share fl_acc used turn wlen alen in_tok has_any (q ∷ qs) =
+    let b = best_of slots q.text 0 (0, 0) in
+    let keep = lesser b.1 (length q.text - 1) in
+    let rest = drop keep q.text in
+    let rlen = length q.text - keep in
+    let draw = lesser most (q.left - 1) in
+    let ew = 6 + rlen in
+    let ea = suc draw in
+    let cold_dup = ltb keep min_share && flight_shares fl_acc q.text min_share in
+    let fits = not has_any || (leb (wlen + ew) 1048576 && leb (alen + ea) 1048576 && leb (in_tok + rlen) token_budget && not cold_dup) in
+    elim (cond fits (pick_slot slots used turn b.0 b.1) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          let r = pick_step_s slots most token_budget min_share (fl_acc ++ [ Kept k ]) used turn wlen alen in_tok has_any qs in
+          (r.0, Kept k ∷ r.1, r.2)
+      | some p ↦
+          let e : Entry = record { slot = p.0; source = b.0; keep = keep; draw = draw; rest = rest } in
+          let l : Leg = record { slot = p.0; draw = draw; wanted = true; question = q } in
+          let r = pick_step_s slots most token_budget min_share (fl_acc ++ [ Air l ]) (set used p.0 true) p.1 (wlen + ew) (alen + ea) (in_tok + rlen) true qs in
+          (e ∷ r.0, Air l ∷ r.1, r.2) ]
+
+abbrev pub pick_batch_s : (limits : Limits) → ℕ → ℕ → ℕ → Skip_picker
+pick_batch_s limits most token_budget min_share slots turn qs =
+    pick_step_s slots most token_budget min_share [] (no_used (length slots)) turn 0 0 0 false qs
+
+mod _ (limits : Limits) (pick : Skip_picker) where
+  abbrev pub started_skip : List Question → SkipHands → SkipHands × Acts
+  started_skip [] s = (s, [])
+  started_skip (q ∷ qs) s =
+      let r = pick s.slots s.turn (q ∷ qs) in
+      let next : SkipHands = record { slots = apply_slots s.slots (air_of r.1); turn = r.2; flight = r.1; waiting = []; gone = s.gone } in
+      (next, cond (eqb (length r.1) 0) [] [ say (inl 0) (wire 0 0 r.0) ])
+
+  abbrev pub start_skip : SkipHands → SkipHands × Acts
+  start_skip s = started_skip s.waiting s
+
+  abbrev pub unless_busy_skip : List Track → SkipHands → SkipHands × Acts
+  unless_busy_skip [] s = start_skip s
+  unless_busy_skip (_ ∷ _) s = (s, [])
+
+  abbrev pub ask_skip : ℕ → ℕ → Bytes → SkipHands → SkipHands × Acts
+  ask_skip i n raw s = cond (not s.gone && sensible limits raw n) (unless_busy_skip s.flight (queued_skip s (record { owner = i; text = raw; left = n }))) (s, [])
+
+  abbrev pub take_letter_skip : Bytes → SkipHands → SkipHands × Acts
+  take_letter_skip [] s = (s, [])
+  take_letter_skip (i ∷ []) s = (release_skip i s, [])
+  take_letter_skip (i ∷ (n ∷ raw)) s = ask_skip i n raw s
+
+  abbrev pub landed_skip : List Track → List Verdict → SkipHands → SkipHands
+  landed_skip fl vs s = record {
+      slots = update_slots s.slots (air_of fl) vs; turn = s.turn; flight = [];
+      waiting = flight_advance fl vs ++ s.waiting; gone = s.gone }
+
+  abbrev pub land_skip : List Track → List Verdict → SkipHands → SkipHands × Acts
+  land_skip [] vs s = (s, [])
+  land_skip (x ∷ xs) vs s = let z = start_skip (landed_skip (x ∷ xs) vs s) in (z.0, batch_tells (air_of (x ∷ xs)) vs ++ z.1)
+
+  abbrev pub handle_skip : SkipHands → Event Port → SkipHands × Acts
+  handle_skip s (heard (inr _) m) = take_letter_skip (unpack m) s
+  handle_skip s (heard (inl zero) m) = land_skip s.flight (voices limits m (air_of s.flight)) s
+  handle_skip s (ended (inl zero)) = lost_skip s
+  handle_skip s _ = (s, [])
+
+  abbrev pub hands_skip : ℕ → Component Port
+  hands_skip n = record { State = SkipHands; first = empty_skip n; step = handle_skip }
+
+mod _ (limits : Limits) (most token_budget min_share : ℕ) where
+  abbrev pub start_s : SkipHands → SkipHands × Acts
+  start_s = start_skip limits (pick_batch_s limits most token_budget min_share)
+
+  abbrev pub take_letter_s : Bytes → SkipHands → SkipHands × Acts
+  take_letter_s = take_letter_skip limits (pick_batch_s limits most token_budget min_share)
+
+  abbrev pub land_s : List Track → List Verdict → SkipHands → SkipHands × Acts
+  land_s = land_skip limits (pick_batch_s limits most token_budget min_share)
+
+  abbrev pub hands_s : ℕ → Component Port
+  hands_s = hands_skip limits (pick_batch_s limits most token_budget min_share)
