@@ -57,12 +57,13 @@ A library that can take work while it computes also exports these three. The con
 
 ## Settings, stores and reports
 
-A callable needs none of this. One that has it exports `callable_extras(words, room)`, which is called once after `callable_open`, writes these words and returns how many there are, at most `room`. Zero means failure.
+A callable needs none of this. One that has it exports `callable_extras(words, room)`, which is called once after `callable_open`, writes these words in this order and returns how many there are, at most `room`. Zero means failure.
 
 | Words | Meaning |
 | --- | --- |
 | `sequences` | How many it really has. Without this function it is the first limit. |
 | `settings` | The most words of settings that an entry may have |
+| `bytes`, and as many words | [The menu](#the-menu), one byte in each word. Zero bytes if it takes no settings. |
 | `name, places, lasting` for each store | A store keeps computed texts outside the sequences. Two callables that give the same name promise that each finds there what the other stored. A store of one process alone needs a name that no other callable gives, such as the number of the process. `lasting` is 1 if it outlives the process. |
 
 A batch may then have more after its entries: the word 4294967295, for each entry the length of its settings and the settings, and then notes up to the end of the batch. The connector passes all of it on. A callable without `callable_extras` never gets that word: the connector cuts the batch there, so an engine may always send notes.
@@ -73,6 +74,24 @@ A batch may then have more after its entries: the word 4294967295, for each entr
 * The same holds for a sequence. The engine chooses which one to continue by its text alone. Continue its state only if it was computed under settings that give the same state, and compute the text anew otherwise. A temperature or a seed leaves the state as it is, an adapter changes it. Do not offer a setting that changes the state unless you keep to this.
 * `want` may be zero if `draw` is zero. The entry is then computed and answers nothing.
 * A **report** is any words after the answers that `callable_collect` hands back. `count` includes them. `callable_step` has no room for one. If the notes have a `tell`, the connector itself puts `3, microseconds` before the report, for every callable: the time from the call, or from the answer before it if that came later, to the answer. A call that failed has no report.
+
+### The menu
+
+A JSON object that names every setting the callable takes:
+
+```json
+{"temperature": {"form": "number", "state": "same"}, "model": {"form": ["base", "adapter"], "state": "compared"}}
+```
+
+* `form` is `"number"`, `"text"`, `"anything"` or a list of the only values allowed.
+* `state` says what the setting does to computed state, in sequences and in stores. `"same"`: it changes nothing that is computed, like a temperature or a seed. `"compared"`: it changes the state, and the callable compares it before it reuses any. `"apart"`: a text under one value must never be continued from a text under another, whatever the model does, so that clients cannot share. Without `state`, it changes the state and nobody compares it. So say `"same"` where it holds, or requests lose the beginnings they share.
+
+The settings of an entry are words: for each one given, its place in the menu from 0, the number of bytes of its value, and the bytes as the client wrote them. A missing one has no words, and the callable decides what that means.
+
+* Every value of a declared form gets an answer. Move one you cannot use to the nearest you can, or treat it as not given. A value never fails a batch.
+* The answer depends only on the text and its settings. Take all chance from the seed, the position in the text and the token, never from a generator that runs on from call to call. A repeated or split call then gives the same token.
+* A callable that takes `temperature` should also take `top_p`, `top_k`, `min_p` and `seed`.
+* A callable that keeps separate caches for separate clients calls that setting exactly `cache_salt`, with the form `"text"` and the state `"apart"`. A worker starts with an `"apart"` setting only if its engine promises to keep such texts apart. None does yet. Do not make the name configurable: an engine finds the setting by it.
 
 ## What the answers depend on
 

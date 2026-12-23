@@ -1,0 +1,414 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Guesser;
+use guessed::Question;
+
+#[total]
+fn alike_pair(hay: &[u32], a0: usize, ndl: &[u32], b0: usize, longest: usize) -> usize
+    requires { (a0 < length hay.now) × (b0 < length ndl.now) }
+    ensures { result ≡ specs.alike_pair hay.now a0 ndl.now b0 longest }
+{
+    let mut a = a0;
+    let mut b = b0;
+    let mut left = longest;
+    let mut same: usize = 0;
+    while left > 0 {
+        if hay[a] != ndl[b] { return same; }
+        same += 1;
+        if a == 0 || b == 0 { return same; }
+        a -= 1;
+        b -= 1;
+        left -= 1;
+    }
+    same
+}
+
+#[total]
+fn find_in(hay: &[u32], ndl: &[u32], longest: usize, window: usize) -> (usize, usize)
+    ensures { result ≡ specs.find_in hay.now ndl.now longest window }
+{
+    if hay.len() < 2 || ndl.is_empty() { return (0, 0); }
+    let hlast = hay.len() - 1;
+    let nlast = ndl.len() - 1;
+    let mut left = if window < hlast { window } else { hlast };
+    let mut end = hlast;
+    let mut best: usize = 0;
+    let mut pos: usize = hlast;
+    while left > 0 {
+        if longest <= best { return (best, pos); }
+        let after = end;
+        end -= 1;
+        left -= 1;
+        let same = alike_pair(hay, end, ndl, nlast, longest);
+        if best < same {
+            best = same;
+            pos = after;
+        }
+    }
+    (best, pos)
+}
+
+#[total]
+fn find_alt(hay: &[u32], ndl: &[u32], longest: usize, window: usize, forbid: u32) -> (usize, usize)
+    ensures { result ≡ specs.find_alt hay.now ndl.now longest window forbid }
+{
+    if hay.len() < 2 || ndl.is_empty() { return (0, 0); }
+    let hlast = hay.len() - 1;
+    let nlast = ndl.len() - 1;
+    let mut left = if window < hlast { window } else { hlast };
+    let mut end = hlast;
+    let mut best: usize = 0;
+    let mut pos: usize = hlast;
+    while left > 0 {
+        if longest <= best { return (best, pos); }
+        let after = end;
+        end -= 1;
+        left -= 1;
+        if hay[after] != forbid {
+            let same = alike_pair(hay, end, ndl, nlast, longest);
+            if best < same {
+                best = same;
+                pos = after;
+            }
+        }
+    }
+    (best, pos)
+}
+
+#[total]
+fn copy_span(xs: &[u32], start: usize, count: usize) -> Vec<u32>
+    ensures { result ≡ specs.copy_span xs.now start count }
+{
+    let mut out = Vec::new();
+    let mut pos = start;
+    let mut left = count;
+    while left > 0 && pos < xs.len() {
+        out.push(xs[pos]);
+        pos += 1;
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn copy_lz(text: &[u32], start: usize, count: usize) -> Vec<u32>
+    ensures { result ≡ specs.copy_lz text.now start count }
+{
+    let mut out = Vec::new();
+    let n = text.len();
+    let mut pos = start;
+    let mut left = count;
+    while left > 0 {
+        if pos < n {
+            out.push(text[pos]);
+        } else {
+            let off = pos - n;
+            if off < out.len() {
+                out.push(out[off]);
+            } else {
+                return out;
+            }
+        }
+        pos += 1;
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn tail_copy(xs: &[u32], cap: usize) -> Vec<u32>
+    ensures { result ≡ specs.tail_copy xs.now cap }
+{
+    if xs.len() <= cap {
+        copy_span(xs, 0, xs.len())
+    } else {
+        copy_span(xs, xs.len() - cap, cap)
+    }
+}
+
+#[total]
+fn find_owner(docs: &[(u64, Vec<u32>)], owner: u64) -> usize
+    ensures { result ≡ specs.find_owner docs.now owner 0 }
+{
+    let n = docs.len();
+    let mut i: usize = 0;
+    while i < n {
+        if docs[i].0 == owner { return i; }
+        i += 1;
+    }
+    n
+}
+
+#[total]
+fn upsert_one(mut docs: Vec<(u64, Vec<u32>)>, owner: u64, text: &[u32], max_docs: usize, window: usize) -> Vec<(u64, Vec<u32>)>
+    ensures { result ≡ specs.upsert_one docs owner text.now max_docs window }
+{
+    if max_docs == 0 || text.is_empty() { return docs; }
+    let idx = find_owner(&docs, owner);
+    if idx < docs.len() {
+        let _ = docs.remove(idx);
+    } else if docs.len() >= max_docs {
+        let _ = docs.remove(0);
+    }
+    docs.push((owner, tail_copy(text, window)));
+    docs
+}
+
+#[total]
+fn ingest_waiting(docs: Vec<(u64, Vec<u32>)>, waiting: &[Question], max_docs: usize, window: usize) -> Vec<(u64, Vec<u32>)>
+    ensures { result ≡ specs.ingest_waiting docs waiting.now max_docs window }
+{
+    let mut buf = docs;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        buf = upsert_one(buf, rest[0].owner, &rest[0].text, max_docs, window);
+        rest = &rest[1..];
+    }
+    buf
+}
+
+#[total]
+fn scan_waiting_pri(waiting: &[Question], owner: u64, ndl: &[u32], longest: usize, window: usize, bl0: usize) -> (usize, usize, usize)
+    ensures { result ≡ specs.scan_waiting_pri waiting.now owner ndl.now longest window 0 bl0 (length waiting.now) 0 }
+{
+    let n = waiting.len();
+    let mut bl = bl0;
+    let mut bs = n;
+    let mut bp: usize = 0;
+    let mut i: usize = 0;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if longest <= bl { return (bl, bs, bp); }
+        if rest[0].owner != owner {
+            let (same, pos) = find_in(&rest[0].text, ndl, longest, window);
+            if bl < same {
+                bl = same;
+                bs = i;
+                bp = pos;
+            }
+        }
+        rest = &rest[1..];
+        i += 1;
+    }
+    (bl, bs, bp)
+}
+
+#[total]
+fn scan_docs_pri(docs: &[(u64, Vec<u32>)], owner: u64, ndl: &[u32], longest: usize, window: usize, bl0: usize) -> (usize, usize, usize)
+    ensures { result ≡ specs.scan_docs_pri docs.now owner ndl.now longest window 0 bl0 (length docs.now) 0 }
+{
+    let m = docs.len();
+    let mut bl = bl0;
+    let mut bs = m;
+    let mut bp: usize = 0;
+    let mut i: usize = 0;
+    let mut rest = docs;
+    while !rest.is_empty() {
+        if longest <= bl { return (bl, bs, bp); }
+        if rest[0].0 != owner {
+            let (same, pos) = find_in(&rest[0].1, ndl, longest, window);
+            if bl < same {
+                bl = same;
+                bs = i;
+                bp = pos;
+            }
+        }
+        rest = &rest[1..];
+        i += 1;
+    }
+    (bl, bs, bp)
+}
+
+#[total]
+fn scan_waiting_alt(waiting: &[Question], owner: u64, ndl: &[u32], longest: usize, window: usize, forbid: u32, bl0: usize) -> (usize, usize, usize)
+    ensures { result ≡ specs.scan_waiting_alt waiting.now owner ndl.now longest window forbid 0 bl0 (length waiting.now) 0 }
+{
+    let n = waiting.len();
+    let mut bl = bl0;
+    let mut bs = n;
+    let mut bp: usize = 0;
+    let mut i: usize = 0;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if longest <= bl { return (bl, bs, bp); }
+        if rest[0].owner != owner {
+            let (same, pos) = find_alt(&rest[0].text, ndl, longest, window, forbid);
+            if bl < same {
+                bl = same;
+                bs = i;
+                bp = pos;
+            }
+        }
+        rest = &rest[1..];
+        i += 1;
+    }
+    (bl, bs, bp)
+}
+
+#[total]
+fn scan_docs_alt(docs: &[(u64, Vec<u32>)], owner: u64, ndl: &[u32], longest: usize, window: usize, forbid: u32, bl0: usize) -> (usize, usize, usize)
+    ensures { result ≡ specs.scan_docs_alt docs.now owner ndl.now longest window forbid 0 bl0 (length docs.now) 0 }
+{
+    let m = docs.len();
+    let mut bl = bl0;
+    let mut bs = m;
+    let mut bp: usize = 0;
+    let mut i: usize = 0;
+    let mut rest = docs;
+    while !rest.is_empty() {
+        if longest <= bl { return (bl, bs, bp); }
+        if rest[0].0 != owner {
+            let (same, pos) = find_alt(&rest[0].1, ndl, longest, window, forbid);
+            if bl < same {
+                bl = same;
+                bs = i;
+                bp = pos;
+            }
+        }
+        rest = &rest[1..];
+        i += 1;
+    }
+    (bl, bs, bp)
+}
+
+#[total]
+fn cross_bar(self_len: usize, min_order: usize, self_bias: usize) -> usize
+    ensures { result ≡ specs.cross_bar self_len min_order self_bias }
+{
+    if min_order <= self_len {
+        let a = if self_len < 64 { self_len } else { 64 };
+        let b = if self_bias < 16 { self_bias } else { 16 };
+        a + b
+    } else {
+        self_len
+    }
+}
+
+#[total]
+fn take_len(best_len: usize, stretch: usize, most: usize) -> usize
+    ensures { result ≡ specs.take_len best_len stretch most }
+{
+    let b = if best_len < 64 { best_len } else { 64 };
+    let s = if stretch < 16 { stretch } else { 16 };
+    let scaled = b * s;
+    if scaled < most { scaled } else { most }
+}
+
+#[total]
+fn token_at(xs: &[u32], pos: usize) -> (bool, u32)
+    ensures { result ≡ specs.token_at xs.now pos }
+{
+    if pos < xs.len() { (true, xs[pos]) } else { (false, 0) }
+}
+
+#[total]
+fn primary_tok(docs: &[(u64, Vec<u32>)], waiting: &[Question], min_order: usize, max_order: usize, self_bias: usize, window: usize, owner: u64, text: &[u32]) -> (bool, u32)
+    ensures { result ≡ specs.primary_tok docs.now waiting.now min_order max_order self_bias window owner text.now }
+{
+    let (self_len, self_pos) = find_in(text, text, max_order, window);
+    let bar = cross_bar(self_len, min_order, self_bias);
+    let (wl, ws, wp) = scan_waiting_pri(waiting, owner, text, max_order, window, bar);
+    if wl < max_order {
+        let (dl, ds, dp) = scan_docs_pri(docs, owner, text, max_order, window, wl);
+        if ds < docs.len() {
+            if min_order <= dl {
+                return token_at(&docs[ds].1, dp);
+            } else {
+                return (false, 0);
+            }
+        }
+    }
+    if ws < waiting.len() {
+        if min_order <= wl { token_at(&waiting[ws].text, wp) } else { (false, 0) }
+    } else if min_order <= self_len {
+        token_at(text, self_pos)
+    } else {
+        (false, 0)
+    }
+}
+
+#[total]
+fn guess_one_alt(docs: &[(u64, Vec<u32>)], waiting: &[Question], min_order: usize, max_order: usize, stretch: usize, self_bias: usize, window: usize, owner: u64, text: &[u32], most: usize) -> Vec<u32>
+    ensures { result ≡ specs.guess_one_alt docs.now waiting.now min_order max_order stretch self_bias window owner text.now most }
+{
+    if most == 0 || text.is_empty() { return Vec::new(); }
+    let (has_pri, forbid) = primary_tok(docs, waiting, min_order, max_order, self_bias, window, owner, text);
+    if !has_pri { return Vec::new(); }
+    let (self_len, self_pos) = find_alt(text, text, max_order, window, forbid);
+    let bar = cross_bar(self_len, min_order, self_bias);
+    let (wl, ws, wp) = scan_waiting_alt(waiting, owner, text, max_order, window, forbid, bar);
+    if wl < max_order {
+        let (dl, ds, dp) = scan_docs_alt(docs, owner, text, max_order, window, forbid, wl);
+        if ds < docs.len() {
+            if min_order <= dl {
+                return copy_span(&docs[ds].1, dp, take_len(dl, stretch, most));
+            } else {
+                return Vec::new();
+            }
+        }
+    }
+    if ws < waiting.len() {
+        if min_order <= wl {
+            copy_span(&waiting[ws].text, wp, take_len(wl, stretch, most))
+        } else {
+            Vec::new()
+        }
+    } else if min_order <= self_len {
+        copy_lz(text, self_pos, take_len(self_len, stretch, most))
+    } else {
+        Vec::new()
+    }
+}
+
+#[derive(Drop)]
+struct BiasedAltMatch {
+    min_order: usize,
+    max_order: usize,
+    stretch: usize,
+    self_bias: usize,
+    max_docs: usize,
+    window: usize,
+    docs: Vec<(u64, Vec<u32>)>,
+}
+
+impl<level l> Guesser<l> for BiasedAltMatch
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.guesser_at (specs.biased_alt_match it.min_order it.max_order it.stretch it.self_bias it.max_docs it.window) it.docs };
+
+    #[total]
+    fn guess(&mut self, _slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let mut out = Vec::new();
+        let mut rest = waiting;
+        let mut caps = most;
+        while !rest.is_empty() && !caps.is_empty() {
+            out.push(guess_one_alt(&self.docs, waiting, self.min_order, self.max_order, self.stretch, self.self_bias, self.window, rest[0].owner, &rest[0].text, caps[0]));
+            rest = &rest[1..];
+            caps = &caps[1..];
+        }
+        let old = std::mem::take(&mut self.docs);
+        self.docs = ingest_waiting(old, waiting, self.max_docs, self.window);
+        out
+    }
+}
+
+#[total]
+pub fn biased_alt_match_open<level l>(min_order: u64, max_order: u64, stretch: u64, self_bias: u64, max_docs: u64, window: u64) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MinOrder min_order × specs.MaxOrder max_order × specs.Stretch stretch × specs.SelfBias self_bias × specs.MaxDocs max_docs × specs.Window window }
+    ensures { result-Guesser.meaning result ≡ specs.biased_alt_match min_order max_order stretch self_bias max_docs window }
+{
+    BiasedAltMatch {
+        min_order: min_order as usize,
+        max_order: max_order as usize,
+        stretch: stretch as usize,
+        self_bias: self_bias as usize,
+        max_docs: max_docs as usize,
+        window: window as usize,
+        docs: Vec::new(),
+    }
+}

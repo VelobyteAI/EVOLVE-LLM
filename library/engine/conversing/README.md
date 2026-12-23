@@ -1,6 +1,6 @@
 # Chat with settings
 
-A [`Side`](../rules) for chat: what a client of this server is promised. `Always_converses dialect book menu veils ground engine` says that an engine keeps it, for every model and every offer of the ports. If a port has `later`, the model must answer below the vocabulary ([`Answers_within`](../contract/README.md#naming-an-answer-still-to-come)). No program meets it yet.
+A [`Side`](../rules) for chat: what a client of this server is promised. `Always_converses dialect book menu veils ground engine` says that an engine keeps it, for every model and every offer of the ports. If a port has `later`, the model must answer below the vocabulary ([`Answers_within`](../contract/README.md#naming-an-answer-still-to-come)). [`hosting`](../hosting) has a front for it, and [`framework/first/conversing`](../../../framework/first/README.md#an-engine-for-chat-behind-veils) asks for an engine.
 
 ## Settings
 
