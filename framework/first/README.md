@@ -56,7 +56,7 @@ A prompt that is too long for the model still gets the bare error of today's fro
 * Without `max_tokens`, a reply is only as long as fits into the context.
 * If a port has `later`, the promise holds for a model that answers within the vocabulary. The worker doesn't check that.
 
-Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. The problem names a veil that changes nothing. It has not served a model yet.
+Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. HTTP is the only veil. So the approved promise, [`Always_direct`](../../library/engine/conversing/specs/Direct.antt), [follows](../../library/engine/hosting/specs/Keeping.antt). It has not served a model yet.
 
 ## When the worker stops
 

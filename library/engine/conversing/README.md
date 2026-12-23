@@ -1,6 +1,6 @@
 # Chat with settings
 
-A [`Side`](../rules) for chat: what a client of this server is promised. `Always_converses dialect book menu veils ground engine` says that an engine keeps it, for every model and every offer of the ports. If a port has `later`, the model must answer below the vocabulary ([`Answers_within`](../contract/README.md#naming-an-answer-still-to-come)). [`hosting`](../hosting) has a front for it, and [`framework/first/conversing`](../../../framework/first/README.md#an-engine-for-chat-behind-veils) asks for an engine.
+A [`Side`](../rules) for chat: what a client of this server is promised. `Always_converses dialect reader veils ground engine` says that an engine keeps it, for every model and every offer of the ports. If a port has `later`, the model must answer below the vocabulary ([`Answers_within`](../contract/README.md#naming-an-answer-still-to-come)). [`hosting`](../hosting) has a front for it, and [`framework/first/conversing`](../../../framework/first/README.md#an-engine-for-chat-behind-veils) asks for an engine.
 
 ## Settings
 
@@ -28,7 +28,7 @@ The bytes are the JSON value as the client wrote it. Nobody between the client a
 
 ## Veils
 
-A reply is told as plain text first. [Veils](../playing#a-play-around-a-play) may change that text, for example to hide reasoning or to end it early, and the last one writes HTTP. `veils` in the promise are those between the two. Whoever chooses the engine chooses them, so the promise names what was chosen. If they change nothing, an engine also keeps [`Always_direct`](specs/Direct.antt), which has no veils in it: [`keeps_direct`](../hosting/specs/Keeping.antt) proves that.
+A reply is told as plain text first. [Veils](../playing#a-play-around-a-play) may change that text, for example to hide reasoning or to end it early, and the last one writes HTTP. `veils` in the promise are all of them, stacked. Whoever chooses the engine chooses them, so the promise names what was chosen. If the reader is today's and HTTP the only veil, an engine also keeps [`Always_direct`](specs/Direct.antt), which has no veils in it: [`keeps_direct`](../hosting/specs/Keeping.antt) proves that.
 
 ### What a veil sees
 
@@ -48,10 +48,26 @@ The HTTP veil is right for any bytes, whatever the veils before it do. It drops 
 
 ## The reader
 
+What a request means is an argument of the promise, too. A [`Reader`](specs/Readers.antt) has two functions of the client's number and what it has sent so far:
+
+* `hear` says whether to wait, to answer at once or to ask the model, and with which settings, prompt, budget and stop text. The promise is about this.
+* `notes` gives words for the back, such as hints on what to keep. The front passes them on, and **the promise says nothing about them**.
+
+[`Reads dialect longest reader`](specs/Readers.antt) is all that a front needs of one:
+
+* While nothing has been sent, it waits.
+* Whether a request is complete doesn't depend on the client's number.
+* What it asks the model fits the context and the vocabulary, and the settings are at most `longest` words.
+* The notes are at most `longest` words.
+
+A program for a reader implements the trait [`Reader`](src/reading.rt):
+
 ```
-pub fn heard<P: Prompting>(dialect: &Dialect, book: &Book, menu: &Menu, how: &mut P, id: u64, raw: &[u8]) -> Meant
+fn read(&mut self, id: u64, raw: &[u8]) -> Meant
 ```
 
-It reads what a client has sent so far, and `Means` says that it does so exactly as the promise does. `Waits` carries the number of bytes before which asking again is useless. `Wants` has the settings as words, the prompt as tokens, the budget, the stop text and whether the client wants a stream.
+`Means` says that it does what the reader says. `Waits` carries the number of bytes before which asking again is useless.
 
-`how` turns the messages into tokens. Any [`Prompting`](../talk/src/prompting.rt) will do, so a memory of earlier prompts can be put there.
+Today's reader is `chat_reader dialect book menu`, described above. It gives no notes. `chat_reader_open` is its program, and `chat_reader_with` takes any [`Prompting`](../talk/src/prompting.rt) as well, such as a memory of earlier prompts. That one also has to name a type `Kept` ([`Remembering`](src/reading.rt)), any at all.
+
+A reader with a prompt of its own can use [`sized`](src/hearing.rt). It takes the prompt as tokens, and settles the budget and the error for a prompt that doesn't fit.
