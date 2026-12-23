@@ -10,7 +10,7 @@ A long prompt goes in pieces, one in each call, so that the replies already runn
 
 * **Replies that repeat much of their prompt or of themselves**, such as edits, mixed with replies to fresh texts. Each question goes the way that suits it.
 * **Long prompts beside running replies.** `overlapped` sends a prompt whole, and the replies stand still while it is computed.
-* **Only short, fresh texts:** take `overlapped`. Without guesses, with `reach` at `0` and with a rule that always starts the next call, both do exactly the same, as is proved, and `overlapped` doesn't ask a guesser.
+* **Only short, fresh texts:** without guesses, with `reach` at `0` and with a rule that always starts the next call, it works like `overlapped`. One thing is different: `overlapped` takes any free sequence for a new question, also one whose question isn't finished. `running_ahead` [leaves it to its question](#who-keeps-a-sequence).
 * **Questions that begin like a reply that is still running**, for example with the same instructions. With `reach` above `0` they take over what is already computed. `overlapped` can only do that with a sequence at rest.
 * **A callable that doesn't take names for tokens to come** (`later`): take [`cut_guessing`](../cut_guessing). `running_ahead` would send one call at a time there.
 
@@ -26,6 +26,17 @@ The engine doesn't weigh this itself. The guesser and the count do:
 
 **A second chance.** `worthwhile` lets all questions guess once more after a while, for one ask of the guesser. Here that try is lost for a question that goes ahead. It is asked for a guess while its last answer is still out and sits out one call for it. By the time the answer is there, the rule says no again. So take [`second_chance`](../second_chance) with `tries` at `2` instead: it is the same rule with a longer try, and the guess goes out at the second ask. For questions that never repeat themselves, a try then costs two calls instead of one, which is little with `often` at `64`. The second try of `earning` is lost in the same way, and with `often` at `1` nobody would ever go ahead.
 
+## Who keeps a sequence
+
+A question that waited for the check of its guess isn't in any call for a moment, and its sequence is free. So is that of a long prompt between two pieces. A new question could take it. Then the first one would have to be computed again from its beginning, and every shorter question could pass it meanwhile. So the engine settles first who keeps a sequence, and the adviser orders the others:
+
+* **A waiting question keeps a free sequence if all that is stored there is the beginning of its text.** The engine goes by the text alone. So a new question that goes on from a finished one, such as the next turn of a chat, keeps that sequence too. Each question keeps one at most, the one that holds the most of its text. An empty sequence belongs to nobody.
+* **Who keeps one always goes,** as far as the rules for pieces give it tokens. The adviser has no last word about it. So the next turn of a chat goes ahead of older new questions if it keeps the finished reply's sequence, though not of the oldest one.
+* **A new question** gets the sequence that the adviser names, if it is free and nobody keeps it, and otherwise the first such one.
+* **If there is none,** the oldest question makes the next call wait until the one that is out has landed. That is one call at most, however many questions keep a sequence, and then it gets one. If then every free sequence is kept by somebody, one of them has to give it up. That is the last in line whose sequence lacks more than one token of its text: a next turn that hasn't run yet, or a half-read prompt. Only if all of them are replies in the middle of writing, the last of those gives way.
+
+A question can still lose its sequence after a failure, because then nobody knows what is stored there.
+
 ## One group or two
 
 A question that guesses waits for the call that is out. The others don't. So the questions can fall into two groups whose calls take turns, each of them half empty, and that may take longer than one full call.
@@ -39,7 +50,7 @@ A call that is held back starts as soon as the other has landed, and then the gr
 Two rules say how large a piece may be. Both count the tokens that still have to be computed, without those that some sequence already holds.
 
 * **`first`** is asked about the oldest waiting question alone, for example [`fixed_chunk`](../fixed_chunk) at `256`. If the prompt is longer than that, only a piece goes. With `0` the oldest goes whole.
-* **`feed`** is asked about everything that could go in the call, for example [`shared_budget`](../shared_budget) at `512`. It cuts the other new questions. One that gets nothing waits for a later call.
+* **`feed`** is asked about everything that could go in the call, for example [`shared_budget`](../shared_budget) at `512`. It cuts the other new questions. One that gets nothing waits for a later call. A reply that needs only its last token computed goes even then, so `feed` can't stop it.
 
 A question that goes ahead always goes. `feed` can't hold it back or cut it.
 
