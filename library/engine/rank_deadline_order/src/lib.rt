@@ -1,0 +1,104 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use question_notes::rank_of;
+use waiting::{Order, Waiting};
+
+#[derive(Drop)]
+struct RankDeadlineOrder {
+    usual: u64,
+    slack_warn: u64,
+    out_weight: u64,
+    reserved: u64,
+    ghost small: { (usual ≤ 4294967295) × (1 ≤ slack_warn) × (slack_warn ≤ 3600) × (out_weight ≤ 16) × (reserved ≤ 4294967295) },
+}
+
+#[total]
+fn clip_r(n: u64) -> u64
+    ensures { result ≡ specs.clip_r n }
+    ensures bound { result ≤ 4294967295 }
+{
+    if n <= 4294967295 { n } else { 4294967295 }
+}
+
+#[total]
+fn clip_w(n: u64) -> u64
+    ensures { result ≡ specs.clip_w n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn tier_of(usual: u64, slack_warn: u64, w: &Waiting) -> u64
+    requires { (1 ≤ slack_warn) × (slack_warn ≤ 3600) }
+    ensures { result ≡ specs.tier_of usual slack_warn w.now }
+{
+    let base = clip_r(rank_of(usual, &w.notes));
+    let waited = clip_r(w.waited);
+    let crit = slack_warn * 2;
+    let boost = if crit <= waited {
+        2000
+    } else if slack_warn <= waited {
+        500
+    } else {
+        0
+    };
+    base + boost
+}
+
+#[total]
+fn work_of(out_weight: u64, w: &Waiting) -> u64
+    requires { out_weight ≤ 16 }
+    ensures { result ≡ specs.work_of out_weight w.now }
+{
+    clip_w(w.length) + out_weight * clip_w(w.allowance)
+}
+
+#[total]
+fn first_of(usual: u64, slack_warn: u64, out_weight: u64, reserved: u64, free: u64, waiting: &[Waiting]) -> Option<u64>
+    requires { (usual ≤ 4294967295) × (1 ≤ slack_warn) × (slack_warn ≤ 3600) × (out_weight ≤ 16) × (reserved ≤ 4294967295) }
+    ensures { result ≡ specs.first_of usual slack_warn out_weight reserved free waiting.now }
+{
+    if waiting.is_empty() { return None; }
+    let mut best_tier = tier_of(usual, slack_warn, &waiting[0]);
+    let mut best_work = work_of(out_weight, &waiting[0]);
+    let mut at = 0;
+    let mut here = 1;
+    let mut rest = &waiting[1..];
+    while !rest.is_empty() {
+        let tier = tier_of(usual, slack_warn, &rest[0]);
+        let work = work_of(out_weight, &rest[0]);
+        if best_tier < tier || (tier == best_tier && work < best_work) {
+            best_tier = tier;
+            best_work = work;
+            at = here;
+        }
+        here += 1;
+        rest = &rest[1..];
+    }
+    if usual < best_tier || reserved < free { Some(at) } else { None }
+}
+
+impl<level l> Order<l> for RankDeadlineOrder
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.rank_deadline_order it.usual it.slack_warn it.out_weight it.reserved };
+
+    #[total]
+    fn next(&mut self, waiting: &[Waiting], free: u64) -> Option<u64> {
+        first_of(self.usual, self.slack_warn, self.out_weight, self.reserved, free, waiting)
+    }
+}
+
+#[total]
+pub fn rank_deadline_order_open<level l>(u: u64, sw: u64, ow: u64, rv: u64) -> impl Order<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usual u × specs.SlackWarn sw × specs.OutWeight ow × specs.Reserved rv }
+    ensures { result-Order.meaning result ≡ specs.rank_deadline_order u sw ow rv }
+{
+    RankDeadlineOrder { usual: u, slack_warn: sw, out_weight: ow, reserved: rv }
+}

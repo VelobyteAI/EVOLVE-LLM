@@ -1,0 +1,80 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use scoring::{Asked, Rate, Score, fresh, one_by_one};
+
+#[total]
+fn cap_m(n: usize) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn cap_w(n: usize) -> u64
+    ensures { result ≡ specs.cap_w n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn owed_of(seen: &Asked) -> u64
+    ensures { result ≡ specs.owed_of seen.now }
+    ensures small { result ≤ 1048576 }
+{
+    let a = cap_m(seen.allowance);
+    let g = cap_m(seen.given);
+    if g < a { a - g } else { 0 }
+}
+
+#[total]
+fn rate_one(wb: u64, cb: u64, ow: u64, bf: u64, seen: &Asked) -> u64
+    requires { (wb ≤ 1024) × (cb ≤ 16) × (ow ≤ 8) × (1 ≤ bf) × (bf ≤ 4096) }
+    ensures { result ≡ specs.rate_one wb cb ow bf seen.now }
+{
+    let fr = fresh(seen);
+    if seen.given > 0 {
+        return if fr <= 1 { 0 } else { 1 };
+    }
+    let service = cap_m(fr) + owed_of(seen) * ow;
+    let wait_term = cap_w(seen.waited) * wb;
+    let cache_term = cap_m(seen.cached) * cb;
+    let denom = service + wait_term + cache_term + bf;
+    2 + (service * 1048576) / denom
+}
+
+#[derive(Drop)]
+struct WritersHrrnOrder {
+    wait_boost: u64,
+    cache_boost: u64,
+    out_weight: u64,
+    base_floor: u64,
+    ghost small: { specs.WaitBoost wait_boost × specs.CacheBoost cache_boost × specs.OutWeight out_weight × specs.BaseFloor base_floor },
+}
+
+impl Rate<Asked> for WritersHrrnOrder {
+    ghost meaning = { λ it seen. specs.rate_one it.wait_boost it.cache_boost it.out_weight it.base_floor seen };
+
+    #[total]
+    fn rate(&self, seen: &Asked) -> u64 {
+        rate_one(self.wait_boost, self.cache_boost, self.out_weight, self.base_floor, seen)
+    }
+}
+
+#[total]
+pub fn writers_hrrn_order_open<level l>(wb: u64, cb: u64, ow: u64, bf: u64) -> impl Score<l, Asked> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.WaitBoost wb × specs.CacheBoost cb × specs.OutWeight ow × specs.BaseFloor bf }
+    ensures { result-Score.meaning result ≡ specs.writers_hrrn_order wb cb ow bf }
+{
+    one_by_one(WritersHrrnOrder {
+        wait_boost: wb,
+        cache_boost: cb,
+        out_weight: ow,
+        base_floor: bf,
+    })
+}

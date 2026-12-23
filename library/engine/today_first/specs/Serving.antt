@@ -1,0 +1,129 @@
+from Rattle.conversing.specs.Hearing use opened
+from Rattle.conversing.specs.Hearing.Heard use wants
+from Rattle.conversing.specs.Wishes use declares, given, others
+from Rattle.conversing.types use Menu, Setting
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Open use pending
+from Rattle.json.specs.Values use StringToken
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Chat use Request
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use any, nothing
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book
+from Rattle.response.specs.Render use json
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub stop_name : Bytes
+stop_name = bytes "\"stop\""
+
+abbrev pub showing_name : Bytes
+showing_name = bytes "\"include_reasoning\""
+
+abbrev pub template_name : Bytes
+template_name = bytes "\"chat_template_kwargs\""
+
+abbrev pub tools_name : Bytes
+tools_name = bytes "\"tools\""
+
+abbrev pub Stop_text : Bytes → Bytes → Type 0
+Stop_text written text = StringToken written [] (some text) × (0 < length text) × (length text ≤ 64)
+
+abbrev pub Stop_list : List Piece → List Bytes → Type 0
+Stop_list [] [] = Unit {0}
+Stop_list [] (_ ∷ _) = ⊥
+Stop_list (_ ∷ _) [] = ⊥
+Stop_list (p ∷ ps) (text ∷ texts) = Stop_text p.value text × Stop_list ps texts
+
+abbrev pub Stops : List Bytes → List Bytes → Type 0
+Stops [] stops = stops ≡ []
+Stops (v ∷ []) stops =
+    (((v ≡ bytes "null") ⊎ (v ≡ bytes "\"\"")) × (stops ≡ [])) ⊎
+    (((text : Bytes) × Stop_text v text × (stops ≡ text ∷ [])) ⊎
+     ((all : List Piece) × (pieces false v ≡ some all) × (length all ≤ 32) × Stop_list all stops))
+Stops (_ ∷ (_ ∷ _)) stops = ⊥
+
+abbrev pub Showing : List Bytes → Bool → Type 0
+Showing [] shown = shown ≡ true
+Showing (v ∷ []) shown = (((v ≡ bytes "null") ⊎ (v ≡ bytes "true")) × (shown ≡ true)) ⊎ ((v ≡ bytes "false") × (shown ≡ false))
+Showing (_ ∷ (_ ∷ _)) shown = ⊥
+
+abbrev pub No_thinking : Bytes → Type 0
+No_thinking v = (pieces true v ≡ some []) ⊎ ((p : Piece) × (pieces true v ≡ some (p ∷ [])) × (p.name ≡ bytes "\"enable_thinking\"") × (p.value ≡ bytes "false"))
+
+abbrev pub Template : List Bytes → Type 0
+Template [] = Unit {0}
+Template (v ∷ []) = (v ≡ bytes "null") ⊎ No_thinking v
+Template (_ ∷ (_ ∷ _)) = ⊥
+
+abbrev pub Several_stops : List Bytes → Type 0
+Several_stops given_stops = (v : Bytes) × (all : List Piece) × (given_stops ≡ v ∷ []) × (pieces false v ≡ some all) × (2 ≤ length all)
+
+abbrev pub Long_stop : List Bytes → Type 0
+Long_stop given_stops = (v written : Bytes) × (given_stops ≡ v ∷ []) × ((written ≡ v) ⊎ ((p : Piece) × (pieces false v ≡ some (p ∷ [])) × (written ≡ p.value))) × (66 < length written)
+
+abbrev pub Spaced_list : List Bytes → Type 0
+Spaced_list given_stops = (v : Bytes) × (given_stops ≡ v ∷ []) × (pieces false v ≡ some []) × (nothing v ≡ false)
+
+abbrev pub Showing_asked : List Bytes → Type 0
+Showing_asked given_showing = given_showing ≡ bytes "true" ∷ []
+
+abbrev pub No_thinking_asked : List Bytes → Type 0
+No_thinking_asked given_template = (v : Bytes) × (given_template ≡ v ∷ []) × No_thinking v × (nothing v ≡ false)
+
+abbrev pub One_of_five : List Bytes → List Bytes → List Bytes → Type 0
+One_of_five stop showing template = Several_stops stop ⊎ (Long_stop stop ⊎ (Spaced_list stop ⊎ (Showing_asked showing ⊎ No_thinking_asked template)))
+
+abbrev pub without : List Setting → List Piece → List Piece
+without settings [] = []
+without settings (p ∷ ps) = cond (any p.name (stop_name ∷ showing_name ∷ template_name ∷ []) && not (declares settings p.name)) (without settings ps) (p ∷ without settings ps)
+
+abbrev pub explained : Bytes → Bytes → Bytes
+explained name why = json (bytes "HTTP/1.1 400 Bad Request\r\n")
+    ((((bytes "{\"error\":{\"message\":\"" ++ why) ++ bytes "\",\"type\":\"invalid_request_error\",\"param\":") ++ name) ++ bytes ",\"code\":\"unsupported_value\"}}")
+
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) where
+  pub record Body (raw : Bytes) (all : List Piece) : Type 0 where
+    pub no_page : starts_with eqb raw (bytes "GET ") ≡ false
+    pub complete : pending book.request raw ≡ false
+    pub body : Bytes
+    pub framed : frame book.request raw ≡ some body
+    pub split : pieces true body ≡ some all
+
+  abbrev pub values : Bytes → List Piece → List Bytes
+  values name all = given name (others menu.settings all)
+
+  pub record Newly_served (client : ℕ) (raw settings : Bytes) (q : Request) (stops : List Bytes) (shown : Bool) : Type 0 where
+    pub all : List Piece
+    pub sent : Body raw all
+    pub rest_as_today : opened dialect book menu client (some (without menu.settings all)) ≡ wants settings q
+    pub no_stop_left : q.stop ≡ []
+    pub stops_are : Stops (values stop_name all) stops
+    pub showing_is : Showing (values showing_name all) shown
+    pub template_is : Template (values template_name all)
+    pub kind : One_of_five (values stop_name all) (values showing_name all) (values template_name all)
+
+  abbrev pub Unserved : Bytes → List Piece → Type 0
+  Unserved name all =
+      ((name ≡ stop_name) × ((stops : List Bytes) → Stops (values stop_name all) stops → ⊥)) ⊎
+      (((name ≡ showing_name) × ((shown : Bool) → Showing (values showing_name all) shown → ⊥)) ⊎
+      (((name ≡ template_name) × (Template (values template_name all) → ⊥)) ⊎
+      ((name ≡ tools_name) × ((v : Bytes) × (before after : List Bytes) × (values tools_name all ≡ before ++ (v ∷ after)) × (nothing v ≡ false)))))
+
+  pub record Says_why (raw wire : Bytes) : Type 0 where
+    pub all : List Piece
+    pub sent : Body raw all
+    pub name : Bytes
+    pub unserved : Unserved name all
+    pub why : Bytes
+    pub readable : (text : Bytes) × StringToken (34 ∷ (why ++ (34 ∷ []))) [] (some text)
+    pub is : wire ≡ explained name why

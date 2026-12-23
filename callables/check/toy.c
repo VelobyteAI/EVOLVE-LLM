@@ -39,6 +39,11 @@ uint32_t callable_open(const uint8_t *config, size_t bytes, const uint32_t *limi
 uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words, uint32_t *next, size_t next_words) {
     const uint32_t *start = next;
     ++calls;
+    if (is("sum")) {
+        next[0] = 0;
+        for (size_t i = 0; i < batch_words; ++i) next[0] = next[0] * 31 + batch[i];
+        return 0;
+    }
     memcpy(before, held, sizeof held);
     memcpy(old, sizes, sizeof sizes);
     if (is("status") && calls % 7 == 0) return 1;
