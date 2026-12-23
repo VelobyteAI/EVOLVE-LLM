@@ -1,0 +1,192 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordinary::Piece;
+
+#[derive(Drop)]
+pub struct Share {
+    pub stream: Option<bool>,
+    pub limit: Option<Vec<u8>>,
+    pub reasoning: Option<bool>,
+}
+
+pub trait Part<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Part };
+
+    fn takes(&self, name: &[u8]) -> bool
+        ensures { result ≡ specs.any name.now (meaning self.now).names };
+
+    fn reads(&mut self, pieces: &[Piece]) -> Result<Share, Vec<u8>>
+        ensures { result ≡ specs.asks (meaning self.old) pieces.now }
+        ensures steady { meaning self.new ≡ meaning self.old };
+}
+
+#[total]
+fn slot<T>(one: Option<T>, other: Option<T>) -> Option<T>
+    ensures { result ≡ specs.slot one other }
+{
+    match one {
+        Some(found) => Some(found),
+        None => other,
+    }
+}
+
+#[derive(Drop)]
+struct Both<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<level l, A: Part<l>, B: Part<l>> Part<l> for Both<A, B>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.both (A-Part.meaning it.first) (B-Part.meaning it.second) };
+
+    #[total]
+    fn takes(&self, name: &[u8]) -> bool {
+        self.first.takes(name) || self.second.takes(name)
+    }
+
+    #[total]
+    fn reads(&mut self, pieces: &[Piece]) -> Result<Share, Vec<u8>> {
+        let one = match self.first.reads(pieces) {
+            Ok(one) => one,
+            Err(wire) => return Err(wire),
+        };
+        match self.second.reads(pieces) {
+            Ok(other) => Ok(Share {
+                stream: slot(one.stream, other.stream),
+                limit: slot(one.limit, other.limit),
+                reasoning: slot(one.reasoning, other.reasoning),
+            }),
+            Err(wire) => Err(wire),
+        }
+    }
+}
+
+#[total]
+pub fn both_open<level l, A: Part<l> + Drop<l>, B: Part<l> + Drop<l>>(first: A, second: B) -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Part.meaning result ≡ specs.both (A-Part.meaning first) (B-Part.meaning second) }
+{
+    Both { first, second }
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn unknown<level l, P: Part<l>>(part: &P, pieces: &[Piece]) -> Option<Vec<u8>>
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.unknown (P-Part.meaning part.now).names pieces.now }
+{
+    let mut rest = pieces;
+    while !rest.is_empty() {
+        if !part.takes(&rest[0].name) { return Some(copied(&rest[0].name)); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+pub fn walk<level l, P: Part<l>>(part: &mut P, pieces: &[Piece]) -> Result<Share, Vec<u8>>
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.walk (P-Part.meaning part.old) pieces.now }
+{
+    if let Some(name) = unknown(part, pieces) { return Err(name); }
+    part.reads(pieces)
+}
+
+#[total]
+fn truth(name: &[u8], pieces: &[Piece]) -> Result<Option<bool>, Vec<u8>>
+    ensures { result ≡ specs.truth name.now pieces.now }
+{
+    let mut found = None;
+    let mut rest = pieces;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name {
+            if rest[0].value.as_slice() == b"true" { found = Some(true); }
+            else if rest[0].value.as_slice() == b"false" { found = Some(false); }
+            else { return Err(copied(name)); }
+        }
+        rest = &rest[1..];
+    }
+    Ok(found)
+}
+
+#[derive(Drop)]
+struct Stream {}
+
+impl<level l> Part<l> for Stream
+where
+    l >= 1,
+{
+    ghost meaning = { λ _. specs.stream };
+
+    #[total]
+    fn takes(&self, name: &[u8]) -> bool { name == b"\"stream\"" }
+
+    #[total]
+    fn reads(&mut self, pieces: &[Piece]) -> Result<Share, Vec<u8>> {
+        match truth(b"\"stream\"", pieces) {
+            Ok(stream) => Ok(Share { stream, limit: None, reasoning: None }),
+            Err(wire) => Err(wire),
+        }
+    }
+}
+
+#[derive(Drop)]
+struct Reasoning {
+    name: Vec<u8>,
+}
+
+impl<level l> Part<l> for Reasoning
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.reasoning it.name };
+
+    #[total]
+    fn takes(&self, name: &[u8]) -> bool { name == self.name.as_slice() }
+
+    #[total]
+    fn reads(&mut self, pieces: &[Piece]) -> Result<Share, Vec<u8>> {
+        match truth(&self.name, pieces) {
+            Ok(reasoning) => Ok(Share { stream: None, limit: None, reasoning }),
+            Err(wire) => Err(wire),
+        }
+    }
+}
+
+#[total]
+pub fn stream_open<level l>() -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Part.meaning result ≡ specs.stream }
+{
+    Stream {}
+}
+
+#[total]
+pub fn reasoning_open<level l>(name: Vec<u8>) -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Part.meaning result ≡ specs.reasoning name }
+{
+    Reasoning { name }
+}
