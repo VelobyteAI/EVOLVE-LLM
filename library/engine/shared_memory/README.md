@@ -10,9 +10,9 @@ A message is lawful if, after it, the texts of all sequences fit in the pool. Ev
 
 * Only a port that's told to share ever gets such an entry.
 * A text can be given back once its own call has been answered.
-* A message has at least one real entry, and may carry any number of these beside it.
+* A message has at least one real entry, and at most 65,536 of these beside it. They have a limit of their own, so that a long question can always give back as many texts as it needs. A port that shares makes room for them in what it reads.
 
-Who gives way is a policy. For the oldest question a back can keep its full length free (`Reserved`), so that it can always go on.
+Who gives way is a policy. For the oldest question a back can keep free what it can still grow to, its text and all that it may still say (`Reserved`), so that it can always go on.
 
 ## What a port promises
 
