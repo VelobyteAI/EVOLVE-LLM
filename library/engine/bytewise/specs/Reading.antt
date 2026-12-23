@@ -1,0 +1,102 @@
+from Rattle.law.specs.Callable use Bytes
+from Rattle.playing.specs.Covering use Clears, Cover, Keeps, Passes_so, Tracks, Veils, tracks_keeps
+from Rattle.playing.specs.Stepping use Steps, packed
+from Rattle.playing.specs.Veil use Starts, Veil, after
+from Prim.Native.Nat use ℕ
+from native.List use drop, length, take_left
+from std.List use [], ◌∷◌, ◌++◌, append_assoc
+from std.Option use none, some
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+
+pub record Rules (State : Type 0) : Type 0 where
+  pub first : ℕ → Bytes → State
+  pub step : State → ℕ → State × Bytes
+  pub rest : State → Bytes
+
+pub record Reader : Type 1 where
+  pub State : Type 0
+  pub first : ℕ → Bytes → State
+  pub step : State → ℕ → State × Bytes
+  pub rest : State → Bytes
+
+abbrev pub Reads : Reader → Type 0
+Reads _ = Unit {0}
+
+abbrev pub reader_of : {State : Type 0} → Rules State → Reader
+reader_of {State} r = record { State = State; first = r.first; step = r.step; rest = r.rest }
+
+abbrev pub rules_of : (r : Reader) → Rules r.State
+rules_of r = record { first = r.first; step = r.step; rest = r.rest }
+
+mod _ {State : Type 0} (r : Rules State) where
+  abbrev pub read : State → Bytes → State × Bytes
+  read s [] = (s, [])
+  read s (x ∷ xs) = ((read (r.step s x).0 xs).0, (r.step s x).1 ++ (read (r.step s x).0 xs).1)
+
+  abbrev pub closed : State → Bytes → Bytes
+  closed s t = (read s t).1 ++ r.rest (read s t).0
+
+  abbrev pub told_from : State → Veil
+  told_from s = record { show = λ t. (read s t).1; hide = closed s; stops = λ _. none }
+
+  abbrev pub entering : Steps State
+  entering = record { enter = r.first; pass = λ s more _. (some (read s more).0, (read s more).1); close = closed }
+
+  pub read_state : (s : State) (t more : Bytes) → (read s (t ++ more)).0 ≡ (read (read s t).0 more).0
+  read_state s [] more = refl
+  read_state s (x ∷ xs) more = read_state (r.step s x).0 xs more
+
+  pub read_told : (s : State) (t more : Bytes) → (read s (t ++ more)).1 ≡ (read s t).1 ++ (read (read s t).0 more).1
+  read_told s [] more = refl
+  read_told s (x ∷ xs) more = ap ((r.step s x).1 ++◌) (read_told (r.step s x).0 xs more) ∙ sym (append_assoc (r.step s x).1 (read (r.step s x).0 xs).1 (read (read (r.step s x).0 xs).0 more).1)
+
+  pub closed_joins : (s : State) (t more : Bytes) → closed s (t ++ more) ≡ (read s t).1 ++ closed (read s t).0 more
+  closed_joins s t more = ap (λ z. (read s (t ++ more)).1 ++ r.rest z) (read_state s t more) ∙ ap (◌++ r.rest (read (read s t).0 more).0) (read_told s t more) ∙
+      append_assoc (read s t).1 (read (read s t).0 more).1 (r.rest (read (read s t).0 more).0)
+
+abbrev pub retold : Reader → Veils
+retold r id raw = told_from (rules_of r) (r.first id raw)
+
+pub retold_clears : (reader : Reader) → Reads reader → Clears (retold reader)
+retold_clears r _ id raw = record {
+    silent = refl;
+    grows = λ t more. subst (Starts (read (rules_of r) (r.first id raw) t).1) (sym (read_told (rules_of r) (r.first id raw) t more)) (take_left (read (rules_of r) (r.first id raw) t).1 (read (rules_of r) (read (rules_of r) (r.first id raw) t).0 more).1);
+    finishes = λ t more. subst (Starts (read (rules_of r) (r.first id raw) t).1) (sym (closed_joins (rules_of r) (r.first id raw) t more)) (take_left (read (rules_of r) (r.first id raw) t).1 (closed (rules_of r) (read (rules_of r) (r.first id raw) t).0 more));
+    halts = λ _ _ _ wrong. absurd (cc wrong) }
+
+abbrev pub retelling : Reader → Cover
+retelling r = packed (entering (rules_of r))
+
+behind_it : (a b : Bytes) → drop (length a) (a ++ b) ≡ b
+behind_it [] b = refl
+behind_it (_ ∷ a) b = behind_it a b
+
+mod _ {State : Type 0} (r : Rules State) where
+  record Holds (v : Veil) (told : Bytes) (s : State) : Type 0 where
+    begun : State
+    same : v ≡ told_from r begun
+    there : (read r begun told).0 ≡ s
+
+  news : (begun s : State) (told : Bytes) → (read r begun told).0 ≡ s → (more : Bytes) → (read r s more).1 ≡ after (read r begun told).1 (read r begun (told ++ more)).1
+  news begun s told there more = ap (λ z. (read r z more).1) (sym there) ∙ sym (ap (after (read r begun told).1) (read_told r begun told more) ∙ behind_it (read r begun told).1 (read r (read r begun told).0 more).1)
+
+  ends : (begun s : State) (told : Bytes) → (read r begun told).0 ≡ s → (more : Bytes) → closed r s more ≡ after (read r begun told).1 (closed r begun (told ++ more))
+  ends begun s told there more = ap (λ z. closed r z more) (sym there) ∙ sym (ap (after (read r begun told).1) (closed_joins r begun told more) ∙ behind_it (read r begun told).1 (closed r (read r begun told).0 more))
+
+  goes : (v : Veil) (told : Bytes) (s : State) → Holds v told s → (more lost : Bytes) → Passes_so (Holds v) v told more (v.stops ((told ++ more) ++ lost)) ((entering r).pass s more lost)
+  goes v told s h more lost = subst (λ v. Passes_so (Holds v) v told more (v.stops ((told ++ more) ++ lost)) ((entering r).pass s more lost)) (sym h.same)
+      ((read r s more).0, ap (λ out. (some (read r s more).0, out)) (news h.begun s told h.there more),
+        record { begun = h.begun; same = refl; there = read_state r h.begun told more ∙ ap (λ z. (read r z more).0) h.there })
+
+  closes : (v : Veil) (told : Bytes) (s : State) → Holds v told s → (more : Bytes) → closed r s more ≡ after (v.show told) (v.hide (told ++ more))
+  closes v told s h more = subst (λ v. closed r s more ≡ after (v.show told) (v.hide (told ++ more))) (sym h.same) (ends h.begun s told h.there more)
+
+tracks : (r : Reader) → Tracks (retelling r) (retold r)
+tracks r = record {
+    Holds = Holds (rules_of r);
+    opens = λ id raw. record { begun = r.first id raw; same = refl; there = refl };
+    goes = goes (rules_of r);
+    closes = closes (rules_of r) }
+
+pub retelling_keeps : (reader : Reader) → Reads reader → Keeps (retelling reader) (retold reader)
+retelling_keeps r _ = tracks_keeps (retelling r) (retold r) (tracks r)
