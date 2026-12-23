@@ -1,0 +1,141 @@
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book, plain-Field as Field, plain-Order as Order
+from Rattle.ordinary.types.plain-Field use Skip, Refuse, Stranger, Write
+from Rattle.ordinary.types.plain-Order use Bad, Refused, Plain
+from Rattle.ordinary.types.plain-Order use Stranger as Unknown
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.strings.specs.Decode use Bytes
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, take, drop, get_elem?
+from std.Bool use Bool, true, false, cond, ◌||◌, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+from Rattle.json.specs.Message use equal
+
+abbrev pub any : Bytes → List Bytes → Bool
+any v [] = false
+any v (w ∷ ws) = equal v w || any v ws
+
+abbrev pub nothing : Bytes → Bool
+nothing v = any v [ bytes "null", bytes "false", bytes "0", bytes "0.0", bytes "\"\"", bytes "[]", bytes "{}" ]
+
+abbrev pub harmless : Bytes → Bool
+harmless k = any k [ bytes "\"top_p\"", bytes "\"top_k\"", bytes "\"min_p\"", bytes "\"seed\"", bytes "\"user\"", bytes "\"metadata\"", bytes "\"store\"", bytes "\"service_tier\"",
+    bytes "\"safety_identifier\"", bytes "\"prompt_cache_key\"", bytes "\"parallel_tool_calls\"", bytes "\"tool_choice\"" ]
+
+abbrev pub is_quote : Option ℕ → Bool
+is_quote none = false
+is_quote (some b) = eqb b 34
+
+abbrev pub quotes : Bytes → Bool
+quotes v = ltb 1 (length v) && (is_quote (get_elem? v 0) && is_quote (get_elem? v (length v - 1)))
+
+abbrev pub digits : ℕ → ℕ → Bytes → Bool
+digits most n [] = true
+digits most n (b ∷ rest) = cond (ltb b 48 || ltb 57 b) false (let m = n * 10 + (b - 48) in cond (eqb m 0 || ltb most m) false (digits most m rest))
+
+abbrev pub amount : ℕ → Bytes → Bool
+amount most [] = false
+amount most (b ∷ rest) = digits most 0 (b ∷ rest)
+
+abbrev pub then : {A B : Type 0} → Option A → (A → Option B) → Option B
+then none f = none
+then (some a) f = f a
+
+abbrev pub part_end : Bool → Bytes → Option Bytes
+part_end typed text = cond (typed && ltb 1 (length text)) (some (take (length text - 2) (drop 1 text))) none
+
+abbrev pub part_of : Bool → Bytes → List Piece → Option Bytes
+part_of typed text [] = part_end typed text
+part_of typed text (p ∷ ps) =
+    cond (equal p.name (bytes "\"type\"")) (cond (equal p.value (bytes "\"text\"")) (part_of true text ps) none)
+    (cond (equal p.name (bytes "\"text\"")) (cond (quotes p.value) (part_of typed p.value ps) none)
+    (cond (nothing p.value) (part_of typed text ps) none))
+
+abbrev pub part : Bytes → Option Bytes
+part v = then (pieces true v) (part_of false [])
+
+abbrev pub parts : Bytes → List Piece → Option Bytes
+parts out [] = some (out ++ [ 34 ])
+parts out (p ∷ ps) = then (part p.value) (λ text. parts (out ++ text) ps)
+
+abbrev pub content : Bytes → Option Bytes
+content v = cond (quotes v) (some v) (then (pieces false v) (parts [ 34 ]))
+
+abbrev pub role : Bytes → Option Bytes
+role v = cond (any v [ bytes "\"system\"", bytes "\"user\"", bytes "\"assistant\"" ]) (some v) (cond (equal v (bytes "\"developer\"")) (some (bytes "\"system\"")) none)
+
+abbrev pub message_end : Bytes → Bytes → Option Bytes
+message_end who said = cond (eqb (length who) 0 || eqb (length said) 0) none
+    (some ((((bytes "{\"role\":" ++ who) ++ bytes ",\"content\":") ++ said) ++ [ 125 ]))
+
+abbrev pub message_of : Bytes → Bytes → List Piece → Option Bytes
+message_of who said [] = message_end who said
+message_of who said (p ∷ ps) =
+    cond (equal p.name (bytes "\"role\"")) (then (role p.value) (λ r. message_of r said ps))
+    (cond (equal p.name (bytes "\"content\"")) (then (content p.value) (λ c. message_of who c ps))
+    (cond (nothing p.value) (message_of who said ps) none))
+
+abbrev pub message : Bytes → Option Bytes
+message v = then (pieces true v) (message_of [] [])
+
+abbrev pub comma : Bytes → Bytes
+comma [] = []
+comma (b ∷ out) = (b ∷ out) ++ [ 44 ]
+
+abbrev pub messages_of : Bytes → List Piece → Option Bytes
+messages_of out [] = some ((bytes "\"messages\":[" ++ out) ++ [ 93 ])
+messages_of out (p ∷ ps) = then (message p.value) (λ one. messages_of (comma out ++ one) ps)
+
+abbrev pub messages : Bytes → Option Bytes
+messages v = then (pieces false v) (messages_of [])
+
+abbrev pub stops : Bytes → Field
+stops v = cond (quotes v && leb (length v) 66) (Write (bytes "\"stop\":" ++ v)) Refuse
+
+abbrev pub stop_in : Option (List Piece) → Field
+stop_in none = Refuse
+stop_in (some []) = Refuse
+stop_in (some (p ∷ [])) = stops p.value
+stop_in (some (_ ∷ (_ ∷ _))) = Refuse
+
+abbrev pub stop : Bytes → Field
+stop v = cond (quotes v) (stops v) (stop_in (pieces false v))
+
+abbrev pub when : Bool → Field
+when good = cond good Skip Refuse
+
+abbrev pub written : Option Bytes → Field
+written none = Refuse
+written (some w) = Write w
+
+abbrev pub field : Book → Bytes → Bytes → Field
+field book k v =
+    cond (equal k (bytes "\"model\"")) (cond (equal v book.model) Skip Stranger)
+    (cond (equal k (bytes "\"messages\"")) (written (messages v))
+    (cond (equal k (bytes "\"max_tokens\"") || equal k (bytes "\"max_completion_tokens\""))
+      (cond (equal v (bytes "null")) Skip (cond (amount book.most v) (Write (bytes "\"max_tokens\":" ++ v)) Refuse))
+    (cond (nothing v) Skip
+    (cond (equal k (bytes "\"stream\"")) (cond (equal v (bytes "true")) (Write (bytes "\"stream\":true")) Refuse)
+    (cond (equal k (bytes "\"stop\"")) (stop v)
+    (cond (equal k (bytes "\"temperature\"")) (when book.greedy)
+    (cond (equal k (bytes "\"n\"") || equal k (bytes "\"repetition_penalty\"")) (when (equal v (bytes "1") || equal v (bytes "1.0")))
+    (cond (equal k (bytes "\"response_format\"")) (when (equal v (bytes "{\"type\":\"text\"}") || equal v (bytes "{\"type\": \"text\"}")))
+      (when (harmless k))))))))))
+
+abbrev pub fields : Book → Bool → Bytes → List Piece → Order
+fields book spoken out [] = cond spoken (Plain (out ++ [ 125 ])) (Refused (bytes "\"messages\""))
+fields book spoken out (p ∷ ps) = cond (quotes p.name) (elim (field book p.name p.value) [
+      | Skip ↦ fields book spoken out ps
+      | Refuse ↦ Refused p.name
+      | Stranger ↦ Unknown
+      | Write part ↦ fields book (equal p.name (bytes "\"messages\"") || spoken) ((out ++ [ 44 ]) ++ part) ps
+    ]) Bad
+
+abbrev pub order_in : Book → Option (List Piece) → Order
+order_in book none = Bad
+order_in book (some all) = fields book false (bytes "{\"model\":" ++ book.model) all
+
+abbrev pub order : Book → Bytes → Order
+order book body = order_in book (pieces true body)
