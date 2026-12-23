@@ -70,18 +70,21 @@ def taker(n, a, m, k):
     return next(((c, whose(e, at), e) for c, at, rec in calls[n + 1:m + 1] for e in rec if e[S] == a[S] and whose(e, at) not in (None, k)), None)
 def ghost(c):
     # a reply that has ended by a stop, with an entry still in the other call
-    return any(any(x < c - 1 and o[STOP] for x, _, o in where.get(whose(e, calls[c - 1][1]), [])) for e in calls[c - 1][2])
+    return any(any(x < c - 1 and o[STOP] and writes(whose(e, calls[c - 1][1]), o) for x, _, o in where.get(whose(e, calls[c - 1][1]), [])) for e in calls[c - 1][2])
 kinds = collections.Counter()
 for again, k, n, a, m, b in lost:
     t = taker(n, a, m, k); state = "writing" if writes(k, a) else "half-read"
     kinds[(state, "to nobody seen" if not t else "to a " + what(t[1], t[0]) + " one", "finished one still in the other call" if t and ghost(t[0]) else "none finished in the other call")] += 1
 wait = lambda want: sorted(first[k] - came[k[0]][k[1] - 1] for k in first if (k[0] in long_ones) == want and came[k[0]][k[1] - 1] < end)
 def ways(x): return f"{statistics.median(x):.2f}/{x[-1]:.2f}" if x else "-"
-print(f"{load} {clients}: replies {len(done)} refused {len(bad)} | in {secs:.0f} s: calls {len(inside)} entries/call {sum(len(c[2]) for c in inside) / len(inside):.2f} reply tokens {tokens} fed {sum(e[FED] for c in inside for e in c[2])} begun but resting/call {idle / len(inside):.2f} | writing: longest run {rows[0][0]}, over 20: {len(stood)} | calls with a finished one in the other {sum(ghost(c) for c in range(2, len(inside))) / len(inside):.0%} | lost {len(lost)} writing {sum(writes(x[1], x[3]) for x in lost)} tokens again {sum(x[0] for x in lost)} moved {moved} | first token median/max s: short {ways(wait(False))} long {ways(wait(True))}")
+print(f"{load} {clients}: replies {len(done)} refused {len(bad)} | in {secs:.0f} s: calls {len(inside)} entries/call {sum(len(c[2]) for c in inside) / len(inside):.2f} reply tokens {tokens} fed {sum(e[FED] for c in inside for e in c[2])} begun but resting/call {idle / len(inside):.2f} | writing: longest run {rows[0][0]}, over 2: {sum(r[0] > 2 for r in rows)} of {len(rows)}, over 20: {len(stood)} | calls with a finished one in the other {sum(ghost(c) for c in range(2, len(inside))) / len(inside):.0%} | lost {len(lost)} writing {sum(writes(x[1], x[3]) for x in lost)} tokens again {sum(x[0] for x in lost)} moved {moved} | first token median/max s: short {ways(wait(False))} long {ways(wait(True))}")
 for r, x in kinds.most_common(): print(f"    {x} x {', '.join(r)}")
 for again, k, n, a, m, b in sorted(lost, key=lambda x: (not writes(x[1], x[3]), x[2] - x[4]))[:int(os.environ.get("SHOW", 4))]:
     t = taker(n, a, m, k)
     print(f"    - {k[0]}.{k[1]} {'writing' if writes(k, a) else 'half-read'}, last in call {n} seq {a[S]} keep {a[KEEP]} fed {a[FED]} want {a[WANT]} right {a[RIGHT]}; back in call {m} seq {b[S]} from {b[SRC]} keep {b[KEEP]} fed {b[FED]}, {again} again" + (f"; seq taken in call {t[0]} by {t[1][0]}.{t[1][1]} ({what(t[1], t[0])}, from {t[2][SRC]} keep {t[2][KEEP]} fed {t[2][FED]}, came {came[t[1][0]][t[1][1] - 1] - came[k[0]][k[1] - 1]:+.2f} s), finished one in the other call: {ghost(t[0])}; entries {[len(calls[x][2]) for x in range(max(0, n), min(len(calls), n + 5))]}" if t else ""))
+for d, k, n, a, m, b in [r for r in rows if r[0] > 2][:int(os.environ.get("SHOW", 4))]:
+    print(f"    ~ {k[0]}.{k[1]} writing, waited {d}: last in call {n} seq {a[S]} keep {a[KEEP]} fed {a[FED]} want {a[WANT]} right {a[RIGHT]}; back in call {m} seq {b[S]} from {b[SRC]} keep {b[KEEP]} fed {b[FED]}; calls between " + " | ".join(" ".join(f"{e[S]}:{e[FED]}" for e in calls[x][2]) for x in range(n + 1, min(m, n + 4))))
 if load == "chats": print("    next turns that began on their chat's stored text:", sum(v[0][2][KEEP] > 60 for k, v in where.items() if k[1] > 1), "of", sum(k[1] > 1 for k in where))
 if bad: print("   ", bad[:2])
+if os.environ.get("LOG"): shutil.copy(log, os.environ["LOG"])
 shutil.rmtree(f.parent)
