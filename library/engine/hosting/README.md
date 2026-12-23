@@ -9,3 +9,13 @@ A front for [chat with settings](../conversing), proved in parts.
 | Behind the HTTP veil alone, the rule is the one without veils | `unveiled` in [`Unveiled`](specs/Unveiled.antt) |
 | The play behind any clear veils and HTTP is a right front | `hosts` in [`Hosting`](specs/Hosting.antt) |
 | Such a front, joined with any back of `Always_backs_within`, gives `Always_converses` | `halves_converse` in the same file |
+
+## The program
+
+[`Teller`](src/telling.rt) is the program of the text play, for any way to count a prompt:
+
+```
+pub struct Teller<P> { pub dialect: Dialect, pub book: Book, pub menu: Menu, pub how: P }
+```
+
+It implements [`Plays`](../playing#the-program), so `Behind { cover, play }` puts a veil around it and `perform` runs it. `how` is any [`Prompting`](../talk/src/prompting.rt), such as a memory of earlier prompts. The HTTP veil has no program yet.
