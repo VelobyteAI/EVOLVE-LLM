@@ -594,8 +594,17 @@ struct Flight : Dice {
         bool good = apart(one, [&](auto answers) { alone(answers); });
         good = good && failing == (std::find(one, one + size, CALLABLE_FAILED) != one + size);
         for (size_t window : {calls.size(), size_t{2}}) {
-            bool same = apart(many, [&](auto answers) { together(answers, window); }) && good && std::equal(one, one + size, many);
-            printf("%-4s flight %zu calls, up to %zu at once\n", same ? "ok" : "FAIL", calls.size(), window);
+            bool ended = apart(many, [&](auto answers) { together(answers, window); });
+            size_t wrong = 0, first = size;
+            for (size_t i = size; i--;)
+                if (one[i] != many[i]) ++wrong, first = i;
+            bool same = ended && good && !wrong;
+            printf("%-4s flight %zu calls, up to %zu at once", same ? "ok" : "FAIL", calls.size(), window);
+            if (ended && wrong) {
+                auto call = std::upper_bound(starts.begin(), starts.end(), first) - starts.begin() - 1;
+                printf(": %zu of %zu answers differ, the first in call %td: got %u, expected %u", wrong, size, call, many[first], one[first]);
+            }
+            putchar('\n');
             good = good && same;
         }
         return good;

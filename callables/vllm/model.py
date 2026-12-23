@@ -26,11 +26,11 @@ def sampling(words, vocabulary):
     def within(name, usual, low, high):
         return min(max(given.get(name, usual), low), high)
 
-    return SamplingParams(temperature=within("temperature", 0, 0, 100), top_p=within("top_p", 1, 1e-6, 1), min_p=within("min_p", 0, 0, 1),
+    return SamplingParams(temperature=within("temperature", 0, 0, 2), top_p=within("top_p", 1, 1e-6, 1), min_p=within("min_p", 0, 0, 1),
                           top_k=int(within("top_k", 0, -1, vocabulary)), seed=int(within("seed", 0, -(2**53), 2**53)), max_tokens=1)
 
 
-def launch(worker, output, updates, wants, vocabulary, plain, turn):
+def launch(worker, output, updates, changes, wants, vocabulary, plain, turn):
     import torch
 
     runner = worker.model_runner
@@ -49,6 +49,10 @@ def launch(worker, output, updates, wants, vocabulary, plain, turn):
             states.num_computed_tokens.stage_write_elem(index, start)
         if updates and not output.scheduled_new_reqs:
             states.apply_staged_writes()
+        for name, params in changes.items():
+            runner.sampler.add_request(states.req_id_to_index[name], params)
+        if changes and not output.scheduled_new_reqs:
+            runner.sampler.apply_staged_writes()
         runner.execute_model(output, is_profile=plain)
         state, runner.execute_model_state = runner.execute_model_state, None
         batch = state.input_batch
@@ -116,13 +120,15 @@ def open(config, limits, budget):
 
     def forward(mode, moves, rows):
         copied, needs, turn = {target for _, target, _ in moves}, {}, next(turns)
-        finished, new_reqs, cached, updates, spec = {str(s) for s in copied if s in resident}, [], [], [], {}
+        finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if s in resident}, [], [], [], {}, {}
         for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
             need, (held, under) = -(-end // size), resident.get(sequence, (0, []))
-            if held and start and under == settings and sequence not in copied:
+            if held and start and sequence not in copied:
                 cached.append((name, (list(blocks(sequence, end)[held:]),) if need > held else None, start, 0))
                 updates.append((name, start, tokens))
+                if under != settings:
+                    changes[name] = sampling(settings, vocabulary)
                 need = max(held, need)
             else:
                 sequence in resident and finished.add(name)
@@ -140,7 +146,7 @@ def open(config, limits, budget):
         output.kv_cache_block_copies = [KVCacheBlockCopy(*p) for s, t, k in moves for p in zip(blocks(s, k), blocks(t, k))]
         needs = {**resident, **needs}
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn))
         resident.update(needs)
         names = list(output.num_scheduled_tokens)
 
