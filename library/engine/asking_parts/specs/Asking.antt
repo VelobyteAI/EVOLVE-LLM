@@ -1,0 +1,109 @@
+from Prim.Native.Nat use ℕ, zero, suc
+from Rattle.field_parts.specs.Finding use found
+from Rattle.field_parts.specs.Parts use Part, silent
+from Rattle.field_parts.types use Answer, Fault, Found, Share
+from Rattle.json.specs.Message use equal
+from Rattle.json.specs.Whole use whole_text
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use nothing
+from Rattle.ordinary.types use pieces-Piece as Piece
+from Rattle.strings.specs.Decode use Bytes
+from native.Bool use leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub quiet : Answer
+quiet = record { share = silent; fault = none }
+
+abbrev pub refused : Bytes → Bytes → Answer
+refused name reason = record { share = silent; fault = some (record { name = name; reason = reason }) }
+
+abbrev pub fitting : Option Bytes → Option Bytes
+fitting none = none
+fitting (some text) = cond (leb 1 (length text) && leb (length text) 64) (some text) none
+
+abbrev pub stop_text : Bytes → Option Bytes
+stop_text v = fitting (whole_text v)
+
+abbrev pub with_more : List Bytes → Option Bytes → (List Bytes → Option (List Bytes)) → Option (List Bytes)
+with_more _ none _ = none
+with_more out (some text) next = next (out ++ [ text ])
+
+abbrev pub stop_texts : List Bytes → List Piece → Option (List Bytes)
+stop_texts out [] = some out
+stop_texts out (p ∷ ps) = with_more out (stop_text p.value) (λ more. stop_texts more ps)
+
+abbrev pub stop_either : Bytes → Option (List Piece) → Option (List Bytes)
+stop_either v none = with_more [] (stop_text v) some
+stop_either _ (some all) = cond (leb (length all) 32) (stop_texts [] all) none
+
+abbrev pub stops_in : Bytes → Option (List Bytes)
+stops_in v = cond (equal v (bytes "null") || equal v (bytes "\"\"")) (some []) (stop_either v (pieces false v))
+
+abbrev pub stops_told : Option (List Bytes) → Answer
+stops_told none = refused (bytes "\"stop\"") (bytes "`stop` must be a text or a list of up to 32 texts, each of 1 to 64 bytes.")
+stops_told (some all) = record { share = record { prompt = none; stops = some all; reasoning = none }; fault = none }
+
+abbrev pub stops : Found → Answer
+stops Found.Missing = quiet
+stops Found.Twice = refused (bytes "\"stop\"") (bytes "`stop` is given twice.")
+stops (Found.One v) = stops_told (stops_in v)
+
+abbrev pub shown : Bool → Answer
+shown b = record { share = record { prompt = none; stops = none; reasoning = some b }; fault = none }
+
+abbrev pub shows : Found → Answer
+shows Found.Missing = quiet
+shows Found.Twice = refused (bytes "\"include_reasoning\"") (bytes "`include_reasoning` is given twice.")
+shows (Found.One v) = cond (equal v (bytes "null") || equal v (bytes "true")) (shown true) (cond (equal v (bytes "false")) (shown false)
+    (refused (bytes "\"include_reasoning\"") (bytes "`include_reasoning` must be true or false.")))
+
+abbrev pub no_thinking : Option (List Piece) → Bool
+no_thinking none = false
+no_thinking (some []) = true
+no_thinking (some (p ∷ [])) = equal p.name (bytes "\"enable_thinking\"") && equal p.value (bytes "false")
+no_thinking (some (_ ∷ (_ ∷ _))) = false
+
+abbrev pub thinks_not : Bytes → Bool
+thinks_not v = equal v (bytes "null") || no_thinking (pieces true v)
+
+abbrev pub thinks : Found → Answer
+thinks Found.Missing = quiet
+thinks Found.Twice = refused (bytes "\"chat_template_kwargs\"") (bytes "`chat_template_kwargs` is given twice.")
+thinks (Found.One v) = cond (thinks_not v) quiet (refused (bytes "\"chat_template_kwargs\"") (bytes "`chat_template_kwargs` may only hold `enable_thinking`, with the value false."))
+
+abbrev pub only_stops : ℕ → ℕ
+only_stops zero = 0
+only_stops (suc zero) = 1
+only_stops (suc (suc _)) = 0
+
+abbrev pub only_reasoning : ℕ → ℕ
+only_reasoning zero = 0
+only_reasoning (suc zero) = 0
+only_reasoning (suc (suc zero)) = 1
+only_reasoning (suc (suc (suc _))) = 0
+
+abbrev pub one_field : Bytes → (ℕ → ℕ) → (Found → Answer) → Part
+one_field name fills reads = record { names = [ name ]; fills = fills; suits = λ _. Unit {0}; reads = λ _ all. reads (found Found.Missing name all) }
+
+abbrev pub stopping : Part
+stopping = one_field (bytes "\"stop\"") only_stops stops
+
+abbrev pub showing : Part
+showing = one_field (bytes "\"include_reasoning\"") only_reasoning shows
+
+abbrev pub unthinking : Part
+unthinking = one_field (bytes "\"chat_template_kwargs\"") (λ _. 0) thinks
+
+abbrev pub asks_tools : List Piece → Bool
+asks_tools [] = false
+asks_tools (p ∷ ps) = cond (equal p.name (bytes "\"tools\"") && not (nothing p.value)) true (asks_tools ps)
+
+abbrev pub untools : List Piece → Answer
+untools all = cond (asks_tools all) (refused (bytes "\"tools\"") (bytes "This server does not support `tools`.")) quiet
+
+abbrev pub untooled : Part
+untooled = record { names = [ bytes "\"tools\"" ]; fills = λ _. 0; suits = λ _. Unit {0}; reads = λ _ all. untools all }
