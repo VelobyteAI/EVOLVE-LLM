@@ -1,0 +1,263 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+mod loads;
+mod port;
+
+use component::{Act, Component, Either, Event};
+use loads::{Load, Wish, same_question};
+use packing::{Channel, pack, unpack};
+use port::{Desk, answered, asked, empty_desk};
+use serving::Handle;
+
+type Port = Either<Handle, Channel>;
+
+const SEATS: usize = 16;
+const SITS_OUT: usize = 20;
+
+pub trait Report<level l>
+where
+    l >= 1,
+    logic l
+{
+    ghost meaning: { Self → specs.Report };
+
+    fn bytes(&self) -> Vec<u8>;
+}
+
+#[derive(Drop)]
+struct Written {
+    text: Vec<u8>,
+}
+
+impl<level l> Report<l> for Written
+where
+    l >= 1,
+{
+    ghost meaning = { λ _. tt };
+
+    #[total]
+    fn bytes(&self) -> Vec<u8> {
+        self.text.clone()
+    }
+}
+
+#[derive(Drop)]
+struct Client {
+    wish: Wish,
+    asked: bool,
+    over: bool,
+    ended: usize,
+    fresh: bool,
+    got: usize,
+    out: usize,
+    longest: usize,
+}
+
+#[derive(Drop)]
+struct Tally {
+    finished: bool,
+    failed: usize,
+    rounds: usize,
+    longest: usize,
+    again: usize,
+}
+
+#[total]
+fn clients_of(wishes: Vec<Wish>) -> Vec<Client> {
+    let mut out = Vec::new();
+    for wish in wishes {
+        out.push(Client { wish, asked: false, over: false, ended: 0, fresh: false, got: 0, out: 0, longest: 0 });
+    }
+    out
+}
+
+#[total]
+fn since(clients: &[Client], before: usize, round: usize, now: usize) -> bool {
+    if before >= clients.len() { return false; }
+    clients[before].over && clients[before].ended.saturating_add(round) <= now
+}
+
+#[total]
+fn comes(clients: &[Client], which: usize, now: usize) -> bool {
+    if which >= clients.len() { return false; }
+    if clients[which].asked { return false; }
+    match clients[which].wish.after {
+        None => clients[which].wish.round <= now,
+        Some(before) => since(clients, before, clients[which].wish.round, now),
+    }
+}
+
+#[total]
+fn letter(clients: &mut Vec<Client>, which: usize) -> Vec<u8> {
+    let mut words: Vec<u64> = Vec::new();
+    words.push(which as u64);
+    if which < clients.len() {
+        clients[which].asked = true;
+        words.push(clients[which].wish.budget as u64);
+        let prompt = clients[which].wish.prompt.to_vec();
+        for word in prompt {
+            words.push(word as u64);
+        }
+    }
+    pack(&words)
+}
+
+#[total]
+fn hears(clients: &mut Vec<Client>, words: &[u64], now: usize) {
+    if words.is_empty() { return; }
+    let which = words[0] as usize;
+    if which >= clients.len() { return; }
+    let count = words.len() - 1;
+    clients[which].got = clients[which].got.saturating_add(count);
+    clients[which].fresh = true;
+    if count == 0 || clients[which].got >= clients[which].wish.budget {
+        clients[which].over = true;
+        clients[which].ended = now;
+    }
+}
+
+#[total]
+fn take(acts: Vec<Act<Port>>, desk: &mut Desk, clients: &mut Vec<Client>, now: usize) {
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(_), message) => asked(desk, now, &message),
+            Act::Say(Either::Right(_), message) => hears(clients, &unpack(&message), now),
+            Act::Finish(_) => {}
+        }
+    }
+}
+
+#[total]
+fn sits(client: &mut Client) {
+    if client.fresh {
+        client.out = 0;
+        client.fresh = false;
+    } else if client.got > 0 && !client.over {
+        client.out = client.out.saturating_add(1);
+        if client.out > client.longest { client.longest = client.out; }
+    }
+}
+
+#[total]
+fn sit_out(clients: &mut Vec<Client>) {
+    for i in 0..clients.len() {
+        sits(&mut clients[i]);
+    }
+}
+
+#[total]
+fn all_over(clients: &[Client]) -> bool {
+    for i in 0..clients.len() {
+        if !clients[i].over { return false; }
+    }
+    true
+}
+
+#[total]
+fn tally(clients: &[Client], desk: &Desk, rounds: usize) -> Tally {
+    let mut failed = 0usize;
+    let mut longest = 0;
+    for i in 0..clients.len() {
+        if clients[i].over && clients[i].got < clients[i].wish.budget { failed = failed.saturating_add(1); }
+        if clients[i].longest > longest { longest = clients[i].longest; }
+    }
+    Tally { finished: all_over(clients), failed, rounds, longest, again: desk.again }
+}
+
+#[total]
+fn play<level l, C: Component<l, Port> + Drop<l>>(back: C, load: Load) -> Tally
+where
+    l >= 1,
+    logic l
+{
+    let mut back = back;
+    let Load { wishes, rounds } = load;
+    let mut clients = clients_of(wishes);
+    let mut desk = empty_desk(SEATS);
+    for now in 0..rounds {
+        if all_over(&clients) { return tally(&clients, &desk, now); }
+        if let Some(message) = answered(&mut desk, now) {
+            let acts = back.step(Event::Heard(Either::Left(0), message));
+            take(acts, &mut desk, &mut clients, now);
+            sit_out(&mut clients);
+        }
+        let there = clients.len();
+        for which in 0..there {
+            if comes(&clients, which, now) {
+                let message = letter(&mut clients, which);
+                let acts = back.step(Event::Heard(Either::Right(()), message));
+                take(acts, &mut desk, &mut clients, now);
+            }
+        }
+    }
+    tally(&clients, &desk, rounds)
+}
+
+#[total]
+fn drawn(input: &[u8]) -> u64 {
+    let mut out = 0u64;
+    for i in 0..input.len() {
+        if input[i] >= 48 && input[i] <= 57 { out = out.wrapping_mul(10).wrapping_add((input[i] - 48) as u64); }
+    }
+    out
+}
+
+#[total]
+fn number(value: u64) -> Vec<u8> {
+    let mut left = value;
+    let mut digits: Vec<u8> = Vec::new();
+    for i in 0..20usize {
+        if i == 0 || left > 0 {
+            digits.push(48 + (left % 10) as u8);
+            left = left / 10;
+        }
+    }
+    let mut out = Vec::new();
+    let count = digits.len();
+    for i in 0..count {
+        out.push(digits[count - 1 - i]);
+    }
+    out
+}
+
+#[total]
+fn count(told: &Tally) -> u64 {
+    let still = told.longest.saturating_sub(SITS_OUT);
+    let mut out = told.rounds as u64;
+    out = out.saturating_add((still as u64).saturating_mul(100));
+    out = out.saturating_add(told.again as u64);
+    out = out.saturating_add((told.failed as u64).saturating_mul(100000));
+    if !told.finished { out = out.saturating_add(100000000); }
+    out
+}
+
+#[total]
+fn sentence(told: &Tally) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"\nThe same question from three clients: ");
+    if !told.finished {
+        out.extend_from_slice(b"replies were not finished.\n");
+    } else if told.failed > 0 {
+        out.extend_from_slice(b"replies broke off.\n");
+    } else if told.longest > SITS_OUT {
+        out.extend_from_slice(b"a reply stood still for a long time.\n");
+    } else {
+        out.extend_from_slice(b"no reply stood still for long.\n");
+    }
+    out
+}
+
+#[total]
+pub fn played_open<level l, C: Component<l, Port> + Drop<l>>(back: C, input: Vec<u8>) -> impl Report<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Report.meaning result ≡ specs.played (C-Component.meaning back) input }
+{
+    let told = play(back, same_question(drawn(&input)));
+    let mut text = number(count(&told));
+    let words = sentence(&told);
+    text.extend_from_slice(&words);
+    Written { text }
+}
