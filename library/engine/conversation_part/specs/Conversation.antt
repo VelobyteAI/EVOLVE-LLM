@@ -1,0 +1,116 @@
+from Prim.Native.Nat use ℕ
+from Rattle.field_parts.specs.Parts use Answer, Part
+from Rattle.field_parts.types use Fault, Share
+from Rattle.json.specs.Message use equal
+from Rattle.json_value.specs.Reading use parse
+from Rattle.json_value.specs.Tree use Value
+from Rattle.json_value.types use Refusal
+from Rattle.ordinary.types use pieces-Piece as Piece
+from Rattle.rendering.specs.Once use write
+from Rattle.rendering.specs.Shape use Form, render
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.conversation_part.types use Found
+from Rattle.tokens.specs.Table use Data
+from Rattle.tokens.types use tables-Table as Table
+from Rattle.tooled.specs.Meaning use messages as as_turns
+from Rattle.tooled.types use Message
+from Rattle.tooled_json.specs.Meaning use inside, settled
+from Rattle.tooled_json.specs.Reading use and_then, messages, tools
+from Rattle.tooled_json.types use Fault as Trouble, Which
+from RattleGenerated.Prelude use Err, Ok, Result
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub fault : Bytes → Bytes → Fault
+fault name reason = record { name = name; reason = reason }
+
+abbrev pub again : Bytes → Found → Found
+again v Found.Missing = Found.One v
+again _ (Found.One _) = Found.Twice
+again _ Found.Twice = Found.Twice
+
+abbrev pub found : Found → Bytes → List Piece → Found
+found out _ [] = out
+found out name (p ∷ ps) = found (cond (equal p.name name) (again p.value out) out) name ps
+
+abbrev pub offering : Found → Result Bool Fault
+offering Found.Missing = Ok true
+offering Found.Twice = Err (fault (bytes "\"tool_choice\"") [])
+offering (Found.One v) = cond (equal v (bytes "null") || equal v (bytes "\"auto\"")) (Ok true)
+    (cond (equal v (bytes "\"none\"")) (Ok false) (Err (fault (bytes "\"tool_choice\"") (bytes "This server can't make the model call a tool. Use auto or none."))))
+
+abbrev pub several : Found → Result (Unit {0}) Fault
+several Found.Missing = Ok tt
+several Found.Twice = Err (fault (bytes "\"parallel_tool_calls\"") [])
+several (Found.One v) = cond (equal v (bytes "null") || equal v (bytes "true")) (Ok tt)
+    (Err (fault (bytes "\"parallel_tool_calls\"") (bytes "This server can't keep the model from calling several tools at once.")))
+
+abbrev pub said_in : Found → Result Bytes Fault
+said_in (Found.One v) = Ok v
+said_in Found.Missing = Err (fault (bytes "\"messages\"") [])
+said_in Found.Twice = Err (fault (bytes "\"messages\"") [])
+
+abbrev pub tools_in : Found → Result Bytes Fault
+tools_in (Found.One v) = Ok v
+tools_in Found.Missing = Ok (bytes "null")
+tools_in Found.Twice = Err (fault (bytes "\"tools\"") [])
+
+abbrev pub broken : Refusal → Bytes
+broken Refusal.Malformed = bytes "This isn't valid JSON."
+broken Refusal.Number = bytes "A number here has more digits or another form than this server keeps."
+broken Refusal.Repeated = bytes "An object here has the same name twice."
+broken Refusal.Deep = bytes "This is nested too deeply."
+broken Refusal.Crowded = bytes "An object here has too many members."
+
+abbrev pub faulty : Trouble → Fault
+faulty (Trouble.Json Which.Messages why) = fault (bytes "\"messages\"") (broken why)
+faulty (Trouble.Json Which.Tools why) = fault (bytes "\"tools\"") (broken why)
+faulty Trouble.Messages = fault (bytes "\"messages\"") (bytes "Messages must be a list of objects, each with the fields of its role. One here isn't, or has a field that this server doesn't support.")
+faulty Trouble.Role = fault (bytes "\"messages\"") (bytes "A message's role must be system, developer, user, assistant or tool.")
+faulty Trouble.Content = fault (bytes "\"messages\"") (bytes "A message's content must be a text or a list of text parts. Only an assistant's may be missing.")
+faulty Trouble.Calls = fault (bytes "\"messages\"") (bytes "A tool call must have the type function, a name, and as arguments a text with a JSON object.")
+faulty Trouble.Arguments = fault (bytes "\"messages\"") (bytes "The arguments of a tool call are nested too deeply or have too many members.")
+faulty Trouble.Tools = fault (bytes "\"tools\"") (bytes "Each tool must have the type function and a function with a name.")
+
+abbrev pub finished : Option (List ℕ) → Answer
+finished (some ids) = Ok (record { prompt = some ids; stops = none; reasoning = none })
+finished none = Err (fault (bytes "\"messages\"") (bytes "This conversation can't be written for this model. A text may contain one of the model's own markers, a function's name may have other characters than letters, digits, _ and -, or the messages may be in an order that the model doesn't know."))
+
+abbrev pub Talk : Type 0
+Talk = List Message × List Value
+
+abbrev pub understood : Result Value Refusal → Result Value Refusal → Result Talk Trouble
+understood (Err why) _ = Err (Trouble.Json Which.Messages why)
+understood (Ok _) (Err why) = Err (Trouble.Json Which.Tools why)
+understood (Ok said) (Ok given) = and_then {B = Talk} (messages inside (settled 256 64) said) (λ ms. and_then {B = Talk} (tools inside given) (λ ts. Ok (ms, ts)))
+
+abbrev pub offered : {A : Type 0} → Bool → List A → List A
+offered offers all = cond offers all []
+
+abbrev pub written : Table → Option (List Fragment) → Option (List ℕ)
+written _ none = none
+written table (some all) = write table all
+
+abbrev pub then : {A : Type 0} → Result A Fault → (A → Answer) → Answer
+then (Err why) _ = Err why
+then (Ok a) next = next a
+
+mod _ (form : Form) (table : Table) where
+  abbrev pub prompted : Bool → Result Talk Trouble → Answer
+  prompted _ (Err why) = Err (faulty why)
+  prompted offers (Ok talk) = finished (written table (render form (offered offers talk.1) (as_turns talk.0)))
+
+  abbrev pub reads : List Piece → Answer
+  reads all = then (said_in (found Found.Missing (bytes "\"messages\"") all)) (λ said.
+      then (tools_in (found Found.Missing (bytes "\"tools\"") all)) (λ given.
+      then (several (found Found.Missing (bytes "\"parallel_tool_calls\"") all)) (λ _.
+      then (offering (found Found.Missing (bytes "\"tool_choice\"") all)) (λ offers.
+          prompted offers (understood (parse 256 64 said) (parse 256 64 given))))))
+
+abbrev pub mine : List Bytes
+mine = [ bytes "\"messages\"", bytes "\"tools\"", bytes "\"tool_choice\"", bytes "\"parallel_tool_calls\"" ]
+
+abbrev pub conversation : Form → Part
+conversation form = record { names = mine; suits = Data; reads = reads form }
