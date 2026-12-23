@@ -10,7 +10,8 @@ def open(config, limits, budget):
         results = []
         for name, past, new, want in rows:
             if past != state.get(name, [])[: len(past)]:
-                raise ValueError("the history is not what the sequence holds")
+                results.append(None)
+                continue
             text = state[name] = past + ([last[name]] if new == [-1] else new)
             chosen = [hash(tuple(text[: end + 1])) % limits[2] for end in range(len(text) - want, len(text))]
             last[name] = chosen[0 if config.get("stale") else -1] if want else None

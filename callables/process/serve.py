@@ -202,7 +202,7 @@ class Sequences:
             results = self.forward(mode, moves, rows) if rows else []
         except Exception:
             traceback.print_exc()
-            results = [None] * len(rows)
+            results = False
         for entry, (_, _, tokens, wanted) in zip(pending, rows):
             entry.feed(tokens, wanted)
         return results
@@ -213,10 +213,11 @@ class Sequences:
             results = results() if callable(results) else results
         except Exception:
             traceback.print_exc()
-            results = [None] * len(pending)
+            results = False
         if results is None:
             return False
-        for entry, chosen in zip(pending, results, strict=True):
+        raised = results is False
+        for entry, chosen in zip(pending, results or [None] * len(pending), strict=True):
             entry.take(chosen)
         pending = [entry for entry in pending if entry.tokens]
         self.unread = (mode, entries, pending, keeps, self.launch(mode, [], pending)) if pending else None
@@ -224,7 +225,7 @@ class Sequences:
             for query, spot in keeps:
                 sequence = entries[query].sequence
                 self.store((0, sequence), self.texts[sequence].known(), spot)
-            self.tell([word for entry in entries for word in entry.words()])
+            self.tell(raised, [] if raised else [word for entry in entries for word in entry.words()])
         return True
 
     def finish(self, last=True):
@@ -247,7 +248,7 @@ def main():
     except Exception:
         traceback.print_exc()
         return line.reply(1)
-    sequences = Sequences(forward, limits, budget, lambda words: line.reply(0, words), *stores)
+    sequences = Sequences(forward, limits, budget, line.reply, *stores)
     extras = [limits[0], 0, 0, *(word for store in stores[0] for word in store)] if stores else []
     line.reply(0, [modes, config.get("draw", 16), 1, *extras])
     while True:
