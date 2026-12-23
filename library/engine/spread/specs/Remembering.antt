@@ -1,0 +1,129 @@
+from Rattle.coalesced.specs use common
+from Rattle.contract.specs.Letters use text_in
+from Rattle.law.specs.Component use Act
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Packed use unpack
+from Rattle.scoring.specs use Score, Stored, at
+from Rattle.shelved.specs.Shelving use best, lowest, nothing, since, tick, touched, written
+from Rattle.shelved.types use Best, Place, Shelf
+from Rattle.spread.specs.Acting use Port
+from Rattle.spread.types use Ask
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌+◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use length, set, get_elem?
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap
+
+abbrev pub small : ℕ → ℕ
+small n = cond (ltb n 4294967296) n 4294967295
+
+abbrev pub smalls : List ℕ → List ℕ
+smalls [] = []
+smalls (n ∷ l) = small n ∷ smalls l
+
+abbrev pub text_sent : Ask → List ℕ
+text_sent a = smalls (text_in a.words)
+
+abbrev pub bare_shelf : Shelf
+bare_shelf = record { places = []; clock = 0 }
+
+abbrev pub bare_shelves : ℕ → List Shelf
+bare_shelves zero = []
+bare_shelves (suc n) = bare_shelves n ++ [ bare_shelf ]
+
+abbrev pub shelf_at : List Shelf → ℕ → Shelf
+shelf_at [] k = bare_shelf
+shelf_at (s ∷ ss) zero = s
+shelf_at (s ∷ ss) (suc k) = shelf_at ss k
+
+abbrev pub shared_there : List Shelf → ℕ → List ℕ → ℕ
+shared_there shelves k text = (best (shelf_at shelves k).places text 0 nothing).share
+
+abbrev pub tokens_kept : ℕ → List Place → ℕ
+tokens_kept total [] = total
+tokens_kept total (p ∷ ps) = tokens_kept (cond (ltb (18446744073709551615 - total) (length p.text)) 18446744073709551615 (total + length p.text)) ps
+
+abbrev pub open_texts : ℕ → List Ask → List (List ℕ)
+open_texts side [] = []
+open_texts side (a ∷ asks) = cond (eqb a.side side) (text_sent a ∷ open_texts side asks) (open_texts side asks)
+
+abbrev pub most_shared : List ℕ → List (List ℕ) → ℕ → ℕ
+most_shared text [] most = most
+most_shared text (t ∷ ts) most = most_shared text ts (cond (ltb most (common text t)) (common text t) most)
+
+abbrev pub stored_there : ℕ → List (List ℕ) → List Place → List Stored
+stored_there clock texts [] = []
+stored_there clock texts (p ∷ ps) =
+    record { length = length p.text; idle = since clock p.last; age = since clock p.made; uses = p.uses; wanted = most_shared p.text texts 0 } ∷ stored_there clock texts ps
+
+abbrev pub begun : Shelf → List ℕ → Shelf
+begun shelf text = cond (ltb 0 (best shelf.places text 0 nothing).share)
+    (touched (record { places = shelf.places; clock = tick shelf.clock }) (best shelf.places text 0 nothing).index)
+    (record { places = shelf.places; clock = tick shelf.clock })
+
+abbrev pub text_ended : ℕ → List ℕ → List Ask → Option (List ℕ)
+text_ended i ys [] = none
+text_ended i ys (a ∷ asks) = cond (eqb a.owner i)
+    (cond (eqb (length ys) 0) (some (text_sent a)) (cond (ltb (length ys) a.left) none (some (text_sent a ++ smalls ys)))) (text_ended i ys asks)
+
+abbrev pub ended_text : List Ask → List ℕ → Option (List ℕ)
+ended_text asks [] = none
+ended_text asks (i ∷ ys) = text_ended i ys asks
+
+mod _ (w : Score Stored) where
+  abbrev pub place_for : w.State → Shelf → ℕ → List (List ℕ) → Best → w.State × ℕ
+  place_for m shelf room texts b = cond b.whole (m, b.index) (cond (ltb (length shelf.places) room) (m, length shelf.places)
+      ((w.step m (stored_there shelf.clock texts shelf.places)).0, (lowest (w.step m (stored_there shelf.clock texts shelf.places)).1 0 (0, 18446744073709551615)).0))
+
+  abbrev pub kept_text : w.State → Shelf → ℕ → List (List ℕ) → List ℕ → w.State × Shelf
+  kept_text m shelf room texts text =
+      ((place_for m shelf room texts (best shelf.places text 0 nothing)).0,
+       written shelf (place_for m shelf room texts (best shelf.places text 0 nothing)).1 (best shelf.places text 0 nothing).whole text)
+
+  abbrev pub after_sent : w.State → List Shelf → ℕ → ℕ → List Ask → List ℕ → w.State × List Shelf
+  after_sent m shelves side room asks text = cond (ltb side (length shelves))
+      ((kept_text m (begun (shelf_at shelves side) text) room (open_texts side asks) text).0,
+       set shelves side (kept_text m (begun (shelf_at shelves side) text) room (open_texts side asks) text).1) (m, shelves)
+
+  abbrev pub kept_reply : w.State × Shelf → ℕ → List (List ℕ) → Option (List ℕ) → w.State × Shelf
+  kept_reply z room texts none = z
+  kept_reply z room texts (some text) = kept_text z.0 z.1 room texts text
+
+  abbrev pub kept_replies : w.State × Shelf → ℕ → List (List ℕ) → List Ask → List (Act Port) → w.State × Shelf
+  kept_replies z room texts asks [] = z
+  kept_replies z room texts asks (say (inr _) m ∷ acts) = kept_replies (kept_reply z room texts (ended_text asks (unpack m))) room texts asks acts
+  kept_replies z room texts asks (say (inl _) _ ∷ acts) = kept_replies z room texts asks acts
+  kept_replies z room texts asks (finish _ ∷ acts) = kept_replies z room texts asks acts
+
+  abbrev pub after_heard : w.State → List Shelf → ℕ → ℕ → List Ask → List (Act Port) → w.State × List Shelf
+  after_heard m shelves side room asks acts = cond (ltb side (length shelves))
+      ((kept_replies (m, shelf_at shelves side) room (open_texts side asks) asks acts).0,
+       set shelves side (kept_replies (m, shelf_at shelves side) room (open_texts side asks) asks acts).1) (m, shelves)
+
+  abbrev pub placing : Shelf → ℕ → List (List ℕ) → Best → Score Stored × ℕ
+  placing shelf room texts b = (at w (place_for w.first shelf room texts b).0, (place_for w.first shelf room texts b).1)
+
+  abbrev pub keeping : Shelf → ℕ → List (List ℕ) → List ℕ → Score Stored × Shelf
+  keeping shelf room texts text = (at w (kept_text w.first shelf room texts text).0, (kept_text w.first shelf room texts text).1)
+
+  abbrev pub replying : Shelf → ℕ → List (List ℕ) → List Ask → List (Act Port) → Score Stored × Shelf
+  replying shelf room texts asks acts = (at w (kept_replies (w.first, shelf) room texts asks acts).0, (kept_replies (w.first, shelf) room texts asks acts).1)
+
+  abbrev pub sending : List Shelf → ℕ → ℕ → List Ask → List ℕ → Score Stored × List Shelf
+  sending shelves side room asks text = (at w (after_sent w.first shelves side room asks text).0, (after_sent w.first shelves side room asks text).1)
+
+  abbrev pub hearing : List Shelf → ℕ → ℕ → List Ask → List (Act Port) → Score Stored × List Shelf
+  hearing shelves side room asks acts = (at w (after_heard w.first shelves side room asks acts).0, (after_heard w.first shelves side room asks acts).1)
+
+pub shelf_there : (ss : List Shelf) (k : ℕ) (s : Shelf) → get_elem? ss k ≡ some s → shelf_at ss k ≡ s
+shelf_there [] k s at = grind only (at)
+shelf_there (x ∷ ss) zero s at = cc at
+shelf_there (x ∷ ss) (suc k) s at = shelf_there ss k s at
+
+pub shelf_past : (ss : List Shelf) (k : ℕ) → length ss ≤ k → shelf_at ss k ≡ bare_shelf
+shelf_past [] k _ = refl
+shelf_past (_ ∷ _) zero wrong = absurd (omega only wrong)
+shelf_past (_ ∷ ss) (suc k) past = shelf_past ss k (omega only past)

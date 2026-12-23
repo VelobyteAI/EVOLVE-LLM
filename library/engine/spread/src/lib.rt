@@ -1,11 +1,14 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+use coalesced::common;
 use component::{Act, Component, Either, Event};
 use contract::Ground;
 use packing::{Channel, Limits, pack, unpack};
 use routing::{Question, Router, Side};
+use scoring::{Score, Stored};
 use serving::Handle;
+use shelved::{Best, Place, Shelf, best, tick, write};
 
 pub type Port = Either<Handle, Channel>;
 
@@ -37,6 +40,7 @@ pub struct Tally {
 pub struct Past {
     pub now: u64,
     pub tallies: Vec<Tally>,
+    pub shelves: Vec<Shelf>,
 }
 
 #[total]
@@ -352,10 +356,248 @@ fn marked(side: usize, told: u64, failed: u64, tallies: &[Tally], count: usize) 
 }
 
 #[total]
-fn view(lost: bool, seats: u64, tally: Tally, side: usize, asks: &[Ask]) -> Side
-    ensures { result ≡ specs.watched side (specs.empty_view lost seats tally) asks.now }
+fn text_of(words: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.text_in words.now }
 {
-    let mut view = Side { lost, seats, running: 0, waiting: 0, queued: 0, held: 0, owed: 0, cached: 0, remembered: 0, told: tally.told, failed: tally.failed, idle: tally.idle };
+    if words.is_empty() { return words; }
+    if words[0] == 4294967295 { back_of(back_of(&words[1..])) } else { words }
+}
+
+#[total]
+fn smalls(words: &[u64]) -> Vec<u32>
+    ensures { result ≡ specs.smalls words.now }
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    while !rest.is_empty() {
+        out.push(if rest[0] < 4294967296 { rest[0] as u32 } else { 4294967295 });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn shared_there(shelves: &[Shelf], side: usize, text: &[u32]) -> u64
+    ensures { result ≡ specs.shared_there shelves.now side text.now }
+{
+    if side < shelves.len() { best(&shelves[side].places, text).share as u64 } else { 0 }
+}
+
+#[total]
+fn tokens_in(places: &[Place]) -> u64
+    ensures { result ≡ specs.tokens_kept 0 places.now }
+{
+    let mut total = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        total = plus(total, rest[0].text.len() as u64);
+        rest = &rest[1..];
+    }
+    total
+}
+
+#[total]
+fn tokens_there(shelves: &[Shelf], side: usize) -> u64
+    ensures { result ≡ specs.tokens_kept 0 (specs.shelf_at shelves.now side).places }
+{
+    if side < shelves.len() { tokens_in(&shelves[side].places) } else { 0 }
+}
+
+#[total]
+fn open_texts(side: usize, asks: &[Ask]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.open_texts side asks.now }
+{
+    let mut out = Vec::new();
+    let mut rest = asks;
+    while !rest.is_empty() {
+        if rest[0].side == side { out.push(smalls(text_of(&rest[0].words))); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn most_shared(text: &[u32], texts: &[Vec<u32>]) -> usize
+    ensures { result ≡ specs.most_shared text.now texts.now 0 }
+{
+    let mut most = 0;
+    let mut rest = texts;
+    while !rest.is_empty() {
+        let share = common(text, &rest[0]);
+        if most < share { most = share; }
+        rest = &rest[1..];
+    }
+    most
+}
+
+#[total]
+fn since(clock: usize, then: usize) -> usize
+    ensures { result ≡ specs.since clock then }
+{
+    if then < clock { clock - then } else { 0 }
+}
+
+#[total]
+fn stored_there(shelf: &Shelf, texts: &[Vec<u32>]) -> Vec<Stored>
+    ensures { result ≡ specs.stored_there shelf.now.clock texts.now shelf.now.places }
+{
+    let mut out = Vec::new();
+    let mut rest = &shelf.places[..];
+    while !rest.is_empty() {
+        out.push(Stored {
+            length: rest[0].text.len(),
+            idle: since(shelf.clock, rest[0].last),
+            age: since(shelf.clock, rest[0].made),
+            uses: rest[0].uses,
+            wanted: most_shared(&rest[0].text, texts),
+        });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn lowest(scores: &[u64]) -> usize
+    ensures { result ≡ (specs.lowest scores.now 0 (0, 18446744073709551615)).0 }
+{
+    let mut index = 0;
+    let mut least = 18446744073709551615;
+    let mut at = 0;
+    let mut rest = scores;
+    while !rest.is_empty() {
+        if rest[0] < least {
+            index = at;
+            least = rest[0];
+        }
+        at += 1;
+        rest = &rest[1..];
+    }
+    index
+}
+
+#[total]
+fn place_for<level l, W: Score<l, Stored>>(worth: &mut W, shelf: &Shelf, room: u64, side: usize, asks: &[Ask], found: &Best) -> usize
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, result) ≡ specs.placing (W-Score.meaning worth.old) shelf.now room (specs.open_texts side asks.now) found.now }
+{
+    if found.whole { return found.index; }
+    let count = shelf.places.len();
+    if (count as u64) < room { return count; }
+    let texts = open_texts(side, asks);
+    let scores = worth.score(&stored_there(shelf, &texts));
+    lowest(&scores)
+}
+
+#[total]
+fn keep_text<level l, W: Score<l, Stored>>(worth: &mut W, shelf: &mut Shelf, room: u64, side: usize, asks: &[Ask], text: Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, shelf.new) ≡ specs.keeping (W-Score.meaning worth.old) shelf.old room (specs.open_texts side asks.now) text }
+{
+    let found = best(&shelf.places, &text);
+    let index = place_for(worth, shelf, room, side, asks, &found);
+    write(shelf, index, found.whole, text);
+}
+
+#[total]
+fn touch(shelf: &mut Shelf, index: usize)
+    ensures { shelf.new ≡ specs.touched shelf.old index }
+{
+    if index < shelf.places.len() {
+        let clock = shelf.clock;
+        let place = &mut shelf.places[index];
+        place.uses = tick(place.uses);
+        place.last = clock;
+    }
+}
+
+#[total]
+fn begin(shelf: &mut Shelf, text: &[u32])
+    ensures { shelf.new ≡ specs.begun shelf.old text.now }
+{
+    let found = best(&shelf.places, text);
+    shelf.clock = tick(shelf.clock);
+    if found.share > 0 { touch(shelf, found.index); }
+}
+
+#[total]
+fn text_ended(owner: u64, more: &[u64], asks: &[Ask]) -> Option<Vec<u32>>
+    ensures { result ≡ specs.text_ended owner more.now asks.now }
+{
+    let count = more.len() as u64;
+    let mut rest = asks;
+    while !rest.is_empty() {
+        if rest[0].owner == owner {
+            if count > 0 && count < rest[0].left { return None; }
+            let mut text = smalls(text_of(&rest[0].words));
+            text.extend_from_slice(&smalls(more));
+            return Some(text);
+        }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn keep_replies<level l, W: Score<l, Stored>>(worth: &mut W, shelf: &mut Shelf, room: u64, side: usize, asks: &[Ask], acts: &[Act<Port>])
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, shelf.new) ≡ specs.replying (W-Score.meaning worth.old) shelf.old room (specs.open_texts side asks.now) asks.now acts.now }
+{
+    let mut rest = acts;
+    while !rest.is_empty() {
+        if let Act::Say(Either::Right(_), message) = &rest[0] {
+            let words = unpack(message);
+            if !words.is_empty() {
+                if let Some(text) = text_ended(words[0], &words[1..], asks) { keep_text(worth, shelf, room, side, asks, text); }
+            }
+        }
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn after_sent<level l, W: Score<l, Stored>>(worth: &mut W, shelves: &mut Vec<Shelf>, side: usize, room: u64, asks: &[Ask], text: Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, shelves.new) ≡ specs.sending (W-Score.meaning worth.old) shelves.old side room asks.now text }
+{
+    if side < shelves.len() {
+        let shelf = &mut shelves[side];
+        begin(shelf, &text);
+        keep_text(worth, shelf, room, side, asks, text);
+    }
+}
+
+#[total]
+fn after_heard<level l, W: Score<l, Stored>>(worth: &mut W, shelves: &mut Vec<Shelf>, side: usize, room: u64, asks: &[Ask], acts: &[Act<Port>])
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, shelves.new) ≡ specs.hearing (W-Score.meaning worth.old) shelves.old side room asks.now acts.now }
+{
+    if side < shelves.len() {
+        keep_replies(worth, &mut shelves[side], room, side, asks, acts);
+    }
+}
+
+#[total]
+fn room_at(table: &Table, side: usize) -> u64
+    ensures { result ≡ specs.room_at table.now side }
+{
+    if side < table.seats.len() { table.seats[side] } else { 0 }
+}
+
+#[total]
+fn view(lost: bool, seats: u64, tally: Tally, cached: u64, remembered: u64, side: usize, asks: &[Ask]) -> Side
+    ensures { result ≡ specs.watched side (specs.empty_view lost seats tally cached remembered) asks.now }
+{
+    let mut view = Side { lost, seats, running: 0, waiting: 0, queued: 0, held: 0, owed: 0, cached, remembered, told: tally.told, failed: tally.failed, idle: tally.idle };
     let mut rest = asks;
     while !rest.is_empty() {
         if rest[0].side == side { view = met(view, &rest[0]); }
@@ -365,70 +607,85 @@ fn view(lost: bool, seats: u64, tally: Tally, side: usize, asks: &[Ask]) -> Side
 }
 
 #[total]
-fn views(table: &Table, past: &Past, gates: &[bool], asks: &[Ask]) -> Vec<Side>
-    ensures { result ≡ specs.views table.now past.now gates.now asks.now }
+fn view_at(table: &Table, past: &Past, gates: &[bool], asks: &[Ask], text: &[u32], side: usize) -> Side
+    ensures { result ≡ specs.view_at table.now past.now gates.now asks.now text.now side }
+{
+    let lost = !awake(table, gates, side);
+    let cached = shared_there(&past.shelves, side, text);
+    let remembered = tokens_there(&past.shelves, side);
+    view(lost, room_at(table, side), tally_of(&past.tallies, side), cached, remembered, side, asks)
+}
+
+#[total]
+fn views(table: &Table, past: &Past, gates: &[bool], asks: &[Ask], text: &[u32]) -> Vec<Side>
+    ensures { result ≡ specs.views_to table.now past.now gates.now asks.now text.now (length table.now.homes) }
 {
     let mut out = Vec::new();
     while out.len() < table.homes.len() {
         let side = out.len();
-        let seats = if side < table.seats.len() { table.seats[side] } else { 0 };
-        out.push(view(!awake(table, gates, side), seats, tally_of(&past.tallies, side), side, asks));
+        out.push(view_at(table, past, gates, asks, text, side));
     }
     out
 }
 
 #[derive(Drop)]
-struct Team<C, R> {
+struct Team<C, R, W> {
     table: Table,
     gates: Vec<bool>,
     backs: Vec<C>,
     asks: Vec<Ask>,
     router: R,
+    worth: W,
     past: Past,
 }
 
 #[total]
-fn visit<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, side: usize, event: Event<Port>) -> Vec<Act<Port>>
+fn visit<level l, C: Component<l, Port>, R: Router<l>, W: Score<l, Stored>>(team: &mut Team<C, R, W>, side: usize, event: Event<Port>) -> Vec<Act<Port>>
 where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.visits team.old.table side event (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) (W-Score.meaning team.new.worth) team.new.past, result) ≡ specs.visits team.old.table side event (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) (W-Score.meaning team.old.worth) team.old.past) }
 {
     let on = awake(&team.table, &team.gates, side);
     let acts = if side < team.backs.len() { team.backs[side].step(event) } else { Vec::new() };
     let over = ends(&team.asks, &acts);
     team.past.tallies = marked(side, over.0, over.1, &team.past.tallies, team.table.homes.len());
+    let room = room_at(&team.table, side);
+    after_heard(&mut team.worth, &mut team.past.shelves, side, room, &team.asks, &acts);
     let asks = std::mem::take(&mut team.asks);
     team.asks = tallied(on, &acts, asks);
     shown(&team.table, side, on, acts)
 }
 
 #[total]
-fn give<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, ask: Ask, message: Vec<u8>) -> Vec<Act<Port>>
+fn give<level l, C: Component<l, Port>, R: Router<l>, W: Score<l, Stored>>(team: &mut Team<C, R, W>, ask: Ask, message: Vec<u8>) -> Vec<Act<Port>>
 where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.gives team.old.table ask message (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) (W-Score.meaning team.new.worth) team.new.past, result) ≡ specs.gives team.old.table ask message (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) (W-Score.meaning team.old.worth) team.old.past) }
 {
-    let sides = views(&team.table, &team.past, &team.gates, &team.asks);
+    let text = smalls(text_of(&ask.words));
+    let sides = views(&team.table, &team.past, &team.gates, &team.asks, &text);
     let asked = question(team.past.now, &ask);
     let wish = team.router.pick(&asked, &sides);
     let side = chosen(&team.table, &team.gates, wish);
     team.past.tallies = turned(side, &team.past.tallies, team.table.homes.len());
     let Ask { owner, side: _, left, given, words } = ask;
     team.asks.push(Ask { owner, side, left, given, words });
+    let room = room_at(&team.table, side);
+    after_sent(&mut team.worth, &mut team.past.shelves, side, room, &team.asks, text);
     visit(team, side, Event::Heard(Either::Right(()), message))
 }
 
 #[total]
-fn moves<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, wait: Vec<Ask>) -> Vec<Act<Port>>
+fn moves<level l, C: Component<l, Port>, R: Router<l>, W: Score<l, Stored>>(team: &mut Team<C, R, W>, wait: Vec<Ask>) -> Vec<Act<Port>>
 where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.moves team.old.table wait (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) (W-Score.meaning team.new.worth) team.new.past, result) ≡ specs.moves team.old.table wait (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) (W-Score.meaning team.old.worth) team.old.past) }
 {
     let mut out = Vec::new();
     for ask in wait {
@@ -440,12 +697,12 @@ where
 }
 
 #[total]
-fn settle<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, wait: Vec<Ask>) -> Vec<Act<Port>>
+fn settle<level l, C: Component<l, Port>, R: Router<l>, W: Score<l, Stored>>(team: &mut Team<C, R, W>, wait: Vec<Ask>) -> Vec<Act<Port>>
 where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.settles team.old.table wait (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) (W-Score.meaning team.new.worth) team.new.past, result) ≡ specs.settles team.old.table wait (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) (W-Score.meaning team.old.worth) team.old.past) }
 {
     if lit_any(&team.gates) { return moves(team, wait); }
     team.asks = Vec::new();
@@ -455,12 +712,12 @@ where
 }
 
 #[total]
-fn lose<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, side: usize, event: Event<Port>) -> Vec<Act<Port>>
+fn lose<level l, C: Component<l, Port>, R: Router<l>, W: Score<l, Stored>>(team: &mut Team<C, R, W>, side: usize, event: Event<Port>) -> Vec<Act<Port>>
 where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.loses team.old.table side event (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) (W-Score.meaning team.new.worth) team.new.past, result) ≡ specs.loses team.old.table side event (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) (W-Score.meaning team.old.worth) team.old.past) }
 {
     let asks = std::mem::take(&mut team.asks);
     let (on, off) = parted(side, asks);
@@ -472,12 +729,12 @@ where
 }
 
 #[total]
-fn hear<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, message: Vec<u8>) -> Vec<Act<Port>>
+fn hear<level l, C: Component<l, Port>, R: Router<l>, W: Score<l, Stored>>(team: &mut Team<C, R, W>, message: Vec<u8>) -> Vec<Act<Port>>
 where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.hears team.old.table message (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) (W-Score.meaning team.new.worth) team.new.past, result) ≡ specs.hears team.old.table message (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) (W-Score.meaning team.old.worth) team.old.past) }
 {
     let words = unpack(&message);
     if words.is_empty() { return Vec::new(); }
@@ -498,12 +755,12 @@ where
 }
 
 #[total]
-fn wake<level l, C: Component<l, Port>, R: Router<l>>(team: &mut Team<C, R>, time: u64) -> Vec<Act<Port>>
+fn wake<level l, C: Component<l, Port>, R: Router<l>, W: Score<l, Stored>>(team: &mut Team<C, R, W>, time: u64) -> Vec<Act<Port>>
 where
     l >= 1,
     logic l
     ensures still { team.new.table ≡ team.old.table }
-    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) team.new.past, result) ≡ specs.wakes team.old.table (length team.old.table.homes) time (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) team.old.past) }
+    ensures goes { (specs.crew_of team.new.gates (specs.meanings (C-Component.meaning) team.new.backs) team.new.asks (R-Router.meaning team.new.router) (W-Score.meaning team.new.worth) team.new.past, result) ≡ specs.wakes team.old.table (length team.old.table.homes) time (specs.crew_of team.old.gates (specs.meanings (C-Component.meaning) team.old.backs) team.old.asks (R-Router.meaning team.old.router) (W-Score.meaning team.old.worth) team.old.past) }
 {
     let mut out = Vec::new();
     let count = team.table.homes.len();
@@ -516,11 +773,11 @@ where
     out
 }
 
-impl<level l, C: Component<l, Port>, R: Router<l>> Component<l, Port> for Team<C, R>
+impl<level l, C: Component<l, Port>, R: Router<l>, W: Score<l, Stored>> Component<l, Port> for Team<C, R, W>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.crewed it.table (specs.crew_of it.gates (specs.meanings (C-Component.meaning) it.backs) it.asks (R-Router.meaning it.router) it.past) };
+    ghost meaning = { λ it. specs.crewed it.table (specs.crew_of it.gates (specs.meanings (C-Component.meaning) it.backs) it.asks (R-Router.meaning it.router) (W-Score.meaning it.worth) it.past) };
 
     #[total]
     fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
@@ -591,7 +848,18 @@ where
 }
 
 #[total]
-pub fn spread_open<level l, C: Component<l, Port> + Drop<l>, F: Fn(Ground) -> C + Drop<l>, R: Router<l> + Drop<l>>(make: F, router: R, ground: Ground) -> impl Component<l, Port> + Drop<l>
+fn bare_shelves(count: usize) -> Vec<Shelf>
+    ensures { result ≡ specs.bare_shelves count }
+{
+    let mut out = Vec::new();
+    while out.len() < count {
+        out.push(Shelf { places: Vec::new(), clock: 0 });
+    }
+    out
+}
+
+#[total]
+pub fn spread_open<level l, C: Component<l, Port> + Drop<l>, F: Fn(Ground) -> C + Drop<l>, R: Router<l> + Drop<l>, W: Score<l, Stored> + Drop<l>>(make: F, router: R, worth: W, ground: Ground) -> impl Component<l, Port> + Drop<l>
 where
     l >= 1,
     logic l
@@ -599,7 +867,7 @@ where
     requires given { specs.Ready ground }
     requires make_able { (ground : specs.Ground) → specs.Ready ground → F-Fn.pre make ground }
     requires make_sound { (ground : specs.Ground) (made : C) → F-Fn.post make ground made → C-Component.meaning made ≡ make_meant ground }
-    ensures { result-Component.meaning result ≡ specs.spreading make_meant (R-Router.meaning router) ground }
+    ensures { result-Component.meaning result ≡ specs.spreading make_meant (R-Router.meaning router) (W-Score.meaning worth) ground }
 {
     let Ground { limits, settings, clients, first, rest } = ground;
     let mut rest = rest;
@@ -607,6 +875,7 @@ where
     ports.push(first);
     ports.append(&mut rest);
     let (table, gates, grounds) = divided(limits, settings, clients, ports);
+    let past = Past { now: 0, tallies: Vec::new(), shelves: bare_shelves(table.homes.len()) };
     let backs = each_open(&make, grounds);
-    Team { table, gates, backs, asks: Vec::new(), router, past: Past { now: 0, tallies: Vec::new() } }
+    Team { table, gates, backs, asks: Vec::new(), router, worth, past }
 }
