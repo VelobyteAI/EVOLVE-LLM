@@ -8,12 +8,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { ports = 2, patience = 10000, nothing = 0, answered = 1, over = 2 };
+enum { patience = 10000, nothing = 0, answered = 1, over = 2 };
 
-static struct {
+static struct port {
     pid_t pid;
     struct channel channel;
-} port[ports];
+} *port;
+
+static uint32_t ports;
 
 static int wake = -1;
 static uint32_t turn;
@@ -32,7 +34,7 @@ static struct text next_line(struct text *rest) {
     return head;
 }
 
-static int start(int i, struct text name, struct text config, const uint32_t *limits, size_t count) {
+static int start(uint32_t i, struct text name, struct text config, const uint32_t *limits, size_t count) {
     char path[4096];
     int pair[2];
     if (name.size >= sizeof path || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) return 0;
@@ -56,20 +58,25 @@ static int start(int i, struct text name, struct text config, const uint32_t *li
     return 1;
 }
 
-static int ready(int i, uint32_t *offers) {
-    uint32_t head[4];
-    size_t got = 0;
-    while (got < sizeof head) {
-        ssize_t count = recv(port[i].channel.line, (char *)head + got, sizeof head - got, 0);
+static int get(uint32_t i, void *data, size_t bytes) {
+    for (char *at = data; bytes;) {
+        ssize_t count = recv(port[i].channel.line, at, bytes, 0);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) return 0;
-        got += (size_t)count;
+        at += count;
+        bytes -= (size_t)count;
     }
-    memcpy(offers, head + 1, 12);
-    return !head[0];
+    return 1;
 }
 
-static void stop(int i, int grace) {
+static size_t ready(uint32_t i, uint32_t *said, size_t room) {
+    uint32_t head[2];
+    if (!room || !get(i, head, sizeof head) || head[0] || head[1] > facts || head[1] > room - 1) return 0;
+    said[0] = head[1];
+    return get(i, said + 1, 4 * (size_t)head[1]) ? 1 + (size_t)head[1] : 0;
+}
+
+static void stop(uint32_t i, int grace) {
     if (port[i].pid <= 0) return;
     close(port[i].channel.line);
     channel_close(&port[i].channel);
@@ -87,28 +94,39 @@ static void stop(int i, int grace) {
 
 uint32_t llm_close(uint32_t count) {
     (void)count;
-    for (int i = 0; i < ports; ++i) stop(i, patience);
+    for (uint32_t i = 0; i < ports; ++i) stop(i, patience);
+    free(port);
+    port = NULL;
+    ports = 0;
     if (wake >= 0) close(wake);
     wake = -1;
     return 0;
 }
 
-uint32_t llm_open(const uint8_t *config, size_t size, const uint32_t *limits, size_t count, uint32_t *offers, size_t offered) {
+uint32_t llm_open(const uint8_t *config, size_t size, const uint32_t *limits, size_t count, uint32_t *said, size_t room) {
     struct text rest = {config, size};
-    int used = 0;
-    if (offered != 1 + 3 * ports || wake >= 0 || (wake = epoll_create1(EPOLL_CLOEXEC)) < 0) return 1;
-    memset(offers, 0, 4 * offered);
-    offers[0] = (uint32_t)wake;
-    for (; used < ports; ++used) {
+    size_t used = 2;
+    if (room < used || port || (wake = epoll_create1(EPOLL_CLOEXEC)) < 0) return 1;
+    for (;;) {
         struct text name = next_line(&rest), settings = next_line(&rest);
-        if (used && !name.size) break;
-        if (!start(used, name, settings, limits, count)) goto failed;
+        if (!name.size) break;
+        struct port *more = realloc(port, (ports + 1) * sizeof *port);
+        if (!more) goto failed;
+        port = more;
+        memset(port + ports, 0, sizeof *port);
+        if (!start(ports, name, settings, limits, count)) goto failed;
+        ++ports;
     }
-    for (int i = 0; i < used; ++i)
-        if (!ready(i, offers + 1 + 3 * i)) goto failed;
-    return 0;
+    said[0] = (uint32_t)wake;
+    said[1] = ports;
+    for (uint32_t i = 0; i < ports; ++i) {
+        size_t more = ready(i, said + used, room - used);
+        if (!more) goto failed;
+        used += more;
+    }
+    if (ports) return 0;
 failed:
-    for (int i = 0; i < ports; ++i) stop(i, 0);
+    for (uint32_t i = 0; i < ports; ++i) stop(i, 0);
     llm_close(0);
     return 1;
 }

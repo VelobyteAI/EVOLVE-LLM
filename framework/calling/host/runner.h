@@ -2,6 +2,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { widest = 1 << 20 };
+enum { widest = 1 << 20, facts = 1024 };
 
 _Noreturn void run(const char *library, const uint8_t *config, size_t size, const uint32_t *limits, size_t count, int line);

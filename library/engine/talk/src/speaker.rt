@@ -1,6 +1,7 @@
 use core::ops::ControlFlow::{Break, Continue};
 use crate::dialect::Dialect;
 use crate::generate::Job;
+use crate::prompting::{Afresh, Prompting};
 use http::Body;
 
 #[derive(Drop)]
@@ -19,11 +20,12 @@ pub enum Heard {
 }
 
 #[total]
-fn interpret(t: &Dialect, body: &[u8]) -> Option<Job>
-    requires { specs.Ready t.now }
+fn interpret<P: Prompting>(t: &Dialect, how: &mut P, body: &[u8]) -> Option<Job>
+    requires { specs.Ready t.now × P-Prompting.holds how.old t.now.template t.now.tables.table }
     ensures { specs.Interpreted t.now body.now result }
+    ensures kept { P-Prompting.holds how.new t.now.template t.now.tables.table }
 {
-    Job::prepare(t, json::parse(&t.terms, body)?)
+    Job::prepare(t, how, json::parse(&t.terms, body)?)
 }
 
 #[total]
@@ -31,10 +33,19 @@ pub fn hear(t: &Dialect, bytes: &[u8], id: u64, created: u64) -> Heard
     requires { specs.Ready t.now }
     ensures { specs.Hears t.now bytes.now id created result }
 {
+    hear_with(t, &mut Afresh {}, bytes, id, created)
+}
+
+#[total]
+pub fn hear_with<P: Prompting>(t: &Dialect, how: &mut P, bytes: &[u8], id: u64, created: u64) -> Heard
+    requires { specs.Ready t.now × P-Prompting.holds how.old t.now.template t.now.tables.table }
+    ensures { specs.Hears t.now bytes.now id created result }
+    ensures kept { P-Prompting.holds how.new t.now.template t.now.tables.table }
+{
     match http::body(t.request, bytes) {
         Ok(Body::Wait(need)) => Heard::Waits(need),
         Err(()) => Heard::Refused,
-        Ok(Body::Whole(body)) => match interpret(t, body) {
+        Ok(Body::Whole(body)) => match interpret(t, how, body) {
             None => Heard::Refused,
             Some(job) => Heard::Asks(Speaker { job, wire: Vec::new(), id, created }),
         },

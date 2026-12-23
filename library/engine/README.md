@@ -16,8 +16,15 @@ EVOLVE packages for [the engine's problem](../../framework/first/problem). Each 
 | [`back`](back) | A back. It resumes the sequence with the longest common prefix, answers one question at a time, and draws as many tokens in a call as the callable offers. |
 | [`batched`](batched) | A back that answers up to as many questions in a call as there are sequences. [The selected engine](../../framework/first/log) uses it. |
 | [`pairs`](pairs) | No part of an engine: a proof that a back can batch the questions of two clients |
+| [`ordinary`](ordinary) | How a request from an ordinary OpenAI client is read, with [examples](ordinary/specs/Examples.antt) that are checked |
+| [`porter`](porter), [`welcome`](welcome) | A reader before any front. It passes a plain request on, and answers `/v1/models`, `/health` and refused fields itself. |
+| [`narrowed`](narrowed) | Today's `Room`, made from the ground of [the wider contract](contract/README.md) |
 
 Halves that EVOLVE merged since are not in this table. `candidates 3` lists every engine they make.
+
+* To add only a policy, start from [`scoring`](scoring), [`advised`](advised) and [`ranked`](ranked): a back that takes any advice, and one that orders questions and gives up texts by two scores.
+* [`refusing`](refusing) is a front that can refuse a request with status 429. A rule such as [`waiting_limit`](waiting_limit) decides when. Its term `gated` takes the front as an argument, but `gated_does` covers `front.front` only. For another front the promise needs a statement of its own, or a proof that this front is equal to `front.front`.
+* [`prompt_memory`](prompt_memory) keeps the tokens of earlier turns. It needs a front that takes it. If clients share one memory, a client can tell from the time of a reply that someone sent the same text before, as with stored prefixes.
 
 [Mechanisms to pick from](MECHANISMS.md) lists what vLLM and SGLang do, and which of it a package can do here today.
 
@@ -55,7 +62,7 @@ An engine need not have halves. A package that states `serving.Always_serves` of
 
 The contract allows all of this, so a proof does not show it:
 
-* Neither `front` nor a back refuses for lack of room. Every question waits its turn.
+* Neither `front` nor a back refuses for lack of room. Every question waits its turn. [`refusing`](refusing) does refuse.
 * `front` never closes a client that stops halfway through its request.
 * `back` answers one question at a time, so a long reply delays every other client.
 * `batched` lets a question keep its sequence until it is answered. When every sequence is taken, a short question waits until one of the running ones ends.

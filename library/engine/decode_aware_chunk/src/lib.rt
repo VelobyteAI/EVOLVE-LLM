@@ -1,0 +1,97 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use feeding::Portion;
+use scoring::Score;
+
+#[total]
+fn is_decode(short_cut: u64, seen: &Portion) -> bool
+    ensures { result ≡ specs.is_decode short_cut seen.now }
+{
+    seen.goes && (seen.fresh as u64) <= short_cut
+}
+
+#[total]
+fn count_decodes(short_cut: u64, seen: &[Portion]) -> u64
+    ensures { result ≡ specs.count_decodes_acc short_cut 0 seen.now }
+    ensures bound { result ≤ 1024 }
+{
+    let mut acc: u64 = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        if is_decode(short_cut, &rest[0]) && acc < 1024 {
+            acc += 1;
+        }
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn per_chunk(tokens: u64, decodes: u64) -> u64
+    requires { decodes ≤ 1024 }
+    ensures { result ≡ specs.per_chunk tokens decodes }
+{
+    let t = if tokens < 4294967295 { tokens } else { 4294967295 };
+    let c = t / (1 + decodes);
+    if c > 0 { c } else { 1 }
+}
+
+#[total]
+fn assign_one(chunk: u64, short_cut: u64, seen: &Portion) -> u64
+    ensures { result ≡ specs.assign_one chunk short_cut seen.now }
+{
+    let fr = seen.fresh as u64;
+    if seen.place == 0 || is_decode(short_cut, seen) {
+        fr
+    } else if !seen.goes {
+        0
+    } else if fr < chunk {
+        fr
+    } else {
+        chunk
+    }
+}
+
+#[total]
+fn assign_all(chunk: u64, short_cut: u64, seen: &[Portion]) -> Vec<u64>
+    ensures { result ≡ specs.assign_all chunk short_cut seen.now }
+{
+    let mut out = Vec::new();
+    let mut rest = seen;
+    while !rest.is_empty() {
+        out.push(assign_one(chunk, short_cut, &rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct DecodeAwareChunk {
+    tokens: u64,
+    short_cut: u64,
+}
+
+impl<level l> Score<l, Portion> for DecodeAwareChunk
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.decode_aware_chunk it.tokens it.short_cut };
+
+    #[total]
+    fn score(&mut self, seen: &[Portion]) -> Vec<u64> {
+        let decs = count_decodes(self.short_cut, seen);
+        let chunk = per_chunk(self.tokens, decs);
+        assign_all(chunk, self.short_cut, seen)
+    }
+}
+
+#[total]
+pub fn decode_aware_chunk_open<level l>(tokens: u64, short_cut: u64) -> impl Score<l, Portion> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Score.meaning result ≡ specs.decode_aware_chunk tokens short_cut }
+{
+    DecodeAwareChunk { tokens, short_cut }
+}

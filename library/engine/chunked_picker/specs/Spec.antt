@@ -1,0 +1,140 @@
+from Rattle.coalesce_skip.specs.Hands use Held, Track, Air, Kept, Question, Leg, best_of, lesser, no_used, flight_shares
+from Rattle.pieced.specs.Picking use Picker
+from Rattle.site.specs.Layout use Entry
+from Rattle.law.specs.Callable use Bytes
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, take, drop, set, get_or
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub TokenBudget : ℕ → Type 0
+TokenBudget n = 0 < n
+
+abbrev pub ChunkSize : ℕ → Type 0
+ChunkSize n = 0 < n
+
+abbrev pub ShortCut : ℕ → Type 0
+ShortCut _ = Unit {0}
+
+abbrev pub DupShare : ℕ → Type 0
+DupShare _ = Unit {0}
+
+pub token_budget_256 : TokenBudget 256
+token_budget_256 = omega
+
+pub token_budget_512 : TokenBudget 512
+token_budget_512 = omega
+
+pub chunk_size_64 : ChunkSize 64
+chunk_size_64 = omega
+
+pub chunk_size_128 : ChunkSize 128
+chunk_size_128 = omega
+
+pub short_cut_16 : ShortCut 16
+short_cut_16 = tt
+
+pub dup_share_64 : DupShare 64
+dup_share_64 = tt
+
+abbrev pub bump_cap : ℕ → ℕ
+bump_cap v = cond (ltb v 1048576) (v + 1) 1048576
+
+abbrev pub align_idle_go : List ℕ → ℕ → ℕ → List ℕ
+align_idle_go _ zero _ = []
+align_idle_go idle (suc k) j = cond (ltb j (length idle)) (bump_cap (get_or idle j 0)) 0 ∷ align_idle_go idle k (suc j)
+
+abbrev pub align_idle_from : List ℕ → ℕ → ℕ → List ℕ
+align_idle_from idle i n = align_idle_go idle (n - i) i
+
+abbrev pub lru_score : List Bytes → List ℕ → ℕ → ℕ
+lru_score slots idle i =
+    cond (eqb (length (get_or slots i [])) 0) 2097152
+      (cond (ltb (get_or idle i 0) 1048576) (get_or idle i 0) 1048576)
+
+abbrev pub scan_lru_go : List Bytes → List Bool → List ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Option ℕ
+scan_lru_go _ _ _ zero _ bs _ f = cond f (some bs) none
+scan_lru_go slots used idle (suc k) j bs bsc f =
+    cond (not (get_or used j true))
+      (let sc = lru_score slots idle j in
+       let take_it = not f || ltb bsc sc in
+       scan_lru_go slots used idle k (suc j) (cond take_it j bs) (cond take_it sc bsc) true)
+      (scan_lru_go slots used idle k (suc j) bs bsc f)
+
+abbrev pub scan_lru : List Bytes → List Bool → List ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Option ℕ
+scan_lru slots used idle i n best_slot best_score found = scan_lru_go slots used idle (n - i) i best_slot best_score found
+
+abbrev pub pick_lru_seat : List Bytes → List Bool → List ℕ → ℕ → ℕ → Option ℕ
+pick_lru_seat slots used idle source shared =
+    cond (ltb source (length slots) && not (get_or used source true) && ltb 0 shared && eqb shared (length (get_or slots source [])))
+      (some source)
+      (scan_lru slots used idle 0 (length slots) 0 0 false)
+
+abbrev pub Option_seat : List Bytes → List Bool → Option ℕ → Type 0
+Option_seat _ _ none = Unit {0}
+Option_seat slots used (some s) = (s < length slots) × (get_or used s true ≡ false)
+
+abbrev pub eff_chunk_size : ℕ → ℕ → ℕ
+eff_chunk_size chunk_size decodes =
+    cond (leb 4 decodes && leb 2 chunk_size) (chunk_size / 2) chunk_size
+
+abbrev pub can_full : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Bool
+can_full has_any wlen ew alen in_tok rlen token_budget eff_chunk cold_dup =
+    not has_any || (leb rlen eff_chunk && leb (wlen + ew) 1048576 && leb (alen + 1) 1048576 && leb (in_tok + rlen) token_budget && not cold_dup)
+
+abbrev pub chunk_len : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ
+chunk_len has_any wlen alen in_tok rlen token_budget eff_chunk cold_dup =
+    let c = lesser eff_chunk (token_budget - in_tok) in
+    cond (has_any && not cold_dup && ltb in_tok token_budget && ltb 0 c && ltb c rlen && leb (wlen + (6 + c)) 1048576 && leb (alen + 1) 1048576) c 0
+
+abbrev pub Chunk_acc : Type 0
+Chunk_acc = List ℕ × List Entry × List Track
+
+abbrev pub run_chunked : List Bytes → ℕ → ℕ → ℕ → ℕ → List Track → List Bool → List ℕ → ℕ → ℕ → ℕ → ℕ → Bool → List Question → Chunk_acc
+run_chunked _ _ _ _ _ _ _ idle _ _ _ _ _ [] = (idle, [], [])
+run_chunked slots token_budget chunk_size short_cut dup_share fl_acc used idle wlen alen in_tok decodes has_any (q ∷ qs) =
+    let b = best_of slots q.text 0 (0, 0) in
+    let keep = lesser b.1 (length q.text - 1) in
+    let rlen = length q.text - keep in
+    let is_dec = leb rlen short_cut in
+    let ew_full = 6 + rlen in
+    let cold_dup = ltb keep dup_share && flight_shares fl_acc q.text dup_share in
+    let eff_chunk = eff_chunk_size chunk_size decodes in
+    let do_full = can_full has_any wlen ew_full alen in_tok rlen token_budget eff_chunk cold_dup in
+    let clen = cond do_full 0 (chunk_len has_any wlen alen in_tok rlen token_budget eff_chunk cold_dup) in
+    let want_seat = do_full || ltb 0 clen in
+    elim (cond want_seat (pick_lru_seat slots used idle b.0 b.1) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          let r = run_chunked slots token_budget chunk_size short_cut dup_share (fl_acc ++ [ Kept k ]) used idle wlen alen in_tok decodes has_any qs in
+          (r.0, r.1, Kept k ∷ r.2)
+      | some s ↦
+          cond do_full
+            (let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+             let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+             let ndec = cond (ltb decodes 4 && is_dec) (decodes + 1) decodes in
+             let r = run_chunked slots token_budget chunk_size short_cut dup_share (fl_acc ++ [ Air l ]) (set used s true) (set idle s 0) (wlen + ew_full) (alen + 1) (in_tok + rlen) ndec true qs in
+             (r.0, e ∷ r.1, Air l ∷ r.2))
+            (let cut = keep + clen in
+             let prefix = take cut q.text in
+             let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+             let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+             let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+             let k : Held = record { wanted = true; question = q } in
+             let r = run_chunked slots token_budget chunk_size short_cut dup_share (fl_acc ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wlen + (6 + clen)) (alen + 1) (in_tok + clen) decodes true qs in
+             (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2))) ]
+
+abbrev pub step_chunked : ℕ → ℕ → ℕ → ℕ → List ℕ → List Bytes → List Question → List ℕ × (List Entry × List Track)
+step_chunked token_budget chunk_size short_cut dup_share idle slots qs =
+    let idle0 = align_idle_from idle 0 (length slots) in
+    let r = run_chunked slots token_budget chunk_size short_cut dup_share [] (no_used (length slots)) idle0 0 0 0 0 false qs in
+    (r.0, (r.1, r.2))
+
+abbrev pub chunked_picker : ℕ → ℕ → ℕ → ℕ → Picker
+chunked_picker token_budget chunk_size short_cut dup_share = record {
+    State = List ℕ;
+    first = [];
+    step = step_chunked token_budget chunk_size short_cut dup_share }

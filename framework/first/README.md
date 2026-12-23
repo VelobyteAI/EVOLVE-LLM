@@ -10,19 +10,35 @@ clients ── connect ── the selected engine ── connect ── calling 
 | --- | --- |
 | [`problem`](problem) | What is asked for: any component that always serves |
 | [`log`](log) | Which one was chosen |
+| [`single`](single) | The same for [the wider contract](../../library/engine/contract), where only the first port is trusted. The worker is built for this one. |
 | [`build`](build), [`link`](link) | Realizing the selection, and linking it with the connector and the callable's host |
+| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, without a tokenizer. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin`, `case` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
 | [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
 
 ## What is proved
 
-At every system call, the worker's log is explained by a run of some component that `Always_serves` the dialect it opened, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
+At every system call, the worker's log is explained by a run of some component that [`Always_serves`](../../library/engine/contract/specs/Halves.antt) the dialect it opened and the ground it describes, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
 
 The component may be a different one at each moment, as far as the claim says. For a finite run that makes no difference: [`grown`](../connect/specs/Growing.antt) shows that what explains the run's last moment explains every earlier one. That every client gets an end [is not stated for the selected engine](../connect/OPEN.md#an-endless-run-of-a-selected-engine).
 
 [`Always_serves`](../../library/engine/serving/specs/Lib.antt) means `Serves` for every model and every offer of the callable, on two conditions. The model takes any history of valid tokens that fits the context (`Takes_every_prompt`), and the callable offers enough sequences and draws (`Enough`). Nothing checks at run time that the callable keeps to its offer. A model says what it accepts by a function to `Bool`, since EVOLVE's statements are in `Type 0`. An answer of the wrong shape, or with a token outside the vocabulary, counts as a failure that passes, and is asked for again. That every client gets an end also rests on `Patience`: the model does not let the same text go for ever.
 
 The four functions of the callable's host are axioms. They say only that the functions return.
+
+## An engine for ordinary clients
+
+[`welcoming`](welcoming) asks for an engine that `welcome.Always_welcomes`, and [`welcoming-log`](welcoming-log) selects one. The host passes a `welcome::Book` beside the dialect and the ground: the model's name as a quoted JSON string, the most tokens a request may ask for, the largest request, and `greedy`.
+
+A request may have any field. What happens depends on its value:
+
+* `null`, `false`, `0`, `0.0`, `""`, `[]` and `{}` ask for nothing, so the field is ignored, whatever it is. `max_tokens` and `max_completion_tokens` are the exception: there only `null` is.
+* `model`, `messages`, `stream`, `stop`, `max_tokens` and `max_completion_tokens` are served. A message may have the role `developer`, and its content may be a list of text parts. `stop` may be a list of one.
+* `top_p`, `top_k`, `min_p`, `seed`, `user`, `metadata`, `store`, `service_tier`, `safety_identifier`, `prompt_cache_key`, `parallel_tool_calls` and `tool_choice` can't change a reply at temperature 0 without tools, so they are ignored.
+* `temperature` above 0 is refused, unless the operator sets `greedy`. Then such a request gets the most likely tokens, as at temperature 0.
+* Any other field is refused with an error that names it. For a field nobody here has heard of that is the honest side: we can't know what the client expects of it.
+
+A prompt that is too long for the model still gets the bare error of today's front.
 
 ## Build and run
 
