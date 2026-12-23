@@ -1,0 +1,109 @@
+from Prim.Native.Nat use ℕ, suc
+from Rattle.json_value.specs.Tree use Value, print
+from Rattle.rendering.specs.Pieces use Piece
+from Rattle.rendering.specs.Pieces.Piece use fixed, given, said
+from Rattle.rendering.specs.Qwen use Marks, all_named, answer, asked, begins, by, calls, calls_named, empty, ends, is, next, qwen, ready, reasoning, thinking, undeveloped
+from Rattle.rendering.specs.Qwen use head as whole_head, listed
+from Rattle.rendering.specs.Shape use Message, Speaker, render
+from Rattle.rendering.specs.Shape use turns as all_turns
+from Rattle.rendering.specs.Shape.Speaker use assistant, developer, system, tool, user
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tooled.specs.Meaning use Tools
+from Rattle.tooled_qwen.specs.Steps use allowed, fine, head, is_tool, is_user, next_tool, opening, asking, parts, questions, result, spoken, texts, turn, turns
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+counted : (ms : List Message) → not (asked ms) ≡ eqb (questions ms) 0
+counted [] = refl
+counted (m ∷ rest) = go (is_user m) (counted rest)
+  where
+    go : (c : Bool) → not (asked rest) ≡ eqb (questions rest) 0 → not (c || asked rest) ≡ eqb (cond c (suc (questions rest)) (questions rest)) 0
+    go true _ = grind
+    go false ih = ih
+
+both_ways : (a b c d : Bool) → (a && (b && (c || d))) ≡ ((a && b) && (c || d))
+both_ways true _ _ _ = refl
+both_ways false _ _ _ = refl
+
+follow : (ms : List Message) → is (next ms) tool ≡ next_tool ms
+follow [] = refl
+follow (_ ∷ _) = refl
+
+mod _ (marks : Marks) where
+  one_turn : (s : Speaker) (earlier : List Message) (m : Message) (later : List Message) →
+      by marks s earlier m later ≡ spoken marks s (empty earlier) (is (next earlier) tool) (asked earlier && eqb (questions later) 0) m later
+  one_turn system _ _ _ = refl
+  one_turn developer _ _ _ = refl
+  one_turn user _ _ _ = refl
+  one_turn assistant earlier m later =
+      let R = reasoning m in
+      let A = answer m in
+      ap (λ c. begins marks (bytes "assistant\n") ++
+          (cond c (thinking marks R A) [ said A ] ++ (calls marks (not (empty A)) m.calls ++ ends marks)))
+        (both_ways (asked earlier) (not (asked later)) (empty later) (not (empty R))
+          ∙ ap (λ n. (asked earlier && n) && (empty later || not (empty R))) (counted later))
+  one_turn tool earlier m later = ap (λ g. result marks (is (next earlier) tool) g m.text) (follow later)
+
+  every_turn : (closing : List ℕ) (tools : List Value) (earlier ms : List Message) →
+      all_turns (qwen marks closing) tools earlier ms ≡ turns marks (empty earlier) (is (next earlier) tool) (asked earlier) ms
+  every_turn _ _ _ [] = refl
+  every_turn closing tools earlier (m ∷ later) =
+      ap (λ t. t ++ all_turns (qwen marks closing) tools (m ∷ earlier) later) (one_turn m.speaker earlier m later)
+          ∙ ap (λ t. turn marks (empty earlier) (is (next earlier) tool) (asked earlier && eqb (questions later) 0) m later ++ t) (every_turn closing tools (m ∷ earlier) later)
+
+  printed : (tools : List Bytes) (values : List Value) → Tools tools values → listed marks values ≡ texts tools
+  printed [] [] _ = refl
+  printed [] (_ ∷ _) fails = absurd fails
+  printed (_ ∷ _) [] fails = absurd fails
+  printed (one ∷ rest) (_ ∷ values) ok = ap (λ t. fixed [ 10 ] ∷ said t ∷ listed marks values) (sym ok.0.3)
+      ∙ ap (λ l. fixed [ 10 ] ∷ said one ∷ l) (printed rest values ok.1)
+
+  abbrev head_with : List Message → List Piece → List Piece
+  head_with ms l = begins marks (bytes "system\n") ++ (opening marks ms ++
+      ((fixed (bytes "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>") ∷ l) ++ asking marks))
+
+  heads : (tools : List Bytes) (values : List Value) → Tools tools values → (ms : List Message) → whole_head marks values ms ≡ head marks tools ms
+  heads [] [] _ [] = refl
+  heads [] [] _ (_ ∷ _) = refl
+  heads [] (_ ∷ _) fails _ = absurd fails
+  heads (_ ∷ _) [] fails _ = absurd fails
+  heads (one ∷ rest) (v ∷ values) ok [] = ap (λ l. head_with [] l) (printed (one ∷ rest) (v ∷ values) ok)
+  heads (one ∷ rest) (v ∷ values) ok (m ∷ later) = ap (λ l. head_with (m ∷ later) l) (printed (one ∷ rest) (v ∷ values) ok)
+
+  pub same_parts : (closing : List ℕ) (tools : List Bytes) (values : List Value) → Tools tools values → (ms : List Message) →
+      whole_head marks values ms ++ (all_turns (qwen marks closing) values [] ms ++ [ given closing ]) ≡ parts marks closing tools ms
+  same_parts closing tools values ok ms =
+      ap (λ h. h ++ (all_turns (qwen marks closing) values [] ms ++ [ given closing ])) (heads tools values ok ms)
+          ∙ ap (λ t. head marks tools ms ++ (t ++ [ given closing ])) (every_turn closing values [] ms)
+          ∙ sym (append_assoc (head marks tools ms) (turns marks true false false ms) [ given closing ])
+
+abbrev owing : Bool → List Message → Bool
+owing owed [] = owed
+owing _ (m ∷ rest) = ready (m ∷ rest)
+
+step : (m : Message) (rest : List Message) → owing (is_user m || is_tool m) rest ≡ ready (m ∷ rest)
+step _ [] = refl
+step _ (_ ∷ _) = refl
+
+shuffle : (d n r u c : Bool) → cond (not d && n) (r && (u && c)) false ≡ (r && ((not d && u) && (n && c)))
+shuffle true _ true _ _ = refl
+shuffle true _ false _ _ = refl
+shuffle false true _ _ _ = refl
+shuffle false false true true _ = refl
+shuffle false false true false _ = refl
+shuffle false false false _ _ = refl
+
+allows : (owed : Bool) (ms : List Message) → allowed owed ms ≡ (owing owed ms && (undeveloped ms && calls_named ms))
+allows true [] = refl
+allows false [] = refl
+allows _ (m ∷ rest) =
+    ap (λ a. cond (fine m) a false) (allows (is_user m || is_tool m) rest ∙ ap (λ r. r && (undeveloped rest && calls_named rest)) (step m rest))
+        ∙ shuffle (is (some m.speaker) developer) (all_named m.calls) (ready (m ∷ rest)) (undeveloped rest) (calls_named rest)
+
+pub allows_so : (ms : List Message) → allowed false ms ≡ (ready ms && (undeveloped ms && calls_named ms))
+allows_so [] = refl
+allows_so (m ∷ rest) = allows false (m ∷ rest)
