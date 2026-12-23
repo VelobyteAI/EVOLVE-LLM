@@ -11,31 +11,40 @@ use serving::Client;
 pub type Port = Either<Client, Channel>;
 
 #[derive(Drop)]
+pub struct Question {
+    pub settings: Vec<u32>,
+    pub text: Vec<u32>,
+    pub budget: usize,
+}
+
+#[derive(Drop)]
 pub enum Opening<L> {
     Waits(usize),
     Ends(Vec<u8>),
-    Asks(Vec<u64>, L),
+    Asks(Question, L),
 }
 
 pub trait Plays<level l, L> where l >= 1, logic l {
     ghost Line: { Type 0 };
     ghost view: { L → Line };
     ghost script: { Self → specs.Script Line };
-    ghost write: { specs.Ask → List ℕ };
+    ghost fits: { Self → Type 0 };
     ghost sound: { Self → L → Type 0 };
 
     fn hear(&mut self, id: u64, now: u64, raw: &[u8]) -> Opening<L>
-        ensures { specs.Opens view (sound self.new) write (script self.old) id now raw.now result }
+        requires { fits self.old }
+        ensures { specs.Opens view (sound self.new) (script self.old) id now raw.now result }
         ensures steady { script self.new ≡ script self.old }
-        ensures kept { (line : L) → sound self.old line → sound self.new line };
+        ensures kept { (line : L) → sound self.old line → sound self.new line }
+        ensures fitting { fits self.new };
 
     fn next(&self, line: L, token: u32) -> (Option<L>, Vec<u8>)
-        requires { sound self.now line }
+        requires { sound self.now line × fits self.now }
         ensures { (specs.seen_if view result.0, result.1) ≡ (script self.now).next (view line) token }
         ensures kept { specs.Sound_if (sound self.now) result.0 };
 
     fn lost(&self, line: &L) -> Vec<u8>
-        requires { sound self.now line.now }
+        requires { sound self.now line.now × fits self.now }
         ensures { result ≡ (script self.now).lost (view line.now) };
 }
 
@@ -82,7 +91,7 @@ fn tell<level l, L: Drop, P: Plays<l, L>>(play: &P, line: L, words: &[u64]) -> (
 where
     l >= 1,
     logic l
-    requires { P-Plays.sound play.now line }
+    requires { P-Plays.sound play.now line × P-Plays.fits play.now }
     ensures { (specs.seen_if P-Plays.view result.0, result.1) ≡ specs.tells (specs.played (P-Plays.script play.now)) (P-Plays.view line) words.now }
     ensures kept { specs.Sound_if (P-Plays.sound play.now) result.0 }
 {
@@ -117,13 +126,31 @@ fn ask(acts: &mut Vec<Act<Port>>, words: &[u64])
 }
 
 #[total]
-fn question(id: u64, mut words: Vec<u64>) -> Vec<u64>
-    ensures { result ≡ id ∷ words }
+fn spell(words: &mut Vec<u64>, part: &[u32])
+    ensures { words.new ≡ words.old ++ part.now }
 {
-    let mut all = Vec::new();
-    all.push(id);
-    all.append(&mut words);
-    all
+    let mut rest = part;
+    while !rest.is_empty() {
+        words.push(rest[0] as u64);
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn question(id: u64, asked: &Question) -> Vec<u64>
+    ensures { result ≡ id ∷ (asked.now.budget ∷ specs.written asked.now.settings asked.now.text) }
+{
+    let mut words = Vec::new();
+    words.push(id);
+    words.push(asked.budget as u64);
+    if !asked.settings.is_empty() {
+        words.push(4294967295);
+        words.push(asked.settings.len() as u64);
+        spell(&mut words, &asked.settings);
+        words.push(0);
+    }
+    spell(&mut words, &asked.text);
+    words
 }
 
 #[total]
@@ -131,12 +158,13 @@ fn weigh<level l, L: Drop, P: Plays<l, L>>(play: &mut P, now: u64, gone: bool, g
 where
     l >= 1,
     logic l
-    requires { specs.All_sound (P-Plays.script play.old) (P-Plays.sound play.old) guests.old × specs.Waiting (P-Plays.script play.old) id raw need }
+    requires { specs.All_sound (P-Plays.script play.old) (P-Plays.sound play.old) guests.old × specs.Waiting (P-Plays.script play.old) id raw need × P-Plays.fits play.old }
     ensures {
         (specs.room_of P-Plays.view guests.new now gone, result) ≡
-            specs.weighed (specs.played (P-Plays.script play.old)) P-Plays.write id raw (specs.room_of P-Plays.view guests.old now gone) (specs.seats P-Plays.view guests.old)
+            specs.weighed (specs.played (P-Plays.script play.old)) specs.spelled id raw (specs.room_of P-Plays.view guests.old now gone) (specs.seats P-Plays.view guests.old)
     }
     ensures steady { P-Plays.script play.new ≡ P-Plays.script play.old }
+    ensures fitting { P-Plays.fits play.new }
     ensures sound { specs.All_sound (P-Plays.script play.new) (P-Plays.sound play.new) guests.new }
 {
     let mut acts = Vec::new();
@@ -147,11 +175,11 @@ where
     match play.hear(id, now, &raw) {
         Opening::Waits(more) => guests.push(Guest { id, state: State::Reading(raw, more) }),
         Opening::Ends(wire) => shut(&mut acts, id, wire),
-        Opening::Asks(words, line) => {
+        Opening::Asks(asked, line) => {
             if gone {
                 shut(&mut acts, id, play.lost(&line));
             } else {
-                ask(&mut acts, &question(id, words));
+                ask(&mut acts, &question(id, &asked));
                 guests.push(Guest { id, state: State::Going(line) });
             }
         }
@@ -164,10 +192,10 @@ fn answer<level l, L: Drop, P: Plays<l, L>>(play: &P, guests: &mut Vec<Guest<L>>
 where
     l >= 1,
     logic l
-    requires { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests.old × P-Plays.sound play.now line }
+    requires { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests.old × P-Plays.sound play.now line × P-Plays.fits play.now }
     ensures {
         (now : ℕ) → (gone : Bool) → (specs.room_of P-Plays.view guests.new now gone, result) ≡
-            specs.spoken_to (specs.played (P-Plays.script play.now)) P-Plays.write id words.now (specs.room_of P-Plays.view guests.old now gone)
+            specs.spoken_to (specs.played (P-Plays.script play.now)) specs.spelled id words.now (specs.room_of P-Plays.view guests.old now gone)
                 (Some (specs.stage_of P-Plays.view (types.State.Going line)), specs.seats P-Plays.view guests.old)
     }
     ensures sound { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests.new }
@@ -197,8 +225,8 @@ fn sweep<level l, L: Drop, P: Plays<l, L>>(play: &P, guests: Vec<Guest<L>>) -> (
 where
     l >= 1,
     logic l
-    requires { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests }
-    ensures { (specs.seats P-Plays.view result.0, result.1) ≡ specs.swept (specs.played (P-Plays.script play.now)) P-Plays.write (specs.seats P-Plays.view guests) }
+    requires { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests × P-Plays.fits play.now }
+    ensures { (specs.seats P-Plays.view result.0, result.1) ≡ specs.swept (specs.played (P-Plays.script play.now)) specs.spelled (specs.seats P-Plays.view guests) }
     ensures sound { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) result.0 }
 {
     let mut kept = Vec::new();
@@ -218,12 +246,13 @@ fn listen<level l, L: Drop, P: Plays<l, L>>(play: &mut P, now: u64, gone: bool, 
 where
     l >= 1,
     logic l
-    requires { specs.All_sound (P-Plays.script play.old) (P-Plays.sound play.old) guests.old }
+    requires { specs.All_sound (P-Plays.script play.old) (P-Plays.sound play.old) guests.old × P-Plays.fits play.old }
     ensures {
-        (specs.room_of P-Plays.view guests.new now gone, result) ≡ specs.listens (specs.played (P-Plays.script play.old)) P-Plays.write id message
+        (specs.room_of P-Plays.view guests.new now gone, result) ≡ specs.listens (specs.played (P-Plays.script play.old)) specs.spelled id message
             (specs.room_of P-Plays.view guests.old now gone) (specs.taken P-Plays.Line id (specs.seats P-Plays.view guests.old))
     }
     ensures steady { P-Plays.script play.new ≡ P-Plays.script play.old }
+    ensures fitting { P-Plays.fits play.new }
     ensures sound { specs.All_sound (P-Plays.script play.new) (P-Plays.sound play.new) guests.new }
 {
     let (found, kept) = remove(std::mem::take(guests), id);
@@ -261,10 +290,10 @@ fn read<level l, L: Drop, P: Plays<l, L>>(play: &P, guests: &mut Vec<Guest<L>>, 
 where
     l >= 1,
     logic l
-    requires { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests.old }
+    requires { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests.old × P-Plays.fits play.now }
     ensures {
         (now : ℕ) → (gone : Bool) → (specs.room_of P-Plays.view guests.new now gone, result) ≡
-            specs.letter (specs.played (P-Plays.script play.now)) P-Plays.write (specs.room_of P-Plays.view guests.old now gone) words.now
+            specs.letter (specs.played (P-Plays.script play.now)) specs.spelled (specs.room_of P-Plays.view guests.old now gone) words.now
     }
     ensures sound { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests.new }
 {
@@ -303,9 +332,10 @@ pub fn perform<level l, L: Drop, P: Plays<l, L>>(play: &mut P, hall: &mut Hall<L
 where
     l >= 1,
     logic l
-    requires { specs.Hall_sound (P-Plays.script play.old) (P-Plays.sound play.old) hall.old }
-    ensures { (specs.hall_of P-Plays.view hall.new, result) ≡ specs.receive (specs.played (P-Plays.script play.old)) P-Plays.write (specs.hall_of P-Plays.view hall.old) event }
+    requires { specs.Hall_sound (P-Plays.script play.old) (P-Plays.sound play.old) hall.old × P-Plays.fits play.old }
+    ensures { (specs.hall_of P-Plays.view hall.new, result) ≡ specs.receive (specs.played (P-Plays.script play.old)) specs.spelled (specs.hall_of P-Plays.view hall.old) event }
     ensures steady { P-Plays.script play.new ≡ P-Plays.script play.old }
+    ensures fitting { P-Plays.fits play.new }
     ensures sound { specs.Hall_sound (P-Plays.script play.new) (P-Plays.sound play.new) hall.new }
 {
     match event {
