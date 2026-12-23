@@ -1,0 +1,129 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use scoring::{Asked, Score, fresh};
+
+#[total]
+fn cap_m(n: usize) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn cap_w(n: usize) -> u64
+    ensures { result ≡ specs.cap_w n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn owed_of(seen: &Asked) -> u64
+    ensures { result ≡ specs.owed_of seen.now }
+    ensures small { result ≤ 1048576 }
+{
+    let a = cap_m(seen.allowance);
+    let g = cap_m(seen.given);
+    if g < a { a - g } else { 0 }
+}
+
+#[total]
+fn hit_pct(seen: &Asked) -> u64
+    ensures { result ≡ specs.hit_pct seen.now }
+    ensures small { result ≤ 100 }
+{
+    let p = cap_m(seen.length);
+    if p == 0 {
+        return 0;
+    }
+    let c = cap_m(seen.cached);
+    let cc = if c < p { c } else { p };
+    let r = (cc * 100) / p;
+    if r <= 100 { r } else { 100 }
+}
+
+#[total]
+fn slack_term(sw: u64, bb: u64, waited: usize) -> u64
+    requires { (1 ≤ sw) × (sw ≤ 1024) × (bb ≤ 4194304) }
+    ensures { result ≡ specs.slack_term sw bb waited }
+    ensures small { result ≤ 83886080 }
+{
+    let w = cap_w(waited);
+    let crit = sw * 2;
+    if crit <= w {
+        bb * 2 + (w - crit) * 1024
+    } else if sw <= w {
+        bb + (w - sw) * 256
+    } else {
+        w * 16
+    }
+}
+
+#[total]
+fn rate_one(sw: u64, bb: u64, hw: u64, db: u64, ow: u64, seen: &Asked) -> u64
+    requires { (1 ≤ sw) × (sw ≤ 1024) × (bb ≤ 4194304) × (hw ≤ 32768) × (db ≤ 1048576) × (ow ≤ 8) }
+    ensures { result ≡ specs.rate_one sw bb hw db ow seen.now }
+{
+    let fr = fresh(seen);
+    let pen = cap_m(fr) + owed_of(seen) * ow;
+    let base = if pen < 4294967295 { 4294967295 - pen } else { 0 };
+    let c_term = hit_pct(seen) * hw;
+    let d_term = if seen.given > 0 { db } else { 0 };
+    let u_term = slack_term(sw, bb, seen.waited);
+    base + c_term + d_term + u_term
+}
+
+#[total]
+fn score_all(sw: u64, bb: u64, hw: u64, db: u64, ow: u64, seen: &[Asked]) -> Vec<u64>
+    requires { (1 ≤ sw) × (sw ≤ 1024) × (bb ≤ 4194304) × (hw ≤ 32768) × (db ≤ 1048576) × (ow ≤ 8) }
+    ensures { result ≡ specs.score_all sw bb hw db ow seen.now }
+{
+    let mut out = Vec::new();
+    let mut rest = seen;
+    while !rest.is_empty() {
+        out.push(rate_one(sw, bb, hw, db, ow, &rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct DeadlineCacheOrder {
+    slack_warn: u64,
+    breach_bonus: u64,
+    hit_weight: u64,
+    decode_bonus: u64,
+    out_weight: u64,
+    ghost small: { specs.SlackWarn slack_warn × specs.BreachBonus breach_bonus × specs.HitWeight hit_weight × specs.DecodeBonus decode_bonus × specs.OutWeight out_weight },
+}
+
+impl<level l> Score<l, Asked> for DeadlineCacheOrder
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.deadline_cache_order it.slack_warn it.breach_bonus it.hit_weight it.decode_bonus it.out_weight };
+
+    #[total]
+    fn score(&mut self, seen: &[Asked]) -> Vec<u64> {
+        score_all(self.slack_warn, self.breach_bonus, self.hit_weight, self.decode_bonus, self.out_weight, seen)
+    }
+}
+
+#[total]
+pub fn deadline_cache_order_open<level l>(sw: u64, bb: u64, hw: u64, db: u64, ow: u64) -> impl Score<l, Asked> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.SlackWarn sw × specs.BreachBonus bb × specs.HitWeight hw × specs.DecodeBonus db × specs.OutWeight ow }
+    ensures { result-Score.meaning result ≡ specs.deadline_cache_order sw bb hw db ow }
+{
+    DeadlineCacheOrder {
+        slack_warn: sw,
+        breach_bonus: bb,
+        hit_weight: hw,
+        decode_bonus: db,
+        out_weight: ow,
+    }
+}
