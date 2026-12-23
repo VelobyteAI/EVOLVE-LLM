@@ -45,6 +45,8 @@ Two calls in flight are not tested with tensor parallelism.
 
 `cudagraph_mode` in `engine.compilation_config` decides what is captured. If it is `NONE`, only one mode is offered.
 
+Before it reports that it is ready, it makes one call with as many tokens as one sequence may feed at once. vLLM compiles an attention kernel at the first call that no captured graph covers and keeps it on disk for that configuration. That is a noticeable pause, once for each configuration, and would otherwise fall on a client.
+
 It refuses to open with a model that has more than one kind of cache or a window, with pipeline or data parallelism, with the older model runner, or with too few blocks for all sequences at full length. Lower the limits, or raise `gpu_memory_utilization` in `engine`.
 
 ## What to expect
