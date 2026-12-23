@@ -34,7 +34,7 @@ SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json RUN_RESULTS_DIR=$WORK/image frame
 
 The last line proves the engine and links it. `proofs` grows to about 1 GB and shortens the next build.
 
-GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/log) you want, and with your configuration as `SERVE_CONFIG` in [the workflow](.github/workflows/build.yml). It keeps the worker for a week as the artifact `worker`. Then make it ready for your machine [as below](#change-something), with the downloaded `offline.verdict`.
+GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/welcoming-log) you want, and with your configuration as `SERVE_CONFIG` in [the workflow](.github/workflows/build.yml). It keeps the worker for a week as the artifact `worker`. Then make it ready for your machine [as below](#change-something), with the downloaded `offline.verdict`.
 
 ## 3. Serve
 
@@ -62,16 +62,9 @@ PY
 
 ## What a request may say
 
-| Field | Accepted |
-| --- | --- |
-| `model` | Exactly the name above |
-| `messages` | An optional `system` message, then `user` and `assistant`, ending with `user`. `content` is a string. |
-| `max_tokens` | Up to `max_tokens` of the configuration. The prompt and the reply together have to fit `context`. |
-| `stream` | `true` or `false` |
-| `temperature` | Only 0. Every reply is greedy, also without the field. |
-| `stop` | One string of up to 64 bytes |
+Ordinary OpenAI programs work: `messages` with text, `stream`, `stop` with one string, and `max_tokens` or `max_completion_tokens` up to `max_tokens` of the configuration. The prompt and the reply together have to fit `context`. `GET /v1/models` and `GET /health` answer. [The full list](framework/first/README.md#an-engine-for-ordinary-clients) says what is ignored and what is refused by name, `tools` for example.
 
-Anything else gets status 400 with the message `bad request`, which does not say what was wrong. That includes `top_p`, `seed`, `tools`, `response_format`, `stream_options` and `max_completion_tokens`, which many programs send by themselves. The only path is `POST /v1/chat/completions`. There is no list of models and no health check.
+Every reply is the model's most likely one. A `temperature` above 0 is refused, unless the configuration has `"always_greedy": true` before you build. Then such requests are answered as at temperature 0. Many programs send a temperature by themselves.
 
 ## Change something
 
