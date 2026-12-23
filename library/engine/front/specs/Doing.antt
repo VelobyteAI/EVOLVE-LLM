@@ -1,0 +1,141 @@
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Rattle.front.types use Guest, State
+from Rattle.front.specs.Meaning use stage_of, seat_of, seats, seats_append, room_of, Sound, All_sound, sound_append, told_if, Told
+from Rattle.front.specs.Reception use Stage, Client, Room, Acts, seat, shut, to_back, begun, weighed, answered, aloud, spoken_to, tells, swept, swept_one
+from Rattle.front.specs.Reception.Stage use reading, asking
+from Rattle.law.specs.Chat use Request
+from Rattle.law.specs.Component.Act use say
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.http.specs.Open use pending
+from Rattle.talk.specs.Dialect use vocabulary
+from Rattle.response.specs.Render use failure
+from Rattle.talk.specs.Speech use Takes, Hears, careful, question, told, final, said, failed, rest_of
+from Rattle.talk.types use speaker-Speaker as Speaker, speaker-Heard as Heard
+from Prim.Native.Nat use ℕ, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use length, lengths
+from std.Bool use Bool, true, false, cond, true≢false
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Logic use inl
+from std.Option use Option, none, some, some_inj
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+pub begun_by : (dialect : Dialect) (i : ℕ) (a b : List Client) (now : ℕ) (gone : Bool) (cs : List Client) (o : Option Request) →
+    begun dialect i (record { clients = a; now = now; gone = gone }) cs o ≡ begun dialect i (record { clients = b; now = now; gone = gone }) cs o
+begun_by dialect i a b now gone cs none = refl
+begun_by dialect i a b now gone cs (some q) = refl
+
+pub weighed_by : (dialect : Dialect) (i : ℕ) (raw : Bytes) (a b : List Client) (now : ℕ) (gone : Bool) (cs : List Client) →
+    weighed dialect i raw (record { clients = a; now = now; gone = gone }) cs ≡ weighed dialect i raw (record { clients = b; now = now; gone = gone }) cs
+weighed_by dialect i raw a b now gone cs = ap (λ x. cond (pending dialect.request raw) (record { clients = seat i (reading raw) cs; now = now; gone = gone }, []) x)
+    (begun_by dialect i a b now gone cs (careful dialect raw))
+
+pub answered_by : (dialect : Dialect) (i : ℕ) (q : Request) (c : ℕ) (a b : List Client) (now : ℕ) (gone : Bool) (cs : List Client) (r : Option Bytes × Bytes) →
+    answered dialect i q c (record { clients = a; now = now; gone = gone }) cs r ≡ answered dialect i q c (record { clients = b; now = now; gone = gone }) cs r
+answered_by dialect i q c a b now gone cs (some _, _) = refl
+answered_by dialect i q c a b now gone cs (none, _) = refl
+
+pub spoken_by : (dialect : Dialect) (i : ℕ) (ys : Bytes) (a b : List Client) (now : ℕ) (gone : Bool) (o : Option Stage) (cs : List Client) →
+    spoken_to dialect i ys (record { clients = a; now = now; gone = gone }) (o, cs) ≡ spoken_to dialect i ys (record { clients = b; now = now; gone = gone }) (o, cs)
+spoken_by dialect i ys a b now gone none cs = refl
+spoken_by dialect i ys a b now gone (some (reading raw)) cs = refl
+spoken_by dialect i [] a b now gone (some (asking q c zs)) cs = refl
+spoken_by dialect i (y ∷ ys) a b now gone (some (asking q c zs)) cs = answered_by dialect i q c a b now gone cs (tells dialect i q c zs (y ∷ ys))
+
+pub sat : (guests : List Guest) (now : ℕ) (gone : Bool) (g : Guest) (new : List Guest) → new ≡ guests ++ [ g ] →
+    room_of new now gone ≡ record { clients = seats guests ++ [ seat_of g ]; now = now; gone = gone }
+sat guests now gone g new same = ap (λ l. room_of l now gone) same ∙ ap (λ l. record { clients = l; now = now; gone = gone }) (seats_append guests [ g ])
+
+pub sits_sound : (dialect : Dialect) (guests : List Guest) (g : Guest) (new : List Guest) → new ≡ guests ++ [ g ] → All_sound dialect guests → Sound dialect g.id g.state → All_sound dialect new
+sits_sound dialect guests g new same all one = subst (All_sound dialect) (sym same) (sound_append dialect guests [ g ] all (one, tt))
+
+mod _ (dialect : Dialect) (id now : ℕ) (gone : Bool) (raw : Bytes) (old new : List Guest) (acts : Acts) where
+  abbrev Weighs : Type 0
+  Weighs = (room_of new now gone, acts) ≡ weighed dialect id raw (room_of old now gone) (seats old)
+
+  pub weighs_more : (need : ℕ) → pending dialect.request raw ≡ true → new ≡ old ++ [ record { id = id; state = State.Reading raw need } ] → acts ≡ [] → Weighs
+  weighs_more need more sits quiet = ap (λ r. (r, acts)) (sat old now gone _ new sits) ∙ ap (λ a. (record { clients = seat id (reading raw) (seats old); now = now; gone = gone }, a)) quiet ∙
+      sym (ap (λ b. cond {A = Room × Acts} b (record { clients = seat id (reading raw) (seats old); now = now; gone = gone }, []) (begun dialect id (room_of old now gone) (seats old) (careful dialect raw))) more)
+
+  settled : pending dialect.request raw ≡ false → (o : Option Request) → careful dialect raw ≡ o → weighed dialect id raw (room_of old now gone) (seats old) ≡ begun dialect id (room_of old now gone) (seats old) o
+  settled whole o known = ap (λ b. cond {A = Room × Acts} b (record { clients = seat id (reading raw) (seats old); now = now; gone = gone }, []) (begun dialect id (room_of old now gone) (seats old) (careful dialect raw))) whole ∙
+      ap (begun dialect id (room_of old now gone) (seats old)) known
+
+  pub weighs_bad : pending dialect.request raw ≡ false → careful dialect raw ≡ none → new ≡ old → acts ≡ shut id (failure 400) → Weighs
+  weighs_bad whole bad same said_so = ap (λ l. (room_of l now gone, acts)) same ∙ ap (λ a. (room_of old now gone, a)) said_so ∙ sym (settled whole none bad)
+
+  pub weighs_late : (q : Request) → pending dialect.request raw ≡ false → careful dialect raw ≡ some q → gone ≡ true → new ≡ old → acts ≡ shut id (failure 500) → Weighs
+  weighs_late q whole good lost same said_so = ap (λ l. (room_of l now gone, acts)) same ∙ ap (λ a. (room_of old now gone, a)) said_so ∙
+      sym (ap (λ g. cond {A = Room × Acts} g (record { clients = seats old; now = now; gone = gone }, shut id (failure 500))
+        (record { clients = seat id (asking q now []) (seats old); now = now; gone = gone }, [ to_back (id ∷ (q.budget ∷ q.prompt)) ])) lost) ∙ sym (settled whole (some q) good)
+
+  pub weighs_new : (s : Speaker) → Hears dialect raw id now (Heard.Asks s) → gone ≡ false → new ≡ old ++ [ record { id = id; state = State.Speaking s } ] →
+      acts ≡ [ to_back (id ∷ (s.job.request.budget ∷ s.job.tokens)) ] → Weighs
+  weighs_new s (whole, good, _, when, silent, plain, _) alive sits said_so =
+      let q = question s.job in
+      ap (λ r. (r, acts)) (sat old now gone _ new sits) ∙ ap (λ a. (record { clients = seat id (asking q s.created (told s.job)) (seats old); now = now; gone = gone }, a)) (said_so ∙
+          ap (λ p. [ to_back (id ∷ (s.job.request.budget ∷ p)) ]) (sym (ap (λ r. r.prompt) plain))) ∙
+        ap (λ c. (record { clients = seat id (asking q c (told s.job)) (seats old); now = now; gone = gone }, [ to_back (id ∷ (q.budget ∷ q.prompt)) ])) when ∙
+        ap (λ ys. (record { clients = seat id (asking q now ys) (seats old); now = now; gone = gone }, [ to_back (id ∷ (q.budget ∷ q.prompt)) ])) silent ∙
+        sym (ap (λ g. cond {A = Room × Acts} g (record { clients = seats old; now = now; gone = gone }, shut id (failure 500))
+          (record { clients = seat id (asking q now []) (seats old); now = now; gone = gone }, [ to_back (id ∷ (q.budget ∷ q.prompt)) ])) alive) ∙ sym (settled whole (some q) good)
+
+pub quits : (dialect : Dialect) (s : Speaker) (r : Option Speaker × Bytes) → vocabulary dialect ≤ 4294967295 → Takes dialect s 4294967295 r →
+    r.1 ≡ rest_of (said dialect s.id s.created (question s.job) (told s.job)) (failed dialect s.id s.created (question s.job) (told s.job))
+quits dialect s (none, part) small (wire, at, same) = same ∙ ap (rest_of (said dialect s.id s.created (question s.job) (told s.job))) (sym (some_inj.0 (sym large ∙ at)))
+  where
+    large : final dialect s.id s.created (question s.job) (told s.job) 4294967295 ≡ some (failed dialect s.id s.created (question s.job) (told s.job))
+    large = let off : ltb 4294967295 (vocabulary dialect) ≡ false = grind only small in rw off refl
+quits dialect s (some next, part) small (at, _, _, _, _, _, _) =
+    let off : ltb 4294967295 (vocabulary dialect) ≡ false = grind only small in absurd (cc (rw off at at))
+
+mod _ (dialect : Dialect) (id : ℕ) (s : Speaker) (named : s.id ≡ id) (words : Bytes) (some_words : eqb (length words) 0 ≡ false) (old new : List Guest) (acts : Acts) (now : ℕ) (gone : Bool) where
+  abbrev Answers : Type 0
+  Answers = (room_of new now gone, acts) ≡ spoken_to dialect id words (room_of old now gone) (some (stage_of (State.Speaking s)), seats old)
+
+  unrolled : (l : Bytes) → eqb (length l) 0 ≡ false → spoken_to dialect id l (room_of old now gone) (some (stage_of (State.Speaking s)), seats old) ≡
+      answered dialect id (question s.job) s.created (room_of old now gone) (seats old) (tells dialect id (question s.job) s.created (told s.job) l)
+  unrolled [] wrong = absurd (true≢false wrong)
+  unrolled (_ ∷ _) _ = refl
+
+  known_as : (r : Option Speaker × Bytes) → Told dialect s words r →
+      spoken_to dialect id words (room_of old now gone) (some (stage_of (State.Speaking s)), seats old) ≡ answered dialect id (question s.job) s.created (room_of old now gone) (seats old) (told_if r.0, r.1)
+  known_as r t = unrolled words some_words ∙ ap (answered dialect id (question s.job) s.created (room_of old now gone) (seats old))
+      (subst (λ i. tells dialect i (question s.job) s.created (told s.job) words ≡ (told_if r.0, r.1)) named t.0)
+
+  pub answers_done : (part : Bytes) → Told dialect s words (none, part) → new ≡ old → acts ≡ shut id part ++ [ to_back [ id ] ] → Answers
+  answers_done part t same said_so = ap (λ l. (room_of l now gone, acts)) same ∙ ap (λ a. (room_of old now gone, a)) said_so ∙ sym (known_as (none, part) t)
+
+  loud : (part : Bytes) (b : Bool) → eqb (length part) 0 ≡ b → acts ≡ cond b [] [ say (inl id) part ] → acts ≡ aloud dialect id part
+  loud [] true _ said_so = said_so
+  loud (_ ∷ _) false _ said_so = said_so
+  loud [] false wrong _ = absurd (true≢false (grind only wrong))
+  loud (_ ∷ _) true wrong _ = absurd (true≢false (grind only (wrong, lengths)))
+
+  pub answers_on : (next : Speaker) (part : Bytes) (b : Bool) → Told dialect s words (some next, part) → eqb (length part) 0 ≡ b → acts ≡ cond b [] [ say (inl id) part ] →
+      new ≡ old ++ [ record { id = id; state = State.Speaking next } ] → Answers
+  answers_on next part b t is said_so sits =
+      ap (λ r. (r, acts)) (sat old now gone _ new sits) ∙ ap (λ a. (record { clients = seat id (asking (question next.job) next.created (told next.job)) (seats old); now = now; gone = gone }, a)) (loud part b is said_so) ∙
+        ap (λ q. (record { clients = seat id (asking q next.created (told next.job)) (seats old); now = now; gone = gone }, aloud dialect id part)) t.1.2 ∙
+        ap (λ c. (record { clients = seat id (asking (question s.job) c (told next.job)) (seats old); now = now; gone = gone }, aloud dialect id part)) t.1.1 ∙ sym (known_as (some next, part) t)
+
+mod _ (dialect : Dialect) (all : List Guest) (kept kept2 rest : List Guest) (acts acts2 : Acts) (g : Guest) where
+  abbrev pub Sweeps : List Guest → List Guest → Acts → Type 0
+  Sweeps k l a = (seats k ++ (swept dialect (seats l)).0 ≡ (swept dialect (seats all)).0) × (a ++ (swept dialect (seats l)).1 ≡ (swept dialect (seats all)).1) × All_sound dialect k × All_sound dialect l
+
+  pub sweeps_reader : (raw : Bytes) (need : ℕ) → g.state ≡ State.Reading raw need → kept2 ≡ kept ++ [ record { id = g.id; state = State.Reading raw need } ] → acts2 ≡ acts →
+      Sweeps kept (g ∷ rest) acts → Sweeps kept2 rest acts2
+  sweeps_reader raw need at same quiet (a, b, c, (d, e)) =
+      let one : swept dialect (seats (g ∷ rest)) ≡ (seat_of (record { id = g.id; state = State.Reading raw need }) ∷ (swept dialect (seats rest)).0, (swept dialect (seats rest)).1) =
+          ap (λ s. swept_one dialect (record { id = g.id; stage = stage_of s }) (stage_of s) (swept dialect (seats rest))) at in
+      (ap (λ k. seats k ++ (swept dialect (seats rest)).0) same ∙ ap (◌++ (swept dialect (seats rest)).0) (seats_append kept [ record { id = g.id; state = State.Reading raw need } ]) ∙
+          append_assoc (seats kept) _ _ ∙ sym (ap (λ p. seats kept ++ p.0) one) ∙ a, ap (◌++ (swept dialect (seats rest)).1) quiet ∙ sym (ap (λ p. acts ++ p.1) one) ∙ b, sits_sound dialect kept (record { id = g.id; state = State.Reading raw need }) kept2 same c (subst (Sound dialect g.id) at d), e)
+
+  pub sweeps_speaker : (s : Speaker) (part : Bytes) → g.state ≡ State.Speaking s → part ≡ rest_of (said dialect s.id s.created (question s.job) (told s.job)) (failed dialect s.id s.created (question s.job) (told s.job)) →
+      kept2 ≡ kept → acts2 ≡ acts ++ shut g.id part → Sweeps kept (g ∷ rest) acts → Sweeps kept2 rest acts2
+  sweeps_speaker s part at wire same said_so (a, b, c, (d, e)) =
+      let mine : s.id ≡ g.id = (subst (Sound dialect g.id) at d).0 in
+      let gone_part : ℕ → Bytes = λ i. rest_of (said dialect i s.created (question s.job) (told s.job)) (failed dialect i s.created (question s.job) (told s.job)) in
+      let one : swept dialect (seats (g ∷ rest)) ≡ ((swept dialect (seats rest)).0, shut g.id (gone_part g.id) ++ (swept dialect (seats rest)).1) =
+          ap (λ s. swept_one dialect (record { id = g.id; stage = stage_of s }) (stage_of s) (swept dialect (seats rest))) at in
+      (ap (λ k. seats k ++ (swept dialect (seats rest)).0) same ∙ sym (ap (λ p. seats kept ++ p.0) one) ∙ a, ap (◌++ (swept dialect (seats rest)).1) (said_so ∙ ap (λ p. acts ++ shut g.id p) (wire ∙ ap gone_part mine)) ∙ append_assoc acts (shut g.id (gone_part g.id)) _ ∙ sym (ap (λ p. acts ++ p.1) one) ∙ b, subst (All_sound dialect) (sym same) c, e)

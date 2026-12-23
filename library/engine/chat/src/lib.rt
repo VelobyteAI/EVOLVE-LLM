@@ -1,0 +1,314 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use tokens::{Tables, encode};
+use json::{Message, Role};
+use strings::{find, find_from};
+
+#[derive(Drop)]
+pub struct Turn {
+    pub before: Vec<u32>,
+    pub lead: Vec<u8>,
+    pub after: Vec<u32>,
+    pub first: bool,
+    pub system: bool,
+    pub user: bool,
+    pub assistant: bool,
+}
+
+#[derive(Drop)]
+pub struct Template {
+    pub opening: Vec<u32>,
+    pub system: Turn,
+    pub user: Turn,
+    pub assistant: Turn,
+    pub closing: Vec<u32>,
+    pub end: Vec<u8>,
+    pub stripped: Vec<u8>,
+    pub conceal: u32,
+    pub reveal: u32,
+    pub concealed: bool,
+    pub hidden: Vec<(u32, u32)>,
+    pub stops: Vec<u32>,
+}
+
+#[total]
+fn holds(mut bytes: &[u8], b: u8) -> bool
+    ensures { result ≡ specs.member b bytes.now }
+{
+    while !bytes.is_empty() {
+        if b == bytes[0] { return true; }
+        bytes = &bytes[1..];
+    }
+    false
+}
+
+#[total]
+fn member(mut ids: &[u32], id: u32) -> bool
+    ensures { result ≡ specs.member id ids.now }
+{
+    while !ids.is_empty() {
+        if id == ids[0] { return true; }
+        ids = &ids[1..];
+    }
+    false
+}
+
+#[total]
+fn within(mut spans: &[(u32, u32)], id: u32) -> bool
+    ensures { result ≡ specs.within id spans.now }
+{
+    while !spans.is_empty() {
+        if spans[0].0 <= id && id < spans[0].1 { return true; }
+        spans = &spans[1..];
+    }
+    false
+}
+
+#[total]
+fn valid(vocabulary: u32, mut ids: &[u32]) -> bool
+    ensures { (result ≡ true) ↔ specs.Valid vocabulary ids.now }
+{
+    while !ids.is_empty() {
+        if ids[0] >= vocabulary { return false; }
+        ids = &ids[1..];
+    }
+    true
+}
+
+impl Turn {
+    #[total]
+    fn precedes(&self, next: &Role) -> bool
+        ensures { result ≡ specs.precedes self.now next.now }
+    {
+        match next {
+            Role::System => self.system,
+            Role::User => self.user,
+            Role::Assistant => self.assistant,
+        }
+    }
+
+    #[total]
+    fn fitted(&self, vocabulary: u32) -> bool
+        ensures { (result ≡ true) ↔ specs.Fitted vocabulary self.now }
+    {
+        valid(vocabulary, &self.before) && valid(vocabulary, &self.after)
+    }
+}
+
+impl Template {
+    #[total]
+    pub fn fits(&self, vocabulary: u32) -> bool
+        ensures { (result ≡ true) ↔ specs.Fits vocabulary self.now }
+    {
+        !self.closing.is_empty() && valid(vocabulary, &self.opening) && valid(vocabulary, &self.closing)
+            && self.system.fitted(vocabulary) && self.user.fitted(vocabulary) && self.assistant.fitted(vocabulary)
+    }
+
+    #[total]
+    fn turn(&self, role: &Role) -> &Turn
+        ensures { result.now ≡ specs.turn self.now role.now }
+    {
+        match role {
+            Role::System => &self.system,
+            Role::User => &self.user,
+            Role::Assistant => &self.assistant,
+        }
+    }
+
+    #[total]
+    fn arrange(&self, turns: &[u32]) -> Vec<u32>
+        requires { 0 < length self.now.closing }
+        ensures { result ≡ (self.now.opening ++ turns.now) ++ self.now.closing }
+        ensures positive { 0 < length result }
+    {
+        let mut ids = Vec::new();
+        ids.extend_from_copies(&self.opening);
+        ids.extend_from_copies(turns);
+        ids.extend_from_copies(&self.closing);
+        ids
+    }
+
+    #[total]
+    fn stops(&self, id: u32) -> bool
+        ensures { result ≡ specs.Eos self.now id }
+    {
+        member(&self.stops, id)
+    }
+
+    #[total]
+    fn hides(&self, id: u32) -> bool
+        ensures { result ≡ specs.hidden self.now id }
+    {
+        id == self.conceal || id == self.reveal || within(&self.hidden, id)
+    }
+
+    #[total]
+    fn conceals(&self, old: bool, id: u32) -> bool
+        ensures { result ≡ specs.conceal self.now old id }
+    {
+        if id == self.conceal { true } else if id == self.reveal { false } else { old }
+    }
+}
+
+#[total]
+fn check_markers(t: &Tables, content: &[u8]) -> Option<()>
+    ensures {
+        elim result [
+            | Some _ ↦ specs.Clean t.now.table content.now t.now.table.layout.count
+            | None ↦ specs.Blocked t.now.table content.now
+        ]
+    }
+{
+    let (mut next, end) = t.marked();
+    while next < end {
+        let piece = t.token(next)?;
+        if let Some(_) = find(content, piece) {
+            return None;
+        }
+        next += 1;
+    }
+    Some(())
+}
+
+#[total]
+fn answer<'a>(form: &Template, content: &'a [u8]) -> &'a [u8]
+    ensures { result.now ≡ specs.answer form.now content.now }
+{
+    let end = form.end.as_slice();
+    let Some(at) = find(content, end) else { return content; };
+    let mut rest = &content[at + end.len()..];
+    while let Some(i) = find(rest, end) {
+        rest = &rest[i + end.len()..];
+    }
+    let mut text = rest;
+    while !text.is_empty() {
+        if !holds(&form.stripped, text[0]) { break; }
+        text = &text[1..];
+    }
+    text
+}
+
+#[total]
+fn shown<'a>(form: &Template, m: &'a Message) -> &'a [u8]
+    ensures { result.now ≡ specs.wording form.now m.now }
+{
+    match m.role {
+        Role::Assistant => answer(form, m.content.as_bytes()),
+        Role::System | Role::User => m.content.as_bytes(),
+    }
+}
+
+#[total]
+fn turn(t: &Tables, form: &Template, m: &Message) -> Option<Vec<u32>>
+    ensures { elim result [ Some ids ↦ specs.Utterance form.now t.now.table m.now ids | None ↦ specs.Unspoken form.now t.now.table m.now ] }
+{
+    let text = shown(form, m);
+    check_markers(t, text)?;
+    let turn = form.turn(&m.role);
+    let mut whole = turn.lead.to_vec();
+    whole.extend_from_bytes(text);
+    let inner = encode(t, &whole)?;
+    let mut ids = Vec::new();
+    ids.extend_from_copies(&turn.before);
+    ids.extend_from_copies(&inner);
+    ids.extend_from_copies(&turn.after);
+    Some(ids)
+}
+
+#[total]
+fn conversation(form: &Template, messages: &[Message]) -> bool
+    ensures { result ≡ specs.conversation form.now messages.now }
+{
+    if messages.is_empty() { return false; }
+    if !form.turn(&messages[0].role).first { return false; }
+    let mut rest = messages;
+    while rest.len() > 1 {
+        if !form.turn(&rest[0].role).precedes(&rest[1].role) { return false; }
+        rest = &rest[1..];
+    }
+    matches!(rest[0].role, Role::User)
+}
+
+#[total]
+pub fn prompt(t: &Tables, form: &Template, messages: &[Message]) -> Option<Vec<u32>>
+    requires { 0 < length form.now.closing }
+    ensures { specs.Prompt form.now t.now.table messages.now result }
+    ensures positive { elim result [ Some ids ↦ 0 < length ids | None ↦ ⊤ ] }
+{
+    if !conversation(form, messages) { return None; }
+    let mut turns = Vec::new();
+    let mut rest = messages;
+    while !rest.is_empty() {
+        turns.extend_from_copies(&turn(t, form, &rest[0])?);
+        rest = &rest[1..];
+    }
+    Some(form.arrange(&turns))
+}
+
+#[derive(Drop)]
+pub struct Decoder {
+    pub text: Vec<u8>,
+    pending: Vec<u8>,
+    concealed: bool,
+    ghost valid: { specs.IsUtf8 text },
+}
+
+impl Decoder {
+    #[total]
+    pub fn new(form: &Template) -> Self
+        ensures { (result.pending ≡ []) × (result.text ≡ []) × (result.concealed ≡ form.now.concealed) }
+    {
+        Self { text: Vec::new(), pending: Vec::new(), concealed: form.concealed }
+    }
+
+    #[total]
+    pub fn bytes(&mut self, part: &[u8], last: bool)
+        ensures {
+            specs.Decoded (self.old.pending ++ part.now) self.old.text last self.new.pending self.new.text
+        }
+    {
+        self.pending.extend_from_bytes(part);
+        while let Err(e) = core::str::from_utf8(&self.pending) {
+            let valid = e.valid_up_to();
+            self.text.extend_from_bytes(&self.pending[..valid]);
+            if let Some(skip) = e.error_len() {
+                self.text.extend_from_bytes(b"\xef\xbf\xbd");
+                self.pending = self.pending.split_off(valid + skip);
+            } else {
+                if last {
+                    self.text.extend_from_bytes(b"\xef\xbf\xbd");
+                    self.pending.clear();
+                } else {
+                    self.pending = self.pending.split_off(valid);
+                }
+                return;
+            }
+        }
+        self.text.extend_from_bytes(&self.pending);
+        self.pending.clear();
+    }
+
+    #[total]
+    pub fn step(&mut self, t: &Tables, form: &Template, id: u32, stop: &[u8], last: bool) -> Option<bool>
+        requires { specs.IsUtf8 stop.now × specs.First self.old.text stop.now None }
+        ensures {
+            specs.Step form.now t.now.table id stop.now last self.old.pending self.old.text
+                self.new.pending self.new.text self.old.concealed self.new.concealed result
+        }
+        ensures progress { elim result [ Some done ↦ specs.Advanced self.old.text self.new.text stop.now done | None ↦ ⊤ ] }
+    {
+        let eos = form.stops(id);
+        let skip = self.concealed || form.hides(id);
+        let next = form.conceals(self.concealed, id);
+        let start = self.text.len().saturating_sub(stop.len());
+        let part: &[u8] = if skip { &[] } else { t.token(id)? };
+        self.bytes(part, last || eos);
+        self.concealed = next;
+        if let Some(i) = find_from(&self.text, stop, start) {
+            self.text.truncate(i);
+            return Some(true);
+        }
+        Some(eos)
+    }
+}

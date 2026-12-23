@@ -1,0 +1,270 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use component::{Act, Component, Either, Event};
+use packing::{Channel, pack, unpack};
+use serving::Client;
+use talk::{Dialect, Heard, Speaker, hear, refuse, regret};
+
+pub type Port = Either<Client, Channel>;
+
+#[derive(Drop)]
+pub enum State {
+    Reading(Vec<u8>, usize),
+    Speaking(Speaker),
+}
+
+#[derive(Drop)]
+pub struct Guest {
+    id: u64,
+    state: State,
+}
+
+#[total]
+fn clamp(word: u64) -> u32
+    ensures { specs.Clamped word result }
+{
+    if word < 4294967295 { word as u32 } else { u32::MAX }
+}
+
+#[total]
+fn remove(guests: &mut Vec<Guest>, id: u64) -> Option<State>
+    ensures { specs.taken id (specs.seats guests.old) ≡ (specs.stage_if result, specs.seats guests.new) }
+    ensures sound { (dialect : specs.Dialect) → specs.All_sound dialect guests.old → specs.All_sound dialect guests.new × specs.Sound_if dialect id result }
+{
+    let mut i = 0;
+    while i < guests.len() {
+        if guests[i].id == id {
+            let guest = guests.remove(i);
+            return Some(guest.state);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[total]
+fn tell(speaker: Speaker, t: &Dialect, words: &[u64]) -> (Option<Speaker>, Vec<u8>)
+    requires { specs.WellFormed t.now × specs.Shows t.now speaker.job }
+    ensures { specs.Told t.now speaker words.now result }
+{
+    let mut now = speaker;
+    let mut out = Vec::new();
+    let mut rest = words;
+    while !rest.is_empty() {
+        let (next, mut part) = now.take(t, clamp(rest[0]));
+        out.append(&mut part);
+        match next {
+            None => return (None, out),
+            Some(speaker) => now = speaker,
+        }
+        rest = &rest[1..];
+    }
+    (Some(now), out)
+}
+
+#[total]
+fn shut(acts: &mut Vec<Act<Port>>, id: u64, part: Vec<u8>)
+    ensures { acts.new ≡ acts.old ++ specs.shut id part }
+{
+    acts.push(Act::Say(Either::Left(id), part));
+    acts.push(Act::Finish(Either::Left(id)));
+}
+
+#[total]
+fn ask(acts: &mut Vec<Act<Port>>, words: &[u64])
+    ensures { acts.new ≡ acts.old ++ [ specs.to_back words.now ] }
+{
+    acts.push(Act::Say(Either::Right(()), pack(words)));
+}
+
+#[total]
+fn question(id: u64, speaker: &Speaker) -> Vec<u64>
+    ensures { result ≡ id ∷ (speaker.now.job.request.budget ∷ speaker.now.job.tokens) }
+{
+    let (tokens, budget) = speaker.asks();
+    let mut words = Vec::new();
+    words.push(id);
+    words.push(budget as u64);
+    let mut rest = tokens;
+    while !rest.is_empty() {
+        words.push(rest[0] as u64);
+        rest = &rest[1..];
+    }
+    words
+}
+
+#[total]
+fn weigh(t: &Dialect, now: u64, gone: bool, guests: &mut Vec<Guest>, id: u64, bytes: Vec<u8>, need: usize) -> Vec<Act<Port>>
+    requires { specs.WellFormed t.now × specs.All_sound t.now guests.old × specs.Waits t.now.request bytes need }
+    ensures { (specs.room_of guests.new now gone, result) ≡ specs.weighed t.now id bytes (specs.room_of guests.old now gone) (specs.seats guests.old) }
+    ensures sound { specs.All_sound t.now guests.new }
+{
+    let mut acts = Vec::new();
+    if bytes.len() < need {
+        guests.push(Guest { id, state: State::Reading(bytes, need) });
+        return acts;
+    }
+    match hear(t, &bytes, id, now) {
+        Heard::Waits(more) => guests.push(Guest { id, state: State::Reading(bytes, more) }),
+        Heard::Refused => shut(&mut acts, id, refuse()),
+        Heard::Asks(speaker) => {
+            if gone {
+                shut(&mut acts, id, regret());
+            } else {
+                ask(&mut acts, &question(id, &speaker));
+                guests.push(Guest { id, state: State::Speaking(speaker) });
+            }
+        }
+    }
+    acts
+}
+
+#[total]
+fn answer(t: &Dialect, guests: &mut Vec<Guest>, id: u64, speaker: Speaker, words: &[u64]) -> Vec<Act<Port>>
+    requires { specs.WellFormed t.now × specs.All_sound t.now guests.old × specs.Shows t.now speaker.job × (speaker.id ≡ id) }
+    ensures {
+        (now : ℕ) → (gone : Bool) → (specs.room_of guests.new now gone, result) ≡
+            specs.spoken_to t.now id words.now (specs.room_of guests.old now gone) (Some (specs.stage_of (types.State.Speaking speaker)), specs.seats guests.old)
+    }
+    ensures sound { specs.All_sound t.now guests.new }
+{
+    let mut acts = Vec::new();
+    if words.is_empty() {
+        let (_, part) = speaker.take(t, u32::MAX);
+        shut(&mut acts, id, part);
+        return acts;
+    }
+    match tell(speaker, t, words) {
+        (None, part) => {
+            shut(&mut acts, id, part);
+            ask(&mut acts, &[id]);
+        }
+        (Some(speaker), part) => {
+            if !part.is_empty() {
+                acts.push(Act::Say(Either::Left(id), part));
+            }
+            guests.push(Guest { id, state: State::Speaking(speaker) });
+        }
+    }
+    acts
+}
+
+#[total]
+fn sweep(t: &Dialect, guests: Vec<Guest>) -> (Vec<Guest>, Vec<Act<Port>>)
+    requires { specs.WellFormed t.now × specs.All_sound t.now guests }
+    ensures { (specs.seats result.0, result.1) ≡ specs.swept t.now (specs.seats guests) }
+    ensures sound { specs.All_sound t.now result.0 }
+{
+    let mut kept = Vec::new();
+    let mut acts = Vec::new();
+    for guest in guests {
+        let Guest { id, state } = guest;
+        match state {
+            State::Reading(bytes, need) => kept.push(Guest { id, state: State::Reading(bytes, need) }),
+            State::Speaking(speaker) => {
+                let (_, part) = speaker.take(t, u32::MAX);
+                shut(&mut acts, id, part);
+            }
+        }
+    }
+    (kept, acts)
+}
+
+#[total]
+fn listen(t: &Dialect, now: u64, gone: bool, guests: &mut Vec<Guest>, id: u64, mut message: Vec<u8>) -> Vec<Act<Port>>
+    requires { specs.WellFormed t.now × specs.All_sound t.now guests.old }
+    ensures { (specs.room_of guests.new now gone, result) ≡ specs.listens t.now id message (specs.room_of guests.old now gone) (specs.taken id (specs.seats guests.old)) }
+    ensures sound { specs.All_sound t.now guests.new }
+{
+    match remove(guests, id) {
+        None => weigh(t, now, gone, guests, id, message, 0),
+        Some(State::Reading(mut bytes, need)) => {
+            bytes.append(&mut message);
+            weigh(t, now, gone, guests, id, bytes, need)
+        }
+        Some(State::Speaking(speaker)) => {
+            guests.push(Guest { id, state: State::Speaking(speaker) });
+            Vec::new()
+        }
+    }
+}
+
+#[total]
+fn leave(guests: &mut Vec<Guest>, id: u64) -> Vec<Act<Port>>
+    ensures {
+        (dialect : specs.Dialect) → (now : ℕ) → (gone : Bool) →
+            (specs.room_of guests.new now gone, result) ≡ specs.leaves dialect id (specs.room_of guests.old now gone) (specs.taken id (specs.seats guests.old))
+    }
+    ensures sound { (dialect : specs.Dialect) → specs.All_sound dialect guests.old → specs.All_sound dialect guests.new }
+{
+    let mut acts = Vec::new();
+    if let Some(State::Speaking(_)) = remove(guests, id) {
+        ask(&mut acts, &[id]);
+    }
+    acts
+}
+
+#[total]
+fn read(t: &Dialect, guests: &mut Vec<Guest>, words: &[u64]) -> Vec<Act<Port>>
+    requires { specs.WellFormed t.now × specs.All_sound t.now guests.old }
+    ensures { (now : ℕ) → (gone : Bool) → (specs.room_of guests.new now gone, result) ≡ specs.letter t.now (specs.room_of guests.old now gone) words.now }
+    ensures sound { specs.All_sound t.now guests.new }
+{
+    if words.is_empty() { return Vec::new(); }
+    let id = words[0];
+    match remove(guests, id) {
+        None => Vec::new(),
+        Some(State::Reading(bytes, need)) => {
+            guests.push(Guest { id, state: State::Reading(bytes, need) });
+            Vec::new()
+        }
+        Some(State::Speaking(speaker)) => answer(t, guests, id, speaker, &words[1..]),
+    }
+}
+
+#[derive(Drop)]
+struct Front {
+    dialect: Dialect,
+    guests: Vec<Guest>,
+    now: u64,
+    gone: bool,
+    ghost sound: { specs.WellFormed dialect × specs.All_sound dialect guests },
+}
+
+impl<level l> Component<l, Port> for Front
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.reception it.dialect) (specs.room_of it.guests it.now it.gone) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Left(id), message) => listen(&self.dialect, self.now, self.gone, &mut self.guests, id, message),
+            Event::Ended(Either::Left(id)) => leave(&mut self.guests, id),
+            Event::Heard(Either::Right(_), message) => read(&self.dialect, &mut self.guests, &unpack(&message)),
+            Event::Ended(Either::Right(_)) => {
+                let (kept, acts) = sweep(&self.dialect, std::mem::take(&mut self.guests));
+                self.guests = kept;
+                self.gone = true;
+                acts
+            }
+            Event::Idle(time) => {
+                self.now = time;
+                Vec::new()
+            }
+        }
+    }
+}
+
+#[total]
+pub fn front_open<level l>(dialect: Dialect) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.WellFormed dialect }
+    ensures { result-Component.meaning result ≡ specs.front dialect }
+{
+    Front { dialect, guests: Vec::new(), now: 0, gone: false }
+}

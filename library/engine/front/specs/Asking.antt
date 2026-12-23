@@ -1,0 +1,99 @@
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Rattle.front.specs.Hearing use read_all
+from Rattle.front.specs.Telling use no_choice
+from Rattle.strings.specs.Decode use Bytes, IsUtf8
+from Rattle.talk.specs.Dialect use vocabulary, context_limit
+from Rattle.tokens.specs.Range use Valid
+from Rattle.talk.specs.Speech use fine, typed, empty_choice, said
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Lemmas.Text.Str use test_out
+from Rattle.law.specs.Callable use Terms
+from Rattle.law.specs.Chat use Request
+from Rattle.law.specs.Component use Act
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Private use In
+from Rattle.law.specs.Streams use Letters, tokens_of
+from Rattle.law.specs.Tickets use lookup
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, take
+from Rattle.response.specs.Render use content
+from Rattle.strings.specs.Settled use settled
+from Rattle.talk.specs.Detokenize use shown
+from std.Bool use Bool, true, false, cond, ◌&&◌, true≢false
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use none
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true b e = (refl, e)
+both false b wrong = absurd (true≢false (sym wrong))
+
+valid : (dialect : Dialect) (xs : Bytes) → typed (vocabulary dialect) xs ≡ true → Valid (vocabulary dialect) xs
+valid _ [] _ = tt
+valid dialect (x ∷ xs) e = let b = both (ltb x (vocabulary dialect)) (typed (vocabulary dialect) xs) e in (grind only (b.0), valid dialect xs b.1)
+
+pub record Fine (dialect : Dialect) (q : Request) : Type 0 where
+  pub plain : q.choice ≡ []
+  pub some_prompt : 0 < length q.prompt
+  pub some_budget : 0 < q.budget
+  pub fits : length q.prompt + q.budget ≤ (context_limit dialect)
+  pub words : Valid (vocabulary dialect) q.prompt
+  pub word : IsUtf8 q.stop
+
+pub fine_so : (dialect : Dialect) (q : Request) → fine dialect q ≡ true → Fine dialect q
+fine_so dialect q e =
+    let a = both (empty_choice q.choice) _ e in
+    let b = both (ltb 0 (length q.prompt) && (ltb 0 q.budget && leb (length q.prompt + q.budget) (context_limit dialect))) (typed (vocabulary dialect) q.prompt && is_utf8 q.stop) a.1 in
+    let c = both (ltb 0 (length q.prompt)) (ltb 0 q.budget && leb (length q.prompt + q.budget) (context_limit dialect)) b.0 in
+    let d = both (ltb 0 q.budget) (leb (length q.prompt + q.budget) (context_limit dialect)) c.1 in
+    let f = both (typed (vocabulary dialect) q.prompt) (is_utf8 q.stop) b.1 in record {
+      plain = no_choice q.choice a.0; some_prompt = grind only c.0; some_budget = grind only d.0; fits = grind only d.1; words = valid dialect q.prompt f.0; word = test_out q.stop f.1 }
+
+abbrev pub Only : ℕ → Letters → Type 0
+Only i [] = Unit {0}
+Only i (say _ (k ∷ _) ∷ l) = (k ≡ i) × Only i l
+Only i (say _ [] ∷ l) = ⊥
+Only i (finish _ ∷ l) = ⊥
+
+pub head_or_tail : {A : Type 0} (a x : A) (l : List A) → In a (x ∷ l) → (x ≡ a) ⊎ In a l
+head_or_tail a x l ([], after, eq) = inl (cc eq)
+head_or_tail a x l (y ∷ before, after, eq) = inr (before, after, cc eq)
+
+pub record Untouched (j : ℕ) (l : Letters) : Type 0 where
+  pub mute : tokens_of j l ≡ []
+  pub unasked : lookup l j ≡ none
+  pub alone : In (say tt [ j ]) l → ⊥
+  pub no_end : In (finish tt) l → ⊥
+
+pub untouched : (i j : ℕ) (l : Letters) → eqb i j ≡ false → Only i l → Untouched j l
+untouched i j [] _ _ = record { mute = refl; unasked = refl; alone = nowhere (say tt [ j ]); no_end = nowhere (finish tt) }
+  where
+    nowhere : (a : Act (Unit {0})) → In a [] → ⊥
+    nowhere a ([], after, wrong) = cc wrong
+    nowhere a (_ ∷ _, after, wrong) = cc wrong
+untouched i j (say _ (k ∷ ys) ∷ l) other (same, rest) = go (untouched i j l other rest)
+  where
+    off : eqb k j ≡ false
+    off = subst (λ k. eqb k j ≡ false) (sym same) other
+    go : Untouched j l → Untouched j (say tt (k ∷ ys) ∷ l)
+    go u = record {
+        mute = rw off u.mute; unasked = rw off u.unasked;
+        alone = λ at. elim (head_or_tail (say tt [ j ]) (say tt (k ∷ ys)) l at) [
+          | inl e ↦ let f : k ∷ ys ≡ [ j ] = cc e in let kj : k ≡ j = cc f in let me : eqb j j ≡ true = grind in true≢false (sym me ∙ subst (λ k. eqb k j ≡ false) kj off)
+          | inr more ↦ u.alone more ];
+        no_end = λ at. elim (head_or_tail (finish tt) (say tt (k ∷ ys)) l at) [ | inl wrong ↦ cc wrong | inr more ↦ u.no_end more ] }
+untouched i j (say _ [] ∷ l) _ wrong = absurd wrong
+untouched i j (finish _ ∷ l) _ wrong = absurd wrong
+
+pub silent_start : (dialect : Dialect) (i c : ℕ) (q : Request) → said dialect i c q [] ≡ []
+silent_start dialect i c q = go q.stream
+  where
+    go : (b : Bool) → cond (b && ltb 0 0) (content dialect.terms.model i c (take (settled (shown dialect []) (length q.stop)) (shown dialect []))) [] ≡ []
+    go true = refl
+    go false = refl
+
+pub as_long : (dialect : Dialect) (m : Terms) (l : List (Act (Unit {0}))) → length (read_all dialect m l) ≡ length l
+as_long dialect m [] = refl
+as_long dialect m (_ ∷ l) = ap suc (as_long dialect m l)

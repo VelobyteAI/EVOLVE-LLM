@@ -1,0 +1,99 @@
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Chat use Result, answer, Request
+from Rattle.law.specs.Chat.Reason use limit
+from Rattle.law.specs.Chat.Result use reply, failure
+from Rattle.law.specs.Choice use Choices, along, Talker
+from Rattle.law.specs.Clerk use nonempty
+from Rattle.law.specs.Conversation use nothing_permitted, Hall, at_most, some_room
+from Rattle.law.specs.Endpoint use Generated
+from Rattle.law.specs.Endpoint.Generated use more
+from Rattle.law.specs.Witness use Follows, spent
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use length, take, lengths
+from std.Bool use Bool, true, false
+from std.List use [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Option use none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+abbrev pub budget_of : Bytes → ℕ
+budget_of [] = 1
+budget_of (b ∷ _) = suc b
+
+abbrev pub wish : Bytes → Request
+wish raw = record { prompt = raw; budget = budget_of raw; stream = true; stop = []; choice = [] }
+
+abbrev pub streamed : Result → Result → Bytes → Type 0
+streamed (reply _ _ _) (reply text _ _) wire = wire ≡ text
+streamed (reply healthy_text _ _) failure wire = (n : ℕ) × (wire ≡ take n healthy_text ++ [ 0 ])
+streamed _ _ wire = wire ≡ [ 0 ]
+
+abbrev pub writer : Talker
+writer = record {
+    parse = λ raw _. some (wish raw); may = λ _ _ _. Unit {0};
+    terms = record { legal = λ _ _. Unit {0}; fault = λ _ _ _. Unit {0}; possible = λ _ _. (0, tt) };
+    cut = λ _ _. none; final_text = λ ys. ys; render = λ _ _ healthy_one actual wire. streamed healthy_one actual wire
+}
+
+abbrev pub parlour : Hall
+parlour = record { talker = writer; full = at_most 1; alone = some_room 1 omega; whole = nonempty; seed = λ _. []; permits = nothing_permitted }
+
+mod _ (path : Choices) (raw : Bytes) where
+  abbrev pub run_on : Bytes → ℕ → Bytes
+  run_on zs zero = []
+  run_on zs (suc n) = let y = path [] (raw ++ zs) in y ∷ run_on (zs ++ [ y ]) n
+
+  pub run_size : (zs : Bytes) (n : ℕ) → length (run_on zs n) ≡ n
+  run_size zs zero = refl
+  run_size zs (suc n) = ap suc (run_size (zs ++ [ path [] (raw ++ zs) ]) n)
+
+  snoc_size : (zs : Bytes) (y : ℕ) → length (zs ++ [ y ]) ≡ suc (length zs)
+  snoc_size zs y = grind only (lengths)
+
+  abbrev Fine : (ℕ → Bool) → ℕ → ℕ → Type 0
+  Fine fault a n = (k : ℕ) → a ≤ k → k < a + n → fault k ≡ false
+
+  fine_on : (fault : ℕ → Bool) (zs : Bytes) (y n : ℕ) → Fine fault (length zs) (suc n) → Fine fault (length (zs ++ [ y ])) n
+  fine_on fault zs y n fine k low high = let e = snoc_size zs y in fine k (omega only (e, low)) (omega only (e, high))
+
+  pub answer_is : (fault : ℕ → Bool) (zs : Bytes) (n : ℕ) → Fine fault (length zs) n →
+      answer (along writer path) (wish raw) fault zs n ≡ reply (zs ++ run_on zs n) (length (zs ++ run_on zs n)) limit
+  answer_is fault zs zero _ = let e : zs ≡ zs ++ [] = sym (append-nil zs) in ap (λ l. reply l (length l) limit) e
+  answer_is fault zs (suc n) fine =
+      let y = path [] (raw ++ zs) in
+      let now : fault (length zs) ≡ false = fine (length zs) omega omega in
+      rw now (answer_is fault (zs ++ [ y ]) n (fine_on fault zs y n fine) ∙ ap (λ l. reply l (length l) limit) (append_assoc zs [ y ] (run_on (zs ++ [ y ]) n)))
+
+  pub spent_is : (fault : ℕ → Bool) (zs : Bytes) (n : ℕ) → Fine fault (length zs) n → spent writer path (wish raw) fault zs n ≡ run_on zs n
+  spent_is fault zs zero _ = refl
+  spent_is fault zs (suc n) fine =
+      let y = path [] (raw ++ zs) in
+      let now : fault (length zs) ≡ false = fine (length zs) omega omega in
+      rw now (ap (y ∷◌) (spent_is fault (zs ++ [ y ]) n (fine_on fault zs y n fine)))
+
+  pub run_follows : (zs ys : Bytes) (n : ℕ) → Follows path [] (raw ++ zs) ys → length ys ≤ n → run_on zs n ≡ ys ++ run_on (zs ++ ys) (n - length ys)
+  run_follows zs [] n _ _ = let same : n ≡ n - 0 = omega in ap (λ l. run_on l n) (sym (append-nil zs)) ∙ ap (run_on (zs ++ [])) same
+  run_follows zs (y ∷ ys) zero _ wrong = absurd (omega only wrong)
+  run_follows zs (y ∷ ys) (suc n) (one, others) small =
+      let more = run_follows (zs ++ [ y ]) ys n (subst (λ l. Follows path [] l ys) (append_assoc raw zs [ y ]) others) (omega only small) in
+      let same : n - length ys ≡ suc n - suc (length ys) = omega in
+      ap (λ z. z ∷ run_on (zs ++ [ z ]) n) one ∙ ap (y ∷◌) (more ∙ ap (λ l. ys ++ run_on l (n - length ys)) (append_assoc zs [ y ] ys) ∙ ap (λ m. ys ++ run_on (zs ++ (y ∷ ys)) m) same)
+
+  pub fails_at : (fault : ℕ → Bool) (zs ys : Bytes) (n : ℕ) → Follows path [] (raw ++ zs) ys → length ys < n → fault (length zs + length ys) ≡ true →
+      ((k : ℕ) → length zs ≤ k → k < length zs + length ys → fault k ≡ false) →
+      (answer (along writer path) (wish raw) fault zs n ≡ failure) × (spent writer path (wish raw) fault zs n ≡ ys)
+  fails_at fault zs ys zero _ wrong _ _ = absurd (omega only wrong)
+  fails_at fault zs [] (suc n) _ _ bad _ = let spot : length zs ≡ length zs + 0 = omega in let now : fault (length zs) ≡ true = ap fault spot ∙ bad in (rw now refl, rw now refl)
+  fails_at fault zs (y ∷ ys) (suc n) (one, others) small bad fine =
+      let now : fault (length zs) ≡ false = fine (length zs) omega omega in
+      let e = snoc_size zs y in
+      let same : length (zs ++ [ y ]) + length ys ≡ length zs + suc (length ys) = omega only e in
+      let r = fails_at fault (zs ++ [ y ]) ys n (subst (λ l. Follows path [] l ys) (append_assoc raw zs [ y ]) others) (omega only small) (ap fault same ∙ bad)
+        (λ k low high. fine k (omega only (e, low)) (omega only (e, high))) in
+      (rw (now, one) r.0, rw (now, one) (ap (y ∷◌) r.1))
+
+  pub generates : (prior ys : Bytes) → Generated (along writer path) (wish raw) prior → Follows path [] (raw ++ prior) ys → Generated (along writer path) (wish raw) (prior ++ ys)
+  generates prior [] g _ = subst (Generated (along writer path) (wish raw)) (sym (append-nil prior)) g
+  generates prior (y ∷ ys) g (one, others) =
+      let next_one = subst (λ y. Generated (along writer path) (wish raw) (prior ++ [ y ])) one (more g refl) in
+      subst (Generated (along writer path) (wish raw)) (append_assoc prior [ y ] ys)
+        (generates (prior ++ [ y ]) ys next_one (subst (λ l. Follows path [] l ys) (append_assoc raw prior [ y ]) others))

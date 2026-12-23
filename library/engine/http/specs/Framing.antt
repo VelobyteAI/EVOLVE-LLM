@@ -1,0 +1,109 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌≤◌
+from native.List use take, drop, length, lengths
+from native.Bool use leb
+from std.Bool use false, cond, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, refl, sym, ◌∙◌
+from std.Option use Option, none, some
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.http.types use Header
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.strings.specs.Match use find, searched
+from Rattle.http.specs.Headers use start, initial, Lines, Found, BadLine, Headers
+from Rattle.http.specs.Headers.Lines use begin, add
+from Rattle.http.specs.Fields use Field
+from Rattle.http.specs.FieldValue use read_field, read
+from Rattle.http.specs.Frame use Framed, Refused, Partial
+
+mod _ (limit : ℕ) where
+  lines : Bytes → ℕ → Header → Option ℕ
+  lines [] _ head = cond head.present head.size none
+  lines (_ ∷ _) zero _ = none
+  lines (x ∷ xs) (suc n) old =
+      let rest = x ∷ xs in
+      elim (find rest [ 13, 10 ]) [
+        | none ↦ none
+        | some i ↦ elim (read_field limit old (take i rest)) [
+            | none ↦ none
+            | some next ↦ lines (drop (i + 2) rest) n next
+          ]
+      ]
+
+  pub headers : Bytes → Option ℕ
+  headers src = cond (text_eq (take (length start) src) start)
+      (lines (drop (length start) src) (length src) initial) none
+
+  abbrev Cursor : Bytes → Bytes → Header → Type 0
+  Cursor src rest head = (n : ℕ) × (length rest ≤ n) × (headers src ≡ lines rest n head)
+
+  advance : (src rest : Bytes) (old next : Header) (i : ℕ) →
+      Cursor src rest old → Found rest i → Field limit old (take i rest) (some next) →
+      Cursor src (drop (i + 2) rest) next
+  unfolding lines
+  advance _ [] _ _ _ _ hit _ = absurd (omega only hit.0.1)
+  advance _ (_ ∷ _) _ _ _ (zero, le, _) _ _ = absurd omega
+  advance _ (x ∷ xs) old next i (suc n, le, eq) hit field =
+      let loc = searched (x ∷ xs) [ 13, 10 ] (some i) hit in
+      (n, grind only (le, lengths), eq ∙ rw (loc, read limit old _ (some next) field) refl)
+
+  cursor : {src rest : Bytes} {head : Header} → Lines limit src rest head → Cursor src rest head
+  unfolding headers
+  cursor {src} (begin _ first) =
+      (length src, grind only lengths, rw ((text_eq-eq _ start).1 first) refl)
+  cursor {src} (add {old} {next} {rest} {n} prev hit field) =
+      advance src rest old next n (cursor prev) hit field
+
+  bad : (src rest : Bytes) (old : Header) → Cursor src rest old → BadLine limit rest old → headers src ≡ none
+  unfolding lines
+  bad _ [] _ _ (inl (lt, _)) = absurd omega
+  bad _ [] _ _ (inr (_, hit, _)) = absurd (omega only hit.0.1)
+  bad _ (_ ∷ _) _ (zero, le, _) _ = absurd omega
+  bad _ (x ∷ xs) _ (suc n, _, eq) (inl (_, absent)) =
+      eq ∙ rw (searched (x ∷ xs) [ 13, 10 ] none absent) refl
+  bad _ (x ∷ xs) old (suc n, _, eq) (inr (i, hit, invalid)) =
+      eq ∙ rw (searched (x ∷ xs) [ 13, 10 ] (some i) hit, read limit old _ none invalid) refl
+
+  pub checked : (src : Bytes) (result : Option ℕ) → Headers limit src result → headers src ≡ result
+  unfolding headers lines
+  checked src _ (inl (miss, none_out)) =
+      let test : text_eq (take (length start) src) start ≡ false =
+          grind only (miss, text_eq-eq (take (length start) src) start) in
+      rw (test, none_out) refl
+  checked _ _ (inr (_, _, prev, inl (empty, done))) =
+      (cursor prev).2 ∙ rw (empty, done) refl
+  checked src _ (inr (rest, old, prev, inr (invalid, done))) =
+      bad src rest old (cursor prev) invalid ∙ sym done
+
+  pub frame : Bytes → Option Bytes
+  frame xs =
+      elim (find xs [ 13, 10, 13, 10 ]) [
+        | none ↦ none
+        | some pos ↦ elim (headers (take (pos + 2) xs)) [
+            | none ↦ none
+            | some size ↦ let payload = drop (pos + 4) xs in
+                cond (leb (pos + 4) 8192 && leb size limit && leb size (length payload))
+                    (some (take size payload)) none
+          ]
+      ]
+
+  pub framed : (xs body : Bytes) → Framed limit xs body → frame xs ≡ some body
+  unfolding frame
+  framed xs _ (pos, size, (mark, fits, good, cap), ready, eq) =
+      rw (searched xs [ 13, 10, 13, 10 ] (some pos) mark, checked _ (some size) good, eq)
+          (grind only (fits, cap, ready))
+
+  pub refused : (xs : Bytes) → Refused limit xs → frame xs ≡ none
+  unfolding frame
+  refused xs (inl (miss, _)) = rw (searched xs [ 13, 10, 13, 10 ] none miss) refl
+  refused xs (inr (pos, hit, inl over)) =
+      rw (searched xs [ 13, 10, 13, 10 ] (some pos) hit) (grind only over)
+  refused xs (inr (pos, hit, inr bad)) =
+      rw (searched xs [ 13, 10, 13, 10 ] (some pos) hit, checked _ none bad) refl
+
+  pub partial : (xs : Bytes) → Partial limit xs → frame xs ≡ none
+  unfolding frame
+  partial xs (inl (miss, _)) = rw (searched xs [ 13, 10, 13, 10 ] none miss) refl
+  partial xs (inr (pos, size, (hit, _, good, _), short)) =
+      rw (searched xs [ 13, 10, 13, 10 ] (some pos) hit, checked _ (some size) good) (grind only short)

@@ -4,14 +4,39 @@ Use and inspect this project locally under [Apache 2.0](LICENSE). Local work nee
 
 ## Ownership
 
-* `framework/law` owns the caller's definitions. Review them before choosing an implementation.
+* `library/engine/law` owns the caller's definitions. Review them before choosing an implementation.
 * `framework/selection` owns the application policy and the EVOLVE dependency. `evolve` holds its repository, revision and content digest. Every directory is a selection saved by `evolve pin`, with its plan. A bind must name the authorized, installed artifact for the current snapshot, request, locks, target, environment and permissions.
 * `framework/engine` owns resource lifetimes, allowed effects, transport and the proofs for this build. `framework/vendor` owns the only foreign declarations and linkage inputs. `framework/tools` owns dependency checks, build and proof invocation.
-* `library` contains ordinary realizations. An EVOLVE package is a directory `library/programs/NAME` in the form that EVOLVE's own contribution guide describes. The build finds and proves every package there, so a new one requires no edit elsewhere. Only the saved selection names the packages it uses. An additive proposal introduces fresh packages, with explicit statements, dependencies and proofs. An edit to an existing entry, deletion, rename or mixed change is outside that scope. Never add a foreign declaration, custom effect, arbitrary entry point, verification exemption or publication logic through a library proposal.
+* `library/engine` contains the parts of the new worker. [How to add one](#contribute-a-part-of-the-engine).
+* The rest of `library` belongs to the present worker. An EVOLVE package for it is a directory `library/programs/NAME` in the form that EVOLVE's own contribution guide describes. The build finds and proves every package there, so a new one requires no edit elsewhere. Only the saved selection names the packages it uses. An additive proposal introduces fresh packages, with explicit statements, dependencies and proofs. An edit to an existing entry, deletion, rename or mixed change is outside that scope. Never add a foreign declaration, custom effect, arbitrary entry point, verification exemption or publication logic through a library proposal.
 
 Keep modules small and grouped by the decision they hide. Put rationale in the contract or documentation. Keep sources free of comments. Run `framework/tools/lint` first. It catches structural mistakes and is only a preliminary check.
 
 Use the pinned EVOLVE with a private `EVOLVE_HOME` and `-L library/programs`. Run `evolve admit NAME` on a new package. To select another program, take the steps with `evolve session`, save them with `evolve pin -p PROBLEM -l LOG DEST`, add the output of `evolve ask plan` as `plan`, and replace the directory of that selection. Retargeting the locked worker requires a separate protected review.
+
+## Contribute a part of the engine
+
+The new worker serves whatever [its problem](framework/first/problem) asks for: a component that `Always_serves`, as [the contract](library/engine/serving/specs/Lib.antt) defines it. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
+
+[EVOLVE says](evolve/README.md#see-it-on-a-program-of-your-own) how to fetch the Rattle toolchain. To check a part you need nothing else:
+
+```bash
+git submodule update --init evolve
+export RATTLE_SDK=/path/to/toolchain EVOLVE_HOME=/path/to/keep/proofs RUN_RESULTS_DIR=$(mktemp -d)
+framework/first/build format NAME
+framework/first/build admit NAME
+framework/first/build ask -p "$PWD/framework/first/problem" candidates 3
+```
+
+`format` prints the form that `package.evolve` has to have. `admit` proves the package. `candidates` has to list an engine with the new part as a complete log. To run that engine, copy its log to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
+
+```bash
+callables/build build/callables
+SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/build
+./measure "$RUN_RESULTS_DIR" configs/qwen3-cpu-metered.json workloads/distinct.jsonl
+```
+
+The replies have to have the same digest as those of the present selection.
 
 ## Authority
 

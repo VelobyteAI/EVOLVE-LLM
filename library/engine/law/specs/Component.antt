@@ -1,0 +1,79 @@
+from Rattle.law.specs.Callable use Bytes
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Path use sym, subst
+
+pub data Event (P : Type 0) : Type 0 where
+  heard : P → Bytes → Event P
+  ended : P → Event P
+  idle : ℕ → Event P
+
+pub data Act (P : Type 0) : Type 0 where
+  say : P → Bytes → Act P
+  finish : P → Act P
+
+pub data Item (P : Type 0) : Type 0 where
+  took : Event P → Item P
+  gave : Act P → Item P
+
+abbrev pub Trace : Type 0 → Type 0
+Trace P = List (Item P)
+
+pub record Component (P : Type 0) : Type 1 where
+  pub State : Type 0
+  pub first : State
+  pub step : State → Event P → State × List (Act P)
+
+abbrev pub given : {P : Type 0} → List (Act P) → Trace P
+given [] = []
+given (a ∷ acts) = gave a ∷ given acts
+
+abbrev pub Assumption : Type 0 → Type 1
+Assumption P = Trace P → Event P → Type 0
+
+abbrev pub Promise : Type 0 → Type 1
+Promise P = Trace P → Type 0
+
+mod _ {P : Type 0} (c : Component P) where
+  abbrev pub transcript : c.State → List (Event P) → Trace P
+  transcript s [] = []
+  transcript s (e ∷ es) = (took e ∷ given (c.step s e).1) ++ transcript (c.step s e).0 es
+
+  abbrev pub after : c.State → List (Event P) → c.State
+  after s [] = s
+  after s (e ∷ es) = after (c.step s e).0 es
+
+  mod _ (assume : Assumption P) where
+    pub data Lawful : c.State → Trace P → Type 0 where
+      begin : Lawful c.first []
+      next : {s : c.State} {t : Trace P} → Lawful s t → (e : Event P) → assume t e →
+          Lawful (c.step s e).0 (t ++ (took e ∷ given (c.step s e).1))
+
+    abbrev pub Allowed : c.State → Trace P → List (Event P) → Type 0
+    Allowed s t [] = Unit {0}
+    Allowed s t (e ∷ es) = assume t e × Allowed (c.step s e).0 (t ++ (took e ∷ given (c.step s e).1)) es
+
+    pub lawful : (s : c.State) (t : Trace P) → Lawful s t → (es : List (Event P)) → Allowed s t es →
+        Lawful (after s es) (t ++ transcript s es)
+    lawful s t so_far [] _ = subst (Lawful s) (sym (append-nil t)) so_far
+    lawful s t so_far (e ∷ es) (ok, more) =
+        subst (Lawful (after (c.step s e).0 es))
+          (append_assoc t (took e ∷ given (c.step s e).1) (transcript (c.step s e).0 es))
+          (lawful (c.step s e).0 (t ++ (took e ∷ given (c.step s e).1)) (next so_far e ok) es more)
+
+abbrev pub Meets : {P : Type 0} → Assumption P → Promise P → Component P → Type 0
+Meets {P} assume owe c = (s : c.State) (t : Trace P) → Lawful c assume s t → owe t
+
+pub kept : {P : Type 0} {c : Component P} {assume : Assumption P} {owe : Promise P} → Meets assume owe c →
+    (es : List (Event P)) → Allowed c assume c.first [] es → owe (transcript c c.first es)
+kept {c} {assume} meets es ok = meets _ _ (lawful c assume c.first [] begin es ok)
+
+pub lawful_relax : {P : Type 0} {c : Component P} {assume weaker : Assumption P} →
+    ((t : Trace P) (e : Event P) → assume t e → weaker t e) → {s : c.State} {t : Trace P} → Lawful c assume s t → Lawful c weaker s t
+lawful_relax easier begin = begin
+lawful_relax easier (next {s} {t} run e ok) = next (lawful_relax easier run) e (easier t e ok)
+
+pub relax : {P : Type 0} {c : Component P} {assume weaker : Assumption P} {owe less : Promise P} →
+    ((t : Trace P) (e : Event P) → assume t e → weaker t e) → ((t : Trace P) → owe t → less t) →
+    Meets weaker owe c → Meets assume less c
+relax easier enough meets s t run = enough t (meets s t (lawful_relax easier run))

@@ -1,7 +1,10 @@
 #include "callable.h"
+#include "channel.h"
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
+#include <deque>
 #include <poll.h>
 #include <spawn.h>
 #include <string>
@@ -202,8 +205,31 @@ struct Child {
     }
 };
 
+struct Asked {
+    uint32_t ticket;
+    uint32_t wanted;
+};
+
 Child child;
-uint32_t vocabulary;
+uint32_t vocabulary, later;
+channel flight{-1, -1, 1, {}, {}};
+std::deque<Asked> asked;
+
+bool ranged(const uint32_t *next, size_t count) {
+    for (size_t i = 0; i < count; ++i)
+        if (next[i] >= vocabulary && next[i] != CALLABLE_FAILED) return false;
+    return true;
+}
+
+bool offered(uint32_t *offers) {
+    uint32_t head[2], words[3] = {};
+    if (!child.move(false, head, sizeof head) || head[0] || head[1] < 2 || head[1] > 3) return false;
+    if (!child.move(false, words, head[1] * sizeof *words)) return false;
+    offers[0] = words[0];
+    offers[1] = words[1];
+    later = words[2];
+    return offers[0];
+}
 
 bool sound(const uint32_t *batch, size_t words, size_t wanted) {
     size_t place = 0, total = 0;
@@ -226,10 +252,9 @@ extern "C" uint32_t callable_open(const uint8_t *config, size_t bytes, const uin
     if (!Reader{text, text + bytes}.command(command)) return 1;
     uint32_t head[4] = {limits[0], limits[1], limits[2], static_cast<uint32_t>(bytes)};
     std::string body(text, bytes);
-    uint32_t status = 1;
     vocabulary = limits[2];
     if (child.start(command) && child.move(true, head, sizeof head) && child.move(true, body.data(), bytes) &&
-        child.receive(offers, offer_count, status) && !status && offers[0]) return 0;
+        offered(offers)) return 0;
     child.stop(0);
     return 1;
 } catch (...) {
@@ -242,14 +267,57 @@ extern "C" uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t w
     uint32_t head[2] = {mode, static_cast<uint32_t>(words)}, status = 1;
     bool good = child.move(true, head, sizeof head) &&
         child.move(true, const_cast<uint32_t *>(batch), words * sizeof *batch) && child.receive(next, wanted, status);
-    for (size_t i = 0; good && !status && i < wanted; ++i)
-        good = next[i] < vocabulary || next[i] == CALLABLE_FAILED;
-    if (good) return status;
+    if (good && (status || ranged(next, wanted))) return status;
     child.stop(0);
     return 1;
 }
 
+extern "C" int callable_begin(uint32_t *names) {
+    if (child.pid <= 0 || flight.watch >= 0) return -1;
+    int watch = epoll_create1(EPOLL_CLOEXEC);
+    if (watch < 0) return -1;
+    channel_open(&flight, child.line, watch);
+    *names = later;
+    return flight.closed ? -1 : watch;
+}
+
+extern "C" uint32_t callable_submit(uint32_t ticket, uint32_t mode, const uint32_t *batch, size_t words, size_t wanted) try {
+    if (flight.closed || words > UINT32_MAX || !sound(batch, words, wanted)) return 1;
+    uint32_t head[2] = {mode, static_cast<uint32_t>(words)};
+    asked.push_back({ticket, static_cast<uint32_t>(wanted)});
+    channel_put(&flight, head, 2);
+    channel_put(&flight, batch, words);
+    channel_move(&flight);
+    return 0;
+} catch (...) {
+    return 1;
+}
+
+extern "C" uint32_t callable_collect(uint32_t *ticket, uint32_t *count, uint32_t *next, size_t room) {
+    auto broken = [] {
+        child.stop(0);
+        flight.closed = 1;
+        return CALLABLE_FAILED;
+    };
+    channel_move(&flight);
+    if (!channel_has(&flight, 2)) return flight.closed ? broken() : 0;
+    uint32_t head[2];
+    channel_peek(&flight, head, 2);
+    if (asked.empty() || asked.front().wanted > room || head[1] != (head[0] ? 0 : asked.front().wanted)) return broken();
+    if (!channel_has(&flight, 2 + size_t{head[1]})) return flight.closed ? broken() : 0;
+    *ticket = asked.front().ticket;
+    *count = asked.front().wanted;
+    asked.pop_front();
+    channel_take(&flight, head, 2);
+    if (head[0]) std::fill_n(next, *count, CALLABLE_FAILED);
+    else channel_take(&flight, next, *count);
+    return ranged(next, *count) ? CALLABLE_ANSWER : broken();
+}
+
 extern "C" uint32_t callable_close() {
+    if (flight.watch >= 0) ::close(flight.watch);
+    channel_close(&flight);
+    flight.watch = -1;
     child.stop(patience);
     return 0;
 }

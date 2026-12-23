@@ -1,0 +1,43 @@
+# The first engine
+
+A whole serving engine behind the [connector](../connect). [EVOLVE](../../evolve) selects its parts from [a library](../../library/engine), joins them and proves the result. Nothing here names a part except [the selection](log).
+
+```text
+clients ── connect ── the selected engine ── connect ── calling ── the callable
+```
+
+| Path | Holds |
+| --- | --- |
+| [`problem`](problem) | What is asked for: any component that always serves |
+| [`log`](log) | Which one was chosen |
+| [`build`](build), [`link`](link) | Realizing the selection, and linking it with the connector and the callable's host |
+| [`worker`](worker) | Loading the files, opening the callable and serving |
+| [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
+
+## What is proved
+
+At every system call, the worker's log is explained by a run of some component that `Always_serves` the dialect it opened, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
+
+The component may be a different one at each moment, as far as the claim says. For a finite run that makes no difference: [`grown`](../connect/specs/Growing.antt) shows that what explains the run's last moment explains every earlier one. That every client gets an end [is not stated for the selected engine](../connect/OPEN.md#an-endless-run-of-a-selected-engine).
+
+[`Always_serves`](../../library/engine/serving/specs/Lib.antt) means `Serves` for every model and every offer of the callable, on two conditions. The model takes any history of valid tokens that fits the context (`Takes_every_prompt`), and the callable offers enough sequences and draws (`Enough`). Nothing checks at run time that the callable keeps to its offer. A model says what it accepts by a function to `Bool`, since EVOLVE's statements are in `Type 0`. An answer of the wrong shape, or with a token outside the vocabulary, counts as a failure that passes, and is asked for again. That every client gets an end also rests on `Patience`: the model does not let the same text go for ever.
+
+The four functions of the callable's host are axioms. They say only that the functions return.
+
+## Build and run
+
+```bash
+git submodule update --init evolve
+SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build
+```
+
+`RATTLE_SDK` is the toolchain, `RATTLE_LAYOUTS` the output of [`layouts`](../tools/layouts), `ASSET_PYTHON` a Python with the Unicode version of the tokenizer and `RUN_RESULTS_DIR` an empty directory for the result. The submodule is the only statement of the EVOLVE version used here. The result has the same files as the present worker's, so `serve` and `measure` run it. `EVOLVE_HOME` keeps what was proved for the next build.
+
+With arguments, `build` passes them to EVOLVE with the same libraries:
+
+```bash
+framework/first/build admit NAME
+framework/first/build ask -p "$PWD/framework/first/problem" candidates 3
+```
+
+`candidates 3` lists every engine that two halves of the library can make, each as a complete log. To build another one, put its log in place of [`log`](log), or name the file in `SELECTION`.

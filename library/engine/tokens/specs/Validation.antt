@@ -1,0 +1,148 @@
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tokens.specs.Table use Data
+from Rattle.tokens.specs.Lookup use Sorted, pairs, edges, x, y, value, size, Hit
+from Rattle.tokens.specs.Unicode use expansions, compositions, offset
+from Rattle.tokens.specs.Tokens use Readable, word
+from Rattle.tokens.specs.Piece use symbol
+from Rattle.core.specs.Text.Utf8 use IsScalar
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌<◌, ◌≤◌, ◌+◌, ◌*◌
+from native.List use length, lengths, get_or
+from std.List use [], ◌∷◌
+from std.Path use ◌≡◌, refl, subst
+from std.Logic use ◌⊎◌, inl, inr, ◌↔◌
+from Rattle.tokens.types use tables-Table as Table
+
+abbrev pub Shaped : Table → Type 0
+Shaped table = (length table.bytes ≡ table.layout.size) × (2780872 ≤ table.layout.edges) × (table.layout.edges ≤ table.layout.index) ×
+    (table.layout.index + (table.layout.count + 1) * 4 ≤ table.layout.texts) × (table.layout.texts ≤ table.layout.size) ×
+    (table.layout.ordinary ≤ table.layout.count) × (table.layout.count ≤ table.layout.vocabulary) ×
+    (table.layout.vocabulary ≤ 4294967295)
+
+abbrev boundaries : Table → Bytes
+boundaries table = [ 36, 1060, 2229284, 2375368, 2587080, 2780872, table.layout.index, table.layout.texts, table.layout.size ]
+
+abbrev boundary : Table → ℕ → Type 0
+boundary table i = word table.bytes (i * 4) ≡ get_or (boundaries table) i 0
+
+abbrev pub WellFormed : Table → Type 0
+WellFormed table = Shaped table × ((i : ℕ) → i < 9 → boundary table i) × Data table
+
+abbrev pub Covers : Table → ℕ → Type 0
+Covers table n = (36521 ≤ n) × (table.layout.count ≤ n) × (size (pairs table) ≤ n) × (size (edges table) ≤ n)
+
+abbrev pub Before : Bytes → ℕ → ℕ → Type 0
+Before rows i j = (x rows i < x rows j) ⊎ ((x rows i ≡ x rows j) × (y rows i < y rows j))
+
+abbrev pub Adjacent : Bytes → ℕ → Type 0
+Adjacent rows i = (i < size rows) → 0 < i → Before rows (i - 1) i
+
+abbrev pub Entry : Table → ℕ → Type 0
+Entry table i =
+    (i < 256 → symbol table.bytes i < table.layout.vocabulary) ×
+    Readable table i ×
+    (offset i < 2375368 → IsScalar (word table.bytes (offset i))) ×
+    (i < size (pairs table) → (value (pairs table) i).1 < table.layout.vocabulary) ×
+    (i < size (expansions table.bytes) → y (expansions table.bytes) i ≡ 0 →
+        offset (value (expansions table.bytes) i).0 + 4 * (value (expansions table.bytes) i).1 ≤ 2375368) ×
+    (i < size (compositions table.bytes) → IsScalar (value (compositions table.bytes) i).0) ×
+    Adjacent (pairs table) i × Adjacent (expansions table.bytes) i × Adjacent (compositions table.bytes) i ×
+    Adjacent (edges table) i × (i < 9 → boundary table i)
+
+abbrev pub Entries : Table → ℕ → Type 0
+Entries table n = (i : ℕ) → i < n → Entry table i
+
+sorted : (rows : Bytes) → ((i : ℕ) → i < size rows → Adjacent rows i) → Sorted rows
+sorted rows prev i zero lt _ = absurd omega
+sorted rows prev i (suc j) lt bound =
+    let last : Before rows j (suc j) =
+        let eq : suc j - 1 ≡ j = omega in subst (λ k. Before rows k (suc j)) eq (prev (suc j) bound bound omega) in
+    let cases : (i ≡ j) ⊎ (i < j) = omega only lt in
+    elim cases [
+      | inl eq ↦ rw eq last
+      | inr less ↦ grind only (sorted rows prev i j less (omega only bound), last)
+    ]
+
+ordered : (rows : Bytes) → Sorted rows → (i : ℕ) → Adjacent rows i
+ordered rows ok i lt pos = ok (i - 1) i omega lt
+
+merges_ok : (table : Table) (n : ℕ) → Covers table n → Entries table n →
+    (a b r id : ℕ) → Hit (pairs table) a b r id → id < table.layout.vocabulary
+merges_ok table n cover entries a b r id (i, key, val) =
+  let in_bounds = key.0 in
+  subst (λ p. p.1 < table.layout.vocabulary) val ((entries i (omega only (in_bounds, cover.2))).3 in_bounds)
+
+readable_ok : (table : Table) (n : ℕ) → Covers table n → Entries table n → (id : ℕ) → Readable table id
+readable_ok table n cover entries id = let cases : (id < table.layout.count) ⊎ (table.layout.count ≤ id) = omega in elim cases [
+  | inl lt ↦ (entries id (omega only (lt, cover.1))).1
+  | inr ge ↦ inl ge
+]
+
+not_malformed : (table : Table) (n : ℕ) → 13232 ≤ n → size (expansions table.bytes) ≡ 13232 → Entries table n →
+    (cp start count : ℕ) × Hit (expansions table.bytes) cp 0 start count ×
+        (2375368 < offset start + 4 * count) → ⊥
+not_malformed table n fits exp_size entries (cp, start, count, (i, key, val), bad) =
+  let in_bounds = key.0 in
+  let ok = (entries i (omega only (in_bounds, exp_size, fits))).4 in_bounds key.2 in
+  let bound : offset start + 4 * count ≤ 2375368 =
+    subst (λ p. offset p.0 + 4 * p.1 ≤ 2375368) val ok in
+  omega only (bad, bound)
+
+exp_ok : (table : Table) → Data table → (i : ℕ) →
+    i < size (expansions table.bytes) → y (expansions table.bytes) i ≡ 0 →
+    offset (value (expansions table.bytes) i).0 + 4 * (value (expansions table.bytes) i).1 ≤ 2375368
+exp_ok table d i in_bounds zero_y =
+  let start = (value (expansions table.bytes) i).0 in
+  let count = (value (expansions table.bytes) i).1 in
+  let cases : (2375368 < offset start + 4 * count) ⊎ (offset start + 4 * count ≤ 2375368) = omega in elim cases [
+    | inl bad ↦ absurd (d.normalization.0 (x (expansions table.bytes) i, start, count, (i, (in_bounds, refl, zero_y), refl), bad))
+    | inr ok ↦ ok
+  ]
+
+forward : (table : Table) (n : ℕ) → Shaped table → Covers table n → Entries table n → Data table
+forward table n shape cover entries =
+  let exp_size : size (expansions table.bytes) ≡ 13232 = grind only (lengths, shape) in
+  let comp_size : size (compositions table.bytes) ≡ 12112 = grind only (lengths, shape) in
+  let fits : 36521 ≤ n = cover.0 in
+  record {
+    symbols = λ b lt. (entries b (omega only (lt, fits))).0 lt;
+    merges = merges_ok table n cover entries;
+    readable = readable_ok table n cover entries;
+    normalization = (
+      not_malformed table n (omega only fits) exp_size entries,
+      λ i lt. (entries i (omega only (lt, fits))).2 lt,
+      λ i lt. (entries i (omega only (lt, comp_size, fits))).5 lt
+    );
+    sorted_edges = sorted (edges table) (λ i lt. (entries i (omega only (lt, cover.3))).9);
+    sorted_pairs = sorted (pairs table) (λ i lt. (entries i (omega only (lt, cover.2))).6);
+    sorted_expansions = sorted (expansions table.bytes) (λ i lt. (entries i (omega only (lt, exp_size, fits))).7);
+    sorted_compositions = sorted (compositions table.bytes) (λ i lt. (entries i (omega only (lt, comp_size, fits))).8)
+  }
+
+backward : (table : Table) (n : ℕ) → WellFormed table → Entries table n
+backward table n (shape, header, d) i lt = (
+  d.symbols i,
+  d.readable i,
+  d.normalization.1 i,
+  λ in_bounds. d.merges (x (pairs table) i) (y (pairs table) i)
+    (value (pairs table) i).0 (value (pairs table) i).1
+    (i, (in_bounds, refl, refl), refl),
+  exp_ok table d i,
+  d.normalization.2 i,
+  ordered (pairs table) d.sorted_pairs i,
+  ordered (expansions table.bytes) d.sorted_expansions i,
+  ordered (compositions table.bytes) d.sorted_compositions i,
+  ordered (edges table) d.sorted_edges i,
+  header i
+)
+
+pub checked : (table : Table) (n : ℕ) → Shaped table → Covers table n → Entries table n ↔ WellFormed table
+checked table n shape cover =
+    (λ entries. (shape, λ i lt. (entries i (omega only (lt, cover.0))).10 lt, forward table n shape cover entries), backward table n)
+
+pub extend : {table : Table} {n : ℕ} → Entries table n → Entry table n → Entries table (n + 1)
+extend {table} {n} prior next i bound =
+    let split : (i < n) ⊎ (i ≡ n) = omega only bound in
+    elim split [
+      | inl lt ↦ prior i lt
+      | inr eq ↦ rw eq next
+    ]

@@ -26,9 +26,13 @@ All words are 32-bit in the host's byte order. The socket is the child's standar
 | --- | --- |
 | Open | The three limits, the size of the configuration in bytes, the configuration |
 | Step | The mode, the number of words in the batch, the batch |
-| Reply | A status, the number of words that follow, the words: two offers or the answers. None follow a status other than zero. |
+| Reply | A status, the number of words that follow, the words: the offers or the answers. None follow a status other than zero. The offers are the two of `callable_open` and, if the child has it, the one of `callable_begin`. |
 
-The end of the stream means close.
+The end of the stream means close. The child answers in the order of the steps. It may be sent more steps before it has answered.
+
+## Work in flight
+
+`process.so` also exports [the functions for work in flight](../../framework/vendor/CALLABLE.md#work-in-flight). It writes each batch to the child without waiting and hands back replies as they arrive, so the next batch is already there when the child finishes one. `serve.py` remembers its choices and offers tokens that name them. A Python file has nothing to do for this: `forward` sees plain tokens.
 
 ## Failure
 
