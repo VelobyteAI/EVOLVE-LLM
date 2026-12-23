@@ -15,9 +15,10 @@ if "ready" not in p.stdout.readline(): print(load, "did not start:", (f / "err")
 begin = time.time(); end = begin + secs; came, done, first, bad = collections.defaultdict(list), {}, {}, []
 def words(r, n): return "".join(f" w{r.randrange(9999)}" for _ in range(n))
 told, left = {}, {}
+FREE = os.environ.get("LENGTHS")
 def ask(name, messages, most, tag=None, leave=None):
     c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=300); came[name].append(time.time()); key = (name, len(came[name])); said = told[key] = []; text = ""
-    c.request("POST", "/v1/chat/completions", json.dumps({"messages": messages, "max_tokens": most, "stream": True, **({"tag": tag} if tag else {})}))
+    c.request("POST", "/v1/chat/completions", json.dumps({"messages": messages, **({} if FREE else {"max_tokens": most}), "stream": True, **({"tag": tag} if tag else {})}))
     if leave and leave[0] == "waiting":
         # gone before the first token
         time.sleep(leave[1]); left[key] = time.time(); c.sock.close(); c.close(); return text
@@ -45,6 +46,7 @@ def plays(i):
             said = []
             for turn in range(4):
                 said.append({"role": "user", "content": (name if turn == 0 else "") + words(r, 6)}); said.append({"role": "assistant", "content": ask(name, said, 340)}); time.sleep(PAUSE)
+                if sum(len(x["content"]) for x in said) > 1500: break
             continue
         if load == "same":
             # three clients ask the same question, one shortly after the other
@@ -116,10 +118,11 @@ def ways(x):
     at = lambda v, p: v[min(len(v) - 1, int(p * len(v)))]
     return "s " + "/".join(f"{at(x[0], p):.2f}" for p in (.5, .95, 1)) + " calls " + "/".join(str(at(x[1], p)) for p in (.5, .95, 1)) if x[0] else "-"
 whole = [(v[-1][0] - v[0][0] + 1, v[-1][2][REPLY] - HEAD) for k, v in where.items() if k in done and done[k] < end and v[-1][2][REPLY] > HEAD]
+quarters = lambda x: [x[0][min(len(x[0]) - 1, int(p * len(x[0])))] for p in (.5, .95, 1)] if x[0] else None
 if os.environ.get("VERDICT"):
     # in the loads where the same text is asked more than once, the log can't tell who read what
     twice = 0 if load in ("same", "twice") else sum(x[0] for x in lost if x[4] < len(inside))
-    Path(os.environ["VERDICT"]).write_text(json.dumps({"ended": early, "pause": pauses[0][0] if pauses else 0, "per100": 100 * sum(x[0] for x in whole) / max(1, sum(x[1] for x in whole)), "right": sum(e[RIGHT] for c in inside for e in c[2] if e[WANT] > 1) / max(1, tokens), "again": round(100 * twice / max(1, sum(e[FED] for c in inside for e in c[2])))}))
+    Path(os.environ["VERDICT"]).write_text(json.dumps({"ended": early, "over": sum(x[0] > 20 for x in pauses), "tokens": tokens, "done": sum(t < end for t in done.values()), "entries": sum(len(c[2]) for c in inside) / max(1, len(inside)), "failed": len(bad), "away": sum(a[S] != b[S] for v in where.values() for (_, _, a), (_, _, b) in zip(v, v[1:]) if a[FAILED]), "short": quarters(wait(False)), "long": quarters(wait(True)), "pause": pauses[0][0] if pauses else 0, "per100": 100 * sum(x[0] for x in whole) / max(1, sum(x[1] for x in whole)), "right": sum(e[RIGHT] for c in inside for e in c[2] if e[WANT] > 1) / max(1, tokens), "again": round(100 * twice / max(1, sum(e[FED] for c in inside for e in c[2])))}))
 print(f"{load} {clients}: replies {len(done)} refused {len(bad)} | in {secs:.0f} s: calls {len(inside)} entries/call {sum(len(c[2]) for c in inside) / len(inside):.2f} reply tokens {tokens} fed {sum(e[FED] for c in inside for e in c[2])} begun but resting/call {idle / len(inside):.2f} | writing: longest run {rows[0][0]}, over 2: {sum(r[0] > 2 for r in rows)} of {len(rows)}, over 20: {len(stood)} | calls with a finished one in the other {sum(ghost(c) for c in range(2, len(inside))) / len(inside):.0%} | lost {len(lost)} writing {sum(writes(x[1], x[3]) for x in lost)} tokens again {sum(x[0] for x in lost)} moved {moved} | first token median/95%/longest: short {ways(wait(False))} long {ways(wait(True))}")
 if load == "twice": print(f"    replies written while an older question that begins with them waited: {sum((n, 3) in first and (n, 2) in first and came[n][1] < came[n][2] < done[(n, 3)] < first[(n, 2)] for n in came)}")
 if load == "same": print(f"    questions asked again while a copy was writing: {sum(first.get((n, j), 9e18) < came[n][j] < done[(n, j)] for n in came for j in range(1, len(came[n])))}")

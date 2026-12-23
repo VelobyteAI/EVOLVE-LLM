@@ -33,7 +33,11 @@ def nxt(whole, n):
         if whole[i] == MARK: m = i; break
     if m is None: return 1000
     q = zlib.crc32(array.array("I", whole[:m]).tobytes()); k = n - m
-    if ENDS and k >= END + h(q, "end") % SPAN: return 151645
+    if os.environ.get("LENGTHS"):
+        # most replies are short, some are long, and a few never end by themselves
+        u = h(q, "kind") % 100; last = 20 + h(q, "end") % 180 if u < 70 else 300 + h(q, "end") % 600 if u < 97 or os.environ["LENGTHS"] == "all end" else 1 << 30
+        if k >= last: return 151645
+    elif ENDS and k >= END + h(q, "end") % SPAN: return 151645
     if kind == "guessers": return 1000 + h(q, k % 9) % 3000
     if kind in ("writers", "chats"):
         name = asked(whole) or "0 0"; who = int(name.split()[0] or 0)
