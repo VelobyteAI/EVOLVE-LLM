@@ -188,3 +188,136 @@ where
     }
     acts
 }
+
+#[total]
+fn sweep<level l, L: Drop, P: Plays<l, L>>(play: &P, guests: Vec<Guest<L>>) -> (Vec<Guest<L>>, Vec<Act<Port>>)
+where
+    l >= 1,
+    logic l
+    requires { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests }
+    ensures { (specs.seats P-Plays.view result.0, result.1) ≡ specs.swept (specs.played (P-Plays.script play.now)) P-Plays.write (specs.seats P-Plays.view guests) }
+    ensures sound { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) result.0 }
+{
+    let mut kept = Vec::new();
+    let mut acts = Vec::new();
+    for guest in guests {
+        let Guest { id, state } = guest;
+        match state {
+            State::Reading(raw, need) => kept.push(Guest { id, state: State::Reading(raw, need) }),
+            State::Going(line) => shut(&mut acts, id, play.lost(line)),
+        }
+    }
+    (kept, acts)
+}
+
+#[total]
+fn listen<level l, L: Drop, P: Plays<l, L>>(play: &mut P, now: u64, gone: bool, guests: &mut Vec<Guest<L>>, id: u64, mut message: Vec<u8>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.All_sound (P-Plays.script play.old) (P-Plays.sound play.old) guests.old }
+    ensures {
+        (specs.room_of P-Plays.view guests.new now gone, result) ≡ specs.listens (specs.played (P-Plays.script play.old)) P-Plays.write id message
+            (specs.room_of P-Plays.view guests.old now gone) (specs.taken P-Plays.Line id (specs.seats P-Plays.view guests.old))
+    }
+    ensures steady { P-Plays.script play.new ≡ P-Plays.script play.old }
+    ensures sound { specs.All_sound (P-Plays.script play.new) (P-Plays.sound play.new) guests.new }
+{
+    let (found, kept) = remove(std::mem::take(guests), id);
+    *guests = kept;
+    match found {
+        None => weigh(play, now, gone, guests, id, message, 0),
+        Some(State::Reading(mut raw, need)) => {
+            raw.append(&mut message);
+            weigh(play, now, gone, guests, id, raw, need)
+        }
+        Some(State::Going(line)) => {
+            guests.push(Guest { id, state: State::Going(line) });
+            Vec::new()
+        }
+    }
+}
+
+#[total]
+fn leave<L: Drop>(guests: &mut Vec<Guest<L>>, id: u64) -> Vec<Act<Port>>
+    ensures {
+        (guests.new ≡ (specs.pulled id guests.old).1) × (result ≡ specs.farewell id (specs.pulled id guests.old).0)
+    }
+{
+    let (found, kept) = remove(std::mem::take(guests), id);
+    *guests = kept;
+    let mut acts = Vec::new();
+    if let Some(State::Going(_)) = found {
+        ask(&mut acts, &[id]);
+    }
+    acts
+}
+
+#[total]
+fn read<level l, L: Drop, P: Plays<l, L>>(play: &P, guests: &mut Vec<Guest<L>>, words: &[u64]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests.old }
+    ensures {
+        (now : ℕ) → (gone : Bool) → (specs.room_of P-Plays.view guests.new now gone, result) ≡
+            specs.letter (specs.played (P-Plays.script play.now)) P-Plays.write (specs.room_of P-Plays.view guests.old now gone) words.now
+    }
+    ensures sound { specs.All_sound (P-Plays.script play.now) (P-Plays.sound play.now) guests.new }
+{
+    if words.is_empty() { return Vec::new(); }
+    let id = words[0];
+    let (found, kept) = remove(std::mem::take(guests), id);
+    *guests = kept;
+    match found {
+        None => Vec::new(),
+        Some(State::Reading(raw, need)) => {
+            guests.push(Guest { id, state: State::Reading(raw, need) });
+            Vec::new()
+        }
+        Some(State::Going(line)) => answer(play, guests, id, line, &words[1..]),
+    }
+}
+
+#[derive(Drop)]
+pub struct Hall<L> {
+    guests: Vec<Guest<L>>,
+    now: u64,
+    gone: bool,
+}
+
+impl<L> Hall<L> {
+    #[total]
+    pub fn empty() -> Self
+        ensures { (result.guests ≡ []) × (result.now ≡ 0) × (result.gone ≡ false) }
+    {
+        Hall { guests: Vec::new(), now: 0, gone: false }
+    }
+}
+
+#[total]
+pub fn perform<level l, L: Drop, P: Plays<l, L>>(play: &mut P, hall: &mut Hall<L>, event: Event<Port>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Hall_sound (P-Plays.script play.old) (P-Plays.sound play.old) hall.old }
+    ensures { (specs.hall_of P-Plays.view hall.new, result) ≡ specs.receive (specs.played (P-Plays.script play.old)) P-Plays.write (specs.hall_of P-Plays.view hall.old) event }
+    ensures steady { P-Plays.script play.new ≡ P-Plays.script play.old }
+    ensures sound { specs.Hall_sound (P-Plays.script play.new) (P-Plays.sound play.new) hall.new }
+{
+    match event {
+        Event::Heard(Either::Left(id), message) => listen(play, hall.now, hall.gone, &mut hall.guests, id, message),
+        Event::Ended(Either::Left(id)) => leave(&mut hall.guests, id),
+        Event::Heard(Either::Right(_), message) => read(play, &mut hall.guests, &unpack(&message)),
+        Event::Ended(Either::Right(_)) => {
+            let (kept, acts) = sweep(play, std::mem::take(&mut hall.guests));
+            hall.guests = kept;
+            hall.gone = true;
+            acts
+        }
+        Event::Idle(time) => {
+            hall.now = time;
+            Vec::new()
+        }
+    }
+}
