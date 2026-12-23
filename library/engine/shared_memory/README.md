@@ -6,8 +6,9 @@ This is a statement and its theorems. Its only code is `Memory`, the type of wha
 
 A message is lawful if, after it, the texts of all sequences fit in the pool. Every text a sequence holds counts, the finished ones too, each rounded up to the port's step. Tokens still to be drawn and guesses count as well. A sequence counts once, with its latest text.
 
-**Giving a text back** is an entry with no tokens, whose `keep`, `draw` and `want` are zero. It gets no answer. The port frees that sequence's text before it computes the other entries. Three rules hold:
+**Giving a text back** is an entry with no tokens, whose `keep`, `draw` and `want` are zero. It gets no answer. The port frees that sequence's text before it computes the other entries. Four rules hold:
 
+* These entries stand before all real ones, and a message gives a sequence back at most once.
 * Only a port that's told to share ever gets such an entry.
 * A text can be given back once its own call has been answered.
 * A message has at least one real entry, and at most 65,536 of these beside it. They have a limit of their own, so that a long question can always give back as many texts as it needs. A port that shares makes room for them in what it reads.
@@ -16,7 +17,7 @@ Who gives way is a policy of the back, and the port never learns of it. A back c
 
 ## What a port promises
 
-`Keeps_room` says it for the proofs, for each port that has told its memory (`Memories`, in the order of the ports). A port that hasn't told promises nothing, and a back that shares sends it nothing. For each port that has told:
+`Keeps_room` says it for the proofs, for each port that has told its memory (`Memories`, in the order of the ports). A port that hasn't told promises nothing, and a back that shares sends it nothing. The promise:
 
 * it has at least the size it tells;
 * it never counts more than the plain sum of the rounded texts, so it may count a common beginning once;
@@ -48,13 +49,10 @@ The number of sequences is told as before. It's a number of names now, up to 65,
 
 **How a text takes room.** An entry's text counts with `keep` + `count` + `draw` tokens, rounded up to a step. It counts from that entry on, also when its answer has failed, until the sequence is given back or an entry replaces its text. Any set of texts whose sum is at most the size told has to fit, wherever they came from.
 
-**A text given back** is an entry with `keep`, `count`, `draw` and `want` zero. A port has to expect that
+**A text given back** is an entry with `keep`, `count`, `draw` and `want` zero. These entries stand at the front, and no sequence is named twice among them. So a port reads them until the first entry with tokens, frees them, and counts its answers from there. It has to expect that
 
-* it stands anywhere among the entries, and is still carried out before all real ones;
-* its `source` and its settings mean nothing, whatever they are;
-* it has no answer, so the next answer belongs to the next real entry;
-* the same sequence is named twice, and the second one changes nothing;
-* a real entry of the same message uses that sequence anew, with `keep` zero.
+* their `source` and their settings mean nothing, whatever they are;
+* a real entry of the same message uses such a sequence anew, with `keep` zero.
 
 A sequence that is given back holds nothing afterwards. No entry starts from it until a real entry has filled it.
 
@@ -71,6 +69,10 @@ A sequence that is given back holds nothing afterwards. No entry starts from it 
 That's 2,490,372 words, a little under 10 MB. Only the part for texts given back is new. At most 1,048,576 answers are wanted, as today.
 
 A message that isn't lawful is promised nothing. Its entries fail.
+
+## That it can be met
+
+`Witness` proves all premises together for a small case: a dialect, a model that always says the same token, and a port that shares. It does so once with that port alone, and once with a second port that has told nothing. [`pooled`](../pooled/README.md) applies its theorem to both.
 
 ## How many sequences to open
 
