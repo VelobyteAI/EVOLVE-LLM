@@ -45,37 +45,24 @@ jobs:
             curl -fsSL --retry 8 --retry-all-errors -o "$place/$name" "https://huggingface.co/$(jq -r .model "$profile")/resolve/$(jq -r .revision "$profile")/$name"
           done
           command -v uv || { python3 -m venv "$RUNNER_TEMP/uv" && "$RUNNER_TEMP/uv/bin/pip" install --quiet uv && echo "$RUNNER_TEMP/uv/bin" >> "$GITHUB_PATH"; }
-      - name: Build the worker
+      - name: What vLLM takes where a request says nothing
         run: |
-          uv python install 3.14
-          export ASSET_PYTHON=$(uv python find 3.14) NORMALIZATION_TABLES="$RUNNER_TEMP/unicode-normalization-alignments-0.1.12/src/tables.rs"
-          export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_SDK_DIR="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve" RUN_RESULTS_DIR="$RUNNER_TEMP/worker"
-          mkdir -p "$RUN_RESULTS_DIR"
-          if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs"; fi
-          time framework/first/build
-          cp "$SELECTION" "$RUN_RESULTS_DIR/log"
-          cat "$RUN_RESULTS_DIR/offline.verdict.axioms"
-          du -sh "$EVOLVE_HOME" "$RUN_RESULTS_DIR"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: worker
-          path: |
-            ${{ runner.temp }}/worker
-            !${{ runner.temp }}/worker/engine
-          retention-days: 7
-      - name: The prompt for several text parts, by vLLM's renderer and by our worker
-        run: |
-          callables/build build/callables
           export VLLM_CPU_KVCACHE_SPACE=1 HF_HOME="$RUNNER_TEMP/hub" UV_CACHE_DIR="$RUNNER_TEMP/uv-cache"
           uv venv -q --python 3.12 "$RUNNER_TEMP/vllm" && uv pip install -q --python "$RUNNER_TEMP/vllm/bin/python" --torch-backend cpu "https://github.com/vllm-project/vllm/releases/download/v0.34.0/vllm-0.34.0+cpu-cp38-abi3-manylinux_2_39_x86_64.whl"
-          "$RUNNER_TEMP/vllm/bin/python" -c 'import importlib.metadata as m; print({n: m.version(n) for n in ("vllm", "transformers", "tokenizers", "jinja2")})'
-          PATH="$RUNNER_TEMP/vllm/bin:$PATH" "$RUNNER_TEMP/vllm/bin/vllm" launch render Qwen/Qwen3-0.6B --revision c1899de289a04d12100db370d81485cdf75e47ca --port 18391 > "$RUNNER_TEMP/render.log" 2>&1 &
-          server=$!
-          for _ in $(seq 180); do curl -sf -o /dev/null http://127.0.0.1:18391/health && break; kill -0 $server 2> /dev/null || break; sleep 1; done
-          grep -iE "content format|version" "$RUNNER_TEMP/render.log" || true
           place=$(jq -r .assets "$SERVE_CONFIG"); place=${place/#\~/$HOME}
-          "$RUNNER_TEMP/vllm/bin/python" trial/parts.py "$RUNNER_TEMP/worker" "$place/tokenizer.json" 18391 || bad=1
-          grep -iE "content format" "$RUNNER_TEMP/render.log" || true
-          tail -n 25 "$RUNNER_TEMP/render.log" | cut -c1-300
-          kill $server || true
-          exit ${bad:-0}
+          export PATH="$RUNNER_TEMP/vllm/bin:$PATH"
+          render() {
+              echo; echo "== vllm launch render $*"
+              vllm launch render Qwen/Qwen3-0.6B --revision c1899de289a04d12100db370d81485cdf75e47ca --port 18391 "$@" > "$RUNNER_TEMP/render.log" 2>&1 &
+              server=$!
+              for _ in $(seq 180); do curl -sf -o /dev/null http://127.0.0.1:18391/health && break; kill -0 $server 2> /dev/null || break; sleep 1; done
+              grep -i "sampling param" "$RUNNER_TEMP/render.log" | cut -c1-400 || true
+              python trial/defaults.py 18391 "$place/tokenizer.json" || { tail -n 12 "$RUNNER_TEMP/render.log" | cut -c1-300; bad=1; }
+              kill $server; wait $server || true
+          }
+          bad=0
+          render
+          render --generation-config vllm
+          render --override-generation-config '{"temperature": 0}'
+          render --default-chat-template-kwargs '{"enable_thinking": false}'
+          exit $bad
