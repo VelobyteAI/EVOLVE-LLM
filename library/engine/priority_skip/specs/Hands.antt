@@ -1,0 +1,235 @@
+pub from Rattle.priority_skip.types use PrioHands
+pub from Rattle.coalesce_skip.specs.Hands use Held, Track, Air, Kept, SkipHands, Question, Leg, Port, Acts, filled, common, best_of, lesser, no_used, flight_shares, entry_words, apply_slots, sensible, said_by, passes, tokens_in, held_now, voices_from, voices, update_slots, leg_tell, batch_tells, onward_q, leg_advance, release_air, without, active_of, air_of, air_of_append, air_of_release, queue_flight, head_flying, release_flight, flight_advance, Skip_acc
+pub from Rattle.coalesce_skip.specs.Sounds use Fit_question, All_fit, Fit_leg, All_fit_air, Air_slots, All_fit_flight
+pub from Rattle.prefix_lru.specs use has_peer_from, find_empty_from, find_empty_some
+pub from Rattle.coalesced.specs.Place use text_in, widest, most_words
+from Rattle.site.specs.Layout use Entry, words_of, answers_wanted, wire
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Act, Event, Component
+from Rattle.law.specs.Component.Act use say, finish
+from Rattle.law.specs.Component.Event use heard, ended
+from Rattle.law.specs.Packed use unpack
+from Rattle.law.specs.Work use Verdict
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, drop, set, get_or, replicate, length-set
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, sym, subst, ◌∙◌
+from Rattle.packing.types use Limits
+
+abbrev pub Air_ages : List ℕ → List Leg → Type 0
+Air_ages ages [] = Unit {0}
+Air_ages ages (l ∷ ls) = (l.slot < length ages) × Air_ages ages ls
+
+abbrev pub PrioSound : (limits : Limits) → ℕ → PrioHands → Type 0
+PrioSound limits defer_limit h =
+    (length h.ages ≡ length h.slots) × (h.turn < length h.slots) × (length h.slots ≤ widest) ×
+    (h.starve ≤ defer_limit) × Air_slots h.slots (air_of h.flight) × All_fit_flight limits h.flight × All_fit limits h.waiting
+
+abbrev pub forget_prio : PrioHands → SkipHands
+forget_prio s = record { slots = s.slots; turn = s.turn; flight = s.flight; waiting = s.waiting; gone = s.gone }
+
+abbrev pub bump_one : ℕ → ℕ
+bump_one v = cond (ltb v 1048576) (v + 1) 1048576
+
+abbrev pub bump_ages : List ℕ → List ℕ
+bump_ages [] = []
+bump_ages (v ∷ vs) = bump_one v ∷ bump_ages vs
+
+pub bump_ages_len : (ages : List ℕ) → length (bump_ages ages) ≡ length ages
+bump_ages_len [] = refl
+bump_ages_len (_ ∷ vs) = ap suc (bump_ages_len vs)
+
+abbrev pub reset_ages : List ℕ → List Leg → List ℕ
+reset_ages ages [] = ages
+reset_ages ages (l ∷ ls) = reset_ages (set ages l.slot 0) ls
+
+pub reset_ages_len : (ages : List ℕ) (ls : List Leg) → length (reset_ages ages ls) ≡ length ages
+reset_ages_len ages [] = refl
+reset_ages_len ages (l ∷ ls) = reset_ages_len (set ages l.slot 0) ls ∙ length-set ages l.slot 0
+
+abbrev pub update_ages : List ℕ → List Leg → List ℕ
+update_ages ages ls = reset_ages (bump_ages ages) ls
+
+pub update_ages_len : (ages : List ℕ) (ls : List Leg) → length (update_ages ages ls) ≡ length ages
+update_ages_len ages ls = reset_ages_len (bump_ages ages) ls ∙ bump_ages_len ages
+
+pub air_slots_to_ages : (slots : List Bytes) (ages : List ℕ) (ls : List Leg) → length ages ≡ length slots → Air_slots slots ls → Air_ages ages ls
+air_slots_to_ages _ _ [] _ _ = tt
+air_slots_to_ages slots ages (l ∷ ls) eq (lt, more) = (subst (l.slot <◌) (sym eq) lt, air_slots_to_ages slots ages ls eq more)
+
+abbrev pub age_in : List ℕ → ℕ → ℕ
+age_in ages i = get_or ages i 0
+
+abbrev pub find_dup_lru_from : List Bytes → List ℕ → List Bool → ℕ → ℕ → ℕ → Option (ℕ × ℕ) → Option ℕ
+find_dup_lru_from _ _ _ _ _ zero best = elim best [ | none ↦ none | some p ↦ some p.0 ]
+find_dup_lru_from slots ages used dup_share i (suc left) best =
+    let age_i = age_in ages i in
+    let next_best = cond (not (get_or used i true) && has_peer_from slots i dup_share 0 (length slots))
+      (cond (elim best [ | none ↦ true | some p ↦ ltb p.1 age_i ]) (some (i, age_i)) best)
+      best in
+    find_dup_lru_from slots ages used dup_share (i + 1) left next_best
+
+abbrev pub find_lru_from : List Bytes → List ℕ → List Bool → ℕ → ℕ → Option (ℕ × ℕ) → Option ℕ
+find_lru_from _ _ _ _ zero best = elim best [ | none ↦ none | some p ↦ some p.0 ]
+find_lru_from slots ages used i (suc left) best =
+    let age_i = age_in ages i in
+    let next_best = cond (not (get_or used i true))
+      (cond (elim best [ | none ↦ true | some p ↦ ltb p.1 age_i ]) (some (i, age_i)) best)
+      best in
+    find_lru_from slots ages used (i + 1) left next_best
+
+abbrev pub pick_slot_lru : List Bytes → List ℕ → List Bool → ℕ → ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+pick_slot_lru slots ages used turn source shared dup_share =
+    cond (not (get_or used source true) && eqb shared (length (text_in slots source)))
+      (some (source, turn))
+      (let chosen : Option ℕ = elim (find_empty_from slots used 0 (length slots)) [
+         | some s ↦ some s
+         | none ↦ elim (find_dup_lru_from slots ages used dup_share 0 (length slots) none) [
+             | some s ↦ some s
+             | none ↦ find_lru_from slots ages used 0 (length slots) none ] ] in
+       elim chosen [
+         | none ↦ none
+         | some s ↦ some (s, cond (ltb (s + 1) (length slots)) (s + 1) 0) ])
+
+abbrev pub keep_of : List Bytes → Question → ℕ
+keep_of slots q = lesser (best_of slots q.text 0 (0, 0)).1 (length q.text - 1)
+
+abbrev pub greater : ℕ → ℕ → ℕ
+greater a b = cond (ltb b a) a b
+
+abbrev pub max_keep_from : List Bytes → ℕ → List Question → ℕ
+max_keep_from _ best [] = best
+max_keep_from slots best (q ∷ qs) =
+    let k = cond (ltb 0 (length q.text)) (lesser (best_of slots q.text 0 (0, 0)).1 (length q.text - 1)) 0 in
+    max_keep_from slots (cond (ltb best k) k best) qs
+
+abbrev pub max_keep_of : List Bytes → List Question → ℕ
+max_keep_of slots qs = max_keep_from slots 0 qs
+
+abbrev pub head_settled : List Track → List Verdict → Bool
+head_settled [] _ = false
+head_settled (Kept k ∷ ts) vs = cond k.wanted false (head_settled ts vs)
+head_settled (Air l ∷ ts) (v ∷ vs) = cond l.wanted (not (passes v)) (head_settled ts vs)
+head_settled (Air _ ∷ _) [] = false
+
+abbrev pub release_prio : ℕ → PrioHands → PrioHands
+release_prio i s = record s { flight = release_flight i s.flight; waiting = without i s.waiting }
+
+abbrev pub queued_prio : PrioHands → Question → PrioHands
+queued_prio s q = record s { waiting = s.waiting ++ [ q ] }
+
+abbrev pub queue_of_p : PrioHands → List Question
+queue_of_p s = queue_flight s.flight ++ s.waiting
+
+abbrev pub lost_prio : PrioHands → PrioHands × Acts
+lost_prio s = (record { slots = s.slots; ages = s.ages; turn = s.turn; flight = []; waiting = []; starve = s.starve; gone = true }, [ finish (inr tt) ])
+
+abbrev pub empty_prio : ℕ → PrioHands
+empty_prio n = record { slots = replicate n []; ages = replicate n 0; turn = 0; flight = []; waiting = []; starve = 0; gone = false }
+
+abbrev pub Prio_acc : Type 0
+Prio_acc = Skip_acc × ℕ
+
+abbrev pub Prio_picker : Type 0
+Prio_picker = List Bytes → List ℕ → ℕ → ℕ → List Question → Prio_acc
+
+abbrev pub pick_step_p : List Bytes → List ℕ → ℕ → ℕ → Bool → List Track → List Bool → ℕ → ℕ → ℕ → Bool → Bool → List Question → Skip_acc
+pick_step_p slots ages most dup_share defer_head fl_acc used turn wlen alen has_any is_first [] = ([], [], turn)
+pick_step_p slots ages most dup_share defer_head fl_acc used turn wlen alen has_any is_first (q ∷ qs) =
+    cond (is_first && defer_head)
+      (let k : Held = record { wanted = true; question = q } in
+       let r = pick_step_p slots ages most dup_share defer_head (fl_acc ++ [ Kept k ]) used turn wlen alen has_any false qs in
+       (r.0, Kept k ∷ r.1, r.2))
+      (let b = best_of slots q.text 0 (0, 0) in
+       let picked = pick_slot_lru slots ages used turn b.0 b.1 dup_share in
+       let keep = lesser b.1 (length q.text - 1) in
+       let rest = drop keep q.text in
+       let rlen = length q.text - keep in
+       let draw = lesser most (q.left - 1) in
+       let ew = 6 + rlen in
+       let ea = suc draw in
+       let cold_dup = ltb keep dup_share && flight_shares fl_acc q.text dup_share in
+       let warm_ok = not defer_head || leb dup_share keep in
+       let fits = warm_ok && (not has_any || (leb (wlen + ew) 1048576 && leb (alen + ea) 1048576 && not cold_dup)) in
+       elim (cond fits picked none) [
+         | none ↦
+             let k : Held = record { wanted = true; question = q } in
+             let r = pick_step_p slots ages most dup_share defer_head (fl_acc ++ [ Kept k ]) used turn wlen alen has_any false qs in
+             (r.0, Kept k ∷ r.1, r.2)
+         | some p ↦
+             let e : Entry = record { slot = p.0; source = b.0; keep = keep; draw = draw; rest = rest } in
+             let l : Leg = record { slot = p.0; draw = draw; wanted = true; question = q } in
+             let r = pick_step_p slots ages most dup_share defer_head (fl_acc ++ [ Air l ]) (set used p.0 true) p.1 (wlen + ew) (alen + ea) true false qs in
+             (e ∷ r.0, Air l ∷ r.1, r.2) ])
+
+abbrev pub pick_batch_p : (limits : Limits) → ℕ → ℕ → ℕ → Prio_picker
+pick_batch_p limits most defer_limit dup_share slots ages turn starve [] = (([], [], turn), starve)
+pick_batch_p limits most defer_limit dup_share slots ages turn starve (q0 ∷ qs) =
+    let h_shared = (best_of slots q0.text 0 (0, 0)).1 in
+    let head_keep = lesser h_shared (length q0.text - 1) in
+    let max_keep = max_keep_of slots (q0 ∷ qs) in
+    let defer_head = ltb starve defer_limit && ltb head_keep max_keep && leb dup_share max_keep in
+    let next_starve = cond defer_head (starve + 1) starve in
+    (pick_step_p slots ages most dup_share defer_head [] (no_used (length slots)) turn 0 0 false true (q0 ∷ qs), next_starve)
+
+mod _ (limits : Limits) (pick : Prio_picker) where
+  abbrev pub started_prio : List Question → PrioHands → PrioHands × Acts
+  started_prio [] s = (s, [])
+  started_prio (q ∷ qs) s =
+      let r = pick s.slots s.ages s.turn s.starve (q ∷ qs) in
+      let next : PrioHands = record {
+          slots = apply_slots s.slots (air_of r.0.1);
+          ages = update_ages s.ages (air_of r.0.1);
+          turn = r.0.2; flight = r.0.1; waiting = []; starve = r.1; gone = s.gone } in
+      (next, cond (eqb (length r.0.1) 0) [] [ say (inl 0) (wire 0 0 r.0.0) ])
+
+  abbrev pub start_prio : PrioHands → PrioHands × Acts
+  start_prio s = started_prio s.waiting s
+
+  abbrev pub unless_busy_prio : List Track → PrioHands → PrioHands × Acts
+  unless_busy_prio [] s = start_prio s
+  unless_busy_prio (_ ∷ _) s = (s, [])
+
+  abbrev pub ask_prio : ℕ → ℕ → Bytes → PrioHands → PrioHands × Acts
+  ask_prio i n raw s = cond (not s.gone && sensible limits raw n) (unless_busy_prio s.flight (queued_prio s (record { owner = i; text = raw; left = n }))) (s, [])
+
+  abbrev pub take_letter_prio : Bytes → PrioHands → PrioHands × Acts
+  take_letter_prio [] s = (s, [])
+  take_letter_prio (i ∷ []) s = (release_prio i s, [])
+  take_letter_prio (i ∷ (n ∷ raw)) s = ask_prio i n raw s
+
+  abbrev pub landed_prio : List Track → List Verdict → PrioHands → PrioHands
+  landed_prio fl vs s = record {
+      slots = update_slots s.slots (air_of fl) vs; ages = s.ages; turn = s.turn; flight = [];
+      waiting = flight_advance fl vs ++ s.waiting;
+      starve = cond (head_settled fl vs) 0 s.starve; gone = s.gone }
+
+  abbrev pub land_prio : List Track → List Verdict → PrioHands → PrioHands × Acts
+  land_prio [] vs s = (s, [])
+  land_prio (x ∷ xs) vs s = let z = start_prio (landed_prio (x ∷ xs) vs s) in (z.0, batch_tells (air_of (x ∷ xs)) vs ++ z.1)
+
+  abbrev pub handle_prio : PrioHands → Event Port → PrioHands × Acts
+  handle_prio s (heard (inr _) m) = take_letter_prio (unpack m) s
+  handle_prio s (heard (inl zero) m) = land_prio s.flight (voices limits m (air_of s.flight)) s
+  handle_prio s (ended (inl zero)) = lost_prio s
+  handle_prio s _ = (s, [])
+
+  abbrev pub hands_prio : ℕ → Component Port
+  hands_prio n = record { State = PrioHands; first = empty_prio n; step = handle_prio }
+
+mod _ (limits : Limits) (most defer_limit dup_share : ℕ) where
+  abbrev pub start_p : PrioHands → PrioHands × Acts
+  start_p = start_prio limits (pick_batch_p limits most defer_limit dup_share)
+
+  abbrev pub take_letter_p : Bytes → PrioHands → PrioHands × Acts
+  take_letter_p = take_letter_prio limits (pick_batch_p limits most defer_limit dup_share)
+
+  abbrev pub land_p : List Track → List Verdict → PrioHands → PrioHands × Acts
+  land_p = land_prio limits (pick_batch_p limits most defer_limit dup_share)
+
+  abbrev pub hands_p : ℕ → Component Port
+  hands_p = hands_prio limits (pick_batch_p limits most defer_limit dup_share)
