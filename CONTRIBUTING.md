@@ -31,8 +31,9 @@ framework/first/build ask -p "$PWD/framework/first/problem" candidates 3
 `format` prints the form that `package.evolve` has to have. `admit` proves the package. `candidates` has to list an engine with the new part as a complete log. To run that engine, copy its log to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
 
 ```bash
-SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu.json framework/first/build
-./measure "$RUN_RESULTS_DIR" configs/qwen3-cpu.json workloads/distinct.jsonl
+callables/build build/callables
+SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/build
+./measure "$RUN_RESULTS_DIR" configs/qwen3-cpu-metered.json workloads/distinct.jsonl
 ```
 
 The replies have to have the same digest as those of the present selection.
