@@ -1,6 +1,6 @@
 mod search;
 mod validate;
-use self::search::find;
+use self::search::{find, find_between, find_late};
 
 #[derive(Drop)]
 pub struct Layout {
@@ -23,7 +23,10 @@ pub struct Table {
 #[derive(Drop)]
 pub struct Tables {
     table: Table,
+    floor: u32,
+    starts: Vec<u32>,
     ghost shape: { specs.Shaped table },
+    ghost least: { specs.Floor (specs.compositions table.bytes) floor },
 }
 
 #[total]
@@ -32,6 +35,34 @@ fn word(bytes: &[u8], pos: usize) -> u32
     ensures { result ≡ specs.word bytes.now pos }
 {
     u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+}
+
+#[total]
+fn lowest(rows: &[u8]) -> u32
+    ensures { specs.Floor rows.now result }
+{
+    let mut low = u32::MAX;
+    let mut i = 0;
+    while i < rows.len() / 16 {
+        let y = word(rows, i * 16 + 4);
+        if y < low { low = y; }
+        i += 1;
+    }
+    low
+}
+
+#[total]
+fn openings(rows: &[u8], count: usize) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while out.len() < count {
+        if i < rows.len() / 16 && (word(rows, i * 16) as usize) < out.len() {
+            i += 1;
+        } else {
+            out.push(i as u32);
+        }
+    }
+    out
 }
 
 impl Tables {
@@ -48,7 +79,9 @@ impl Tables {
         if !validate::shaped(&table) || !validate::valid(&table) {
             return None;
         }
-        Some(Self { table })
+        let floor = lowest(&table.bytes[2587080..2780872]);
+        let starts = openings(&table.bytes[2780872..table.layout.edges], table.layout.vocabulary as usize + 1);
+        Some(Self { table, floor, starts })
     }
 
     #[total]
@@ -104,7 +137,7 @@ impl Tables {
             ]
         }
     {
-        let Some((start, count)) = find(&self.table.bytes[2375368..2587080], cp, 0) else {
+        let Some((start, count)) = find_late(&self.table.bytes[2375368..2587080], cp, 0) else {
             out.push(cp);
             return Some(());
         };
@@ -123,6 +156,7 @@ impl Tables {
     pub fn compose(&self, a: u32, b: u32) -> Option<u32>
         ensures { specs.Compose self.now.table.bytes a b result }
     {
+        if b < self.floor { return None; }
         let (c, _) = find(&self.table.bytes[2587080..2780872], a, b)?;
         Some(c)
     }
@@ -131,7 +165,10 @@ impl Tables {
     pub fn merge(&self, a: u32, b: u32) -> Option<(u32, u32)>
         ensures { specs.Found (specs.pairs self.now.table) a b result }
     {
-        find(&self.table.bytes[2780872..self.table.layout.edges], a, b)
+        let rows = &self.table.bytes[2780872..self.table.layout.edges];
+        let at = a as usize;
+        if at + 1 >= self.starts.len() { return find(rows, a, b); }
+        find_between(rows, a, b, self.starts[at] as usize, self.starts[at + 1] as usize)
     }
 
     #[total]
