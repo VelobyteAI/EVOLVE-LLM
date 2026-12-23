@@ -14,7 +14,7 @@ workers/qwen3-8b-gpu-vllm-16/offline.verdict
 workers/qwen3-8b-gpu-vllm-16/profile.json
 ```
 
-A folder has the name of its configuration in [`configs`](../../configs). For several engines with one configuration, add `@` and a name, as in `qwen3-8b-gpu-vllm-16@smooth`. The commit has to be on GitHub. The files are those of the artifact `worker` that a `build/` branch leaves.
+A folder has the name of its configuration in [`configs`](../../configs). For several engines with one configuration, add `@` and a name, as in `qwen3-8b-gpu-vllm-16@smooth`. vLLM's server is then measured only beside the one without `@`. The commit has to be on GitHub. The files are those of the artifact `worker` that a `build/` branch leaves.
 
 ## Run
 
