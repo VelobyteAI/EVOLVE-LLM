@@ -1,6 +1,6 @@
 # A worker for a back that names answers to come
 
-This branch is for timing and is never merged. Its worker is proved for [`Always_welcomes_within`](../../library/engine/welcoming_within/specs/Lib.antt), which is `welcome.Always_welcomes` with one premise more: if a port offers `later`, the model's answers lie in the vocabulary. So it takes any back that meets `contract.Always_backs_within`. The premise is a promise of the callable, and nothing checks it.
+This branch is for timing and is never merged. Its worker is proved for [`Always_welcomes_within`](../../library/engine/welcoming_within/specs/Lib.antt), which is `welcome.Always_welcomes` with one premise more: if a port offers `later`, the model's answers lie in the vocabulary. So it takes any back that meets `contract.Always_backs_within`. The premise is [a promise of the callable](../vendor/CALLABLE.md), and the worker does not check it. The callables for vLLM and `transformers` refuse logits of another width than the vocabulary.
 
 | Selection | Back | How it meets the statement |
 | --- | --- | --- |
