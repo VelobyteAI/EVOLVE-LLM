@@ -5,7 +5,7 @@ What vLLM and SGLang do to serve faster, and whether a package can do it here to
 | State | Mechanisms |
 | --- | --- |
 | [Can be written now](#can-be-written-now) | 30: 13 covered, 17 in part |
-| [With the wider contract, or blocked](#with-the-wider-contract-or-blocked) | 65: 11 in part, 21 can be written, 33 blocked |
+| [With the wider contract, or blocked](#with-the-wider-contract-or-blocked) | 65: 11 in part, 20 can be written, 34 blocked |
 | [Out of scope](#out-of-scope): inside the model | 32 |
 
 The states are our judgement of [the contract](serving), [the wider contract](contract/README.md), [`site`](site) and [the law](law) as they stand. Nobody has written most of these, so a proof may show otherwise. Rows that say "unsure" are the least certain. What packages cover was read from their code.
@@ -84,7 +84,7 @@ To check guesses in one pass, a back must read the answer at each guess. The fie
 
 | Mechanism | Where to read it | State |
 | --- | --- | --- |
-| Scheduling ahead: the next step names a token that isn't known yet | [vLLM `v1/core/sched/async_scheduler.py`](https://github.com/vllm-project/vllm/blob/de6c57b/vllm/v1/core/sched/async_scheduler.py), [SGLang `managers/overlap_utils.py`](https://github.com/sgl-project/sglang/blob/c23de43/python/sglang/srt/managers/overlap_utils.py) | **Can be written.** `later` in [`Port`](contract/src/lib.rt), and `Answer_of` in [`site`](site/specs/Place.antt). The host passes `later` on, and [`process`](../../callables/process/README.md) offers it. No package names an answer to come. |
+| Scheduling ahead: the next step names a token that isn't known yet | [vLLM `v1/core/sched/async_scheduler.py`](https://github.com/vllm-project/vllm/blob/de6c57b/vllm/v1/core/sched/async_scheduler.py), [SGLang `managers/overlap_utils.py`](https://github.com/sgl-project/sglang/blob/c23de43/python/sglang/srt/managers/overlap_utils.py) | **Blocked.** A call that names an answer to come has to be legal whatever that answer is, but a [`Model`](serving/specs/Lib.antt) may answer with a number outside the vocabulary. For such a model the call isn't lawful, so no back can promise it for every model. The rest is there: `later` in [`Port`](contract/src/lib.rt), `Answer_of` in [`site`](site/specs/Place.antt), a host that passes `later` on, and [`process`](../../callables/process/README.md), which offers it. *Who: the contract, with a condition on the model's answers, then a package.* |
 | A deeper queue of steps in flight | [vLLM `config/scheduler.py`](https://github.com/vllm-project/vllm/blob/de6c57b/vllm/config/scheduler.py) | **In part.** [`two_calls`](two_calls) sends the next call while one is computed, for other questions. Each of the two has its own share of the sequences and its own adviser, and [`lane_advisers`](lane_advisers) says which fit. Missing: more than two, a question that changes between them, and two steps of one request, which needs `later`, as above. Proved, not yet run with a model. |
 | A small draft model beside the large one | [vLLM `v1/worker/gpu/spec_decode/autoregressive`](https://github.com/vllm-project/vllm/tree/de6c57b/vllm/v1/worker/gpu/spec_decode/autoregressive), [SGLang `speculative/standalone_worker_v2.py`](https://github.com/sgl-project/sglang/blob/c23de43/python/sglang/srt/speculative/standalone_worker_v2.py) | **Can be written.** A `Port` that isn't `trusted`, and `want` to check its guesses. The guesses of [`drafting`](drafting) are made within one step, so asking a port for them needs another back. H1. |
 
