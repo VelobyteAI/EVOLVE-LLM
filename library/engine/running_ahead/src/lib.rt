@@ -7,10 +7,13 @@ use coalesced::{Port, find_free, lesser};
 use component::{Act, Component, Either, Event};
 use contract::Ground;
 use drafting::{Count, Guesser, Seen};
+use feeding::Portion;
 use guessed::Question;
 use overlapped::{Heard, Seat};
 use own_seat::source_for;
 use packing::{Limits, pack, pack_four, unpack, unpack_four};
+use portioned::portion;
+use scoring::Score;
 
 #[derive(Drop)]
 pub struct Ride {
@@ -756,19 +759,183 @@ fn reached(reach: usize, choice: Choice) -> Choice
     }
 }
 
+#[total]
+fn next_size(sizes: &[u64]) -> usize
+    ensures { result ≡ specs.next_cap sizes.now }
+{
+    if sizes.is_empty() { 0 } else { sizes[0] as usize }
+}
+
+#[total]
+fn shared_by(rows: &[Vec<usize>]) -> usize
+    ensures { result ≡ specs.shared_by rows.now }
+{
+    let (_, shared) = next_best(rows);
+    shared
+}
+
+#[total]
+fn short_of(shared: usize, size: usize, whole: usize) -> usize
+    ensures { result ≡ specs.short_of shared size whole }
+{
+    if size == 0 || whole <= shared { return 0; }
+    if size < whole - shared { shared + size } else { 0 }
+}
+
+#[total]
+fn portion_by(place: usize, lead: usize, choice: &Choice, rows: &[Vec<usize>], told: &[Advice]) -> Portion
+    ensures { result ≡ specs.portion_by place lead choice.now rows.now told.now }
+{
+    let (length, left) = match choice {
+        Choice::Fresh(q, _, _, _, _) => (q.text.len(), q.left),
+        Choice::Ahead(r) => (r.question.text.len(), less(r.question.left, r.before.len())),
+    };
+    let part = place == 0 && lead > 0;
+    portion(place, place == 0 || next_advice(told).go, shared_by(rows), if part { lead } else { length }, if part { 1 } else { left })
+}
+
+#[total]
+fn all_portions(lead: usize, choices: &[Choice], rows: &[Vec<usize>], told: &[Advice]) -> Vec<Portion>
+    ensures { result ≡ specs.all_portions 0 lead choices.now rows.now told.now }
+{
+    let mut out = Vec::new();
+    let mut place = 0;
+    let mut rest = choices;
+    let mut shares = rows;
+    let mut hints = told;
+    while !rest.is_empty() {
+        out.push(portion_by(place, lead, &rest[0], shares, hints));
+        place += 1;
+        rest = &rest[1..];
+        shares = later(shares);
+        hints = later(hints);
+    }
+    out
+}
+
+#[total]
+fn cut_one(choice: &Choice, rows: &[Vec<usize>], sizes: &[u64]) -> usize
+    ensures { result ≡ specs.cut_one choice.now rows.now sizes.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => short_of(shared_by(rows), next_size(sizes), q.text.len()),
+        Choice::Ahead(_) => 0,
+    }
+}
+
+#[total]
+fn all_cuts(lead: usize, choices: &[Choice], rows: &[Vec<usize>], sizes: &[u64]) -> Vec<usize>
+    ensures { result ≡ specs.all_cuts 0 lead choices.now rows.now sizes.now }
+{
+    let mut out = Vec::new();
+    let mut place = 0;
+    let mut rest = choices;
+    let mut shares = rows;
+    let mut left = sizes;
+    while !rest.is_empty() {
+        out.push(if place == 0 { lead } else { cut_one(&rest[0], shares, left) });
+        place += 1;
+        rest = &rest[1..];
+        shares = later(shares);
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn told_one(choice: &Choice, a: Advice, size: usize) -> Advice
+    ensures { result ≡ specs.told_one choice.now a size }
+{
+    match choice {
+        Choice::Fresh(_, _, _, _, _) => Advice { go: a.go && size > 0, seat: a.seat, draw: a.draw },
+        Choice::Ahead(_) => a,
+    }
+}
+
+#[total]
+fn all_told(choices: &[Choice], told: &[Advice], sizes: &[u64]) -> Vec<Advice>
+    ensures { result ≡ specs.all_told choices.now told.now sizes.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut hints = told;
+    let mut left = sizes;
+    while !rest.is_empty() {
+        out.push(told_one(&rest[0], next_advice(hints), next_size(left)));
+        rest = &rest[1..];
+        hints = later(hints);
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn leads(choices: &[Choice]) -> bool
+    ensures { result ≡ specs.leads choices.now }
+{
+    if choices.is_empty() { return false; }
+    match &choices[0] {
+        Choice::Fresh(_, _, _, _, _) => true,
+        Choice::Ahead(_) => false,
+    }
+}
+
+#[total]
+fn first_portions(choices: &[Choice], rows: &[Vec<usize>]) -> Vec<Portion>
+    ensures { result ≡ specs.first_portions choices.now rows.now }
+{
+    let mut out = Vec::new();
+    if choices.is_empty() { return out; }
+    let nothing: Vec<Advice> = Vec::new();
+    out.push(portion_by(0, 0, &choices[0], rows, &nothing));
+    out
+}
+
+#[total]
+fn lead_place<level l, F: Score<l, Portion>>(choices: &[Choice], rows: &[Vec<usize>], first: &mut F) -> usize
+where
+    l >= 1,
+    logic l
+    ensures place { result ≡ specs.lead_place (F-Score.meaning first.old) choices.now rows.now }
+    ensures state { F-Score.meaning first.new ≡ specs.score_at (F-Score.meaning first.old) (specs.lead_state (F-Score.meaning first.old) choices.now rows.now) }
+{
+    if !leads(choices) { return 0; }
+    let sizes = first.score(&first_portions(choices, rows));
+    cut_one(&choices[0], rows, &sizes)
+}
+
+#[total]
+fn paced<level l, F: Score<l, Portion>, D: Score<l, Portion>>(reach: usize, choices: &[Choice], rows: &[Vec<usize>], told: Vec<Advice>, first: &mut F, feed: &mut D) -> (Vec<Advice>, Vec<usize>)
+where
+    l >= 1,
+    logic l
+    ensures told { result.0 ≡ specs.told_now reach (F-Score.meaning first.old) (D-Score.meaning feed.old) choices.now rows.now told }
+    ensures cuts { result.1 ≡ specs.cuts_now reach (F-Score.meaning first.old) (D-Score.meaning feed.old) choices.now rows.now told }
+    ensures lead { F-Score.meaning first.new ≡ specs.score_at (F-Score.meaning first.old) (specs.first_now reach (F-Score.meaning first.old) choices.now rows.now) }
+    ensures rest { D-Score.meaning feed.new ≡ specs.score_at (D-Score.meaning feed.old) (specs.feed_now reach (F-Score.meaning first.old) (D-Score.meaning feed.old) choices.now rows.now told) }
+{
+    if reach == 0 { return (told, Vec::new()); }
+    let lead = lead_place(choices, rows, first);
+    let sizes = feed.score(&all_portions(lead, choices, rows, &told));
+    let cuts = all_cuts(lead, choices, rows, &sizes);
+    (all_told(choices, &told, &sizes), cuts)
+}
+
 #[derive(Drop)]
-struct Minds<A, G, C> {
+struct Minds<A, F, D, G, C> {
     reach: usize,
     adviser: A,
+    first: F,
+    feed: D,
     guesser: G,
     count: C,
 }
 
-impl<level l, A: Adviser<l>, G: Guesser<l>, C: Count<l>> Thinker<l> for Minds<A, G, C>
+impl<level l, A: Adviser<l>, F: Score<l, Portion>, D: Score<l, Portion>, G: Guesser<l>, C: Count<l>> Thinker<l> for Minds<A, F, D, G, C>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.mind_of it.reach (A-Adviser.meaning it.adviser) (G-Guesser.meaning it.guesser) (C-Count.meaning it.count) };
+    ghost meaning = { λ it. specs.mind_of it.reach (A-Adviser.meaning it.adviser) (F-Score.meaning it.first) (D-Score.meaning it.feed) (G-Guesser.meaning it.guesser) (C-Count.meaning it.count) };
 
     #[total]
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, choices: Vec<Choice>) -> Considered {
@@ -782,7 +949,8 @@ where
         let (mut goes, rows) = aims(small, &caps, &says, asked, &bare, &all);
         let told = consulted(&slots, &mut goes, &rows, &mut self.adviser);
         *seats = seats_back(slots, &bare_seats);
-        Considered { goes, rows, told, cuts: Vec::new() }
+        let (told, cuts) = paced(self.reach, &goes, &rows, told, &mut self.first, &mut self.feed);
+        Considered { goes, rows, told, cuts }
     }
 }
 
@@ -2080,24 +2248,24 @@ where
 }
 
 #[total]
-pub fn running_ahead_open<level l, A: Adviser<l> + Drop<l>, G: Guesser<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, adviser: A, guesser: G, count: C, reach: u64) -> impl Component<l, Port> + Drop<l>
+pub fn running_ahead_open<level l, A: Adviser<l> + Drop<l>, F: Score<l, Portion> + Drop<l>, D: Score<l, Portion> + Drop<l>, G: Guesser<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, adviser: A, first: F, feed: D, guesser: G, count: C, reach: u64) -> impl Component<l, Port> + Drop<l>
 where
     l >= 1,
     logic l
     requires { specs.Reach reach }
-    ensures { result-Component.meaning result ≡ specs.running_ahead ground (A-Adviser.meaning adviser) (G-Guesser.meaning guesser) (C-Count.meaning count) reach }
+    ensures { result-Component.meaning result ≡ specs.running_ahead ground (A-Adviser.meaning adviser) (F-Score.meaning first) (D-Score.meaning feed) (G-Guesser.meaning guesser) (C-Count.meaning count) reach }
 {
-    let Ground { limits, settings: _, clients: _, first, rest: _ } = ground;
-    let places = lesser(first.seats, 65536);
+    let Ground { limits, settings: _, clients: _, first: port, rest: _ } = ground;
+    let places = lesser(port.seats, 65536);
     let mut seats = Vec::new();
     while seats.len() < places {
         seats.push(Seat { text: Vec::new(), owed: Vec::new(), last: None });
     }
     Runner {
         limits,
-        most: first.draws,
-        later: first.later,
+        most: port.draws,
+        later: port.later,
         hands: Flights { seats, one: Vec::new(), two: Vec::new(), waiting: Vec::new(), turns: Vec::new(), gone: false, led: 0, led_for: 0 },
-        mind: Minds { reach: reach as usize, adviser, guesser, count },
+        mind: Minds { reach: reach as usize, adviser, first, feed, guesser, count },
     }
 }
