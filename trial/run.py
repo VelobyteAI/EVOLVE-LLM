@@ -11,7 +11,7 @@ def start(image, port, damage, slow=0):
     place = Path(tempfile.mkdtemp()) / "image"
     shutil.copytree(image, place)
     (place / "offline.verdict").chmod(0o755)
-    config = {"command": ["python3", str(root / "callables/process/serve.py"), str(root / "trial/model.py")], "damaged": damage, "slow": slow, "ahead": "ahead" in sys.argv, "log": str(place / "named")}
+    config = {"command": ["python3", str(root / "callables/process/serve.py"), str(root / "trial/model.py")], "damaged": damage, "slow": slow, "ahead": "ahead" in sys.argv, "draw": 0 if "ahead" in sys.argv else 16, "log": str(place / "named")}
     (place / "callable.conf").write_text("\n".join([str(root / "build/callables/process.so"), json.dumps(config), "trusted"]))
     (place / "conf.json").write_text(json.dumps({**json.loads(Path(os.environ["SERVE_CONFIG"]).read_text()), "port": port}))
     p = subprocess.Popen([root / "serve", place, place / "conf.json"], stdout=subprocess.PIPE, stderr=open(place / "err", "w"), text=True)
@@ -325,7 +325,10 @@ finally:
     for p in servers:
         p.send_signal(signal.SIGINT)
     codes = [p.wait(60) for p in servers]
-print("tokens fed before they were told, at least", {str(p.args[1].parent.name)[-4:]: ((p.args[1] / "named").read_text().split() or ["0"])[-1] if (p.args[1] / "named").exists() else 0 for p in servers})
+named = [int(((p.args[1] / "named").read_text().split() or ["0"])[-1]) if (p.args[1] / "named").exists() else 0 for p in servers]
+print("tokens fed before they were told: today's worker", named[0], "the new one", named[1])
+if "ahead" in sys.argv and not all(named):
+    wrong["nothing went ahead"] += 1
 print("exits", codes)
 if any(codes):
     wrong["exits"] += 1
