@@ -120,6 +120,22 @@ framework/first/build ask -p "$PWD/framework/first/welcoming" parts 4
 
 Without a term, `candidates` lists whole engines. Every setting multiplies that list, and it has a limit and may be cut, so an engine that is missing from it may still exist.
 
+**One of each kind.** To see what there is, ask for one engine with each part that fits an open place. `back` is such a place, and so are `router` and every other name that `parts` shows after `from`:
+
+```bash
+framework/tools/one-of-each framework/first/conversing back OUT
+```
+
+It writes one log for each part to `OUT`, ready for `SELECTION`, and says where it found none. A fourth argument keeps only the parts whose names match it. Each question gets `CLOCK` seconds, so a part without an engine may still have one.
+
+**Several cards.** EVOLVE doesn't search for a function, and an engine for [`spreading`](spreading) needs one: the back for each port. This finds a back for one port first and then puts the routers around it:
+
+```bash
+framework/tools/spread-over OUT running_ahead .
+```
+
+The second argument picks the backs and the third the routers. Without them you get every back with `least_loaded`. The logs are in `OUT/BACK/ROUTER`. Set `PROBLEM=spreading` beside `SELECTION` when you build one.
+
 To use a part that is proved equal to another one, choose the engine with the other one first and exchange it afterwards. `remembering`, for example, is equal to `front`. The refusal gate is proved around `front`, so an engine that names `remembering` inside the gate from the start is refused. With `front` in the log, one more line exchanges it:
 
 ```

@@ -3,10 +3,11 @@ set -euo pipefail
 usage='one-of-each PROBLEM PLACE OUT [PART]     DEPTH=4 CLOCK=60 LOG=FILE HELD=TERM'
 [ $# -ge 3 ] || { echo "$usage" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../.." && pwd)
-problem=$(realpath "$1") place=$2 out=$3 part=${4:-.}
+problem=$(realpath "$1") place=$2 out=$3 part=${4:-.} before='(log)'
 begun=()
-[ -z "${LOG:-}" ] || begun=(-l "$(realpath "$LOG")")
+if [ -n "${LOG:-}" ]; then begun=(-l "$(realpath "$LOG")"); before=$(tr -s '\n ' ' ' < "$LOG" | sed 's/ *$//'); fi
 held=(${HELD:+"$HELD"})
+export EVOLVE_SDK_DIR=$(realpath "${RATTLE_SDK:?}") EVOLVE_HOST=$root
 mkdir -p "$out"
 
 ask() {
@@ -15,17 +16,16 @@ ask() {
 
 heads() {
     awk -v name=" $place)" '/^  \(place / { on = index($0, name) } on && /^    \((fit|values) /' |
-        sed -E 's/^    \(fit \([a-z_0-9]+ \(?([a-z_0-9]+\.).*/\1/; t; /^    \(fit /d; s/^    \(values (.*[^)])\)*$/\1/; :a; s/\(([^() ]+)[^()]*\)?/\1/; ta' |
-        grep -oE '[a-z_0-9]+\.' | tr -d . | awk '!seen[$0]++' | grep -E "$part"
+        sed -E 's/^    \(fit \([a-z_0-9]+ \(?([a-z_0-9]+\.).*/\1/; t; /^    \(fit /d; s/^    \(values //; :a; s/\(([^() ]+)[^()]*\)/\1/; ta' |
+        grep -oE '(^| )[a-z_0-9]+\.' | tr -d ' .' | awk '!seen[$0]++' | grep -E "$part"
 }
 
-first_log() {
-    tr -s '\n ' ' ' < "$1" | awk '{ i = index($0, "(log "); if (!i) exit 1
+logs() {
+    tr -s '\n ' ' ' < "$1" | awk '{ while (i = index($0, "(log ")) { d = 0
         for (k = i; k <= length($0); k++) { c = substr($0, k, 1); d += (c == "(") - (c == ")"); if (!d) break }
-        print substr($0, i, k - i + 1) }'
+        print substr($0, i + 5, k - i - 5); $0 = substr($0, k + 1) } }'
 }
 
-export EVOLVE_SDK_DIR=$(realpath "${RATTLE_SDK:?}") EVOLVE_HOST=$root
 parts=$(ask 300 parts "${DEPTH:-4}")
 said=$(mktemp)
 trap 'rm -f "$said"' EXIT
@@ -33,9 +33,13 @@ for kind in $(heads <<< "$parts"); do
     for budget in 1 64; do
         status=0
         ask "${CLOCK:-60}" --budget "$budget" resting "$kind" "${DEPTH:-4}" "${held[@]}" > "$said" 2>&1 || status=$?
-        if first_log "$said" > "$out/$kind"; then echo "$kind: $out/$kind"; continue 2; fi
-        rm "$out/$kind"
-        [ "$status" -eq 0 ] && grep -q '(stopped goals)' "$said" || break
+        found=$(logs "$said" | awk -v kind="$kind" '$0 ~ ("[( ]" kind "[.]") { print; exit }')
+        if [ -n "$found" ]; then
+            printf '%s %s)\n' "${before%)}" "$found" > "$out/$kind"
+            echo "$kind: $out/$kind"
+            continue 2
+        fi
+        [ "$status" -eq 0 ] || break
     done
     case "$status" in
         0) echo "$kind: nothing found $(grep -oE '\(stopped [a-z]+\)' "$said" | tr '\n' ' ')" ;;
