@@ -46,7 +46,7 @@ It prints `ready` and its address. The first start can take several minutes, bec
 
 To restart without refusing anybody, start the new server as soon as the old one is told to stop. It can take the same port while the old one finishes. Clients who connect then wait until its model is loaded. Both models have to fit on the card meanwhile. Where they do not, start the new one after the old one has ended, and clients are refused in between.
 
-The server listens on this machine only and sets no time limit for its clients while it serves. 512 clients who send half a request keep everybody else out. If others than yourself are to reach it, put a proxy in front that passes on whole requests only and limits how long a client may take.
+The server listens on this machine only. A client who makes no room for the rest of its reply for 10 minutes is cut (`patience` in [the configuration](README.md#configuration)). Someone who reads slowly is not, unless they take less than about 110 bytes a second once the buffers between are full. There is no time limit for a client who has not finished asking. 512 clients who send half a request keep everybody else out. If others than yourself are to reach it, put a proxy in front that passes on whole requests only and limits how long a client may take.
 
 ## 4. Ask
 

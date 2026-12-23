@@ -31,6 +31,7 @@ A model's profile also says how a prompt ends. [`qwen3.json`](models/qwen3.json)
 | `context`, `max_tokens`, `default_tokens` | The longest sequence, and the largest and the usual reply |
 | `capacity` | Requests computed at once. The callable has to offer as many sequences. |
 | `request` | Optional. The largest request body in bytes, 65536 if absent |
+| `patience` | Optional. After how many seconds a client is cut who makes no room for the rest of its reply, or whose network is gone. 600 if absent |
 | `always_greedy` | Optional. Answer requests with a `temperature` above 0 as at temperature 0. Without it they are refused. It makes no difference where [the engine passes the temperature on to the callable](framework/first/README.md#an-engine-for-chat-behind-veils). |
 | `callable` | The library to load and the settings to pass to it. `{root}` is this repository and `{assets}` the tokenizer files. |
 
