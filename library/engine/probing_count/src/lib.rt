@@ -1,0 +1,88 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::{Count, Seen};
+
+#[total]
+fn clamp_left(want: usize, left: usize) -> usize
+    ensures { result ≡ specs.clamp_left want left }
+{
+    if left <= 1 {
+        0
+    } else if want < left - 1 {
+        want
+    } else {
+        left - 1
+    }
+}
+
+#[total]
+fn count_one(max_guesses: usize, max_batch: usize, probing: bool, seen: &Seen) -> usize
+    ensures { result ≡ specs.count_one max_guesses max_batch probing seen.now }
+{
+    if seen.fresh > 16 || seen.running > max_batch || seen.left <= 1 {
+        return 0;
+    }
+    let want = if seen.tried < 4 {
+        max_guesses
+    } else if seen.right > 4611686018427387904 / 4 || seen.tried > 4611686018427387904 / 3 {
+        max_guesses / 2
+    } else if seen.right * 4 >= seen.tried * 3 {
+        max_guesses
+    } else if seen.right * 2 >= seen.tried {
+        max_guesses / 2
+    } else if seen.right * 4 >= seen.tried {
+        if max_guesses < 2 { max_guesses } else { 2 }
+    } else if probing {
+        1
+    } else {
+        0
+    };
+    clamp_left(want, seen.left)
+}
+
+#[derive(Drop)]
+struct ProbingCount {
+    max_guesses: usize,
+    max_batch: usize,
+    probe_every: usize,
+    phase: usize,
+    ghost small: { specs.ProbeEvery probe_every × (phase < probe_every) },
+}
+
+impl<level l> Count<l> for ProbingCount
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.count_at (specs.probing_count it.max_guesses it.max_batch it.probe_every) it.phase };
+
+    #[total]
+    fn count(&mut self, seen: &[Seen]) -> Vec<usize> {
+        let probing = self.phase == 0;
+        let next_phase = if self.phase + 1 < self.probe_every { self.phase + 1 } else { 0 };
+        self.phase = next_phase;
+        let mut out = Vec::new();
+        let mut rest = seen;
+        while !rest.is_empty() {
+            out.push(count_one(self.max_guesses, self.max_batch, probing, &rest[0]));
+            rest = &rest[1..];
+        }
+        out
+    }
+}
+
+#[total]
+pub fn probing_count_open<level l>(max_guesses: u64, max_batch: u64, probe_every: u64) -> impl Count<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MaxGuesses max_guesses × specs.MaxBatch max_batch × specs.ProbeEvery probe_every }
+    ensures { result-Count.meaning result ≡ specs.probing_count max_guesses max_batch probe_every }
+{
+    ProbingCount {
+        max_guesses: max_guesses as usize,
+        max_batch: max_batch as usize,
+        probe_every: probe_every as usize,
+        phase: 0,
+    }
+}
