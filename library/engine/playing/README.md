@@ -19,3 +19,5 @@ pub fn perform<level l, L: Drop, P: Plays<l, L>>(play: &mut P, hall: &mut Hall<L
 ```
 
 It does what the component `performs` does, for every play. `hear` may change the play itself, for example to remember a prompt, but not what the play means (`steady`), and lines that are already kept stay sound (`kept`).
+
+A play with a program of its own becomes a component in its own package: a struct that holds the play and the `Hall`, with `Hall_sound` as its ghost. `perform` is then its step.
