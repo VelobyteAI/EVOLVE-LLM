@@ -33,7 +33,7 @@ A veil may hold text back until it knows what the text is. If the back is lost m
 - `limit_thinking` holds nothing back, so nothing is added.
 - `reasoning` holds nothing back either.
 - `qwen_calls` holds back what may be the opening or the closing of a call, and tells it as text of the answer. The client may then read the beginning of a call as text.
-- `sure_stops` drops what may be the beginning of a stop text, as chat does today. [`stop_texts`](../stop_texts) tells it.
+- `sure_stops` drops what it held for a stop text, as chat does today. [`stop_texts`](../stop_texts) tells it.
 - `stop_repeats` holds nothing back.
 
 Only for a stop text does today's promise say something here: what a client was told before a break has to be a beginning of the reply it would have received. A new veil that holds text back should say what it does with it.
