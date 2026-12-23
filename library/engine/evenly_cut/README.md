@@ -12,9 +12,11 @@ A guess makes a call longer. On many cards that costs almost nothing up to a cer
 
 The guesser inside is asked first, with the caps from the count. So the count has to allow long guesses, for example `fixed_count 16 1`. With a small one a question alone can't use the room.
 
+**It needs a guesser that's silent without a good match,** such as [`prompt_lookup`](../prompt_lookup) or [`self_suffix`](../self_suffix) with a shortest match of at least three tokens. Otherwise the total is split among many weak guesses.
+
 ## What to choose
 
-* **`total`:** the largest number of tokens in a call before it gets dearer on your card, less one for each sequence, because every question feeds one token anyway. How to measure which sizes are dear is described with the [callable for vLLM](../../../callables/vllm/README.md).
+* **`total`:** the largest number of tokens in a call before it gets dearer on your card, less one for each sequence, because every question feeds one token anyway. How to measure which sizes are dear is described with the [callable for vLLM](../../../callables/vllm/README.md#sizes-to-capture).
 * **`least`:** `1` where a guess costs nothing but the tokens it feeds. `3` for [`running_ahead`](../running_ahead): there a question with a guess sits out the next call, so a guess of one or two tokens costs more than it can bring.
 
 ## What it doesn't do
@@ -23,4 +25,4 @@ The guesser inside is asked first, with the caps from the count. So the count ha
 * **It doesn't weigh whether a guess is good.** For that there are [`worthwhile`](../worthwhile) and [`earning`](../earning). [`budget_guesser`](../budget_guesser) has a budget and weighs, too, but serves the questions in the order of the list until the budget is used up, where `evenly_cut` gives all the same length.
 * **It doesn't fit [`labelled`](../labelled) yet.** The words of a cut guess still come only from the question's own text, as [`apart`](../apart) asks. This is proved for `last_match` and `sure_match`. But the length depends on the others, and `labelled` asks for a guesser where it doesn't.
 
-It has not run with a model yet.
+It has run with a model around [`sure_match`](../sure_match). That guesser's weak matches let nearly every question guess, and the budget brought nothing there.
