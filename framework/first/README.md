@@ -57,6 +57,21 @@ A prompt that is too long for the model still gets the bare error of today's fro
 
 Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. So a `temperature` in the menu is always taken, and `always_greedy` changes nothing about it. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. In `bfloat16` even that doesn't always give the same reply, because another batch rounds differently. A value beyond what the callable can use, such as a temperature of 5, is moved to the nearest that it can, without an error. [vLLM's callable](../../callables/vllm/README.md#settings) does so. HTTP is the only veil. So the approved promise, [`Always_direct`](../../library/engine/conversing/specs/Direct.antt), [follows](../../library/engine/hosting/specs/Keeping.antt). It has served a real model through vLLM, with temperatures and seeds too.
 
+## Requests that are refused for their form
+
+Some clients send these by themselves, whatever the program asked for. The error for status 400 speaks of `Content-Length` and JSON in each case.
+
+| In the request | Who sends it | Status |
+| --- | --- | --- |
+| `HTTP/1.0` | nginx before 1.29.7 as a proxy, unless told otherwise | 404 |
+| A `Host` with an underscore, or an IPv6 address | Any client, if the server is called so, as `my_llm` with Docker Compose | 400 |
+| `Upgrade: h2c` | Java's own `HttpClient` without TLS, unless set to HTTP/1.1 | 400 |
+| `Expect: 100-continue` | curl up to 7.68 for a body above 1 kB, later ones above 1 MB; .NET Framework | 400 |
+| `Transfer-Encoding: chunked` | Programs that don't say how long the body is, such as Node's `http.request` without a length | 400 |
+| A header name twice, or bytes beyond ASCII in a value | Few | 400 |
+
+curl of today, Python's `openai` and `requests` and Node's `fetch` send none of them. `GET` requests are only refused for `HTTP/1.0`. [nginx with the right lines](../../START.md#3-serve) takes care of the first five.
+
 ## When the worker stops
 
 | Exit | Why |
