@@ -230,7 +230,8 @@ def one(i):
             say("stop texts that overlap", None if (got[1].get("content") or "", got[2]) == (cut(text, pair), "stop") else (raw, base, got))
     if r.random() < 0.3:
         raw = http(written(r, good))
-        say("in pieces", None if plain(pieces(r, B, raw)) == plain(send(B, raw)) or good.get("stream") else (raw,))
+        one, two = pieces(r, B, raw), send(B, raw)
+        say("a stream in pieces" if good.get("stream") else "in pieces", None if (read(one) == read(two) if good.get("stream") else plain(one) == plain(two)) else (raw, one[-500:], two[-500:]))
     if r.random() < 0.3:
         leave(r, B, http(written(r, r.choice([good, b]))))
         say("a client that hangs up", None)
@@ -303,6 +304,14 @@ try:
         if plain(one_) != plain(two_):
             wrong["pages and broken ones"] += 1
             print(raw, one_, two_)
+    for told, stops, begins, completes in ((" doing Log", [" doing L", "in"], "", " do"), ("the END.", ["END", "D"], "the ", "the "), ("the END.", ["D", "END"], "the ", "the EN"), ("a CD", ["END", "D"], "a C", "a C")):
+        for stream in (False, True):
+            body = {"messages": [{"role": "user", "content": "7777\n" + told}], "stream": stream}
+            x, y = read(send(B, http(json.dumps(body)))), read(send(B, http(json.dumps({**body, "stop": stops}))))
+            seen["the four texts"] += 1
+            if (x[1].get("content"), y[1].get("content") or "", y[2]) != (told, completes if complete else begins, "stop"):
+                wrong["the four texts"] += 1
+                print("DIFFERENT the four texts", stops, x, y)
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for told in pool.map(one, range(count)):
             for kind, why in told:
@@ -322,4 +331,4 @@ if any(codes):
 for kind in sorted(seen):
     print(f"{seen[kind]:6} {kind}" + (f"   DIFFERENT {wrong[kind]}" if wrong[kind] else ""))
 print("requests", sum(seen.values()), "different", sum(wrong.values()))
-sys.exit(0 if bool(sum(wrong.values())) == (damaged or latest) else 1)
+sys.exit(0 if bool(sum(wrong.values())) == (damaged or latest or "differs" in sys.argv) else 1)
