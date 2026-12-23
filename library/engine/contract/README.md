@@ -45,6 +45,8 @@ After the queries come the notes. [`notes`](../notes/specs/Lib.antt) has four:
 
 A message may hold several `find` notes for one query: the longest text that agrees wins. `save` notes are carried out in the order written, all before the queries. No proof depends on either.
 
+A port may let a `save` from one store to another go on beside the call and after it, because no query's state depends on it. Then two things must hold. Until the copy is done, a `find` on its target waits or finds nothing. And a later `save` to the place that is still being read waits for it. A back can use this to bring a text from a slow store to a fast one while its question still waits. A `save` from the port's own sequences isn't covered: the queries of the same message may overwrite what it copies.
+
 A report is the words that follow the tokens of an answer. Today's reading of an answer already ignores them. [`notes`](../notes/specs/Lib.antt) has four facts:
 
 | Fact | Its words | It says |
