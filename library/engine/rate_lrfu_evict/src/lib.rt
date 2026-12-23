@@ -1,0 +1,72 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use scoring::{Rate, Score, Stored, clip, one_by_one};
+
+#[derive(Drop)]
+struct RateLrfuEvict {
+    rate_weight: u64,
+    recency_scale: u64,
+    want_weight: u64,
+    len_weight: u64,
+    scan_grace: u64,
+}
+
+#[total]
+fn cap_l(n: usize) -> u64
+    ensures { result ≡ specs.cap_l n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn cap_u(n: usize) -> u64
+    ensures { result ≡ specs.cap_u n }
+    ensures small { result ≤ 4096 }
+{
+    if n < 4096 { n as u64 } else { 4096 }
+}
+
+#[total]
+fn cap_t(n: usize) -> u64
+    ensures { result ≡ specs.cap_t n }
+    ensures small { result ≤ 1048576 }
+{
+    let c = clip(n);
+    if c < 1048576 { c } else { 1048576 }
+}
+
+impl Rate<Stored> for RateLrfuEvict {
+    ghost meaning = { λ it. specs.rate it.rate_weight it.recency_scale it.want_weight it.len_weight it.scan_grace };
+
+    #[total]
+    fn rate(&self, seen: &Stored) -> u64 {
+        let rw = if self.rate_weight <= 64 { self.rate_weight } else { 64 };
+        let rs = if self.recency_scale <= 65536 { self.recency_scale } else { 65536 };
+        let ww = if self.want_weight <= 256 { self.want_weight } else { 256 };
+        let lw = if self.len_weight <= 16 { self.len_weight } else { 16 };
+        let sg = if self.scan_grace <= 256 { self.scan_grace } else { 256 };
+        let idle = cap_t(seen.idle);
+        let age = cap_t(seen.age);
+        let uses = cap_u(seen.uses);
+        let len = cap_l(seen.length);
+        let want = cap_l(seen.wanted);
+        let freq_rate = (uses * 1024) / (age + 1);
+        let recency = rs / (idle + 1);
+        let raw_len = len * lw;
+        let len_val = if seen.uses <= 1 && seen.wanted == 0 && sg <= idle { raw_len / 2 } else { raw_len };
+        freq_rate * rw + recency + want * ww + len_val
+    }
+}
+
+#[total]
+pub fn rate_lrfu_evict_open<level l>(rw: u64, rs: u64, ww: u64, lw: u64, sg: u64) -> impl Score<l, Stored> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.RateWeight rw × specs.RecencyScale rs × specs.WantWeight ww × specs.LenWeight lw × specs.ScanGrace sg }
+    ensures { result-Score.meaning result ≡ specs.rate_lrfu_evict rw rs ww lw sg }
+{
+    one_by_one(RateLrfuEvict { rate_weight: rw, recency_scale: rs, want_weight: ww, len_weight: lw, scan_grace: sg })
+}
