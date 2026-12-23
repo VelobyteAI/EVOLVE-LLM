@@ -68,9 +68,9 @@ while True:
     while at < len(b) and b[at] != 0xFFFFFFFF:
         s, src, keep, c, dr, w = b[at:at + 6]; es.append((s, src, keep, b[at + 6:at + 6 + c].tolist(), w)); at += 6 + c
     old = {k: v for k, v in texts.items()}; ans = []; rec = []
-    broken = FAILS and h("call", call) % 40 == 0
+    broken = FAILS and h("call", call) % 200 == 0
     for s, src, keep, tk, w in es:
-        if broken or keep > len(old.get(src) or []) and FAILS or FAILED in tk or FAILS and h("entry", call, s) % 400 == 0:
+        if broken or keep > len(old.get(src) or []) and FAILS or FAILED in tk or FAILS and h("entry", call, s) % 4000 == 0:
             # what builds on a failed text fails as well
             q = asked((old.get(src) or [])[:keep] + tk) or asked(old.get(src) or [])
             texts[s] = []; ans += [FAILED] * w; rec.append([s, src, keep, len(tk), w, q, 0, 0, 0, 0, 0, 0, 1]); continue

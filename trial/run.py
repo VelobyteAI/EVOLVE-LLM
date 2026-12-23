@@ -25,7 +25,9 @@ def ask(name, messages, most, tag=None, leave=None):
     if a.status != 200: bad.append((a.status, a.read()[:200]))
     for l in a:
         if l.startswith(b"data: {"):
-            new = json.loads(l[6:])["choices"][0]["delta"].get("content")
+            piece = json.loads(l[6:])
+            if "choices" not in piece: bad.append((1, "word that it failed")); break
+            new = piece["choices"][0]["delta"].get("content")
             if new: text += new; said.append(time.time()); first.setdefault(key, time.time())
             if leave and len(said) >= leave[1]:
                 # gone in the middle of the reply
@@ -34,7 +36,7 @@ def ask(name, messages, most, tag=None, leave=None):
 long_ones = set()
 def client(i):
     try: plays(i)
-    except (OSError, http.client.HTTPException, KeyError) as e: bad.append((0, type(e).__name__))
+    except (OSError, http.client.HTTPException) as e: bad.append((0, type(e).__name__))
 def plays(i):
     r = random.Random(i); n = 0; time.sleep(0.01 * i)
     while time.time() < end:
