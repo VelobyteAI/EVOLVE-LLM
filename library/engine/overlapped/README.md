@@ -23,7 +23,7 @@ A new question can use the stored text of a sequence that is at rest, but not of
 * **A call fails for now:** its questions are asked again and keep the tokens they already have. What was sent ahead on the strength of that call is dropped.
 * **A question fails for good, or the callable is lost:** the client is told so.
 * **A client leaves:** nothing more is sent for its question, and its sequence is free once the calls under way have ended.
-* **No sequence is free:** a new question waits until one is. If the oldest question is the one waiting, no new call starts until it can go in.
+* **No sequence is free:** a new question waits until one is. If the oldest question is the one waiting, no new call starts until it can go in. That lasts at most until the calls already under way have ended.
 
 It is proved that every question ends in one of two ways: with its answer, or with word that it failed. The proof relies on the callable to answer its calls and not to put off the same question for ever.
 
