@@ -1,10 +1,13 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+use chat::{Template, prompt};
 use component::{Act, Component, Either, Event};
+use json::Message;
 use packing::{Channel, pack, unpack};
 use serving::Client;
-use talk::{Dialect, Heard, Speaker, hear, refuse, regret};
+use talk::{Dialect, Heard, Prompting, Speaker, hear_with, refuse, regret};
+use tokens::Tables;
 
 pub type Port = Either<Client, Channel>;
 
@@ -95,17 +98,18 @@ fn question(id: u64, speaker: &Speaker) -> Vec<u64>
 }
 
 #[total]
-fn weigh(t: &Dialect, now: u64, gone: bool, guests: &mut Vec<Guest>, id: u64, bytes: Vec<u8>, need: usize) -> Vec<Act<Port>>
-    requires { specs.WellFormed t.now × specs.All_sound t.now guests.old × specs.Waits t.now.request bytes need }
+fn weigh<P: Prompting>(t: &Dialect, how: &mut P, now: u64, gone: bool, guests: &mut Vec<Guest>, id: u64, bytes: Vec<u8>, need: usize) -> Vec<Act<Port>>
+    requires { specs.WellFormed t.now × specs.All_sound t.now guests.old × specs.Waits t.now.request bytes need × P-Prompting.holds how.old t.now.template t.now.tables.table }
     ensures { (specs.room_of guests.new now gone, result) ≡ specs.weighed t.now id bytes (specs.room_of guests.old now gone) (specs.seats guests.old) }
     ensures sound { specs.All_sound t.now guests.new }
+    ensures kept { P-Prompting.holds how.new t.now.template t.now.tables.table }
 {
     let mut acts = Vec::new();
     if bytes.len() < need {
         guests.push(Guest { id, state: State::Reading(bytes, need) });
         return acts;
     }
-    match hear(t, &bytes, id, now) {
+    match hear_with(t, how, &bytes, id, now) {
         Heard::Waits(more) => guests.push(Guest { id, state: State::Reading(bytes, more) }),
         Heard::Refused => shut(&mut acts, id, refuse()),
         Heard::Asks(speaker) => {
@@ -172,16 +176,17 @@ fn sweep(t: &Dialect, guests: Vec<Guest>) -> (Vec<Guest>, Vec<Act<Port>>)
 }
 
 #[total]
-fn listen(t: &Dialect, now: u64, gone: bool, guests: &mut Vec<Guest>, id: u64, mut message: Vec<u8>) -> Vec<Act<Port>>
-    requires { specs.WellFormed t.now × specs.All_sound t.now guests.old }
+fn listen<P: Prompting>(t: &Dialect, how: &mut P, now: u64, gone: bool, guests: &mut Vec<Guest>, id: u64, mut message: Vec<u8>) -> Vec<Act<Port>>
+    requires { specs.WellFormed t.now × specs.All_sound t.now guests.old × P-Prompting.holds how.old t.now.template t.now.tables.table }
     ensures { (specs.room_of guests.new now gone, result) ≡ specs.listens t.now id message (specs.room_of guests.old now gone) (specs.taken id (specs.seats guests.old)) }
     ensures sound { specs.All_sound t.now guests.new }
+    ensures kept { P-Prompting.holds how.new t.now.template t.now.tables.table }
 {
     match remove(guests, id) {
-        None => weigh(t, now, gone, guests, id, message, 0),
+        None => weigh(t, how, now, gone, guests, id, message, 0),
         Some(State::Reading(mut bytes, need)) => {
             bytes.append(&mut message);
-            weigh(t, now, gone, guests, id, bytes, need)
+            weigh(t, how, now, gone, guests, id, bytes, need)
         }
         Some(State::Speaking(speaker)) => {
             guests.push(Guest { id, state: State::Speaking(speaker) });
@@ -224,37 +229,74 @@ fn read(t: &Dialect, guests: &mut Vec<Guest>, words: &[u64]) -> Vec<Act<Port>>
 }
 
 #[derive(Drop)]
-struct Front {
-    dialect: Dialect,
+pub struct Hall {
     guests: Vec<Guest>,
     now: u64,
     gone: bool,
-    ghost sound: { specs.WellFormed dialect × specs.All_sound dialect guests },
+}
+
+impl Hall {
+    #[total]
+    pub fn empty() -> Self
+        ensures { specs.hall_of result ≡ specs.nobody }
+        ensures sound { (dialect : specs.Dialect) → specs.Hall_sound dialect result }
+    {
+        Hall { guests: Vec::new(), now: 0, gone: false }
+    }
+}
+
+#[total]
+pub fn turn<P: Prompting>(t: &Dialect, how: &mut P, hall: &mut Hall, event: Event<Port>) -> Vec<Act<Port>>
+    requires { specs.WellFormed t.now × specs.Hall_sound t.now hall.old × P-Prompting.holds how.old t.now.template t.now.tables.table }
+    ensures { (specs.hall_of hall.new, result) ≡ specs.receive t.now (specs.hall_of hall.old) event }
+    ensures sound { specs.Hall_sound t.now hall.new }
+    ensures kept { P-Prompting.holds how.new t.now.template t.now.tables.table }
+{
+    match event {
+        Event::Heard(Either::Left(id), message) => listen(t, how, hall.now, hall.gone, &mut hall.guests, id, message),
+        Event::Ended(Either::Left(id)) => leave(&mut hall.guests, id),
+        Event::Heard(Either::Right(_), message) => read(t, &mut hall.guests, &unpack(&message)),
+        Event::Ended(Either::Right(_)) => {
+            let (kept, acts) = sweep(t, std::mem::take(&mut hall.guests));
+            hall.guests = kept;
+            hall.gone = true;
+            acts
+        }
+        Event::Idle(time) => {
+            hall.now = time;
+            Vec::new()
+        }
+    }
+}
+
+#[derive(Drop)]
+struct Afresh {}
+
+impl Prompting for Afresh {
+    ghost holds = { λ _ _ _. Unit {0} };
+
+    #[total]
+    fn prompt(&mut self, t: &Tables, form: &Template, messages: &[Message]) -> Option<Vec<u32>> {
+        prompt(t, form, messages)
+    }
+}
+
+#[derive(Drop)]
+struct Front {
+    dialect: Dialect,
+    hall: Hall,
+    ghost sound: { specs.WellFormed dialect × specs.Hall_sound dialect hall },
 }
 
 impl<level l> Component<l, Port> for Front
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.at (specs.reception it.dialect) (specs.room_of it.guests it.now it.gone) };
+    ghost meaning = { λ it. specs.at (specs.reception it.dialect) (specs.hall_of it.hall) };
 
     #[total]
     fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
-        match event {
-            Event::Heard(Either::Left(id), message) => listen(&self.dialect, self.now, self.gone, &mut self.guests, id, message),
-            Event::Ended(Either::Left(id)) => leave(&mut self.guests, id),
-            Event::Heard(Either::Right(_), message) => read(&self.dialect, &mut self.guests, &unpack(&message)),
-            Event::Ended(Either::Right(_)) => {
-                let (kept, acts) = sweep(&self.dialect, std::mem::take(&mut self.guests));
-                self.guests = kept;
-                self.gone = true;
-                acts
-            }
-            Event::Idle(time) => {
-                self.now = time;
-                Vec::new()
-            }
-        }
+        turn(&self.dialect, &mut Afresh {}, &mut self.hall, event)
     }
 }
 
@@ -266,5 +308,5 @@ where
     requires { specs.WellFormed dialect }
     ensures { result-Component.meaning result ≡ specs.front dialect }
 {
-    Front { dialect, guests: Vec::new(), now: 0, gone: false }
+    Front { dialect, hall: Hall::empty() }
 }
