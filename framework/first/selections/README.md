@@ -14,7 +14,9 @@ cat workloads/*.jsonl > "$WORK/load.jsonl"
 for engine in image "$NAME"; do ./measure "$WORK/$engine" "$SERVE_CONFIG" "$WORK/load.jsonl"; done
 ```
 
-`measure` starts the engine, sends the load, prints one line and stops the engine again. The engine's page says which numbers to look at. Run the last line several times, because single runs differ. Your own load is the better test: one request per line, with `at` in seconds, `content` and `max_tokens`.
+`measure` starts the engine, sends the load, prints one line and stops the engine again. The engine's page says which numbers to look at. Run the last line several times, because single runs differ. It takes its times at the client, so it needs no [meter](../../../callables/meter/README.md). Without one it can't say whether a call failed and was asked again, because nobody counted. Your own load is the better test: one request per line, with `at` in seconds, `content` and `max_tokens`.
+
+Behind the meter no two calls overlap. So compare an engine that keeps two calls going without it, as with the configuration above.
 
 `replies` is a digest of all replies. With a model in `float32` it is the same for every engine. In `bfloat16`, as here, it may differ between two right engines, because a batch of another size rounds differently.
 
