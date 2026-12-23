@@ -21,7 +21,9 @@ As the plan for `shelved`, take `write_steps`. `write_through` also writes at ev
 
 ## Two engines
 
-More than one decoding port, each with a back that guesses. This was selected for a problem that is gone since, with the front of that time. [`spreading`](../../../framework/first/spreading) asks for such an engine now and needs `(hosting.hosting dialect book menu hosting.nothing_done)` in place of `(front.front dialect)`. That has not been tried.
+More than one decoding port, each with a back that guesses. EVOLVE doesn't take this engine for [`spreading`](../../../framework/first/spreading) today. That problem lets a chat bring its own settings and notes, so `hosting` asks for `contract.Always_backs` or `contract.Always_backs_within` of everything behind it. `prefilling` only has `plain.Plain_backs`, for letters without settings and notes. The missing fact is `contract.Always_backs dialect ground (prefilling ground router back)`, given the same of `back` on `lacking ground`. `storing`, `shelved` and `spread` already have theirs: without `prefilling`, `spreading` takes the engine with its store.
+
+The log below is taken once the problem also assumes `(hosting.Unset menu)`, a menu without settings:
 
 ```
 (log
@@ -35,7 +37,7 @@ More than one decoding port, each with a back that guesses. This was selected fo
   (state (roomy.Roomy (prefilling.lacking ground)))
   (state (spread.Ready (prefilling.lacking ground)))
   (state (roomy.Few_ports ground))
-  (bind engine (joint.together serving.Client serving.Handle packing.Channel (front.front dialect) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (spread.spreading back_for (least_loaded.least_loaded 4) least_recent.least_recent (prefilling.lacking ground))) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
+  (bind engine (joint.together serving.Client serving.Handle packing.Channel (hosting.hosting dialect book menu hosting.nothing_done) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (spread.spreading back_for (least_loaded.least_loaded 4) least_recent.least_recent (prefilling.lacking ground))) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
 ```
 
 For [`welcoming`](../../../framework/first/welcoming), with one decoding port:
