@@ -10,3 +10,209 @@ use packing::Limits;
 use pieced::{Picker, pieced_open};
 use scoring::Score;
 use serving::Room;
+
+#[total]
+fn row(slots: &[Vec<u32>], text: &[u32]) -> Vec<usize>
+    ensures { result ≡ specs.row slots.now text.now }
+{
+    let mut out = Vec::new();
+    let mut rest = slots;
+    while !rest.is_empty() {
+        out.push(common(&rest[0], text));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn table(slots: &[Vec<u32>], waiting: &[Question]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.table slots.now waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push(row(slots, &rest[0].text));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn next_best(shares: &[Vec<usize>]) -> (usize, usize)
+    ensures { result ≡ specs.best_row (specs.next_row shares.now) 0 (0, 0) }
+{
+    if shares.is_empty() { (0, 0) } else { best_row(&shares[0]) }
+}
+
+#[total]
+fn next_advice(told: &[Advice]) -> Advice
+    ensures { result ≡ specs.next_advice told.now }
+{
+    if told.is_empty() {
+        Advice { go: false, seat: 0, draw: 0 }
+    } else {
+        Advice { go: told[0].go, seat: told[0].seat, draw: told[0].draw }
+    }
+}
+
+#[total]
+fn settle(used: &[bool], hint: usize) -> Option<usize>
+    ensures { result ≡ specs.settle used.now hint }
+{
+    if hint < used.len() && !used[hint] { return Some(hint); }
+    find_free(used, 0, used.len())
+}
+
+#[total]
+fn next_size(sizes: &[u64]) -> u64
+    ensures { result ≡ specs.next_size sizes.now }
+{
+    if sizes.is_empty() { 0 } else { sizes[0] }
+}
+
+#[total]
+fn fits(has_any: bool, go: bool, limit: u64, words_len: usize, entry_words: usize, answers_len: usize, entry_answers: usize) -> bool
+    ensures { result ≡ (specs.not has_any || (go && specs.ltb 0 limit && specs.leb (words_len + entry_words) 1048576 && specs.leb (answers_len + entry_answers) 1048576)) }
+{
+    if !has_any { return true; }
+    go && 0 < limit
+        && words_len <= 1048576
+        && entry_words <= 1048576 - words_len
+        && answers_len <= 1048576
+        && entry_answers <= 1048576 - answers_len
+}
+
+#[total]
+fn first_tokens(text: &[u32], n: usize) -> Vec<u32>
+    requires { n ≤ length text.now }
+    ensures { result ≡ specs.take n text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(&text[..n]);
+    out
+}
+
+#[total]
+fn put_down(q: Question, slot: usize, source: usize, keep: usize, size: usize, draw: usize, part: bool, words: &mut Vec<u32>, flight: &mut Vec<Track>)
+    requires { (slot < 65536) × (source < 65536) × (keep < length q.text) × (draw + 1 < 4294967296) × (length q.text < 4294967296) × (part ≡ specs.true → keep + size ≤ length q.text) }
+    ensures entries { words.new ≡ words.old ++ specs.entry_words (record { slot = slot; source = source; keep = keep; draw = draw; rest = specs.drop keep (specs.cond part (specs.take (keep + size) q.text) q.text) }) }
+    ensures tracks { flight.new ≡ flight.old ++ (specs.Air (record { slot = slot; draw = draw; wanted = specs.not part; question = record { owner = q.owner; text = specs.cond part (specs.take (keep + size) q.text) q.text; left = q.left } }) ∷ specs.kept_by part q) }
+{
+    if part {
+        let text = first_tokens(&q.text, keep + size);
+        push_entry(words, slot, source, keep, draw, &text[keep..]);
+        flight.push(Track::Air(Leg { slot, draw, wanted: false, question: Question { owner: q.owner, text, left: q.left } }));
+        flight.push(Track::Kept(Held { wanted: true, question: q }));
+    } else {
+        push_entry(words, slot, source, keep, draw, &q.text[keep..]);
+        flight.push(Track::Air(Leg { slot, draw, wanted: true, question: q }));
+    }
+}
+
+#[total]
+fn walk(limits: &Limits, slots: &[Vec<u32>], most: usize, waiting: Vec<Question>, shares: &[Vec<usize>], advice: &[Advice], portions: &[u64]) -> (Vec<u32>, usize, Vec<Track>)
+    requires { (0 < length slots.now) × (length slots.now ≤ specs.widest) × specs.All_fit limits.now waiting × (shares.now ≡ specs.table slots.now waiting) }
+    ensures {
+        let r = specs.walk slots.now most advice.now portions.now (specs.no_used (length slots.now)) 0 0 false waiting in
+        (result.0 ≡ specs.words_of r.0) × (result.1 ≡ specs.answers_wanted r.0) × (result.2 ≡ r.1)
+    }
+    ensures sound {
+        specs.Air_slots slots.now (specs.air_of result.2) × specs.All_fit_flight limits.now result.2 × (result.1 < 4294967296)
+    }
+{
+    let mut used = make_used(slots.len());
+    let mut words = Vec::new();
+    let mut words_len: usize = 0;
+    let mut answers_len: usize = 0;
+    let mut flight = Vec::new();
+    let mut has_any = false;
+    let mut rows = shares;
+    let mut told = advice;
+    let mut sizes = portions;
+    for q in waiting {
+        let (source, shared) = next_best(rows);
+        let hint = next_advice(told);
+        let limit = next_size(sizes);
+        let picked = settle(&used, hint.seat);
+        let keep = lesser(shared, q.text.len() - 1);
+        let whole = q.text.len() - keep;
+        let part = has_any && limit < whole as u64;
+        let size = if part { limit as usize } else { whole };
+        let draw = if part { 0 } else { lesser(lesser(most, hint.draw), q.left - 1) };
+        let entry_words = 6 + size;
+        let entry_answers = draw + 1;
+        let chosen = if fits(has_any, hint.go, limit, words_len, entry_words, answers_len, entry_answers) { picked } else { None };
+        if let Some(slot) = chosen {
+            used[slot] = true;
+            put_down(q, slot, source, keep, size, draw, part, &mut words, &mut flight);
+            words_len += entry_words;
+            answers_len += entry_answers;
+            has_any = true;
+        } else {
+            flight.push(Track::Kept(Held { wanted: true, question: q }));
+        }
+        rows = later(rows);
+        told = later(told);
+        sizes = later(sizes);
+    }
+    (words, answers_len, flight)
+}
+
+#[total]
+fn list_portions(waiting: &[Question], shares: &[Vec<usize>], advice: &[Advice]) -> Vec<Portion>
+    ensures { result ≡ specs.portions 0 waiting.now shares.now advice.now }
+{
+    let mut out = Vec::new();
+    let mut place = 0;
+    let mut rest = waiting;
+    let mut rows = shares;
+    let mut told = advice;
+    while !rest.is_empty() {
+        let q = &rest[0];
+        let (_, cached) = next_best(rows);
+        let hint = next_advice(told);
+        let length = q.text.len();
+        let fresh = if cached < length { length - cached } else { 0 };
+        out.push(Portion { place, goes: place == 0 || hint.go, fresh, cached, allowance: q.left });
+        place += 1;
+        rest = &rest[1..];
+        rows = later(rows);
+        told = later(told);
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Portioner<A, F> {
+    most: usize,
+    mind: A,
+    feed: F,
+}
+
+impl<level l, A: Adviser<l>, F: Score<l, Portion>> Picker<l> for Portioner<A, F>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.portioner it.most (A-Adviser.meaning it.mind) (F-Score.meaning it.feed) };
+
+    #[total]
+    fn pick(&mut self, limits: &Limits, slots: &[Vec<u32>], waiting: Vec<Question>) -> (Vec<u32>, usize, Vec<Track>) {
+        let shares = table(slots, &waiting);
+        let advice = self.mind.advise(slots, &waiting, &shares);
+        let portions = list_portions(&waiting, &shares, &advice);
+        let sizes = self.feed.score(&portions);
+        walk(limits, slots, self.most, waiting, &shares, &advice, &sizes)
+    }
+}
+
+#[total]
+pub fn portioned_open<level l, A: Adviser<l> + Drop<l>, F: Score<l, Portion> + Drop<l>>(room: Room, adviser: A, feed: F) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usable room }
+    ensures { result-Component.meaning result ≡ specs.portioned room (A-Adviser.meaning adviser) (F-Score.meaning feed) }
+{
+    let most = room.draws;
+    pieced_open(room, Portioner { most, mind: adviser, feed })
+}
