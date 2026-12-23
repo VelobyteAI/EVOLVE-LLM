@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+workers=${1:?usage: behind WORKERS NGINX} nginx=${2:?usage: behind WORKERS NGINX}
+config=$root/configs/qwen3-cpu-metered.json
+port=$(jq -r .port "$config")
+work=$(mktemp -d)
+server=
+trap '[[ -z $server ]] || kill -INT "$server" 2> /dev/null || true; for p in "$work"/*/pid; do [[ ! -e $p ]] || kill "$(cat "$p")" 2> /dev/null || true; done' EXIT
+gcc -std=gnu11 -O2 -I "$root/framework/vendor" -shared -fPIC -o "$work/slow.so" "$root/framework/connect/slow.c"
+
+front() {
+    local name=$1 version=$2 at=$3 to=$4 lines=$5
+    mkdir -p "$work/$name/logs"
+    cat > "$work/$name/conf" <<C
+daemon on;
+pid $work/$name/pid;
+error_log $work/$name/errors;
+events { worker_connections 1024; }
+http {
+    access_log off;
+    client_body_temp_path $work/$name/a; proxy_temp_path $work/$name/b; fastcgi_temp_path $work/$name/c; uwsgi_temp_path $work/$name/d; scgi_temp_path $work/$name/e;
+    upstream my_vllm { server 127.0.0.1:$port; }
+    server { listen 127.0.0.1:$at; location / { proxy_pass http://$to; $lines } }
+}
+C
+    "$nginx/$version" -p "$work/$name" -c "$work/$name/conf"
+}
+plain=127.0.0.1:$port
+all='proxy_http_version 1.1; proxy_set_header Host localhost; proxy_buffering off; proxy_read_timeout 1h;'
+front bare 1.24.0 19001 "$plain" ''
+front newer 1.29.7 19002 "$plain" ''
+front version 1.24.0 19003 "$plain" 'proxy_http_version 1.1;'
+front name 1.24.0 19004 my_vllm 'proxy_http_version 1.1;'
+front full 1.24.0 19005 my_vllm "$all"
+front fuller 1.29.7 19006 my_vllm "$all"
+
+start() {
+    rm -rf "$work/image"
+    cp -r "$workers/$1" "$work/image"
+    chmod +x "$work/image/offline.verdict"
+    printf '%s\n\ntrusted' "$work/slow.so" > "$work/image/callable.conf"
+    : > "$work/ready"
+    "$root/serve" "$work/image" "$config" > "$work/ready" 2> "$work/said" &
+    server=$!
+    for _ in $(seq 300); do grep -q '^ready' "$work/ready" && return; sleep 0.1; done
+    echo "FAIL $1 does not start"; cat "$work/said"; exit 1
+}
+chat() { echo "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"max_tokens\": $1${2:-}}"; }
+ask() { local at=$1 body=$2; shift 2; curl -s --max-time 300 "$@" --data-binary "$body" "http://127.0.0.1:$at/v1/chat/completions"; }
+mask() { sed -E 's/chatcmpl-[0-9]+/chatcmpl-0/g; s/"created":[0-9]+/"created":0/g'; }
+declare -A at=([direct]=$port [bare]=19001 [newer]=19002 [version]=19003 [name]=19004 [full]=19005 [fuller]=19006)
+
+start conversing
+echo '== status of a chat and of /health'
+for n in direct bare newer version name full fuller; do
+    echo "$n $(ask "${at[$n]}" "$(chat 4)" -o /dev/null -w '%{http_code}') $(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${at[$n]}/health")"
+done
+echo '== what clients add by themselves: Expect, h2c, a chunked body, a host name with an underscore, IPv4 with a port'
+for n in direct full fuller; do
+    echo "$n $(ask "${at[$n]}" "$(chat 4)" -o /dev/null -w '%{http_code}' -H 'Expect: 100-continue') $(ask "${at[$n]}" "$(chat 4)" -o /dev/null -w '%{http_code}' --http2) $(ask "${at[$n]}" "$(chat 4)" -o /dev/null -w '%{http_code}' -H 'Transfer-Encoding: chunked') $(ask "${at[$n]}" "$(chat 4)" -o /dev/null -w '%{http_code}' -H 'Host: my_vllm:8000') $(ask "${at[$n]}" "$(chat 4)" -o /dev/null -w '%{http_code}' -H 'Host: 10.0.0.7:8000')"
+done
+echo '== the same bodies as without nginx'
+for s in '' ', "stream": true'; do
+    ask "$port" "$(chat 40 "$s")" | mask > "$work/one"
+    for n in full fuller version; do ask "${at[$n]}" "$(chat 40 "$s")" | mask | cmp - "$work/one" && echo "ok   $n${s:+ streamed}"; done
+done
+echo '== a stream of 60 tokens: pieces, distinct moments (10 ms), first piece, end'
+for n in direct full fuller version newer; do
+    began=$(date +%s%N)
+    ask "${at[$n]}" "$(chat 60 ', "stream": true')" -N | while IFS= read -r line; do [[ $line != data* ]] || echo $((($(date +%s%N) - began) / 1000000)); done > "$work/times"
+    echo "$n $(wc -l < "$work/times") $(sed 's/.$//' "$work/times" | sort -u | wc -l) $(head -1 "$work/times") ms $(tail -1 "$work/times") ms"
+done
+echo '== four clients leave a reply of 256 tokens after a second; then one asks for 4 tokens'
+for n in direct full fuller version; do
+    for s in '' ', "stream": true'; do
+        jobs=()
+        for _ in 1 2 3 4; do (ask "${at[$n]}" "$(chat 256 "$s")" --max-time 1 > /dev/null || true) & jobs+=($!); done
+        wait "${jobs[@]}"
+        began=$(date +%s%N)
+        code=$(ask "$port" "$(chat 4)" -o /dev/null -w '%{http_code}')
+        echo "$n${s:+ streamed}: $code after $((($(date +%s%N) - began) / 1000000)) ms"
+        sleep 11
+    done
+done
+echo '== forty clients, 4 seats, 10 s a reply: whole replies through the default timeout and through ours'
+for n in version full; do
+    jobs=()
+    began=$(date +%s)
+    for i in $(seq 40); do ask "${at[$n]}" "$(chat 256)" -o /dev/null -w '%{http_code}\n' > "$work/crowd$i" & jobs+=($!); done
+    wait "${jobs[@]}"
+    echo "$n: $(cat "$work"/crowd* | sort | uniq -c | tr '\n' ' ') $(($(date +%s) - began)) s"
+    sleep 12
+done
+echo '== the server is stopped amid three streams through nginx'
+jobs=()
+for i in 1 2 3; do ask 19005 "$(chat 100 ', "stream": true')" -N > "$work/last$i" & jobs+=($!); done
+sleep 1
+kill -INT "$server"
+sleep 0.5
+echo "a new client meanwhile: $(ask 19005 "$(chat 4)" -o /dev/null -w '%{http_code}')"
+wait "${jobs[@]}"
+for i in 1 2 3; do echo "client $i: $(grep -c '^data' "$work/last$i") pieces, ends with $(grep '^data' "$work/last$i" | tail -1)"; done
+code=0; wait "$server" || code=$?; server=
+echo "the server ends with $code"
+
+start conversing-waiting
+echo '== forty clients before the gate, through nginx'
+jobs=()
+for i in $(seq 40); do ask 19005 "$(chat 64)" -o "$work/body$i" -w '%{http_code}\n' > "$work/crowd$i" & jobs+=($!); done
+wait "${jobs[@]}"
+cat "$work"/crowd* | sort | uniq -c
+for i in $(seq 40); do if grep -q 429 "$work/crowd$i"; then cat "$work/body$i"; echo; break; fi; done
+code=0; kill -INT "$server"; wait "$server" || code=$?; server=
+echo "the server ends with $code"
