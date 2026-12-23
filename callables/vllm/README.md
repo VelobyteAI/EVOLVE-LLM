@@ -26,6 +26,18 @@ If using `FLASH_ATTN` on GPUs where it only supports uniform-batch full graphs (
 }
 ```
 
+## Sizes to capture
+
+With `cudagraph_mode: "FULL"`, a step runs in the smallest captured graph that holds its tokens, and it costs what that graph costs. Larger is not always dearer: a card can take longer for some sizes than for the next larger ones. If such a size is left out, its steps use the larger graph and get cheaper. `prefill_cudagraph_capture_token_sizes` in `engine.compilation_config` lists exactly the sizes to capture and replaces the grid up to `max_prefill_cudagraph_capture_tokens`.
+
+The list is worth measuring for your own card, model and `dtype`:
+
+1. Capture many sizes, closely spaced. On an otherwise idle card, fill all sequences with texts of a usual length, and repeat a call of `forward` in which every row feeds one token and one row feeds as many more as reach the size. Take the median time until the choices are read, for each size.
+2. Leave out each size that takes longer than a larger one, and keep the sizes at which the time rises.
+3. Measure again with the new list and with vLLM's own. Look at the steps that should get cheaper, and also at the steps with one token per row, with fewer sequences, with prompts alone and with prompts that join. None of them should get dearer.
+
+The table also tells a drafter how many guesses cost nothing: those that fit under the next rise. Compare no replies between two lists, since another size changes the arithmetic slightly.
+
 ## How it runs
 
 It builds vLLM's `EngineCore`, which loads the model, sizes the cache and compiles, and then never uses its scheduler. Each sequence owns a fixed range of cache blocks, so a kept history stays resident without vLLM's prefix cache, and a fork uses vLLM's own block copies. Sequences that go on or roll back stay in vLLM's worker state and update incrementally via `CachedRequestData` and staged token writes; fresh starts and fork targets recreate their `NewRequestData`.
