@@ -67,12 +67,12 @@ while True:
     for s, src, keep, tk, w in es:
         base = old.get(src, []); 
         if keep > len(base): sys.exit(f"holds {len(base)} not {keep}")
-        tk = [nxt(base, x - LATER) if x >= LATER else x for x in tk]
+        named = any(x >= LATER for x in tk); tk = [nxt(base, x - LATER) if x >= LATER else x for x in tk]
         whole = base[:keep] + tk; texts[s] = whole
         said = [nxt(whole, n) for n in range(len(whole) - w + 1, len(whole) + 1)]; ans += said
         right = 0
         while right < w - 1 and whole[len(whole) - w + 1 + right] == said[right]: right += 1
         m = heads(whole[:len(whole) - max(w, 1) + 1])
-        rec.append([s, src, keep, len(tk), w, asked(whole), len(whole) - m[-1] if m else 0, len(whole), len(m), right, int(151645 in said[:right + 1])])
+        rec.append([s, src, keep, len(tk), w, asked(whole), len(whole) - m[-1] if m else 0, len(whole), len(m), right, int(151645 in said[:right + 1]), int(named)])
     log.write(json.dumps([call, time.time(), rec]) + "\n"); call += 1
     time.sleep(max(0, due - time.time())); reply(0, ans)

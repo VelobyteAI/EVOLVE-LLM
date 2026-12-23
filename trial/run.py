@@ -53,7 +53,7 @@ def client(i):
         ask(name, [{"role": "user", "content": name + words(r, size)}], most)
 T = [threading.Thread(target=client, args=(i,)) for i in range(clients)]
 [t.start() for t in T]; [t.join() for t in T]; p.send_signal(signal.SIGINT); p.wait(30)
-S, SRC, KEEP, FED, WANT, NAME, REPLY, LEN, HEADS, RIGHT, STOP = range(11)
+S, SRC, KEEP, FED, WANT, NAME, REPLY, LEN, HEADS, RIGHT, STOP, NAMED = range(12)
 calls = [json.loads(l) for l in open(log)]; where = collections.defaultdict(list); inside = [c for c in calls if c[1] < end]
 def whose(e, at):
     # which turn of a chat; a reply's last entry can still be read after the next turn was asked
@@ -102,6 +102,9 @@ def ways(x):
 print(f"{load} {clients}: replies {len(done)} refused {len(bad)} | in {secs:.0f} s: calls {len(inside)} entries/call {sum(len(c[2]) for c in inside) / len(inside):.2f} reply tokens {tokens} fed {sum(e[FED] for c in inside for e in c[2])} begun but resting/call {idle / len(inside):.2f} | writing: longest run {rows[0][0]}, over 2: {sum(r[0] > 2 for r in rows)} of {len(rows)}, over 20: {len(stood)} | calls with a finished one in the other {sum(ghost(c) for c in range(2, len(inside))) / len(inside):.0%} | lost {len(lost)} writing {sum(writes(x[1], x[3]) for x in lost)} tokens again {sum(x[0] for x in lost)} moved {moved} | first token median/95%/longest: short {ways(wait(False))} long {ways(wait(True))}")
 if load == "twice": print(f"    replies written while an older question that begins with them waited: {sum((n, 3) in first and (n, 2) in first and came[n][1] < came[n][2] < done[(n, 3)] < first[(n, 2)] for n in came)}")
 if load == "same": print(f"    questions asked again while a copy was writing: {sum(first.get((n, j), 9e18) < came[n][j] < done[(n, j)] for n in came for j in range(1, len(came[n])))}")
+sent = [e for c in inside for e in c[2] if e[WANT] > 1]
+between = sum(1 for v in where.values() for (_, _, a), (_, _, b), (_, _, c) in zip(v, v[1:], v[2:]) if a[WANT] > 1 and b[NAMED] and c[WANT] > 1)
+print(f"    replies done in the time {sum(t < end for t in done.values())}, pieces of text told {sum(t < end for v in told.values() for t in v)}, guesses sent {len(sent)}, tokens guessed {sum(e[WANT] - 1 for e in sent)}, right {sum(e[RIGHT] for e in sent)}, went ahead without a guess between two guesses {between}")
 print(f"    at the client: longest pause in calls {[x[0] for x in pauses[:5]]}, over 20: {sum(x[0] > 20 for x in pauses)}, over 4: {sum(x[0] > 4 for x in pauses)} of {len(pauses)}")
 if load in ("same", "twice", "full"):
     for d, k, a, b in pauses[:int(os.environ.get("SHOW", 4))]:
