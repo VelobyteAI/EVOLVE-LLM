@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 usage() {
-    echo 'usage: run WORKERS [--minutes N|none] [--linger N] [--card NAME] [--rounds N] [--only "NAME ..."] [--results FOLDER] [--work FOLDER]' >&2
+    echo 'usage: run WORKERS [--minutes N|none] [--linger N] [--card NAME] [--rounds N] [--only "NAME ..."] [--loads FOLDER] [--results FOLDER] [--work FOLDER]' >&2
     exit 2
 }
 workers=$(realpath "${1:?name the folder with the workers}")
 shift
-minutes='' linger=15 card='' rounds=3 only='' results=$HOME/results work=$HOME/evolve-llm-work
+minutes='' linger=15 card='' rounds=3 only='' loads='' results=$HOME/results work=$HOME/evolve-llm-work
 while (($#)); do
     if (($# < 2)); then usage; fi
     case $1 in
@@ -15,6 +15,7 @@ while (($#)); do
         --card) card=$2;;
         --rounds) rounds=$2;;
         --only) only=$2;;
+        --loads) loads=$2;;
         --results) results=$2;;
         --work) work=$2;;
         *) usage;;
@@ -32,9 +33,24 @@ if [[ $minutes != none ]]; then sudo -n shutdown -h "+$minutes"; fi
 mkdir -p "$results/logs" "$work"
 results=$(realpath "$results") work=$(realpath "$work")
 
+server=''
+end_server() {
+    local waited
+    if [[ -z $server ]]; then return; fi
+    kill -TERM "$server" 2> /dev/null || true
+    for ((waited = 0; waited < 60; ++waited)); do
+        if ! kill -0 "$server" 2> /dev/null; then break; fi
+        sleep 1
+    done
+    kill -KILL -- "-$server" 2> /dev/null || true
+    wait "$server" 2> /dev/null || true
+    server=''
+}
+
 finish() {
     local code=$? left
     trap - EXIT
+    end_server
     echo "$(date -u +%FT%TZ) ended with $code" | tee -a "$results/state"
     sync
     if [[ $minutes != none ]]; then
@@ -59,6 +75,14 @@ timed() {
     sync
 }
 
+parts=()
+if [[ -n $loads ]]; then
+    loads=$(realpath "$loads")
+    for folder in "$loads"/*/; do
+        if compgen -G "$folder*.jsonl" > /dev/null; then parts+=("$folder"); fi
+    done
+    if ((${#parts[@]} < rounds)); then stop "$loads has loads for ${#parts[@]} rounds and not for $rounds"; fi
+fi
 names=()
 for folder in "$workers"/*/; do
     name=$(basename "$folder")
@@ -134,9 +158,10 @@ ready() {
     export NORMALIZATION_TABLES=$work/$tables/src/tables.rs
     cd "$work/repository"
     callables/build build/callables
-    rm -rf "$work/images" "$work/other"
-    mkdir -p "$work/other"
-    cp -r measure models framework/fresh/serve "$work/other/"
+    rm -rf "$work/images" "$work/attached"
+    mkdir -p "$work/attached" "$work/nothing"
+    cp -r measure models "$work/attached/"
+    cp framework/fresh/attached "$work/attached/serve"
     for name in "${names[@]}"; do
         mkdir -p "$work/images/$name"
         "$(uv python find 3.14)" -I -S framework/tools/profile.py "$(config_of "$name")" "$work/images/$name"
@@ -146,17 +171,39 @@ ready() {
     done
 }
 
-measured() {
-    local name=$1 server=$2 load=$3 round=$4 tree=$work/repository began=$SECONDS log line
-    if [[ $server == vllm ]]; then
-        if [[ $name == *@* && " ${names[*]} " == *" ${name%%@*} "* ]]; then return; fi
-        tree=$work/other
-    fi
-    log=$results/logs/$name-$server-$(basename "$load" .jsonl)-$round
-    line=$("$tree/measure" "$work/images/$name" "$(config_of "$name")" "$load" 2> "$log") || line='{"failed": true}'
-    jq -c --arg name "$name" --arg server "$server" --arg load "$(basename "$load" .jsonl)" --arg round "$round" --arg at "$(date -u +%FT%TZ)" --argjson took "$((SECONDS - began))" \
-        '{at: $at, name: $name, server: $server, load: $load, round: $round, took: $took} + .' <<< "$line" | tee -a "$results/measured.jsonl"
+note() {
+    jq -c --arg name "$1" --arg side "$2" --argjson round "$3" --arg load "$4" --argjson took "$5" --arg at "$(date -u +%FT%TZ)" \
+        '{at: $at, name: $name, server: $side, round: $round, load: $load, took: $took} + .' | tee -a "$results/measured.jsonl"
     sync
+}
+
+begin_server() {
+    local name=$1 side=$2 log=$3 command=$work/repository/serve began=$SECONDS
+    if [[ $side == vllm ]]; then command=$work/repository/framework/fresh/serve; fi
+    setsid "$command" "$work/images/$name" "$(config_of "$name")" > "$log" 2>&1 &
+    server=$!
+    until grep -q '^ready http' "$log"; do
+        if ! kill -0 "$server" 2> /dev/null || ((SECONDS - began > 1500)); then return 1; fi
+        sleep 0.5
+    done
+}
+
+session() {
+    local name=$1 side=$2 round=$3 folder=$work/repository/workloads/ log=$results/logs/$1-$2-$3 began=$SECONDS file line
+    if [[ -n $loads ]]; then folder=${parts[round - 1]}; fi
+    if ! begin_server "$name" "$side" "$log"; then
+        note "$name" "$side" "$round" start "$((SECONDS - began))" <<< '{"failed": true}'
+        end_server
+        return
+    fi
+    note "$name" "$side" "$round" start "$((SECONDS - began))" <<< '{}'
+    for file in "$work/0-first.jsonl" "$folder"*.jsonl; do
+        began=$SECONDS
+        line=$("$work/attached/measure" "$work/nothing" "$(config_of "$name")" "$file" 2>> "$log.client") || line='{"failed": true}'
+        note "$name" "$side" "$round" "$(basename "$file" .jsonl)" "$((SECONDS - began))" <<< "$line"
+        if ! kill -0 "$server" 2> /dev/null; then break; fi
+    done
+    end_server
 }
 
 echo "$(date -u +%FT%TZ) began at $commit with ${names[*]}, limit $minutes" >> "$results/state"
@@ -169,15 +216,13 @@ export PATH=$work/vllm/bin:$PATH VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
 timed models models
 timed ready ready
 export HF_HUB_OFFLINE=1
-echo '{"at": 0, "content": "What is the capital of France?", "max_tokens": 16}' > "$work/first.jsonl"
-for name in "${names[@]}"; do
-    for server in ours vllm; do timed "first start of $name, $server" measured "$name" "$server" "$work/first.jsonl" 0; done
-done
+echo '{"at": 0, "content": "What is the capital of France?", "max_tokens": 16}' > "$work/0-first.jsonl"
 for ((round = 1; round <= rounds; ++round)); do
-    for load in "$work"/repository/workloads/*.jsonl; do
-        for name in "${names[@]}"; do
-            if ((round % 2)); then order='ours vllm'; else order='vllm ours'; fi
-            for server in $order; do measured "$name" "$server" "$load" "$round"; done
+    if ((round % 2)); then order='ours vllm'; else order='vllm ours'; fi
+    for name in "${names[@]}"; do
+        for side in $order; do
+            if [[ $side == vllm && $name == *@* && " ${names[*]} " == *" ${name%%@*} "* ]]; then continue; fi
+            session "$name" "$side" "$round"
         done
     done
 done
