@@ -1,0 +1,145 @@
+pub from Rattle.routing.specs use Question, Router, Routes, Side, router_at, better, place_in
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, get_or, set
+from std.Bool use Bool, true, cond, not, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub DecayPct : ℕ → Type 0
+DecayPct n = (10 ≤ n) × (n ≤ 95)
+
+abbrev pub BurstWeight : ℕ → Type 0
+BurstWeight n = (1 ≤ n) × (n ≤ 16)
+
+abbrev pub StickyBonus : ℕ → Type 0
+StickyBonus n = n ≤ 4096
+
+abbrev pub OwedWeight : ℕ → Type 0
+OwedWeight n = (1 ≤ n) × (n ≤ 8)
+
+pub decay_50 : DecayPct 50
+decay_50 = (omega, omega)
+
+pub decay_75 : DecayPct 75
+decay_75 = (omega, omega)
+
+pub decay_90 : DecayPct 90
+decay_90 = (omega, omega)
+
+pub burst_weight_2 : BurstWeight 2
+burst_weight_2 = (omega, omega)
+
+pub burst_weight_4 : BurstWeight 4
+burst_weight_4 = (omega, omega)
+
+pub burst_weight_8 : BurstWeight 8
+burst_weight_8 = (omega, omega)
+
+pub sticky_bonus_0 : StickyBonus 0
+sticky_bonus_0 = omega
+
+pub sticky_bonus_256 : StickyBonus 256
+sticky_bonus_256 = omega
+
+pub sticky_bonus_1024 : StickyBonus 1024
+sticky_bonus_1024 = omega
+
+pub owed_weight_1 : OwedWeight 1
+owed_weight_1 = (omega, omega)
+
+pub owed_weight_2 : OwedWeight 2
+owed_weight_2 = (omega, omega)
+
+pub owed_weight_4 : OwedWeight 4
+owed_weight_4 = (omega, omega)
+
+abbrev pub clip : ℕ → ℕ
+clip n = cond (leb n 1048576) n 1048576
+
+abbrev pub lesser : ℕ → ℕ → ℕ
+lesser a b = cond (ltb a b) a b
+
+abbrev pub fp_step : ℕ → ℕ → List ℕ → ℕ
+fp_step h zero _ = h
+fp_step h (suc _) [] = h
+fp_step h (suc left) (x ∷ xs) =
+    let tok = x % 1048576 in
+    fp_step ((h * 131 + tok + 1) % 4294967291) left xs
+
+abbrev pub fingerprint : List ℕ → ℕ
+fingerprint text = fp_step 0 64 text
+
+abbrev pub decayed_from : List ℕ → ℕ → ℕ → ℕ → List ℕ
+decayed_from _ _ _ zero = []
+decayed_from burst decay_pct i (suc left) =
+    let dp = lesser decay_pct 100 in
+    let prev = cond (ltb i (length burst)) (clip (get_or burst i 0)) 0 in
+    ((prev * dp) / 100) ∷ decayed_from burst decay_pct (i + 1) left
+
+abbrev pub align_heads_from : List ℕ → ℕ → ℕ → List ℕ
+align_heads_from _ _ zero = []
+align_heads_from heads i (suc left) =
+    let prev = cond (ltb i (length heads)) (get_or heads i 0) 0 in
+    prev ∷ align_heads_from heads (i + 1) left
+
+abbrev pub miss_of : ℕ → Side → ℕ
+miss_of qlen side =
+    let sz = clip qlen in
+    let hit = clip side.cached + clip side.remembered / 2 in
+    sz - hit
+
+abbrev pub circuit_pen : ℕ → ℕ
+circuit_pen failed = cond (ltb 0 failed) 1099511627776 0
+
+abbrev pub sat_pen : Side → ℕ
+sat_pen side = cond (ltb 0 side.seats && leb (clip side.seats * 2) (clip side.running + clip side.waiting)) 1073741824 0
+
+abbrev pub side_cost : ℕ → ℕ → ℕ → ℕ → ℕ → Side → ℕ → ℕ → ℕ
+side_cost burst_weight sticky_bonus owed_weight qlen fp side b_val h_val =
+    let bw = lesser burst_weight 16 in
+    let sb = lesser sticky_bonus 4096 in
+    let ow = lesser owed_weight 16 in
+    let miss = miss_of qlen side in
+    let bonus = cond (not (eqb fp 0) && eqb h_val fp) (lesser miss sb) 0 in
+    let eff_miss = miss - bonus in
+    let b_pen = (clip b_val * bw) / 4 in
+    let load = clip side.queued + clip side.owed * ow + b_pen + eff_miss in
+    circuit_pen side.failed + sat_pen side + load
+
+abbrev pub search_sides : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → ℕ → Option (ℕ × ℕ) → List Side → Option (ℕ × ℕ)
+search_sides _ _ _ _ _ _ _ _ best [] = best
+search_sides burst_weight sticky_bonus owed_weight qlen fp burst heads at best (s ∷ ss) =
+    let b_val = cond (ltb at (length burst)) (get_or burst at 0) 0 in
+    let h_val = cond (ltb at (length heads)) (get_or heads at 0) 0 in
+    let cost = side_cost burst_weight sticky_bonus owed_weight qlen fp s b_val h_val in
+    let next_best = cond s.lost best (better at cost best) in
+    search_sides burst_weight sticky_bonus owed_weight qlen fp burst heads (at + 1) next_best ss
+
+abbrev pub choose_side : ℕ → ℕ → ℕ → ℕ → ℕ → List Side → List ℕ → List ℕ → ℕ
+choose_side burst_weight sticky_bonus owed_weight qlen fp sides burst heads =
+    place_in (search_sides burst_weight sticky_bonus owed_weight qlen fp burst heads 0 none sides)
+
+abbrev pub dummy_side : Side
+dummy_side = record { lost = true; seats = 0; running = 0; waiting = 0; queued = 0; held = 0; owed = 0; cached = 0; remembered = 0; told = 0; failed = 0; idle = 0 }
+
+abbrev pub step_router : ℕ → ℕ → ℕ → ℕ → List ℕ × List ℕ → Question → List Side → (List ℕ × List ℕ) × ℕ
+step_router decay_pct burst_weight sticky_bonus owed_weight st question sides =
+    let n = length sides in
+    let qlen = length question.text in
+    let fp = fingerprint question.text in
+    let b0 = decayed_from st.0 decay_pct 0 n in
+    let h0 = align_heads_from st.1 0 n in
+    let chosen = choose_side burst_weight sticky_bonus owed_weight qlen fp sides b0 h0 in
+    let b1 = cond (ltb chosen n) (set b0 chosen (clip (clip (get_or b0 chosen 0) + miss_of qlen (get_or sides chosen dummy_side)))) b0 in
+    let h1 = cond (ltb chosen n) (set h0 chosen fp) h0 in
+    ((b1, h1), chosen)
+
+abbrev pub sticky_ewma_router : ℕ → ℕ → ℕ → ℕ → Router
+sticky_ewma_router decay_pct burst_weight sticky_bonus owed_weight = record {
+    State = List ℕ × List ℕ;
+    first = ([], []);
+    step = step_router decay_pct burst_weight sticky_bonus owed_weight }
+
+pub sticky_ewma_routes : (decay_pct burst_weight sticky_bonus owed_weight : ℕ) → DecayPct decay_pct → BurstWeight burst_weight → StickyBonus sticky_bonus → OwedWeight owed_weight → Routes (sticky_ewma_router decay_pct burst_weight sticky_bonus owed_weight)
+sticky_ewma_routes _ _ _ _ _ _ _ _ = tt

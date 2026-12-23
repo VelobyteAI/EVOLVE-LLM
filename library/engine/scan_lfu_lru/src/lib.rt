@@ -1,0 +1,72 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use scoring::{Rate, Score, Stored, clip, one_by_one};
+
+#[derive(Drop)]
+struct ScanLfuLru {
+    grace_idle: u64,
+    reuse_weight: u64,
+    len_weight: u64,
+    want_weight: u64,
+}
+
+#[total]
+fn cap_l(n: usize) -> u64
+    ensures { result ≡ specs.cap_l n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn cap_u(n: usize) -> u64
+    ensures { result ≡ specs.cap_u n }
+    ensures small { result ≤ 4096 }
+{
+    if n < 4096 { n as u64 } else { 4096 }
+}
+
+#[total]
+fn cap_w(n: usize) -> u64
+    ensures { result ≡ specs.cap_w n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+impl Rate<Stored> for ScanLfuLru {
+    ghost meaning = { λ it. specs.rate it.grace_idle it.reuse_weight it.len_weight it.want_weight };
+
+    #[total]
+    fn rate(&self, seen: &Stored) -> u64 {
+        let gi = if self.grace_idle == 0 { 1 } else if self.grace_idle <= 256 { self.grace_idle } else { 256 };
+        let rw = if self.reuse_weight <= 4096 { self.reuse_weight } else { 4096 };
+        let lw = if self.len_weight <= 64 { self.len_weight } else { 64 };
+        let ww = if self.want_weight <= 4096 { self.want_weight } else { 4096 };
+        let idle = clip(seen.idle);
+        let want_term = cap_w(seen.wanted) * ww;
+        if seen.uses <= 1 {
+            if idle < gi {
+                1000000 + (gi - idle) * 1000 + cap_l(seen.length) + want_term
+            } else {
+                cap_l(seen.length) + want_term
+            }
+        } else {
+            let hot_val = cap_u(seen.uses) * rw + cap_l(seen.length) * lw;
+            let decay = 1 + idle / gi;
+            10000000 + hot_val / decay + want_term
+        }
+    }
+}
+
+#[total]
+pub fn scan_lfu_lru_open<level l>(gi: u64, rw: u64, lw: u64, ww: u64) -> impl Score<l, Stored> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.GraceIdle gi × specs.ReuseWeight rw × specs.LenWeight lw × specs.WantWeight ww }
+    ensures { result-Score.meaning result ≡ specs.scan_lfu_lru gi rw lw ww }
+{
+    one_by_one(ScanLfuLru { grace_idle: gi, reuse_weight: rw, len_weight: lw, want_weight: ww })
+}

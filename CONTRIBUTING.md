@@ -24,7 +24,7 @@ git submodule update --init evolve
 export RATTLE_SDK=/path/to/toolchain EVOLVE_HOME=/path/to/keep/proofs RUN_RESULTS_DIR=$(mktemp -d)
 framework/first/build format NAME
 framework/first/build admit NAME
-framework/first/build ask -p "$PWD/framework/first/problem" parts 4
+framework/first/build ask -p "$PWD/framework/first/conversing" parts 5
 ```
 
 `format` prints the form that `package.evolve` has to have. `admit` proves the package. `parts` lists each place of an engine with everything that fits it, the new part among them if an engine can use it already. To run an engine with it, [write out its log](framework/first/README.md#choose-an-engine) to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):

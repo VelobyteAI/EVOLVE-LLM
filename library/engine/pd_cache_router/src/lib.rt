@@ -1,0 +1,103 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, clip, ordered, turn};
+use routing::{Question, Router, Side};
+
+#[derive(Drop)]
+struct PdCache {
+    store_cost: u64,
+    prefill_cut: u64,
+    phase_weight: u64,
+    fail_weight: u64,
+}
+
+#[total]
+fn miss_of(question: &Question, side: &Side) -> u64
+    ensures { result ≡ specs.miss_of question.now side.now }
+    ensures small { result ≤ 4294967295 }
+{
+    let size = clip(question.text.len() as u64) as u64;
+    let hit = clip(side.cached) as u64;
+    if size <= hit { 0 } else { size - hit }
+}
+
+#[total]
+fn cache_cost(store_cost: u64, question: &Question, side: &Side) -> u64
+    requires { store_cost ≤ 4 }
+    ensures { result ≡ specs.cache_cost store_cost question.now side.now }
+    ensures small { result ≤ 34359738368 }
+{
+    let miss = miss_of(question, side);
+    let rem = clip(side.remembered) as u64;
+    let l2_hit = if rem < miss { rem } else { miss };
+    (miss - l2_hit) * 4 + l2_hit * store_cost
+}
+
+#[total]
+fn phase_cost(prefill_cut: u64, phase_weight: u64, question: &Question, side: &Side) -> u64
+    requires { phase_weight ≤ 64 }
+    ensures { result ≡ specs.phase_cost prefill_cut phase_weight question.now side.now }
+    ensures small { result ≤ 549755813888 }
+{
+    let seats = clip(side.seats) as u64;
+    let cap = if seats == 0 { 1 } else { seats };
+    let q_avg = (clip(side.queued) as u64) / cap;
+    let o_avg = (clip(side.owed) as u64) / cap;
+    let q_cap = if q_avg < 4294967295 { q_avg } else { 4294967295 };
+    let o_cap = if o_avg < 4294967295 { o_avg } else { 4294967295 };
+    if prefill_cut < miss_of(question, side) {
+        o_cap * phase_weight + q_cap
+    } else {
+        q_cap * phase_weight + o_cap
+    }
+}
+
+#[total]
+fn health_cost(fail_weight: u64, side: &Side) -> u64
+    requires { fail_weight ≤ 1024 }
+    ensures { result ≡ specs.health_cost fail_weight side.now }
+    ensures small { result ≤ 102400 }
+{
+    let told = clip(side.told) as u64;
+    if told == 0 { return 0; }
+    let failed = clip(side.failed) as u64;
+    let capped = if failed < told { failed } else { told };
+    let rate = (capped * 100) / told;
+    let pct = if rate <= 100 { rate } else { 100 };
+    pct * fail_weight
+}
+
+#[total]
+fn score(sc: u64, pc: u64, pw: u64, fw: u64, question: &Question, side: &Side) -> u64
+    requires { (sc ≤ 4) × (pw ≤ 64) × (fw ≤ 1024) }
+    ensures { result ≡ specs.score sc pc pw fw question.now side.now }
+{
+    let cc = cache_cost(sc, question, side);
+    let ph = phase_cost(pc, pw, question, side);
+    let hc = health_cost(fw, side);
+    cc + ph + hc
+}
+
+impl Order for PdCache {
+    ghost meaning = { λ it. specs.pd_rank it.store_cost it.prefill_cut it.phase_weight it.fail_weight };
+
+    #[total]
+    fn rank(&self, question: &Question, _place: usize, side: &Side) -> Option<Rank> {
+        let sc = if self.store_cost <= 4 { self.store_cost } else { 4 };
+        let pw = if self.phase_weight <= 64 { self.phase_weight } else { 64 };
+        let fw = if self.fail_weight <= 1024 { self.fail_weight } else { 1024 };
+        Some(Rank { first: score(sc, self.prefill_cut, pw, fw, question, side), second: clip(side.waiting) as u64, third: turn(side) })
+    }
+}
+
+#[total]
+pub fn pd_cache_router_open<level l>(sc: u64, pc: u64, pw: u64, fw: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.StoreCost sc × specs.PrefillCut pc × specs.PhaseWeight pw × specs.FailWeight fw }
+    ensures { result-Router.meaning result ≡ specs.pd_cache_router sc pc pw fw }
+{
+    ordered(PdCache { store_cost: sc, prefill_cut: pc, phase_weight: pw, fail_weight: fw })
+}
