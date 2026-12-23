@@ -57,15 +57,15 @@ def shares(sizes, budget):
 
 
 class Sequences:
-    def __init__(self, forward, limits, budget):
-        self.forward, self.budget = forward, budget
+    def __init__(self, forward, limits, budget, keep):
+        self.forward, self.budget, self.keep = forward, budget, keep
         self.count, self.length, self.vocabulary = limits
         self.history = {}
         self.chosen = {}
 
     def step(self, mode, batch):
         entries, bases, choices, moves, place = [], {}, {}, [], 0
-        while place < len(batch):
+        while place < len(batch) and batch[place] != FAILED:
             sequence, source, keep, count, draw, want = batch[place : place + 6]
             place += 6 + count
             tokens = batch[place - count : place].tolist()
@@ -73,31 +73,44 @@ class Sequences:
             tokens = [chosen.get(token - LATER, FAILED) if token >= LATER else token for token in tokens]
             entries.append(Entry(sequence, tokens, draw, want))
             legal = sequence < self.count and keep <= len(history) and keep + count + draw <= self.length
-            if legal and draw < want <= count + draw and max(tokens) < self.vocabulary:
+            if legal and (draw < want <= count + draw or want == draw == 0) and max(tokens) < self.vocabulary:
                 bases[sequence] = history[:keep]
                 choices[sequence] = {place: token for place, token in chosen.items() if place <= keep}
                 if keep and source != sequence:
                     moves.append((source, sequence, keep))
+        notes = batch[place + 1 :].tolist()
         for entry in entries:
+            size = notes.pop(0) if notes else 0
+            entry.settings, notes = notes[:size], notes[size:]
             self.history.pop(entry.sequence, None)
             self.chosen.pop(entry.sequence, None)
         self.history.update(bases)
         self.chosen.update(choices)
         pending = [entry for entry in entries if entry.sequence in bases]
+        self.tend(False, notes)
         while pending:
             pending, moves = self.advance(mode, moves, pending), []
-        return [word for entry in entries for word in entry.words()]
+        return [word for entry in entries for word in entry.words()] + self.tend(True, notes)
+
+    def tend(self, after, notes):
+        try:
+            return (self.keep(after, notes) if notes and self.keep else None) or []
+        except Exception:
+            traceback.print_exc()
+            return []
 
     def advance(self, mode, moves, pending):
         sizes = shares([len(entry.tokens) for entry in pending], self.budget)
         rows = [(e.sequence, self.history[e.sequence], e.tokens[:n], max(0, n - e.skip)) for e, n in zip(pending, sizes)]
+        if self.keep:
+            rows = [(*row, entry.settings) for row, entry in zip(rows, pending)]
         try:
             results = self.forward(mode, moves, rows)
         except Exception:
             traceback.print_exc()
             results = [None] * len(rows)
         rest = []
-        for entry, (_, history, fed, _), chosen in zip(pending, rows, results, strict=True):
+        for entry, (_, history, fed, *_), chosen in zip(pending, rows, results, strict=True):
             if chosen is None:
                 del self.history[entry.sequence], self.chosen[entry.sequence]
                 entry.answer = []
@@ -122,12 +135,13 @@ def main():
         spec = importlib.util.spec_from_file_location("computation", sys.argv[1])
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        forward, modes = module.open(config, limits, budget)
+        forward, modes, *more = module.open(config, limits, budget)
     except Exception:
         traceback.print_exc()
         return line.reply(1)
-    sequences = Sequences(forward, limits, budget)
-    line.reply(0, [modes, config.get("draw", 16), 1])
+    extras, keep = more or ([], None)
+    sequences = Sequences(forward, limits, budget, keep)
+    line.reply(0, [modes, config.get("draw", 16), 1, *extras])
     while True:
         mode, size = line.words(2)
         line.reply(0, sequences.step(mode, line.words(size)))
