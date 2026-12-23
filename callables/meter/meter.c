@@ -17,6 +17,8 @@ static void *library;
 static struct totals *totals;
 static uint32_t (*step)(uint32_t, const uint32_t *, size_t, uint32_t *, size_t);
 static uint32_t (*finish)(void);
+static uint32_t (*more)(uint32_t *, size_t);
+static uint32_t sequences;
 
 static uint64_t clock_now(void) {
     struct timespec now;
@@ -58,9 +60,19 @@ uint32_t callable_open(const uint8_t *config, size_t bytes, const uint32_t *limi
     *(void **)&start = dlsym(library, "callable_open");
     *(void **)&step = dlsym(library, "callable_step");
     *(void **)&finish = dlsym(library, "callable_close");
+    *(void **)&more = dlsym(library, "callable_extras");
+    sequences = limit_count ? limits[0] : 0;
     totals = report(target);
     if (!start || !step || !finish || !totals) return 1;
     return start(config + used, bytes - used, limits, limit_count, offers, offer_count);
+}
+
+uint32_t callable_extras(uint32_t *words, size_t room) {
+    if (more) return more(words, room);
+    if (room < 2) return 0;
+    words[0] = sequences;
+    words[1] = 0;
+    return 2;
 }
 
 uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words, uint32_t *next, size_t next_words) {
@@ -69,7 +81,7 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
     totals->nanoseconds += clock_now() - began;
     totals->steps += 1;
     totals->failures += result != 0;
-    for (size_t at = 0; at + header <= batch_words; at += header + (size_t)batch[at + 3]) {
+    for (size_t at = 0; at + header <= batch_words && batch[at] != UINT32_MAX; at += header + (size_t)batch[at + 3]) {
         totals->entries += 1;
         totals->tokens += batch[at + 3];
         totals->drawn += batch[at + 4];
