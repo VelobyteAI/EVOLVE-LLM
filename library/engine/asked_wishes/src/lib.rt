@@ -1,0 +1,121 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use conversing::{Meant, Menu, others};
+use http::{Body, body};
+use ordinary::{Book, Piece, pieces};
+use reasoning::Wanted;
+use stop_texts::Wished;
+use talk::Dialect;
+use today_first::{Second, today};
+
+#[total]
+fn called(name: &[u8], all: &[Piece]) -> bool
+    ensures { result ≡ specs.called name.now all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn in_text(menu: &Menu, name: &[u8], text: &[u8]) -> bool
+    ensures { specs.empty (specs.in_pieces menu.now name.now (specs.pieces true text.now)) ≡ cond result false true }
+{
+    let Some(all) = pieces(true, text) else { return false; };
+    let rest = others(&menu.settings, all);
+    called(name, &rest)
+}
+
+#[total]
+fn mentions(book: &Book, menu: &Menu, name: &[u8], raw: &[u8]) -> bool
+    ensures { specs.empty (specs.sent book.now menu.now name.now raw.now) ≡ cond result false true }
+{
+    if raw.starts_with(b"GET ") { return false; }
+    match body(book.request, raw) {
+        Ok(Body::Whole(text)) => in_text(menu, name, text),
+        Ok(Body::Wait(_)) => false,
+        Err(()) => false,
+    }
+}
+
+#[total]
+fn standing(dialect: &Dialect, book: &Book, menu: &Menu, id: u64, raw: &[u8]) -> u8
+    requires { specs.Ready dialect.now × specs.Sensible menu.now }
+    ensures { result ≡ specs.stage (specs.hear dialect.now book.now menu.now id raw.now) }
+{
+    match today(dialect, book, menu, id, raw) {
+        Meant::Waits(_) => 0,
+        Meant::Wants(_) => 1,
+        Meant::Tells(_) => 2,
+    }
+}
+
+#[derive_where(Drop)]
+#[keyed_by(Second)]
+struct Asked<level l, S: Second<l> + Drop<l>>
+where
+    l >= 1,
+    logic l,
+{
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+    second: S,
+    ghost ready: { specs.Ready dialect × specs.Sensible menu × specs.Only_five dialect book menu (S-Second.meaning second) },
+}
+
+impl<level l, S: Second<l> + Drop<l>> Wished<l> for Asked<l, S>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.stops_asked it.dialect it.book it.menu (S-Second.meaning it.second) };
+
+    #[total]
+    fn wish(&self, id: u64, raw: &[u8]) -> Vec<Vec<u8>> {
+        if !mentions(&self.book, &self.menu, b"\"stop\"", raw) { return Vec::new(); }
+        if standing(&self.dialect, &self.book, &self.menu, id, raw) != 2 { return Vec::new(); }
+        if self.second.answers(id, raw) { self.second.stops(id, raw) } else { Vec::new() }
+    }
+}
+
+impl<level l, S: Second<l> + Drop<l>> Wanted<l> for Asked<l, S>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.reasoning_asked it.dialect it.book it.menu (S-Second.meaning it.second) };
+
+    #[total]
+    fn wants(&self, id: u64, raw: &[u8]) -> bool {
+        if !mentions(&self.book, &self.menu, b"\"include_reasoning\"", raw) { return true; }
+        let place = standing(&self.dialect, &self.book, &self.menu, id, raw);
+        if place == 0 { return true; }
+        if place == 2 && !self.second.answers(id, raw) { return true; }
+        self.second.reasoning(id, raw)
+    }
+}
+
+#[total]
+pub fn stops_asked_open<level l, S: Second<l> + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, second: S) -> impl Wished<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect × specs.Sensible menu × specs.Only_five dialect book menu (S-Second.meaning second) }
+    ensures { result-Wished.meaning result ≡ specs.stops_asked dialect book menu (S-Second.meaning second) }
+{
+    Asked { dialect, book, menu, second }
+}
+
+#[total]
+pub fn reasoning_asked_open<level l, S: Second<l> + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, second: S) -> impl Wanted<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect × specs.Sensible menu × specs.Only_five dialect book menu (S-Second.meaning second) }
+    ensures { result-Wanted.meaning result ≡ specs.reasoning_asked dialect book menu (S-Second.meaning second) }
+{
+    Asked { dialect, book, menu, second }
+}
