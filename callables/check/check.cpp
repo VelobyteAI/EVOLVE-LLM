@@ -449,27 +449,35 @@ struct Flight : Dice {
     std::vector<std::vector<Planned>> calls;
     std::vector<size_t> starts{0};
 
-    void plan() {
-        constexpr uint32_t longest = 12;
+    void plan(bool failing) {
+        constexpr uint32_t longest = 12, drawn = 3;
         const uint32_t sizes[] = {1, 1, 2, 3, longest};
-        Words held(supply.sequences), order(supply.sequences);
+        std::vector<std::vector<bool>> held(supply.sequences);
+        Words order(supply.sequences);
         for (uint32_t s = 0; s < supply.sequences; ++s) order[s] = s;
         for (int call = 0; call < 200; ++call) {
             std::vector<Planned> entries;
-            const Words before = held;
+            const auto before = held;
+            const bool draws = !below(4);
             for (uint32_t i = supply.sequences; i > 1; --i) std::swap(order[i - 1], order[below(i)]);
             for (uint32_t i = 0, count = between(1, supply.sequences); i < count; ++i) {
                 Planned entry;
                 entry.sequence = order[i];
                 entry.source = below(4) ? order[i] : below(supply.sequences);
-                auto whole = before[entry.source];
+                auto &asked = before[entry.source];
+                auto whole = static_cast<uint32_t>(asked.size());
                 const uint32_t keeps[] = {0, whole, whole, between(0, whole)};
                 entry.keep = keeps[below(4)];
-                if (entry.keep + longest > supply.length) entry.keep = 0;
+                if (entry.keep + longest + drawn > supply.length) entry.keep = 0;
                 for (auto n = sizes[below(5)]; n; --n) entry.tokens.push_back(below(supply.vocabulary));
-                entry.named = entry.keep && below(2);
+                if (draws && below(2)) entry.draw = between(1, drawn);
+                if (!below(4)) entry.want = between(entry.draw + 1, entry.appended());
+                entry.named = entry.keep && (failing || asked[entry.keep - 1]) && below(2);
                 if (below(2)) entry.settings = settings;
-                held[entry.sequence] = entry.keep + entry.appended();
+                std::vector<bool> now(asked.begin(), asked.begin() + entry.keep);
+                now.resize(entry.keep + entry.appended() - entry.wanted(), false);
+                now.resize(entry.keep + entry.appended(), true);
+                held[entry.sequence] = now;
                 entries.push_back(entry);
             }
             starts.push_back(starts.back() + total(entries));
@@ -489,6 +497,7 @@ struct Flight : Dice {
             auto got = supply.call(entries);
             for (size_t i = 0; i < call.size(); ++i) {
                 auto &now = known[call[i].sequence] = slice(before[call[i].source], 0, call[i].keep);
+                now.resize(call[i].keep + call[i].appended() - call[i].wanted(), unwritten);
                 now.insert(now.end(), got[i].begin(), got[i].end());
                 answers = std::copy(got[i].begin(), got[i].end(), answers);
             }
@@ -546,7 +555,7 @@ struct Flight : Dice {
     }
 
     bool leaves() {
-        plan();
+        plan(false);
         Words unread(starts.back());
         return apart(config, unread.data(), [&](uint32_t *) {
             uint32_t later = 0, ticket = 0, count = 0;
@@ -565,7 +574,7 @@ struct Flight : Dice {
     }
 
     bool agrees(bool failing) {
-        plan();
+        plan(failing);
         auto size = starts.back();
         auto room = mmap(nullptr, 2 * size * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
         if (room == MAP_FAILED) return false;

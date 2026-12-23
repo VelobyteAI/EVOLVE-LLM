@@ -67,7 +67,7 @@ static int carry_out(const uint32_t *entry, uint32_t setting, uint32_t *out) {
         choices[keep + i + 1] = i + want < total ? CALLABLE_FAILED : choose(text, keep + i + 1, setting);
     }
     for (uint32_t i = 0; i < keep + total; ++i) {
-        if (text[i] % 997 != when) continue;
+        if (text[i] % 397 != when) continue;
         if (is("token")) die(SIGSEGV);
         if (is("refuse")) return 0;
     }
