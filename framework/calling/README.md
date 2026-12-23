@@ -1,8 +1,10 @@
 # Callables behind the connector
 
-`Callables` supplies `connect::Models` for one or two [callables](../vendor/CALLABLE.md). The connector polls one descriptor for both.
+`Callables` supplies `connect::Models` for any number of [callables](../vendor/CALLABLE.md). Each is a port, numbered from 0 in the order of the configuration, and the connector polls one descriptor for all of them.
 
-A message to a port is a list of 32-bit words: a ticket, a mode, how many answers the batch wants, and the batch. The answer is the same ticket, a status, and the answers if the status is zero. The ticket is the component's to choose. It has to differ from those still unanswered on that port. Several messages may be in flight, and answers may come in any order.
+The configuration has two lines for each callable: the path of its library and the text it is given. An empty path ends the list. `open_all` returns an `Offer` for each port: its modes, draws, whether tokens may name answers to come, its sequences, the longest settings and its stores. `open` gives only the first three of the first two ports. An engine for [the wider contract](../../library/engine/contract/README.md) is told these facts in its `Ground`.
+
+A message to a port is a list of 32-bit words: a ticket, a mode, how many answers the batch wants, and the batch. The answer is the same ticket, a status, and the answers if the status is zero, followed by a report if the callable gave one. The ticket is the component's to choose. It has to differ from those still unanswered on that port. Several messages may be in flight, and answers may come in any order.
 
 The worker never loads a callable. [host.c](host/host.c) forks a process for each, where [runner.c](host/runner.c) loads the library and drives it, by the functions for work in flight if it has them and one step at a time if not. We chose a process over a thread because it keeps more out of the worker: a library that crashes or writes where it should not cannot reach the memory of the proved code, and its end shows as `ended` on its port.
 
@@ -12,5 +14,7 @@ The worker never loads a callable. [host.c](host/host.c) forks a process for eac
 | `llm_submit` | Sends a message, or keeps it to send later. Never waits. |
 | `llm_collect` | Gives one answer, or says that a callable is gone. Never waits. |
 | `llm_close` | Ends the processes, by force after ten seconds |
+
+If the first port is lost, nothing more can be computed. The connector then takes no new clients, lets the engine tell those it has, and returns, and [the worker](../first/worker) exits with 8. Whatever supervises it can start it again.
 
 Each is an axiom that says only that it returns and makes no call of the program's own. [The provider](src/lib.rt) keeps the questions itself. An answer without a waiting question, or a port that `llm_collect` calls gone, ends the port. So whatever these functions return, no answer is invented and none is given twice.
