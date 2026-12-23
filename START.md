@@ -46,25 +46,9 @@ It prints `ready` and its address. The first start can take several minutes, bec
 
 To restart without refusing anybody, start the new server as soon as the old one is told to stop. It can take the same port while the old one finishes. Clients who connect then wait until its model is loaded. Both models have to fit on the card meanwhile. Where they do not, start the new one after the old one has ended, and clients are refused in between.
 
-The server listens on this machine only. A client who makes no room for the rest of its reply for 10 minutes is cut (`patience` in [the configuration](README.md#configuration)). Someone who does take their reply steadily is cut as well if they take less than about 1,000 bytes a second while a megabyte or more waits for them: the system sees that there is room again only after a large piece has been read. There is no time limit for a client who has not finished asking. 512 clients who send half a request keep everybody else out. If others than yourself are to reach it, put a proxy in front that passes on whole requests only and limits how long a client may take.
+The server listens on this machine only. [To let others reach it](PROXY.md), put a proxy in front and, if that is on another machine, set `address` in [the configuration](README.md#configuration).
 
-nginx passes on whole requests by itself. It needs these lines beside `proxy_pass`:
-
-```nginx
-proxy_http_version 1.1;
-proxy_set_header Host localhost;
-proxy_buffering off;
-proxy_read_timeout 1h;
-```
-
-| Without the line | What happens |
-| --- | --- |
-| `proxy_http_version` | nginx before 1.29.7 speaks HTTP/1.0, and every request gets status 404 |
-| `proxy_set_header` | With an underscore in the name of an `upstream`, every chat request gets status 400 |
-| `proxy_buffering` | A stream comes late and in lumps |
-| `proxy_read_timeout` | A client gets status 504 if nothing comes for a minute, as when it waits for its turn or for a long reply that isn't streamed |
-
-Tried with nginx 1.24.0 and 1.29.7. A client that leaves is noticed through nginx, too. [What the server refuses](framework/first/README.md#requests-that-are-refused-for-their-form) without a proxy is no trouble behind these lines, except for its limits.
+A client who makes no room for the rest of its reply for 10 minutes is cut (`patience`). Someone who does take their reply steadily is cut as well if they take less than about 1,000 bytes a second while a megabyte or more waits for them: the system sees that there is room again only after a large piece has been read. There is no time limit for a client who has not finished asking.
 
 ## 4. Ask
 
@@ -121,4 +105,4 @@ A callable that isn't the model itself, such as [`ngram`](callables/ngram/README
 
 `gpu_memory_utilization` is only a check here: vLLM refuses to start if less than that share of the card is free.
 
-The server listens on 127.0.0.1 only and has no keys. Put a proxy in front of it to reach it from elsewhere.
+The server has no keys. [Put a proxy in front of it](PROXY.md) to let others reach it.
