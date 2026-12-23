@@ -17,6 +17,7 @@ EVOLVE packages for [the engine's problem](../../framework/first/problem). Each 
 | [`batched`](batched) | A back that answers up to as many questions in a call as there are sequences. [The selected engine](../../framework/first/log) uses it. |
 | [`pairs`](pairs) | No part of an engine: a proof that a back can batch the questions of two clients |
 | [`ordinary`](ordinary) | How a request from an ordinary OpenAI client is read, with [examples](ordinary/specs/Examples.antt) that are checked |
+| [`json_level`](json_level), [`tooled_json`](tooled_json) | How messages and tools are read from a request's JSON, for prompts with [tools](tooled). No engine uses them yet. Text parts are joined as in `ordinary`; the rule stands in both packages. |
 | [`porter`](porter), [`welcome`](welcome) | A reader before any front. It passes a plain request on, and answers `/v1/models`, `/health` and refused fields itself. |
 | [`rules`](rules) | What an engine owes a client, for any kind of question. Every engine for today's contract meets it. |
 | [`conversing`](conversing) | What a client of a chat with settings is promised. No front meets it yet. |

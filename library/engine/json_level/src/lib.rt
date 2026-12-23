@@ -1,0 +1,191 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use json_value::{Refusal, tojson, tojson_at};
+
+ghost { from native.List use drop };
+
+#[derive(Drop)]
+pub enum Level {
+    Items(Vec<Vec<u8>>),
+    Fields(Vec<(String, Vec<u8>)>),
+    Text(String),
+    Plain(Vec<u8>),
+}
+
+#[total]
+fn skip(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.skip text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if !matches!(rest[0], b' ' | b'\t' | b'\n' | b'\r') { return rest; }
+        rest = &rest[1..];
+    }
+    rest
+}
+
+#[total]
+fn starting(close: u8, text: &[u8]) -> bool
+    ensures { result ≡ specs.starting close text.now }
+{
+    !text.is_empty() && text[0] == close
+}
+
+#[total]
+fn beyond(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ drop n text.now }
+{
+    if n < text.len() { &text[n..] } else { &[] }
+}
+
+#[total]
+fn after(close: u8, text: &[u8]) -> Option<(bool, &[u8])>
+    ensures { elim result [ | Some r ↦ specs.after close text.now ≡ Some (r.0, r.1.now) | None ↦ specs.after close text.now ≡ None ] }
+{
+    let rest = skip(text);
+    if rest.is_empty() { return None; }
+    if rest[0] == close { return Some((true, &rest[1..])); }
+    if rest[0] != b',' { return None; }
+    Some((false, skip(&rest[1..])))
+}
+
+#[total]
+fn blank(text: &[u8]) -> bool
+    ensures { result ≡ specs.blank text.now }
+{
+    skip(text).is_empty()
+}
+
+#[total]
+fn items(text: &[u8], room: u8, most: u16) -> Result<Vec<Vec<u8>>, Refusal>
+    ensures { result ≡ specs.items most room (length text.now) [] text.now }
+{
+    let mut fuel = text.len();
+    let mut out = Vec::new();
+    let mut rest = text;
+    while fuel > 0 {
+        fuel -= 1;
+        let (one, size) = match tojson_at(rest, room, most) {
+            Ok(found) => found,
+            Err(refusal) => return Err(refusal),
+        };
+        out.push(one);
+        match after(b']', beyond(rest, size)) {
+            None => return Err(Refusal::Malformed),
+            Some((true, left)) => return if blank(left) { Ok(out) } else { Err(Refusal::Malformed) },
+            Some((false, left)) => rest = left,
+        }
+    }
+    Err(Refusal::Malformed)
+}
+
+#[total]
+fn key(text: &[u8], most: u16) -> Option<(String, &[u8])>
+    ensures { elim result [ | Some r ↦ specs.key_at most text.now ≡ Some (r.0, r.1.now) | None ↦ specs.key_at most text.now ≡ None ] }
+{
+    if !starting(b'"', text) { return None; }
+    let (name, size) = match tojson_at(text, 0, most) {
+        Ok(found) => found,
+        Err(_) => return None,
+    };
+    let rest = skip(beyond(text, size));
+    if !starting(b':', rest) { return None; }
+    let Some(name) = json::text(&name) else { return None; };
+    Some((name, skip(beyond(rest, 1))))
+}
+
+#[total]
+fn known(name: &[u8], fields: &[(String, Vec<u8>)]) -> bool
+    ensures { result ≡ specs.known name.now fields.now }
+{
+    let mut rest = fields;
+    while !rest.is_empty() {
+        if rest[0].0.as_bytes() == name { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn fields(text: &[u8], room: u8, most: u16) -> Result<Vec<(String, Vec<u8>)>, Refusal>
+    ensures { result ≡ specs.fields most room (length text.now) [] text.now }
+{
+    let mut fuel = text.len();
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut rest = text;
+    while fuel > 0 {
+        fuel -= 1;
+        let Some((name, start)) = key(rest, most) else { return Err(Refusal::Malformed); };
+        if out.len() >= most as usize { return Err(Refusal::Crowded); }
+        if known(name.as_bytes(), &out) { return Err(Refusal::Repeated); }
+        let (one, size) = match tojson_at(start, room, most) {
+            Ok(found) => found,
+            Err(refusal) => return Err(refusal),
+        };
+        out.push((name, one));
+        match after(b'}', beyond(start, size)) {
+            None => return Err(Refusal::Malformed),
+            Some((true, left)) => return if blank(left) { Ok(out) } else { Err(Refusal::Malformed) },
+            Some((false, left)) => rest = left,
+        }
+    }
+    Err(Refusal::Malformed)
+}
+
+#[total]
+fn list(text: &[u8], room: u8, most: u16) -> Result<Level, Refusal>
+    ensures { result ≡ specs.a_list most room text.now }
+{
+    if starting(b']', text) {
+        return if blank(beyond(text, 1)) { Ok(Level::Items(Vec::new())) } else { Err(Refusal::Malformed) };
+    }
+    match items(text, room, most) {
+        Ok(all) => Ok(Level::Items(all)),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+#[total]
+fn object(text: &[u8], room: u8, most: u16) -> Result<Level, Refusal>
+    ensures { result ≡ specs.an_object most room text.now }
+{
+    if starting(b'}', text) {
+        return if blank(beyond(text, 1)) { Ok(Level::Fields(Vec::new())) } else { Err(Refusal::Malformed) };
+    }
+    match fields(text, room, most) {
+        Ok(all) => Ok(Level::Fields(all)),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+#[total]
+fn leaf(text: &[u8], room: u8, most: u16) -> Result<Level, Refusal>
+    ensures { result ≡ specs.leaf most room text.now }
+{
+    let all = match tojson(text, room, most) {
+        Ok(all) => all,
+        Err(refusal) => return Err(refusal),
+    };
+    if !starting(b'"', text) { return Ok(Level::Plain(all)); }
+    match json::text(&all) {
+        Some(said) => Ok(Level::Text(said)),
+        None => Err(Refusal::Malformed),
+    }
+}
+
+#[total]
+pub fn level(text: &[u8], room: u8, most: u16) -> Result<Level, Refusal>
+    ensures { result ≡ specs.level (specs.parse most room text.now) }
+{
+    let start = skip(text);
+    if starting(b'[', start) {
+        if room == 0 { return Err(Refusal::Deep); }
+        return list(skip(beyond(start, 1)), room - 1, most);
+    }
+    if starting(b'{', start) {
+        if room == 0 { return Err(Refusal::Deep); }
+        return object(skip(beyond(start, 1)), room - 1, most);
+    }
+    leaf(start, room, most)
+}

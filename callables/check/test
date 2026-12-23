@@ -6,6 +6,9 @@ trap 'rm -rf "$work"' EXIT
 "$here/../build" "$work"
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -I "$here/../../framework/vendor" -shared -fPIC -o "$work/toy.so" "$here/toy.c"
 
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -I "$here/../../framework/vendor" -o "$work/dying" "$here/dying.c"
+mkdir "$work/lives"
+
 run() {
     local code=0
     printf '%s' "$2" > "$work/config"
@@ -112,12 +115,57 @@ for fault in named swap; do
     fi
     echo "ok   toy with '$fault' fails in flight"
 done
-if flight process "$(served ', "death": 4')" > "$work/report" 2>&1; then
-    echo 'FAIL a child that dies in flight should be reported'
+dying() { printf '{"command": ["%s", "%s", "%s", "%s"]}' "$work/dying" "$work/lives" "$1" "$2"; }
+dies() {
+    local ends=$1
+    dying none 0 > "$work/healthy"
+    [[ $2 == token ]] && dying refuse "$3" > "$work/healthy"
+    if ! flight process "$(dying "$2" "$3")" --against "$work/healthy" --settings '0 1 55' "${@:4}" > "$work/report" 2> "$work/errors"; then
+        echo "FAIL a child that dies ($2 $3) should give the answers of one that lives"
+        cat "$work/report" "$work/errors"
+        exit 1
+    fi
+    if [[ $(grep -c 'ended (' "$work/errors") -lt $ends ]]; then
+        echo "FAIL a child that dies ($2 $3) should say so $ends times"
+        cat "$work/errors"
+        exit 1
+    fi
+    echo "ok   a child that dies ($2 $3) gives the answers of one that lives"
+}
+gone() {
+    if flight process "$(dying "$1" "$2")" --against "$work/healthy" > "$work/report" 2> "$work/errors" || ! grep -q "$3" "$work/errors"; then
+        echo "FAIL a child ($1 $2) should end the callable: $3"
+        cat "$work/report" "$work/errors"
+        exit 1
+    fi
+    echo "ok   a child ($1 $2) ends the callable: $3"
+}
+dies 0 none 0
+for how in before half after killed orphan; do
+    for call in 1 2 57 199; do dies 2 "$how" "$call"; done
+    passes process "$(dying "$how" 40)" 9 64 1000
+done
+dies 6 always 60
+dies 8 starts 3
+for token in 5 8; do dies 2 token $token --failing; done
+dying none 0 > "$work/healthy"
+gone always 1 'and 5 starts brought no answer, so it is given up'
+gone starts 5 'so it is given up'
+gone other 9 'offers something else'
+gone menu 9 'offers something else'
+fails open process "{\"command\": [\"sh\", \"-c\", \"echo >> $work/tries; exit 1\"]}" 9 64 1000
+if [[ $(wc -l < "$work/tries") != 1 ]]; then
+    echo 'FAIL a child that was never ready should be started once'
     exit 1
 fi
-grep -q 'the callable died' "$work/report"
-echo 'ok   a child that dies in flight is reported'
+echo 'ok   a child that was never ready is started once'
+printf '%s' "$(dying slow 1)" > "$work/config"
+if ! "$work/check" --leave "$work/process.so" "$work/config" 9 64 1000 2> "$work/errors"; then
+    echo 'FAIL a child that starts slowly should not hold up the end'
+    cat "$work/errors"
+    exit 1
+fi
+echo 'ok   a child that starts slowly does not hold up the end'
 for command in '["false"]' '["/nonexistent"]' '["sh", "-c", "cat >&0"]' '["head", "-c", "3"]' '["true"]' '[]' '["sh", "-c", "sleep 7654 & exit 0"]'; do
     fails open process "{\"command\": $command}" 9 64 1000
 done
