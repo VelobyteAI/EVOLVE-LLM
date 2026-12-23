@@ -12,6 +12,7 @@ FAILED = 0xFFFFFFFF
 LATER = 0x80000000
 OPEN = -1
 PAUSE = 0.00005
+NOTES = {1: 5, 2: 4, 3: 4, 4: 1}
 
 
 class Line:
@@ -43,6 +44,9 @@ class Text:
     def __init__(self, tokens, chosen):
         self.tokens, self.chosen, self.lost = tokens, chosen, False
 
+    def known(self):
+        return [] if self.lost else self.tokens
+
     def choice(self, name):
         return self.chosen[name - LATER] if name - LATER < len(self.chosen) else FAILED
 
@@ -54,7 +58,7 @@ class Entry:
     def __init__(self, sequence, source, base, keep, tokens, draw, want):
         self.sequence, self.source, self.base, self.keep = sequence, source, base, keep
         self.tokens, self.draw, self.want = tokens, draw, want
-        self.skip, self.answer, self.text = len(tokens) + draw - want, [], None
+        self.skip, self.answer, self.finds, self.text = len(tokens) + draw - want, [], [], None
 
     def ready(self):
         last = self.source == self.sequence and self.keep == len(self.base.tokens) and self.tokens == [LATER + self.keep]
@@ -73,6 +77,11 @@ class Entry:
         self.text.tokens += tokens
         self.text.chosen += [FAILED] * (len(tokens) - asked) + [OPEN] * asked
         self.tokens, self.skip = self.tokens[len(tokens) :], max(0, self.skip - len(tokens))
+
+    def reach(self, whole, length):
+        self.skip += len(self.text.tokens) - length
+        self.text = Text(whole[:length], self.text.chosen[: length + 1] + [FAILED] * (length - len(self.text.tokens)))
+        self.tokens = whole[length:]
 
     def settle(self):
         self.text.lost = self.keep > 0 and self.base.lost
@@ -94,6 +103,18 @@ class Entry:
         return self.answer if len(self.answer) == self.want else [FAILED] * self.want
 
 
+def agreed(one, other):
+    return next((i for i, (a, b) in enumerate(zip(one, other)) if a != b), min(len(one), len(other)))
+
+
+def asked(words):
+    while words and len(words) >= NOTES.get(words[0], len(words) + 1):
+        size = NOTES[words[0]]
+        if size > 1:
+            yield words[:size]
+        words = words[size:]
+
+
 def shares(sizes, budget):
     result = [0] * len(sizes)
     for done, row in enumerate(sorted(range(len(sizes)), key=sizes.__getitem__)):
@@ -103,8 +124,9 @@ def shares(sizes, budget):
 
 
 class Sequences:
-    def __init__(self, forward, limits, budget, keep, tell):
-        self.forward, self.limits, self.budget, self.keep, self.tell = forward, limits, budget, keep, tell
+    def __init__(self, forward, limits, budget, tell, stores=(), carry=None):
+        self.forward, self.limits, self.budget, self.tell, self.carry = forward, limits, budget, tell, carry
+        self.places, self.shelf = {name: places for name, places, _ in stores}, {}
         self.texts = {}
         self.unread = None
 
@@ -115,50 +137,79 @@ class Sequences:
             place += 6 + count
             tokens = batch[place - count : place].tolist()
             entries.append(Entry(sequence, source, self.texts.get(source, EMPTY), keep, tokens, draw, want))
-        notes = batch[place + 1 :].tolist()
-        for entry in entries:
-            size = notes.pop(0) if notes else 0
-            entry.settings, notes = notes[:size], notes[size:]
+        words = batch[place + 1 :].tolist()
+        for _ in entries:
+            words = words[1 + words[0] :] if words else []
+        notes = list(asked(words))
         once = not notes and not any(e.draw for e in entries) and sum(len(e.tokens) for e in entries) <= self.budget
         if not once or not all(entry.ready() for entry in entries):
             self.finish()
+        before = dict(self.texts)
         for entry in entries:
             self.texts[entry.sequence] = entry.start(*self.limits) or EMPTY
             if entry.text and entry.keep and entry.source != entry.sequence:
                 moves.append((entry.source, entry.sequence, entry.keep))
-        self.tend(False, notes)
         pending = [entry for entry in entries if entry.text]
+        keeps = self.read(notes, entries, before)
+        for entry in pending:
+            if entry.finds and all(source != entry.sequence for source, _, _ in moves):
+                moves = self.reuse(entry, moves)
         results = self.launch(mode, moves, pending)
         if self.unread:
             self.finish()
             for entry in pending:
                 entry.settle()
-        self.unread = mode, entries, pending, notes, results
+        self.unread = mode, entries, pending, keeps, results
         self.finish(last=bool(notes) or not callable(results))
 
-    def tend(self, after, notes):
+    def read(self, notes, entries, before):
+        keeps = []
+        for kind, *words, store, place in notes:
+            if kind == 1:
+                source = tuple(words)
+                text = self.shelf.get(source, []) if words[0] else before.get(words[1], EMPTY).known()
+                self.store(source, text, (store, place))
+            elif words[0] < len(entries):
+                (keeps if kind == 3 else entries[words[0]].finds).append((words[0], (store, place)))
+        return keeps
+
+    def store(self, source, text, target):
+        if text and target[1] < self.places.get(target[0], 0) and self.carried(source, target, len(text)):
+            self.shelf[target] = list(text)
+
+    def carried(self, source, target, length):
         try:
-            return (self.keep(after, notes) if notes and self.keep else None) or []
+            self.carry(source, target, length)
+            return True
         except Exception:
             traceback.print_exc()
-            return []
+            self.shelf.pop(target, None)
+            return False
+
+    def reuse(self, entry, moves):
+        whole = entry.text.tokens + entry.tokens
+        most = len(whole) - max(1, entry.want - entry.draw)
+        length, spot = max((min(most, agreed(whole, self.shelf.get(spot, []))), spot) for _, spot in entry.finds)
+        if length <= len(entry.text.tokens):
+            return moves
+        entry.reach(whole, length if self.carried(spot, (0, entry.sequence), length) else 0)
+        self.texts[entry.sequence] = entry.text
+        return [move for move in moves if move[1] != entry.sequence]
 
     def launch(self, mode, moves, pending):
         sizes = shares([len(entry.tokens) for entry in pending], self.budget)
         rows = [(e.sequence, e.text.tokens, e.tokens[:n], max(0, n - e.skip)) for e, n in zip(pending, sizes)]
-        if self.keep:
-            rows = [(*row, entry.settings) for row, entry in zip(rows, pending)]
         try:
             results = self.forward(mode, moves, rows) if rows else []
         except Exception:
             traceback.print_exc()
             results = [None] * len(rows)
-        for entry, (_, _, tokens, asked, *_) in zip(pending, rows):
-            entry.feed(tokens, asked)
+        for entry, (_, _, tokens, wanted) in zip(pending, rows):
+            entry.feed(tokens, wanted)
         return results
 
     def look(self):
-        mode, entries, pending, notes, results = self.unread
+        mode, entries, pending, keeps, results = self.unread
         try:
             results = results() if callable(results) else results
         except Exception:
@@ -169,9 +220,12 @@ class Sequences:
         for entry, chosen in zip(pending, results, strict=True):
             entry.take(chosen)
         pending = [entry for entry in pending if entry.tokens]
-        self.unread = (mode, entries, pending, notes, self.launch(mode, [], pending)) if pending else None
+        self.unread = (mode, entries, pending, keeps, self.launch(mode, [], pending)) if pending else None
         if not pending:
-            self.tell([word for entry in entries for word in entry.words()] + self.tend(True, notes))
+            for query, spot in keeps:
+                sequence = entries[query].sequence
+                self.store((0, sequence), self.texts[sequence].known(), spot)
+            self.tell([word for entry in entries for word in entry.words()])
         return True
 
     def finish(self, last=True):
@@ -190,12 +244,12 @@ def main():
         spec = importlib.util.spec_from_file_location("computation", sys.argv[1])
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        forward, modes, *more = module.open(config, limits, budget)
+        forward, modes, *stores = module.open(config, limits, budget)
     except Exception:
         traceback.print_exc()
         return line.reply(1)
-    extras, keep = more or ([], None)
-    sequences = Sequences(forward, limits, budget, keep, lambda words: line.reply(0, words))
+    sequences = Sequences(forward, limits, budget, lambda words: line.reply(0, words), *stores)
+    extras = [limits[0], 0, *(word for store in stores[0] for word in store)] if stores else []
     line.reply(0, [modes, config.get("draw", 16), 1, *extras])
     while True:
         while sequences.unread and not sequences.look() and not line.waiting():

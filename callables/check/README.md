@@ -19,6 +19,7 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 | `wants` | The last few answers only, with draws and in changing modes |
 | `modes` | Every offered mode, alone and in turn |
 | `batches` | Random batches with guesses, forks and changing modes |
+| `stores` | The same texts beside random `save`, `find` and `keep` notes, also for places that do not exist. Skipped if no store is offered. |
 | `illegal` | With `--illegal` only: a token outside the vocabulary or an unlawful `want` fails its entry and nothing else. The interface does not ask for this. |
 | `answered` | No lawful entry fails |
 | `form` | Answers are in range, an entry fails in all its words or none, and nothing else is written |

@@ -42,12 +42,13 @@ struct Supply {
     decltype(&callable_open) open;
     decltype(&callable_step) step;
     decltype(&callable_close) close;
+    decltype(&callable_extras) extras;
     uint32_t sequences, length, vocabulary;
     uint32_t offers[2] = {unwritten, unwritten};
     Check form{"form", 0, 0, {}};
     Check answered{"answered", 0, 0, {}};
 
-    std::vector<Words> call(const std::vector<Entry> &entries, uint32_t mode = 0, bool lawful = true) {
+    std::vector<Words> call(const std::vector<Entry> &entries, uint32_t mode = 0, bool lawful = true, const Words &notes = {}) {
         Words batch;
         size_t total = 0;
         for (auto &e : entries) {
@@ -55,6 +56,11 @@ struct Supply {
                                        e.wanted()});
             batch.insert(batch.end(), e.tokens.begin(), e.tokens.end());
             total += e.wanted();
+        }
+        if (!notes.empty()) {
+            batch.push_back(UINT32_MAX);
+            batch.insert(batch.end(), entries.size(), 0);
+            batch.insert(batch.end(), notes.begin(), notes.end());
         }
         Words sent = batch, next(total + margin, unwritten);
         auto status = step(mode, sent.data(), sent.size(), next.data(), total);
@@ -319,6 +325,54 @@ struct Trial {
         }
     }
 
+    void stores() {
+        auto &check = begin("stores");
+        Words words(1024);
+        auto count = supply.extras ? supply.extras(words.data(), words.size()) : 0;
+        if (count < 5 || !words[3]) return;
+        auto store = words[2], places = std::min(words[3], 6u);
+        for (uint32_t s = 0; s < supply.sequences; ++s) {
+            auto &text = texts[s % texts.size()];
+            supply.call({part(text, s, 0, size(text))});
+        }
+        for (int round = 0; round < 60; ++round) {
+            std::vector<Entry> entries;
+            Words notes;
+            auto spot = [&] { notes.insert(notes.end(), {store, below(places + 1)}); };
+            for (auto n = below(4); n; --n) {
+                notes.push_back(1);
+                if (below(2)) notes.insert(notes.end(), {0, below(supply.sequences)});
+                else spot();
+                spot();
+            }
+            std::vector<uint32_t> who;
+            for (uint32_t s = 0; s < supply.sequences; ++s) {
+                if (below(2)) continue;
+                auto &text = texts[below(static_cast<uint32_t>(texts.size()))];
+                auto end = between(1, size(text));
+                auto entry = part(text, s, 0, end);
+                entry.want = between(1, end);
+                auto query = static_cast<uint32_t>(entries.size());
+                for (auto n = below(4); n; --n) {
+                    notes.insert(notes.end(), {2, query});
+                    spot();
+                }
+                if (below(2)) {
+                    notes.insert(notes.end(), {3, query});
+                    spot();
+                }
+                who.push_back(static_cast<uint32_t>(&text - texts.data()));
+                entries.push_back(entry);
+            }
+            if (!below(4)) notes.push_back(4);
+            if (!below(8)) notes.insert(notes.end(), {9, 9, 9});
+            if (entries.empty() || notes.empty()) continue;
+            auto got = supply.call(entries, below(supply.offers[0]), true, notes);
+            for (size_t n = 0; n < got.size(); ++n)
+                same(check, texts[who[n]], entries[n].appended() - entries[n].want, got[n], "beside notes for a store");
+        }
+    }
+
     void illegal() {
         auto &check = begin("illegal");
         auto &a = texts[0], &b = texts[1];
@@ -368,7 +422,8 @@ int main(int count, char **words) {
     auto find = [&](const char *name) { return dlsym(library, name); };
     Supply supply{reinterpret_cast<decltype(&callable_open)>(find("callable_open")),
                   reinterpret_cast<decltype(&callable_step)>(find("callable_step")),
-                  reinterpret_cast<decltype(&callable_close)>(find("callable_close")), limits[0], limits[1], limits[2]};
+                  reinterpret_cast<decltype(&callable_close)>(find("callable_close")),
+                  reinterpret_cast<decltype(&callable_extras)>(find("callable_extras")), limits[0], limits[1], limits[2]};
     if (!supply.open || !supply.step || !supply.close) {
         fprintf(stderr, "the library lacks one of the three functions\n");
         return 2;
@@ -393,6 +448,7 @@ int main(int count, char **words) {
         trial.wants();
         trial.modes();
         trial.batches();
+        trial.stores();
         if (illegal) trial.illegal();
         close.expect(!supply.close(), "it reported a failure");
         close.expect(waitpid(-1, nullptr, WNOHANG) < 0, "it left a child process");

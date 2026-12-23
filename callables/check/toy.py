@@ -3,20 +3,17 @@ import os
 
 
 def open(config, limits, budget):
-    held, last, late, fail, seen = {}, {}, config.get("late", 0), config.get("fail"), []
-
-    def answer(history):
-        return hash(tuple(history)) % limits[2]
+    state, shelf, last, late, fail, seen = {}, {}, {}, config.get("late", 0), config.get("fail"), []
 
     def run(moves, rows):
-        held.update([(target, held[source][:keep]) for source, target, keep in moves])
+        state.update([(target, state[source][:keep]) for source, target, keep in moves])
         results = []
-        for name, history, new, want in rows:
-            if history != held.get(name, [])[: len(history)]:
-                os._exit(1)
-            text = history + ([last[name]] if new == [-1] else new)
-            chosen = [answer(text[: end + 1]) for end in range(len(text) - want, len(text))]
-            held[name], last[name] = text, chosen[0 if config.get("stale") else -1] if want else None
+        for name, past, new, want in rows:
+            if past != state.get(name, [])[: len(past)]:
+                raise ValueError("the history is not what the sequence holds")
+            text = state[name] = past + ([last[name]] if new == [-1] else new)
+            chosen = [hash(tuple(text[: end + 1])) % limits[2] for end in range(len(text) - want, len(text))]
+            last[name] = chosen[0 if config.get("stale") else -1] if want else None
             results.append(None if fail and any(token % fail == 0 for token in chosen) else chosen)
         return results
 
@@ -27,5 +24,10 @@ def open(config, limits, budget):
         work, waits = [(name, list(history), new, want) for name, history, new, want in rows], [None] * late
         return (lambda: waits.pop() if waits else run(moves, work)) if late else run(moves, work)
 
+    def carry(source, target, length):
+        text = (shelf[source] if source[0] else state[source[1]])[:length]
+        text = text[: len(text) - config.get("lost", 0)]
+        shelf.update({target: text}) if target[0] else state.update({target[1]: text})
+
     atexit.register(lambda: print(len(seen), "open tokens", flush=True))
-    return forward, 1
+    return forward, 1, [(1, config.get("places", 0), 0)], carry

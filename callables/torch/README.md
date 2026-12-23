@@ -9,6 +9,7 @@
 | `dtype` | Such as `float32` or `bfloat16` |
 | `device` | Such as `cpu`, `cuda:0` or `auto` |
 | `threads` | CPU threads, optional |
+| `places` | How many texts to keep in host memory beside the sequences, 0 by default. Each takes as much as its tokens need: for Qwen3-0.6B in `float32`, about 230 KB a token. |
 | `cache` | `false` recomputes the whole history on every call, for models that the cache cannot serve |
 
 The vocabulary limit must equal the width of the model's logits. For Qwen3-0.6B that is 151936, which is more than its tokenizer has.
@@ -24,6 +25,8 @@ The cache refuses models with a sliding window or a mixture of attention kinds, 
 The language-model head runs only at the positions whose answers are wanted, through the `logits_to_keep` mask of `transformers` 5.22. A model or version that does not honour the mask fails to open.
 
 A row fails if the greatest logit at a wanted position is not finite, and its stored state is cleared.
+
+With `places`, the callable offers one store, named 1, that ends with the process. The state of a text is copied to host memory and back, and the engine decides which texts are worth it. With `cache` false there is no store.
 
 ## Floating point
 

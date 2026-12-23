@@ -1,0 +1,124 @@
+from Rattle.conversing.specs.Hearing use Heard, framed, hear, sized, told_by
+from Rattle.conversing.specs.Hearing.Heard use tells, waits, wants
+from Rattle.conversing.types use Menu, hearing-Meant as Meant, hearing-Wanted as Wanted
+from Rattle.chat.specs.Prompted use prompt-valid
+from Rattle.chat.specs.Template use Prompt
+from Rattle.core.specs.Lemmas.Text.Str use test_in
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.http.specs.Frame use Framed, Partial, Refused
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Framing use framed as framed_so, refused as refused_so
+from Rattle.http.specs.Open use not_open, pending, refused_shut, still_open
+from Rattle.http.specs.Waiting use Waits
+from Rattle.json.types use Request as Input
+from Rattle.law.specs.Chat use Request
+from Rattle.ordinary.specs.Read use got, malformed, missing, unread
+from Rattle.ordinary.types use plain-Book as Book, read-Reading as Reading
+from Rattle.ordinary.types.read-Reading use Waits as Still, Tells, Passes
+from Rattle.strings.specs.Decode use Bytes, IsUtf8
+from Rattle.talk.specs.Dialect use WellFormed, vocabulary
+from Rattle.talk.specs.Profile use request
+from Rattle.talk.specs.Speech use typed
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Rattle.tokens.specs.Range use Valid
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb, ltb
+from native.List use length, lengths
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, subst, ◌∙◌
+from text.TextBytes use bytes
+
+abbrev pub wire_of : Reading → Bytes
+wire_of Still = []
+wire_of (Tells wire) = wire
+wire_of (Passes _) = []
+
+abbrev pub asked : Wanted → Request
+asked w = record { prompt = w.text; budget = w.budget; stream = w.stream; stop = w.stop; choice = [] }
+
+abbrev pub Judges : Heard → Result Wanted Bytes → Type 0
+Judges h (Ok w) = h ≡ wants w.settings (asked w)
+Judges h (Err wire) = h ≡ tells wire
+
+abbrev pub Page : Book → Bytes → Meant → Type 0
+Page book raw (Meant.Waits need) = (told_by (got book raw) ≡ waits) × (need ≡ length raw + 1)
+Page book raw (Meant.Tells wire) = told_by (got book raw) ≡ tells wire
+Page book raw (Meant.Wants _) = ⊥
+
+abbrev pub gets : Bytes → Bool
+gets raw = starts_with eqb raw (bytes "GET ")
+
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) (client : ℕ) where
+  abbrev pub Stays : Bytes → ℕ → Type 0
+  Stays raw need = (more : Bytes) → length (raw ++ more) < need → hear dialect book menu client (raw ++ more) ≡ waits
+
+  abbrev pub Means : Bytes → Meant → Type 0
+  Means raw (Meant.Waits need) = (hear dialect book menu client raw ≡ waits) × Stays raw need
+  Means raw (Meant.Tells wire) = hear dialect book menu client raw ≡ tells wire
+  Means raw (Meant.Wants w) = hear dialect book menu client raw ≡ wants w.settings (asked w)
+
+  pub at_get : (raw : Bytes) → gets raw ≡ true → hear dialect book menu client raw ≡ told_by (got book raw)
+  at_get raw on = go (gets raw) on
+    where
+      go : (a : Bool) → a ≡ true → cond a (told_by (got book raw)) (cond (pending book.request raw) waits (framed dialect book menu client raw (frame book.request raw))) ≡ told_by (got book raw)
+      go true _ = refl
+      go false wrong = absurd (true≢false (sym wrong))
+
+  pub at_post : (raw : Bytes) → gets raw ≡ false → (b : Bool) → pending book.request raw ≡ b →
+      hear dialect book menu client raw ≡ cond b waits (framed dialect book menu client raw (frame book.request raw))
+  at_post raw off b shut = go (gets raw) off ∙ ap (λ b. cond b waits (framed dialect book menu client raw (frame book.request raw))) shut
+    where
+      go : (a : Bool) → a ≡ false → cond a (told_by (got book raw)) (cond (pending book.request raw) waits (framed dialect book menu client raw (frame book.request raw))) ≡
+          cond (pending book.request raw) waits (framed dialect book menu client raw (frame book.request raw))
+      go false _ = refl
+      go true wrong = absurd (true≢false wrong)
+
+  pub at_body : (raw body : Bytes) → gets raw ≡ false → Framed book.request raw body → hear dialect book menu client raw ≡ framed dialect book menu client raw (some body)
+  at_body raw body off ok = at_post raw off false (not_open book.request raw body ok) ∙ ap (framed dialect book menu client raw) (framed_so book.request raw body ok)
+
+  pub at_bad : (raw : Bytes) → gets raw ≡ false → Refused book.request raw → hear dialect book menu client raw ≡ tells (wire_of (unread raw))
+  at_bad raw off bad = at_post raw off false (refused_shut book.request raw bad) ∙ ap (framed dialect book menu client raw) (refused_so book.request raw bad) ∙ go (starts_with eqb raw (bytes "POST /v1/chat/completions HTTP/1.1\r\n"))
+    where
+      go : (b : Bool) → told_by (cond b malformed missing) ≡ tells (wire_of (cond b malformed missing))
+      go true = refl
+      go false = refl
+
+  pub only_itself : (raw : Bytes) → hear dialect book menu client raw ≡ waits → Stays raw (length raw + 1)
+  only_itself raw is more short = subst (λ l. hear dialect book menu client l ≡ waits) (sym (ap (raw ++◌) (empty more (grind only (lengths, short))) ∙ append-nil raw)) is
+    where
+      empty : (more : Bytes) → length more < 1 → more ≡ []
+      empty [] _ = refl
+      empty (_ ∷ _) wrong = absurd (omega only wrong)
+
+  same_start : (raw more : Bytes) → 4 ≤ length raw → gets raw ≡ false → gets (raw ++ more) ≡ false
+  same_start (a ∷ (b ∷ (c ∷ (d ∷ raw)))) more _ off = off
+  same_start [] more few _ = absurd (omega only few)
+  same_start (_ ∷ []) more few _ = absurd (omega only few)
+  same_start (_ ∷ (_ ∷ [])) more few _ = absurd (omega only few)
+  same_start (_ ∷ (_ ∷ (_ ∷ []))) more few _ = absurd (omega only few)
+
+  pub waits_so : (raw : Bytes) → gets raw ≡ false → Partial book.request raw → hear dialect book menu client raw ≡ waits
+  waits_so raw off part = at_post raw off true (still_open book.request raw part)
+
+  pub stays_so : (raw : Bytes) (need : ℕ) → gets raw ≡ false → 4 ≤ length raw → Waits book.request raw need → Stays raw need
+  stays_so raw need off enough part more short = at_post (raw ++ more) (same_start raw more enough off) true (still_open book.request (raw ++ more) (part more short))
+
+  pub paged : (raw : Bytes) → gets raw ≡ true → (m : Meant) → Page book raw m → Means raw m
+  paged raw on (Meant.Waits need) (still, size) = let w = at_get raw on ∙ still in (w, subst (Stays raw) (sym size) (only_itself raw w))
+  paged raw on (Meant.Tells wire) told = at_get raw on ∙ told
+  paged raw on (Meant.Wants _) wrong = absurd wrong
+
+typed_true : (size : ℕ) (xs : Bytes) → Valid size xs → typed size xs ≡ true
+typed_true _ [] _ = refl
+typed_true size (x ∷ xs) (small, more) = let e : ltb x size ≡ true = grind only small in rw (e, typed_true size xs more) refl
+
+mod _ (dialect : Dialect) (valid : WellFormed dialect) (r : Input) (ids : Bytes) (asks : Prompt dialect.template dialect.tables.table r.messages (some ids)) (some_ids : 0 < length ids) (word : IsUtf8 r.stop) (budget : ℕ) where
+  pub fits_so : 0 < budget → length ids + budget ≤ dialect.context → (settings : Bytes) → sized dialect settings r ids budget ≡ wants settings (request (record r { budget = budget }) ids)
+  fits_so some_budget fits settings =
+      let one : leb 1 budget ≡ true = grind only some_budget in
+      let two : leb (length ids + budget) dialect.context ≡ true = grind only fits in
+      let three : ltb 0 (length ids) ≡ true = grind only some_ids in
+      rw (one, two, three, typed_true (vocabulary dialect) ids (prompt-valid dialect.tables.table dialect.template valid.1 valid.0.2.symbols valid.0.2.merges asks), test_in word) refl

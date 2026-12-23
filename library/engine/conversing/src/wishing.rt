@@ -1,0 +1,201 @@
+use crate::{Form, Menu, Setting};
+use ordinary::{Piece, nothing, quotes};
+use reply::push_u64;
+
+#[derive(Drop)]
+pub enum Wishes {
+    Granted(Vec<u32>),
+    Denied(Vec<u8>),
+    Unlisted,
+}
+
+#[total]
+pub fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn widened(text: &[u8]) -> Vec<u32>
+    ensures { result ≡ text.now }
+    ensures small { specs.typed 256 text.now ≡ true }
+{
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        out.push(rest[0] as u32);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn figure(b: u8) -> bool
+    ensures { result ≡ specs.figure b }
+{
+    (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46 || b == 69 || b == 101
+}
+
+#[total]
+fn numeric(v: &[u8]) -> bool
+    ensures { result ≡ specs.numeric v.now }
+{
+    let mut rest = v;
+    while !rest.is_empty() {
+        if !figure(rest[0]) { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn listed(v: &[u8], names: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.any v.now names.now }
+{
+    let mut rest = names;
+    while !rest.is_empty() {
+        if v == rest[0].as_slice() { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn formed(form: &Form, v: &[u8]) -> bool
+    ensures { result ≡ specs.formed form.now v.now }
+{
+    match form {
+        Form::Number => numeric(v) && v.len() >= 1,
+        Form::Text => quotes(v),
+        Form::Anything => v.len() >= 1,
+        Form::Named(names) => listed(v, names),
+    }
+}
+
+#[total]
+fn unmatched(form: &Form, name: &[u8]) -> Wishes
+    ensures { result ≡ specs.unmatched form.now name.now }
+{
+    match form {
+        Form::Named(_) => if name == b"\"model\"" { Wishes::Unlisted } else { Wishes::Denied(copied(name)) },
+        _ => Wishes::Denied(copied(name)),
+    }
+}
+
+#[total]
+fn next<'a>(name: &[u8], all: &'a [Piece]) -> Option<(&'a [u8], &'a [Piece])>
+    ensures { elim result [ | Some r ↦ specs.given name.now all.now ≡ r.0.now ∷ specs.given name.now r.1.now | None ↦ specs.given name.now all.now ≡ [] ] }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return Some((&rest[0].value, &rest[1..])); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn declares(settings: &[Setting], name: &[u8]) -> bool
+    ensures { result ≡ specs.declares settings.now name.now }
+{
+    let mut rest = settings;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+pub fn others(settings: &[Setting], all: Vec<Piece>) -> Vec<Piece>
+    ensures { result ≡ specs.others settings.now all }
+{
+    let mut out = Vec::new();
+    for piece in all {
+        if !declares(settings, &piece.name) { out.push(piece); }
+    }
+    out
+}
+
+#[total]
+fn put(longest: u32, place: u32, name: &[u8], mut out: Vec<u32>, mut value: Vec<u32>) -> Wishes
+    ensures { result ≡ specs.put longest place name.now out value }
+{
+    let left = (longest as usize).saturating_sub(out.len());
+    if left < 2 || value.len() > left - 2 { return Wishes::Denied(copied(name)); }
+    out.push(place);
+    out.push(value.len() as u32);
+    out.append(&mut value);
+    Wishes::Granted(out)
+}
+
+#[total]
+fn unsaid(menu: &Menu, id: u64, place: u32, name: &[u8], out: Vec<u32>) -> Wishes
+    ensures { result ≡ specs.unsaid menu.now id place name.now out }
+{
+    if name != b"\"seed\"" { return Wishes::Granted(out); }
+    let seed = (menu.seed as u64 + id % 4294967296) % 4294967296;
+    let mut digits = Vec::new();
+    push_u64(&mut digits, seed);
+    put(menu.longest, place, name, out, widened(&digits))
+}
+
+#[total]
+fn wish(menu: &Menu, id: u64, place: u32, setting: &Setting, all: &[Piece], out: Vec<u32>) -> Wishes
+    ensures { result ≡ specs.wish menu.now id place setting.now out (specs.given setting.now.name all.now) }
+{
+    let name = setting.name.as_slice();
+    match next(name, all) {
+        None => unsaid(menu, id, place, name, out),
+        Some((value, rest)) => {
+            if next(name, rest).is_some() { return Wishes::Denied(copied(name)); }
+            if value == b"null" { return unsaid(menu, id, place, name, out); }
+            let words = widened(value);
+            if !formed(&setting.form, value) { return unmatched(&setting.form, name); }
+            put(menu.longest, place, name, out, words)
+        }
+    }
+}
+
+#[total]
+pub fn wishes(menu: &Menu, id: u64, all: &[Piece]) -> Wishes
+    requires { length menu.now.settings ≤ 4294967296 }
+    ensures { result ≡ specs.wishes menu.now id 0 menu.now.settings all.now [] }
+{
+    let mut out = Vec::new();
+    let mut place = 0u64;
+    let mut rest = menu.settings.as_slice();
+    while !rest.is_empty() {
+        match wish(menu, id, place as u32, &rest[0], all, out) {
+            Wishes::Granted(more) => out = more,
+            Wishes::Denied(name) => return Wishes::Denied(name),
+            Wishes::Unlisted => return Wishes::Unlisted,
+        }
+        place += 1;
+        rest = &rest[1..];
+    }
+    Wishes::Granted(out)
+}
+
+#[total]
+fn sampler(name: &[u8]) -> bool
+    ensures { result ≡ specs.any name.now specs.samplers }
+{
+    name == b"\"top_p\"" || name == b"\"top_k\"" || name == b"\"min_p\"" || name == b"\"seed\""
+}
+
+#[total]
+pub fn ignored(settings: &[Setting], all: &[Piece]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.ignored settings.now all.now }
+{
+    if !declares(settings, b"\"temperature\"") { return None; }
+    let mut rest = all;
+    while !rest.is_empty() {
+        if sampler(&rest[0].name) && !nothing(&rest[0].value) { return Some(copied(&rest[0].name)); }
+        rest = &rest[1..];
+    }
+    None
+}
