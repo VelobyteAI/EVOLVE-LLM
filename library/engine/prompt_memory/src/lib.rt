@@ -1,0 +1,239 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use chat::{Template, Turn, prompt};
+use json::{Message, Role};
+use tokens::Tables;
+
+#[derive(Drop)]
+pub struct Piece {
+    messages: Vec<Message>,
+    ids: Vec<u32>,
+}
+
+#[derive(Drop)]
+pub struct Memory {
+    loose: Template,
+    kept: Vec<Piece>,
+    room: usize,
+}
+
+#[total]
+fn copied(ids: &[u32]) -> Vec<u32>
+    ensures { result ≡ ids.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_copies(ids);
+    out
+}
+
+#[total]
+fn loosen_turn(turn: &Turn) -> Turn
+    ensures { result ≡ specs.loosen_turn turn.now }
+{
+    Turn {
+        before: copied(&turn.before),
+        lead: turn.lead.to_vec(),
+        after: copied(&turn.after),
+        first: true,
+        system: true,
+        user: true,
+        assistant: true,
+    }
+}
+
+#[total]
+fn loosen(form: &Template) -> Template
+    ensures { result ≡ specs.loosen form.now }
+{
+    let mut closing: Vec<u32> = Vec::new();
+    closing.push(0);
+    Template {
+        opening: Vec::new(),
+        system: loosen_turn(&form.system),
+        user: loosen_turn(&form.user),
+        assistant: loosen_turn(&form.assistant),
+        closing,
+        end: form.end.to_vec(),
+        stripped: form.stripped.to_vec(),
+        conceal: 0,
+        reveal: 0,
+        concealed: false,
+        hidden: Vec::new(),
+        stops: Vec::new(),
+    }
+}
+
+#[total]
+fn turn<'a>(form: &'a Template, role: &Role) -> &'a Turn
+    ensures { result.now ≡ specs.turn form.now role.now }
+{
+    match role {
+        Role::System => &form.system,
+        Role::User => &form.user,
+        Role::Assistant => &form.assistant,
+    }
+}
+
+#[total]
+fn precedes(turn: &Turn, next: &Role) -> bool
+    ensures { result ≡ specs.precedes turn.now next.now }
+{
+    match next {
+        Role::System => turn.system,
+        Role::User => turn.user,
+        Role::Assistant => turn.assistant,
+    }
+}
+
+#[total]
+fn conversation(form: &Template, messages: &[Message]) -> bool
+    ensures { result ≡ specs.conversation form.now messages.now }
+{
+    if messages.is_empty() { return false; }
+    if !turn(form, &messages[0].role).first { return false; }
+    let mut rest = messages;
+    while rest.len() > 1 {
+        if !precedes(turn(form, &rest[0].role), &rest[1].role) { return false; }
+        rest = &rest[1..];
+    }
+    matches!(rest[0].role, Role::User)
+}
+
+#[total]
+fn place(role: &Role) -> u8
+    ensures { result ≡ specs.place role.now }
+{
+    match role {
+        Role::System => 0,
+        Role::User => 1,
+        Role::Assistant => 2,
+    }
+}
+
+#[total]
+fn same(a: &Message, b: &Message) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    if place(&a.role) != place(&b.role) { return false; }
+    a.content.as_bytes() == b.content.as_bytes()
+}
+
+#[total]
+fn begins(head: &[Message], all: &[Message]) -> bool
+    ensures { result ≡ true → specs.Begins head.now all.now }
+{
+    let mut left = head;
+    let mut rest = all;
+    while !left.is_empty() {
+        if rest.is_empty() { return false; }
+        if !same(&left[0], &rest[0]) { return false; }
+        left = &left[1..];
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn longest(kept: &[Piece], rest: &[Message]) -> Option<usize>
+    ensures { specs.Fitting kept.now rest.now result }
+{
+    let mut best = None;
+    let mut most = 0;
+    let mut i = 0;
+    while i < kept.len() {
+        let size = kept[i].messages.len();
+        if size > most && begins(&kept[i].messages, rest) {
+            best = Some(i);
+            most = size;
+        }
+        i += 1;
+    }
+    best
+}
+
+#[total]
+fn copies(messages: &[Message]) -> Vec<Message>
+    ensures { result ≡ messages.now }
+{
+    let mut out = Vec::new();
+    let mut rest = messages;
+    while !rest.is_empty() {
+        let role = match rest[0].role {
+            Role::System => Role::System,
+            Role::User => Role::User,
+            Role::Assistant => Role::Assistant,
+        };
+        out.push(Message { role, content: rest[0].content.clone() });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn tokenized(t: &Tables, loose: &Template, messages: &[Message]) -> Option<Vec<u32>>
+    requires { (loose.now.opening ≡ []) × (loose.now.closing ≡ [ 0 ]) × (specs.conversation loose.now messages.now ≡ true) }
+    ensures { elim result [ Some ids ↦ specs.Utterances loose.now t.now.table messages.now ids | None ↦ specs.Silent loose.now t.now.table messages.now ] }
+{
+    let mut ids = prompt(t, loose, messages)?;
+    ids.truncate(ids.len() - 1);
+    Some(ids)
+}
+
+#[total]
+fn arrange(form: &Template, turns: &[u32]) -> Vec<u32>
+    ensures { result ≡ specs.arrange form.now turns.now }
+{
+    let mut ids = Vec::new();
+    ids.extend_from_copies(&form.opening);
+    ids.extend_from_copies(turns);
+    ids.extend_from_copies(&form.closing);
+    ids
+}
+
+#[total]
+fn keep(kept: &mut Vec<Piece>, room: usize, messages: &[Message], ids: &[u32])
+    ensures {
+        (form : specs.Template) → (table : specs.Table) → specs.All_true form table kept.old →
+            specs.Utterances form table messages.now ids.now → specs.All_true form table kept.new
+    }
+{
+    if room == 0 { return; }
+    if kept.len() >= room { kept.remove(0); }
+    kept.push(Piece { messages: copies(messages), ids: copied(ids) });
+}
+
+impl Memory {
+    #[total]
+    pub fn new(form: &Template, room: usize) -> Self
+        ensures { (table : specs.Table) → specs.Remembers form.now table result }
+    {
+        Memory { loose: loosen(form), kept: Vec::new(), room }
+    }
+
+    #[total]
+    pub fn prompt(&mut self, t: &Tables, form: &Template, messages: &[Message]) -> Option<Vec<u32>>
+        requires { (0 < length form.now.closing) × specs.Remembers form.now t.now.table self.old }
+        ensures { specs.Prompt form.now t.now.table messages.now result }
+        ensures positive { elim result [ Some ids ↦ 0 < length ids | None ↦ ⊤ ] }
+        ensures sound { specs.Remembers form.now t.now.table self.new }
+    {
+        if !conversation(form, messages) { return None; }
+        let mut turns = Vec::new();
+        let mut rest = messages;
+        while let Some(i) = longest(&self.kept, rest) {
+            if i >= self.kept.len() { break; }
+            let piece = self.kept.remove(i);
+            let size = piece.messages.len();
+            turns.extend_from_copies(&piece.ids);
+            self.kept.push(piece);
+            rest = &rest[size..];
+        }
+        if !rest.is_empty() {
+            let ids = tokenized(t, &self.loose, rest)?;
+            keep(&mut self.kept, self.room, rest, &ids);
+            turns.extend_from_copies(&ids);
+        }
+        Some(arrange(form, &turns))
+    }
+}
