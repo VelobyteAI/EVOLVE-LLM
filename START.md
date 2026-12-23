@@ -70,7 +70,7 @@ PY
 
 Ordinary OpenAI programs work: `messages` with text, `stream`, `stop` with one string, and `max_tokens` or `max_completion_tokens` up to `max_tokens` of the configuration. The prompt and the reply together have to fit `context`. `GET /v1/models` and `GET /health` answer. [The full list](framework/first/README.md#an-engine-for-ordinary-clients) says what is ignored and what is refused by name, `tools` for example.
 
-With the engine built in step 2, every reply is the model's most likely one. A `temperature` above 0 is refused, unless the configuration has `"always_greedy": true` before you build. Then such requests are answered as at temperature 0. Many programs send a temperature by themselves.
+With the engine built in step 2, every reply is the model's most likely one. A `temperature` above 0 is refused, unless the configuration has `"always_greedy": true`. Then such requests are answered as at temperature 0. Many programs send a temperature by themselves.
 
 An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils) passes the temperature on to a callable that offers one, as [vLLM's](callables/vllm/README.md) does. `always_greedy` contradicts that, so with both the worker does not start and says why. To have greedy replies from such a callable, put `"menu": false` into its `config`.
 
@@ -78,9 +78,10 @@ An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind
 
 | Setting | Needs |
 | --- | --- |
-| `port`, and everything under `callable` | No proof. Make the files that carry them again, as below. |
+| `address`, `port`, `patience`, `request`, `always_greedy` | A restart |
+| Everything under `callable` | No proof. Make the files that carry it again, as below. |
 | A newer version of this repository | Everything from step 2 again. The worker, the callables and `callable.conf` have to come from one version. |
-| `capacity`, `context`, `max_tokens`, `default_tokens` | The last line of step 2 again, into an empty directory. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. |
+| `capacity`, `context`, `max_tokens`, `default_tokens` | A restart. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. |
 | Another model | A profile in [`models`](models) |
 | Another engine | A name from [`framework/first/selections`](framework/first/selections), where a page says what each is for and how to compare it with this one |
 
