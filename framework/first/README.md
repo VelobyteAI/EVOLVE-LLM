@@ -15,6 +15,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`guessing-log`](guessing-log) | Another selection for `welcoming`: it guesses the next tokens from the text itself and has the callable check four at a time. Good where replies repeat what was said, such as edits to code. Slower than the default for new text on a GPU, where a callable can draw many tokens in one call. |
 | [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the worker for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
+| [`admits`](admits) | For each problem, the check that the callables are what it assumes. Another problem needs one of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
 | [`profile`](profile) | The facts of the model and the run. Generated, and the only crate that differs between models. |
 
@@ -52,8 +53,15 @@ A prompt that is too long for the model still gets the bare error of today's fro
 | 4 | `callable.conf` can't be read |
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
-| 7 | The first callable has fewer sequences than `capacity`, or `capacity` is above 65536 |
+| 7 | The first callable is untrusted or has fewer sequences than `capacity`, or `capacity` is above 65536 |
 | 8 | The first callable was lost while serving. Start the worker again. |
+| 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
+
+## More than one callable
+
+`callable` in the run configuration may be a list. The first is the one the engine relies on. Each may have `"trusted": false`: an engine may use its answers only as guesses that a trusted callable checks. Without that line a callable is trusted, which means that you vouch that it computes the same model.
+
+An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` assumes one trusted callable and any number of others. If another callable than the first is lost, the worker goes on.
 
 ## Build and run
 
