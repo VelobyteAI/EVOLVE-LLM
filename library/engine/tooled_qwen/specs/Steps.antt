@@ -1,0 +1,98 @@
+from Prim.Native.Nat use ℕ, suc
+from Rattle.rendering.specs.Pieces use Piece
+from Rattle.rendering.specs.Pieces.Piece use fixed, given, said
+from Rattle.rendering.specs.Qwen use Marks, all_named, answer, begins, calls, empty, ends, is, reasoning, thinking
+from Rattle.rendering.specs.Shape use Call, Message, Speaker
+from Rattle.rendering.specs.Shape.Speaker use assistant, developer, system, tool, user
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tooled_qwen.types use Marks as Ids
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from text.TextBytes use bytes
+
+abbrev pub marks : Ids → Marks
+marks m = record { start = m.start; stop = m.stop; call = m.call; called = m.called; reply = m.reply; replied = m.replied; think = m.think; thought = m.thought }
+
+abbrev pub is_user : Message → Bool
+is_user m = is (some m.speaker) user
+
+abbrev pub is_tool : Message → Bool
+is_tool m = is (some m.speaker) tool
+
+abbrev pub is_system : Message → Bool
+is_system m = is (some m.speaker) system
+
+abbrev pub is_developer : Message → Bool
+is_developer m = is (some m.speaker) developer
+
+abbrev pub fine : Message → Bool
+fine m = not (is_developer m) && all_named m.calls
+
+abbrev pub allowed : Bool → List Message → Bool
+allowed owed [] = owed
+allowed _ (m ∷ rest) = cond (fine m) (allowed (is_user m || is_tool m) rest) false
+
+abbrev pub questions : List Message → ℕ
+questions [] = 0
+questions (m ∷ rest) = cond (is_user m) (suc (questions rest)) (questions rest)
+
+abbrev pub next_tool : List Message → Bool
+next_tool [] = false
+next_tool (m ∷ _) = is_tool m
+
+abbrev pub texts : List Bytes → List Piece
+texts [] = []
+texts (one ∷ rest) = fixed [ 10 ] ∷ said one ∷ texts rest
+
+mod _ (marks : Marks) where
+  abbrev pub plain : Bytes → Bytes → List Piece
+  plain who text = begins marks who ++ (said text ∷ ends marks)
+
+  abbrev pub asking : List Piece
+  asking = fixed (bytes "\n</tools>\n\nFor each function call, return a json object with function name and arguments within ") ∷ given [ marks.call ] ∷ given [ marks.called ] ∷
+      fixed (bytes " XML tags:\n") ∷ given [ marks.call ] ∷ fixed (bytes "\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n") ∷ given [ marks.called ] ∷ ends marks
+
+  abbrev pub opening : List Message → List Piece
+  opening [] = []
+  opening (m ∷ _) = cond (is_system m) (said m.text ∷ [ fixed (bytes "\n\n") ]) []
+
+  abbrev pub bare : List Message → List Piece
+  bare [] = []
+  bare (m ∷ _) = cond (is_system m) (plain (bytes "system\n") m.text) []
+
+  abbrev pub head : List Bytes → List Message → List Piece
+  head [] ms = bare ms
+  head (one ∷ rest) ms = begins marks (bytes "system\n") ++ (opening ms ++
+      ((fixed (bytes "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>") ∷ texts (one ∷ rest)) ++ asking))
+
+  abbrev pub one_call : Call → List Piece
+  one_call c = given [ marks.call ] ∷ fixed (bytes "\n{\"name\": \"") ∷ said c.name ∷ fixed (bytes "\", \"arguments\": ") ∷ said c.arguments ∷ fixed (bytes "}\n") ∷ [ given [ marks.called ] ]
+
+  abbrev pub reply : Bool → Bool → Message → List Piece
+  reply fresh last m = begins marks (bytes "assistant\n") ++
+      (cond (fresh && (last || not (empty (reasoning m)))) (thinking marks (reasoning m) (answer m)) [ said (answer m) ] ++
+        (calls marks (not (empty (answer m))) m.calls ++ ends marks))
+
+  abbrev pub result : Bool → Bool → Bytes → List Piece
+  result follows goes_on text = cond follows [] (begins marks (bytes "user")) ++
+      (fixed [ 10 ] ∷ given [ marks.reply ] ∷ fixed [ 10 ] ∷ said text ∷ fixed [ 10 ] ∷ given [ marks.replied ] ∷ cond goes_on [] (ends marks))
+
+  abbrev pub spoken : Speaker → Bool → Bool → Bool → Message → List Message → List Piece
+  spoken system first _ _ m _ = cond first [] (plain (bytes "system\n") m.text)
+  spoken developer _ _ _ _ _ = []
+  spoken user _ _ _ m _ = plain (bytes "user\n") m.text
+  spoken assistant _ _ fresh m later = reply fresh (empty later) m
+  spoken tool _ follows _ m later = result follows (next_tool later) m.text
+
+  abbrev pub turn : Bool → Bool → Bool → Message → List Message → List Piece
+  turn first follows fresh m later = spoken m.speaker first follows fresh m later
+
+  abbrev pub turns : Bool → Bool → Bool → List Message → List Piece
+  turns _ _ _ [] = []
+  turns first follows asked (m ∷ later) =
+      turn first follows (asked && eqb (questions later) 0) m later ++ turns false (is_tool m) (is_user m || asked) later
+
+  abbrev pub parts : List ℕ → List Bytes → List Message → List Piece
+  parts closing tools ms = (head tools ms ++ turns true false false ms) ++ [ given closing ]
