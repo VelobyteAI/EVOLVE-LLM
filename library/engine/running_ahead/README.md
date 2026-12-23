@@ -55,6 +55,8 @@ A call can only take so many words, so with long prompts not every reply that is
 3. The replies that go ahead. They are in the call that is out, so leaving them out costs them less.
 4. New questions.
 
+Whoever had a turn stands behind everybody who was left out, also a question that is read in pieces and got only the next piece.
+
 Nobody has to remember who was left out: the order of the waiting questions tells it. The rules for pieces work through the same order, but what a rule makes of it is its own matter. [`shared_budget`](../shared_budget), for example, serves whoever lacks a single token first.
 
 ## One group or two
