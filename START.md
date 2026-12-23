@@ -46,6 +46,8 @@ It prints `ready` and its address. The first start can take several minutes, bec
 
 To restart without refusing anybody, start the new server as soon as the old one is told to stop. It can take the same port while the old one finishes. Clients who connect then wait until its model is loaded. Both models have to fit on the card meanwhile. Where they do not, start the new one after the old one has ended, and clients are refused in between.
 
+The server listens on this machine only and sets no time limit for its clients. A client who sends half a request can keep it from stopping, and 512 of them keep everybody else out. If others than yourself are to reach it, put a proxy in front that passes on whole requests only and limits how long a client may take.
+
 ## 4. Ask
 
 In another shell, with the same `WORK`:
