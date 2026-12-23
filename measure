@@ -11,38 +11,69 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlsplit
 
 NAMES = ("steps", "entries", "tokens", "drawn", "answers", "borrowed", "failures", "nanoseconds")
 
 
-def ask(port, model, began, request):
+def ask(place, body, began, request):
     time.sleep(max(0, began + request["at"] - time.monotonic()))
-    sent = time.monotonic()
-    link = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
-    body = {"model": model, "messages": [{"role": "user", "content": request["content"]}],
-            "max_tokens": request["max_tokens"], "stream": True}
-    link.request("POST", "/v1/chat/completions", json.dumps(body))
-    reply = link.getresponse()
-    text, first, prev, gap = "", None, None, 0.0
-    for line in reply:
-        if line.startswith(b"data: {"):
-            part = json.loads(line[6:])["choices"][0]["delta"].get("content", "")
-            if part:
-                now = time.monotonic()
-                if first is None:
-                    first = now - sent
-                else:
-                    gap = max(gap, now - prev)
-                prev = now
-            text += part
-    return reply.status, text, first, time.monotonic() - sent, gap
+    sent, status, text, first, prev, gap = time.monotonic(), 0, "", None, None, 0.0
+    try:
+        link = http.client.HTTPConnection(place, timeout=600)
+        messages = [{"role": "user", "content": request["content"]}]
+        link.request("POST", "/v1/chat/completions", json.dumps(body | {"messages": messages, "max_tokens": request["max_tokens"]}),
+                     {"Content-Type": "application/json"})
+        reply = link.getresponse()
+        for line in reply:
+            if line.startswith(b"data: {"):
+                part = json.loads(line[6:])
+                part = part["choices"][0]["delta"].get("content") if "choices" in part else None
+                if part:
+                    now = time.monotonic()
+                    if first is None:
+                        first = now - sent
+                    else:
+                        gap = max(gap, now - prev)
+                    prev = now
+                    text += part
+            elif line.startswith(b"data: [DONE]"):
+                status = reply.status
+        status = status or -reply.status
+    except (OSError, http.client.HTTPException):
+        pass
+    return status, text, first, time.monotonic() - sent, gap
+
+
+def play(place, model, workload, more={}):
+    requests = [json.loads(line) for line in Path(workload).read_text().splitlines()]
+    body = {"model": model, "stream": True, "temperature": 0} | more
+    began = time.monotonic()
+    with ThreadPoolExecutor(len(requests)) as pool:
+        replies = list(pool.map(lambda r: ask(place, body, began, r), requests))
+    return replies, time.monotonic() - began
+
+
+def report(replies, wall, more):
+    first = sorted(r[2] or r[3] for r in replies)
+    print(json.dumps({"wall": round(wall, 3), "first": round(first[len(first) // 2], 3), "slowest_first": round(first[-1], 3),
+                      "slowest_gap": round(max(r[4] for r in replies), 3),
+                      **more, "replies": hashlib.sha256(json.dumps([r[1] for r in replies]).encode()).hexdigest()}))
+
+
+def other(address, model, workload, more="{}"):
+    from tokenizers import Tokenizer
+
+    replies, wall = play(urlsplit(address).netloc, model, workload, json.loads(more))
+    count = sum(len(e.ids) for e in Tokenizer.from_pretrained(model).encode_batch([r[1] for r in replies], add_special_tokens=False))
+    report(replies, wall, {"failed": sum(r[0] != 200 for r in replies), "tokens": count, "tokens_per_second": round(count / wall, 1),
+                           "each": [hashlib.sha256(r[1].encode()).hexdigest()[:8] for r in replies]})
 
 
 def main(image, config, workload):
     run = json.loads(Path(config).read_bytes())
     profiles = Path(__file__).resolve().parent
     model = json.loads((profiles / "models" / (run["model"] + ".json")).read_bytes())["model"]
-    requests = [json.loads(line) for line in Path(workload).read_text().splitlines()]
     with tempfile.TemporaryDirectory() as folder:
         copy = Path(folder) / "image"
         shutil.copytree(image, copy)
@@ -50,23 +81,17 @@ def main(image, config, workload):
         try:
             if "ready" not in server.stdout.readline():
                 raise SystemExit("the worker did not start")
-            began = time.monotonic()
-            with ThreadPoolExecutor(len(requests)) as pool:
-                replies = list(pool.map(lambda r: ask(run["port"], model, began, r), requests))
-            wall = time.monotonic() - began
+            replies, wall = play(f"127.0.0.1:{run['port']}", model, workload)
             counts = dict(zip(NAMES, struct.unpack("=8Q", (copy / "report").read_bytes())))
         finally:
             server.send_signal(signal.SIGTERM)
             server.wait()
     if any(status != 200 for status, *_ in replies) or counts["failures"]:
         raise SystemExit(f"a request failed: statuses {[r[0] for r in replies]}, failed steps {counts['failures']}")
-    first = sorted(r[2] or r[3] for r in replies)
-    print(json.dumps({"wall": round(wall, 3), "first": round(first[len(first) // 2], 3), "slowest_first": round(first[-1], 3),
-                      "slowest_gap": round(max(r[4] for r in replies), 3),
-                      **counts, "replies": hashlib.sha256(json.dumps([r[1] for r in replies]).encode()).hexdigest()}))
+    report(replies, wall, counts)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: measure BUILD CONFIG WORKLOAD")
-    main(*sys.argv[1:])
+    if len(sys.argv) not in (4, 5):
+        raise SystemExit("usage: measure BUILD CONFIG WORKLOAD | measure http://HOST:PORT MODEL WORKLOAD [MORE_JSON]")
+    (other if sys.argv[1].startswith("http") else main)(*sys.argv[1:])
