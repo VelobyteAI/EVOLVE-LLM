@@ -28,6 +28,8 @@ A row fails if the greatest logit at a wanted position is not finite, and its st
 
 With `places`, the callable offers one store that ends with the process. Its name is the number of the process, because no other callable can use it. The state of a text is copied to host memory and back, and the engine decides which texts are worth it. With `cache` false there is no store.
 
+A store pays only when computing a prompt again costs more than copying its state. That is more likely with a large model and long prompts. A small model on a fast card gets slower by it: reading the prompt again is cheap there, and every call waits while a text is copied. So compare your own requests with and without `places` before you keep it.
+
 ## Floating point
 
 The shape of a call changes how sums are rounded, both when entries run together and when one entry arrives in different pieces. Measured on a CPU with Qwen3-0.6B, comparing eight random sequences run together and alone, over 1073 positions:
