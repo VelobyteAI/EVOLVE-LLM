@@ -64,6 +64,16 @@ pub struct Considered {
     pub goes: Vec<Choice>,
     pub rows: Vec<Vec<usize>>,
     pub told: Vec<Advice>,
+    pub cuts: Vec<usize>,
+}
+
+#[derive(Drop)]
+pub struct Thought {
+    pub goes: Vec<Choice>,
+    pub rows: Vec<Vec<usize>>,
+    pub told: Vec<Advice>,
+    pub led: usize,
+    pub led_for: u64,
 }
 
 pub trait Thinker<level l> where l >= 1, logic l {
@@ -75,7 +85,8 @@ pub trait Thinker<level l> where l >= 1, logic l {
         ensures state { meaning self.new ≡ specs.mind_at (meaning self.old) ((meaning self.old).step small (meaning self.old).first seats.old choices).0 }
         ensures goes { result.goes ≡ specs.aimed small ((meaning self.old).step small (meaning self.old).first seats.old choices).1 choices }
         ensures rows { result.rows ≡ specs.rows_for seats.old result.goes }
-        ensures told { result.told ≡ ((meaning self.old).step small (meaning self.old).first seats.old choices).1.told };
+        ensures told { result.told ≡ ((meaning self.old).step small (meaning self.old).first seats.old choices).1.told }
+        ensures cuts { result.cuts ≡ ((meaning self.old).step small (meaning self.old).first seats.old choices).1.cuts };
 }
 
 #[total]
@@ -771,7 +782,7 @@ where
         let (mut goes, rows) = aims(small, &caps, &says, asked, &bare, &all);
         let told = consulted(&slots, &mut goes, &rows, &mut self.adviser);
         *seats = seats_back(slots, &bare_seats);
-        Considered { goes, rows, told }
+        Considered { goes, rows, told, cuts: Vec::new() }
     }
 }
 
@@ -1279,19 +1290,87 @@ fn may_start(h: &Flights, later: bool, second: bool) -> bool
 }
 
 #[total]
-fn considered<level l, M: Thinker<l>>(small: u32, h: &mut Flights, mind: &mut M, second: bool, choices: Vec<Choice>) -> Considered
+fn sent_so_far(led: usize, led_for: u64, q: &Question) -> usize
+    ensures { result ≡ specs.sent_so_far led led_for q.now }
+{
+    if led_for == q.owner { led } else { 0 }
+}
+
+#[total]
+fn cut_at(sent: usize, reach: usize, q: &Question, size: usize) -> Option<usize>
+    ensures { result ≡ specs.cut_at sent reach q.now size }
+{
+    if reach > 0 && sent < size && size < q.text.len() { Some(size) } else { None }
+}
+
+#[total]
+fn cutting(led: usize, led_for: u64, sizes: &[usize], choices: Vec<Choice>) -> Vec<Choice>
+    ensures { result ≡ specs.cutting led led_for sizes.now choices }
+{
+    let mut out = Vec::new();
+    let mut sizes = sizes;
+    for choice in choices {
+        match choice {
+            Choice::Fresh(q, guess, reach, _, home) => {
+                let cut = cut_at(sent_so_far(led, led_for, &q), reach, &q, next_cap(sizes));
+                out.push(Choice::Fresh(q, guess, reach, cut, home));
+            }
+            Choice::Ahead(r) => out.push(Choice::Ahead(r)),
+        }
+        sizes = later(sizes);
+    }
+    out
+}
+
+#[total]
+fn cut_rows(choices: &[Choice], rows: Vec<Vec<usize>>) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.cut_rows choices.now rows }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    for row in rows {
+        if rest.is_empty() { return out; }
+        out.push(match &rest[0] {
+            Choice::Fresh(_, _, _, cut, _) => cut_row(cut, row),
+            Choice::Ahead(_) => row,
+        });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn led_by(choices: &[Choice], led: usize, led_for: u64) -> (usize, u64)
+    ensures { result ≡ (specs.led_next choices.now led, specs.for_next choices.now led_for) }
+{
+    if choices.is_empty() { return (led, led_for); }
+    match &choices[0] {
+        Choice::Fresh(q, _, _, cut, _) => match cut {
+            Some(size) => (*size, q.owner),
+            None => (led, led_for),
+        },
+        Choice::Ahead(_) => (led, led_for),
+    }
+}
+
+#[total]
+fn considered<level l, M: Thinker<l>>(small: u32, h: &mut Flights, mind: &mut M, second: bool, choices: Vec<Choice>) -> Thought
 where
     l >= 1,
     logic l
-    requires { specs.All_short h.old.seats × (length (specs.flight (specs.not second) h.old) ≤ specs.widest) }
+    requires { specs.All_short h.old.seats × (length (specs.flight (specs.not second) h.old) ≤ specs.widest) × specs.All_uncut choices }
     ensures kept { h.new ≡ h.old }
     ensures state { M-Thinker.meaning mind.new ≡ specs.mind_at (M-Thinker.meaning mind.old) ((M-Thinker.meaning mind.old).step small (M-Thinker.meaning mind.old).first h.old.seats choices).0 }
-    ensures goes { result.goes ≡ specs.homed (specs.not second) h.old.seats (specs.flight (specs.not second) h.old) (specs.aimed small ((M-Thinker.meaning mind.old).step small (M-Thinker.meaning mind.old).first h.old.seats choices).1 choices) }
+    ensures goes { result.goes ≡ specs.homed (specs.not second) h.old.seats (specs.flight (specs.not second) h.old) (specs.cutting h.old.led h.old.led_for ((M-Thinker.meaning mind.old).step small (M-Thinker.meaning mind.old).first h.old.seats choices).1.cuts (specs.aimed small ((M-Thinker.meaning mind.old).step small (M-Thinker.meaning mind.old).first h.old.seats choices).1 choices)) }
     ensures rows { result.rows ≡ specs.rows_for h.old.seats result.goes }
     ensures told { result.told ≡ ((M-Thinker.meaning mind.old).step small (M-Thinker.meaning mind.old).first h.old.seats choices).1.told }
+    ensures led { (result.led ≡ specs.led_next (specs.cutting h.old.led h.old.led_for ((M-Thinker.meaning mind.old).step small (M-Thinker.meaning mind.old).first h.old.seats choices).1.cuts (specs.aimed small ((M-Thinker.meaning mind.old).step small (M-Thinker.meaning mind.old).first h.old.seats choices).1 choices)) h.old.led) × (result.led_for ≡ specs.for_next (specs.cutting h.old.led h.old.led_for ((M-Thinker.meaning mind.old).step small (M-Thinker.meaning mind.old).first h.old.seats choices).1.cuts (specs.aimed small ((M-Thinker.meaning mind.old).step small (M-Thinker.meaning mind.old).first h.old.seats choices).1 choices)) h.old.led_for) }
 {
-    let Considered { goes, rows, told } = mind.think(small, &mut h.seats, choices);
-    Considered { goes: homed(!second, &h.seats, flight_of(h, !second), goes), rows, told }
+    let Considered { goes, rows, told, cuts } = mind.think(small, &mut h.seats, choices);
+    let pieces = cutting(h.led, h.led_for, &cuts, goes);
+    let rows = cut_rows(&pieces, rows);
+    let (led, led_for) = led_by(&pieces, h.led, h.led_for);
+    Thought { goes: homed(!second, &h.seats, flight_of(h, !second), pieces), rows, told, led, led_for }
 }
 
 #[total]
@@ -1308,9 +1387,11 @@ where
     if !may_start(h, later, second) { return Vec::new(); }
     let choices = choices_for(later, second, h);
     if choices.is_empty() { return Vec::new(); }
-    let Considered { goes, rows, told } = considered(limits.vocabulary, h, mind, second, choices);
+    let Thought { goes, rows, told, led, led_for } = considered(limits.vocabulary, h, mind, second, choices);
     let (loads, left) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, goes);
     h.waiting = left;
+    h.led = led;
+    h.led_for = led_for;
     let mut acts = Vec::new();
     if loads.is_empty() { return acts; }
     acts.push(Act::Say(Either::Left(0), message(second, &loads)));
