@@ -21,9 +21,7 @@ As the plan for `shelved`, take `write_steps`. `write_through` also writes at ev
 
 ## Two engines
 
-More than one decoding port, each with a back that guesses. EVOLVE doesn't take this engine for [`spreading`](../../../framework/first/spreading) today. That problem lets a chat bring its own settings and notes, so `hosting` asks for `contract.Always_backs` or `contract.Always_backs_within` of everything behind it. `prefilling` only has `plain.Plain_backs`, for letters without settings and notes. The missing fact is `contract.Always_backs dialect ground (prefilling ground router back)`, given the same of `back` on `lacking ground`. `storing`, `shelved` and `spread` already have theirs: without `prefilling`, `spreading` takes the engine with its store.
-
-The log below is taken once the problem also assumes `(hosting.Unset menu)`, a menu without settings:
+More than one decoding port, each with a back that guesses. [`spreading`](../../../framework/first/spreading) takes this engine, also for chats with settings and notes of their own: [`noted_prefilling`](../noted_prefilling) says that `prefilling` keeps the promise of the back it stands around.
 
 ```
 (log
@@ -39,6 +37,8 @@ The log below is taken once the problem also assumes `(hosting.Unset menu)`, a m
   (state (roomy.Few_ports ground))
   (bind engine (joint.together serving.Client serving.Handle packing.Channel (hosting.hosting dialect book menu hosting.nothing_done) (storing.storing (prefilling.prefilling ground (by_length.by_length 1024 1) (spread.spreading back_for (least_loaded.least_loaded 4) least_recent.least_recent (prefilling.lacking ground))) (shelved.shelved ground (write_steps.write_steps 64) least_recent.least_recent)))))
 ```
+
+A back that goes ahead, such as `overlapped`, only has `contract.Always_backs_within`. It goes into the same engine: `back_for` names it, the first state line is about `spread_within.Makes_backs_within` instead of `spread.Makes_noted_backs`, the line about `spread.Makes_backs` goes, and `(state (seated.Seated (prefilling.lacking ground)))` comes after the one about `roomy.Roomy`. `noted_prefilling` and [`storing_within`](../storing_within) carry that promise on.
 
 For [`welcoming`](../../../framework/first/welcoming), with one decoding port:
 
