@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -uo pipefail
+image=$1 config=$2 root=$(cd "$(dirname "$0")/../../.." && pwd) work=$(mktemp -d)
+gcc -std=gnu11 -O2 -I "$root/framework/vendor" -shared -fPIC -o "$work/said.so" "$root/framework/menu/said.c"
+cp -r "$image" "$work/image"; chmod +x "$work/image/offline.verdict"
+printf '%s\n\ntrusted\n' "$work/said.so" > "$work/image/callable.conf"
+url=http://127.0.0.1:$(jq -r .port "$config")
+start() {
+    jq "$1" "$config" > "$work/config.json"; : > "$work/ready"
+    from=${EPOCHREALTIME/./}
+    "$root/serve" "$work/image" "$work/config.json" > "$work/ready" 2> "$work/said" &
+    server=$!
+    until grep -q '^ready' "$work/ready" || ! kill -0 $server 2> /dev/null; do sleep 0.002; done
+    took=$((${EPOCHREALTIME/./} - from))
+}
+stop() { kill -INT $server 2> /dev/null; wait $server; code=$?; }
+ask() { curl -s --data-binary '{"messages": [{"role": "user", "content": "one two three one two three one two"}], "max_tokens": 60}' "$url/v1/chat/completions" | jq -c '[.choices, .usage]' | sha256sum | cut -c1-16; }
+for gain in 100 450 0 65535; do start ".gain = $gain"; echo "GAIN start $gain: $(cat "$work/ready" | cut -c1-40), reply $(ask)"; stop; echo "GAIN   ended with $code"; done
+for gain in 65536 70000; do start ".gain = $gain"; stop; echo "GAIN start $gain: exit $code, says: $(tr '\n' '|' < "$work/said" | cut -c1-200)"; done
+start 'del(.gain)'; stop; echo "GAIN start without a number: exit $code, says: $(tr '\n' '|' < "$work/said" | cut -c1-200)"
+all=(); for _ in $(seq 20); do start '.gain = 100'; all+=("$took"); stop; done
+echo "GAIN starts in microseconds, serve and worker, no model, 20 times: $(printf '%s\n' "${all[@]}" | sort -n | tr '\n' ' ')"
