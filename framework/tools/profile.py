@@ -12,6 +12,9 @@ from assets import rows, unicode_tables, words
 ROLES = ("system", "user", "assistant")
 PLAIN = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 MARKED = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+THREES = PLAIN.replace(r"\p{N}|", r"\p{N}{1,3}|")
+RULES = {PLAIN: {}, MARKED: {"M": 1}, THREES: {"N": 5}}
+FORM = 23
 NEVER = 0xffffffff
 SILENT = {"before": [], "lead": "", "after": [], "next": []}
 
@@ -69,7 +72,7 @@ def tiktoken(files):
         ids[token] = int(rank)
     ranks = {(x[:i], x[i:]): rank for x, rank in ids.items() for i in range(1, len(x)) if x[:i] in ids and x[i:] in ids}
     added = files["tokenizer_config.json"]["added_tokens_decoder"]
-    return numbered(ids), *merging(ids, ranks, True), sorted((int(i), t) for i, t in added.items()), False, True
+    return numbered(ids), *merging(ids, ranks, True), sorted((int(i), t) for i, t in added.items()), False, RULES[MARKED]
 
 
 def byte_level(files):
@@ -80,7 +83,7 @@ def byte_level(files):
     regex = steps[0].get("pattern", {}).get("Regex") if steps else None
     if normalizer not in (None, {"type": "NFC"}):
         raise ValueError(f"library/engine/tokens does not know this normalizer: {json.dumps(normalizer)}")
-    if regex not in (PLAIN, MARKED) or steps != [dict(type="Split", pattern={"Regex": regex}, behavior="Isolated", invert=False),
+    if regex not in RULES or steps != [dict(type="Split", pattern={"Regex": regex}, behavior="Isolated", invert=False),
                                         dict(type="ByteLevel", add_prefix_space=False, use_regex=False)]:
         raise ValueError(f"library/engine/tokens does not know this splitting rule: {json.dumps(rule)}")
     odd = {k: v for k, v in model.items() if k not in ("type", "vocab", "merges", "ignore_merges") and v}
@@ -96,7 +99,7 @@ def byte_level(files):
     if len(ranks) != len(pairs):
         raise ValueError("duplicate merge")
     return (numbered(ids), *merging(ids, ranks, model.get("ignore_merges")), [(x["id"], x) for x in config["added_tokens"]],
-            normalizer is not None, regex == MARKED)
+            normalizer is not None, RULES[regex])
 
 
 def concealed(template, channels):
@@ -114,14 +117,12 @@ def stated(profile, sizes, channels, skip, eos):
         raise ValueError("unknown role")
     reasoning = template.get("reasoning", {"end": "", "strip": ""})
     trimmed = [chr(cp).encode() for cp in range(0x110000) if template.get("trim") and chr(cp).isspace()]
-    lists = [[*sizes, *channels, concealed(template, channels), 22], template["open"], template["close"], reasoning["end"].encode(), reasoning["strip"].encode(),
+    lists = [[*sizes, *channels, concealed(template, channels), FORM], template["open"], template["close"], reasoning["end"].encode(), reasoning["strip"].encode(),
              [n for span in skip for n in span], eos, profile["model"].encode()]
     for role in ROLES:
         said = template["roles"].get(role, SILENT)
         lists += [[role in template["first"], *(r in said["next"] for r in ROLES)], said["before"], said["lead"].encode(), said["after"]]
     lists += [template.get("open_without_system", template["open"]), [n for text in trimmed for n in (len(text), *text)]]
-    if len(lists) != lists[0][-1]:
-        raise ValueError("number of lists")
     return words([n for part in lists for n in (len(part), *part)])
 
 
@@ -130,7 +131,7 @@ def build(run, profile, files):
     vocab = config.get("text_config", config)["vocab_size"]
     eos = files["generation_config.json"]["eos_token_id"]
     eos = [eos] if isinstance(eos, int) else eos
-    tokens, merges, trie, added, nfc, marks = (byte_level if "tokenizer.json" in files else tiktoken)(files)
+    tokens, merges, trie, added, nfc, changed = (byte_level if "tokenizer.json" in files else tiktoken)(files)
     ordinary = len(tokens)
     symbols = {x[0]: i for i, x in enumerate(tokens) if len(x) == 1}
     initial = words([symbols[b] for b in range(256)])
@@ -156,10 +157,10 @@ def build(run, profile, files):
         raw.extend(token)
         ends.append(len(raw))
     classes, expanded, decomposition, composition = unicode_tables()
-    if marks:
-        for cp in range(0x110000):
-            if unicodedata.category(chr(cp)).startswith("M"):
-                classes[cp * 2] = 1
+    for cp in range(0x110000 if changed else 0):
+        classes[cp * 2] = changed.get(unicodedata.category(chr(cp))[0], classes[cp * 2])
+    if not set(classes[::2]) <= {0, 1, 2, 3, 5}:
+        raise ValueError("library/engine/tokens does not know this class of characters")
     pieces = [initial, classes, expanded, decomposition, composition, merges + trie, words(ends), raw]
     offsets = [4 * (1 + len(pieces))]
     for piece in pieces:
