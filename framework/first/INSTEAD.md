@@ -69,6 +69,14 @@ Look only at what is said of the new log and not of the present one. If a reply 
 
 If it finds nothing, that is a good sign and no more. The game is small.
 
+**What did my change do?** [`guard/beside`](guard/beside) sets two logs side by side. Both engines hear the same letters and the same answers, and at the first call that isn't equal it says what each one sends:
+
+```bash
+framework/first/guard/beside framework/first/conversing-log OUT/my_count
+```
+
+"Equal to the end" only means equal in this small game. After the first difference the two are no longer in the same state, so it says nothing about what comes later.
+
 **You wrote a part yourself?** Put it where one of its kind stands, and play it in one line. Here `my_count` takes the place of `fixed_count`:
 
 ```bash
