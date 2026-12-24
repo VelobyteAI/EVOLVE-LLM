@@ -1,0 +1,188 @@
+#![targets("x86_64-linux")]
+
+use by_passes::by_passes_open;
+use component::{Act, Component, Either, Event};
+use contract::{Ground, Port};
+use enough_ahead::enough_ahead_open;
+use evenly_cut::evenly_cut_open;
+use every_ask::every_ask_open;
+use first_come::first_come_open;
+use first_rides::first_rides_open;
+use fixed_chunk::fixed_chunk_open;
+use fixed_count::fixed_count_open;
+use gathering::Crowd;
+use guessed_by::guessed_by_open;
+use least_recent::least_recent_open;
+use oldest_goes::oldest_goes_open;
+use overlapped::Seat;
+use ordered_by::ordered_by_open;
+use owners_stay::owners_stay_open;
+use packing::{Channel, Limits, pack, pack_four, unpack_four};
+use passes::{Draft, Pass, View, and_then_open, both_open, under_open};
+use lead_piece::lead_piece_open;
+use repeats_wait::repeats_wait_open;
+use ranking::ranking_open;
+use running_ahead::{Berth, Choice, Considered, Thinker, ahead_by_open, by_parts_open};
+use seated_by::seated_by_open;
+use second_chance::second_chance_open;
+use self_suffix::self_suffix_open;
+use serving::Handle;
+use shared_budget::shared_budget_open;
+use shared_out::shared_out_open;
+use shortest_prefill::shortest_prefill_open;
+use turns_home::turns_home_open;
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Instant;
+
+type Way = Either<Handle, Channel>;
+
+fn byte(input: &[u8], i: usize) -> u8 {
+    if i < input.len() { input[i] } else { 0 }
+}
+
+fn word(input: &[u8], i: usize) -> usize {
+    u32::from_le_bytes([byte(input, 4 * i), byte(input, 4 * i + 1), byte(input, 4 * i + 2), byte(input, 4 * i + 3)]) as usize
+}
+
+#[derive(Drop)]
+struct ClockedRow<P> {
+    row: P,
+    spent: Rc<Cell<u64>>,
+}
+
+impl<level l, P: Pass<l>> Pass<l> for ClockedRow<P>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. P-Pass.meaning it.row };
+
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft {
+        let start = Instant::now();
+        let made = self.row.pass(view, draft);
+        self.spent.set(self.spent.get() + start.elapsed().as_nanos() as u64);
+        made
+    }
+}
+
+#[derive(Drop)]
+struct Clocked<T> {
+    inner: T,
+    spent: Rc<Cell<u64>>,
+}
+
+impl<level l, T: Thinker<l>> Thinker<l> for Clocked<T>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. T-Thinker.meaning it.inner };
+
+    fn gathers(&self, seen: &Crowd) -> bool { self.inner.gathers(seen) }
+
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let start = Instant::now();
+        let made = self.inner.think(small, seats, owners, choices);
+        self.spent.set(self.spent.get() + start.elapsed().as_nanos() as u64);
+        made
+    }
+}
+
+fn letter(who: usize, size: usize) -> Vec<u8> {
+    let mut words: Vec<u64> = Vec::new();
+    words.push(who as u64);
+    words.push(50000);
+    for j in 0..size { words.push(((who + j) % 1000) as u64); }
+    pack(&words)
+}
+
+fn reply(message: &[u8], salt: usize) -> Vec<u8> {
+    let words = unpack_four(message);
+    let mut out: Vec<u32> = Vec::new();
+    if words.len() >= 3 {
+        out.push(words[0]);
+        out.push(0);
+        for k in 0..words[2] as usize { out.push((1000 + (salt * 7919 + k * 31) % 190000) as u32); }
+    }
+    pack_four(&out)
+}
+
+fn take(acts: Vec<Act<Way>>, due: &mut Vec<Vec<u8>>, salt: usize) -> usize {
+    let mut told = 0;
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(_), message) => due.push(reply(&message, salt)),
+            Act::Say(Either::Right(_), message) => { told += (message.len() / 8).saturating_sub(1); }
+            Act::Finish(_) => {}
+        }
+    }
+    told
+}
+
+fn clocked<level l, C: Component<l, Way> + Drop<l>>(name: &str, back: C, seats: usize, size: usize, rounds: usize, thinker: &Rc<Cell<u64>>, row: &Rc<Cell<u64>>)
+where
+    l >= 1,
+    logic l
+{
+    let mut back = back;
+    let mut due = Vec::new();
+    for who in 0..seats { let _ = take(back.step(Event::Heard(Either::Right(()), letter(who, size))), &mut due, 0); }
+    let mut warm = 0;
+    let mut now = 0;
+    while warm < 30 && now < 200000 {
+        now += 1;
+        if due.is_empty() { break; }
+        let message = due.remove(0);
+        if take(back.step(Event::Heard(Either::Left(0), message)), &mut due, now) >= seats { warm += 1; }
+    }
+    thinker.set(0);
+    row.set(0);
+    let mut total: u64 = 0;
+    let mut most: u64 = 0;
+    let mut told = 0;
+    for i in 0..rounds {
+        if due.is_empty() { break; }
+        let message = due.remove(0);
+        let start = Instant::now();
+        let acts = back.step(Event::Heard(Either::Left(0), message));
+        let took = start.elapsed().as_nanos() as u64;
+        total += took;
+        if took > most { most = took; }
+        told += take(acts, &mut due, now + i);
+    }
+    let n = rounds as u64;
+    println!("{name} sequences {seats} tokens {size} warm {warm} step_ns {} longest_ns {most} thinker_ns {} row_ns {} tokens_a_landing {}", total / n, thinker.get() / n, row.get() / n, told / rounds);
+}
+
+fn ground(seats: usize) -> Ground {
+    Ground {
+        limits: Limits { vocabulary: 200000, context: 1048000 },
+        settings: 0,
+        clients: 64,
+        first: Port { trusted: true, seats, draws: 0, modes: 1, later: true, stores: Vec::new() },
+        rest: Vec::new(),
+    }
+}
+
+fn main() -> u8 {
+    let Some(input) = cli::read_input() else { return cli::CALL_FAILED; };
+    let kind = word(&input, 0);
+    let seats = word(&input, 1);
+    let size = word(&input, 2);
+    let rounds = word(&input, 3);
+    let thinker = Rc::new(Cell::new(0));
+    let spent = Rc::new(Cell::new(0));
+    let guesser = evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)));
+    if kind == 0 {
+        let today = by_parts_open(ranking_open(seats as u64, shortest_prefill_open(), least_recent_open(), 4294967295, 64), fixed_chunk_open(256), shared_budget_open(512), enough_ahead_open(90), guesser, fixed_count_open(16, 1), 4294967295);
+        clocked("today", ahead_by_open(ground(seats), Clocked { inner: today, spent: Rc::clone(&thinker) }), seats, size, rounds, &thinker, &spent);
+        return 0;
+    }
+    let front = and_then_open(and_then_open(every_ask_open(), ordered_by_open(shortest_prefill_open())), and_then_open(repeats_wait_open(64), seated_by_open(least_recent_open())));
+    let middle = and_then_open(turns_home_open(), and_then_open(guessed_by_open(fixed_count_open(16, 1), guesser), first_rides_open()));
+    let last = and_then_open(lead_piece_open(256), and_then_open(ordered_by_open(first_come_open()), shared_out_open(512, 112)));
+    let row = under_open(both_open(owners_stay_open(), oldest_goes_open(256)), and_then_open(front, and_then_open(middle, last)));
+    let inner = by_passes_open(enough_ahead_open(90), ClockedRow { row, spent: Rc::clone(&spent) }, 4294967295);
+    clocked("parts", ahead_by_open(ground(seats), Clocked { inner, spent: Rc::clone(&thinker) }), seats, size, rounds, &thinker, &spent);
+    0
+}
