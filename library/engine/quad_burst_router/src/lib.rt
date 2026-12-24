@@ -1,0 +1,176 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, ordered, requests, turn};
+use routing::{Question, Router, Side};
+
+#[total]
+fn cap_m(n: u64) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn cap_w(n: u64) -> u64
+    ensures { result ≡ specs.cap_w n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n } else { 65535 }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn eff_seats(seats: u64) -> u64
+    ensures { result ≡ specs.eff_seats seats }
+    ensures small { (1 ≤ result) × (result ≤ 1048576) }
+{
+    let c = cap_m(seats);
+    if c == 0 { 1 } else { c }
+}
+
+#[total]
+fn eff_miss(rem_pct: u64, q: &Question, s: &Side) -> u64
+    requires { rem_pct ≤ 100 }
+    ensures { result ≡ specs.eff_miss rem_pct q.now s.now }
+    ensures small { result ≤ 2097152 }
+{
+    let sz = cap_m(q.text.len() as u64);
+    let rem_hit = (cap_m(s.remembered) * rem_pct) / 100;
+    let hit = cap_m(s.cached) + rem_hit;
+    let base = less(sz, hit);
+    if q.given > 0 { base * 2 } else { base }
+}
+
+#[total]
+fn drain_cost(owed_w: u64, rem_pct: u64, q: &Question, s: &Side) -> u64
+    requires { (owed_w ≤ 16) × (rem_pct ≤ 100) }
+    ensures { result ≡ specs.drain_cost owed_w rem_pct q.now s.now }
+    ensures small { result ≤ 2097152000 }
+{
+    let raw = cap_m(s.queued) + cap_m(s.owed) * owed_w + eff_miss(rem_pct, q, s);
+    let es = eff_seats(s.seats);
+    (raw * 100) / es
+}
+
+#[total]
+fn cap_occ(n: u64) -> u64
+    ensures { result ≡ specs.cap_occ n }
+    ensures small { result ≤ 4096 }
+{
+    if n < 4096 { n } else { 4096 }
+}
+
+#[total]
+fn quad_occ_cost(quad_w: u64, s: &Side) -> u64
+    requires { quad_w ≤ 256 }
+    ensures { result ≡ specs.quad_occ_cost quad_w s.now }
+    ensures small { result ≤ 4294967296 }
+{
+    let occ = cap_occ(cap_w(s.running) + cap_w(s.waiting));
+    let es = eff_seats(s.seats);
+    let per = (occ * occ) / es;
+    per * quad_w
+}
+
+#[total]
+fn pd_pen(short_pf: u64, dec_prot: u64, q: &Question, s: &Side) -> u64
+    requires { dec_prot ≤ 64 }
+    ensures { result ≡ specs.pd_pen short_pf dec_prot q.now s.now }
+    ensures small { result ≤ 67108864 }
+{
+    if q.given > 0 || (q.text.len() as u64) <= short_pf {
+        return 0;
+    }
+    let run = cap_m(s.running);
+    let denom = if run == 0 { 1 } else { run };
+    let depth = cap_m(s.owed) / denom;
+    depth * dec_prot
+}
+
+#[total]
+fn kv_cost(kv_w: u64, s: &Side) -> u64
+    requires { kv_w ≤ 64 }
+    ensures { result ≡ specs.kv_cost kv_w s.now }
+    ensures small { result ≤ 67108864 }
+{
+    let es = eff_seats(s.seats);
+    (cap_m(s.held) * kv_w) / es
+}
+
+#[total]
+fn fail_pen(fail_w: u64, s: &Side) -> u64
+    requires { fail_w ≤ 65535 }
+    ensures { result ≡ specs.fail_pen fail_w s.now }
+    ensures small { result ≤ 4294967296 }
+{
+    cap_w(s.failed) * fail_w
+}
+
+#[total]
+fn breaker_pen(trip_rate: u64, s: &Side) -> u64
+    requires { trip_rate ≤ 100 }
+    ensures { result ≡ specs.breaker_pen trip_rate s.now }
+    ensures small { result ≤ 9223372036854775808 }
+{
+    let told = cap_m(s.told);
+    let failed = cap_m(s.failed);
+    if 4 <= told && told * trip_rate < failed * 100 {
+        9223372036854775808
+    } else {
+        0
+    }
+}
+
+#[total]
+fn score(short_pf: u64, dec_prot: u64, owed_w: u64, rem_pct: u64, kv_w: u64, quad_w: u64, fail_w: u64, trip_rate: u64, q: &Question, s: &Side) -> u64
+    requires { (dec_prot ≤ 64) × (owed_w ≤ 16) × (rem_pct ≤ 100) × (kv_w ≤ 64) × (quad_w ≤ 256) × (fail_w ≤ 65535) × (trip_rate ≤ 100) }
+    ensures { result ≡ specs.score short_pf dec_prot owed_w rem_pct kv_w quad_w fail_w trip_rate q.now s.now }
+{
+    breaker_pen(trip_rate, s)
+        + quad_occ_cost(quad_w, s)
+        + fail_pen(fail_w, s)
+        + drain_cost(owed_w, rem_pct, q, s)
+        + pd_pen(short_pf, dec_prot, q, s)
+        + kv_cost(kv_w, s)
+}
+
+#[derive(Drop)]
+struct QuadBurst {
+    short_pf: u64,
+    dec_prot: u64,
+    owed_w: u64,
+    rem_pct: u64,
+    kv_w: u64,
+    quad_w: u64,
+    fail_w: u64,
+    trip_rate: u64,
+    ghost small: { specs.DecodeProtect dec_prot × specs.OwedWeight owed_w × specs.RemPct rem_pct × specs.KvWeight kv_w × specs.QuadWeight quad_w × specs.FailWeight fail_w × specs.TripRate trip_rate },
+}
+
+impl Order for QuadBurst {
+    ghost meaning = { λ it. specs.quad_burst_rank it.short_pf it.dec_prot it.owed_w it.rem_pct it.kv_w it.quad_w it.fail_w it.trip_rate };
+
+    #[total]
+    fn rank(&self, question: &Question, _place: usize, side: &Side) -> Option<Rank> {
+        Some(Rank { first: score(self.short_pf, self.dec_prot, self.owed_w, self.rem_pct, self.kv_w, self.quad_w, self.fail_w, self.trip_rate, question, side), second: requests(side), third: turn(side) })
+    }
+}
+
+#[total]
+pub fn quad_burst_router_open<level l>(spf: u64, dpr: u64, ow: u64, rp: u64, kw: u64, qw: u64, fw: u64, tr: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.ShortPrefill spf × specs.DecodeProtect dpr × specs.OwedWeight ow × specs.RemPct rp × specs.KvWeight kw × specs.QuadWeight qw × specs.FailWeight fw × specs.TripRate tr }
+    ensures { result-Router.meaning result ≡ specs.quad_burst_router spf dpr ow rp kw qw fw tr }
+{
+    ordered(QuadBurst { short_pf: spf, dec_prot: dpr, owed_w: ow, rem_pct: rp, kv_w: kw, quad_w: qw, fail_w: fw, trip_rate: tr })
+}
