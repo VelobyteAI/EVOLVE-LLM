@@ -60,9 +60,9 @@ framework/first/guard/play framework/first/conversing-log
 framework/first/guard/play OUT/srpt_cache_order
 ```
 
-Look only at what is said of the new log and not of the present one. If a reply stood still, leave that part out. For several cards the engine of one card is played, not the sharing out.
+Look only at what is said of the new log and not of the present one. If a reply stood still, or prompts were read again and again, leave that part out. For several cards the engine of one card is played, not the sharing out.
 
-If no reply stood still, that is a good sign and no more. The game is small. It doesn't notice, for example, when an engine reads the same prompts again and again, and some orders do that.
+If it finds nothing, that is a good sign and no more. The game is small.
 
 ## Go on with one
 
