@@ -117,7 +117,7 @@ term=$(tr -s '\n ' ' ' < framework/first/spreading-log | sed -E 's/.*\(bind engi
 framework/first/build ask -p "$problem" candidates 3 "(engine ${term/(least_loaded.least_loaded 4)/router})"
 ```
 
-It prints logs within seconds, 64 at most. `--budget 200` before `candidates` allows more. **Stay at depth 3:** deeper, the search finds nothing and takes minutes.
+It prints logs within seconds, 64 at most. `--budget 200` before `candidates` allows more. Most of them differ only in the numbers of one rule, so to see every rule once, ask [`instead`](INSTEAD.md) for `least_loaded`. **Stay at depth 3:** deeper, the search finds nothing and takes minutes.
 
 This works because [`spread_live`](../../library/engine/spread_live) says that `live_back` may run on each callable. For a back of your own the log has to say so, since the search doesn't prove it by itself. [`spread_ahead`](selections/spread_ahead/log) does that for another one: `name` gives the back a name, and the `state` steps show what each callable's back needs. Take all steps but the last as the log to start from:
 
