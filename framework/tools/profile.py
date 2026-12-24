@@ -114,11 +114,15 @@ def stated(profile, sizes, channels, skip, eos):
     if not set(template["roles"]) <= set(ROLES):
         raise ValueError("unknown role")
     reasoning = template.get("reasoning", {"end": "", "strip": ""})
-    lists = [[*sizes, *channels, concealed(template, channels)], template["open"], template["close"], reasoning["end"].encode(), reasoning["strip"].encode(),
+    trimmed = [chr(cp).encode() for cp in range(0x110000) if template.get("trim") and chr(cp).isspace()]
+    lists = [[*sizes, *channels, concealed(template, channels), 22], template["open"], template["close"], reasoning["end"].encode(), reasoning["strip"].encode(),
              [n for span in skip for n in span], eos, profile["model"].encode()]
     for role in ROLES:
         said = template["roles"].get(role, SILENT)
         lists += [[role in template["first"], *(r in said["next"] for r in ROLES)], said["before"], said["lead"].encode(), said["after"]]
+    lists += [template.get("open_without_system", template["open"]), [n for text in trimmed for n in (len(text), *text)]]
+    if len(lists) != lists[0][-1]:
+        raise ValueError("number of lists")
     return words([n for part in lists for n in (len(part), *part)])
 
 
@@ -141,7 +145,7 @@ def build(run, profile, files):
                 skip.append([i, i])
             skip[-1][1] += 1
     template = profile["template"]
-    fixed = [*template["open"], *template["close"]]
+    fixed = [*template["open"], *template.get("open_without_system", []), *template["close"]]
     for role in template["roles"].values():
         fixed += role["before"] + role["after"]
     if not template["close"] or not eos or len(tokens) > vocab:
