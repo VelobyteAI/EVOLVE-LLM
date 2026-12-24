@@ -1,16 +1,7 @@
 export RATTLE_SDK EVOLVE_HOME
 unset SELECTION PROBLEM
 evolve/evolve build > /dev/null
-rm -rf /tmp/k; mkdir -p /tmp/k
-for l in spreading-log selections/spread_ahead/log conversing-log drawing-log; do n=$(echo $l | sed 's/selections.//; s/.log//'); mkdir -p /tmp/k/$n
-echo "#### start $l"; time KEEP=/tmp/k/$n framework/tools/domains framework/first/$l > /tmp/k/$n.json 2> /tmp/err; echo "status $?"; cut -c1-400 /tmp/err | head -12
+for l in selections/{in_steps,smooth,overlapped,running_ahead,fair,spread_ahead}/log conversing-log welcoming-log spreading-log; do
+echo "#### start $l"; s=$SECONDS; framework/tools/domains framework/first/$l > /tmp/a.json 2> /tmp/err; echo "status $? $((SECONDS - s)) s"; cut -c1-300 /tmp/err
 python3 -c '
-import json,sys;d=json.load(open(sys.argv[1]));p=d["parameters"];print(len(p),"names", len(d["ties"]), "ties")
-for n,v in p.items():
-    if v["kind"]=="str": print("  ",n,len(v["choices"]),v["default"],"round",len(v.get("round",[])))
-print("   numbers of the log:", " ".join(n for n,v in p.items() if v["kind"]=="int" and "=" not in n))
-print("   without range:", sum("choices" in v for v in p.values() if v["kind"]=="int"))' /tmp/k/$n.json; done
-echo "#### instead"; git fetch -q --depth 1 origin main; mkdir -p /tmp/old; mkdir -p old/tools; for t in instead logs; do git show FETCH_HEAD:framework/tools/$t > framework/tools/old-$t; done; sed -i 's/tools.logs/tools\/old-logs/' framework/tools/old-instead; chmod +x framework/tools/old-instead
-for t in instead old-instead; do PROBLEM=spreading SELECTION=framework/first/selections/spread_ahead/log ONLY='^(first_come|quad_age_order)$' framework/tools/$t shortest_prefill /tmp/$t 2>&1 | sed "s/$t//"; cat /tmp/$t/* | md5sum; done
-framework/tools/instead-answers
-echo "#### parts"; tar czf - -C /tmp k | base64 -w 200
+import json;d=json.load(open("/tmp/a.json"));p=d["parameters"];print(len(p),"names",sum(v["kind"]=="str" for v in p.values()),"places",sum(len(v["choices"])-1 for v in p.values() if v["kind"]=="str"),"choices",len(d["ties"]),"ties")'; done
