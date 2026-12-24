@@ -17,7 +17,7 @@ Keep modules small and grouped by the decision they hide. Put rationale in the c
 
 **The boundary is the model.** GPU kernels, layers and anything else inside the model's computation aren't part of this project, and contributions of that kind aren't wanted. The model is supplied through a [callable](framework/vendor/CALLABLE.md). The adapters in `callables` only connect one, and stay thin.
 
-The worker serves whatever [its problem](framework/first/welcoming) asks for. [The contract](CONTRACT.md) says in words what that is. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
+The worker serves whatever [its problem](framework/first/conversing) asks for. [The contract](CONTRACT.md) says in words what that is. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
 
 [EVOLVE says](evolve/README.md#see-it-on-a-program-of-your-own) how to fetch the Rattle toolchain. To check a part you need nothing else:
 
