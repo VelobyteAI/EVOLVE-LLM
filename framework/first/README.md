@@ -86,7 +86,7 @@ These are the values of `conversing-log`. There is none to fall back on. A numbe
 | `self_suffix.window` | 64 | 65536 |
 | All others | 0 | 4294967295 |
 
-**In range means proved, not useful.** The promise says that a reply is right, not that it comes soon. **Never serve with `shared_budget.tokens` at 0**: a new prompt then gets nothing until it is first in line, and in the guard's play replies stood still and some were not finished. With `self_suffix.min_order` above `max_order` the engine never guesses, so the replies are the same and take far more calls. `fixed_chunk.tokens` at 0 leaves long prompts uncut. So play a choice of numbers in [`guard`](guard) before you serve with it: it flags the first two.
+**In range means proved, not useful.** The promise says that every reply is right and comes to its end, as long as the callable answers its calls and doesn't fail the same text for ever. It doesn't say when. **Don't serve with `shared_budget.tokens` at 0**: a new prompt then gets nothing until it is first in line, and in the guard's play replies stood still and some weren't finished when the play was over. With `self_suffix.min_order` above `max_order` the engine never guesses, so the replies are the same and take far more calls. `fixed_chunk.tokens` at 0 leaves long prompts uncut. So play a choice of numbers in [`guard`](guard) before you serve with it: it flags the first two.
 
 When it serves, `serve` prints the numbers in use before the line `ready`, as `numbers {...}`.
 
