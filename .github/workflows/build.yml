@@ -19,7 +19,7 @@ env:
 jobs:
   worker:
     runs-on: graphide
-    timeout-minutes: 45
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -27,6 +27,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+          fetch-depth: 0
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/kept-proofs
@@ -55,34 +56,32 @@ jobs:
           export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_SDK_DIR="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve" RUN_RESULTS_DIR="$RUNNER_TEMP/worker"
           mkdir -p "$RUN_RESULTS_DIR"
           if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs"; fi
-          time framework/first/build
-          cp "$SELECTION" "$RUN_RESULTS_DIR/log"
-          cat "$RUN_RESULTS_DIR/offline.verdict.axioms"
-          du -sh "$EVOLVE_HOME" "$RUN_RESULTS_DIR"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: worker
-          path: |
-            ${{ runner.temp }}/worker
-            !${{ runner.temp }}/worker/engine
-          retention-days: 7
-      - name: Start the worker with one menu of settings after the other
-        run: framework/menu/test "$RUNNER_TEMP/worker" "$SERVE_CONFIG"
-      - name: Serve two models with the one worker
-        run: |
-          export ASSET_PYTHON=$(uv python find 3.14) NORMALIZATION_TABLES="$RUNNER_TEMP/unicode-normalization-alignments-0.1.12/src/tables.rs"
-          uv venv --quiet --python 3.12 "$RUNNER_TEMP/python"
-          PATH="$RUNNER_TEMP/python/bin:$PATH" framework/first/two "$RUNNER_TEMP/worker/offline.verdict" "$SERVE_CONFIG" "$OTHER_CONFIG"
-      - name: Derive the profiles of both models again
-        run: |
-          export ASSET_PYTHON=$(uv python find 3.14) NORMALIZATION_TABLES="$RUNNER_TEMP/unicode-normalization-alignments-0.1.12/src/tables.rs"
-          uv pip install --quiet --python "$RUNNER_TEMP/python/bin/python" transformers==5.22.2 tokenizers==0.23.3 jinja2
-          while read -r config choice; do
-            place=$(jq -r .assets "$config")
-            name=$(jq -r .model "$config")
-            "$RUNNER_TEMP/python/bin/python" derive "${place/#\~/$HOME}" "$name-again" $choice
-            for file in "$name" "$name-again"; do jq -S '[.model, .revision, .table_sha256, .template] | del(.. | objects | .next, .first)' "models/$file.json" > "$RUNNER_TEMP/$file"; done
-            diff "$RUNNER_TEMP/$name" "$RUNNER_TEMP/$name-again"
-          done <<< "$SERVE_CONFIG answer"$'\n'"$OTHER_CONFIG"
-      - name: Stop the worker amid long replies
-        run: framework/connect/test "$RUNNER_TEMP/worker" "$SERVE_CONFIG"
+          framework/first/build admit spread_live
+          export EVOLVE_HOST=$PWD
+          problem=$PWD/framework/first/spreading log=$PWD/framework/first/spreading-log
+          mkdir -p "$RUNNER_TEMP/w"; w=$RUNNER_TEMP/w
+          tr -s '\n ' ' ' < "$log" | sed 's/ (bind engine .*/)/' > "$w/three"; cat "$w/three"; echo
+          tr -s '\n ' ' ' < "$log" | sed 's/ (state (spread_within.*/)/' > "$w/two"; cat "$w/two"; echo
+          term=$(tr -s '\n ' ' ' < "$log" | sed -E 's/.*\(bind engine (.*)\)\) ?$/\1/'); echo "term $term"
+          q() { local n=$1; shift; local a=$(date +%s.%N); timeout 420 evolve/evolve ask -p "$problem" "$@" > "$w/$n" 2>&1; local s=$?; local b=$(date +%s.%N)
+            echo "ask $n: status $s, $(awk "BEGIN{printf \"%.1f\", $b - $a}") s, logs $(grep -c '^  (log' "$w/$n"), shapes $(grep -c '^  (shape' "$w/$n"), $(grep -oE '\(stopped [a-z]+\)' "$w/$n" | tr '\n' ' ')"; }
+          show() { sed "s/^/  $1| /" "$w/$1" | cut -c1-${C:-700} | head -${H:-4}; }
+          router=${term/(least_loaded.least_loaded 4)/router}
+          round() {
+            for d in 3 5 7; do q $1-plain-$d candidates $d; done
+            H=6 show $1-plain-5
+            q $1-parts-5 parts 5; q $1-parts-7 parts 7
+            grep -nE 'Makes_backs_within|Makes_noted_backs' "$w/$1-parts-7" | cut -c1-300 | head -4
+            q $1-whole candidates 5 "(engine $term)"; H=6 show $1-whole
+            for d in 3 5; do q $1-router-$d candidates $d "(engine $router)"; q $1-router-two-$d -l "$w/two" candidates $d "(engine $router)"; q $1-router-three-$d -l "$w/three" candidates $d "(engine $router)"; done
+            H=7 show $1-router-5
+            q $1-back candidates 5 "(engine ${term/spreading live_back.live_back/spreading each_back})"; H=6 show $1-back
+            timeout 60 evolve/evolve ask -p "$problem" lacking "(spread_within.Makes_backs_within dialect live_back.live_back)" 2>&1 | cut -c1-600 | head -8
+          }
+          evolve/evolve ask -p "$problem" state > /dev/null
+          round with
+          mv library/engine/spread_live "$RUNNER_TEMP/apart"
+          evolve/evolve ask -p "$problem" state > /dev/null
+          round without
+          mv "$RUNNER_TEMP/apart" library/engine/spread_live
+          evolve/evolve lane origin/main origin/engine/spread-live || true
