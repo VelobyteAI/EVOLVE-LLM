@@ -24,7 +24,7 @@ To add your own, export the three functions from a shared library, or write a Py
 | [deepseek-r1-distill-gpu.json](../configs/deepseek-r1-distill-gpu.json) | DeepSeek-R1-Distill-Qwen-1.5B through [torch](torch/README.md) on `cuda:0` in `float32` |
 | [qwen3-gpu-vllm.json](../configs/qwen3-gpu-vllm.json) | Qwen3-0.6B through [vLLM](vllm/README.md) in `bfloat16` |
 | [qwen3-gpu-vllm-16.json](../configs/qwen3-gpu-vllm-16.json) | The same with 16 sequences and compiled graphs, for a card with 12 GB |
-| [qwen3-1.7b-gpu-vllm-16.json](../configs/qwen3-1.7b-gpu-vllm-16.json) | Qwen3-1.7B in the same way. It has never been run. |
+| [qwen3-1.7b-gpu-vllm-16.json](../configs/qwen3-1.7b-gpu-vllm-16.json) | Qwen3-1.7B in the same way. It has served on one card with 12 GB. |
 | [qwen3-8b-gpu-vllm-16.json](../configs/qwen3-8b-gpu-vllm-16.json) | Qwen3-8B in the same way, for a card with 24 GB. It has never been run. |
 
 [qwen3-cpu.json](../configs/qwen3-cpu.json) uses the torch callable on a CPU, which is what the checks here have run.

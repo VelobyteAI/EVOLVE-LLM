@@ -2,7 +2,7 @@
 
 [`run`](run) takes a machine with an NVIDIA card from nothing to timings of our server beside vLLM's own, with one command. It is meant for machines rented by the hour. It checks the machine, installs [vLLM's pinned packages](../../callables/vllm/requirements.txt), fetches the models, starts both servers in turn and runs [`measure`](../../measure) with one load after the other.
 
-**It has not been run on a rented machine yet.**
+**It has not been run on a rented machine yet.** On our own it went from an empty folder to answers from both servers, with Qwen3-1.7B and set up to look like a machine without a CUDA toolkit. The step that installs missing system tools had nothing to do there.
 
 ## Prepare
 

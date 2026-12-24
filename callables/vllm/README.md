@@ -6,7 +6,7 @@
 {"command": ["python3", "callables/process/serve.py", "callables/vllm/model.py"], "model": "deepseek-ai/DeepSeek-V3", "dtype": "auto", "budget": 8192, "engine": {"tensor_parallel_size": 8}}
 ```
 
-[requirements.txt](requirements.txt) pins vLLM and everything it needs to the versions that this was tried with. `engine` holds any other field of vLLM's `EngineArgs`. `budget` is the most tokens in one forward pass.
+[requirements.txt](requirements.txt) pins vLLM and everything it needs to the versions that this was tried with. No CUDA toolkit is needed. With one, vLLM draws tokens with FlashInfer's kernels, which it compiles at the first start, and without one with its own. `engine` holds any other field of vLLM's `EngineArgs`. `budget` is the most tokens in one forward pass.
 
 For workers that mix undrafted, fixed-draft, and variable-draft batches (such as n-gram drafting where each row guesses `0..K` tokens), `TRITON_ATTN` supports `CUDAGraphMode.FULL` for arbitrary batch shapes (`AttentionCGSupport.ALWAYS`), giving `FULL` CUDA graphs for `q = 1`, `q = 1 + K`, mixed query lengths, and small prefills without needing a fixed `speculative_config`:
 
