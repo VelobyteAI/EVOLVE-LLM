@@ -1,0 +1,2725 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, best_row, later};
+use coalesced::{Port, find_free, lesser};
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use drafting::{Count, Seen};
+use feeding::Portion;
+use gathering::{Crowd, Gathering};
+use overlapped::Heard;
+use own_seat::source_for;
+use packing::{Limits, pack, pack_four, unpack, unpack_four};
+use portioned::portion;
+use scoring::Score;
+use std::rc::Rc;
+
+#[derive(Drop)]
+pub enum Text {
+    Of(Rc<Vec<u32>>, Vec<u32>),
+}
+
+#[total]
+pub fn no_text() -> Text { Text::Of(Rc::new(Vec::new()), Vec::new()) }
+
+#[total]
+pub fn made_text(words: Vec<u32>) -> Text { Text::Of(Rc::new(words), Vec::new()) }
+
+#[total]
+pub fn length_of(text: &Text) -> usize {
+    let Text::Of(front, tail) = text;
+    front.len() + tail.len()
+}
+
+#[total]
+fn share_text(text: &Text) -> Text {
+    let Text::Of(front, tail) = text;
+    Text::Of(Rc::new(copied(front)), copied(tail))
+}
+
+#[total]
+fn add(text: &mut Text, words: &[u32]) {
+    let Text::Of(front, tail) = std::mem::replace(text, no_text());
+    let mut tail = tail;
+    tail.extend_from_slice(words);
+    *text = Text::Of(front, tail);
+}
+
+#[total]
+fn after(text: &Text, keep: usize) -> Vec<u32> {
+    let Text::Of(front, tail) = text;
+    if keep >= front.len() {
+        let from = keep - front.len();
+        return if from < tail.len() { copied(&tail[from..]) } else { Vec::new() };
+    }
+    let mut out = copied(&front[keep..]);
+    out.extend_from_slice(tail);
+    out
+}
+
+#[total]
+fn front_of_text(text: &Text, size: usize) -> Text {
+    let Text::Of(front, tail) = text;
+    if size >= front.len() {
+        let more = size - front.len();
+        return Text::Of(Rc::clone(front), if more < tail.len() { copied(&tail[..more]) } else { copied(tail) });
+    }
+    made_text(copied(&front[..size]))
+}
+
+#[total]
+fn word_in(text: &Text, at: usize) -> u32 {
+    let Text::Of(front, tail) = text;
+    if at < front.len() { return front[at]; }
+    let more = at - front.len();
+    if more < tail.len() { tail[more] } else { 0 }
+}
+
+#[total]
+fn alike(a: &Text, b: &Text) -> usize {
+    let most = lesser(length_of(a), length_of(b));
+    for i in 0..most {
+        if word_in(a, i) != word_in(b, i) { return i; }
+    }
+    most
+}
+
+#[derive(Drop)]
+pub struct Question {
+    pub owner: u64,
+    pub text: Text,
+    pub left: usize,
+    pub settings: Vec<u32>,
+    pub tried: usize,
+    pub right: usize,
+    pub careful: bool,
+}
+
+#[derive(Drop)]
+pub struct Plain {
+    pub owner: u64,
+    pub text: Text,
+    pub left: usize,
+}
+
+#[derive(Drop)]
+pub struct Seat {
+    pub text: Text,
+    pub owed: Vec<(usize, usize)>,
+    pub last: Option<usize>,
+}
+
+pub trait Adviser<level l> where l >= 1, logic l {
+    fn advise(&mut self, slots: &[Text], waiting: &[Plain], shares: &[Vec<usize>]) -> Vec<Advice>;
+}
+
+pub trait Guesser<level l> where l >= 1, logic l {
+    fn guess(&mut self, slots: &[Text], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>>;
+}
+
+#[total]
+fn table(texts: &[Text], asked: &[Plain]) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    for i in 0..asked.len() {
+        let mut row = Vec::new();
+        for j in 0..texts.len() {
+            row.push(alike(&texts[j], &asked[i].text));
+        }
+        out.push(row);
+    }
+    out
+}
+
+#[derive(Drop)]
+pub struct Ride {
+    pub slot: usize,
+    pub draw: usize,
+    pub before: Vec<(usize, usize)>,
+    pub guess: Vec<u32>,
+    pub leans: bool,
+    pub wanted: bool,
+    pub question: Question,
+}
+
+#[derive(Drop)]
+pub struct Berth {
+    pub owner: Option<u64>,
+}
+
+#[derive(Drop)]
+pub struct Stock {
+    pub size: usize,
+    pub who: Option<u64>,
+}
+
+#[derive(Drop)]
+pub struct Flights {
+    pub seats: Vec<Seat>,
+    pub one: Vec<Ride>,
+    pub two: Vec<Ride>,
+    pub waiting: Vec<Question>,
+    pub turns: Vec<u64>,
+    pub gone: bool,
+    pub led: usize,
+    pub led_for: u64,
+    pub owners: Vec<Berth>,
+}
+
+#[derive(Drop)]
+pub enum Choice {
+    Fresh(Question, Vec<u32>, usize, Option<usize>, Option<usize>),
+    Ahead(Ride),
+}
+
+#[derive(Drop)]
+pub struct Load {
+    pub ride: Ride,
+    pub source: usize,
+    pub keep: usize,
+    pub rest: Vec<u32>,
+}
+
+#[derive(Drop)]
+pub struct Plan {
+    pub source: usize,
+    pub keep: usize,
+    pub draw: usize,
+    pub more: usize,
+    pub fed: usize,
+    pub notes: usize,
+}
+
+#[derive(Drop)]
+pub struct Considered {
+    pub goes: Vec<Choice>,
+    pub rows: Vec<Vec<usize>>,
+    pub told: Vec<Advice>,
+    pub cuts: Vec<usize>,
+}
+
+#[derive(Drop)]
+pub struct Thought {
+    pub goes: Vec<Choice>,
+    pub rows: Vec<Vec<usize>>,
+    pub told: Vec<Advice>,
+    pub led: usize,
+    pub led_for: u64,
+}
+
+pub trait Thinker<level l> where l >= 1, logic l {
+
+    fn gathers(&self, seen: &Crowd) -> bool;
+
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered;
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn copied_question(q: &Question) -> Question
+{
+    Question { owner: q.owner, text: share_text(&q.text), left: q.left, settings: copied(&q.settings), tried: q.tried, right: q.right, careful: q.careful }
+}
+
+#[total]
+fn code(second: bool, place: usize) -> usize
+{
+    if second { 65536 + place } else { place }
+}
+
+#[total]
+fn add_own(out: &mut Vec<(usize, usize)>, call: usize, count: usize)
+{
+    let mut at = 0;
+    let mut left = count;
+    while left > 0 {
+        out.push((call, at));
+        at += 1;
+        left -= 1;
+    }
+}
+
+#[total]
+fn copied_owed(owed: &[(usize, usize)]) -> Vec<(usize, usize)>
+{
+    let mut out = Vec::new();
+    let mut rest = owed;
+    while !rest.is_empty() {
+        out.push((rest[0].0, rest[0].1));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn seen_text(text: Text, owed: usize) -> Text
+{
+    let mut out = text;
+    let mut left = owed;
+    while left > 0 {
+        add(&mut out, &[2147483648]);
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn shortened(text: Text, by: usize) -> Text
+{
+    if by == 0 { return text; }
+    if by > length_of(&text) { return text; }
+    front_of_text(&text, length_of(&text) - by)
+}
+
+#[total]
+fn is_free(seat: &Seat) -> bool
+{
+    seat.last.is_none() && seat.owed.is_empty()
+}
+
+#[total]
+fn used_in(seats: &[Seat]) -> Vec<bool>
+{
+    let mut out = Vec::new();
+    let mut rest = seats;
+    while !rest.is_empty() {
+        out.push(!is_free(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn sits(seats: &[Seat], slot: usize, call: usize) -> bool
+{
+    if slot >= seats.len() { return false; }
+    match seats[slot].last {
+        None => false,
+        Some(last) => last == call,
+    }
+}
+
+#[total]
+fn may_go_on(ride: &Ride) -> bool
+{
+    let due = ride.before.len() + (ride.draw + ride.guess.len() + 1);
+    ride.wanted && due < ride.question.left && length_of(&ride.question.text) + due <= 2147483648 && ride.guess.is_empty()
+}
+
+#[total]
+fn next_ride(ride: &Ride, call: usize) -> Ride
+{
+    let mut before = copied_owed(&ride.before);
+    add_own(&mut before, call, ride.draw + 1);
+    Ride { slot: ride.slot, draw: 0, before, guess: Vec::new(), leans: false, wanted: true, question: copied_question(&ride.question) }
+}
+
+#[total]
+fn goers(second: bool, seats: &[Seat], rides: &[Ride]) -> Vec<Choice>
+{
+    let mut out = Vec::new();
+    let mut place = 0;
+    let mut rest = rides;
+    while !rest.is_empty() {
+        let call = code(second, place);
+        if may_go_on(&rest[0]) && sits(seats, rest[0].slot, call) { out.push(Choice::Ahead(next_ride(&rest[0], call))); }
+        place += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn own_row(home: usize, seats: &[Seat]) -> Vec<usize>
+{
+    let mut out = Vec::new();
+    let mut place = 0;
+    let mut rest = seats;
+    while !rest.is_empty() {
+        out.push(if home == place { length_of(&rest[0].text) + rest[0].owed.len() } else { 0 });
+        place += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn opened(seats: Vec<Seat>) -> (Vec<Text>, Vec<Seat>)
+{
+    let mut texts = Vec::new();
+    let mut held = Vec::new();
+    for seat in seats {
+        let Seat { text, owed, last } = seat;
+        texts.push(text);
+        held.push(Seat { text: no_text(), owed, last });
+    }
+    (texts, held)
+}
+
+#[total]
+fn allowed(reach: usize, seat: &Seat, shared: usize) -> usize
+{
+    if is_free(seat) { return shared; }
+    if seat.last.is_some() { lesser(reach, shared) } else { 0 }
+}
+
+#[total]
+fn leant(reach: usize, seats: &[Seat], row: Vec<usize>) -> Vec<usize>
+{
+    let mut out = Vec::new();
+    let mut rest = seats;
+    for shared in row {
+        if rest.is_empty() { return out; }
+        out.push(allowed(reach, &rest[0], shared));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn posed_one(choice: Choice) -> (Plain, Choice)
+{
+    match choice {
+        Choice::Fresh(q, guess, reach, cut, home) => {
+            let Question { owner, text, left, settings, tried, right, careful } = q;
+            (Plain { owner, text, left }, Choice::Fresh(Question { owner, text: no_text(), left, settings, tried, right, careful }, guess, reach, cut, home))
+        }
+        Choice::Ahead(r) => (Plain { owner: 0, text: no_text(), left: 0 }, Choice::Ahead(r)),
+    }
+}
+
+#[total]
+fn posed(choices: Vec<Choice>) -> (Vec<Plain>, Vec<Choice>)
+{
+    let mut asked = Vec::new();
+    let mut held = Vec::new();
+    for choice in choices {
+        let (question, other) = posed_one(choice);
+        asked.push(question);
+        held.push(other);
+    }
+    (asked, held)
+}
+
+#[total]
+fn text_out(texts: &mut Vec<Text>, at: usize) -> Text
+{
+    if at >= texts.len() { return no_text(); }
+    let place = &mut texts[at];
+    std::mem::replace(place, no_text())
+}
+
+#[total]
+fn words_out(questions: &mut Vec<Plain>, at: usize) -> Text
+{
+    if at >= questions.len() { return no_text(); }
+    let place = &mut questions[at];
+    std::mem::replace(&mut place.text, no_text())
+}
+
+#[total]
+fn refilled_seats(lent: Vec<Text>, held: Vec<Seat>) -> Vec<Seat>
+{
+    let mut texts = lent;
+    let mut out = Vec::new();
+    for seat in held {
+        let Seat { text: _, owed, last } = seat;
+        out.push(Seat { text: text_out(&mut texts, out.len()), owed, last });
+    }
+    out
+}
+
+#[total]
+fn reworded_one(words: Text, choice: Choice) -> Choice
+{
+    match choice {
+        Choice::Fresh(q, guess, reach, cut, home) => {
+            let Question { owner, text: _, left, settings, tried, right, careful } = q;
+            Choice::Fresh(Question { owner, text: words, left, settings, tried, right, careful }, guess, reach, cut, home)
+        }
+        Choice::Ahead(r) => Choice::Ahead(r),
+    }
+}
+
+#[total]
+fn reworded(asked: Vec<Plain>, held: Vec<Choice>) -> Vec<Choice>
+{
+    let mut questions = asked;
+    let mut out = Vec::new();
+    for choice in held {
+        let words = words_out(&mut questions, out.len());
+        out.push(reworded_one(words, choice));
+    }
+    out
+}
+
+#[total]
+fn cut_shares(size: usize, row: Vec<usize>) -> Vec<usize>
+{
+    let mut out = Vec::new();
+    for shared in row {
+        out.push(lesser(size, shared));
+    }
+    out
+}
+
+#[total]
+fn cut_row(cut: &Option<usize>, row: Vec<usize>) -> Vec<usize>
+{
+    match cut {
+        None => row,
+        Some(size) => cut_shares(*size, row),
+    }
+}
+
+#[total]
+fn joined_rows(shares: Vec<Vec<usize>>, seats: &[Seat], choices: &[Choice]) -> Vec<Vec<usize>>
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    for row in shares {
+        if rest.is_empty() { return out; }
+        out.push(match &rest[0] {
+            Choice::Fresh(_, _, reach, cut, _) => cut_row(cut, leant(*reach, seats, row)),
+            Choice::Ahead(r) => own_row(r.slot, seats),
+        });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn rows_for(seats: &mut Vec<Seat>, choices: &mut Vec<Choice>) -> Vec<Vec<usize>>
+{
+    let (texts, held) = opened(std::mem::take(seats));
+    let (asked, others) = posed(std::mem::take(choices));
+    let shares = table(&texts, &asked);
+    *seats = refilled_seats(texts, held);
+    *choices = reworded(asked, others);
+    joined_rows(shares, seats, choices)
+}
+
+#[total]
+fn lent_seats(seats: Vec<Seat>) -> (Vec<Text>, Vec<Seat>)
+{
+    let mut shown = Vec::new();
+    let mut bare = Vec::new();
+    for seat in seats {
+        let Seat { text, owed, last } = seat;
+        shown.push(seen_text(text, owed.len()));
+        bare.push(Seat { text: no_text(), owed, last });
+    }
+    (shown, bare)
+}
+
+#[total]
+fn seats_back(shown: Vec<Text>, bare: &[Seat]) -> Vec<Seat>
+{
+    let mut out = Vec::new();
+    let mut rest = bare;
+    for text in shown {
+        if rest.is_empty() { return out; }
+        out.push(Seat { text: shortened(text, rest[0].owed.len()), owed: copied_owed(&rest[0].owed), last: rest[0].last });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn lent_question(choice: Choice) -> (Question, Choice)
+{
+    match choice {
+        Choice::Fresh(q, guess, reach, cut, home) => {
+            let hollow = hollowed(&q);
+            (q, Choice::Fresh(hollow, guess, reach, cut, home))
+        }
+        Choice::Ahead(r) => {
+            let Ride { slot, draw, before, guess, leans, wanted, question } = r;
+            let hollow = hollowed(&question);
+            let Question { owner, text, left, settings, tried, right, careful } = question;
+            let asked = Question { owner, text, left: less(left, before.len()), settings, tried, right, careful };
+            (asked, Choice::Ahead(Ride { slot, draw, before, guess, leans, wanted, question: hollow }))
+        }
+    }
+}
+
+#[total]
+fn hollowed(q: &Question) -> Question
+{
+    Question { owner: q.owner, text: no_text(), left: q.left, settings: Vec::new(), tried: q.tried, right: q.right, careful: q.careful }
+}
+
+#[total]
+fn lent_questions(choices: Vec<Choice>) -> (Vec<Question>, Vec<Choice>)
+{
+    let mut asked = Vec::new();
+    let mut bare = Vec::new();
+    for choice in choices {
+        let (question, other) = lent_question(choice);
+        asked.push(question);
+        bare.push(other);
+    }
+    (asked, bare)
+}
+
+#[total]
+fn question_back(question: Question, bare: &Choice) -> Choice
+{
+    match bare {
+        Choice::Fresh(_, guess, reach, cut, home) => Choice::Fresh(question, copied(guess), *reach, *cut, *home),
+        Choice::Ahead(r) => {
+            let Question { owner, text, left: _, settings, tried, right, careful } = question;
+            let question = Question { owner, text, left: r.question.left, settings, tried, right, careful };
+            Choice::Ahead(Ride { slot: r.slot, draw: r.draw, before: copied_owed(&r.before), guess: copied(&r.guess), leans: r.leans, wanted: r.wanted, question })
+        }
+    }
+}
+
+#[total]
+fn next_cap(caps: &[usize]) -> usize
+{
+    if caps.is_empty() { 0 } else { caps[0] }
+}
+
+#[total]
+fn room_for(q: &Question) -> usize
+{
+    if q.careful { 0 } else { less(q.left, 1) }
+}
+
+#[total]
+fn look(running: usize, rows: &[Vec<usize>], asked: &[Question]) -> Vec<Seen>
+{
+    let mut out = Vec::new();
+    let mut shares = rows;
+    let mut rest = asked;
+    while !rest.is_empty() {
+        let (_, shared) = next_best(shares);
+        let length = length_of(&rest[0].text);
+        let fresh = less(length, lesser(shared, less(length, 1)));
+        out.push(Seen { running, fresh, left: rest[0].left, tried: rest[0].tried, right: rest[0].right });
+        shares = later(shares);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn caps_of(counts: &[usize], asked: &[Question]) -> Vec<usize>
+{
+    let mut out = Vec::new();
+    let mut wants = counts;
+    let mut rest = asked;
+    while !rest.is_empty() {
+        out.push(lesser(next_cap(wants), room_for(&rest[0])));
+        wants = later(wants);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn clamp(small: u32, most: usize, guess: &[u32]) -> Vec<u32>
+{
+    let mut out = Vec::new();
+    let mut left = most;
+    let mut rest = guess;
+    while left > 0 && !rest.is_empty() {
+        if rest[0] >= small { return out; }
+        out.push(rest[0]);
+        left -= 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn guess_for(small: u32, caps: &[usize], says: &[Vec<u32>], q: &Question) -> Vec<u32>
+{
+    let most = lesser(next_cap(caps), room_for(q));
+    if says.is_empty() { clamp(small, most, &[]) } else { clamp(small, most, &says[0]) }
+}
+
+#[total]
+fn copied_row(row: &[usize]) -> Vec<usize>
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(row);
+    out
+}
+
+#[total]
+fn next_row(rows: &[Vec<usize>]) -> Vec<usize>
+{
+    if rows.is_empty() { Vec::new() } else { copied_row(&rows[0]) }
+}
+
+#[total]
+fn aim(goes: &mut Vec<Choice>, rows: &mut Vec<Vec<usize>>, choice: Choice, guess: Vec<u32>, row: Vec<usize>)
+{
+    match choice {
+        Choice::Fresh(q, _, reach, cut, home) => {
+            goes.push(Choice::Fresh(q, guess, reach, cut, home));
+            rows.push(row);
+        }
+        Choice::Ahead(r) => {
+            if guess.is_empty() {
+                goes.push(Choice::Ahead(r));
+                rows.push(row);
+            }
+        }
+    }
+}
+
+#[total]
+fn aims(small: u32, caps: &[usize], says: &[Vec<u32>], asked: Vec<Question>, bare: &[Choice], rows: &[Vec<usize>]) -> (Vec<Choice>, Vec<Vec<usize>>)
+{
+    let mut goes = Vec::new();
+    let mut kept = Vec::new();
+    let mut caps = caps;
+    let mut says = says;
+    let mut rows = rows;
+    let mut bare = bare;
+    for question in asked {
+        if bare.is_empty() { return (goes, kept); }
+        let guess = guess_for(small, caps, says, &question);
+        aim(&mut goes, &mut kept, question_back(question, &bare[0]), guess, next_row(rows));
+        bare = &bare[1..];
+        caps = later(caps);
+        says = later(says);
+        rows = later(rows);
+    }
+    (goes, kept)
+}
+
+#[total]
+fn lent_choice(choice: Choice) -> (Plain, Choice)
+{
+    match choice {
+        Choice::Fresh(q, guess, reach, cut, home) => {
+            let Question { owner, text, left, settings, tried, right, careful } = q;
+            (Plain { owner, text, left }, Choice::Fresh(Question { owner, text: no_text(), left, settings, tried, right, careful }, guess, reach, cut, home))
+        }
+        Choice::Ahead(r) => {
+            let Ride { slot, draw, before, guess, leans, wanted, question } = r;
+            let Question { owner, text, left, settings, tried, right, careful } = question;
+            let owed = before.len();
+            let question = Question { owner, text: no_text(), left, settings, tried, right, careful };
+            (Plain { owner, text: seen_text(text, owed), left: less(left, owed) }, Choice::Ahead(Ride { slot, draw, before, guess, leans, wanted, question }))
+        }
+    }
+}
+
+#[total]
+fn worded(text: Text, q: &Question) -> Question
+{
+    Question { owner: q.owner, text, left: q.left, settings: copied(&q.settings), tried: q.tried, right: q.right, careful: q.careful }
+}
+
+#[total]
+fn choice_back(text: Text, bare: &Choice) -> Choice
+{
+    match bare {
+        Choice::Fresh(q, guess, reach, cut, home) => Choice::Fresh(worded(text, q), copied(guess), *reach, *cut, *home),
+        Choice::Ahead(r) => {
+            let whole = shortened(text, r.before.len());
+            Choice::Ahead(Ride { slot: r.slot, draw: r.draw, before: copied_owed(&r.before), guess: copied(&r.guess), leans: r.leans, wanted: r.wanted, question: worded(whole, &r.question) })
+        }
+    }
+}
+
+#[total]
+fn lent_choices(choices: Vec<Choice>) -> (Vec<Plain>, Vec<Choice>)
+{
+    let mut shown = Vec::new();
+    let mut bare = Vec::new();
+    for choice in choices {
+        let (question, other) = lent_choice(choice);
+        shown.push(question);
+        bare.push(other);
+    }
+    (shown, bare)
+}
+
+#[total]
+fn choices_back(shown: Vec<Plain>, bare: &[Choice]) -> Vec<Choice>
+{
+    let mut out = Vec::new();
+    let mut rest = bare;
+    for question in shown {
+        if rest.is_empty() { return out; }
+        let Plain { owner: _, text, left: _ } = question;
+        out.push(choice_back(text, &rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn consulted<level l, A: Adviser<l>>(slots: &[Text], choices: &mut Vec<Choice>, rows: &[Vec<usize>], adviser: &mut A) -> Vec<Advice>
+where
+    l >= 1,
+    logic l
+{
+    let (questions, bare) = lent_choices(std::mem::take(choices));
+    let told = adviser.advise(slots, &questions, rows);
+    *choices = choices_back(questions, &bare);
+    told
+}
+
+#[total]
+fn reaching(reach: usize, choices: Vec<Choice>) -> Vec<Choice>
+{
+    let mut out = Vec::new();
+    for choice in choices {
+        out.push(reached(reach, choice));
+    }
+    out
+}
+
+#[total]
+fn reached(reach: usize, choice: Choice) -> Choice
+{
+    match choice {
+        Choice::Fresh(q, guess, _, cut, home) => {
+            let far = if q.careful { 0 } else { reach };
+            Choice::Fresh(q, guess, far, cut, home)
+        }
+        Choice::Ahead(r) => Choice::Ahead(r),
+    }
+}
+
+#[total]
+fn next_size(sizes: &[u64]) -> usize
+{
+    if sizes.is_empty() { 0 } else { sizes[0] as usize }
+}
+
+#[total]
+fn shared_by(rows: &[Vec<usize>]) -> usize
+{
+    let (_, shared) = next_best(rows);
+    shared
+}
+
+#[total]
+fn short_of(shared: usize, size: usize, whole: usize) -> usize
+{
+    if size == 0 || whole <= shared { return 0; }
+    if size < whole - shared { shared + size } else { 0 }
+}
+
+#[total]
+fn portion_by(place: usize, lead: usize, choice: &Choice, rows: &[Vec<usize>], told: &[Advice]) -> Portion
+{
+    let (length, left) = match choice {
+        Choice::Fresh(q, _, _, _, _) => (length_of(&q.text), q.left),
+        Choice::Ahead(r) => (length_of(&r.question.text), less(r.question.left, r.before.len())),
+    };
+    let part = place == 0 && lead > 0;
+    portion(place, place == 0 || next_advice(told).go, shared_by(rows), if part { lead } else { length }, if part { 1 } else { left })
+}
+
+#[total]
+fn all_portions(lead: usize, choices: &[Choice], rows: &[Vec<usize>], told: &[Advice]) -> Vec<Portion>
+{
+    let mut out = Vec::new();
+    let mut place = 0;
+    let mut rest = choices;
+    let mut shares = rows;
+    let mut hints = told;
+    while !rest.is_empty() {
+        out.push(portion_by(place, lead, &rest[0], shares, hints));
+        place += 1;
+        rest = &rest[1..];
+        shares = later(shares);
+        hints = later(hints);
+    }
+    out
+}
+
+#[total]
+fn cut_one(choice: &Choice, rows: &[Vec<usize>], sizes: &[u64]) -> usize
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => short_of(shared_by(rows), next_size(sizes), length_of(&q.text)),
+        Choice::Ahead(_) => 0,
+    }
+}
+
+#[total]
+fn all_cuts(lead: usize, choices: &[Choice], rows: &[Vec<usize>], sizes: &[u64]) -> Vec<usize>
+{
+    let mut out = Vec::new();
+    let mut place: usize = 0;
+    let mut rest = choices;
+    let mut shares = rows;
+    let mut left = sizes;
+    while !rest.is_empty() {
+        out.push(if place == 0 { lead } else { cut_one(&rest[0], shares, left) });
+        place += 1;
+        rest = &rest[1..];
+        shares = later(shares);
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn one_missing(shared: usize, whole: usize) -> bool
+{
+    whole == 0 || whole - 1 <= shared
+}
+
+#[total]
+fn told_one(choice: &Choice, shared: usize, a: Advice, size: usize) -> Advice
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => Advice { go: a.go && (size > 0 || one_missing(shared, length_of(&q.text))), seat: a.seat, draw: a.draw },
+        Choice::Ahead(_) => a,
+    }
+}
+
+#[total]
+fn all_told(choices: &[Choice], rows: &[Vec<usize>], told: &[Advice], sizes: &[u64]) -> Vec<Advice>
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut shares = rows;
+    let mut hints = told;
+    let mut left = sizes;
+    while !rest.is_empty() {
+        out.push(told_one(&rest[0], shared_by(shares), next_advice(hints), next_size(left)));
+        rest = &rest[1..];
+        shares = later(shares);
+        hints = later(hints);
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn leads(choices: &[Choice]) -> bool
+{
+    if choices.is_empty() { return false; }
+    match &choices[0] {
+        Choice::Fresh(_, _, _, _, _) => true,
+        Choice::Ahead(_) => false,
+    }
+}
+
+#[total]
+fn first_portions(choices: &[Choice], rows: &[Vec<usize>]) -> Vec<Portion>
+{
+    let mut out = Vec::new();
+    if choices.is_empty() { return out; }
+    let nothing: Vec<Advice> = Vec::new();
+    out.push(portion_by(0, 0, &choices[0], rows, &nothing));
+    out
+}
+
+#[total]
+fn lead_place<level l, F: Score<l, Portion>>(choices: &[Choice], rows: &[Vec<usize>], first: &mut F) -> usize
+where
+    l >= 1,
+    logic l
+{
+    if !leads(choices) { return 0; }
+    let sizes = first.score(&first_portions(choices, rows));
+    cut_one(&choices[0], rows, &sizes)
+}
+
+#[total]
+fn paced<level l, F: Score<l, Portion>, D: Score<l, Portion>>(reach: usize, choices: &[Choice], rows: &[Vec<usize>], told: Vec<Advice>, first: &mut F, feed: &mut D) -> (Vec<Advice>, Vec<usize>)
+where
+    l >= 1,
+    logic l
+{
+    if reach == 0 { return (told, Vec::new()); }
+    let lead = lead_place(choices, rows, first);
+    let sizes = feed.score(&all_portions(lead, choices, rows, &told));
+    let cuts = all_cuts(lead, choices, rows, &sizes);
+    (all_told(choices, rows, &told, &sizes), cuts)
+}
+
+#[total]
+fn next_owner(owners: &[Berth]) -> Option<u64>
+{
+    if owners.is_empty() { None } else { owners[0].owner }
+}
+
+#[total]
+fn stocks(seats: &[Seat], owners: &[Berth]) -> Vec<Stock>
+{
+    let mut out = Vec::new();
+    let mut rest = seats;
+    let mut left = owners;
+    while !rest.is_empty() {
+        out.push(Stock { size: length_of(&rest[0].text), who: next_owner(left) });
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn open_size(stocks: &[Stock]) -> usize
+{
+    if stocks.is_empty() { return 0; }
+    match stocks[0].who {
+        None => stocks[0].size,
+        Some(_) => 0,
+    }
+}
+
+#[total]
+fn is_owner(who: Option<u64>, id: u64) -> bool
+{
+    match who {
+        None => false,
+        Some(owner) => owner == id,
+    }
+}
+
+#[total]
+fn berth_of(id: u64, stocks: &[Stock]) -> Option<usize>
+{
+    let mut at = 0;
+    let mut rest = stocks;
+    while !rest.is_empty() {
+        if is_owner(rest[0].who, id) { return Some(at); }
+        at += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn if_free(used: &[bool], place: usize) -> Option<usize>
+{
+    if place >= used.len() { return None; }
+    if used[place] { None } else { Some(place) }
+}
+
+#[total]
+fn longer(at: usize, shared: usize, best: Option<(usize, usize)>) -> Option<(usize, usize)>
+{
+    match best {
+        None => Some((at, shared)),
+        Some(b) => if b.1 < shared { Some((at, shared)) } else { Some(b) },
+    }
+}
+
+#[total]
+fn lives(used: &[bool], stocks: &[Stock], shares: &[usize]) -> Option<usize>
+{
+    let mut best = None;
+    let mut at = 0;
+    let mut rest = used;
+    let mut whole = stocks;
+    let mut left = shares;
+    while !rest.is_empty() {
+        let shared = next_cap(left);
+        if !rest[0] && shared > 0 && open_size(whole) == shared { best = longer(at, shared, best); }
+        at += 1;
+        rest = &rest[1..];
+        whole = later(whole);
+        left = later(left);
+    }
+    match best {
+        Some((p, _)) => Some(p),
+        None => None,
+    }
+}
+
+#[total]
+fn take_seat(used: &mut Vec<bool>, seat: Option<usize>)
+{
+    if let Some(p) = seat {
+        mark(used, p);
+    }
+}
+
+#[total]
+fn claim_for(used: &[bool], stocks: &[Stock], rows: &[Vec<usize>], id: u64) -> Option<usize>
+{
+    match berth_of(id, stocks) {
+        Some(place) => if_free(used, place),
+        None => if rows.is_empty() { lives(used, stocks, &[]) } else { lives(used, stocks, &rows[0]) },
+    }
+}
+
+#[total]
+fn claim_of(used: &[bool], stocks: &[Stock], rows: &[Vec<usize>], choice: &Choice) -> Option<usize>
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, home) => match home {
+            None => claim_for(used, stocks, rows, q.owner),
+            Some(_) => None,
+        },
+        Choice::Ahead(_) => None,
+    }
+}
+
+#[total]
+fn claims(used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], choices: &[Choice]) -> (Vec<Option<usize>>, Vec<bool>)
+{
+    let mut out = Vec::new();
+    let mut used = used;
+    let mut rest = choices;
+    let mut left = rows;
+    while !rest.is_empty() {
+        let seat = claim_of(&used, stocks, left, &rest[0]);
+        take_seat(&mut used, seat);
+        out.push(seat);
+        rest = &rest[1..];
+        left = later(left);
+    }
+    (out, used)
+}
+
+#[total]
+fn next_claim(held: &[Option<usize>]) -> Option<usize>
+{
+    if held.is_empty() { None } else { held[0] }
+}
+
+#[total]
+fn seat_new(first: bool, used: &[bool], choice: &Choice, a: &Advice) -> Option<usize>
+{
+    match choice {
+        Choice::Fresh(_, _, _, _, home) => match home {
+            None => if first || a.go { settle(used, a.seat) } else { None },
+            Some(_) => None,
+        },
+        Choice::Ahead(_) => None,
+    }
+}
+
+#[total]
+fn is_new(choice: &Choice) -> bool
+{
+    match choice {
+        Choice::Fresh(_, _, _, _, home) => match home {
+            None => true,
+            Some(_) => false,
+        },
+        Choice::Ahead(_) => false,
+    }
+}
+
+#[total]
+fn laid(used: Vec<bool>, held: &[Option<usize>], told: &[Advice], choices: &[Choice]) -> Vec<Advice>
+{
+    let mut out = Vec::new();
+    let mut used = used;
+    let mut first = true;
+    let mut rest = choices;
+    let mut left = held;
+    let mut hints = told;
+    while !rest.is_empty() {
+        let a = next_advice(hints);
+        let claim = next_claim(left);
+        let new = if claim.is_none() { seat_new(first, &used, &rest[0], &a) } else { None };
+        out.push(laid_one(first, claim, new, is_new(&rest[0]), a));
+        take_seat(&mut used, new);
+        first = false;
+        rest = &rest[1..];
+        left = later(left);
+        hints = later(hints);
+    }
+    out
+}
+
+#[total]
+fn laid_one(first: bool, claim: Option<usize>, new: Option<usize>, fresh: bool, a: Advice) -> Advice
+{
+    if let Some(p) = claim { return Advice { go: true, seat: p, draw: a.draw }; }
+    if !fresh { return a; }
+    match new {
+        Some(p) => Advice { go: a.go, seat: p, draw: a.draw },
+        None => Advice { go: first && a.go, seat: a.seat, draw: a.draw },
+    }
+}
+
+#[total]
+fn none_used(used: &[bool]) -> bool
+{
+    let mut rest = used;
+    while !rest.is_empty() {
+        if rest[0] { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn last_claim(old: Option<usize>, held: &[Option<usize>]) -> Option<usize>
+{
+    let mut best = old;
+    let mut rest = held;
+    while !rest.is_empty() {
+        if rest[0].is_some() { best = rest[0]; }
+        rest = &rest[1..];
+    }
+    best
+}
+
+#[total]
+fn given_up(seat: usize, claim: Option<usize>) -> Option<usize>
+{
+    match claim {
+        None => None,
+        Some(x) => if x == seat { None } else { Some(x) },
+    }
+}
+
+#[total]
+fn lose(seat: usize, held: &[Option<usize>]) -> Vec<Option<usize>>
+{
+    let mut out = Vec::new();
+    let mut rest = held;
+    while !rest.is_empty() {
+        out.push(given_up(seat, rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn yielded(shut: bool, first: &[Option<usize>], held: Vec<Option<usize>>) -> Vec<Option<usize>>
+{
+    if !shut || held.is_empty() || held[0].is_some() { return held; }
+    let Some(seat) = last_claim(None, first) else { return held; };
+    let mut out = Vec::new();
+    out.push(Some(seat));
+    out.append(&mut lose(seat, &held[1..]));
+    out
+}
+
+#[total]
+fn is_owned(stocks: &[Stock]) -> bool
+{
+    if stocks.is_empty() { return false; }
+    match stocks[0].who {
+        None => false,
+        Some(_) => true,
+    }
+}
+
+#[total]
+fn closed(stocks: &[Stock], used: &[bool]) -> Vec<bool>
+{
+    let mut out = Vec::new();
+    let mut rest = used;
+    let mut left = stocks;
+    while !rest.is_empty() {
+        out.push(rest[0] || is_owned(left));
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn soft(stocks: &[Stock], seat: Option<usize>) -> Option<usize>
+{
+    let Some(place) = seat else { return None; };
+    if place >= stocks.len() { return Some(place); }
+    match stocks[place].who {
+        None => Some(place),
+        Some(_) => None,
+    }
+}
+
+#[total]
+fn softs(stocks: &[Stock], held: &[Option<usize>]) -> Vec<Option<usize>>
+{
+    let mut out = Vec::new();
+    let mut rest = held;
+    while !rest.is_empty() {
+        out.push(soft(stocks, rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn first_new(choices: &[Choice]) -> bool
+{
+    !choices.is_empty() && is_new(&choices[0])
+}
+
+#[total]
+fn settled_with(still: bool, used: Vec<bool>, held: Vec<Option<usize>>, stocks: &[Stock], told: &[Advice], choices: &[Choice]) -> Vec<Advice>
+{
+    let shut = still && first_new(choices) && all_used(&used);
+    let first = softs(stocks, &held);
+    laid(used, &yielded(shut, &first, held), told, choices)
+}
+
+#[total]
+fn spared(seats: &[Seat], owners: &[Berth], rows: &[Vec<usize>], told: Vec<Advice>, choices: &[Choice]) -> Vec<Advice>
+{
+    let busy = used_in(seats);
+    let still = none_used(&busy);
+    let stocks = stocks(seats, owners);
+    let (held, used) = claims(busy, &stocks, rows, choices);
+    let used = closed(&stocks, &used);
+    settled_with(still, used, held, &stocks, &told, choices)
+}
+
+#[total]
+fn all_used(used: &[bool]) -> bool
+{
+    let mut rest = used;
+    while !rest.is_empty() {
+        if !rest[0] { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn open_row(seats: &[Seat], text: &Text) -> Vec<usize>
+{
+    let mut out = Vec::new();
+    let mut rest = seats;
+    while !rest.is_empty() {
+        out.push(if is_free(&rest[0]) { alike(&rest[0].text, text) } else { 0 });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn open_rows(seats: &[Seat], waiting: &[Question]) -> Vec<Vec<usize>>
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push(open_row(seats, &rest[0].text));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn waiting_rows(seats: &[Seat], waiting: &[Question]) -> Vec<Vec<usize>>
+{
+    open_rows(seats, waiting)
+}
+
+#[total]
+fn place_for(owner: u64, used: &[bool], stocks: &[Stock], rows: &[Vec<usize>], waiting: &[Question]) -> bool
+{
+    let mut rest = waiting;
+    let mut left = rows;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return claim_for(used, stocks, left, owner).is_some(); }
+        rest = &rest[1..];
+        left = later(left);
+    }
+    false
+}
+
+#[total]
+fn taken_up(used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<bool>
+{
+    let mut used = used;
+    let mut rest = waiting;
+    let mut left = rows;
+    while !rest.is_empty() {
+        let seat = claim_for(&used, stocks, left, rest[0].owner);
+        take_seat(&mut used, seat);
+        rest = &rest[1..];
+        left = later(left);
+    }
+    used
+}
+
+#[total]
+fn taken_beside(owner: u64, used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<bool>
+{
+    let mut used = used;
+    let mut rest = waiting;
+    let mut left = rows;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return taken_up(used, stocks, later(left), &rest[1..]); }
+        let seat = claim_for(&used, stocks, left, rest[0].owner);
+        take_seat(&mut used, seat);
+        rest = &rest[1..];
+        left = later(left);
+    }
+    used
+}
+
+#[total]
+fn full_for(owner: u64, used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], waiting: &[Question]) -> bool
+{
+    if place_for(owner, &used, stocks, rows, waiting) { return false; }
+    all_used(&closed(stocks, &taken_beside(owner, used, stocks, rows, waiting)))
+}
+
+#[total]
+fn no_place(owner: u64, seats: &[Seat], owners: &[Berth], waiting: &[Question]) -> bool
+{
+    full_for(owner, used_in(seats), &stocks(seats, owners), &waiting_rows(seats, waiting), waiting)
+}
+
+#[total]
+fn first_place(used: &[bool], stocks: &[Stock], rows: &[Vec<usize>], choices: &[Choice]) -> bool
+{
+    let mut rest = choices;
+    let mut left = rows;
+    while !rest.is_empty() {
+        if is_new(&rest[0]) { return claim_of(used, stocks, left, &rest[0]).is_some(); }
+        rest = &rest[1..];
+        left = later(left);
+    }
+    true
+}
+
+#[total]
+fn homeless(used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], choices: &[Choice]) -> bool
+{
+    if first_place(&used, stocks, rows, choices) { return false; }
+    let (_, all) = claims(used, stocks, rows, choices);
+    all_used(&closed(stocks, &all))
+}
+
+#[total]
+fn crowded_out(seats: &[Seat], owners: &[Berth], rows: &[Vec<usize>], choices: &[Choice]) -> bool
+{
+    if leads(choices) { return false; }
+    homeless(used_in(seats), &stocks(seats, owners), rows, choices)
+}
+
+#[total]
+fn rides_on(choice: &Choice) -> bool
+{
+    match choice {
+        Choice::Fresh(_, _, _, _, _) => false,
+        Choice::Ahead(_) => true,
+    }
+}
+
+#[total]
+fn all_guess(small: u32, caps: &[usize], says: &[Vec<u32>], asked: &[Question], bare: &[Choice]) -> bool
+{
+    let mut caps = caps;
+    let mut says = says;
+    let mut rest = asked;
+    let mut left = bare;
+    while !rest.is_empty() {
+        if left.is_empty() { return true; }
+        if rides_on(&left[0]) && guess_for(small, caps, says, &rest[0]).is_empty() { return false; }
+        caps = later(caps);
+        says = later(says);
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    true
+}
+
+#[total]
+fn first_quiet(says: Vec<Vec<u32>>) -> Vec<Vec<u32>>
+{
+    let mut out = Vec::new();
+    let mut first = true;
+    for guess in says {
+        out.push(if first { Vec::new() } else { guess });
+        first = false;
+    }
+    out
+}
+
+#[total]
+fn spoken(full: bool, small: u32, caps: &[usize], says: Vec<Vec<u32>>, asked: &[Question], bare: &[Choice]) -> Vec<Vec<u32>>
+{
+    if full && all_guess(small, caps, &says, asked, bare) { first_quiet(says) } else { says }
+}
+
+#[derive(Drop)]
+struct Minds<A, F, D, W, G, C> {
+    reach: usize,
+    adviser: A,
+    first: F,
+    feed: D,
+    gather: W,
+    guesser: G,
+    count: C,
+}
+
+impl<level l, A: Adviser<l>, F: Score<l, Portion>, D: Score<l, Portion>, W: Gathering<l>, G: Guesser<l>, C: Count<l>> Thinker<l> for Minds<A, F, D, W, G, C>
+where
+    l >= 1,
+{
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.gather.goes(seen)
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let mut choices = reaching(self.reach, choices);
+        let all = rows_for(seats, &mut choices);
+        let full = crowded_out(seats, owners, &all, &choices);
+        let (slots, bare_seats) = lent_seats(std::mem::take(seats));
+        let (asked, bare) = lent_questions(choices);
+        let counts = self.count.count(&look(asked.len(), &all, &asked));
+        let caps = caps_of(&counts, &asked);
+        let says = self.guesser.guess(&slots, &asked, &caps);
+        let says = spoken(full, small, &caps, says, &asked, &bare);
+        let (mut goes, rows) = aims(small, &caps, &says, asked, &bare, &all);
+        let told = consulted(&slots, &mut goes, &rows, &mut self.adviser);
+        *seats = seats_back(slots, &bare_seats);
+        let told = spared(seats, owners, &rows, told, &goes);
+        let (told, cuts) = paced(self.reach, &goes, &rows, told, &mut self.first, &mut self.feed);
+        Considered { goes, rows, told, cuts }
+    }
+}
+
+#[total]
+fn next_best(rows: &[Vec<usize>]) -> (usize, usize)
+{
+    if rows.is_empty() { (0, 0) } else { best_row(&rows[0]) }
+}
+
+#[total]
+fn share_at(rows: &[Vec<usize>], place: usize) -> usize
+{
+    if rows.is_empty() || place >= rows[0].len() { 0 } else { rows[0][place] }
+}
+
+#[total]
+fn next_advice(told: &[Advice]) -> Advice
+{
+    if told.is_empty() {
+        Advice { go: false, seat: 0, draw: 0 }
+    } else {
+        Advice { go: told[0].go, seat: told[0].seat, draw: told[0].draw }
+    }
+}
+
+#[total]
+fn settle(used: &[bool], hint: usize) -> Option<usize>
+{
+    if hint < used.len() && !used[hint] { return Some(hint); }
+    find_free(used, 0, used.len())
+}
+
+#[total]
+fn planned(most: usize, best: (usize, usize), hint: usize, choice: &Choice) -> Plan
+{
+    let cap = lesser(most, hint);
+    match choice {
+        Choice::Fresh(q, guess, _, _, _) => {
+            let keep = lesser(best.1, less(length_of(&q.text), 1));
+            let draw = if guess.is_empty() { lesser(cap, less(q.left, 1)) } else { 0 };
+            Plan { source: best.0, keep, draw, more: guess.len(), fed: (length_of(&q.text) + guess.len()) - keep, notes: q.settings.len() }
+        }
+        Choice::Ahead(r) => {
+            let keep = length_of(&r.question.text) + less(r.before.len(), 1);
+            Plan { source: r.slot, keep, draw: lesser(cap, less(r.question.left, r.before.len() + 1)), more: 0, fed: 1, notes: r.question.settings.len() }
+        }
+    }
+}
+
+#[total]
+fn load_with(plan: Plan, mine: usize, slot: usize, choice: Choice) -> Load
+{
+    let Plan { source, keep, draw, more: _, fed: _, notes: _ } = plan;
+    match choice {
+        Choice::Fresh(q, guess, reach, _, _) => {
+            let mut rest = if keep < length_of(&q.text) { after(&q.text, keep) } else { Vec::new() };
+            rest.extend_from_slice(&guess);
+            Load { ride: Ride { slot, draw, before: Vec::new(), guess, leans: reach > 0, wanted: true, question: q }, source: source_for(keep, mine, slot, source), keep, rest }
+        }
+        Choice::Ahead(r) => {
+            let Ride { slot, draw: _, before, guess: _, leans: _, wanted: _, question } = r;
+            let mut rest = Vec::new();
+            rest.push(2147483648 + keep as u32);
+            Load { ride: Ride { slot, draw, before, guess: Vec::new(), leans: false, wanted: true, question }, source, keep, rest }
+        }
+    }
+}
+
+#[derive(Drop)]
+struct Tally {
+    words: usize,
+    answers: usize,
+    notes: usize,
+}
+
+#[total]
+fn has_room(seats: usize, go: bool, count: usize, all: &Tally) -> bool
+{
+    count == 0 || go && count < seats && all.words <= 1048576 && all.answers <= 1048576 && all.notes <= 1048576
+}
+
+#[total]
+fn seat_for(used: &[bool], hint: usize, choice: &Choice) -> Option<usize>
+{
+    match choice {
+        Choice::Fresh(_, _, _, _, home) => match home {
+            None => settle(used, hint),
+            Some(slot) => Some(*slot),
+        },
+        Choice::Ahead(r) => Some(r.slot),
+    }
+}
+
+#[total]
+fn grown(sums: &Tally, plan: &Plan) -> Tally
+{
+    Tally { words: sums.words + (6 + plan.fed), answers: sums.answers + (plan.draw + plan.more + 1), notes: sums.notes + (plan.notes + 1) }
+}
+
+#[total]
+fn turn_down(kept: &mut Vec<Question>, choice: Choice)
+{
+    if let Choice::Fresh(q, _, _, _, _) = choice { kept.push(q); }
+}
+
+#[total]
+fn offer_whole(seats: usize, most: usize, used: &[bool], count: usize, sums: &mut Tally, rows: &[Vec<usize>], told: &[Advice], choice: Choice, kept: &mut Vec<Question>) -> Option<Load>
+{
+    let hint = next_advice(told);
+    let Some(slot) = seat_for(used, hint.seat, &choice) else {
+        turn_down(kept, choice);
+        return None;
+    };
+    let plan = planned(most, next_best(rows), hint.draw, &choice);
+    let all = grown(sums, &plan);
+    if !has_room(seats, hint.go, count, &all) {
+        turn_down(kept, choice);
+        return None;
+    }
+    *sums = all;
+    Some(load_with(plan, share_at(rows, slot), slot, choice))
+}
+
+#[total]
+fn shorter(size: usize, q: &Question) -> Question
+{
+    let text = front_of_text(&q.text, size);
+    Question { owner: q.owner, text, left: 1, settings: copied(&q.settings), tried: q.tried, right: q.right, careful: q.careful }
+}
+
+#[total]
+fn dulled(load: Load) -> Load
+{
+    let Load { ride, source, keep, rest } = load;
+    let Ride { slot, draw, before, guess, leans, wanted: _, question } = ride;
+    Load { ride: Ride { slot, draw, before, guess, leans, wanted: false, question }, source, keep, rest }
+}
+
+#[total]
+fn parted(choice: Choice) -> (Choice, Option<Question>)
+{
+    match choice {
+        Choice::Fresh(q, guess, reach, cut, home) => match cut {
+            None => (Choice::Fresh(q, guess, reach, None, home), None),
+            Some(size) => (Choice::Fresh(shorter(size, &q), Vec::new(), reach, None, home), Some(q)),
+        },
+        Choice::Ahead(r) => (Choice::Ahead(r), None),
+    }
+}
+
+#[total]
+fn offer(seats: usize, most: usize, used: &[bool], count: usize, sums: &mut Tally, rows: &[Vec<usize>], told: &[Advice], choice: Choice, kept: &mut Vec<Question>) -> Option<Load>
+{
+    let (seen, held) = parted(choice);
+    let Some(q) = held else { return offer_whole(seats, most, used, count, sums, rows, told, seen, kept); };
+    kept.push(q);
+    let mut none_kept = Vec::new();
+    let Some(load) = offer_whole(seats, most, used, count, sums, rows, told, seen, &mut none_kept) else { return None; };
+    Some(dulled(load))
+}
+
+#[total]
+fn mark(used: &mut Vec<bool>, slot: usize)
+{
+    if slot < used.len() { used[slot] = true; }
+}
+
+#[total]
+fn take_on(used: &mut Vec<bool>, loads: &mut Vec<Load>, one: Option<Load>)
+{
+    if let Some(load) = one {
+        mark(used, load.ride.slot);
+        loads.push(load);
+    }
+}
+
+#[total]
+fn walk(seats: usize, most: usize, used: Vec<bool>, rows: &[Vec<usize>], told: &[Advice], choices: Vec<Choice>) -> (Vec<Load>, Vec<Question>)
+{
+    let mut used = used;
+    let mut loads = Vec::new();
+    let mut kept = Vec::new();
+    let mut sums = Tally { words: 0, answers: 0, notes: 0 };
+    let mut rows = rows;
+    let mut told = told;
+    for choice in choices {
+        let one = offer(seats, most, &used, loads.len(), &mut sums, rows, told, choice, &mut kept);
+        take_on(&mut used, &mut loads, one);
+        rows = later(rows);
+        told = later(told);
+    }
+    (loads, kept)
+}
+
+#[total]
+fn all_bare(loads: &[Load]) -> bool
+{
+    let mut rest = loads;
+    while !rest.is_empty() {
+        if rest[0].ride.question.settings.len() != 0 { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn answers_in(loads: &[Load]) -> usize
+{
+    let mut total = 0;
+    let mut rest = loads;
+    while !rest.is_empty() {
+        total += rest[0].ride.draw + rest[0].ride.guess.len() + 1;
+        rest = &rest[1..];
+    }
+    total
+}
+
+#[total]
+fn message(second: bool, loads: &[Load]) -> Vec<u8>
+{
+    let mut words = Vec::new();
+    words.push(if second { 1 } else { 0 });
+    words.push(0);
+    words.push(answers_in(loads) as u32);
+    let mut rest = loads;
+    while !rest.is_empty() {
+        let load = &rest[0];
+        words.push(load.ride.slot as u32);
+        words.push(load.source as u32);
+        words.push(load.keep as u32);
+        words.push(load.rest.len() as u32);
+        words.push(load.ride.draw as u32);
+        words.push((load.ride.draw + load.ride.guess.len()) as u32 + 1);
+        words.extend_from_slice(&load.rest);
+        rest = &rest[1..];
+    }
+    if !all_bare(loads) {
+        words.push(4294967295);
+        let mut more = loads;
+        while !more.is_empty() {
+            words.push(more[0].ride.question.settings.len() as u32);
+            words.extend_from_slice(&more[0].ride.question.settings);
+            more = &more[1..];
+        }
+    }
+    pack_four(&words)
+}
+
+#[total]
+fn seat_for_load(call: usize, ride: &Ride) -> Seat
+{
+    let mut owed = copied_owed(&ride.before);
+    add_own(&mut owed, call, ride.draw);
+    let mut text = share_text(&ride.question.text);
+    add(&mut text, &ride.guess);
+    Seat { text, owed, last: Some(call) }
+}
+
+#[total]
+fn put_seat(seats: &mut Vec<Seat>, slot: usize, seat: Seat)
+{
+    if slot < seats.len() { seats[slot] = seat; }
+}
+
+#[total]
+fn put_owner(owners: &mut Vec<Berth>, slot: usize, berth: Berth)
+{
+    if slot < owners.len() { owners[slot] = berth; }
+}
+
+#[total]
+fn berthed(loads: &[Load], owners: &mut Vec<Berth>)
+{
+    let mut rest = loads;
+    while !rest.is_empty() {
+        put_owner(owners, rest[0].ride.slot, Berth { owner: Some(rest[0].ride.question.owner) });
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn load_seats(second: bool, loads: &[Load], seats: &mut Vec<Seat>)
+{
+    let mut place = 0;
+    let mut rest = loads;
+    while !rest.is_empty() {
+        put_seat(seats, rest[0].ride.slot, seat_for_load(code(second, place), &rest[0].ride));
+        place += 1;
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn rides_of(loads: Vec<Load>) -> Vec<Ride>
+{
+    let mut out = Vec::new();
+    for load in loads {
+        out.push(load.ride);
+    }
+    out
+}
+
+#[total]
+fn any_free(seats: &[Seat]) -> bool
+{
+    let mut rest = seats;
+    while !rest.is_empty() {
+        if is_free(&rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn holds(id: u64, waiting: &[Question]) -> bool
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn pulled(id: u64, waiting: Vec<Question>) -> (Option<Question>, Vec<Question>)
+{
+    let mut found = None;
+    let mut others = Vec::new();
+    for q in waiting {
+        if found.is_none() && q.owner == id { found = Some(q); } else { others.push(q); }
+    }
+    (found, others)
+}
+
+#[total]
+fn going_on(later: bool, second: bool, h: &Flights) -> Vec<Choice>
+{
+    if !later { return Vec::new(); }
+    if second { goers(false, &h.seats, &h.one) } else { goers(true, &h.seats, &h.two) }
+}
+
+#[total]
+fn seat_ready(second: bool, seats: &[Seat], away: &[Ride], ahead: &[Choice], owner: u64) -> bool
+{
+    any_free(seats) || home_for(second, seats, away, &slots_ahead(ahead), owner).is_some()
+}
+
+#[total]
+fn choices_for(later: bool, second: bool, h: &mut Flights) -> Vec<Choice>
+{
+    let mut out = Vec::new();
+    let eldest = !h.turns.is_empty() && holds(h.turns[0], &h.waiting);
+    let mut on = going_on(later, second, h);
+    if eldest && !seat_ready(!second, &h.seats, flight_of(h, !second), &on, h.turns[0]) { return out; }
+    let mut waiting = std::mem::take(&mut h.waiting);
+    if eldest {
+        let (first, others) = pulled(h.turns[0], waiting);
+        waiting = others;
+        if let Some(q) = first { out.push(Choice::Fresh(q, Vec::new(), 0, None, None)); }
+    }
+    out.append(&mut on);
+    for q in waiting {
+        out.push(Choice::Fresh(q, Vec::new(), 0, None, None));
+    }
+    out
+}
+
+#[total]
+fn holds_piece(second: bool, seats: &[Seat], place: usize, ride: &Ride, owner: u64) -> bool
+{
+    ride.leans && !ride.wanted && ride.question.owner == owner && sits(seats, ride.slot, code(second, place))
+}
+
+#[total]
+fn piece_at(second: bool, seats: &[Seat], away: &[Ride], owner: u64) -> Option<usize>
+{
+    let mut place = 0;
+    let mut rest = away;
+    while !rest.is_empty() {
+        if holds_piece(second, seats, place, &rest[0], owner) { return Some(rest[0].slot); }
+        place += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn among(number: usize, numbers: &[usize]) -> bool
+{
+    let mut rest = numbers;
+    while !rest.is_empty() {
+        if number == rest[0] { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn slots_ahead(choices: &[Choice]) -> Vec<usize>
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    while !rest.is_empty() {
+        if let Choice::Ahead(r) = &rest[0] { out.push(r.slot); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn free_to_go(seats: &[Seat], taken: &[usize], slot: usize) -> bool
+{
+    slot < seats.len() && !is_free(&seats[slot]) && !among(slot, taken)
+}
+
+#[total]
+fn home_for(second: bool, seats: &[Seat], away: &[Ride], taken: &[usize], owner: u64) -> Option<usize>
+{
+    let Some(slot) = piece_at(second, seats, away, owner) else { return None; };
+    if free_to_go(seats, taken, slot) { Some(slot) } else { None }
+}
+
+#[total]
+fn homed(second: bool, seats: &[Seat], away: &[Ride], choices: Vec<Choice>) -> Vec<Choice>
+{
+    let mut taken = slots_ahead(&choices);
+    let mut out = Vec::new();
+    for choice in choices {
+        match choice {
+            Choice::Fresh(q, guess, reach, cut, _) => {
+                let home = home_for(second, seats, away, &taken, q.owner);
+                if let Some(slot) = home { taken.push(slot); }
+                out.push(Choice::Fresh(q, guess, reach, cut, home));
+            }
+            Choice::Ahead(r) => out.push(Choice::Ahead(r)),
+        }
+    }
+    out
+}
+
+#[total]
+fn flight_of(h: &Flights, second: bool) -> &[Ride]
+{
+    if second { &h.two } else { &h.one }
+}
+
+#[total]
+fn take_flight(h: &mut Flights, second: bool) -> Vec<Ride>
+{
+    if second { std::mem::take(&mut h.two) } else { std::mem::take(&mut h.one) }
+}
+
+#[total]
+fn put_flight(h: &mut Flights, second: bool, rides: Vec<Ride>)
+{
+    if second { h.two = rides; } else { h.one = rides; }
+}
+
+#[total]
+fn lead_waiting(on: &[Choice], turns: &[u64], waiting: &[Question]) -> Option<u64>
+{
+    if !turns.is_empty() && holds(turns[0], waiting) { return Some(turns[0]); }
+    if !on.is_empty() || waiting.is_empty() { return None; }
+    Some(waiting[0].owner)
+}
+
+#[total]
+fn stuck(later: bool, second: bool, h: &Flights, on: &[Choice]) -> bool
+{
+    let Some(owner) = lead_waiting(on, &h.turns, &h.waiting) else { return false; };
+    if home_for(!second, &h.seats, flight_of(h, !second), &slots_ahead(on), owner).is_some() { return false; }
+    no_place(owner, &h.seats, &h.owners, &h.waiting)
+}
+
+#[total]
+fn may_start<level l, M: Thinker<l>>(h: &Flights, mind: &M, later: bool, second: bool) -> bool
+where
+    l >= 1,
+    logic l
+{
+    if !flight_of(h, second).is_empty() { return false; }
+    let out = flight_of(h, !second);
+    if out.is_empty() { return true; }
+    if !later { return false; }
+    let on = going_on(later, second, h);
+    if stuck(later, second, h, &on) { return false; }
+    mind.gathers(&Crowd { ahead: on.len(), out: out.len(), waiting: h.waiting.len() })
+}
+
+#[total]
+fn sent_so_far(led: usize, led_for: u64, q: &Question) -> usize
+{
+    if led_for == q.owner { led } else { 0 }
+}
+
+#[total]
+fn cut_at(sent: usize, reach: usize, q: &Question, size: usize) -> Option<usize>
+{
+    if reach > 0 && sent < size && size < length_of(&q.text) { Some(size) } else { None }
+}
+
+#[total]
+fn cutting(led: usize, led_for: u64, sizes: &[usize], choices: Vec<Choice>) -> Vec<Choice>
+{
+    let mut out = Vec::new();
+    let mut sizes = sizes;
+    for choice in choices {
+        match choice {
+            Choice::Fresh(q, guess, reach, _, home) => {
+                let cut = cut_at(sent_so_far(led, led_for, &q), reach, &q, next_cap(sizes));
+                out.push(Choice::Fresh(q, guess, reach, cut, home));
+            }
+            Choice::Ahead(r) => out.push(Choice::Ahead(r)),
+        }
+        sizes = later(sizes);
+    }
+    out
+}
+
+#[total]
+fn cut_rows(choices: &[Choice], rows: Vec<Vec<usize>>) -> Vec<Vec<usize>>
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    for row in rows {
+        if rest.is_empty() { return out; }
+        out.push(match &rest[0] {
+            Choice::Fresh(_, _, _, cut, _) => cut_row(cut, row),
+            Choice::Ahead(_) => row,
+        });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn led_by(choices: &[Choice], led: usize, led_for: u64) -> (usize, u64)
+{
+    if choices.is_empty() { return (led, led_for); }
+    match &choices[0] {
+        Choice::Fresh(q, _, _, cut, _) => match cut {
+            Some(size) => (*size, q.owner),
+            None => (led, led_for),
+        },
+        Choice::Ahead(_) => (led, led_for),
+    }
+}
+
+#[total]
+fn considered<level l, M: Thinker<l>>(small: u32, h: &mut Flights, mind: &mut M, second: bool, choices: Vec<Choice>) -> Thought
+where
+    l >= 1,
+    logic l
+{
+    let Considered { goes, rows, told, cuts } = mind.think(small, &mut h.seats, &h.owners, choices);
+    let pieces = cutting(h.led, h.led_for, &cuts, goes);
+    let rows = cut_rows(&pieces, rows);
+    let (led, led_for) = led_by(&pieces, h.led, h.led_for);
+    Thought { goes: homed(!second, &h.seats, flight_of(h, !second), pieces), rows, told, led, led_for }
+}
+
+#[total]
+fn start<level l, M: Thinker<l>>(limits: &Limits, h: &mut Flights, mind: &mut M, most: usize, later: bool, second: bool) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+{
+    if !may_start(h, mind, later, second) { return Vec::new(); }
+    let choices = choices_for(later, second, h);
+    if choices.is_empty() { return Vec::new(); }
+    let Thought { goes, rows, told, led, led_for } = considered(limits.vocabulary, h, mind, second, choices);
+    let (loads, left) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, goes);
+    h.waiting = left;
+    h.led = led;
+    h.led_for = led_for;
+    let mut acts = Vec::new();
+    if loads.is_empty() { return acts; }
+    acts.push(Act::Say(Either::Left(0), message(second, &loads)));
+    load_seats(second, &loads, &mut h.seats);
+    berthed(&loads, &mut h.owners);
+    put_flight(h, second, rides_of(loads));
+    acts
+}
+
+#[total]
+fn start_both<level l, M: Thinker<l>>(limits: &Limits, h: &mut Flights, mind: &mut M, most: usize, later: bool, second: bool) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+{
+    let mut acts = start(limits, h, mind, most, later, second);
+    let mut more = start(limits, h, mind, most, later, !second);
+    acts.append(&mut more);
+    acts
+}
+
+#[total]
+fn typed(small: u32, words: &[u32]) -> bool
+{
+    let mut rest = words;
+    while !rest.is_empty() {
+        if rest[0] >= small { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn judge(limits: &Limits, want: usize, chunk: &[u32]) -> Heard
+{
+    if !chunk.is_empty() && chunk[0] == 4294967295 { return Heard { answer: None, refused: false }; }
+    if chunk.len() != want || !typed(limits.vocabulary, chunk) { return Heard { answer: None, refused: true }; }
+    Heard { answer: Some(copied(chunk)), refused: false }
+}
+
+#[total]
+fn voice<'a>(limits: &Limits, short: bool, bad: bool, draw: usize, payload: &'a [u32]) -> (Heard, &'a [u32])
+{
+    if short { return (Heard { answer: None, refused: true }, payload); }
+    if bad { return (Heard { answer: None, refused: false }, payload); }
+    let want = draw + 1;
+    let cut = lesser(want, payload.len());
+    (judge(limits, want, &payload[..cut]), &payload[cut..])
+}
+
+#[total]
+fn voices_from(limits: &Limits, short: bool, bad: bool, payload: &[u32], rides: &[Ride]) -> Vec<Heard>
+{
+    let mut out = Vec::new();
+    let mut rest = rides;
+    let mut payload = payload;
+    while !rest.is_empty() {
+        let (one, more) = voice(limits, short, bad, rest[0].draw + rest[0].guess.len(), payload);
+        out.push(one);
+        payload = more;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn voices(limits: &Limits, message: &[u8], rides: &[Ride]) -> Vec<Heard>
+{
+    let words = unpack_four(message);
+    if words.len() < 2 { return voices_from(limits, true, false, &words[..0], rides); }
+    voices_from(limits, false, words[1] != 0, &words[2..], rides)
+}
+
+#[total]
+fn heard_nth<'a>(heard: &'a [Heard], at: usize) -> Option<&'a Heard>
+{
+    if at >= heard.len() { return None; }
+    Some(&heard[at])
+}
+
+#[total]
+fn found<'a>(second: bool, heard: &'a [Heard], call: usize) -> Option<&'a Heard>
+{
+    if second {
+        if call < 65536 { return None; }
+        return heard_nth(heard, call - 65536);
+    }
+    if call >= 65536 { return None; }
+    heard_nth(heard, call)
+}
+
+#[total]
+fn word_nth(words: &[u32], at: usize) -> Option<u32>
+{
+    if at < words.len() { Some(words[at]) } else { None }
+}
+
+#[total]
+fn heard_at(second: bool, heard: &[Heard], call: usize, place: usize) -> (bool, Option<u32>)
+{
+    let Some(one) = found(second, heard, call) else { return (false, None); };
+    if one.refused { return (true, None); }
+    match &one.answer {
+        None => (true, None),
+        Some(tokens) => (true, word_nth(tokens, place)),
+    }
+}
+
+#[total]
+fn spoils(second: bool, heard: &[Heard], call: usize) -> (bool, bool)
+{
+    match found(second, heard, call) {
+        None => (false, false),
+        Some(one) => (true, one.refused || one.answer.is_none()),
+    }
+}
+
+#[total]
+fn still_untold(second: bool, heard: &[Heard], owed: &[(usize, usize)]) -> bool
+{
+    let mut rest = owed;
+    while !rest.is_empty() {
+        if spoils(second, heard, rest[0].0).0 { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn can_fill(second: bool, heard: &[Heard], owed: &[(usize, usize)]) -> bool
+{
+    let mut rest = owed;
+    while !rest.is_empty() {
+        let (told, token) = heard_at(second, heard, rest[0].0, rest[0].1);
+        if !told { return still_untold(second, heard, &rest[1..]); }
+        if token.is_none() { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn filled(second: bool, heard: &[Heard], text: &mut Text, owed: &[(usize, usize)]) -> Vec<(usize, usize)>
+{
+    let mut rest = owed;
+    while !rest.is_empty() {
+        let Some(token) = heard_at(second, heard, rest[0].0, rest[0].1).1 else { return copied_owed(rest); };
+        add(text, &[token]);
+        rest = &rest[1..];
+    }
+    Vec::new()
+}
+
+#[total]
+fn last_after(second: bool, heard: &[Heard], last: Option<usize>) -> (Option<usize>, bool)
+{
+    let Some(call) = last else { return (None, false); };
+    let (told, spoiled) = spoils(second, heard, call);
+    if told { (None, spoiled) } else { (Some(call), spoiled) }
+}
+
+#[total]
+fn seat_after(second: bool, heard: &[Heard], seat: Seat) -> Seat
+{
+    let Seat { text, owed, last } = seat;
+    let mut text = text;
+    let (left, lost) = last_after(second, heard, last);
+    if lost { return Seat { text: no_text(), owed: Vec::new(), last: left }; }
+    if !can_fill(second, heard, &owed) { return Seat { text: no_text(), owed: Vec::new(), last: left }; }
+    let owed = filled(second, heard, &mut text, &owed);
+    Seat { text, owed, last: left }
+}
+
+#[total]
+fn seats_after(second: bool, heard: &[Heard], seats: &mut Vec<Seat>)
+{
+    let mut out = Vec::new();
+    for seat in std::mem::take(seats) {
+        out.push(seat_after(second, heard, seat));
+    }
+    *seats = out;
+}
+
+#[total]
+fn ride_after(second: bool, heard: &[Heard], ride: Ride) -> Ride
+{
+    let Ride { slot, draw, before, guess, leans, wanted, question } = ride;
+    if !can_fill(second, heard, &before) { return Ride { slot, draw, before: Vec::new(), guess, leans, wanted: false, question }; }
+    let Question { owner, text, left, settings, tried, right, careful } = question;
+    let mut text = text;
+    let size = length_of(&text);
+    let before = filled(second, heard, &mut text, &before);
+    let left = less(left, less(length_of(&text), size));
+    Ride { slot, draw, before, guess, leans, wanted, question: Question { owner, text, left, settings, tried, right, careful } }
+}
+
+#[total]
+fn rides_after(second: bool, heard: &[Heard], rides: &mut Vec<Ride>)
+{
+    let mut out = Vec::new();
+    for ride in std::mem::take(rides) {
+        out.push(ride_after(second, heard, ride));
+    }
+    *rides = out;
+}
+
+#[total]
+fn followed(call: usize, rides: &[Ride]) -> bool
+{
+    let mut rest = rides;
+    while !rest.is_empty() {
+        if rest[0].wanted && !rest[0].before.is_empty() && rest[0].before[0].0 == call { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn letter_for(owner: u64, answer: &Option<Vec<u32>>) -> Act<Port>
+{
+    let mut words = Vec::new();
+    words.push(owner);
+    if let Some(tokens) = answer {
+        let mut rest = &tokens[..];
+        while !rest.is_empty() {
+            words.push(rest[0] as u64);
+            rest = &rest[1..];
+        }
+    }
+    Act::Say(Either::Right(()), pack(&words))
+}
+
+#[total]
+fn capped_sum(a: usize, b: usize) -> usize
+{
+    if a <= 4294967295 && b <= 4294967295 { a + b } else { 4294967295 }
+}
+
+#[total]
+fn onward(guess: &[u32], question: Question, tokens: &[u32]) -> Option<Question>
+{
+    if question.left <= tokens.len() { return None; }
+    let Question { owner, mut text, left, settings, tried, right, careful: _ } = question;
+    add(&mut text, tokens);
+    let right = if guess.is_empty() { right } else { capped_sum(right, less(tokens.len(), 1)) };
+    Some(Question { owner, text, left: left - tokens.len(), settings, tried: capped_sum(tried, guess.len()), right, careful: false })
+}
+
+#[total]
+fn refused(question: Question) -> Question
+{
+    let Question { owner, text, left, settings, tried, right, careful: _ } = question;
+    Question { owner, text, left, settings, tried, right, careful: true }
+}
+
+#[total]
+fn conclude_one(follows: bool, ride: Ride, one: &Heard, acts: &mut Vec<Act<Port>>, out: &mut Vec<Question>)
+{
+    if !ride.wanted || !ride.before.is_empty() { return; }
+    let Ride { slot: _, draw: _, before: _, guess, leans: _, wanted: _, question } = ride;
+    if one.refused {
+        out.push(refused(question));
+        return;
+    }
+    acts.push(letter_for(question.owner, &one.answer));
+    if follows { return; }
+    if let Some(tokens) = &one.answer {
+        if let Some(next) = onward(&guess, question, tokens) { out.push(next); }
+    }
+}
+
+#[total]
+fn conclude(second: bool, rides: Vec<Ride>, heard: &[Heard], away: &[Ride], acts: &mut Vec<Act<Port>>) -> Vec<Question>
+{
+    let mut out = Vec::new();
+    let mut place = 0;
+    let mut said = heard;
+    for ride in rides {
+        if !said.is_empty() {
+            conclude_one(followed(code(second, place), away), ride, &said[0], acts, &mut out);
+            said = &said[1..];
+        }
+        place += 1;
+    }
+    out
+}
+
+#[total]
+fn accepted(guess: &[u32], tokens: &[u32]) -> Vec<u32>
+{
+    let mut out = Vec::new();
+    let mut hopes = guess;
+    let mut rest = tokens;
+    while !rest.is_empty() {
+        out.push(rest[0]);
+        if hopes.is_empty() || hopes[0] != rest[0] { return out; }
+        hopes = &hopes[1..];
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn kept_of(leans: bool, guess: &[u32], one: &Heard) -> Heard
+{
+    let (answer, lost) = match &one.answer {
+        None => (None, leans),
+        Some(tokens) => (Some(if guess.is_empty() { copied(tokens) } else { accepted(guess, tokens) }), false),
+    };
+    Heard { answer, refused: one.refused || lost }
+}
+
+#[total]
+fn all_kept(rides: &[Ride], heard: &[Heard]) -> Vec<Heard>
+{
+    let mut out = Vec::new();
+    let mut rest = rides;
+    let mut said = heard;
+    while !rest.is_empty() && !said.is_empty() {
+        out.push(kept_of(rest[0].leans, &rest[0].guess, &said[0]));
+        rest = &rest[1..];
+        said = &said[1..];
+    }
+    out
+}
+
+#[total]
+fn cut(text: &mut Text, size: usize)
+{
+    if size < length_of(text) { let short = front_of_text(text, size); *text = short; }
+}
+
+#[total]
+fn clip(seats: &mut Vec<Seat>, slot: usize, size: usize)
+{
+    if slot >= seats.len() { return; }
+    if !is_free(&seats[slot]) { return; }
+    cut(&mut seats[slot].text, size);
+}
+
+#[total]
+fn clip_all(rides: &[Ride], kept: &[Heard], seats: &mut Vec<Seat>)
+{
+    let mut rest = rides;
+    let mut said = kept;
+    while !rest.is_empty() && !said.is_empty() {
+        if !said[0].refused && !rest[0].guess.is_empty() {
+            if let Some(tokens) = &said[0].answer {
+                clip(seats, rest[0].slot, length_of(&rest[0].question.text) + less(tokens.len(), 1));
+            }
+        }
+        rest = &rest[1..];
+        said = &said[1..];
+    }
+}
+
+#[total]
+fn landed(h: &mut Flights, second: bool, rides: Vec<Ride>, heard: &[Heard]) -> Vec<Act<Port>>
+{
+    let kept = all_kept(&rides, heard);
+    turns_after(&rides, &kept, &mut h.turns);
+    owners_after(&rides, &kept, &mut h.owners);
+    seats_after(second, heard, &mut h.seats);
+    clip_all(&rides, &kept, &mut h.seats);
+    let mut away = take_flight(h, !second);
+    let mut acts = Vec::new();
+    let mut waiting = conclude(second, rides, &kept, &away, &mut acts);
+    waiting.append(&mut h.waiting);
+    h.waiting = waiting;
+    rides_after(second, heard, &mut away);
+    put_flight(h, !second, away);
+    put_flight(h, second, Vec::new());
+    acts
+}
+
+#[total]
+fn land<level l, M: Thinker<l>>(limits: &Limits, h: &mut Flights, mind: &mut M, most: usize, later: bool, second: bool, message: &[u8]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+{
+    let rides = take_flight(h, second);
+    if rides.is_empty() { return Vec::new(); }
+    let heard = voices(limits, message, &rides);
+    let mut acts = landed(h, second, rides, &heard);
+    let mut more = start_both(limits, h, mind, most, later, second);
+    acts.append(&mut more);
+    acts
+}
+
+#[total]
+fn strike(turns: &mut Vec<u64>, id: u64)
+{
+    let mut kept = Vec::new();
+    for i in std::mem::take(turns) {
+        if i != id { kept.push(i); }
+    }
+    *turns = kept;
+}
+
+#[total]
+fn turns_after(rides: &[Ride], heard: &[Heard], turns: &mut Vec<u64>)
+{
+    let mut rest = rides;
+    let mut said = heard;
+    while !rest.is_empty() && !said.is_empty() {
+        let ride = &rest[0];
+        if !said[0].refused && ride.wanted && ride.before.is_empty() {
+            let over = match &said[0].answer {
+                None => true,
+                Some(tokens) => ride.question.left <= tokens.len(),
+            };
+            if over { strike(turns, ride.question.owner); }
+        }
+        rest = &rest[1..];
+        said = &said[1..];
+    }
+}
+
+#[total]
+fn bare_berths(count: usize) -> Vec<Berth>
+{
+    let mut out = Vec::new();
+    let mut left = count;
+    while left > 0 {
+        out.push(Berth { owner: None });
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn freed_one(berth: Berth, id: u64) -> Berth
+{
+    let mut berth = berth;
+    if is_owner(berth.owner, id) { berth.owner = None; }
+    berth
+}
+
+#[total]
+fn freed(owners: &mut Vec<Berth>, id: u64)
+{
+    let mut out = Vec::new();
+    for berth in std::mem::take(owners) {
+        out.push(freed_one(berth, id));
+    }
+    *owners = out;
+}
+
+#[total]
+fn owners_after(rides: &[Ride], heard: &[Heard], owners: &mut Vec<Berth>)
+{
+    let mut rest = rides;
+    let mut said = heard;
+    while !rest.is_empty() && !said.is_empty() {
+        let ride = &rest[0];
+        if !said[0].refused && ride.wanted && ride.before.is_empty() {
+            let over = match &said[0].answer {
+                None => true,
+                Some(tokens) => ride.question.left <= tokens.len(),
+            };
+            if over { freed(owners, ride.question.owner); }
+        }
+        rest = &rest[1..];
+        said = &said[1..];
+    }
+}
+
+#[total]
+fn drop_rides(rides: &mut Vec<Ride>, id: u64)
+{
+    let mut out = Vec::new();
+    for ride in std::mem::take(rides) {
+        let Ride { slot, draw, before, guess, leans, wanted, question } = ride;
+        let wanted = wanted && question.owner != id;
+        out.push(Ride { slot, draw, before, guess, leans, wanted, question });
+    }
+    *rides = out;
+}
+
+#[total]
+fn release(h: &mut Flights, id: u64)
+{
+    drop_rides(&mut h.one, id);
+    drop_rides(&mut h.two, id);
+    let mut kept = Vec::new();
+    for q in std::mem::take(&mut h.waiting) {
+        if q.owner != id { kept.push(q); }
+    }
+    h.waiting = kept;
+    strike(&mut h.turns, id);
+    freed(&mut h.owners, id);
+}
+
+#[total]
+fn front_of(words: &[u64]) -> &[u64]
+{
+    if words.is_empty() { return words; }
+    let rest = &words[1..];
+    if words[0] < rest.len() as u64 { &rest[..words[0] as usize] } else { rest }
+}
+
+#[total]
+fn back_of(words: &[u64]) -> &[u64]
+{
+    if words.is_empty() { return words; }
+    let rest = &words[1..];
+    if words[0] < rest.len() as u64 { &rest[words[0] as usize..] } else { &rest[rest.len()..] }
+}
+
+#[total]
+fn settings_in(raw: &[u64]) -> &[u64]
+{
+    if raw.is_empty() { return raw; }
+    if raw[0] == 4294967295 { front_of(&raw[1..]) } else { &raw[..0] }
+}
+
+#[total]
+fn text_in(raw: &[u64]) -> &[u64]
+{
+    if raw.is_empty() { return raw; }
+    if raw[0] == 4294967295 { back_of(back_of(&raw[1..])) } else { raw }
+}
+
+#[total]
+fn typed_copy(small: u64, words: &[u64]) -> Option<Vec<u32>>
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    while !rest.is_empty() {
+        if rest[0] >= small { return None; }
+        out.push(rest[0] as u32);
+        rest = &rest[1..];
+    }
+    Some(out)
+}
+
+#[total]
+fn sensible(limits: &Limits, raw: &[u64], left: u64) -> Option<(Vec<u32>, Vec<u32>)>
+{
+    let words = text_in(raw);
+    let notes = settings_in(raw);
+    if words.is_empty() { return None; }
+    let Some(text) = typed_copy(limits.vocabulary as u64, words) else { return None; };
+    if left == 0 || left > limits.context as u64 || words.len() as u64 > limits.context as u64 - left { return None; }
+    if notes.len() > 524288 { return None; }
+    let Some(settings) = typed_copy(4294967296, notes) else { return None; };
+    Some((text, settings))
+}
+
+#[total]
+fn take_letter<level l, M: Thinker<l>>(limits: &Limits, h: &mut Flights, mind: &mut M, most: usize, later: bool, letter: &[u64]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+{
+    if letter.is_empty() { return Vec::new(); }
+    let id = letter[0];
+    if letter.len() == 1 {
+        release(h, id);
+        return Vec::new();
+    }
+    if h.gone { return Vec::new(); }
+    let Some((text, settings)) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
+    h.waiting.push(Question { owner: id, text: made_text(text), left: letter[1] as usize, settings, tried: 0, right: 0, careful: false });
+    h.turns.push(id);
+    start_both(limits, h, mind, most, later, false)
+}
+
+#[total]
+fn byte(message: &[u8], i: usize) -> usize
+{
+    if i < message.len() { message[i] as usize } else { 0 }
+}
+
+#[total]
+fn ticket(message: &[u8]) -> usize
+{
+    byte(message, 0) + 256 * (byte(message, 1) + 256 * (byte(message, 2) + 256 * byte(message, 3)))
+}
+
+#[total]
+fn take_event<level l, M: Thinker<l>>(limits: &Limits, h: &mut Flights, mind: &mut M, most: usize, later: bool, event: Event<Port>) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+{
+    match event {
+        Event::Heard(Either::Right(_), message) => {
+            let letter = unpack(&message);
+            return take_letter(limits, h, mind, most, later, &letter);
+        }
+        Event::Heard(Either::Left(from), message) => {
+            if from != 0 { return Vec::new(); }
+            let ticket = ticket(&message);
+            if ticket > 1 { return Vec::new(); }
+            return land(limits, h, mind, most, later, ticket == 1, &message);
+        }
+        Event::Ended(Either::Left(from)) => {
+            if from != 0 { return Vec::new(); }
+            h.one = Vec::new();
+            h.two = Vec::new();
+            h.waiting = Vec::new();
+            h.turns = Vec::new();
+            h.gone = true;
+            let mut acts = Vec::new();
+            acts.push(Act::Finish(Either::Right(())));
+            return acts;
+        }
+        Event::Ended(Either::Right(_)) => { return Vec::new(); }
+        Event::Idle(_) => { return Vec::new(); }
+    }
+}
+
+#[derive(Drop)]
+struct Runner<M> {
+    limits: Limits,
+    most: usize,
+    later: bool,
+    hands: Flights,
+    mind: M,
+    ghost steady: { specs.Steady hands },
+}
+
+impl<level l, M: Thinker<l>> Component<l, Port> for Runner<M>
+where
+    l >= 1,
+{
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        take_event(&self.limits, &mut self.hands, &mut self.mind, self.most, self.later, event)
+    }
+}
+
+#[total]
+pub fn running_ahead_open<level l, A: Adviser<l> + Drop<l>, F: Score<l, Portion> + Drop<l>, D: Score<l, Portion> + Drop<l>, W: Gathering<l> + Drop<l>, G: Guesser<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, adviser: A, first: F, feed: D, gather: W, guesser: G, count: C, reach: u64) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+{
+    let Ground { limits, settings: _, clients: _, first: port, rest: _ } = ground;
+    let places = lesser(port.seats, 65536);
+    let mut seats = Vec::new();
+    while seats.len() < places {
+        seats.push(Seat { text: no_text(), owed: Vec::new(), last: None });
+    }
+    let owners = bare_berths(seats.len());
+    Runner {
+        limits,
+        most: port.draws,
+        later: port.later,
+        hands: Flights { seats, one: Vec::new(), two: Vec::new(), waiting: Vec::new(), turns: Vec::new(), gone: false, led: 0, led_for: 0, owners },
+        mind: Minds { reach: reach as usize, adviser, first, feed, gather, guesser, count },
+    }
+}

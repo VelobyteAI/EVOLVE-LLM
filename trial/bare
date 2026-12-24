@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+source "$root/evolve/framework/toolchain/rattle.sh"
+work=$(mktemp -d)
+toolchain_open "$RATTLE_SDK" "$work"
+done=()
+have=" "
+below() {
+    local name=$1 used
+    [[ $have != *" $name "* ]] || return 0
+    have+="$name "
+    for used in $(tr '\n' ' ' < "$root/library/engine/$name/package.evolve" | sed -nE 's/^[^(]*\(package [a-z0-9_]+ +\(use([^)]*)\).*/\1/p'); do below "$used"; done
+    local place=$root/library/engine/$name
+    if [ -d "$EVOLVE_HOME/staged/$name" ]; then place=$EVOLVE_HOME/staged/$name; fi
+    toolchain_place "$work" "$name" "$place"
+    ln -s "$("$root/evolve/evolve" artifacts "$name")" "$work/$toolchain_out/$name"
+    done+=("$name")
+}
+for part in enough_ahead fixed_chunk fixed_count running_ahead; do below $part; done
+toolchain_place "$work" cli "$root/evolve/framework/filter"
+toolchain_crate lib cli "$root/evolve/framework/filter" "${done[@]}"
+done+=(cli)
+bare() {
+    local kind=$1 name=$2 dep; shift 2
+    local out="$toolchain_out/$name/$name" root_file="$name/src/lib.rt"
+    [ "$kind" = lib ] || root_file="$name/src/main.rt"
+    toolchain_place "$work" "$name" "$root/trial/$name"
+    mkdir -p "$work/$toolchain_out/$name"
+    local -a interfaces=() layouts=()
+    for dep in "$@"; do interfaces+=(--interface "$toolchain_out/$dep/$dep.rti"); layouts+=(--codegen-interface "$toolchain_out/$dep/$dep.rtc"); done
+    [ "$kind" != lib ] || toolchain_step interface --crate-name "$name" --threads 1 --output "$out.rti" "${toolchain_std_interfaces[@]}" "${interfaces[@]}" "$root_file"
+    toolchain_step bodies --crate-name "$name" --threads 1 --output "$out.rtb" "${toolchain_std_interfaces[@]}" "${interfaces[@]}" "${toolchain_std_layouts[@]}" "${layouts[@]}" --export-output "$out.rtg" "$root_file"
+    [ "$kind" != lib ] || toolchain_step codegen-interface --crate-name "$name" --threads 1 --output "$out.rtc" "${toolchain_std_interfaces[@]}" "${interfaces[@]}" "${toolchain_std_layouts[@]}" "${layouts[@]}" "$root_file"
+}
+linked() {
+    local main=$1 path k; shift
+    local -a units=() exports=() objects=()
+    for k in ${toolchain_library_crates//,/ }; do units+=("sdk/$toolchain_out/external/rattle+/library/$k/$k"); done
+    for k in "$@"; do units+=("$toolchain_out/$k/$k"); done
+    ( cd "$work"; mkdir -p "$main.objects"
+      for path in "${units[@]}"; do k=${path##*/}
+        "$toolchain_sdk/rattle" object --crate-name "$k" --threads 3 --output "$main.objects/$k.rts" "$path.rtb" "${exports[@]}"
+        "$toolchain_sdk/rattle" export --crate-name "$k" --output "$main.objects/$k.rtg" "$path.rtb"
+        exports+=("$main.objects/$k.rtg"); objects+=("$main.objects/$k.rts")
+      done
+      "$toolchain_sdk/rattle" imports --crate-name "$main" --threads 3 --output "$main.objects/imports.o" "${objects[@]}"
+      gcc -Wl,-z,now -o "$main.image" "$main.objects/imports.o" ) >&2
+    echo "$work/$main.image"
+}
+bare lib text_ahead "${done[@]}"
+bare lib text_copy "${done[@]}"
+bare bin play_ahead "${done[@]}" text_ahead
+bare bin play_copy "${done[@]}" text_copy
+shares=$(linked play_ahead "${done[@]}" text_ahead play_ahead)
+copies=$(linked play_copy "${done[@]}" text_copy play_copy)
+le() { local n; for n in "$@"; do printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((n & 255)) $((n >> 8 & 255)) $((n >> 16 & 255)) $((n >> 24 & 255)))"; done; }
+nproc; grep -m1 'model name' /proc/cpuinfo
+took() {
+    local from to best= i
+    le "$@" > "$work/in"
+    for i in 1 2; do
+        from=${EPOCHREALTIME/./}; timeout 120 "$run" < "$work/in" > "$work/out" || { echo 0; return 0; }; to=${EPOCHREALTIME/./}
+        if [ -z "$best" ] || [ $((to - from)) -lt "$best" ]; then best=$((to - from)); fi
+    done
+    echo "$best"
+}
+for seats in 16 64; do for size in 100 2000 30000 100000; do for which in copies shares; do
+    run=${!which}
+    rounds=2000; [ $((seats * size)) -lt 1000000 ] || [ $which = shares ] || rounds=40
+    base=$(took 30 $seats $size $seats 0 0)
+    all=$(took $((30 + rounds)) $seats $size $seats 0 0)
+    echo "TEXT $which seats=$seats size=$size rounds=$rounds base_us=$base told=$(od -An -tu1 "$work/out") each_ns=$(((all - base) * 1000 / rounds))"
+done; done; done
