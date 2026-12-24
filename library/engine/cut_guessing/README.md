@@ -18,7 +18,7 @@ No reply is wrong because of this, and none has to stand still. The engine only 
 **What to do:**
 
 * **Take [`running_ahead`](../running_ahead#who-keeps-a-sequence) for such an order.** There a sequence belongs to the question that went into it, also between two pieces.
-* **Or stay with an order by the tokens still to compute,** such as [`shortest_prefill`](../shortest_prefill). Each piece leaves fewer of them, so a half-read prompt moves forward.
+* **Or stay with an order by the tokens still to compute,** such as [`shortest_prefill`](../shortest_prefill). Each piece leaves fewer of them, so a half-read prompt moves forward. A shorter question can still pass it and take its sequence, but that happens much less.
 * **See for yourself with any order:** [`framework/first/guard/play LOG`](../../../framework/first/guard/play) plays the engine of a log and says in words whether prompts were read again and again.
 
 This was seen with a made-up model and not on a card.
