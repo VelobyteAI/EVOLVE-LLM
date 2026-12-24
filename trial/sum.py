@@ -8,7 +8,7 @@ for l in open(sys.argv[1]):
     pause=sorted(c[5] for c in cs); wait=sorted(c[3]-c[2] for c in cs if c[3])
     writes=sum(c[6] for c in cs); prompts=sum(c[0] for c in cs)
     extra=''
-    if m[2]=='turn':
+    if m[2] in('turn','crowd'):
         half=len(cs)//2; need=sum(c[0] for c in cs[:half])+sum(cs[i+half][0]-cs[i][0]-cs[i][1] for i in range(half)); extra=f' least to read {need}'
         w2=sorted(c[3]-c[2] for c in cs[half:]); extra+=f', second turn waits mid {st.median(w2):.0f} most {w2[-1]}'
     if m[2]=='common': extra=f' least to read {6*200+prompts-200*len(cs)}'
