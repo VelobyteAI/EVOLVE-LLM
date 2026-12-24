@@ -1,0 +1,130 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use question_notes::rank_of;
+use waiting::{Order, Waiting};
+
+#[derive(Drop)]
+struct BandWaitOrder {
+    usual: u64,
+    sla_steps: u64,
+    age_scale: u64,
+    out_weight: u64,
+    fast_work: u64,
+    reserved: u64,
+    ghost small: { (usual ≤ 4294967295) × (2 ≤ sla_steps) × (sla_steps ≤ 4096) × (1 ≤ age_scale) × (age_scale ≤ 1024) × (out_weight ≤ 16) × (fast_work ≤ 65535) × (reserved ≤ 4294967295) },
+}
+
+#[total]
+fn clip_r(n: u64) -> u64
+    ensures { result ≡ specs.clip_r n }
+    ensures bound { result ≤ 4294967295 }
+{
+    if n <= 4294967295 { n } else { 4294967295 }
+}
+
+#[total]
+fn cap_wt(n: u64) -> u64
+    ensures { result ≡ specs.cap_wt n }
+    ensures bound { result ≤ 4095 }
+{
+    if n <= 4095 { n } else { 4095 }
+}
+
+#[total]
+fn clip_w(n: u64) -> u64
+    ensures { result ≡ specs.clip_w n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn work_of(out_weight: u64, w: &Waiting) -> u64
+    requires { out_weight ≤ 16 }
+    ensures { result ≡ specs.work_of out_weight w.now }
+    ensures bound { result ≤ 17825792 }
+{
+    clip_w(w.length) + out_weight * clip_w(w.allowance)
+}
+
+#[total]
+fn band_of(usual: u64, sla_steps: u64, w: &Waiting) -> u64
+    requires { (2 ≤ sla_steps) × (sla_steps ≤ 4096) }
+    ensures { result ≡ specs.band_of usual sla_steps w.now }
+{
+    let wt = cap_wt(w.waited);
+    let r = clip_r(rank_of(usual, &w.notes));
+    if sla_steps <= wt {
+        2
+    } else if usual < r || sla_steps / 2 <= wt {
+        1
+    } else {
+        0
+    }
+}
+
+#[total]
+fn hrrn_of(age_scale: u64, out_weight: u64, w: &Waiting) -> u64
+    requires { (1 ≤ age_scale) × (age_scale ≤ 1024) × (out_weight ≤ 16) }
+    ensures { result ≡ specs.hrrn_of age_scale out_weight w.now }
+{
+    let wt = cap_wt(w.waited);
+    let wk = work_of(out_weight, w);
+    let num = wt * age_scale * 1024;
+    let ratio = num / (wk + 1);
+    let cap_rat = if ratio < 4294967295 { ratio } else { 4294967295 };
+    let sjf = 17825792 - wk;
+    cap_rat + sjf / 16
+}
+
+#[total]
+fn first_of(usual: u64, sla_steps: u64, age_scale: u64, out_weight: u64, fast_work: u64, reserved: u64, free: u64, waiting: &[Waiting]) -> Option<u64>
+    requires { (usual ≤ 4294967295) × (2 ≤ sla_steps) × (sla_steps ≤ 4096) × (1 ≤ age_scale) × (age_scale ≤ 1024) × (out_weight ≤ 16) × (fast_work ≤ 65535) × (reserved ≤ 4294967295) }
+    ensures { result ≡ specs.first_of usual sla_steps age_scale out_weight fast_work reserved free waiting.now }
+{
+    if waiting.is_empty() { return None; }
+    let mut best_band = band_of(usual, sla_steps, &waiting[0]);
+    let mut best_hrrn = hrrn_of(age_scale, out_weight, &waiting[0]);
+    let mut best_work = work_of(out_weight, &waiting[0]);
+    let mut at = 0;
+    let mut here = 1;
+    let mut rest = &waiting[1..];
+    while !rest.is_empty() {
+        let b = band_of(usual, sla_steps, &rest[0]);
+        let h = hrrn_of(age_scale, out_weight, &rest[0]);
+        let wk = work_of(out_weight, &rest[0]);
+        if best_band < b || (b == best_band && best_hrrn < h) {
+            best_band = b;
+            best_hrrn = h;
+            best_work = wk;
+            at = here;
+        }
+        here += 1;
+        rest = &rest[1..];
+    }
+    if 0 < best_band || best_work <= fast_work || reserved < free { Some(at) } else { None }
+}
+
+impl<level l> Order<l> for BandWaitOrder
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.band_wait_order it.usual it.sla_steps it.age_scale it.out_weight it.fast_work it.reserved };
+
+    #[total]
+    fn next(&mut self, waiting: &[Waiting], free: u64) -> Option<u64> {
+        first_of(self.usual, self.sla_steps, self.age_scale, self.out_weight, self.fast_work, self.reserved, free, waiting)
+    }
+}
+
+#[total]
+pub fn band_wait_order_open<level l>(u: u64, sl: u64, asc: u64, ow: u64, fw: u64, rv: u64) -> impl Order<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Usual u × specs.SlaSteps sl × specs.AgeScale asc × specs.OutWeight ow × specs.FastWork fw × specs.Reserved rv }
+    ensures { result-Order.meaning result ≡ specs.band_wait_order u sl asc ow fw rv }
+{
+    BandWaitOrder { usual: u, sla_steps: sl, age_scale: asc, out_weight: ow, fast_work: fw, reserved: rv }
+}
