@@ -1,6 +1,6 @@
 # A text that several can hold
 
-Take `Text` where more than one holder needs the same tokens, for instance two rounds of one reply that's still running. To every statement it's the plain list of its tokens. How it's held is this package's own business and may change, so rely only on what follows.
+Take `Text` where more than one holder needs the same tokens, for instance two rounds of one reply that's still running. To every statement it's the plain list of its tokens. How it's held is this package's own business and may change, so rely only on what follows. Its fields are open for one reason: if they weren't, every proof about any adviser or guesser would have to name this type, also where nobody uses it.
 
 ## What you can ask, and what it costs
 
@@ -11,6 +11,7 @@ Take `Text` where more than one holder needs the same tokens, for instance two r
 | `at(place)` | which token is there, if any? | reads one token, but looks for its place first. After very many pushes that takes a little longer |
 | `share()` | the same text for a second holder | next to nothing, however long the text is: only a short end is copied |
 | `push(word)` | the text with one token more. Other holders keep theirs as it was | mostly just the token. Now and then the end is put away. If somebody else holds the text, the list of what was put away is copied then, but never the tokens in it |
+| `whole()` | the plain list | copies every token. Only for a part that takes nothing else |
 | `last(count)` | the last tokens, or all if there are fewer | hands out a copy, so ask for as little as you need |
 | `alike(other)` | how many tokens from the start are the same? | reads only what comes behind the part both hold in common, up to the first difference |
 

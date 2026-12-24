@@ -17,3 +17,11 @@ A rule for a whole call, for example how many guessed tokens it may hold, theref
 ## What a guesser must not do
 
 **Copy or read only what you look at. The text can be very long.** A guesser is asked at every step for every running reply, with its whole text. One that looks at the last few thousand tokens and copies all of them first gets slower as replies grow, and every engine that uses it does, too. The proof doesn't notice. [`last_match`](../last_match) and [`sure_match`](../sure_match) copy only their window.
+
+## Texts that are held once
+
+An engine can hold a long text once and hand it out without copying, as a [`Text`](../texts). It then asks with `guess_shared` instead of `guess`, and a rule for one text with `guess_one_shared` instead of `guess_one`. Both have to answer exactly what the first method answers. **You don't have to write them.** If you don't, the whole texts are copied out and handed to your first method. That's right, but as slow as if nobody held anything once.
+
+Write the second one, too, if your guesser looks at the end of a text only: `last` gives you just that part. **A rule around another guesser should always write it** and ask the inner one with `guess_shared`. Otherwise it copies every text out, whatever the inner one can do.
+
+An `Adviser` has the same second method, `advise_shared`, in [`advised`](../advised).
