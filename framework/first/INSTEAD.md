@@ -55,7 +55,7 @@ It puts each kind of pass that the library has into each place, leaves each pass
 * **They all stand, and that says nothing about how good they are.** Nearly every row stands, a foolish one too: `every_ask` writes the lines and belongs at the beginning, and `shared_out` makes them fit and belongs at the end, but EVOLVE doesn't know that. [`guard/play`](guard/play) shows where a reply stands still, and [`guard/beside`](guard/beside) whether the step changes anything.
 * **A pass that is put in has the first numbers that the library lists**, or those of the same kind in the row.
 * **The log has to have one row.** If a name stands for it, `neighbours` spells it out.
-* **Grouped rows are written as one line of passes**, with the last one by itself behind it. What [`floors_bind`](../../library/engine/floors_bind/specs/Fitting.antt) proves about the size of a call is said of rows of that form that end in `shared_out`.
+* **Grouped rows are written as one line of passes**, with the last one by itself behind it. What [`floors_bind`](../../library/engine/floors_bind/specs/Fitting.antt) proves about the size of a call is said of rows of that form that end in `shared_out`. Where a step puts another pass at the end, the name says "changes the last pass": there those bounds may not speak of the new row.
 
 `PROBLEM`, `DEPTH` and `CLOCK` mean the same as for `instead`.
 
