@@ -26,6 +26,9 @@ struct Game {
     alone: Vec<usize>,
     behind: Vec<usize>,
     over: usize,
+    cut: usize,
+    moving: bool,
+    sizes: Vec<usize>,
 }
 
 #[derive(Drop)]
@@ -141,22 +144,50 @@ fn right_in(game: &Game, talk: usize, got: usize, guess: &[u32], cap: usize) -> 
     right
 }
 
-fn step_of(fed: usize) -> usize {
-    if fed <= 16 { return 0; }
-    if fed <= 64 { return 1; }
-    if fed <= 512 { return fed.saturating_add(63) / 64; }
-    if fed <= 640 { return 9; }
-    if fed <= 768 { return 10; }
-    11
+fn step_of(sizes: &[usize], fed: usize) -> usize {
+    for i in 0..sizes.len() {
+        if fed <= sizes[i] { return i; }
+    }
+    sizes.len().saturating_sub(1)
 }
 
-fn price(table: &[usize], over: usize, fed: usize, held: usize, copies: bool) -> usize {
-    let step = step_of(fed);
+fn price(sizes: &[usize], table: &[usize], over: usize, fed: usize, held: usize, copies: bool) -> usize {
+    let step = step_of(sizes, fed);
+    let count = sizes.len();
     let mut out = if step < table.len() { table[step] } else { 0 };
-    if fed > 1024 { out = out.saturating_add(over.saturating_mul(fed - 1024)); }
-    if table.len() >= 15 {
-        out = out.saturating_add(held.saturating_mul(if fed <= 128 { table[12] } else { table[13] }));
-        if copies { out = out.saturating_add(table[14]); }
+    let last = if count > 0 { sizes[count - 1] } else { 0 };
+    if fed > last { out = out.saturating_add(over.saturating_mul(fed - last)); }
+    let which = if fed <= 128 { count } else { count.saturating_add(1) };
+    if which < table.len() { out = out.saturating_add(held.saturating_mul(table[which])); }
+    let copy = count.saturating_add(2);
+    if copies && copy < table.len() { out = out.saturating_add(table[copy]); }
+    out
+}
+
+fn fits(sizes: &[usize], kept: &[usize], most: usize, total: usize) -> bool {
+    let mut sum = 0usize;
+    for i in 0..sizes.len() {
+        if i < kept.len() && kept[i] > 0 { sum = sum.saturating_add(lesser(sizes[i], most)); }
+    }
+    sum <= total
+}
+
+fn shares(sizes: &[usize], total: usize) -> Vec<usize> {
+    let mut kept = Vec::new();
+    let mut left = total;
+    for i in 0..sizes.len() {
+        let least = lesser(sizes[i], 3);
+        let goes = least > 0 && least <= left;
+        kept.push(if goes { 1 } else { 0 });
+        if goes { left = left.saturating_sub(least); }
+    }
+    let mut most = 3usize;
+    for _ in 0..total {
+        if fits(sizes, &kept, most.saturating_add(1), total) { most = most.saturating_add(1); }
+    }
+    let mut out = Vec::new();
+    for i in 0..sizes.len() {
+        out.push(if i < kept.len() && kept[i] > 0 { lesser(sizes[i], most) } else { 0 });
     }
     out
 }
@@ -211,6 +242,11 @@ where
         }
     }
     let says = guesser.guess(&table.slots, &asked, &caps);
+    let mut lengths: Vec<usize> = Vec::new();
+    for i in 0..cands.len() {
+        lengths.push(if i < caps.len() && i < says.len() { lesser(caps[i], says[i].len()) } else { 0 });
+    }
+    if game.cut > 0 { lengths = shares(&lengths, if game.moving { game.cut.saturating_sub(cands.len()) } else { game.cut }); }
     let mut rides: Vec<Ride> = Vec::new();
     let mut fed = 0usize;
     let mut held = 0usize;
@@ -218,8 +254,8 @@ where
         let at = place_of(&table.alive, cands[i]);
         if at < table.alive.len() && i < caps.len() {
             let got = table.alive[at].got;
-            let size = if i < says.len() { lesser(caps[i], says[i].len()) } else { 0 };
-            let right = if i < says.len() { right_in(game, cands[i], got, &says[i], caps[i]) } else { 0 };
+            let size = if i < lengths.len() { lengths[i] } else { 0 };
+            let right = if i < says.len() { right_in(game, cands[i], got, &says[i], size) } else { 0 };
             if caps[i] > 0 {
                 table.tally.asked = table.tally.asked.saturating_add(1);
                 if size == 0 { table.tally.silent = table.tally.silent.saturating_add(1); }
@@ -258,7 +294,7 @@ where
         let at = place_of(&table.alive, rides[i].talk);
         if at < table.alive.len() { table.alive[at].out = table.alive[at].out.saturating_add(1); }
     }
-    let takes = price(if beside { &game.behind } else { &game.alone }, game.over, fed, held, copies);
+    let takes = price(&game.sizes, if beside { &game.behind } else { &game.alone }, game.over, fed, held, copies);
     let end = if beside { table.tail.saturating_add(takes) } else { table.now.saturating_add(game.gap).saturating_add(takes) };
     table.tail = end;
     table.tally.calls = table.tally.calls.saturating_add(1);
@@ -361,12 +397,17 @@ fn taken(words: &[u32], from: usize, count: usize) -> Vec<u32> {
 fn game_in(words: &[u32]) -> Game {
     let mut alone = Vec::new();
     let mut behind = Vec::new();
-    for i in 0..15usize {
-        alone.push(word(words, 9 + i));
-        behind.push(word(words, 24 + i));
+    let mut sizes = Vec::new();
+    let count = lesser(word(words, 11), 64);
+    for i in 0..count { sizes.push(word(words, 12usize.saturating_add(i))); }
+    let from_alone = 12usize.saturating_add(count);
+    let from_behind = from_alone.saturating_add(count).saturating_add(3);
+    for i in 0..count.saturating_add(3) {
+        alone.push(word(words, from_alone.saturating_add(i)));
+        behind.push(word(words, from_behind.saturating_add(i)));
     }
     let mut talks = Vec::new();
-    let mut at = 39usize;
+    let mut at = from_behind.saturating_add(count).saturating_add(3);
     while at < words.len() {
         let prompt = word(words, at);
         let reply = word(words, at.saturating_add(1));
@@ -375,7 +416,7 @@ fn game_in(words: &[u32]) -> Game {
         talks.push(Talk { prompt: taken(words, from, prompt), reply: taken(words, next, reply), need: word(words, at.saturating_add(2)), at: word(words, at.saturating_add(3)).saturating_mul(1000), copy: word(words, at.saturating_add(4)) == 1 });
         at = next.saturating_add(reply);
     }
-    Game { talks, gather: word(words, 4), budget: word(words, 5), lead: word(words, 6), gap: word(words, 7), over: word(words, 8), alone, behind }
+    Game { talks, gather: word(words, 4), budget: word(words, 5), lead: word(words, 6), gap: word(words, 7), over: word(words, 8), cut: word(words, 9), moving: word(words, 10) == 1, sizes, alone, behind }
 }
 
 fn tell(out: &mut Vec<u8>, value: usize) {

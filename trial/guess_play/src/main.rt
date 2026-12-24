@@ -5,16 +5,10 @@ ghost { from Rattle.std.specs.System.Io use Own, all_calls };
 
 use drafting::Guesser;
 use guessed::Question;
-use adaptive_order_corpus::adaptive_order_corpus_open;
-use budget_guesser::{budget_trim_open, budget_whole_open};
 use conf_lz_guesser::conf_lz_guesser_open;
-use earning::{earning_all_open, earning_open};
 use evenly_cut::evenly_cut_open;
-use lz_suffix::lz_suffix_open;
-use priority_budget_guesser::priority_budget_open;
 use second_chance::second_chance_open;
 use self_suffix::self_suffix_open;
-use streak_budget_guesser::streak_budget_open;
 use worthwhile::worthwhile_open;
 
 #[derive(Drop)]
@@ -36,6 +30,9 @@ struct Game {
     alone: Vec<usize>,
     behind: Vec<usize>,
     over: usize,
+    cut: usize,
+    moving: bool,
+    sizes: Vec<usize>,
 }
 
 #[derive(Drop)]
@@ -151,22 +148,50 @@ fn right_in(game: &Game, talk: usize, got: usize, guess: &[u32], cap: usize) -> 
     right
 }
 
-fn step_of(fed: usize) -> usize {
-    if fed <= 16 { return 0; }
-    if fed <= 64 { return 1; }
-    if fed <= 512 { return fed.saturating_add(63) / 64; }
-    if fed <= 640 { return 9; }
-    if fed <= 768 { return 10; }
-    11
+fn step_of(sizes: &[usize], fed: usize) -> usize {
+    for i in 0..sizes.len() {
+        if fed <= sizes[i] { return i; }
+    }
+    sizes.len().saturating_sub(1)
 }
 
-fn price(table: &[usize], over: usize, fed: usize, held: usize, copies: bool) -> usize {
-    let step = step_of(fed);
+fn price(sizes: &[usize], table: &[usize], over: usize, fed: usize, held: usize, copies: bool) -> usize {
+    let step = step_of(sizes, fed);
+    let count = sizes.len();
     let mut out = if step < table.len() { table[step] } else { 0 };
-    if fed > 1024 { out = out.saturating_add(over.saturating_mul(fed - 1024)); }
-    if table.len() >= 15 {
-        out = out.saturating_add(held.saturating_mul(if fed <= 128 { table[12] } else { table[13] }));
-        if copies { out = out.saturating_add(table[14]); }
+    let last = if count > 0 { sizes[count - 1] } else { 0 };
+    if fed > last { out = out.saturating_add(over.saturating_mul(fed - last)); }
+    let which = if fed <= 128 { count } else { count.saturating_add(1) };
+    if which < table.len() { out = out.saturating_add(held.saturating_mul(table[which])); }
+    let copy = count.saturating_add(2);
+    if copies && copy < table.len() { out = out.saturating_add(table[copy]); }
+    out
+}
+
+fn fits(sizes: &[usize], kept: &[usize], most: usize, total: usize) -> bool {
+    let mut sum = 0usize;
+    for i in 0..sizes.len() {
+        if i < kept.len() && kept[i] > 0 { sum = sum.saturating_add(lesser(sizes[i], most)); }
+    }
+    sum <= total
+}
+
+fn shares(sizes: &[usize], total: usize) -> Vec<usize> {
+    let mut kept = Vec::new();
+    let mut left = total;
+    for i in 0..sizes.len() {
+        let least = lesser(sizes[i], 3);
+        let goes = least > 0 && least <= left;
+        kept.push(if goes { 1 } else { 0 });
+        if goes { left = left.saturating_sub(least); }
+    }
+    let mut most = 3usize;
+    for _ in 0..total {
+        if fits(sizes, &kept, most.saturating_add(1), total) { most = most.saturating_add(1); }
+    }
+    let mut out = Vec::new();
+    for i in 0..sizes.len() {
+        out.push(if i < kept.len() && kept[i] > 0 { lesser(sizes[i], most) } else { 0 });
     }
     out
 }
@@ -221,6 +246,11 @@ where
         }
     }
     let says = guesser.guess(&table.slots, &asked, &caps);
+    let mut lengths: Vec<usize> = Vec::new();
+    for i in 0..cands.len() {
+        lengths.push(if i < caps.len() && i < says.len() { lesser(caps[i], says[i].len()) } else { 0 });
+    }
+    if game.cut > 0 { lengths = shares(&lengths, if game.moving { game.cut.saturating_sub(cands.len()) } else { game.cut }); }
     let mut rides: Vec<Ride> = Vec::new();
     let mut fed = 0usize;
     let mut held = 0usize;
@@ -228,8 +258,8 @@ where
         let at = place_of(&table.alive, cands[i]);
         if at < table.alive.len() && i < caps.len() {
             let got = table.alive[at].got;
-            let size = if i < says.len() { lesser(caps[i], says[i].len()) } else { 0 };
-            let right = if i < says.len() { right_in(game, cands[i], got, &says[i], caps[i]) } else { 0 };
+            let size = if i < lengths.len() { lengths[i] } else { 0 };
+            let right = if i < says.len() { right_in(game, cands[i], got, &says[i], size) } else { 0 };
             if caps[i] > 0 {
                 table.tally.asked = table.tally.asked.saturating_add(1);
                 if size == 0 { table.tally.silent = table.tally.silent.saturating_add(1); }
@@ -268,7 +298,7 @@ where
         let at = place_of(&table.alive, rides[i].talk);
         if at < table.alive.len() { table.alive[at].out = table.alive[at].out.saturating_add(1); }
     }
-    let takes = price(if beside { &game.behind } else { &game.alone }, game.over, fed, held, copies);
+    let takes = price(&game.sizes, if beside { &game.behind } else { &game.alone }, game.over, fed, held, copies);
     let end = if beside { table.tail.saturating_add(takes) } else { table.now.saturating_add(game.gap).saturating_add(takes) };
     table.tail = end;
     table.tally.calls = table.tally.calls.saturating_add(1);
@@ -371,12 +401,17 @@ fn taken(words: &[u32], from: usize, count: usize) -> Vec<u32> {
 fn game_in(words: &[u32]) -> Game {
     let mut alone = Vec::new();
     let mut behind = Vec::new();
-    for i in 0..15usize {
-        alone.push(word(words, 9 + i));
-        behind.push(word(words, 24 + i));
+    let mut sizes = Vec::new();
+    let count = lesser(word(words, 11), 64);
+    for i in 0..count { sizes.push(word(words, 12usize.saturating_add(i))); }
+    let from_alone = 12usize.saturating_add(count);
+    let from_behind = from_alone.saturating_add(count).saturating_add(3);
+    for i in 0..count.saturating_add(3) {
+        alone.push(word(words, from_alone.saturating_add(i)));
+        behind.push(word(words, from_behind.saturating_add(i)));
     }
     let mut talks = Vec::new();
-    let mut at = 39usize;
+    let mut at = from_behind.saturating_add(count).saturating_add(3);
     while at < words.len() {
         let prompt = word(words, at);
         let reply = word(words, at.saturating_add(1));
@@ -385,7 +420,7 @@ fn game_in(words: &[u32]) -> Game {
         talks.push(Talk { prompt: taken(words, from, prompt), reply: taken(words, next, reply), need: word(words, at.saturating_add(2)), at: word(words, at.saturating_add(3)).saturating_mul(1000), copy: word(words, at.saturating_add(4)) == 1 });
         at = next.saturating_add(reply);
     }
-    Game { talks, gather: word(words, 4), budget: word(words, 5), lead: word(words, 6), gap: word(words, 7), over: word(words, 8), alone, behind }
+    Game { talks, gather: word(words, 4), budget: word(words, 5), lead: word(words, 6), gap: word(words, 7), over: word(words, 8), cut: word(words, 9), moving: word(words, 10) == 1, sizes, alone, behind }
 }
 
 fn tell(out: &mut Vec<u8>, value: usize) {
@@ -403,343 +438,139 @@ fn of_0(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
 
 fn of_1(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_2(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 4, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)), game, seats, count); }
     tally
 }
 
 fn of_3(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 0, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
     tally
 }
 
 fn of_4(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 0, 16, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
     tally
 }
 
 fn of_5(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 256, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_6(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 8, 256, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)))), game, seats, count); }
     tally
 }
 
 fn of_7(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 1, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)))), game, seats, count); }
     tally
 }
 
 fn of_8(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(300, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_9(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_10(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(800, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_11(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(300, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)), game, seats, count); }
     tally
 }
 
 fn of_12(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 16, 4, 4096))), game, seats, count); }
     tally
 }
 
 fn of_13(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 8, 256, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 16, 4, 4096))), game, seats, count); }
     tally
 }
 
 fn of_14(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, worthwhile_open(100, 8, 64, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(second_chance_open(100, 16, 64, 2, self_suffix_open(4, 16, 4, 4096)), game, seats, count); }
     tally
 }
 
 fn of_15(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 16, 64, 2, self_suffix_open(4, 16, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_16(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, earning_all_open(25, 1, 0, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(450, 16, 64, 2, self_suffix_open(4, 16, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_17(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, earning_all_open(50, 16, 40, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    for _ in 0..plays { tally = play(second_chance_open(450, 16, 64, 2, self_suffix_open(4, 16, 2, 4096)), game, seats, count); }
     tally
 }
 
 fn of_18(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, earning_open(100, 64, 40, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_19(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, budget_trim_open(64, 40, 8, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(450, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_20(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, budget_trim_open(64, 40, 8, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    for _ in 0..plays { tally = play(second_chance_open(450, 8, 64, 2, self_suffix_open(4, 8, 2, 4096)), game, seats, count); }
     tally
 }
 
 fn of_21(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, budget_trim_open(64, 20, 8, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 8, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_22(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, budget_whole_open(64, 20, 8, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(450, 8, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
     tally
 }
 
 fn of_23(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, streak_budget_open(64, 150, 8, 64, 3, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_24(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, priority_budget_open(64, 85, 40, 8, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
-    tally
-}
-
-fn of_25(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(5, 8, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_26(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(5, 32, 4, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_27(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_28(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)))), game, seats, count); }
-    tally
-}
-
-fn of_29(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, lz_suffix_open(3, 32, 8, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_30(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, adaptive_order_corpus_open(3, 5, 4, 12, 8, 60, 16, 256, 1, 256, 2, 32, 8192))), game, seats, count); }
-    tally
-}
-
-fn of_31(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(300, 8, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_32(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 8, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_33(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 16, 4, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_34(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(150, 16, 64, 2, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
-    tally
-}
-
-fn of_35(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 8, 64, 2, self_suffix_open(5, 32, 4, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_36(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)), game, seats, count); }
-    tally
-}
-
-fn of_37(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(32, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_38(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(80, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_39(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_40(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(32, 3, second_chance_open(450, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_41(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(80, 3, second_chance_open(450, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_42(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(450, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_43(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(32, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_44(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(80, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_45(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_46(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(32, 3, second_chance_open(450, 8, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_47(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(80, 3, second_chance_open(450, 8, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_48(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(450, 8, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_49(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(32, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 16, 4, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_50(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(80, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 16, 4, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_51(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 16, 4, 4096))), game, seats, count); }
-    tally
-}
-
-fn of_52(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(32, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
-    tally
-}
-
-fn of_53(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(80, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
-    tally
-}
-
-fn of_54(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
-    tally
-}
-
-fn of_55(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(32, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)))), game, seats, count); }
-    tally
-}
-
-fn of_56(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(80, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)))), game, seats, count); }
-    tally
-}
-
-fn of_57(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
-    let mut tally = none();
-    for _ in 0..plays { tally = play(evenly_cut_open(96, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)))), game, seats, count); }
+    for _ in 0..plays { tally = play(second_chance_open(450, 8, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)), game, seats, count); }
     tally
 }
 
@@ -768,40 +599,6 @@ fn chosen(which: usize, plays: usize, game: &Game, seats: usize, count: usize) -
     if which == 21 { return of_21(plays, game, seats, count); }
     if which == 22 { return of_22(plays, game, seats, count); }
     if which == 23 { return of_23(plays, game, seats, count); }
-    if which == 24 { return of_24(plays, game, seats, count); }
-    if which == 25 { return of_25(plays, game, seats, count); }
-    if which == 26 { return of_26(plays, game, seats, count); }
-    if which == 27 { return of_27(plays, game, seats, count); }
-    if which == 28 { return of_28(plays, game, seats, count); }
-    if which == 29 { return of_29(plays, game, seats, count); }
-    if which == 30 { return of_30(plays, game, seats, count); }
-    if which == 31 { return of_31(plays, game, seats, count); }
-    if which == 32 { return of_32(plays, game, seats, count); }
-    if which == 33 { return of_33(plays, game, seats, count); }
-    if which == 34 { return of_34(plays, game, seats, count); }
-    if which == 35 { return of_35(plays, game, seats, count); }
-    if which == 36 { return of_36(plays, game, seats, count); }
-    if which == 37 { return of_37(plays, game, seats, count); }
-    if which == 38 { return of_38(plays, game, seats, count); }
-    if which == 39 { return of_39(plays, game, seats, count); }
-    if which == 40 { return of_40(plays, game, seats, count); }
-    if which == 41 { return of_41(plays, game, seats, count); }
-    if which == 42 { return of_42(plays, game, seats, count); }
-    if which == 43 { return of_43(plays, game, seats, count); }
-    if which == 44 { return of_44(plays, game, seats, count); }
-    if which == 45 { return of_45(plays, game, seats, count); }
-    if which == 46 { return of_46(plays, game, seats, count); }
-    if which == 47 { return of_47(plays, game, seats, count); }
-    if which == 48 { return of_48(plays, game, seats, count); }
-    if which == 49 { return of_49(plays, game, seats, count); }
-    if which == 50 { return of_50(plays, game, seats, count); }
-    if which == 51 { return of_51(plays, game, seats, count); }
-    if which == 52 { return of_52(plays, game, seats, count); }
-    if which == 53 { return of_53(plays, game, seats, count); }
-    if which == 54 { return of_54(plays, game, seats, count); }
-    if which == 55 { return of_55(plays, game, seats, count); }
-    if which == 56 { return of_56(plays, game, seats, count); }
-    if which == 57 { return of_57(plays, game, seats, count); }
     none()
 }
 
