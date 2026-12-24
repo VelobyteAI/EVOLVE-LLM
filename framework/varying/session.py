@@ -64,9 +64,9 @@ class Session:
         for at, holes in by_step(selection.holes).items():
             step = self.steps[at]
             opened = [selection.with_open(hole) for hole in holes]
-            bound = [[("port_back" if step[0] == "name" else step[1], self.in_problem(step, body[-1]))] for body in opened]
+            engines = [("port_back" if step[0] == "name" else step[1], self.in_problem(step, body[-1])) for body in opened]
             log = self.begun if step[0] == "bind" else None
-            for hole, answer in zip(holes, self.evolve.places(self.problem_of(step), self.depth, bound, log)):
+            for hole, answer in zip(holes, self.evolve.places(self.problem_of(step), self.depth, engines, log)):
                 yield hole, Answer(answer[1:], self.inputs())
 
     def inputs(self):

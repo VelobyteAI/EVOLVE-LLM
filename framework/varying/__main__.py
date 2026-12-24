@@ -8,8 +8,8 @@ from .document import Json
 from .domains import Domains
 from .evolve import ROOT, Evolve
 from .handed import OpenEngine, handed_over
+from .handed_numbers import handed_document
 from .library import Library
-from .open_session import OpenSession, handed_numbers
 from .session import Session
 
 FIRST = ROOT / "framework/first"
@@ -44,14 +44,13 @@ def main():
         evolve, library = Evolve(Path(work), int(os.environ.get("CLOCK", 300))), Library()
         shown = str(log.relative_to(ROOT)) if log.is_relative_to(ROOT) else str(log)
         try:
-            depth, engine, handed = int(os.environ.get("DEPTH", 40)), OpenEngine(problem, log), {}
+            depth, engine = int(os.environ.get("DEPTH", 40)), OpenEngine(problem, log)
             if engine.inputs:
                 today = Session(evolve, library, TODAY, FIRST / TODAY.name.removesuffix("-log"), depth)
-                handed = handed_numbers(engine, today)
-                session = OpenSession(evolve, library, log, problem, depth, engine)
+                print(handed_document(engine, today, shown))
             else:
                 session = Session(evolve, library, log, problem, depth)
-            print(Json(Domains(session, library, evolve), shown, handed).text())
+                print(Json(Domains(session, library, evolve), shown).text())
         except subprocess.TimeoutExpired:
             raise SystemExit("EVOLVE did not answer in time")
 
