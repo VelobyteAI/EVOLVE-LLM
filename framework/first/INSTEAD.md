@@ -70,6 +70,8 @@ If it finds nothing, that is a good sign and no more. The game is small.
 ONLY='^my_count$' framework/tools/instead fixed_count OUT && framework/first/guard/play OUT/my_count
 ```
 
+The log has one value for each number of your part. If others matter, change them in `OUT/my_count` and play it again.
+
 ## Go on with one
 
 ```bash
