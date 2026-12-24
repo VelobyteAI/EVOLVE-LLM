@@ -20,6 +20,9 @@ rows = [("today", T), ("trial 8", second(100, 8, 64, 2)), ("trial 4", second(100
     ("no evenly_cut", None)]
 terms = [T if t is None else f"evenly_cut_open(112, 3, {t})" for _, t in rows]
 owner = {"earning_all_open": "earning", "budget_trim_open": "budget_guesser", "budget_whole_open": "budget_guesser", "streak_budget_open": "streak_budget_guesser", "priority_budget_open": "priority_budget_guesser"}
+for name in ("today", "gain 450, trial 8", "conf_lz 4 8 4 128 2", "conf_lz, gain 450, trial 8", "self_suffix 4 16 4", "worthwhile 150 round today", "conf_lz, worthwhile 150 round today"):
+    inner = dict(rows)[name]
+    for total in (32, 80, 96): rows.append((f"cut {total}: {name}", inner)); terms.append(f"evenly_cut_open({total}, 3, {inner})")
 openers = sorted({o for t in terms for o in re.findall(r"\w+_open", t)}); uses = {}
 for o in openers: uses.setdefault(owner.get(o, o[:-5]), []).append(o)
 code = []
