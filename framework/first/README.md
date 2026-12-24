@@ -12,7 +12,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
-| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps a worker for each problem in `admits` for a week, as the artifact `workers` with a folder for each. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
+| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
 | [`guard`](guard) | A problem that takes any back and [plays it against a made-up model](../../library/engine/guard_play), to show replies that stand still and prompts that are read again and again. `log` binds [`live_back`](../../library/engine/live_back/specs/Lib.antt), the back of `conversing-log` and `spreading-log`. `welcoming` binds the back of `welcoming-log`, and `flagged` holds two that have to be flagged. `try` proves and plays them all, `play LOG` plays the back of any log, and `beside LOG LOG` says at which call two of them part and what each sends there. |
@@ -148,10 +148,10 @@ framework/first/build admit NAME
 ## Choose an engine
 
 ```bash
-framework/first/build ask -p "$PWD/framework/first/conversing" parts 5
+framework/tools/places conversing
 ```
 
-1. `parts` lists each open place of an engine once, with everything in the library that fits it. `values` are finished choices. A `fit` is a part with open settings, and `from` says at which place each of them is chosen. Pick one entry for each place and write them as one term.
+1. [`places`](../tools/places) keeps the front that the present selection has, leaves its back open, and lists each place in the back once, with everything in the library that fits it. Asked for a whole engine for `conversing` or `spreading`, EVOLVE reaches its limit before it gets there. For `welcoming` it does get there: `framework/first/build ask -p "$PWD/framework/first/welcoming" parts 4` also lists what fits in the front, such as a rule that refuses requests. `values` are finished choices. A `fit` is a part with open settings, and `from` says at which place each of them is chosen. Pick one entry for each place and write them as one term.
 2. Ask for the selection of that engine:
 
    ```bash

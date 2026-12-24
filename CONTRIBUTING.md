@@ -26,10 +26,10 @@ git submodule update --init evolve
 export RATTLE_SDK=/path/to/toolchain EVOLVE_HOME=/path/to/keep/proofs RUN_RESULTS_DIR=$(mktemp -d)
 framework/first/build format NAME
 framework/first/build admit NAME
-framework/first/build ask -p "$PWD/framework/first/conversing" parts 5
+framework/tools/places conversing
 ```
 
-`format` prints the form that `package.evolve` has to have. `admit` proves the package. `parts` lists each place of an engine with everything that fits it, the new part among them if an engine can use it already. To run an engine with it, [write out its log](framework/first/README.md#choose-an-engine) to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
+`format` prints the form that `package.evolve` has to have. `admit` proves the package. `places` lists each place in the back of an engine with everything that fits it, the new part among them if an engine can use it already. To run an engine with it, [write out its log](framework/first/README.md#choose-an-engine) to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
 
 ```bash
 callables/build build/callables
@@ -39,9 +39,11 @@ SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/buil
 
 The replies have to have the same digest as those of the present selection.
 
-With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and builds a worker for every problem in [`framework/first/admits`](framework/first/admits), each with the engine in its `NAME-log`. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. Its last line names the commit of `main`. It merges nothing into `main`.
+With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and writes the engine for every problem in [`framework/first/admits`](framework/first/admits), as its `NAME-log` selects it. It builds the worker for each engine that rests on a package that changed, and all of them if anything outside the packages did, except pages. Its last line says which workers were built and why, and which were left out. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. The last line then names the commit of `main`, too. It merges nothing into `main`.
 
-So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection.
+**Does an engine find your part?** `try` says whether it's proved, not where it fits. Without a toolchain of your own, call the branch `try/parts/NAME`, and the log also lists what fits at every place of the back, for each problem.
+
+So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection. After that it serves two models with the worker, derives their profiles again and stops it amid long replies. To leave these three out, for example for one of many engines to compare, call the branch `build/short/NAME`.
 
 After a merge, [Graphide](.github/workflows/graphide.yml) proves the packages of `main` again on its own machines and signs the result for the shared library on evocompiler.com. Merges that follow each other quickly share one run. It holds up nothing.
 
