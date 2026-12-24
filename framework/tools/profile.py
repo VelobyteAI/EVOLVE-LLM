@@ -9,6 +9,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from assets import rows, unicode_tables, words
 
+ROLES = ("system", "user", "assistant")
+SPLIT = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+SILENT = {"before": [], "lead": "", "after": [], "next": []}
+
 
 def load(path):
     run = json.loads(path.read_bytes())
@@ -70,8 +74,9 @@ def tiktoken(files):
 def byte_level(files):
     config = files["tokenizer.json"]
     model = config["model"]
-    if model["type"] != "BPE" or config["normalizer"] != {"type": "NFC"}:
-        raise ValueError("expected NFC byte-level BPE")
+    split = [part.get("pattern", part["type"]) for part in config["pre_tokenizer"].get("pretokenizers", ())]
+    if model["type"] != "BPE" or model.get("ignore_merges") or config["normalizer"] != {"type": "NFC"} or split != [{"Regex": SPLIT}, "ByteLevel"]:
+        raise ValueError("this tokenizer normalizes or splits text in a way that library/engine/tokens does not know")
     printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
     other = sorted(set(range(256)) - set(printable))
     reverse = {chr(b): b for b in printable}
@@ -81,6 +86,28 @@ def byte_level(files):
     pairs = (line.split(" ") if isinstance(line, str) else line for line in model["merges"])
     merges = rows((vocab[a], vocab[b], rank, vocab[a + b]) for rank, (a, b) in enumerate(pairs))
     return tokens, merges, b"", [(x["id"], x) for x in config["added_tokens"]]
+
+
+def concealed(template, channels):
+    closed = False
+    begin, end = channels
+    turns = [template["roles"][r] for r in ROLES if r in template["roles"]]
+    for token in [*template["open"], *(n for t in turns for n in t["before"] + t["after"]), *template["close"]]:
+        closed = token == begin or (closed and token != end)
+    return closed
+
+
+def stated(profile, sizes, channels, skip, eos):
+    template = profile["template"]
+    if not set(template["roles"]) <= set(ROLES):
+        raise ValueError("unknown role")
+    reasoning = template.get("reasoning", {"end": "", "strip": ""})
+    lists = [[*sizes, *channels, concealed(template, channels)], template["open"], template["close"], reasoning["end"].encode(), reasoning["strip"].encode(),
+             [n for span in skip for n in span], eos, profile["model"].encode()]
+    for role in ROLES:
+        said = template["roles"].get(role, SILENT)
+        lists += [[role in template["first"], *(r in said["next"] for r in ROLES)], said["before"], said["lead"].encode(), said["after"]]
+    return words([n for part in lists for n in (len(part), *part)])
 
 
 def build(run, profile, files):
@@ -125,15 +152,9 @@ def build(run, profile, files):
         offsets.append(offsets[-1] + len(piece))
     if offsets[:6] != [36, 1060, 2229284, 2375368, 2587080, 2780872]:
         raise ValueError("unexpected Unicode layout")
-    layout = dict(model=profile["model"], vocab=vocab, ordinary=ordinary, count=len(tokens),
-                  trie=offsets[5] + len(merges), index=offsets[6], data=offsets[7], size=offsets[8],
-                  scan=max(len(tokens), len(merges) // 16, len(trie) // 16),
-                  nfc=nfc, template=template, eos=eos, skip=skip,
-                  channels=[tokens.index(b"<think>"), tokens.index(b"</think>")],
-                  literal_markers=profile.get("literal_markers", False),
-                  request=run.get("request", 2**16), greedy=run.get("always_greedy", False),
-                  **{key: run[key] for key in ("context", "max_tokens", "default_tokens", "capacity")})
-    return layout, words(offsets) + b"".join(pieces)
+    sizes = [len(tokens) if profile.get("literal_markers") else ordinary, len(tokens), vocab, offsets[5] + len(merges), *offsets[6:9], nfc]
+    facts = stated(profile, sizes, [tokens.index(t) if t in tokens else vocab for t in (b"<think>", b"</think>")], skip, eos)
+    return facts, words(offsets) + b"".join(pieces)
 
 
 def settings(part, assets):
@@ -142,17 +163,18 @@ def settings(part, assets):
     return text.replace("{root}", str(Path(__file__).resolve().parents[2])).replace("{assets}", str(assets))
 
 
-def main(path, out):
+def main(path, out=None):
     run, base, profile, files = load(path)
-    layout, tokens = build(run, profile, files)
+    facts, tokens = build(run, profile, files)
+    if out is None:
+        return print(hashlib.sha256(tokens).hexdigest())
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
         raise ValueError("table digest mismatch")
     assets = (base / Path(run["assets"]).expanduser()).resolve()
     parts = run["callable"] if isinstance(run["callable"], list) else [run["callable"]]
     lines = [line for part in parts for line in (str((base / Path(part["library"]).expanduser()).resolve()), settings(part, assets),
                                                  "trusted" if part.get("trusted", True) else "untrusted")]
-    outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(),
-               "profile.json": (json.dumps(layout, indent=2) + "\n").encode()}
+    outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(), "model.bin": facts}
     for name, data in outputs.items():
         with (out / name).open("xb") as f:
             f.write(data)

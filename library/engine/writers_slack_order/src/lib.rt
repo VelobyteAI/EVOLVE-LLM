@@ -1,0 +1,105 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use scoring::{Asked, Rate, Score, fresh, one_by_one};
+
+#[total]
+fn cap_m(n: usize) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn cap_wt(n: usize) -> u64
+    ensures { result ≡ specs.cap_wt n }
+    ensures small { result ≤ 4095 }
+{
+    if n < 4095 { n as u64 } else { 4095 }
+}
+
+#[total]
+fn owed_of(seen: &Asked) -> u64
+    ensures { result ≡ specs.owed_of seen.now }
+    ensures small { result ≤ 1048576 }
+{
+    let a = cap_m(seen.allowance);
+    let g = cap_m(seen.given);
+    if g < a { a - g } else { 0 }
+}
+
+#[total]
+fn slack_band(sla: u64, w: u64) -> u64
+    requires { (4 ≤ sla) × (sla ≤ 4096) }
+    ensures { result ≡ specs.slack_band sla w }
+    ensures small { result ≤ 4 }
+{
+    if sla * 2 <= w {
+        0
+    } else if sla <= w {
+        1
+    } else if (sla * 3) / 4 <= w {
+        2
+    } else if sla / 2 <= w {
+        3
+    } else {
+        4
+    }
+}
+
+#[total]
+fn rate_one(sl: u64, cs: u64, ad: u64, ow: u64, seen: &Asked) -> u64
+    requires { (4 ≤ sl) × (sl ≤ 4096) × (cs ≤ 512) × (1 ≤ ad) × (ad ≤ 1024) × (ow ≤ 8) }
+    ensures { result ≡ specs.rate_one sl cs ad ow seen.now }
+{
+    let fr = fresh(seen);
+    if seen.given > 0 {
+        return if fr <= 1 { 0 } else { 1 };
+    }
+    let f = cap_m(fr);
+    let c = cap_m(seen.cached);
+    let w = cap_wt(seen.waited);
+    let band = slack_band(sl, w);
+    let miss_raw = (f * 100) / (f + c + 1);
+    let miss_pct = if miss_raw <= 100 { miss_raw } else { 100 };
+    let work = f + owed_of(seen) * ow + miss_pct * cs;
+    let denom = 16 + (w * w) / ad;
+    let raw_in = (work * 16) / denom;
+    let in_band = if raw_in < 16777215 { raw_in } else { 16777215 };
+    2 + band * 16777216 + in_band
+}
+
+#[derive(Drop)]
+struct WritersSlackOrder {
+    sla_steps: u64,
+    cache_scale: u64,
+    age_div: u64,
+    out_weight: u64,
+    ghost small: { specs.SlaSteps sla_steps × specs.CacheScale cache_scale × specs.AgeDiv age_div × specs.OutWeight out_weight },
+}
+
+impl Rate<Asked> for WritersSlackOrder {
+    ghost meaning = { λ it seen. specs.rate_one it.sla_steps it.cache_scale it.age_div it.out_weight seen };
+
+    #[total]
+    fn rate(&self, seen: &Asked) -> u64 {
+        rate_one(self.sla_steps, self.cache_scale, self.age_div, self.out_weight, seen)
+    }
+}
+
+#[total]
+pub fn writers_slack_order_open<level l>(sl: u64, cs: u64, ad: u64, ow: u64) -> impl Score<l, Asked> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.SlaSteps sl × specs.CacheScale cs × specs.AgeDiv ad × specs.OutWeight ow }
+    ensures { result-Score.meaning result ≡ specs.writers_slack_order sl cs ad ow }
+{
+    one_by_one(WritersSlackOrder {
+        sla_steps: sl,
+        cache_scale: cs,
+        age_div: ad,
+        out_weight: ow,
+    })
+}

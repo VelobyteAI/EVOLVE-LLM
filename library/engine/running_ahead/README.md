@@ -30,7 +30,7 @@ The engine doesn't weigh this itself. The guesser and the count do:
 
 A question that waited for the check of its guess isn't in any call for a moment, and its sequence is free. So is that of a long prompt between two pieces. A new question could take it. Then the first one would have to be computed again from its beginning, and every shorter question could pass it meanwhile. So the engine settles first who keeps a sequence, and the adviser orders the others:
 
-* **A sequence belongs to the question that last went into it,** until that question ends or its client leaves. What is stored there doesn't matter. If a call fails, the sequence stays with its question, only empty, and the question starts again there.
+* **A sequence belongs to the question that last went into it,** until that question ends or its client leaves. What is stored there doesn't matter. If a call fails, the sequence stays with its question, only empty, and the question starts again there. There is one exception: if a reply rides in two calls and the older one fails, it may take a second free sequence while the younger call is out. Then it has both until it ends.
 * **What belongs to somebody is closed to everybody else,** also while its owner is in a call and not choosing. Others may copy from it.
 * **Whoever owns one always goes,** as far as the rules for pieces give it tokens. The adviser has no last word about it.
 * **One sequence is always there for the oldest question:** it owns one, or one belongs to nobody. So if it owns none, it goes first in a call and takes that one before any other new question. If the free ones are busy, the next call waits until the one that is out has landed.
@@ -54,6 +54,8 @@ A call can only take so many words, so with long prompts not every reply that is
 2. Whoever owns a sequence and waits, the longest waiting first. So whoever was left out of the last call comes before those who have just landed.
 3. The replies that go ahead. They are in the call that is out, so leaving them out costs them less.
 4. New questions.
+
+Whoever had a turn stands behind everybody who was left out, also a question that is read in pieces and got only the next piece. The likely price: a long question may get its first token somewhat later when the calls are full.
 
 Nobody has to remember who was left out: the order of the waiting questions tells it. The rules for pieces work through the same order, but what a rule makes of it is its own matter. [`shared_budget`](../shared_budget), for example, serves whoever lacks a single token first.
 

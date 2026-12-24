@@ -5,38 +5,112 @@ use calling::{Callables, Offer};
 use connect::serve;
 use contract::{Ground, Port, Store};
 use conversing::{Menu, mingles};
+use json::Terms;
 use menu::{names, read};
+use std::io;
+use std::io::Errno;
 use std::os::linux;
-use profile::{facts, greedy};
+use profile::facts;
 use selected_engine::selected_engine;
 use serving::{WIDEST, limits};
 use talk::{Dialect, Facts};
 use welcome::Book;
 
+ghost { from native.List use get_or, take };
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub context: u32,
+    pub most: u32,
+    pub usual: u32,
+    pub seats: u32,
+    pub request: u32,
+    pub greedy: bool,
+}
+
+#[total]
+fn byte(bytes: &Vec<u8>, i: usize) -> u8
+    ensures { result ≡ get_or bytes.now i 0 }
+{
+    if i < bytes.len() { bytes[i] } else { 0 }
+}
+
+#[total]
+fn word(bytes: &Vec<u8>, i: usize) -> u32
+    requires { i ≤ 64 }
+    ensures { result ≡ specs.word bytes.now i }
+{
+    u32::from_le_bytes([byte(bytes, i), byte(bytes, i + 1), byte(bytes, i + 2), byte(bytes, i + 3)])
+}
+
+#[total]
+fn numbers(said: &Vec<u8>) -> Limits
+    ensures { result ≡ specs.numbers said.now }
+{
+    Limits { context: word(said, 0), most: word(said, 4), usual: word(said, 8), seats: word(said, 12), request: word(said, 16), greedy: word(said, 20) == 1 }
+}
+
+#[total]
+fn limited(facts: Facts, to: Limits) -> Facts
+    ensures { result ≡ specs.limited facts to }
+{
+    let Facts { layout, template, terms, context: _, request: _, seats: _ } = facts;
+    let Terms { model, most: _, usual: _ } = terms;
+    Facts { layout, template, terms: Terms { model, most: to.most, usual: to.usual }, context: to.context, request: to.request, seats: to.seats }
+}
+
+#[total]
+fn size(answer: Result<usize, Errno>) -> usize
+    ensures { result ≡ specs.size answer }
+{
+    match answer {
+        Ok(n) => n,
+        Err(_) => 0,
+    }
+}
+
+fn draw(fd: u32, block: &mut [u8]) -> usize
+    requires { 0 < length block.old }
+    requires io { specs.Unserved 4 io.old }
+    always io { specs.Own (specs.Unserved 4) io.log }
+    ensures { result ≤ length block.new }
+    ensures io { specs.Unserved 4 io.new × ((most : ℕ) × (x : specs.Reads fd most io.old io.new) × (specs.bytes_read x.call ≡ take result block.new)) }
+{
+    size(io::read(fd, block))
+}
+
+fn fill(fd: u32, size: usize) -> Vec<u8>
+    requires io { specs.Unserved 4 io.old }
+    always io { specs.Own (specs.Unserved 4) io.log }
+    ensures io { specs.Unserved 4 io.new × specs.Drawn fd io.old io.new result }
+{
+    let mut bytes = Vec::new();
+    while bytes.len() < size {
+        let mut block = [0u8; 65536];
+        let n = draw(fd, &mut block);
+        bytes.extend_from_bytes(&block[..n]);
+        if n == 0 { break; }
+    }
+    bytes
+}
+
 fn load(path: &[u8], size: usize) -> Option<Vec<u8>>
     requires { specs.Known path.now }
     requires io { specs.Unserved 4 io.old }
     always io { specs.Own (specs.Unserved 4) io.log }
-    ensures io { specs.Unserved 4 io.new }
+    ensures io { specs.Unserved 4 io.new × elim result [ Some bytes ↦ specs.Brought path.now bytes io.old io.new | None ↦ ⊤ ] }
 {
     let fd = linux::open(path, 256, 0);
     if fd < 0 { return None; }
-    let mut bytes = Vec::zeroed(size);
-    let mut at = 0;
-    while at < bytes.len() {
-        let n = linux::read(fd as u32, &mut bytes[at..]);
-        if n <= 0 || n as usize > bytes.len() - at { break; }
-        at += n as usize;
-    }
+    let bytes = fill(fd as u32, size);
     unsafe { linux::close(fd as u32) };
-    bytes.truncate(at);
     Some(bytes)
 }
 
 fn ready() -> bool
     requires io { specs.Unserved 4 io.old }
     always io { specs.Own (specs.Unserved 4) io.log }
-    ensures io { specs.Unserved 4 io.new }
+    ensures io { specs.Unserved 4 io.new × specs.Follows io.old io.new }
 {
     if linux::sendto(3, &[1u8], 16448, None, 0) != 1 { return false; }
     let mut command = [0u8; 2];
@@ -102,6 +176,19 @@ fn say(line: &[u8])
 }
 
 #[total]
+fn fault(to: &Limits) -> Vec<u8> {
+    let mut line = Vec::new();
+    if to.seats == 0 {
+        line.extend_from_bytes(b"capacity is 0: at least 1\n");
+    } else if to.usual == 0 {
+        line.extend_from_bytes(b"default_tokens is 0: at least 1\n");
+    } else if to.usual > to.most {
+        line.extend_from_bytes(b"default_tokens is above max_tokens\n");
+    }
+    line
+}
+
+#[total]
 fn crowded(ground: &Ground) -> bool {
     if 65536 < ground.first.seats { return true; }
     for port in &ground.rest {
@@ -144,14 +231,14 @@ fn menu_of(offers: &Vec<Offer>, seed: u32) -> Option<Menu> {
     read(&offers[0].menu, offers[0].settings, seed)
 }
 
-fn work<level l>(dialect: Dialect, ground: Ground, book: Book, menu: Menu, models: Callables) -> bool
+fn work<level l>(dialect: Dialect, ground: Ground, book: Book, menu: Menu, models: Callables, said: Vec<u8>, model: Vec<u8>) -> bool
 where
     l >= 2,
     logic l
     requires { specs.Sound dialect × specs.Fitting dialect ground book menu × specs.Keeps dialect book }
     requires desk { specs.desk models ≡ specs.empty }
-    requires io { specs.Unserved 4 io.old }
-    always io { specs.Own (specs.Claim (specs.Meets dialect ground book menu) 4) io.log }
+    requires io { specs.Unserved 4 io.old × specs.Told_by said model dialect.tables.table.bytes io.old }
+    always io { specs.Own (specs.Claim (specs.oath dialect ground book menu (specs.Told_by said model dialect.tables.table.bytes)) 4) io.log }
 {
     serve(selected_engine(dialect, ground, book, menu), models, 4, 3)
 }
@@ -162,7 +249,16 @@ where
     logic l
     always io { specs.Own specs.Whole io.log }
 {
-    let told = facts();
+    let Some(said) = load(b"/proc/self/fd/5\0", 24) else { return 2; };
+    if said.len() != 24 { return 2; }
+    let to = numbers(&said);
+    let fault = fault(&to);
+    if !fault.is_empty() {
+        say(&fault);
+        return 3;
+    }
+    let Some(model) = load(b"model.bin\0", 65536) else { return 2; };
+    let told = limited(facts(&model), to);
     let Some(bytes) = load(b"tokens.bin\0", told.layout.size) else { return 2; };
     let Some(dialect) = Dialect::open(told, bytes) else { return 3; };
     let Some(config) = load(b"callable.conf\0", 65536) else { return 4; };
@@ -173,7 +269,7 @@ where
         explain(&dialect, &ground);
         return 11;
     }
-    let book = book(facts(), greedy());
+    let book = book(limited(facts(&model), to), to.greedy);
     let Some(menu) = menu_of(&offers, seed) else {
         say(b"the menu of settings can't be used as it stands\n");
         return 10;
@@ -188,5 +284,5 @@ where
         return 10;
     }
     if !ready() { return 6; }
-    if work(dialect, ground, book, menu, models) { 8 } else { 0 }
+    if work(dialect, ground, book, menu, models, said, model) { 8 } else { 0 }
 }

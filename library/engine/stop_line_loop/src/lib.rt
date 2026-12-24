@@ -1,0 +1,200 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ending::Watching;
+
+#[derive(Drop)]
+pub struct LineLoop {
+    pub think: u64,
+    pub total: u64,
+    pub reps: u64,
+    pub cur_hash: u32,
+    pub cur_len: u64,
+    pub p1_hash: u32,
+    pub p1_len: u64,
+    pub p2_hash: u32,
+    pub p2_len: u64,
+    pub on: bool,
+}
+
+#[derive(Drop)]
+struct StopLineLoop {
+    think_cap: u32,
+    total_cap: u32,
+    min_line: u32,
+    rep_cap: u32,
+}
+
+#[total]
+fn bump(cur: u64, cap: u64) -> u64
+    requires { cap < 4294967296 }
+    ensures { result ≡ specs.bump cur cap }
+{
+    if cur <= cap { cur + 1 } else { cur }
+}
+
+#[total]
+fn bump_len(cur: u64) -> u64
+    ensures { result ≡ specs.bump_len cur }
+{
+    if cur < 1048576 { cur + 1 } else { 1048576 }
+}
+
+#[total]
+fn mix_hash(h: u32, byte: u8) -> u32
+    ensures { result ≡ specs.mix_hash h byte }
+{
+    (((h as u64) * 257 + (byte as u64) + 1) % 2147483647) as u32
+}
+
+#[total]
+fn next_reps(min_line: u64, rep_cap: u64, cl: u64, ch: u32, l1: u64, h1: u32, l2: u64, h2: u32, reps: u64) -> u64
+    requires { rep_cap < 4294967296 }
+    ensures { result ≡ specs.next_reps min_line rep_cap cl ch l1 h1 l2 h2 reps }
+{
+    if min_line <= cl && ((cl == l1 && ch == h1) || (cl == l2 && ch == h2)) {
+        bump(reps, rep_cap)
+    } else if cl == 0 {
+        reps
+    } else {
+        0
+    }
+}
+
+#[total]
+fn step_nl(min_line: u64, rep_cap: u64, next_think: u64, next_total: u64, kept: LineLoop) -> LineLoop
+    requires { rep_cap < 4294967296 }
+    ensures { result ≡ specs.step_nl min_line rep_cap next_think next_total kept }
+{
+    let nr = next_reps(min_line, rep_cap, kept.cur_len, kept.cur_hash, kept.p1_len, kept.p1_hash, kept.p2_len, kept.p2_hash, kept.reps);
+    if kept.cur_len > 0 {
+        LineLoop {
+            think: next_think,
+            total: next_total,
+            reps: nr,
+            cur_hash: 0,
+            cur_len: 0,
+            p1_hash: kept.cur_hash,
+            p1_len: kept.cur_len,
+            p2_hash: kept.p1_hash,
+            p2_len: kept.p1_len,
+            on: kept.on,
+        }
+    } else {
+        LineLoop {
+            think: next_think,
+            total: next_total,
+            reps: nr,
+            cur_hash: 0,
+            cur_len: 0,
+            p1_hash: kept.p1_hash,
+            p1_len: kept.p1_len,
+            p2_hash: kept.p2_hash,
+            p2_len: kept.p2_len,
+            on: kept.on,
+        }
+    }
+}
+
+impl<level l> Watching<l> for StopLineLoop
+where
+    l >= 1,
+{
+    type Kept = LineLoop;
+    ghost State = { specs.LineLoop };
+    ghost view = { λ x. x };
+    ghost watch = { λ it. specs.watch it.think_cap it.total_cap it.min_line it.rep_cap };
+    ghost meaning = { λ it. specs.stop_line_loop it.think_cap it.total_cap it.min_line it.rep_cap };
+    ghost whole = { λ it. refl };
+
+    #[total]
+    fn first(&self, id: u64, raw: &[u8]) -> LineLoop {
+        LineLoop {
+            think: 0,
+            total: 0,
+            reps: 0,
+            cur_hash: 0,
+            cur_len: 0,
+            p1_hash: 0,
+            p1_len: 0,
+            p2_hash: 0,
+            p2_len: 0,
+            on: false,
+        }
+    }
+
+    #[total]
+    fn step(&self, kept: LineLoop, byte: u8) -> LineLoop {
+        if byte >= 248 {
+            return LineLoop {
+                think: kept.think,
+                total: kept.total,
+                reps: 0,
+                cur_hash: 0,
+                cur_len: 0,
+                p1_hash: 0,
+                p1_len: 0,
+                p2_hash: 0,
+                p2_len: 0,
+                on: byte == 249,
+            };
+        }
+        let next_think = if kept.on { bump(kept.think, self.think_cap as u64) } else { kept.think };
+        let next_total = bump(kept.total, self.total_cap as u64);
+        if byte == 10 {
+            step_nl(self.min_line as u64, self.rep_cap as u64, next_think, next_total, kept)
+        } else {
+            LineLoop {
+                think: next_think,
+                total: next_total,
+                reps: kept.reps,
+                cur_hash: mix_hash(kept.cur_hash, byte),
+                cur_len: bump_len(kept.cur_len),
+                p1_hash: kept.p1_hash,
+                p1_len: kept.p1_len,
+                p2_hash: kept.p2_hash,
+                p2_len: kept.p2_len,
+                on: kept.on,
+            }
+        }
+    }
+
+    #[total]
+    fn enough(&self, kept: &LineLoop) -> bool {
+        (self.think_cap as u64) < kept.think
+            || (self.total_cap as u64) < kept.total
+            || (self.rep_cap as u64) < kept.reps
+    }
+
+    #[total]
+    fn copy(&self, kept: &LineLoop) -> LineLoop {
+        LineLoop {
+            think: kept.think,
+            total: kept.total,
+            reps: kept.reps,
+            cur_hash: kept.cur_hash,
+            cur_len: kept.cur_len,
+            p1_hash: kept.p1_hash,
+            p1_len: kept.p1_len,
+            p2_hash: kept.p2_hash,
+            p2_len: kept.p2_len,
+            on: kept.on,
+        }
+    }
+}
+
+#[total]
+pub fn stop_line_loop_open<level l>(th: u64, tot: u64, ml: u64, rc: u64) -> impl Watching<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.ThinkCap th × specs.TotalCap tot × specs.MinLine ml × specs.RepCap rc }
+    ensures { result-Watching.meaning result ≡ specs.stop_line_loop th tot ml rc }
+{
+    StopLineLoop {
+        think_cap: th as u32,
+        total_cap: tot as u32,
+        min_line: ml as u32,
+        rep_cap: rc as u32,
+    }
+}
