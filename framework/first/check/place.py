@@ -97,7 +97,7 @@ def placed(log, name, pick, pieces):
     inner = spot.items[-1] if spot.head and spot.head == AROUND.get(place) else spot
     if "{}" in term:
         # a rule around a guesser stands where today's does; one around an order goes inside begun_first
-        term, spot, place = term.replace("{}", str(inner)), spot if place == "guesser" else inner, f"rule around a {place}"
+        term, spot, place = term.replace("{}", str(inner)), spot if place == "guesser" else inner, f"rule around the {place}"
     else:
         spot = inner
     return place, log[:spot.start] + term + log[spot.end:]

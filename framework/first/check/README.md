@@ -37,4 +37,4 @@ One play can be chance. So a flag needs a fault in the first play and in one of 
 
 [`guard/play`](../guard/play) plays a back inside a proved program. Its clock is the call, so it says the same every time, and it takes seconds once it is built. Use it first. This check plays the whole worker with its front, its connector and many clients at once, which the game doesn't have, and it knows three loads more: edits, chats, and a mix. Because of the threads, two plays are never quite the same.
 
-It is a tool to run by hand. Nothing starts it.
+It is a tool to run by hand. Nothing starts it. A flag is only said and does not make the command fail. It fails if a part could not be tried or built, or if the engine without the part is flagged itself.
