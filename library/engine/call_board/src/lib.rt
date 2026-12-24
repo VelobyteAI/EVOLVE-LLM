@@ -13,6 +13,7 @@ pub struct Asked {
     pub text: Vec<u32>,
     pub left: usize,
     pub settings: Vec<u32>,
+    pub held: Vec<Vec<usize>>,
 }
 
 #[derive(Drop)]
@@ -20,7 +21,7 @@ pub struct Hold {
     pub owed: Vec<(usize, usize)>,
     pub last: Option<usize>,
     pub want: usize,
-    pub whose: Option<(u64, usize)>,
+    pub whose: Option<u64>,
 }
 
 #[derive(Drop)]
@@ -248,13 +249,114 @@ fn asked_in<'a>(asks: &'a [Asked], who: u64) -> Option<&'a Asked>
 }
 
 #[total]
-fn shared_in(side: &Side, place: usize, text: &[u32]) -> usize
-    ensures { result ≡ specs.shared_in side.now place text.now }
-    ensures inside { result ≤ length text.now }
+fn held_at(row: &[usize], place: usize) -> usize
+    ensures { result ≡ specs.held_at row.now place }
 {
-    if place >= side.texts.len() || text.is_empty() { return 0; }
-    let same = common(&side.texts[place], text);
-    if same < text.len() - 1 { same } else { text.len() - 1 }
+    if place < row.len() { row[place] } else { 0 }
+}
+
+#[total]
+fn row_at<'a>(held: &'a [Vec<usize>], port: usize) -> Option<&'a Vec<usize>>
+    ensures { elim result [ | Some row ↦ specs.get_or held.now port [] ≡ row.now | None ↦ specs.get_or held.now port [] ≡ [] ] }
+{
+    if port < held.len() { Some(&held[port]) } else { None }
+}
+
+#[total]
+fn shared_in(port: usize, q: &Asked, place: usize) -> usize
+    ensures { result ≡ specs.shared_in port q.now place }
+    ensures inside { result ≤ length q.now.text }
+{
+    if q.text.is_empty() { return 0; }
+    let same = match row_at(&q.held, port) {
+        None => 0,
+        Some(row) => held_at(row, place),
+    };
+    if same < q.text.len() - 1 { same } else { q.text.len() - 1 }
+}
+
+#[total]
+fn resumed(text: &[u32], asked: &[u32], from: usize) -> usize
+    ensures { result ≡ specs.resumed text.now asked.now from }
+{
+    if from <= text.len() && from <= asked.len() { from + common(&text[from..], &asked[from..]) } else { common(text, asked) }
+}
+
+#[total]
+fn raised(texts: &[Vec<u32>], asked: &[u32], row: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.raised asked.now texts.now row.now }
+{
+    let mut out = Vec::new();
+    let mut texts = texts;
+    let mut row = row;
+    while !texts.is_empty() {
+        out.push(resumed(&texts[0], asked, held_at(row, 0)));
+        texts = &texts[1..];
+        if !row.is_empty() { row = &row[1..]; }
+    }
+    out
+}
+
+#[total]
+fn with_row(port: usize, row: Vec<usize>, q: Asked) -> Asked
+    ensures { result ≡ specs.with_row port row q }
+{
+    let Asked { owner, text, left, settings, held } = q;
+    let mut held = held;
+    if port < held.len() { held[port] = row; }
+    Asked { owner, text, left, settings, held }
+}
+
+#[total]
+pub fn compared(port: usize, texts: &[Vec<u32>], asks: Vec<Asked>) -> Vec<Asked>
+    ensures { result ≡ specs.compared port texts.now asks }
+{
+    let mut out = Vec::new();
+    for q in asks {
+        let row = match row_at(&q.held, port) {
+            None => raised(texts, &q.text, &[]),
+            Some(row) => raised(texts, &q.text, row),
+        };
+        out.push(with_row(port, row, q));
+    }
+    out
+}
+
+#[total]
+fn put(row: &mut Vec<usize>, place: usize, n: usize)
+    ensures { row.new ≡ specs.set row.old place n }
+{
+    if place < row.len() { row[place] = n; }
+}
+
+#[total]
+fn row_after(row: &[usize], entries: &[Entry]) -> Vec<usize>
+    ensures { result ≡ specs.row_after row.now entries.now row.now }
+{
+    let mut now = Vec::new();
+    now.extend_from_slice(row);
+    let mut rest = entries;
+    while !rest.is_empty() {
+        let n = held_at(row, rest[0].source);
+        put(&mut now, rest[0].slot, if rest[0].keep < n { rest[0].keep } else { n });
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+pub fn rows_started(port: usize, entries: &[Entry], asks: Vec<Asked>) -> Vec<Asked>
+    ensures { result ≡ specs.rows_started port entries.now asks }
+{
+    let mut out = Vec::new();
+    for q in asks {
+        let row = match row_at(&q.held, port) {
+            None => row_after(&[], entries),
+            Some(row) => row_after(row, entries),
+        };
+        out.push(with_row(port, row, q));
+    }
+    out
 }
 
 #[total]
@@ -289,8 +391,8 @@ fn going_ahead(side: &Side, line: &Line, source: usize, answer: usize) -> Option
 }
 
 #[total]
-fn entry_of(side: &Side, asks: &[Asked], line: Line) -> Option<Entry>
-    ensures { result ≡ specs.entry_of side.now asks.now line }
+fn entry_of(side: &Side, port: usize, asks: &[Asked], line: Line) -> Option<Entry>
+    ensures { result ≡ specs.entry_of side.now port asks.now line }
 {
     let Some(q) = asked_in(asks, line.ask) else { return None; };
     match (line.source, line.ahead) {
@@ -299,19 +401,19 @@ fn entry_of(side: &Side, asks: &[Asked], line: Line) -> Option<Entry>
             Some(reading(line, seat, 0, &q.text))
         }
         (None, Some(_)) => None,
-        (Some(place), None) => Some(reading(line, place, shared_in(side, place, &q.text), &q.text)),
+        (Some(place), None) => Some(reading(line, place, shared_in(port, q, place), &q.text)),
         (Some(place), Some(answer)) => going_ahead(side, &line, place, answer),
     }
 }
 
 #[total]
-pub fn entries_of(side: &Side, asks: &[Asked], lines: Vec<Line>) -> Vec<Entry>
-    ensures { result ≡ specs.entries_of side.now asks.now lines }
+pub fn entries_of(side: &Side, port: usize, asks: &[Asked], lines: Vec<Line>) -> Vec<Entry>
+    ensures { result ≡ specs.entries_of side.now port asks.now lines }
 {
     let mut out = Vec::new();
     for line in lines {
         if line.goes {
-            if let Some(entry) = entry_of(side, asks, line) { out.push(entry); }
+            if let Some(entry) = entry_of(side, port, asks, line) { out.push(entry); }
         }
     }
     out
