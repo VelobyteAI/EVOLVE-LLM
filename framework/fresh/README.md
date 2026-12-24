@@ -6,15 +6,14 @@
 
 ## Prepare
 
-Workers are built elsewhere, because that proves the engine. Lay them out like this, and write the commit they were built from into `commit`:
+The worker is built elsewhere, because that proves the engine. One worker serves every model. Put it into a folder with the engine's name, and write the commit it was built from into `commit`:
 
 ```text
 workers/commit
-workers/qwen3-8b-gpu-vllm-16/offline.verdict
-workers/qwen3-8b-gpu-vllm-16/profile.json
+workers/welcoming/offline.verdict
 ```
 
-A folder has the name of its configuration in [`configs`](../../configs). For several engines with one configuration, add `@` and a name, as in `qwen3-8b-gpu-vllm-16@smooth`. vLLM's server is then measured only beside the one without `@`. The commit has to be on GitHub. The files are those of the artifact `worker` that a `build/` branch leaves.
+Several engines, each in a folder of its own, take turns with vLLM's server. The commit has to be on GitHub. `offline.verdict` is in the artifact `worker` that a `build/` branch leaves.
 
 ### Loads
 
@@ -44,7 +43,7 @@ while sleep 60; do rsync -a HOST:results/ results/; done
 | `--minutes` | 90 on EC2, none elsewhere | The machine shuts down after this time, whatever happens. This is set before anything else. `none` sets no limit. Elsewhere than on EC2 you have to say it. |
 | `--linger` | 15 | Minutes from the end, good or bad, to the shutdown, for fetching the results |
 | `--card` | any | Stop unless the name of the card contains this, such as `A10G`, `L4` or `L40S` |
-| `--only` | all | The names of the workers to run, in quotes |
+| `--configs` | `qwen3-8b-gpu-vllm-16` | The names of the configurations in [`configs`](../../configs), in quotes. Each names a model and its limits. |
 | `--rounds` | 3 | How often each server is started, in changing order. The folder of loads needs as many rounds. |
 | `--loads` | `workloads` | The folder with the loads |
 | `--port` | 8080 | The port of both servers. `run` stops if something else listens there. |
@@ -54,7 +53,7 @@ while sleep 60; do rsync -a HOST:results/ results/; done
 
 | File | Holds |
 | --- | --- |
-| `measured.jsonl` | One line for every load: when, which worker, which server, which round, how many seconds it took, and what `measure` says. The load `start` is the start of the server. The first one of each server compiles and takes longest. |
+| `measured.jsonl` | One line for every load: when, which configuration, which server (the engine or `vllm`), which round, how many seconds it took, and what `measure` says. The load `start` is the start of the server. The first one of each server compiles and takes longest. |
 | `seconds` | How long each step took |
 | `state` | Beginning, end, and why it stopped |
 | `machine`, `packages` | What it ran on |

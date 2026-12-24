@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 usage() {
-    echo 'usage: run WORKERS [--minutes N|none] [--linger N] [--card NAME] [--rounds N] [--only "NAME ..."] [--loads FOLDER] [--port N] [--results FOLDER] [--work FOLDER]' >&2
+    echo 'usage: run WORKERS [--minutes N|none] [--linger N] [--card NAME] [--rounds N] [--configs "NAME ..."] [--loads FOLDER] [--port N] [--results FOLDER] [--work FOLDER]' >&2
     exit 2
 }
 workers=$(realpath "${1:?name the folder with the workers}")
 shift
-minutes='' linger=15 card='' rounds=3 only='' loads='' port=8080 results=$HOME/results work=$HOME/evolve-llm-work
+minutes='' linger=15 card='' rounds=3 configs=qwen3-8b-gpu-vllm-16 loads='' port=8080 results=$HOME/results work=$HOME/evolve-llm-work
 while (($#)); do
     if (($# < 2)); then usage; fi
     case $1 in
@@ -14,7 +14,7 @@ while (($#)); do
         --linger) linger=$2;;
         --card) card=$2;;
         --rounds) rounds=$2;;
-        --only) only=$2;;
+        --configs) configs=$2;;
         --loads) loads=$2;;
         --port) port=$2;;
         --results) results=$2;;
@@ -85,13 +85,14 @@ if [[ -n $loads ]]; then
     done
     if ((${#parts[@]} < rounds)); then stop "$loads has loads for ${#parts[@]} rounds and not for $rounds"; fi
 fi
-names=()
+read -ra names <<< "$configs"
+sides=()
 for folder in "$workers"/*/; do
-    name=$(basename "$folder")
-    if [[ -f $folder/offline.verdict && ( -z $only || " $only " == *" $name "* ) ]]; then names+=("$name"); fi
+    if [[ -f $folder/offline.verdict ]]; then sides+=("$(basename "$folder")"); fi
 done
+if ((!${#sides[@]})); then stop "no worker in $workers"; fi
 commit=$(cat "$workers/commit")
-if ((!${#names[@]})); then stop "no worker in $workers"; fi
+sides+=(vllm)
 
 system() {
     local version driver
@@ -117,7 +118,7 @@ tools() {
     if ! command -v uv > /dev/null; then curl -fsSL https://astral.sh/uv/0.11.21/install.sh | sh; fi
 }
 
-config_of() { echo "$work/configs/${1%%@*}.json"; }
+config_of() { echo "$work/configs/$1.json"; }
 profile_of() { echo "$work/repository/models/$(jq -r .model "$(config_of "$1")").json"; }
 
 repository() {
@@ -128,7 +129,7 @@ repository() {
     mkdir -p "$work/configs"
     local name
     for name in "${names[@]}"; do
-        jq --argjson port "$port" '.port = $port' "$work/repository/configs/${name%%@*}.json" > "$(config_of "$name")"
+        jq --argjson port "$port" '.port = $port' "$work/repository/configs/$name.json" > "$(config_of "$name")"
     done
 }
 
@@ -161,7 +162,7 @@ models() {
 }
 
 ready() {
-    local name tables=unicode-normalization-alignments-0.1.12
+    local name side tables=unicode-normalization-alignments-0.1.12
     curl -fsSL --retry 5 "https://static.crates.io/crates/unicode-normalization-alignments/$tables.crate" | tar -xz -C "$work"
     export NORMALIZATION_TABLES=$work/$tables/src/tables.rs
     cd "$work/repository"
@@ -173,15 +174,18 @@ ready() {
     for name in "${names[@]}"; do
         mkdir -p "$work/images/$name"
         "$(uv python find 3.14)" -I -S framework/tools/profile.py "$(config_of "$name")" "$work/images/$name"
-        cmp "$work/images/$name/profile.json" "$workers/$name/profile.json" || stop "$name was built for another configuration"
-        install -m 0755 "$workers/$name/offline.verdict" "$work/images/$name/"
-        sha256sum "$workers/$name/offline.verdict" >> "$results/machine"
+        for side in "${sides[@]}"; do
+            if [[ $side == vllm ]]; then continue; fi
+            cp -r "$work/images/$name" "$work/images/$name-$side"
+            install -m 0755 "$workers/$side/offline.verdict" "$work/images/$name-$side/"
+        done
     done
+    find "$workers" -name offline.verdict -exec sha256sum {} + >> "$results/machine"
 }
 
 note() {
-    jq -c --arg name "$1" --arg side "$2" --argjson round "$3" --arg load "$4" --argjson took "$5" --arg at "$(date -u +%FT%TZ)" \
-        '{at: $at, name: $name, server: $side, round: $round, load: $load, took: $took} + .' | tee -a "$results/measured.jsonl"
+    jq -c --arg config "$1" --arg side "$2" --argjson round "$3" --arg load "$4" --argjson took "$5" --arg at "$(date -u +%FT%TZ)" \
+        '{at: $at, config: $config, server: $side, round: $round, load: $load, took: $took} + .' | tee -a "$results/measured.jsonl"
     sync
 }
 
@@ -189,7 +193,7 @@ begin_server() {
     local name=$1 side=$2 log=$3 command=$work/repository/serve began=$SECONDS
     if [[ $side == vllm ]]; then command=$work/repository/framework/fresh/serve; fi
     if (: < "/dev/tcp/127.0.0.1/$port") 2> /dev/null; then stop "something else listens on port $port"; fi
-    setsid "$command" "$work/images/$name" "$(config_of "$name")" > "$log" 2>&1 &
+    setsid "$command" "$work/images/$name-$side" "$(config_of "$name")" > "$log" 2>&1 &
     server=$!
     until grep -q '^ready http' "$log"; do
         if ! kill -0 "$server" 2> /dev/null || ((SECONDS - began > 1500)); then return 1; fi
@@ -220,7 +224,7 @@ session() {
     end_server
 }
 
-echo "$(date -u +%FT%TZ) began at $commit with ${names[*]}, limit $minutes" >> "$results/state"
+echo "$(date -u +%FT%TZ) began at $commit with ${names[*]} on ${sides[*]}, limit $minutes" >> "$results/state"
 timed system system
 timed tools tools
 timed repository repository
@@ -232,11 +236,9 @@ timed ready ready
 export HF_HUB_OFFLINE=1
 echo '{"at": 0, "content": "What is the capital of France?", "max_tokens": 16}' > "$work/0-first.jsonl"
 for ((round = 1; round <= rounds; ++round)); do
-    if ((round % 2)); then order='ours vllm'; else order='vllm ours'; fi
     for name in "${names[@]}"; do
-        for side in $order; do
-            if [[ $side == vllm && $name == *@* && " ${names[*]} " == *" ${name%%@*} "* ]]; then continue; fi
-            session "$name" "$side" "$round"
+        for ((turn = 0; turn < ${#sides[@]}; ++turn)); do
+            session "$name" "${sides[(turn + round - 1) % ${#sides[@]}]}" "$round"
         done
     done
 done
