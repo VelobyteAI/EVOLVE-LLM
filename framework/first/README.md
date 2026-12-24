@@ -10,7 +10,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | --- | --- |
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it |
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
-| [`handed`](handed), [`handed-log`](handed-log) | The engine of `conversing-log` with [one of its numbers left open](#numbers-handed-over-at-the-start) until the worker starts |
+| [`handed`](handed), [`handed-log`](handed-log) | The engine of `conversing-log` with [its numbers left open](#numbers-handed-over-at-the-start) until the worker starts |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps a worker for each problem in `admits` for a week, as the artifact `workers` with a folder for each. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
@@ -62,21 +62,35 @@ Requests are otherwise read as above, except for the settings in [the callable's
 
 ## Numbers handed over at the start
 
-Most numbers of an engine are built in, so another value needs another build and another proof. [`handed`](handed) asks for the engine of `conversing-log` with one number as an input: the `gain` of [`second_chance`](../../library/engine/second_chance). Its worker is proved once, for every gain up to 65535, and is told the one to use at each start. The promise is `Always_converses`, word for word, and one more: the engine that explains the worker's log runs `second_chance` with the gain that the worker read ([`Uses_gain`](admits/handed/specs/Lib.antt)).
+The numbers of an engine are built in, so another value needs another build and another proof. [`handed`](handed) asks for the engine of `conversing-log` with all eighteen of its numbers as inputs. Its worker is proved once, for every value in the ranges below, and is told at each start which ones to use. The promise is `Always_converses`, word for word, and one more: the engine that explains the worker's log runs with the numbers that the worker read, each in its place ([`Uses`](admits/handed/specs/Lib.antt)).
 
-Build it with `PROBLEM=handed SELECTION=framework/first/handed-log`. The run configuration gives the number by its full name:
+Build it with `PROBLEM=handed SELECTION=framework/first/handed-log`. The run configuration gives every number by its full name:
 
 ```json
-"numbers": {"second_chance.gain": 450}
+"numbers": {"ranking.budget": 4294967295, "ranking.share": 64, "fixed_chunk.tokens": 256, "shared_budget.tokens": 512,
+    "enough_ahead.share": 90, "evenly_cut.total": 112, "evenly_cut.least": 3, "second_chance.gain": 100,
+    "second_chance.trial": 16, "second_chance.often": 64, "second_chance.tries": 2, "self_suffix.min_order": 4,
+    "self_suffix.max_order": 8, "self_suffix.stretch": 2, "self_suffix.window": 4096, "fixed_count.guesses": 16,
+    "fixed_count.fresh": 1, "running_ahead.reach": 4294967295}
 ```
 
-There is no value to fall back on. A number that is missing, unknown, of a part that isn't in this engine, or no whole number is refused before the worker starts, and so are `numbers` for a worker that takes none. The worker refuses what is out of range. When it serves, `serve` prints the numbers in use before the line `ready`:
+These are the values of `conversing-log`. There is none to fall back on. A number that is missing, unknown, of a part that isn't in this engine, or no whole number is refused before the worker starts, and so are `numbers` for a worker that takes none. The worker refuses what is out of range:
 
-```text
-numbers {"second_chance.gain": 450}
-```
+| Number | From | To |
+| --- | --- | --- |
+| `enough_ahead.share` | 0 | 100 |
+| `evenly_cut.total` and `least`, `second_chance.gain`, `trial`, `often` and `tries` | 0 | 65535 |
+| `self_suffix.min_order` | 2 | 16 |
+| `self_suffix.max_order` | 4 | 64 |
+| `self_suffix.stretch` | 1 | 16 |
+| `self_suffix.window` | 64 | 65536 |
+| All others | 0 | 4294967295 |
 
-The names are written down nowhere. The build takes them from the problem: an input that is a number is called after the part it is handed to and that part's name for it. It writes them in the order of the inputs into `numbers.json` beside the worker, with the worker's SHA-256. `serve` refuses a `numbers.json` that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does. [`handing`](handing) shows each refusal with a built worker, and `framework/tools/domains --handed LOG` prints the names.
+**In range means proved, not useful.** With `self_suffix.min_order` above `max_order` the engine never guesses: the replies are the same and only slower. `fixed_chunk.tokens` at 0 leaves long prompts uncut. With `shared_budget.tokens` at 0 new prompts are read one after the other. So play a choice of numbers in [`guard`](guard) and measure it before you serve with it.
+
+When it serves, `serve` prints the numbers in use before the line `ready`, as `numbers {...}`.
+
+The build takes the names from the problem: an input that is a number is called after the part it is handed to and that part's name for it. It writes them in the order of the inputs into `numbers.json` beside the worker, with the worker's SHA-256. `serve` refuses a `numbers.json` that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does. [`handing`](handing) shows each refusal with a built worker, and `framework/tools/domains --handed LOG` prints the names.
 
 ## Requests that are refused for their form
 
