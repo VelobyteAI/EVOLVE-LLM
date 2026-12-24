@@ -16,6 +16,10 @@ assert "ready" in server.stdout.readline()
 words = "the weather in Paris is fine today and we went to see the old bridge over the river before lunch , then home again".split()
 
 
+def spent():
+    return [int(x) for x in Path(f"/proc/{server.pid}/schedstat").read_text().split()[:2]]
+
+
 def http(text, most, stream=True):
     body = json.dumps({"messages": [{"role": "user", "content": text}], "max_tokens": most, "stream": stream}).encode()
     return b"POST /v1/chat/completions HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n" % len(body) + body
@@ -30,12 +34,24 @@ def drain(s):
 
 
 r = random.Random(1)
+letters = "abcdefghijklmnopqrstuvwxyz"
+
+
+def prompt(kind, size):
+    if kind == "few":
+        return f"{r.random()} " + " ".join(r.choice(words) for _ in range(size))
+    if kind == "varied":
+        return " ".join("".join(r.choice(letters) for _ in range(r.randint(2, 7))) for _ in range(size // 3))
+    q = random.Random(7)
+    return " ".join(q.choice(words) for _ in range(size)) + f" {r.random()}"
+
+
 print(f"== {name}")
-print("clients  tokens  together   longest time without a call, ms (five bursts)      from the last byte to the first call with a new prompt, ms")
+print("kind     clients  tokens  together   longest time without a call, ms (five bursts)      from the last byte to the first call with a new prompt, ms")
 for together in (True, False):
-    for size in (200, 2000, 8000):
-        for clients in (1, 4, 16, 48):
-            gaps, firsts = [], []
+    for size, kind in ((4000, "few"), (4000, "varied"), (4000, "shared"), (8000, "shared")):
+        for clients in (16, 48, 64):
+            gaps, firsts, used, waits = [], [], [], []
             for _ in range(5):
                 running = []
                 for i in range(6):
@@ -44,7 +60,7 @@ for together in (True, False):
                     running.append(s)
                     threading.Thread(target=drain, args=(s,), daemon=True).start()
                 time.sleep(0.25)
-                raws = [http(f"{r.random()} " + " ".join(r.choice(words) for _ in range(size)), 2) for _ in range(clients)]
+                raws = [http(prompt(kind, size), 2) for _ in range(clients)]
                 new = []
                 for raw in raws:
                     s = socket.create_connection(("127.0.0.1", port))
@@ -52,12 +68,16 @@ for together in (True, False):
                         s.sendall(raw[:-1])
                     new.append(s)
                 time.sleep(0.15)
+                before = spent()
                 at = time.monotonic()
                 for s, raw in zip(new, raws):
                     s.sendall(raw[-1:] if together else raw)
                 for s in new:
                     threading.Thread(target=drain, args=(s,), daemon=True).start()
                 time.sleep(0.45)
+                after = spent()
+                used.append((after[0] - before[0]) / 1e6)
+                waits.append((after[1] - before[1]) / 1e6)
                 calls = [json.loads(l) for l in log.read_text().splitlines()]
                 seen = sorted(c for c in calls if at - 0.05 <= c[0] <= at + 0.42)
                 gaps.append(1000 * max(max(0, b[0] - a[1]) for a, b in zip(seen, seen[1:])))
@@ -66,6 +86,6 @@ for together in (True, False):
                     s.close()
                 time.sleep(0.1)
                 log.write_text("")
-            print(f"{clients:7} {size:7}  {str(together):8}   {' '.join(f'{g:6.1f}' for g in gaps)}     {' '.join(f'{f:7.1f}' for f in firsts)}", flush=True)
+            print(f"{kind:8} {clients:7} {size:7}  {str(together):8}   {' '.join(f'{g:6.1f}' for g in gaps)}     {' '.join(f'{f:7.1f}' for f in firsts)}   ran {max(used):.0f} waited {max(waits):.0f}", flush=True)
 server.send_signal(signal.SIGINT)
 print("exit", server.wait(60))
