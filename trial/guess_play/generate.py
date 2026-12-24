@@ -5,24 +5,54 @@ here = Path(__file__).resolve().parent
 S = "self_suffix_open(4, 8, 2, 4096)"; C = "conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)"
 def second(gain, trial, often, tries, inner=S): return f"second_chance_open({gain}, {trial}, {often}, {tries}, {inner})"
 T = second(100, 16, 64, 2)
-rows = [("today", T), ("trial 8", second(100, 8, 64, 2)), ("trial 4", second(100, 4, 64, 2)), ("trial 0", second(100, 0, 64, 2)), ("trial 0, often 16", second(100, 0, 16, 2)),
-    ("often 256", second(100, 16, 256, 2)), ("trial 8, often 256", second(100, 8, 256, 2)), ("tries 1", second(100, 16, 64, 1)),
-    ("gain 300", second(300, 16, 64, 2)), ("gain 450", second(450, 16, 64, 2)), ("gain 800", second(800, 16, 64, 2)), ("gain 300, trial 8", second(300, 8, 64, 2)), ("gain 450, trial 8", second(450, 8, 64, 2)), ("gain 450, trial 8, often 256", second(450, 8, 256, 2)),
-    ("worthwhile 100 8 64", f"worthwhile_open(100, 8, 64, {S})"), ("worthwhile 150 round today", f"worthwhile_open(150, 16, 64, {T})"),
-    ("earning_all 25 1 0 round today", f"earning_all_open(25, 1, 0, {T})"), ("earning_all 50 16 40 round today", f"earning_all_open(50, 16, 40, {T})"), ("earning 100 64 40 round today", f"earning_open(100, 64, 40, {T})"),
-    ("budget_trim 64 40 8", f"budget_trim_open(64, 40, 8, {S})"), ("budget_trim 64 40 8 round today", f"budget_trim_open(64, 40, 8, {T})"), ("budget_trim 64 20 8 round today", f"budget_trim_open(64, 20, 8, {T})"),
-    ("budget_whole 64 20 8 round today", f"budget_whole_open(64, 20, 8, {T})"), ("streak_budget 64 150 8 64 3", f"streak_budget_open(64, 150, 8, 64, 3, {S})"), ("priority_budget 64 85 40 8 round today", f"priority_budget_open(64, 85, 40, 8, {T})"),
-    ("self_suffix 5 8 2", second(100, 16, 64, 2, "self_suffix_open(5, 8, 2, 4096)")), ("self_suffix 5 32 4", second(100, 16, 64, 2, "self_suffix_open(5, 32, 4, 4096)")),
-    ("conf_lz 4 8 4 128 2", second(100, 16, 64, 2, C)), ("conf_lz, worthwhile 150 round today", f"worthwhile_open(150, 16, 64, {second(100, 16, 64, 2, C)})"),
-    ("lz_suffix 3 32 8", second(100, 16, 64, 2, "lz_suffix_open(3, 32, 8, 4096)")), ("adaptive_order_corpus", second(100, 16, 64, 2, "adaptive_order_corpus_open(3, 5, 4, 12, 8, 60, 16, 256, 1, 256, 2, 32, 8192)")),
-    ("conf_lz, gain 300, trial 8", second(300, 8, 64, 2, C)), ("conf_lz, gain 450, trial 8", second(450, 8, 64, 2, C)), ("self_suffix 4 16 4", second(100, 16, 64, 2, "self_suffix_open(4, 16, 4, 4096)")),
-    ("second_chance 150 round today", f"second_chance_open(150, 16, 64, 2, {T})"), ("self_suffix 5 32 4, gain 450, trial 8", second(450, 8, 64, 2, "self_suffix_open(5, 32, 4, 4096)")),
-    ("no evenly_cut", None)]
-terms = [T if t is None else f"evenly_cut_open(112, 3, {t})" for _, t in rows]
+rows = [
+    [
+        "today",
+        "evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))"
+    ],
+    [
+        "fallback_order_corpus | alone | 3 5 4 12 32 40 32 256 1 256 2 64 8192",
+        "fallback_order_corpus_open(3, 5, 4, 12, 32, 40, 32, 256, 1, 256, 2, 64, 8192)"
+    ],
+    [
+        "tight_cont_corpus | alone | 3 5 4 16 32 40 32 64 1 256 8192",
+        "tight_cont_corpus_open(3, 5, 4, 16, 32, 40, 32, 64, 1, 256, 8192)"
+    ],
+    [
+        "adaptive_order_corpus | in place | 3 5 4 12 8 60 16 256 1 256 2 64 8192",
+        "evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, adaptive_order_corpus_open(3, 5, 4, 12, 8, 60, 16, 256, 1, 256, 2, 64, 8192)))"
+    ],
+    [
+        "self_suffix | in place | 5 32 4 4096",
+        "evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(5, 32, 4, 4096)))"
+    ],
+    [
+        "cont_first_corpus | in place | 4 4 12 16 384 2 256 2 64 8192",
+        "evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, cont_first_corpus_open(4, 4, 12, 16, 384, 2, 256, 2, 64, 8192)))"
+    ],
+    [
+        "conf_lz_guesser | in place | 4 8 4 512 2 4096",
+        "evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 512, 2, 4096)))"
+    ],
+    [
+        "deep_order_corpus | in place | 4 4 16 16 384 2 256 2 64 8192",
+        "evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, deep_order_corpus_open(4, 4, 16, 16, 384, 2, 256, 2, 64, 8192)))"
+    ],
+    [
+        "earning_all | in place | 25 1 0",
+        "earning_all_open(25, 1, 0, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))"
+    ],
+    [
+        "second_chance | alone | 150 16 64 2",
+        "second_chance_open(150, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))"
+    ],
+    [
+        "earning | in place | 100 64 40",
+        "earning_open(100, 64, 40, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))"
+    ]
+]
+terms = [t for _, t in rows]
 owner = {"earning_all_open": "earning", "budget_trim_open": "budget_guesser", "budget_whole_open": "budget_guesser", "streak_budget_open": "streak_budget_guesser", "priority_budget_open": "priority_budget_guesser"}
-for name in ("today", "gain 450, trial 8", "conf_lz 4 8 4 128 2", "conf_lz, gain 450, trial 8", "self_suffix 4 16 4", "worthwhile 150 round today", "conf_lz, worthwhile 150 round today"):
-    inner = dict(rows)[name]
-    for total in (32, 80, 96): rows.append((f"cut {total}: {name}", inner)); terms.append(f"evenly_cut_open({total}, 3, {inner})")
 openers = sorted({o for t in terms for o in re.findall(r"\w+_open", t)}); uses = {}
 for o in openers: uses.setdefault(owner.get(o, o[:-5]), []).append(o)
 code = []
