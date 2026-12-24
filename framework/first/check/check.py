@@ -27,11 +27,10 @@ def faults(now, was, alone, kind):
 
 
 def notes(now, was, alone, kind):
-    unsuited = "; the text may not suit this guesser" if kind == "guesser" else ""
     if alone and kind == "guesser" and was["through"] and not now["through"]:
-        yield "not one of its guesses was right" + unsuited
+        yield "not one of its guesses was right"
     elif now["share"] * CLEARLY < was["share"]:
-        yield "clearly fewer guesses were right than without it" + unsuited
+        yield "clearly fewer guesses were right than without it"
     if now["calls"] > CLEARLY * was["calls"]:
         yield "replies took clearly more calls than without it"
 
@@ -56,7 +55,8 @@ def main(image, name, kind, reference, config):
             print(f"once only {name}: {' and '.join(found)} when {when}", flush=True)
         for note in notes(now, was, alone, kind) if load != "same" else ():
             noted = True
-            print(f"note {name}: {note} when {when}", flush=True)
+            unsuited = "; the text may not suit this guesser" if kind == "guesser" and "guesses" in note else ""
+            print(f"note {name}: {note} when {when}{unsuited}", flush=True)
     if not before:
         if flagged:
             raise SystemExit(f"NO REFERENCE: {name} is flagged itself, so nothing can be compared with it")

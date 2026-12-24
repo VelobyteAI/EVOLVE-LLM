@@ -56,7 +56,10 @@ def read(text):
 
 def part(name, pick):
     """The package's term with its smallest or largest known values, and its type. A part that it wraps stands as {}."""
-    facts = list(read((ROOT / f"library/engine/{name}/package.evolve").read_text()).lists())
+    package = ROOT / f"library/engine/{name}/package.evolve"
+    if not package.exists():
+        raise SystemExit(f"there is no package {name}")
+    facts = list(read(package.read_text()).lists())
     known = [str(fact) for fact in facts if fact.head == "know"]
     offered = [fact.items for fact in facts if fact.head == "impl" and str(fact.items[5]) in [*PLACES, PIECES]]
     if not offered:
