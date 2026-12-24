@@ -75,9 +75,30 @@ The number only serves to compare two backs on the same input. It says nothing a
 
 ## Two backs side by side
 
-`beside` plays two backs in the same game. [`framework/first/guard/beside LOG LOG`](../../../framework/first/guard/beside) builds them from two logs. The first back leads: its calls are answered, and both hear those answers. For each load it says either that all calls were equal, or after how many they part and what each sends there: how many entries are the same in both, and of the others which sequence it is, what it keeps, copies and reads, and how many guesses go with it. If all are the same, only their order differs. It also says when the calls are equal and the clients hear something else.
+You changed a part, or built a back from parts of your own, and want to know what it does otherwise than another one. One command plays both in the same game:
 
-From that call on the two would be in different states, so only the first difference of a load is told. Two backs that are equal to the end are equal in this small game and no further.
+```sh
+framework/first/guard/beside framework/first/guard/log MY_LOG
+```
+
+A log is the file that names the parts of an engine and binds them. [`log`](../../../framework/first/guard/log) is the default's back. The command takes an engine's log, such as [`conversing-log`](../../../framework/first/conversing-log), as well as one that only binds a back. Numbers after the two logs choose the draws.
+
+The first back leads: its calls are answered, and both hear those answers. For each load it says one of three things:
+
+* **Equal to the end.** Every call was the same, byte for byte. That holds for this small game and no further.
+* **The calls are equal, but the clients hear something else.**
+* **Then they part.** It names the first call that isn't equal and lists what each back sends there and the other doesn't: which sequence, what is kept or copied, how much is read, how many guesses go with it.
+
+The last line sorts those entries:
+
+| It says | What to look at |
+| --- | --- |
+| only in another sequence | The same tokens go, in another place. Look at the part that chooses the place. It matters only if a text that somebody could have shared is overwritten. |
+| with another length or other guesses | The same sequence goes on from the same token. Look at the parts that share out the tokens or that guess. |
+| only in the first, only in the second | Somebody else goes, or the same question begins at another token. Look at the parts that order the questions and hold them back. This is the kind that makes a reply wait. |
+| nothing in any of them | The entries are the same, in another order. |
+
+**What it can't tell you is why.** It sees calls and not what a back knew when it chose. After the first difference the two are in different states, so it stops comparing. A back that differs isn't wrong for that. Play it alone as well, to see whether a reply stands still.
 
 ## What is proved, and what is not
 
