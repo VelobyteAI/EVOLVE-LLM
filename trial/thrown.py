@@ -36,36 +36,11 @@ def favour(pid, value):
         sh(f"renice -n {value} -p {task.name}")
 
 
-server = Server(state, image, config, base=base, ready=mounted)
 favour(os.getpid(), -10)
-stat = f"/proc/{server.worker}/stat"
 
 
-def majors():
-    return int(Path(stat).read_text().rsplit(")", 1)[1].split()[9])
-
-
-def resident():
-    total, on = 0, False
-    for line in sh(f"cat /proc/{server.worker}/smaps").stdout.splitlines():
-        if "-" in line.split(" ")[0] and ":" not in line.split(" ")[0]:
-            on = "offline.verdict" in line
-        elif on and line.startswith("Rss:"):
-            total += int(line.split()[1])
-    return total
-
-
-samples, going = [], True
-
-
-def sample():
-    while going:
-        samples.append((time.monotonic(), majors()))
-        time.sleep(0.0005)
-
-
-threading.Thread(target=sample, daemon=True).start()
-print("kernel", os.uname().release, "program resident", resident(), "kB")
+def majors(worker):
+    return int(Path(f"/proc/{worker}/stat").read_text().rsplit(")", 1)[1].split()[9])
 
 
 def listen(s, heard):
@@ -76,52 +51,74 @@ def listen(s, heard):
         pass
 
 
-for ahead, delay in ((128, 0), (128, 20), (256, 20), (8192, 20), (128, 80)):
+def opened():
+    sh(f"umount -l {mount}; rm -rf {base}/image", check=False)
+    control.write_text("0")
+    return Server(state, image, config, base=base, ready=mounted)
+
+
+def thrown(server):
+    done = subprocess.run(["sudo", str(HERE / "pageout"), str(server.worker), "offline.verdict"], capture_output=True, text=True)
+    if done.stderr:
+        print(done.stderr[:300])
+
+
+def play(server, ahead, delay, before):
     kept = set_ahead(ahead)
-    rows, reads = [], []
-    for turn in range(3):
-        server.log.write_text("")
-        heard, open_ = [], []
-        for _ in range(16):
-            s = server.connect()
-            s.sendall(http(f"{random.random()} stream", 5000))
-            threading.Thread(target=listen, args=(s, heard), daemon=True).start()
-            open_.append(s)
-        time.sleep(1)
-        moments = []
-        for _ in range(4):
-            Path("/tmp/slow.log").unlink(missing_ok=True) if delay == 0 else sh("rm -f /tmp/slow.log")
-            control.write_text(str(delay))
-            a = time.monotonic()
-            done = subprocess.run(["sudo", str(HERE / "pageout"), str(server.worker), "offline.verdict"], capture_output=True, text=True)
-            b = time.monotonic()
-            if done.stderr:
-                print(done.stderr[:300])
-            time.sleep(2)
-            log = Path("/tmp/slow.log")
-            reads.append([int(l.split()[1]) // 1024 for l in log.read_text().splitlines()] if log.exists() else [])
-            control.write_text("0")
-            moments.append((a, b, time.monotonic()))
-        calls, got = sorted(server.calls()), sorted(heard)
-        for a, b, end in moments:
-            inside = [g for g in got if a - 0.05 <= g <= end]
-            hole = max(((y - x, x, y) for x, y in zip(inside, inside[1:])), default=(0, a, a))
-            size, x, y = hole
-            known = lambda t: max([n for s, n in samples if s <= t], default=0)
-            fetched = known(y) - known(a - 0.01)
-            later = known(end) - known(y)
-            landed = [c for c in calls if x < c[4] < y]
-            begun = [c for c in calls if x < c[0] < y]
-            idle = y - max([c[4] for c in landed], default=x)
-            last = next((s for s, n in samples if a <= s <= end and n == known(end)), a)
-            rows.append((1000 * size, fetched, later, len(landed), len(begun), 1000 * idle, 1000 * (last - a)))
-        for s in open_:
-            s.close()
-        time.sleep(0.5)
-    print(f"-- reading ahead {kept} kB, each read {delay} ms late; {len(rows)} times thrown out, resident after {resident()} kB")
-    for name, column in zip(("no tokens at any client, ms", "major faults in it", "major faults after it", "calls landed in it", "calls sent in it", "of it nothing out, ms", "last fault after, ms"), zip(*rows)):
-        print(f"   {name:28} median {statistics.median(column):7.1f}   worst {max(column):7.1f}   each {' '.join(f'{v:.0f}' for v in column)}")
-    if delay:
-        print("   reads per time, count and kB:", " ".join(f"{len(r)}/{sum(r)}" for r in reads), flush=True)
-going = False
-print("exit", server.close())
+    server.log.write_text("")
+    heard, open_, samples, going = [], [], [], [True]
+    for _ in range(16):
+        s = server.connect()
+        s.sendall(http(f"{random.random()} stream", 5000))
+        threading.Thread(target=listen, args=(s, heard), daemon=True).start()
+        open_.append(s)
+    time.sleep(1)
+    for _ in range(before):
+        thrown(server)
+        time.sleep(0.3)
+    sh("rm -f /tmp/slow.log")
+    control.write_text(str(delay))
+
+    def sample():
+        while going[0]:
+            samples.append((time.monotonic(), majors(server.worker)))
+            time.sleep(0.0005)
+
+    threading.Thread(target=sample, daemon=True).start()
+    time.sleep(0.02)
+    a = time.monotonic()
+    thrown(server)
+    time.sleep(1.5 + delay * 0.075)
+    going[0] = False
+    end = time.monotonic()
+    control.write_text("0")
+    reads = [int(l.split()[1]) // 1024 for l in sh("cat /tmp/slow.log", check=False).stdout.splitlines()]
+    got = sorted(g for g in heard if a - 0.05 <= g <= end)
+    calls = sorted(c for c in server.calls() if a - 0.05 <= c[0] <= end)
+    size, x, y = max((q - p, p, q) for p, q in zip(got, got[1:]))
+    known = lambda t: max([n for s, n in samples if s <= t], default=0)
+    sent = [c[0] for c in calls if x < c[0] < y]
+    first = sent[0] if sent else y
+    last = next((s for s, n in samples if n == known(end)), a)
+    for s in open_:
+        s.close()
+    time.sleep(0.4)
+    ends = got[-1] > end - 0.1
+    return (1000 * size, 1000 * (first - x), 1000 * (y - first), known(first) - known(a), known(y) - known(first), known(end) - known(y), len(sent), len(reads), sum(reads),
+            1000 * (last - a), int(ends)), kept
+
+
+NAMES = ("no tokens at any client, ms", "of it before the call, ms", "of it after the call, ms", "major faults before the call", "major faults after the call", "major faults later",
+         "calls sent in it", "reads of the slow place", "kB read", "last fault, ms", "smooth again at the end")
+print("kernel", os.uname().release)
+for before in (0, 4):
+    for ahead, delay in ((128, 20), (8192, 20), (128, 80)):
+        rows = []
+        for _ in range(6):
+            server = opened()
+            row, kept = play(server, ahead, delay, before)
+            rows.append(row)
+            server.close()
+        print(f"-- thrown out {'for the first time' if not before else f'{before} times before'}; reading ahead {kept} kB, each read {delay} ms late; 6 fresh workers")
+        for name, column in zip(NAMES, zip(*rows)):
+            print(f"   {name:30} median {statistics.median(column):7.1f}   each {' '.join(f'{v:.0f}' for v in column)}", flush=True)
