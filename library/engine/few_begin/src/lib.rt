@@ -1,0 +1,141 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use passes::{Ask, Draft, Keep, Line, Mark, Pass, View, place_in};
+use scoring::Asked;
+
+#[total]
+fn is_owner(who: Option<u64>, id: u64) -> bool
+    ensures { result ≡ specs.is_owner who id }
+{
+    match who {
+        None => false,
+        Some(owner) => owner == id,
+    }
+}
+
+#[total]
+fn owns(marks: &[Mark], owner: u64) -> bool
+    ensures { result ≡ specs.owns marks.now owner }
+{
+    let mut rest = marks;
+    while !rest.is_empty() {
+        if is_owner(rest[0].owner, owner) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn answered(seen: &[Asked], at: usize) -> bool
+    ensures { result ≡ specs.answered seen.now at }
+{
+    at < seen.len() && 0 < seen[at].given
+}
+
+#[total]
+fn begun(marks: &[Mark], asks: &[Ask], seen: &[Asked], line: &Line) -> bool
+    ensures { result ≡ specs.begun marks.now asks.now seen.now line.now }
+{
+    owns(marks, line.ask) || answered(seen, place_in(asks, line))
+}
+
+#[total]
+fn adds_new(marks: &[Mark], asks: &[Ask], seen: &[Asked], keep: &Option<Keep>) -> bool
+    ensures { result ≡ specs.adds_new marks.now asks.now seen.now keep.now }
+{
+    match keep {
+        None => false,
+        Some(k) => {
+            let line = Line { ask: k.ask, goes: true, seat: 0, read: k.least, guess: Vec::new(), draw: 0, at: 0 };
+            !begun(marks, asks, seen, &line)
+        }
+    }
+}
+
+#[total]
+fn room_after(marks: &[Mark], asks: &[Ask], seen: &[Asked], room: usize, table: &[Option<Keep>]) -> usize
+    ensures { result ≡ specs.room_after marks.now asks.now seen.now room table.now }
+{
+    let mut left = room;
+    let mut rest = table;
+    while !rest.is_empty() {
+        if adds_new(marks, asks, seen, &rest[0]) { left = left.saturating_sub(1); }
+        rest = &rest[1..];
+    }
+    left
+}
+
+#[total]
+fn is_for(owner: u64, keep: &Option<Keep>) -> bool
+    ensures { result ≡ specs.is_for owner keep.now }
+{
+    match keep {
+        None => false,
+        Some(k) => k.ask == owner,
+    }
+}
+
+#[total]
+fn claimed(owner: u64, table: &[Option<Keep>]) -> bool
+    ensures { result ≡ specs.claimed owner table.now }
+{
+    let mut rest = table;
+    while !rest.is_empty() {
+        if is_for(owner, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn begins(marks: &[Mark], asks: &[Ask], seen: &[Asked], table: &[Option<Keep>], line: &Line) -> bool
+    ensures { result ≡ specs.begins marks.now asks.now seen.now table.now line.now }
+{
+    line.goes && !begun(marks, asks, seen, line) && !claimed(line.ask, table)
+}
+
+#[total]
+fn few(marks: &[Mark], asks: &[Ask], seen: &[Asked], table: &[Option<Keep>], room: usize, lines: Vec<Line>) -> Vec<Line>
+    ensures { result ≡ specs.few marks.now asks.now seen.now table.now room lines }
+{
+    let mut out = Vec::new();
+    let mut left = room;
+    for line in lines {
+        let new = begins(marks, asks, seen, table, &line);
+        let goes = line.goes && !(new && left == 0);
+        if new { left = left.saturating_sub(1); }
+        out.push(Line { ask: line.ask, goes, seat: line.seat, read: line.read, guess: line.guess, draw: line.draw, at: line.at });
+    }
+    out
+}
+
+#[derive(Drop)]
+struct FewBegin {
+    most: usize,
+}
+
+impl<level l> Pass<l> for FewBegin
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.few_begin it.most };
+
+    #[total]
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft {
+        let room = room_after(&view.marks, &view.asks, &view.asked, self.most, &draft.kept);
+        let lines = few(&view.marks, &view.asks, &view.asked, &draft.kept, room, draft.lines);
+        Draft { lines, kept: draft.kept }
+    }
+}
+
+#[total]
+pub fn few_begin_open<level l>(most: u64) -> impl Pass<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Few most }
+    ensures { result-Pass.meaning result ≡ specs.few_begin most }
+{
+    FewBegin { most: most as usize }
+}
