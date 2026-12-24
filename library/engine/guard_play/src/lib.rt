@@ -9,7 +9,7 @@ use beside::{beside, ending};
 use component::{Act, Component, Either, Event};
 use contract::Ground;
 use guard_ground::ground_with;
-use loads::{Load, Wish, failing, long_beside_short, one_alone, same_question};
+use loads::{Load, Wish, all_different, common_beginning, crowded_turns, failing, full_house, long_beside_short, one_alone, same_question, second_turn, twins_with_room, two_for_one};
 use packing::{Channel, pack, unpack};
 use port::{Desk, Due, answered, asked, empty_desk, follow, number};
 use serving::Handle;
@@ -17,7 +17,7 @@ use untold::Untold;
 
 type Port = Either<Handle, Channel>;
 
-pub const SEATS: usize = 16;
+const SEATS: usize = 16;
 const SITS_OUT: usize = 20;
 const AGAIN_IN_100: usize = 5;
 
@@ -33,10 +33,13 @@ struct Client {
     got: usize,
     out: usize,
     longest: usize,
+    came: usize,
+    first: usize,
 }
 
 #[derive(Drop)]
 struct Tally {
+    list: Vec<u8>,
     finished: bool,
     failed: usize,
     rounds: usize,
@@ -55,7 +58,7 @@ struct Tally {
 fn clients_of(wishes: Vec<Wish>) -> Vec<Client> {
     let mut out = Vec::new();
     for wish in wishes {
-        out.push(Client { wish, asked: false, over: false, hit: false, leaves: false, ended: 0, fresh: false, got: 0, out: 0, longest: 0 });
+        out.push(Client { wish, asked: false, over: false, hit: false, leaves: false, ended: 0, fresh: false, got: 0, out: 0, longest: 0, came: 0, first: 0 });
     }
     out
 }
@@ -99,6 +102,7 @@ fn hears(clients: &mut Vec<Client>, words: &[u64], now: usize) {
     if which >= clients.len() { return; }
     if clients[which].over { return; }
     let count = words.len() - 1;
+    if clients[which].got == 0 && count > 0 { clients[which].first = now; }
     clients[which].got = clients[which].got.saturating_add(count);
     clients[which].fresh = true;
     if count == 0 || clients[which].got >= clients[which].wish.ends {
@@ -182,7 +186,19 @@ fn tally(clients: &[Client], desk: &Desk, rounds: usize, most_calls: usize) -> T
         prompts = prompts.saturating_add(clients[i].wish.prompt.len());
         if clients[i].longest > longest { longest = clients[i].longest; }
     }
-    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right }
+    let mut list = Vec::new();
+    for value in [rounds, desk.calls, desk.read, desk.again, desk.guessed, desk.right] {
+        list.push(32);
+        list.extend_from_slice(&number(value as u64));
+    }
+    for i in 0..clients.len() {
+        list.extend_from_slice(b" |");
+        for value in [clients[i].wish.prompt.len(), clients[i].wish.ends, clients[i].came, clients[i].first, clients[i].ended, clients[i].longest, clients[i].got, if clients[i].over { 1 } else { 0 }, if clients[i].hit { 1 } else { 0 }] {
+            list.push(32);
+            list.extend_from_slice(&number(value as u64));
+        }
+    }
+    Tally { list, finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right }
 }
 
 #[total]
@@ -214,6 +230,7 @@ where
         }
         for which in 0..there {
             if comes(&clients, which, now) {
+                if which < clients.len() { clients[which].came = now; }
                 let message = letter(&mut clients, &mut desk, which);
                 let acts = back.step(Event::Heard(Either::Right(()), message));
                 take(acts, &mut desk, &mut clients, now);
@@ -244,41 +261,16 @@ fn count(told: &Tally) -> u64 {
 }
 
 #[total]
-fn stops(told: &Tally) -> bool {
-    !told.finished || told.failed > 0 || told.longest > SITS_OUT
-}
-
-#[total]
-fn dear(told: &Tally) -> bool {
-    told.most_calls > 0 && told.calls > told.most_calls
-}
-
-#[total]
-fn remark(out: &mut Vec<u8>, name: &[u8], words: &[u8]) {
-    out.push(10);
-    out.extend_from_slice(b"Remark. ");
-    out.extend_from_slice(name);
-    out.extend_from_slice(words);
-}
-
-#[total]
 fn say(out: &mut Vec<u8>, name: &[u8], told: &Tally, failing: bool) {
     out.push(10);
-    if stops(told) {
-        out.extend_from_slice(b"Stop. ");
-    } else if dear(told) {
-        out.extend_from_slice(b"Remark. ");
-    } else {
-        out.extend_from_slice(b"Fine. ");
-    }
     out.extend_from_slice(name);
     if !told.finished {
-        out.extend_from_slice(b"replies were not finished within the game.");
+        out.extend_from_slice(b"replies were not finished.");
     } else if told.failed > 0 {
         out.extend_from_slice(b"replies broke off.");
     } else if told.longest > SITS_OUT {
         out.extend_from_slice(b"a reply stood still for a long time.");
-    } else if dear(told) {
+    } else if told.most_calls > 0 && told.calls > told.most_calls {
         out.extend_from_slice(b"the reply took far more calls than it needs.");
     } else if told.most_calls > 0 {
         out.extend_from_slice(b"the reply took no more calls than it may.");
@@ -298,47 +290,23 @@ fn say(out: &mut Vec<u8>, name: &[u8], told: &Tally, failing: bool) {
 }
 
 #[total]
-fn say_guesses(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
+fn say_guesses(out: &mut Vec<u8>, told: &Tally) {
     if told.right > 0 {
         out.extend_from_slice(b" Guesses got through.");
     } else if told.guessed > 0 {
-        remark(out, name, b"guesses went out and not one was right.");
+        out.extend_from_slice(b" Guesses went out and not one was right.");
     } else {
-        remark(out, name, b"no guess went out: the engine let none go, or its guesser found nothing here.");
+        out.extend_from_slice(b" No guess went out: the engine let none go, or its guesser found nothing here.");
     }
 }
 
 #[total]
-fn say_again(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
+fn say_again(out: &mut Vec<u8>, told: &Tally) {
     if told.again.saturating_mul(100) > told.prompts.saturating_mul(AGAIN_IN_100) {
-        remark(out, name, b"prompts were read again and again.");
+        out.extend_from_slice(b" Prompts were read again and again.");
     } else {
         out.extend_from_slice(b" Hardly anything was read again.");
     }
-}
-
-#[total]
-pub fn played_by<level l, C: Component<l, Port> + Drop<l>>(mut same: C, mut alone: C, mut single: C, mut whole: C, mut long: C, input: &Vec<u8>) -> Vec<u8>
-where
-    l >= 1,
-    logic l
-{
-    let draw = drawn(input);
-    let same = play(&mut same, same_question(draw), SEATS);
-    let alone = play(&mut alone, one_alone(draw), 1);
-    let single = play(&mut single, failing(draw, false), SEATS);
-    let whole = play(&mut whole, failing(draw, true), SEATS);
-    let long = play(&mut long, long_beside_short(draw), SEATS);
-    let mut text = number(count(&same).saturating_add(count(&alone)).saturating_add(count(&single)).saturating_add(count(&whole)).saturating_add(count(&long)));
-    say(&mut text, b"The same question from three clients: ", &same, false);
-    say(&mut text, b"One client alone: ", &alone, false);
-    say_guesses(&mut text, b"One client alone: ", &alone);
-    say(&mut text, b"One answer fails now and then: ", &single, true);
-    say(&mut text, b"A whole call fails now and then: ", &whole, true);
-    say(&mut text, b"Long prompts beside short ones: ", &long, false);
-    say_again(&mut text, b"Long prompts beside short ones: ", &long);
-    text.extend_from_slice(b"\nOver. 5 loads were played.\n");
-    text
 }
 
 #[total]
@@ -351,7 +319,43 @@ where
     requires back_for_sound { (ground : specs.Ground) (made : C) → F-Fn.post back_for ground made → C-Component.meaning made ≡ back_for_meant ground }
     ensures { result-Untold.meaning result ≡ specs.played back_for_meant input }
 {
-    untold::keep(played_by(back_for(ground_with(SEATS)), back_for(ground_with(1)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), &input))
+    let draw = drawn(&input);
+    let same_told = play(&mut back_for(ground_with(SEATS)), same_question(draw), SEATS);
+    let different_told = play(&mut back_for(ground_with(SEATS)), all_different(draw), SEATS);
+    let roomy_told = play(&mut back_for(ground_with(SEATS)), twins_with_room(draw), SEATS);
+    let single_told = play(&mut back_for(ground_with(SEATS)), failing(draw, false), SEATS);
+    let whole_told = play(&mut back_for(ground_with(SEATS)), failing(draw, true), SEATS);
+    let long_told = play(&mut back_for(ground_with(SEATS)), long_beside_short(draw), SEATS);
+    let alone_told = play(&mut back_for(ground_with(1)), one_alone(draw), 1);
+    let crowd_told = play(&mut back_for(ground_with(SEATS)), crowded_turns(draw), SEATS);
+    let common_told = play(&mut back_for(ground_with(SEATS)), common_beginning(draw), SEATS);
+    let turn_told = play(&mut back_for(ground_with(SEATS)), second_turn(draw), SEATS);
+    let two_told = play(&mut back_for(ground_with(1)), two_for_one(draw), 1);
+    let mut text = number(0);
+    text.extend_from_slice(b"\nLIST same");
+    text.extend_from_slice(&same_told.list);
+    text.extend_from_slice(b"\nLIST different");
+    text.extend_from_slice(&different_told.list);
+    text.extend_from_slice(b"\nLIST roomy");
+    text.extend_from_slice(&roomy_told.list);
+    text.extend_from_slice(b"\nLIST single");
+    text.extend_from_slice(&single_told.list);
+    text.extend_from_slice(b"\nLIST whole");
+    text.extend_from_slice(&whole_told.list);
+    text.extend_from_slice(b"\nLIST long");
+    text.extend_from_slice(&long_told.list);
+    text.extend_from_slice(b"\nLIST alone");
+    text.extend_from_slice(&alone_told.list);
+    text.extend_from_slice(b"\nLIST crowd");
+    text.extend_from_slice(&crowd_told.list);
+    text.extend_from_slice(b"\nLIST common");
+    text.extend_from_slice(&common_told.list);
+    text.extend_from_slice(b"\nLIST turn");
+    text.extend_from_slice(&turn_told.list);
+    text.extend_from_slice(b"\nLIST two");
+    text.extend_from_slice(&two_told.list);
+    text.push(10);
+    untold::keep(text)
 }
 
 #[total]
@@ -388,5 +392,9 @@ where
     aside(&mut out, b"One answer fails now and then: ", first_for(ground_with(SEATS)), second_for(ground_with(SEATS)), failing(draw, false), SEATS);
     aside(&mut out, b"A whole call fails now and then: ", first_for(ground_with(SEATS)), second_for(ground_with(SEATS)), failing(draw, true), SEATS);
     aside(&mut out, b"Long prompts beside short ones: ", first_for(ground_with(SEATS)), second_for(ground_with(SEATS)), long_beside_short(draw), SEATS);
+    aside(&mut out, b"NEW A common beginning: ", first_for(ground_with(SEATS)), second_for(ground_with(SEATS)), common_beginning(draw), SEATS);
+    aside(&mut out, b"NEW A second turn: ", first_for(ground_with(SEATS)), second_for(ground_with(SEATS)), second_turn(draw), SEATS);
+    aside(&mut out, b"NEW Two for one place: ", first_for(ground_with(1)), second_for(ground_with(1)), two_for_one(draw), 1);
+    aside(&mut out, b"NEW A full house: ", first_for(ground_with(SEATS)), second_for(ground_with(SEATS)), full_house(draw), SEATS);
     untold::keep(out)
 }
