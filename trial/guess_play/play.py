@@ -10,9 +10,11 @@ def run(which, body, plays=1, seats=16, count=16, limit=600):
     done = subprocess.run([here / "guess_play"], input=struct.pack("<4I", which, plays, seats, count) + body, capture_output=True, timeout=limit)
     took = time.perf_counter() - begin
     if done.returncode or len(done.stdout) < 32: raise RuntimeError(f"exit {done.returncode}")
-    said = struct.unpack(f"<{len(done.stdout) // 4}I", done.stdout); log = list(zip(*[iter(said[len(said) - said[7]:])] * 3)); rounds = said[8:len(said) - said[7]]
+    said = struct.unpack(f"<{len(done.stdout) // 4}I", done.stdout); talks = 0; at = 0
+    while at < len(body): a, b = struct.unpack_from('<2I', body, at); at += 4 * (2 + a + b); talks += 1
+    rounds = said[8:8 + talks]; log = list(zip(*[iter(said[8 + talks:8 + talks + said[7]])] * 3)); trace = said[8 + talks + said[7]:]
     got = dict(zip(FIELDS, said)); assert sum(c[2] for c in log) == got["guessed"] and sum(c[1] for c in log) == got["sent"]
-    LOG[which, threading.get_ident()] = log, rounds; return got, took
+    LOG[which, threading.get_ident()] = log, rounds, trace; return got, took
 def found(x, least, longest, stretch, window, most):
     last = len(x) - 1; best = 0; at = last; end = last; left = min(window, last)
     while left > 0 and best < longest:
