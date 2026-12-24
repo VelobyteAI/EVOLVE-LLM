@@ -1,0 +1,165 @@
+from Rattle.expiring.specs use Asker, Decides, Patience
+pub from Rattle.deficit_patience.types use CodelState
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub HardSec : ℕ → Type 0
+HardSec n = (1 ≤ n) × (n ≤ 86400)
+
+abbrev pub TargetSec : ℕ → Type 0
+TargetSec n = (1 ≤ n) × (n ≤ 3600)
+
+abbrev pub IntervalSec : ℕ → Type 0
+IntervalSec n = (1 ≤ n) × (n ≤ 3600)
+
+abbrev pub QThresh : ℕ → Type 0
+QThresh n = (1 ≤ n) × (n ≤ 65535)
+
+abbrev pub OutWeight : ℕ → Type 0
+OutWeight n = (1 ≤ n) × (n ≤ 8)
+
+pub hard_sec_15 : HardSec 15
+hard_sec_15 = (omega, omega)
+
+pub hard_sec_30 : HardSec 30
+hard_sec_30 = (omega, omega)
+
+pub hard_sec_60 : HardSec 60
+hard_sec_60 = (omega, omega)
+
+pub target_sec_1 : TargetSec 1
+target_sec_1 = (omega, omega)
+
+pub target_sec_3 : TargetSec 3
+target_sec_3 = (omega, omega)
+
+pub target_sec_5 : TargetSec 5
+target_sec_5 = (omega, omega)
+
+pub interval_sec_2 : IntervalSec 2
+interval_sec_2 = (omega, omega)
+
+pub interval_sec_5 : IntervalSec 5
+interval_sec_5 = (omega, omega)
+
+pub interval_sec_10 : IntervalSec 10
+interval_sec_10 = (omega, omega)
+
+pub q_thresh_4 : QThresh 4
+q_thresh_4 = (omega, omega)
+
+pub q_thresh_16 : QThresh 16
+q_thresh_16 = (omega, omega)
+
+pub q_thresh_64 : QThresh 64
+q_thresh_64 = (omega, omega)
+
+pub out_weight_1 : OutWeight 1
+out_weight_1 = (omega, omega)
+
+pub out_weight_2 : OutWeight 2
+out_weight_2 = (omega, omega)
+
+pub out_weight_4 : OutWeight 4
+out_weight_4 = (omega, omega)
+
+abbrev pub cap_m : ℕ → ℕ
+cap_m n = cond (ltb n 1048576) n 1048576
+
+abbrev pub cap_p : ℕ → ℕ
+cap_p n = cond (ltb n 1048576) n 1048576
+
+abbrev pub waited_of : ℕ → ℕ → ℕ
+waited_of now since = cond (ltb since now) (now - since) 0
+
+abbrev pub sat_add : ℕ → ℕ → ℕ
+sat_add a b =
+    let room = 18446744073709551615 - b in
+    cond (leb a room) (a + b) 18446744073709551615
+
+abbrev pub work_of : ℕ → Asker → ℕ
+work_of ow a = cap_p a.prompt + cap_m a.allowance * ow
+
+abbrev pub queue_stats : ℕ → ℕ → ℕ → List Asker → ℕ × ℕ
+queue_stats _ cnt max_w [] = (cnt, max_w)
+queue_stats now cnt max_w (a ∷ l) =
+    cond a.free
+      (let ncnt = cond (ltb cnt 1048576) (suc cnt) cnt in
+       let w = waited_of now a.since in
+       let nmax = cond (ltb max_w w) w max_w in
+       queue_stats now ncnt nmax l)
+      (queue_stats now cnt max_w l)
+
+abbrev pub pick_overdue : ℕ → ℕ → Bool → ℕ → ℕ → ℕ → List Asker → Option ℕ
+pick_overdue _ _ has idx _ _ [] = cond has (some idx) none
+pick_overdue hard_sec now has idx best_w place (a ∷ l) =
+    cond a.free
+      (let w = waited_of now a.since in
+       cond (leb hard_sec w && (not has || ltb best_w w))
+         (pick_overdue hard_sec now true place w (suc place) l)
+         (pick_overdue hard_sec now has idx best_w (suc place) l))
+      (pick_overdue hard_sec now has idx best_w (suc place) l)
+
+abbrev pub pick_heaviest : ℕ → Bool → ℕ → ℕ → ℕ → List Asker → Option ℕ
+pick_heaviest _ has idx _ _ [] = cond has (some idx) none
+pick_heaviest ow has idx best_work place (a ∷ l) =
+    cond a.free
+      (let wk = work_of ow a in
+       cond (not has || ltb best_work wk)
+         (pick_heaviest ow true place wk (suc place) l)
+         (pick_heaviest ow has idx best_work (suc place) l))
+      (pick_heaviest ow has idx best_work (suc place) l)
+
+abbrev pub next_gap : ℕ → ℕ → ℕ
+next_gap iv drops =
+    let g = iv / suc drops in
+    cond (ltb g 1) 1 g
+
+abbrev pub is_some : Option ℕ → Bool
+is_some none = false
+is_some (some _) = true
+
+abbrev pub fresh_state : CodelState
+fresh_state = record { bad_since = 0; has_bad = false; in_drop = false; next_drop = 0; drops = 0 }
+
+abbrev pub step_state : ℕ → ℕ → ℕ → ℕ → ℕ → CodelState → ℕ × List Asker → CodelState × Option ℕ
+step_state hs ts iv qt ow st seen =
+    let now = seen.0 in
+    let askers = seen.1 in
+    let qs = queue_stats now 0 0 askers in
+    let congested = leb qt qs.0 && leb ts qs.1 in
+    let upd : CodelState × Bool =
+      cond (not congested)
+        (fresh_state, false)
+        (cond st.in_drop
+          (cond (leb st.next_drop now)
+            (let nd = cond (ltb st.drops 64) (suc st.drops) 64 in
+             let gap = next_gap iv nd in
+             (record { bad_since = st.bad_since; has_bad = st.has_bad; in_drop = true; next_drop = sat_add now gap; drops = nd }, true))
+            (st, false))
+          (cond (not st.has_bad)
+            (record { bad_since = now; has_bad = true; in_drop = false; next_drop = st.next_drop; drops = st.drops }, false)
+            (cond (leb iv (waited_of now st.bad_since))
+              (let gap = next_gap iv 1 in
+               (record { bad_since = st.bad_since; has_bad = true; in_drop = true; next_drop = sat_add now gap; drops = 1 }, true))
+              (st, false)))) in
+    let hard_pick = pick_overdue hs now false 0 0 0 askers in
+    let ans = cond (is_some hard_pick) hard_pick (cond upd.1 (pick_heaviest ow false 0 0 0 askers) none) in
+    (upd.0, ans)
+
+abbrev pub at_state : ℕ → ℕ → ℕ → ℕ → ℕ → CodelState → Patience
+at_state hs ts iv qt ow st =
+    record {
+        State = CodelState;
+        first = st;
+        step = step_state hs ts iv qt ow
+    }
+
+abbrev pub deficit_patience : ℕ → ℕ → ℕ → ℕ → ℕ → Patience
+deficit_patience hs ts iv qt ow = at_state hs ts iv qt ow fresh_state
+
+pub deficit_patience_decides : (hs ts iv qt ow : ℕ) → HardSec hs → TargetSec ts → IntervalSec iv → QThresh qt → OutWeight ow → Decides (deficit_patience hs ts iv qt ow)
+deficit_patience_decides _ _ _ _ _ _ _ _ _ _ = tt
