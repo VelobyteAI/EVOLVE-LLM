@@ -1,0 +1,189 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use expiring::{Asker, Patience};
+
+#[total]
+fn cap_m(n: u64) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n } else { 65535 }
+}
+
+#[total]
+fn cap_p(n: usize) -> u64
+    ensures { result ≡ specs.cap_p n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn cap_sec(n: u64) -> u64
+    ensures { result ≡ specs.cap_sec n }
+    ensures small { result ≤ 1073741824 }
+{
+    if n < 1073741824 { n } else { 1073741824 }
+}
+
+#[total]
+fn add_cap(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.add_cap a b }
+    ensures small { result ≤ 1073741824 }
+{
+    let ca = cap_sec(a);
+    let cb = cap_sec(b);
+    let s = ca + cb;
+    if s < 1073741824 { s } else { 1073741824 }
+}
+
+#[total]
+fn waited_of(now: u64, since: u64) -> u64
+    ensures { result ≡ specs.waited_of now since }
+{
+    if since < now { now - since } else { 0 }
+}
+
+#[total]
+fn sla_of(short_sec: u64, long_sec: u64, short_cut: usize, prompt: usize) -> u64
+    ensures { result ≡ specs.sla_of short_sec long_sec short_cut prompt }
+{
+    if prompt <= short_cut { short_sec } else { long_sec }
+}
+
+#[total]
+fn work_of(qd: u64, ow: u64, a: &Asker) -> u64
+    requires { (64 ≤ qd) × (qd ≤ 4096) × (ow ≤ 8) }
+    ensures { result ≡ specs.work_of qd ow a.now }
+    ensures small { result ≤ 100000000 }
+{
+    let p = cap_p(a.prompt);
+    p + (p * p) / qd + cap_m(a.allowance) * ow
+}
+
+#[total]
+fn queue_load(qd: u64, ow: u64, askers: &[Asker]) -> (u64, u64)
+    requires { (64 ≤ qd) × (qd ≤ 4096) × (ow ≤ 8) }
+    ensures { result ≡ specs.queue_load qd ow 0 0 askers.now }
+    ensures small { (result.0 ≤ 1024) × (result.1 ≤ 1073741824) }
+{
+    let mut running: u64 = 0;
+    let mut q_work: u64 = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        if rest[0].free {
+            q_work = add_cap(q_work, work_of(qd, ow, &rest[0]));
+        } else if running < 1024 {
+            running += 1;
+        }
+        rest = &rest[1..];
+    }
+    (running, q_work)
+}
+
+#[total]
+fn pick_victim(
+    short_sec: u64,
+    long_sec: u64,
+    short_cut: usize,
+    qd: u64,
+    tps: u64,
+    ow: u64,
+    est_wait: u64,
+    now: u64,
+    askers: &[Asker],
+) -> Option<usize>
+    requires { (64 ≤ qd) × (qd ≤ 4096) × (16 ≤ tps) × (tps ≤ 16384) × (ow ≤ 8) × (est_wait ≤ 1073741824) }
+    ensures { result ≡ specs.pick_victim short_sec long_sec short_cut qd tps ow est_wait now 0 0 0 0 askers.now }
+{
+    let mut best_tier: u64 = 0;
+    let mut best_idx: usize = 0;
+    let mut best_key: u64 = 0;
+    let mut place: usize = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        let a = &rest[0];
+        if a.free {
+            let w = waited_of(now, a.since);
+            let sla = sla_of(short_sec, long_sec, short_cut, a.prompt);
+            let wk = work_of(qd, ow, a);
+            let own_sec = cap_sec(wk / tps);
+            let pred = cap_sec(w) + est_wait + own_sec;
+            let tier: u64 = if sla <= w {
+                2
+            } else if sla < pred {
+                1
+            } else {
+                0
+            };
+            let key: u64 = if sla <= w {
+                w - sla
+            } else if sla < pred {
+                wk
+            } else {
+                0
+            };
+            if tier > 0 && (best_tier < tier || (best_tier == tier && best_key < key)) {
+                best_tier = tier;
+                best_idx = place;
+                best_key = key;
+            }
+        }
+        place += 1;
+        rest = &rest[1..];
+    }
+    if best_tier > 0 { Some(best_idx) } else { None }
+}
+
+#[derive(Drop)]
+struct PrefillCostPatience {
+    short_sec: u64,
+    long_sec: u64,
+    short_cut: usize,
+    quad_div: u64,
+    tok_per_seat: u64,
+    out_weight: u64,
+    ghost small: {
+        specs.ShortSec short_sec
+            × specs.LongSec long_sec
+            × specs.ShortCut short_cut
+            × specs.QuadDiv quad_div
+            × specs.TokPerSeat tok_per_seat
+            × specs.OutWeight out_weight
+    },
+}
+
+impl<level l> Patience<l> for PrefillCostPatience
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.prefill_cost_patience it.short_sec it.long_sec it.short_cut it.quad_div it.tok_per_seat it.out_weight };
+
+    #[total]
+    fn gives_up(&mut self, now: u64, askers: &[Asker]) -> Option<usize> {
+        let (running, q_work) = queue_load(self.quad_div, self.out_weight, askers);
+        let eff_seats = if running == 0 { 1 } else { running };
+        let eff_rate = eff_seats * self.tok_per_seat;
+        let est = cap_sec(q_work / eff_rate);
+        pick_victim(self.short_sec, self.long_sec, self.short_cut, self.quad_div, self.tok_per_seat, self.out_weight, est, now, askers)
+    }
+}
+
+#[total]
+pub fn prefill_cost_patience_open<level l>(ss: u64, ls: u64, sc: u64, qd: u64, ts: u64, ow: u64) -> impl Patience<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.ShortSec ss × specs.LongSec ls × specs.ShortCut sc × specs.QuadDiv qd × specs.TokPerSeat ts × specs.OutWeight ow }
+    ensures { result-Patience.meaning result ≡ specs.prefill_cost_patience ss ls sc qd ts ow }
+{
+    PrefillCostPatience {
+        short_sec: ss,
+        long_sec: ls,
+        short_cut: sc as usize,
+        quad_div: qd,
+        tok_per_seat: ts,
+        out_weight: ow,
+    }
+}
