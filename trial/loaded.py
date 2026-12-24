@@ -5,17 +5,24 @@ from common import Server, http
 
 state, image, config = sys.argv[1:4]
 cores = os.cpu_count()
-subprocess.run(["sudo", "chrt", "-a", "-r", "-p", "50", str(os.getpid())], check=True)
+
+
+def favour(pid, value):
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        subprocess.run(["sudo", "renice", "-n", str(value), "-p", task.name], check=True, stdout=subprocess.DEVNULL)
+
+
+favour(os.getpid(), -20)
 server = Server(state, image, config)
 runner = [int(p) for p in Path(f"/proc/{server.worker}/task/{server.worker}/children").read_text().split()]
 below = [int(q) for p in runner for q in Path(f"/proc/{p}/task/{p}/children").read_text().split()]
-subprocess.run(["sudo", "chrt", "-a", "-o", "-p", "0", str(server.worker)], check=True)
+favour(server.worker, 0)
 for p in below:
-    subprocess.run(["sudo", "chrt", "-a", "-r", "-p", "50", str(p)], check=True)
+    favour(p, -20)
 
 
 def schedule(p):
-    return Path(f"/proc/{p}/stat").read_text().rsplit(")", 1)[1].split()[38]
+    return Path(f"/proc/{p}/stat").read_text().rsplit(")", 1)[1].split()[16]
 
 
 def numbers():
@@ -33,12 +40,12 @@ def listen(s, heard):
         pass
 
 
-print("cores", cores, "policy of worker, runner, callable:", schedule(server.worker), [schedule(p) for p in runner], [schedule(p) for p in below])
+print("cores", cores, "nice of worker, runner, callable:", schedule(server.worker), [schedule(p) for p in runner], [schedule(p) for p in below])
 for runner_first in (False, True):
     for p in runner:
-        subprocess.run(["sudo", "chrt", "-a", *(["-r", "-p", "50"] if runner_first else ["-o", "-p", "0"]), str(p)], check=True)
+        favour(p, -20 if runner_first else 0)
     for many in (0, 2, 6):
-        load = [subprocess.Popen(["sudo", "chrt", "-o", "0", "sh", "-c", "while :; do :; done"]) for _ in range(many * cores)]
+        load = [subprocess.Popen(["sudo", "nice", "-n", "20", "sh", "-c", "while :; do :; done"]) for _ in range(many * cores)]
         time.sleep(0.5)
         before, after, total, delta = [], [], 0, [0, 0, 0, 0]
         for _ in range(4):
