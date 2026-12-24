@@ -25,15 +25,28 @@ class Piece:
     when: tuple
 
 
+@dataclass
+class OpenPlace:
+    given: str
+    name: str
+    sort: object
+
+
 class Selection:
-    def __init__(self, steps, library):
+    def __init__(self, steps, library, engine=None):
         self.steps, self.library = steps, library
-        self.holes, self.pieces, self.handed = [], [], []
-        self.parts = [part_of(term) for step in steps if step[0] in ("name", "bind") for term in self.used(step[-1])]
-        self.bodies = {at: self.walk(step[-1], at, (len(step) - 1,), None, "")
+        self.holes, self.pieces, self.left_open = [], [], []
+        self.parts = [part_of(term) for whole in self.engines(engine) for term in self.used(whole)]
+        self.bodies = {at: self.body(at, step)
                        for at, step in enumerate(steps) if step[0] in ("name", "bind")}
         self.by_name = {hole.name: hole for hole in self.holes}
         self.template = [line for at in range(len(steps)) for line in self.step_lines(at)]
+
+    def engines(self, engine):
+        return [engine] if engine else [step[-1] for step in self.steps if step[0] in ("name", "bind")]
+
+    def body(self, at, step):
+        return self.walk(step[-1], at, (len(step) - 1,), None, "")
 
     def used(self, term):
         yield term
@@ -53,8 +66,8 @@ class Selection:
             if joins and part_of(today) != part:
                 name = f"{short(part)}[{self.label(today, row)}]"
             here = step, (*path, at)
-            if sort == "Nat" and is_open_name(today):
-                self.handed.append((today, name))
+            if is_open_name(today):
+                self.left_open.append(OpenPlace(today, name, sort))
             if sort == "Nat":
                 spelled.append(self.open(name, sort, today, here, when) if is_number(today) else today)
             elif any(word == "component.Component" for word in subterms(sort)):

@@ -1,5 +1,6 @@
 from .answers import Answer
 from .forms import read_forms, subterms, swap, write
+from .selection import Selection
 
 
 class Session:
@@ -11,6 +12,9 @@ class Session:
         self.read_ports(written)
         self.steps = self.written_steps(written) if written != steps else steps
         self.remember_ports(self.steps)
+
+    def selection(self):
+        return Selection(self.steps, self.library)
 
     def read_steps(self, log):
         text = log.read_text()
@@ -60,9 +64,9 @@ class Session:
         for at, holes in by_step(selection.holes).items():
             step = self.steps[at]
             opened = [selection.with_open(hole) for hole in holes]
-            engines = [("port_back" if step[0] == "name" else step[1], self.in_problem(step, body[-1])) for body in opened]
+            bound = [[("port_back" if step[0] == "name" else step[1], self.in_problem(step, body[-1]))] for body in opened]
             log = self.begun if step[0] == "bind" else None
-            for hole, answer in zip(holes, self.evolve.places(self.problem_of(step), self.depth, engines, log)):
+            for hole, answer in zip(holes, self.evolve.places(self.problem_of(step), self.depth, bound, log)):
                 yield hole, Answer(answer[1:], self.inputs())
 
     def inputs(self):

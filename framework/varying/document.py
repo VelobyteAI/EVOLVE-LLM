@@ -3,10 +3,12 @@ from collections import Counter
 
 from .forms import short_name, write
 
+BUILT_IN = {"build": True}
+
 
 class Json:
-    def __init__(self, domains, log):
-        self.domains, self.selection, self.log = domains, domains.selection, log
+    def __init__(self, domains, log, handed):
+        self.domains, self.selection, self.log, self.handed = domains, domains.selection, log, handed
         own = [number for choices in domains.choices.values() for choice in choices for number in choice.numbers]
         self.known = {*domains.numbers, *domains.choices, *(number.name for number in own), "here"}
 
@@ -18,7 +20,8 @@ class Json:
                 + ",\n".join(ties) + '],\n "template": [\n' + ",\n".join(steps) + "]}")
 
     def parameters(self):
-        found = [entry for hole in self.selection.holes for entry in self.entries(hole)]
+        found = [(number.name, self.number(number) | {"input": given, "build": False}) for given, number in self.handed.items()]
+        found += [entry for hole in self.selection.holes for entry in self.entries(hole)]
         names = [name for name, _ in found]
         twice = [name for name, times in Counter(names).items() if times > 1]
         if twice:
@@ -27,12 +30,12 @@ class Json:
 
     def entries(self, hole):
         if hole.name in self.domains.numbers:
-            yield hole.name, self.number(self.domains.numbers[hole.name]) | self.when(hole.when)
+            yield hole.name, self.number(self.domains.numbers[hole.name]) | BUILT_IN | self.when(hole.when)
         if hole.name in self.domains.choices:
-            yield hole.name, self.place(hole) | self.when(hole.when)
+            yield hole.name, self.place(hole) | BUILT_IN | self.when(hole.when)
             for choice in self.domains.choices[hole.name]:
                 for number in choice.numbers:
-                    yield number.name, self.number(number) | {"when": {hole.name: [choice.name]}}
+                    yield number.name, self.number(number) | BUILT_IN | {"when": {hole.name: [choice.name]}}
 
     def number(self, number):
         offer, default = number.offer, number.default

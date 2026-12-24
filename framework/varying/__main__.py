@@ -7,11 +7,13 @@ from pathlib import Path
 from .document import Json
 from .domains import Domains
 from .evolve import ROOT, Evolve
-from .handed import handed_over
+from .handed import OpenEngine, handed_over
 from .library import Library
+from .open_session import OpenSession, handed_numbers
 from .session import Session
 
 FIRST = ROOT / "framework/first"
+TODAY = FIRST / "conversing-log"
 
 
 def problem_for(log):
@@ -31,7 +33,7 @@ def main():
     only_handed, given = sys.argv[1:2] == ["--handed"], [word for word in sys.argv[1:] if word != "--handed"]
     if len(given) > 1:
         raise SystemExit("domains [--handed] [LOG]     PROBLEM=NAME DEPTH=40 CLOCK=300")
-    log = Path(given[0] if given else FIRST / "conversing-log").resolve()
+    log = Path(given[0] if given else TODAY).resolve()
     problem = problem_for(log)
     if only_handed:
         for name in handed_over(problem, log):
@@ -42,8 +44,14 @@ def main():
         evolve, library = Evolve(Path(work), int(os.environ.get("CLOCK", 300))), Library()
         shown = str(log.relative_to(ROOT)) if log.is_relative_to(ROOT) else str(log)
         try:
-            session = Session(evolve, library, log, problem, int(os.environ.get("DEPTH", 40)))
-            print(Json(Domains(session, library, evolve), shown).text())
+            depth, engine, handed = int(os.environ.get("DEPTH", 40)), OpenEngine(problem, log), {}
+            if engine.inputs:
+                today = Session(evolve, library, TODAY, FIRST / TODAY.name.removesuffix("-log"), depth)
+                handed = handed_numbers(engine, today)
+                session = OpenSession(evolve, library, log, problem, depth, engine)
+            else:
+                session = Session(evolve, library, log, problem, depth)
+            print(Json(Domains(session, library, evolve), shown, handed).text())
         except subprocess.TimeoutExpired:
             raise SystemExit("EVOLVE did not answer in time")
 
