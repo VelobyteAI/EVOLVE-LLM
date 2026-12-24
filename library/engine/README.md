@@ -56,7 +56,7 @@ Add a directory `NAME` with a `package.evolve`, an implementation and its proof.
   (impl NAME_open ((dialect serving.Dialect)) ((serving.Sound dialect)) (NAME dialect) (component.Component (component.Either serving.Client packing.Channel)) total))
 ```
 
-[`back`](back) and [`front`](front) are examples. A value to tune is an argument of the half with a premise of its own, with [a range and a few single values](../../CONTRIBUTING.md#let-a-search-vary-it). It is never an input of the problem.
+[`back`](back) and [`front`](front) are examples. A value to tune is an argument of the half with a premise of its own, and a statement for each value worth trying, such as `(know window_64 () () ((Window 64)))`. It is never an input of the problem.
 
 A package may hold `package.evolve`, `src/lib.rt`, and `.antt` files under `specs`, `proofs` or `lemmas`. EVOLVE leaves a contribution with any other file for a person to decide.
 
