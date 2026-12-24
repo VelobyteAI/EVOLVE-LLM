@@ -80,18 +80,19 @@ It takes under a minute and prints JSON. Under `parameters` stand each place of 
 
 | Key | Meaning |
 | --- | --- |
-| `default` | What the log has now. |
+| `default` | What the log has now. For the numbers of a part that isn't in the log: the first row or the first values that the library lists for them. |
 | `min`, `max` | Every number between them is proved to fit, with the rest of the log as it is. Without them there are `choices`: only those numbers have a statement. |
 | `values` | Numbers that the library lists. Begin with them. |
-| `when` | The name counts only if one of these choices is taken at that place, and if that place counts itself. |
+| `when` | The name counts only if one of these choices is taken at that place, and if that place counts itself. Leave it out otherwise. |
 | `round` | These choices go around the part that stands there, which stays inside with its numbers. The others take its place. |
-| `terms` | How each choice is written in a log, with the names of its numbers, and `here` for the part that stays inside. A part that comes along inside a new one is the first that fits. |
+| `terms` | How each choice is written in a log. A name in braces is another entry of this list, and `{here}` is the part that stays inside. |
+| `unshown` | The statements that a choice lacks to keep clients apart, as `instead` prints them. A choice that isn't named there lacks nothing that is asked. |
 
-Under `ties` stand numbers that are proved only together, with the rows that are.
+Under `ties` stand numbers that are proved only together, with the rows that are. Under `template` stands the log itself, step by step, with names in braces: leave out the steps whose `when` doesn't hold, and put the values in from the outside to the inside.
 
 Each choice was tried in the log with the first numbers for it. Whether two changes fit together isn't said, so ask EVOLVE about the whole log before you build it. The number of places and choices grows with the library, so read the answer again after a change.
 
-Whole engines aren't offered as choices. Start from the log of another one instead. The answer doesn't say either which parts are not shown to keep clients apart: `instead` does.
+Whole engines aren't offered as choices. Start from the log of another one instead.
 
 The problem is found from the log: its name before `-log`, or the file `problem` beside it. `PROBLEM` says another one.
 
