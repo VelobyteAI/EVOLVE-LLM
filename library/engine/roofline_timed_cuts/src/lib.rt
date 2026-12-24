@@ -1,0 +1,336 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use feeding::Portion;
+use hearing_cuts::is_report;
+use scoring::Score;
+use shared_budget::shared_budget_open;
+
+#[derive(Drop)]
+pub struct Pace {
+    pub budget: u64,
+    pub good: u64,
+    pub bad: u64,
+    pub calm: u64,
+    pub slows: u64,
+    pub tried: u64,
+    pub planned: u64,
+    pub beyond: u64,
+}
+
+#[total]
+fn least(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.least a b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn most(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.most a b }
+{
+    if a < b { b } else { a }
+}
+
+#[total]
+fn clip(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n < 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn align_room(raw: u64, align: u64) -> u64
+    requires { (1 ≤ align) × (align ≤ 256) }
+    ensures { result ≡ specs.align_room raw align }
+{
+    let al = (clip(raw) / align) * align;
+    if al >= 16 { al } else { most(clip(raw), 16) }
+}
+
+#[total]
+fn fitting_affine(target: u32, base: u32, sent: u64, took: u64) -> u64
+    ensures { result ≡ specs.fitting_affine target base sent took }
+    ensures bound { result ≤ 1048576 }
+{
+    let tu = target as u64;
+    let bu = base as u64;
+    let eff_target = if bu < tu { tu - bu } else { 1 };
+    let eff_took = if bu < took { took - bu } else { 1 };
+    let all = clip(sent) * eff_target;
+    clip(all / eff_took)
+}
+
+#[total]
+fn remade(p: &Pace, budget: u64, good: u64, bad: u64, calm: u64, slows: u64, tried: u64) -> Pace
+    ensures { result ≡ specs.remade p.now budget good bad calm slows tried }
+{
+    Pace { budget, good, bad, calm, slows, tried, planned: p.planned, beyond: p.beyond }
+}
+
+#[total]
+fn middle(good: u64, bad: u64) -> u64
+    ensures { result ≡ specs.middle good bad }
+{
+    let (low, high) = (clip(good), clip(bad));
+    if low + 4 < high { (low + high) / 2 } else { good }
+}
+
+#[total]
+fn nearer(target: u32, base: u32, p: &Pace, sent: u64, took: u64) -> u64
+    ensures { result ≡ specs.nearer target base p.now sent took }
+{
+    let fits = fitting_affine(target, base, sent, took);
+    if p.budget == 0 { fits } else { (clip(p.budget) + fits) / 2 }
+}
+
+#[total]
+fn fallen(p: &Pace, sent: u64, near: u64) -> Pace
+    ensures { result ≡ specs.fallen p.now sent near }
+{
+    if p.slows == 0 { return remade(p, p.budget, p.good, p.bad, 0, 1, 0); }
+    let half = sent / 2;
+    let next = if p.slows == 1 { middle(half, sent) } else { half };
+    remade(p, most(least(near, next), 16), half, sent, 0, 2, 0)
+}
+
+#[total]
+fn bound(p: &Pace, sent: u64) -> u64
+    ensures { result ≡ specs.bound p.now sent }
+{
+    if sent <= 16 { return p.bad; }
+    let low = if p.bad == 0 || sent < p.bad { sent } else { p.bad };
+    if p.tried != 0 && p.tried < low { p.tried } else { low }
+}
+
+#[total]
+fn exceeded(p: &Pace, sent: u64, near: u64) -> Pace
+    ensures { result ≡ specs.exceeded p.now sent near }
+{
+    let bad = bound(p, sent);
+    let next = if p.slows < 2 { middle(p.good, bad) } else { p.good };
+    let budget = most(if bad == 0 { near } else { least(near, next) }, 16);
+    remade(p, budget, p.good, bad, 0, if p.slows == 0 { 1 } else { 2 }, 0)
+}
+
+#[total]
+fn open_bad(p: &Pace, sent: u64) -> u64
+    ensures { result ≡ specs.open_bad p.now sent }
+{
+    if p.bad <= most(p.good, sent) || (p.tried != 0 && p.tried <= sent) { 0 } else { p.bad }
+}
+
+#[total]
+fn widened(bad: u64) -> u64
+    ensures { result ≡ specs.widened bad }
+{
+    clip(bad) + clip(bad) / 2
+}
+
+#[total]
+fn calmer(p: &Pace, good: u64, bad: u64, near: u64) -> Pace
+    ensures { result ≡ specs.calmer p.now good bad near }
+{
+    if bad == 0 { return remade(p, most(near, 16), good, 0, 0, 0, 0); }
+    if p.calm < 63 {
+        let half = middle(good, bad);
+        let next = if p.tried == 0 { least(near, half) } else { half };
+        return remade(p, most(next, 16), good, bad, p.calm + 1, 0, p.tried);
+    }
+    let wide = widened(bad);
+    remade(p, most(middle(good, wide), 16), good, wide, 0, 0, bad)
+}
+
+#[total]
+fn quick(p: &Pace, sent: u64, near: u64) -> Pace
+    ensures { result ≡ specs.quick p.now sent near }
+{
+    let good = most(p.good, sent);
+    let bad = open_bad(p, sent);
+    if clip(sent) + clip(sent) < p.budget { return remade(p, p.budget, good, bad, p.calm, 0, if bad == 0 { 0 } else { p.tried }); }
+    calmer(p, good, bad, near)
+}
+
+#[total]
+fn learned(target: u32, base: u32, p: &Pace, sent: u64, took: u64) -> Pace
+    ensures { result ≡ specs.learned target base p.now sent took }
+{
+    let near = nearer(target, base, p, sent, took);
+    if took <= target as u64 { return quick(p, sent, near); }
+    if sent <= p.good { fallen(p, sent, near) } else { exceeded(p, sent, near) }
+}
+
+#[total]
+fn heard(target: u32, base: u32, p: Pace, sent: u64, took: u64) -> Pace
+    ensures { result ≡ specs.heard target base p sent took }
+{
+    if sent == 0 { return p; }
+    let beyond = less(sent, p.planned);
+    learned(target, base, &Pace { budget: p.budget, good: p.good, bad: p.bad, calm: p.calm, slows: p.slows, tried: p.tried, planned: p.planned, beyond }, sent, took)
+}
+
+#[total]
+fn taken(target: u32, base: u32, p: Pace, sent: u64, facts: &[Portion]) -> Pace
+    ensures { result ≡ specs.taken target base p sent facts.now }
+{
+    let mut now = p;
+    let mut rest = facts;
+    while !rest.is_empty() {
+        if rest[0].place == 3 { now = heard(target, base, now, sent, rest[0].fresh as u64); }
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+fn planning(p: Pace, n: u64) -> Pace
+    ensures { result ≡ specs.planning p n }
+{
+    Pace { budget: p.budget, good: p.good, bad: p.bad, calm: p.calm, slows: p.slows, tried: p.tried, planned: n, beyond: p.beyond }
+}
+
+#[total]
+fn room_first(start: u64, align: u64, p: &Pace) -> u64
+    requires { (1 ≤ align) × (align ≤ 256) }
+    ensures { result ≡ specs.room_first start align p.now }
+{
+    if p.budget == 0 { align_room(start, align) } else { align_room(less(p.budget, p.beyond), align) }
+}
+
+#[total]
+fn room_all(start: u64, align: u64, p: &Pace) -> u64
+    requires { (1 ≤ align) × (align ≤ 256) }
+    ensures { result ≡ specs.room_all start align p.now }
+{
+    if p.budget == 0 {
+        align_room(clip(start) + clip(start), align)
+    } else {
+        let raw = less(p.budget, p.beyond);
+        if raw == 0 { 0 } else { align_room(raw, align) }
+    }
+}
+
+#[total]
+fn handed(seen: &[Portion], sizes: &[u64]) -> u64
+    ensures { result ≡ specs.handed 0 seen.now sizes.now }
+{
+    let mut sum: u64 = 0;
+    let mut rest = seen;
+    let mut left = sizes;
+    while !rest.is_empty() && !left.is_empty() {
+        sum = clip(sum) + clip(least(rest[0].fresh as u64, left[0]));
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    sum
+}
+
+#[total]
+fn share_out<level l>(tokens: u64, seen: &[Portion]) -> Vec<u64>
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.hand_out (specs.remaining tokens seen.now) seen.now }
+{
+    let mut sharing = shared_budget_open::<l>(tokens);
+    sharing.score(seen)
+}
+
+#[total]
+fn blank() -> Pace
+    ensures { result ≡ specs.blank }
+{
+    Pace { budget: 0, good: 0, bad: 0, calm: 0, slows: 0, tried: 0, planned: 0, beyond: 0 }
+}
+
+#[derive(Drop)]
+struct RooflineTimedFirst {
+    target: u32,
+    base: u32,
+    start: u64,
+    align: u64,
+    pace: Pace,
+    ghost small: { (1 ≤ align) × (align ≤ 256) },
+}
+
+impl<level l> Score<l, Portion> for RooflineTimedFirst
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.first_at it.target it.base it.start it.align it.pace };
+
+    #[total]
+    fn score(&mut self, seen: &[Portion]) -> Vec<u64> {
+        let mut sizes = Vec::new();
+        if seen.is_empty() { return sizes; }
+        let pace = std::mem::replace(&mut self.pace, blank());
+        if is_report(seen) {
+            self.pace = taken(self.target, self.base, pace, seen[0].fresh as u64, &seen[1..]);
+            return sizes;
+        }
+        let room = room_first(self.start, self.align, &pace);
+        self.pace = planning(pace, least(seen[0].fresh as u64, room));
+        sizes.push(room);
+        sizes
+    }
+}
+
+#[derive(Drop)]
+struct RooflineTimedRest {
+    target: u32,
+    base: u32,
+    start: u64,
+    align: u64,
+    pace: Pace,
+    ghost small: { (1 ≤ align) × (align ≤ 256) },
+}
+
+impl<level l> Score<l, Portion> for RooflineTimedRest
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.rest_at it.target it.base it.start it.align it.pace };
+
+    #[total]
+    fn score(&mut self, seen: &[Portion]) -> Vec<u64> {
+        if seen.is_empty() { return Vec::new(); }
+        let pace = std::mem::replace(&mut self.pace, blank());
+        if is_report(seen) {
+            self.pace = taken(self.target, self.base, pace, seen[0].fresh as u64, &seen[1..]);
+            return Vec::new();
+        }
+        let sizes = share_out::<l>(room_all(self.start, self.align, &pace), seen);
+        self.pace = planning(pace, handed(seen, &sizes));
+        sizes
+    }
+}
+
+#[total]
+pub fn roofline_timed_first_open<level l>(tg: u64, bs: u64, st: u64, al: u64) -> impl Score<l, Portion> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Millis tg × specs.BaseMs bs × specs.Start st × specs.Align al }
+    ensures { result-Score.meaning result ≡ specs.roofline_timed_first tg bs st al }
+{
+    RooflineTimedFirst { target: (tg * 1000) as u32, base: (bs * 1000) as u32, start: st, align: al, pace: blank() }
+}
+
+#[total]
+pub fn roofline_timed_rest_open<level l>(tg: u64, bs: u64, st: u64, al: u64) -> impl Score<l, Portion> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Millis tg × specs.BaseMs bs × specs.Start st × specs.Align al }
+    ensures { result-Score.meaning result ≡ specs.roofline_timed_rest tg bs st al }
+{
+    RooflineTimedRest { target: (tg * 1000) as u32, base: (bs * 1000) as u32, start: st, align: al, pace: blank() }
+}

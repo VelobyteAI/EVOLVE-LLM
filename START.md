@@ -10,7 +10,7 @@ You need Linux on x86-64 with AVX2, `gcc`, `g++`, `jq`, `zstd`, [`uv`](https://d
 
 ```bash
 git clone --recurse-submodules https://github.com/VelobyteAI/EVOLVE-LLM && cd EVOLVE-LLM
-export WORK=$HOME/evolve-llm-work && mkdir -p "$WORK/image"
+export WORK=$HOME/evolve-llm-work && mkdir -p "$WORK/worker"
 export RATTLE_SDK=$WORK/toolchain EVOLVE_HOME=$WORK/proofs
 export NORMALIZATION_TABLES=$WORK/unicode-normalization-alignments-0.1.12/src/tables.rs
 
@@ -28,13 +28,13 @@ hf download Qwen/Qwen3-0.6B --revision c1899de289a04d12100db370d81485cdf75e47ca
 ## 2. Build
 
 ```bash
-callables/build build/callables
-SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json RUN_RESULTS_DIR=$WORK/image framework/first/build
+RUN_RESULTS_DIR=$WORK/worker framework/first/build
+./prepare "$WORK/worker" configs/qwen3-gpu-vllm-small.json "$WORK/image"
 ```
 
-The last line proves the engine and links it. `proofs` grows to about 1 GB and shortens the next build.
+The first line proves the engine and links it. The second makes everything that the worker needs for this configuration. If something is missing on the machine, it lists all of it, says how to get it, and changes nothing. `proofs` grows to about 1 GB and shortens the next build.
 
-GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/welcoming-log) you want, and with your configuration as `SERVE_CONFIG` in [the workflow](.github/workflows/build.yml). It keeps the worker for a week as the artifact `worker`. Then make it ready for your machine [as below](#change-something), with the downloaded `offline.verdict`.
+GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/welcoming-log) you want as `SELECTION` in [the workflow](.github/workflows/build.yml). It needs nothing of your configuration, since one worker serves them all. It keeps the worker for a week as the artifact `worker`. Then only the second line is left to run here, with the downloaded `offline.verdict` in place of `$WORK/worker`.
 
 ## 3. Serve
 
@@ -82,15 +82,26 @@ An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind
 | Everything under `callable` | No proof. Make the files that carry it again, as below. |
 | A newer version of this repository | Everything from step 2 again. The worker, the callables and `callable.conf` have to come from one version. |
 | `capacity`, `context`, `max_tokens`, `default_tokens` | A restart. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. |
-| Another model | A profile in [`models`](models) |
+| Another model | A profile in [`models`](models). [Derive one](#a-model-without-a-profile) if it has none. No proof. Make the files that carry it, as below. |
 | Another engine | A name from [`framework/first/selections`](framework/first/selections), where a page says what each is for and how to compare it with this one |
 
 ```bash
-mkdir "$WORK/other"
-"$ASSET_PYTHON" -I -S framework/tools/profile.py configs/YOURS.json "$WORK/other"
-cp "$WORK/image/offline.verdict" "$WORK/other/"
+./prepare "$WORK/worker" configs/YOURS.json "$WORK/other"
 ./serve "$WORK/other" configs/YOURS.json
 ```
+
+### A model without a profile
+
+```bash
+hf download Qwen/Qwen3-1.7B
+./derive ~/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/* qwen3-1.7b answer
+```
+
+`derive` reads the model's own files and writes `models/qwen3-1.7b.json`, the name that `model` in the configuration then takes. Where a template offers the choice, say `think` or `answer`: whether the model thinks before it replies. Leave the word out, and it shows you both.
+
+It compares the profile with the model's own template and tokenizer on 5,000 random conversations and writes one only if all tokens are the same. **That is no proof.** A rule of the template that none of the conversations touched goes unseen. The last line, and `derived` in the profile, name the orders of messages that the server will refuse. For Qwen2.5 that is every conversation with a system message.
+
+Many models are refused, mostly because their tokenizer splits text in a way that our packages don't know, such as those of Llama, Gemma, gpt-oss and DeepSeek-R1. Then it says why and writes nothing.
 
 ### A store for texts that come back
 
@@ -100,7 +111,7 @@ With more conversations than `capacity`, a returning one is computed again from 
 
 Make `callable` a list of two objects, each like the one that is there now. To give each its own GPU, begin its `command` with `"env", "CUDA_VISIBLE_DEVICES=0"` and `"env", "CUDA_VISIBLE_DEVICES=1"`. Each copy gets the same back as the default. The front is the one of [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils), so a few answers differ from the default, such as the error for a prompt that is too long. We have tried two copies with a made-up model on one machine, not on two GPUs.
 
-Build with `PROBLEM=spreading SELECTION=framework/first/spreading-log` before the last line of step 2. Every copy needs `capacity` sequences. A copy whose process dies is started again, and its requests only take longer. If it is lost for good, the others take over its requests, and nobody gets an error. But if that was the first copy, the server takes no new requests, finishes the ones it has and stops. [What clients see then](framework/first/README.md#more-than-one-callable). With the default engine, the server refuses two copies at the start with exit 9.
+Build with `PROBLEM=spreading SELECTION=framework/first/spreading-log` in step 2, in front of `framework/first/build`. Every copy needs `capacity` sequences. A copy whose process dies is started again, and its requests only take longer. If it is lost for good, the others take over its requests, and nobody gets an error. But if that was the first copy, the server takes no new requests, finishes the ones it has and stops. [What clients see then](framework/first/README.md#more-than-one-callable). With the default engine, the server refuses two copies at the start with exit 9.
 
 A callable that isn't the model itself, such as [`ngram`](callables/ngram/README.md), gets `"trusted": false`. [What that means](framework/first/README.md#more-than-one-callable).
 

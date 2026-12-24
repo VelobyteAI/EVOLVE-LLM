@@ -1,0 +1,167 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, ordered, requests, turn};
+use routing::{Question, Router, Side};
+
+#[total]
+fn cap_m(n: u64) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn cap_l(n: u64) -> u64
+    ensures { result ≡ specs.cap_l n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n } else { 65535 }
+}
+
+#[total]
+fn eff_seats(seats: u64) -> u64
+    ensures { result ≡ specs.eff_seats seats }
+    ensures small { (1 ≤ result) × (result ≤ 1048576) }
+{
+    let c = cap_m(seats);
+    if c == 0 { 1 } else { c }
+}
+
+#[total]
+fn quad_prefill(hm: u64, qd: u64, rp: u64, q: &Question, s: &Side) -> u64
+    requires { (hm ≤ 100) × (64 ≤ qd) × (qd ≤ 4096) × (rp ≤ 100) }
+    ensures { result ≡ specs.quad_prefill hm qd rp q.now s.now }
+    ensures small { result ≤ 300000000 }
+{
+    let sz = cap_l(q.text.len() as u64);
+    let rem_hit = (cap_l(s.remembered) * rp) / 100;
+    let raw_hit = cap_l(s.cached) + rem_hit;
+    let hit = if raw_hit < sz { raw_hit } else { sz };
+    let denom = if sz == 0 { 1 } else { sz };
+    let hit_pct = (hit * 100) / denom;
+    let eff_hit = if hm <= hit_pct { hit } else { 0 };
+    let miss = sz - eff_hit;
+    let area = miss * (eff_hit * 2 + miss);
+    let qcost = area / qd;
+    let base = miss * 16 + qcost;
+    if q.given > 0 { base * 2 } else { base }
+}
+
+#[total]
+fn load_cost(hm: u64, qd: u64, ow: u64, rp: u64, q: &Question, s: &Side) -> u64
+    requires { (hm ≤ 100) × (64 ≤ qd) × (qd ≤ 4096) × (ow ≤ 16) × (rp ≤ 100) }
+    ensures { result ≡ specs.load_cost hm qd ow rp q.now s.now }
+    ensures small { result ≤ 40000000000 }
+{
+    let queue_raw = cap_m(s.queued) + cap_m(s.owed) * ow;
+    let pf_raw = quad_prefill(hm, qd, rp, q, s);
+    let es = eff_seats(s.seats);
+    ((queue_raw + pf_raw) * 100) / es
+}
+
+#[total]
+fn pd_pen(spf: u64, dpr: u64, q: &Question, s: &Side) -> u64
+    requires { dpr ≤ 64 }
+    ensures { result ≡ specs.pd_pen spf dpr q.now s.now }
+    ensures small { result ≤ 67108864 }
+{
+    if q.given > 0 || (q.text.len() as u64) <= spf {
+        return 0;
+    }
+    let run = cap_m(s.running);
+    let denom = if run == 0 { 1 } else { run };
+    let depth = cap_m(s.owed) / denom;
+    depth * dpr
+}
+
+#[total]
+fn kv_cost(kw: u64, s: &Side) -> u64
+    requires { kw ≤ 64 }
+    ensures { result ≡ specs.kv_cost kw s.now }
+    ensures small { result ≤ 67108864 }
+{
+    (cap_m(s.held) / eff_seats(s.seats)) * kw
+}
+
+#[total]
+fn tail_pen(tw: u64, s: &Side) -> u64
+    requires { tw ≤ 4096 }
+    ensures { result ≡ specs.tail_pen tw s.now }
+    ensures small { result ≤ 1073741824 }
+{
+    if s.seats > 0 && cap_m(s.running) + cap_m(s.waiting) >= cap_m(s.seats) * 2 {
+        1073741824
+    } else if s.waiting > 0 && s.running >= s.seats {
+        cap_l(s.waiting) * tw
+    } else {
+        0
+    }
+}
+
+#[total]
+fn circuit_pen(failed: u64) -> u64
+    ensures { result ≡ specs.circuit_pen failed }
+    ensures small { result ≤ 1099511627776 }
+{
+    if failed > 0 { 1099511627776 } else { 0 }
+}
+
+#[total]
+fn score(hm: u64, qd: u64, spf: u64, dpr: u64, ow: u64, rp: u64, kw: u64, tw: u64, q: &Question, s: &Side) -> u64
+    requires { (hm ≤ 100) × (64 ≤ qd) × (qd ≤ 4096) × (dpr ≤ 64) × (ow ≤ 16) × (rp ≤ 100) × (kw ≤ 64) × (tw ≤ 4096) }
+    ensures { result ≡ specs.score hm qd spf dpr ow rp kw tw q.now s.now }
+{
+    circuit_pen(s.failed)
+        + tail_pen(tw, s)
+        + load_cost(hm, qd, ow, rp, q, s)
+        + pd_pen(spf, dpr, q, s)
+        + kv_cost(kw, s)
+}
+
+#[derive(Drop)]
+struct SloRatio {
+    hit_min: u64,
+    quad_div: u64,
+    short_pf: u64,
+    dec_prot: u64,
+    owed_w: u64,
+    rem_pct: u64,
+    kv_w: u64,
+    tail_w: u64,
+    ghost small: {
+        specs.HitMinPct hit_min
+            × specs.QuadDiv quad_div
+            × specs.ShortPrefill short_pf
+            × specs.DecodeProtect dec_prot
+            × specs.OwedWeight owed_w
+            × specs.RemPct rem_pct
+            × specs.KvWeight kv_w
+            × specs.TailWeight tail_w
+    },
+}
+
+impl Order for SloRatio {
+    ghost meaning = { λ it. specs.slo_rank it.hit_min it.quad_div it.short_pf it.dec_prot it.owed_w it.rem_pct it.kv_w it.tail_w };
+
+    #[total]
+    fn rank(&self, question: &Question, _place: usize, side: &Side) -> Option<Rank> {
+        Some(Rank {
+            first: score(self.hit_min, self.quad_div, self.short_pf, self.dec_prot, self.owed_w, self.rem_pct, self.kv_w, self.tail_w, question, side),
+            second: requests(side),
+            third: turn(side),
+        })
+    }
+}
+
+#[total]
+pub fn slo_ratio_router_open<level l>(hm: u64, qd: u64, spf: u64, dpr: u64, ow: u64, rp: u64, kw: u64, tw: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.HitMinPct hm × specs.QuadDiv qd × specs.ShortPrefill spf × specs.DecodeProtect dpr × specs.OwedWeight ow × specs.RemPct rp × specs.KvWeight kw × specs.TailWeight tw }
+    ensures { result-Router.meaning result ≡ specs.slo_ratio_router hm qd spf dpr ow rp kw tw }
+{
+    ordered(SloRatio { hit_min: hm, quad_div: qd, short_pf: spf, dec_prot: dpr, owed_w: ow, rem_pct: rp, kv_w: kw, tail_w: tw })
+}
