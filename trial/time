@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+source "$root/evolve/framework/toolchain/rattle.sh"
+work=$(mktemp -d)
+toolchain_open "$RATTLE_SDK" "$work"
+done=()
+have=" "
+below() {
+    local name=$1 used
+    [[ $have != *" $name "* ]] || return 0
+    have+="$name "
+    for used in $(tr '\n' ' ' < "$root/library/engine/$name/package.evolve" | sed -nE 's/^[^(]*\(package [a-z0-9_]+ +\(use([^)]*)\).*/\1/p'); do below "$used"; done
+    local place=$root/library/engine/$name
+    if [ -d "$EVOLVE_HOME/staged/$name" ]; then place=$EVOLVE_HOME/staged/$name; fi
+    toolchain_place "$work" "$name" "$place"
+    ln -s "$("$root/evolve/evolve" artifacts "$name")" "$work/$toolchain_out/$name"
+    done+=("$name")
+}
+for name in drafting guessed last_match sure_match old_last_match old_sure_match; do below "$name"; done
+toolchain_place "$work" cli "$root/evolve/framework/filter"
+toolchain_crate lib cli "$root/evolve/framework/filter" "${done[@]}"
+done+=(cli)
+toolchain_place "$work" guess_time "$root/trial/guess_time"
+toolchain_crate bin guess_time "$root/trial/guess_time" "${done[@]}"
+run=$(toolchain_link guess_time "${done[@]}" guess_time)
+le() { local n; for n in "$@"; do printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((n & 255)) $((n >> 8 & 255)) $((n >> 16 & 255)) $((n >> 24 & 255)))"; done; }
+took() {
+    local from to best= i
+    le "$@" > "$work/in"
+    for i in 1 2 3 4 5; do
+        from=${EPOCHREALTIME/./}; "$run" < "$work/in" > "$work/out" || { echo "failed $*"; return 0; }; to=${EPOCHREALTIME/./}
+        if [ -z "$best" ] || [ $((to - from)) -lt "$best" ]; then best=$((to - from)); fi
+    done
+    echo "$best"
+}
+le 400000 0 0 5 > "$work/in"; "$run" < "$work/in" > "$work/out"; verdict=$(od -An -tu1 "$work/out" | tr -d ' ')
+case $verdict in 2) echo "WORDS 400000 random cases: old and new give the same guesses, some of them not empty" ;; *) echo "WORDS 400000 random cases: verdict $verdict, something is wrong" ;; esac
+numbers=$RUNNER_TEMP/numbers/times
+mkdir -p "$(dirname "$numbers")"
+declare -A each
+for count in 16 64; do for size in 100 1000 2000 4000 30000; do for mode in 1 2 3 4; do
+    rounds=200
+    empty=$(took 0 $count $size $mode)
+    all=$(took $rounds $count $size $mode)
+    [[ $all == failed* || $empty == failed* ]] && { echo "WORDS failed"; exit 1; }
+    each[$count,$size,$mode]=$(((all - empty) * 1000 / rounds))
+    said[$mode]=$(od -An -tu1 "$work/out" | tr -d ' ')
+    echo "count=$count size=$size mode=$mode each_ns=${each[$count,$size,$mode]} said=${said[$mode]}" >> "$numbers"
+done
+[ "${said[1]}" = "${said[2]}" ] && [ "${said[3]}" = "${said[4]}" ] || echo "WORDS the old and the new say different tokens"
+done; done
+for count in 16 64; do for size in 2000 30000; do for mode in 1 3; do
+    name=([1]=sure_match [3]=last_match)
+    if [ $((each[$count,$size,$mode] * 2)) -lt ${each[$count,$size,$((mode + 1))]} ]; then echo "WORDS $count replies, $size tokens, ${name[$mode]}: less than half the time"; else echo "WORDS $count replies, $size tokens, ${name[$mode]}: not less than half the time"; fi
+done; done; done
