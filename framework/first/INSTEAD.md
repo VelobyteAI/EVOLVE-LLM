@@ -21,8 +21,8 @@ You can start from any other log as well. These two start from [selections](sele
 | Question | Command | Takes |
 | --- | --- | --- |
 | What else could guess the next tokens? | `SELECTION=framework/first/selections/running_ahead/log framework/tools/instead sure_match OUT` | seconds |
-| What whole engine instead? | `SELECTION=framework/first/selections/running_ahead/log framework/tools/instead running_ahead OUT` | about a minute |
-| Several cards: what else could run on each card? | `PROBLEM=spreading SELECTION=framework/first/selections/spread_ahead/log framework/tools/instead running_ahead OUT` | about a minute |
+| What whole engine instead? | `SELECTION=framework/first/selections/running_ahead/log framework/tools/instead running_ahead OUT` | about three minutes |
+| Several cards: what else could run on each card? | `PROBLEM=spreading SELECTION=framework/first/selections/spread_ahead/log framework/tools/instead running_ahead OUT` | about three minutes |
 
 The first use after a change of EVOLVE takes longer, because EVOLVE is built first.
 
