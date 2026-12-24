@@ -54,6 +54,18 @@ if not only:
     for label, inner in (("self_suffix 4 8 2", SOURCE), ("self_suffix 5 32 4", "self_suffix_open(5, 32, 4, 4096)"), ("conf_lz 4 8 4 512 2", "conf_lz_guesser_open(4, 8, 4, 512, 2, 4096)")):
         for e, v in (("earning_all", "25, 1, 0"), ("earning", "100, 64, 40"), ("earning_all", "50, 16, 40")):
             more(e, "within", f"{v.replace(',', '')} | {label}", f"evenly_cut_open(112, 3, {e}_open({v}, second_chance_open(100, 16, 64, 2, {inner})))")
+    # every rule that goes round a guesser, inside evenly_cut: round today's self_suffix, and round second_chance too
+    for name, form, row, term in list(parts):
+        if form in ("alone", "in place") and SOURCE in term and not term.startswith("evenly_cut_open") and not term.startswith("self_suffix_open"):
+            more(name, "within" if form == "alone" else "within+", row, f"evenly_cut_open(112, 3, {term})")
+    for name, head, docs, windows, last in (("adaptive_order_corpus", "3, 5, 4, 12, 8, 60, 16", [32, 64], [2048, 4096, 8192], "1, 256, 2"), ("fallback_order_corpus", "3, 5, 4, 12, 32, 40, 32", [32, 64], [2048, 4096, 8192], "1, 256, 2"), ("tight_cont_corpus", "3, 5, 4, 16, 32, 40, 32", [64, 128, 256], [2048, 4096, 8192], "1")):
+        for cont in values(name, "MinCont")[-2:]:
+            for d in docs:
+                for w in windows: more(name, "in place", f"{head}, {cont}, {last}, {d}, {w}".replace(",", ""), today(f"{name}_open({head}, {cont}, {last}, {d}, {w})"))
+    for label, inner in (("self_suffix 4 32 4", "self_suffix_open(4, 32, 4, 4096)"), ("self_suffix 5 32 4", "self_suffix_open(5, 32, 4, 4096)"), ("conf_lz 4 8 4 128 2", "conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)"), ("lz_suffix 3 32 8", "lz_suffix_open(3, 32, 8, 4096)"), ("adaptive_order", "adaptive_order_corpus_open(3, 5, 4, 12, 8, 60, 16, 256, 1, 256, 2, 64, 8192)")):
+        second = f"second_chance_open(100, 16, 64, 2, {inner})"
+        for rule, term in (("earning_all 25 1 0", f"earning_all_open(25, 1, 0, {second})"), ("earning 100 64 40", f"earning_open(100, 64, 40, {second})"), ("second_chance 150 16 64 2", f"second_chance_open(150, 16, 64, 2, {inner})"), ("worthwhile 150 16 64", f"worthwhile_open(150, 16, 64, {inner})"), ("worthwhile 150 round second_chance", f"worthwhile_open(150, 16, 64, {second})")):
+            more(rule.split()[0], "pair", f"{rule} | {label}", f"evenly_cut_open(112, 3, {term})")
 groups = {}
 for i, p in enumerate(parts): groups.setdefault(p[0], []).append((i, p[3]))
 code = []
