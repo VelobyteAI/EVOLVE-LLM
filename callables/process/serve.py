@@ -7,6 +7,7 @@ import signal
 import socket
 import stat
 import sys
+import threading
 import time
 import traceback
 from array import array
@@ -295,9 +296,10 @@ class Model:
                 self.forward, self.modes, *self.stores = self.module.open({**own, "store": self.name}, limits, budget)
             self.asked = asked
             return
-        other = [key for key in {**self.asked, **asked} if self.asked.get(key) != asked.get(key)]
+        other = [f"{key} {json.dumps(asked.get(key))}, open with {json.dumps(self.asked.get(key))}"
+                 for key in {**self.asked, **asked} if self.asked.get(key) != asked.get(key)]
         if other:
-            raise Refused(f"its model is open with another value of {', '.join(other)}")
+            raise Refused("; ".join(other))
         with failing():
             if settled(self.forward(0, [], [(0, [], [0], 1, [])])) == [None]:
                 raise ValueError("it has no finite answer any more")
@@ -352,11 +354,19 @@ def listen(path):
     return door
 
 
-def host(model, path):
+def follow():
+    while os.read(0, 4096):
+        pass
+    signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+
+
+def host(model, path, follows):
     for end in (signal.SIGINT, signal.SIGTERM):
         signal.signal(end, lambda *_: sys.exit(0))
     door = listen(path)
     atexit.register(os.unlink, path)
+    if follows:
+        threading.Thread(target=follow, daemon=True).start()
     print(f"listening at {path}", flush=True)
     while True:
         relay = door.accept()[0]
@@ -376,9 +386,11 @@ def host(model, path):
                             sys.exit(1)
 
 
-def main(path, place=None):
+def main(path, place=None, follows=None):
+    if follows not in (None, "stdin"):
+        raise SystemExit("usage: serve.py FILE [SOCKET [stdin]]")
     if place:
-        host(Model(path, os.getpid()), place)
+        host(Model(path, os.getpid()), place, follows)
     else:
         child(Model(path, os.getppid()))
 
