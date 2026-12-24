@@ -92,7 +92,7 @@ Step 2 used to build the engine for `welcoming`. You can [still build it](#2-bui
 | `address`, `port`, `patience`, `request`, `always_greedy` | A restart |
 | Everything under `callable` | No proof. Make the files that carry it again, as below. |
 | A newer version of this repository | Everything from step 2 again. The worker, the callables and `callable.conf` have to come from one version. |
-| `capacity`, `context`, `max_tokens`, `default_tokens` | A restart. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. |
+| `capacity`, `context`, `max_tokens`, `default_tokens` | A restart. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. With many replies at once and texts of tens of thousands of tokens, the engine itself takes noticeably longer between two calls of the model, because it copies the texts at every step. This doesn't show with short and medium texts, and it's being worked on. |
 | Another model | A profile in [`models`](models). [Derive one](#a-model-without-a-profile) if it has none. No proof. Make the files that carry it, as below. |
 | Another engine | A name from [`framework/first/selections`](framework/first/selections), where a page says what each is for and how to compare it with this one |
 
