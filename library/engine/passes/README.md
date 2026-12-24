@@ -69,8 +69,6 @@ It has seven parts besides the joints: two floors and five passes. `every_ask` c
 * [`owners_stay`](../owners_stay/specs) keeps a sequence for the question that owns it. It makes the owner go only if a single token of it is unread. One that has more to read, after a failure for example, keeps its sequence and can still be left waiting by the row.
 * [`oldest_goes`](../oldest_goes/specs) `piece` makes the oldest question go in every call in which its sequence isn't busy, with up to `piece` tokens.
 
-**Count the parts of a long row.** EVOLVE has refused a chain of ten passes over these two floors as too large or too deep. Where exactly the limit lies isn't known.
-
 **Let the search write the log, not your hand.** A log also has to name steps in between, or EVOLVE refuses it as unproved. Put this into a file, here `$WORK/row`:
 
 ```
