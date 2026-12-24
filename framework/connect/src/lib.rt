@@ -266,6 +266,19 @@ fn resting(lines: &Vec<Line>, entries: &Vec<u8>, from: usize, most: usize, drain
 }
 
 #[total]
+fn mute(lines: &Vec<Line>, most: usize) -> usize
+    ensures { result ≤ most }
+    ensures size { result ≤ length lines.now }
+{
+    let mut count = 0;
+    while count < most {
+        if count >= lines.len() || lines[count].sent < lines[count].out.len() { return count; }
+        count += 1;
+    }
+    count
+}
+
+#[total]
 fn owing(lines: &Vec<Line>) -> usize {
     let mut total: usize = 0;
     for line in lines {
@@ -468,6 +481,53 @@ where
     room.lines = lines;
 }
 
+fn offer<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>)
+where
+    l >= 2,
+    logic l
+    ghost good: { specs.Oath }
+    ghost door: { ℕ }
+    requires { 0 < length room.old.lines }
+    requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old × specs.since io.old < specs.longest }
+    always io { specs.Own (specs.Claim good door) io.log }
+    ensures io { specs.Running good door (C-Component.meaning room.new.component) room.new.lines room.new.count (M-Models.desk room.new.models) None io.new × specs.since io.new ≤ specs.since io.old + 1 }
+    ensures { length room.new.lines ≡ length room.old.lines }
+    ensures count { room.new.count ≡ room.old.count }
+{
+    let mut line = room.lines.remove(0);
+    send(&mut line);
+    room.lines.push(line);
+}
+
+fn flush<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>)
+where
+    l >= 2,
+    logic l
+    ghost good: { specs.Oath }
+    ghost door: { ℕ }
+    requires { length room.old.lines ≤ 512 }
+    requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old × (specs.since io.old ≡ 0) }
+    always io { specs.Own (specs.Claim good door) io.log }
+    ensures io { specs.Running good door (C-Component.meaning room.new.component) room.new.lines room.new.count (M-Models.desk room.new.models) None io.new × (specs.since io.new ≡ 0) }
+    ensures { length room.new.lines ≡ length room.old.lines }
+{
+    let all = room.lines.len();
+    let mut done = 0;
+    let mut wrote = false;
+    while done < all {
+        let count = mute(&room.lines, all - done);
+        if count > 0 {
+            pass(room, count);
+            done += count;
+        } else {
+            offer(room);
+            wrote = true;
+            done += 1;
+        }
+    }
+    if wrote { turn(room, Event::Idle(now())); }
+}
+
 fn admit<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, door: u32, draining: bool, barred: bool) -> bool
 where
     l >= 2,
@@ -537,6 +597,7 @@ where
     let mut seen = Vec::new();
     while !draining || !room.lines.is_empty() {
         let mut busy = settle(&mut room);
+        flush(&mut room);
         let leaving = if room.lines.len() >= MOST && knocks(&seen) { silent(&room.lines, &seen) } else { 0 };
         if admit(&mut room, door, draining, barred) { busy = true; }
         barred = draining;
@@ -561,6 +622,7 @@ where
                 done += 1;
                 if answer(&mut room) {
                     settle(&mut room);
+                    flush(&mut room);
                     busy = true;
                 }
             }
