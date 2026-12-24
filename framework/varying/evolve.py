@@ -28,8 +28,8 @@ class Evolve:
             raise SystemExit(f"EVOLVE answered {len(said)} of {len(questions)} questions")
         return said
 
-    def places(self, problem, depth, bound, log=None):
-        said = self.answers(problem, [("ask", "parts", str(depth), *binds) for binds in bound], log)
+    def places(self, problem, depth, engines, log=None):
+        said = self.answers(problem, [("ask", "parts", str(depth), engine) for engine in engines], log)
         wrong = [answer for answer in said if answer[0] != "parts"]
         if wrong:
             raise SystemExit("EVOLVE did not say what fits: " + write(wrong[0])[:300])
