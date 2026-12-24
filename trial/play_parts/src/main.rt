@@ -6,23 +6,30 @@ use contract::{Ground, Port};
 use enough_ahead::enough_ahead_open;
 use evenly_cut::evenly_cut_open;
 use every_ask::every_ask_open;
+use first_come::first_come_open;
 use first_rides::first_rides_open;
+use fixed_chunk::fixed_chunk_open;
 use fixed_count::fixed_count_open;
+use gathering::Crowd;
+use guessed::Question;
 use guessed_by::guessed_by_open;
 use least_recent::least_recent_open;
 use live_back::live_back_open;
 use oldest_goes::oldest_goes_open;
+use overlapped::Seat;
 use ordered_by::ordered_by_open;
 use owners_stay::owners_stay_open;
 use packing::{Channel, Limits, pack, pack_four, unpack_four};
 use passes::{Draft, Pass, View, and_then_open, both_open, under_open};
-use piece_at_most::piece_at_most_open;
+use lead_piece::lead_piece_open;
 use repeats_wait::repeats_wait_open;
-use running_ahead::ahead_by_open;
+use ranking::ranking_open;
+use running_ahead::{Berth, Choice, Considered, Ride, Thinker, ahead_by_open, by_parts_open};
 use seated_by::seated_by_open;
 use second_chance::second_chance_open;
 use self_suffix::self_suffix_open;
 use serving::Handle;
+use shared_budget::shared_budget_open;
 use shared_out::shared_out_open;
 use shortest_prefill::shortest_prefill_open;
 use turns_home::turns_home_open;
@@ -155,6 +162,89 @@ where
     }
 }
 
+fn words_of(words: &[u32]) -> Vec<u32> { words.to_vec() }
+
+fn pairs_of(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for i in 0..pairs.len() { out.push((pairs[i].0, pairs[i].1)); }
+    out
+}
+
+fn question_of(q: &Question) -> Question {
+    Question { owner: q.owner, text: words_of(&q.text), left: q.left, settings: words_of(&q.settings), tried: q.tried, right: q.right, careful: q.careful }
+}
+
+fn choice_of(choice: &Choice) -> Choice {
+    match choice {
+        Choice::Fresh(q, guess, reach, cut, home) => Choice::Fresh(question_of(q), words_of(guess), *reach, *cut, *home),
+        Choice::Ahead(r) => Choice::Ahead(Ride { slot: r.slot, draw: r.draw, before: pairs_of(&r.before), guess: words_of(&r.guess), leans: r.leans, wanted: r.wanted, question: question_of(&r.question) }),
+    }
+}
+
+fn facts(made: &Considered, i: usize) -> (u64, bool, usize, bool, usize, usize) {
+    let (owner, rides, guess) = match &made.goes[i] {
+        Choice::Fresh(q, guess, _, _, _) => (q.owner, false, guess.len()),
+        Choice::Ahead(r) => (r.question.owner, true, r.guess.len()),
+    };
+    let (go, seat) = if i < made.told.len() { (made.told[i].go || i == 0, made.told[i].seat) } else { (i == 0, 0) };
+    let cut = if i < made.cuts.len() { made.cuts[i] } else { 0 };
+    (owner, rides, guess, go, if go && !rides { seat } else { 0 }, if go { cut } else { 0 })
+}
+
+fn agree(a: &Considered, b: &Considered) -> bool {
+    if a.goes.len() != b.goes.len() { return false; }
+    for i in 0..a.goes.len() {
+        let x = facts(a, i);
+        let y = facts(b, i);
+        if x.0 != y.0 || x.1 != y.1 || x.3 != y.3 { return false; }
+        if x.3 && (x.2 != y.2 || x.4 != y.4 || x.5 != y.5) { return false; }
+    }
+    true
+}
+
+fn told_about(name: &str, made: &Considered) {
+    for i in 0..made.goes.len() {
+        let x = facts(made, i);
+        eprintln!("SHADOW   {name}: question {} rides {} goes {} sequence {} guess {} read up to {}", x.0, x.1, x.3, x.4, x.2, x.5);
+    }
+}
+
+#[derive(Drop)]
+struct Shadowed<A, B> {
+    lead: A,
+    shadow: B,
+    calls: usize,
+    apart: usize,
+}
+
+impl<level l, A: Thinker<l>, B: Thinker<l>> Thinker<l> for Shadowed<A, B>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. A-Thinker.meaning it.lead };
+
+    fn gathers(&self, seen: &Crowd) -> bool { self.lead.gathers(seen) }
+
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let mut twins = Vec::new();
+        for i in 0..seats.len() { twins.push(Seat { text: words_of(&seats[i].text), owed: pairs_of(&seats[i].owed), last: seats[i].last }); }
+        let mut same = Vec::new();
+        for i in 0..choices.len() { same.push(choice_of(&choices[i])); }
+        let one = self.lead.think(small, seats, owners, choices);
+        let two = self.shadow.think(small, &mut twins, owners, same);
+        self.calls += 1;
+        if !agree(&one, &two) {
+            self.apart += 1;
+            eprintln!("SHADOW thought {} differs", self.calls);
+            told_about("today", &one);
+            told_about("parts", &two);
+        } else {
+            eprintln!("SHADOW thought {} equal", self.calls);
+        }
+        one
+    }
+}
+
 fn ground(seats: usize) -> Ground {
     Ground {
         limits: Limits { vocabulary: 200000, context: 1048000 },
@@ -231,10 +321,18 @@ fn main() -> u8 {
     let count = word(&input, 1);
     let seats = word(&input, 2);
     let rounds = word(&input, 3);
+    let shadows = word(&input, 4) == 1;
     let guesser = evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)));
-    let tail = and_then_open(guessed_by_open(fixed_count_open(16, 1), guesser), and_then_open(first_rides_open(), and_then_open(piece_at_most_open(256), shared_out_open(512, 112))));
+    let own = evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)));
+    let tail = and_then_open(guessed_by_open(fixed_count_open(16, 1), guesser), and_then_open(first_rides_open(), and_then_open(lead_piece_open(256), and_then_open(ordered_by_open(first_come_open()), shared_out_open(512, 112)))));
     let middle = and_then_open(repeats_wait_open(64), and_then_open(seated_by_open(least_recent_open()), and_then_open(turns_home_open(), tail)));
     let row = under_open(both_open(owners_stay_open(), oldest_goes_open(256)), and_then_open(every_ask_open(), and_then_open(ordered_by_open(shortest_prefill_open()), middle)));
+    if shadows {
+        let today = by_parts_open(ranking_open(seats as u64, shortest_prefill_open(), least_recent_open(), 4294967295, 64), fixed_chunk_open(256), shared_budget_open(512), enough_ahead_open(90), own, fixed_count_open(16, 1), 4294967295);
+        let both = Shadowed { lead: today, shadow: by_passes_open(enough_ahead_open(90), Spy { row }, 4294967295), calls: 0, apart: 0 };
+        played(live_back_open(ground(seats)), ahead_by_open(ground(seats), both), seed, count, seats, rounds);
+        return 0;
+    }
     let parts = ahead_by_open(ground(seats), by_passes_open(enough_ahead_open(90), Spy { row }, 4294967295));
     played(live_back_open(ground(seats)), parts, seed, count, seats, rounds);
     0
