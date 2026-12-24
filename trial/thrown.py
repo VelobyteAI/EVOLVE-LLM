@@ -2,7 +2,6 @@
 import os, random, statistics, subprocess, sys, threading, time
 from pathlib import Path
 from common import HERE, Server, http, streams
-import common
 
 state, image, config = sys.argv[1:4]
 mount = Path("/tmp/slow")
@@ -21,24 +20,15 @@ def set_ahead(kb):
     return Path(file).read_text().strip()
 
 
-class Slow(Server):
-    def __init__(self):
-        base = Path("/tmp/slow.base")
-        sh(f"umount -l {mount}; rm -rf {base}; mkdir -p {mount} {base}; chmod 777 {base}", check=False)
-        real = subprocess.Popen
-        before = common.tempfile.mkdtemp
-        common.tempfile.mkdtemp = lambda: str(base)
+base = Path("/tmp/slow.base")
+sh(f"umount -l {mount}; rm -rf {base}; mkdir -p {mount} {base}; chmod 777 {base}", check=False)
 
-        def popen(command, **more):
-            command = [str(c).replace(str(base), str(mount)) for c in command]
-            sh(f"BASE={base} CONTROL={control} {HERE}/slowfs {mount} -o allow_other,exec,dev,suid,attr_timeout=600,entry_timeout=600")
-            return real(command, **more)
 
-        common.subprocess.Popen = popen
-        try:
-            super().__init__(state, image, config)
-        finally:
-            common.subprocess.Popen, common.tempfile.mkdtemp = real, before
+def mounted(place):
+    subprocess.run(["sudo", "env", f"BASE={base}", f"CONTROL={control}", str(HERE / "slowfs"), str(mount), "-o",
+                    "allow_other,exec,dev,suid,attr_timeout=600,entry_timeout=600"], check=True)
+    time.sleep(0.5)
+    return mount / place.relative_to(base)
 
 
 def favour(pid, value):
@@ -46,7 +36,7 @@ def favour(pid, value):
         sh(f"renice -n {value} -p {task.name}")
 
 
-server = Slow()
+server = Server(state, image, config, base=base, ready=mounted)
 favour(os.getpid(), -10)
 stat = f"/proc/{server.worker}/stat"
 

@@ -10,15 +10,16 @@ def corpus(state):
 
 
 class Server:
-    def __init__(self, state, image, config, draw=0, step=0.003, copy=False):
-        state, place = Path(state).resolve(), Path(tempfile.mkdtemp()) / "image"
+    def __init__(self, state, image, config, draw=0, step=0.003, copy=False, base=None, ready=None):
+        state, place = Path(state).resolve(), Path(base or tempfile.mkdtemp()) / "image"
         shutil.copytree(image, place)
         (place / "offline.verdict").chmod(0o755)
-        self.log, self.port = place / "calls", json.loads(Path(config).read_text())["port"]
+        self.log, self.port = Path(tempfile.mkdtemp()) / "calls", json.loads(Path(config).read_text())["port"]
         self.log.write_text("")
         command = {"command": ["python3", str(state / "callables/process/serve.py"), str(HERE / "clock.py")], "log": str(self.log), "step": step,
                    "draw": draw, "budget": 2048, "copy": copy}
         (place / "callable.conf").write_text("\n".join([str(state / "build/callables/process.so"), json.dumps(command), "trusted"]))
+        place = ready(place) if ready else place
         self.process = subprocess.Popen([state / "serve", place, config], stdout=subprocess.PIPE, text=True)
         assert "ready" in self.process.stdout.readline()
         kids = Path(f"/proc/{self.process.pid}/task/{self.process.pid}/children").read_text().split()
