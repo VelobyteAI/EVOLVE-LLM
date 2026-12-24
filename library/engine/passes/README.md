@@ -94,6 +94,26 @@ The second prints a whole `(log …)`. If it finds none for a long row, try a la
 DEPTH=8 PROBLEM=$WORK/row SELECTION=$WORK/row-log framework/tools/instead shortest_prefill OUT
 ```
 
+**If `candidates` comes back empty,** ask what the row lacks. Most often it's a number that nobody has listed yet:
+
+```bash
+framework/first/build ask -p "$WORK/row" lacking '(passes.Passes TERM)'
+```
+
+For a row with `oldest_goes 128`, `piece_at_most 128` and `shared_out 256 112` it said, before the library knew these numbers:
+
+```
+(lacking
+  (gap (oldest_goes.Piece 128)
+    (holds (oldest_goes.Piece 256)))
+  (gap (piece_at_most.Most 128)
+    (holds (piece_at_most.Most 256)))
+  (gap (shared_out.Tokens 256)
+    (holds (shared_out.Tokens 512) (shared_out.Tokens 112))))
+```
+
+So the parts fit, and only the numbers are unknown. Take one that stands under `holds`, or bring yours along with a `know` line, as [`pass_values`](../pass_values/package.evolve) does. A `gap` with nothing under it isn't about a number: look for another part there.
+
 This shows that the parts fit together, not that the row is a good one.
 
 **On GitHub** there's no command that takes a term and builds the row. What there is needs the finished log: with [`case/problem` and `case/log`](../../../CONTRIBUTING.md#show-what-a-new-part-is-for) in your package, the engine is built before the merge. To get the log you need EVOLVE on some machine.
