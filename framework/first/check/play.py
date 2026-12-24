@@ -127,10 +127,12 @@ def play(image, load, clients, sequences, seconds, config):
     with tempfile.TemporaryDirectory(prefix="check-") as place:
         work = Path(place)
         port = prepared(image, work, load, sequences, config)
-        server = subprocess.Popen([ROOT / "serve", work / "image", work / "config.json"], stdout=subprocess.PIPE, text=True)
+        # when the worker stops, serve.py complains of the closed line, so what they say is only shown if the worker doesn't start
+        with open(work / "said", "w") as said:
+            server = subprocess.Popen([ROOT / "serve", work / "image", work / "config.json"], stdout=subprocess.PIPE, stderr=said, text=True)
         try:
             if "ready" not in server.stdout.readline():
-                raise RuntimeError("the worker did not start")
+                raise RuntimeError("the worker did not start: " + (work / "said").read_text()[-600:])
             game = Game(port, load, seconds)
             game.run(clients)
             ended = server.poll()
