@@ -41,6 +41,8 @@ If a part stands in several places, the first is taken and you are told. `least_
 
 **"Nothing found" doesn't mean that there is none.** The search has limits. A part that isn't mentioned at all has no statement that says it fits there.
 
+`instead` reads what EVOLVE prints in the form that [its protocol](../../evolve/docs/protocol.md) describes, and skips what it doesn't know.
+
 ## Go on with one
 
 ```bash
@@ -48,4 +50,4 @@ SELECTION=OUT/response_ratio PROBLEM=conversing SERVE_CONFIG=configs/qwen3-cpu-m
 ./measure "$RUN_RESULTS_DIR" configs/qwen3-cpu-metered.json workloads/distinct.jsonl
 ```
 
-The first line builds the engine and proves its worker, the second measures it. Do the same with the present selection and compare. To change a second part, start from the log that you liked: `SELECTION=OUT/response_ratio framework/tools/instead sure_match NEXT`.
+The first line builds the engine and proves its worker, the second measures it. `PROBLEM` has to be the one that the log was made for, also when you build. `RUN_RESULTS_DIR` is a new empty directory for each engine. [Build and run](README.md#build-and-run) says what else has to be set. Do the same with the present selection and compare. To change a second part, start from the log that you liked: `SELECTION=OUT/response_ratio framework/tools/instead sure_match NEXT`.
