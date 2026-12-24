@@ -62,7 +62,7 @@ framework/first/guard/play OUT/srpt_cache_order
 
 Look only at what is said of the new log and not of the present one. If a reply stood still, leave that part out. For several cards the engine of one card is played, not the sharing out.
 
-If nothing is said, that is a good sign and no more. The game is small. It doesn't notice, for example, when an engine reads the same prompts again and again, and some orders do that.
+If no reply stood still, that is a good sign and no more. The game is small. It doesn't notice, for example, when an engine reads the same prompts again and again, and some orders do that.
 
 ## Go on with one
 
