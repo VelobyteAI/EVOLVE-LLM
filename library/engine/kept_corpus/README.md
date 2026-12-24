@@ -10,7 +10,9 @@ Replies stay the model's own, whatever is guessed. But a guess that's right make
 
 ## When it helps
 
-It helps when the questions are about similar work, for example edits in the same files. They needn't have the same prompt. Among questions about other kinds of work it hurts: it finds places that agree by chance, and wrong guesses make calls longer. So far that comes from a model of the play. It has not run on a card yet.
+What it sees of others can help when the questions are about similar work, for example edits in the same files. They needn't have the same prompt. Among questions about other kinds of work short matches hurt: they find places that agree by chance, and wrong guesses make calls longer. Long matches didn't hurt there. So far that comes from a model of the play.
+
+The program itself has been played on recorded texts, in the rules that stand round the guesser of today's default, with more questions at once than in that model. The settings that gained most on edits lost on the other texts, and no setting tried there was quicker than today's guesser on the whole. **What it lacks is choosing, not speed:** its search costs next to nothing. It has not run on a card yet.
 
 It holds no guess back. Put a wrapper round it that does, such as [`second_chance`](../second_chance).
 
