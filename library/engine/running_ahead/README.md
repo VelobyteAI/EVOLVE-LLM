@@ -80,6 +80,17 @@ The number `reach` says how many tokens a new question may take over from a sequ
 
 **The price:** the call that the question starts from may fail, and then the question fails with it. The engine can't always tell whose failure it was. So it passes on no failure of a question that was allowed to start this way, and asks it once more. That time it neither starts from a running sequence nor guesses, and what comes then counts. A question that fails for its own reasons costs one more call because of this. After a failure, a long prompt is also computed anew as far as no sequence at rest has it, and the running replies wait for that call.
 
+## Another way to choose
+
+`running_ahead` is one case of `ahead_by ground thinker`. The back keeps the calls, lands what comes and tells the clients. The thinker is asked before each call who goes, where, with which guess and how far a prompt is read. `by_parts` is the thinker made of the seven parts above, and `running_ahead` is `ahead_by` with it.
+
+`ahead_by_does` holds for ANY `Thinker`: every client gets its reply to the end, whatever the thinker wants. So a new way to choose needs no proof about calls, only a program that does what its meaning says. What the back takes from a thinker and what it doesn't:
+
+* The first question always goes, and the order of the others stays the back's own.
+* A reply that goes ahead stays in its sequence, and so does a prompt whose reading has begun. A thinker's wish for another one isn't heard.
+* A reply that would go ahead sits this call out if the thinker has a guess for it.
+* Guesses are cut to the vocabulary, to the number the thinker allows and to what's left of the reply.
+
 ## What it needs
 
 * **A callable that takes names for tokens to come**, for example [`process`](../../../callables/process/README.md).
