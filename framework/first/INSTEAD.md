@@ -42,6 +42,24 @@ Some parts go around another one. `begun_first`, for example, puts replies that 
 
 If a part stands in several places, the first is taken and you are told. `least_recent:2` names the second.
 
+## One step in a row of passes
+
+Some engines decide by [a row of small steps](../../library/engine/passes), one pass after the other. `neighbours` lists every row that is one step away from the one in a log:
+
+```bash
+framework/tools/neighbours framework/first/selections/in_steps/log OUT
+```
+
+It puts each kind of pass that the library has into each place, leaves each pass out, and lets each two that touch change places. `OUT` has to be empty. There you find one log for each row, named after what was done, such as `137-repeats_wait-left-out`. To exchange a pass for another kind, or to change the order or guesser inside it, ask `instead`.
+
+* **They all stand, and that says nothing about how good they are.** Nearly every row stands, a foolish one too: `every_ask` writes the lines and belongs at the beginning, and `shared_out` makes them fit and belongs at the end, but EVOLVE doesn't know that. [`guard/play`](guard/play) shows where a reply stands still, and [`guard/beside`](guard/beside) whether the step changes anything in that game.
+* **"Equal to the end" means that nothing was seen in this game**, not that the step does nothing. A pass may be there for a case that the game never brings: without `repeats_wait` it plays the same. So put such a row aside, and don't throw it out.
+* **A pass that is put in has the first numbers that the library lists**, or those of the same kind in the row.
+* **The log has to have one row.** If a name stands for it, `neighbours` spells it out.
+* **Grouped rows are written as one line of passes**, with the last one by itself behind it. What [`floors_bind`](../../library/engine/floors_bind/specs/Fitting.antt) proves about the size of a call is said of rows of that form that end in `shared_out`. Where a step puts another pass at the end, the name says "changes the last pass": there those bounds may not speak of the new row.
+
+`PROBLEM`, `DEPTH` and `CLOCK` mean the same as for `instead`.
+
 ## What the answer means
 
 **A log means that the engine fits**: EVOLVE accepts it for this problem. It isn't built yet, and its worker isn't proved. That happens in the next step.
