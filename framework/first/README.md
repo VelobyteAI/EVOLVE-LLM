@@ -10,11 +10,13 @@ clients ── connect ── the selected engine ── connect ── calling 
 | --- | --- |
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it |
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
+| [`handed`](handed), [`handed-log`](handed-log) | The engine of `conversing-log` with [one of its numbers left open](#numbers-handed-over-at-the-start) until the worker starts |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps a worker for each problem in `admits` for a week, as the artifact `workers` with a folder for each. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
-| [`worker`](worker) | Loading the files, opening the callable and serving |
+| [`worker`](worker) | What every worker does, in `start.rt` and `Start.antt`: loading the files, opening the callable, saying what is wrong. Beside it, what the worker for most problems promises, and its `main`. |
+| [`workers`](workers) | For a problem whose worker promises something else, its own `main` and promise. `prove` lays them over `worker`. |
 | [`guard`](guard) | A problem that takes any back and [plays it against a made-up model](../../library/engine/guard_play), to show replies that stand still and prompts that are read again and again. `log` binds [`live_back`](../../library/engine/live_back/specs/Lib.antt), the back of `conversing-log` and `spreading-log`. `welcoming` binds the back of `welcoming-log`, and `flagged` holds two that have to be flagged. `try` proves and plays them all, `play LOG` plays the back of any log, and `beside LOG LOG` says at which call two of them part and what each sends there. |
 | [`profile`](profile) | Reading the facts of a model from `model.bin`: its tokenizer's sizes, its template, its name and its end tokens. [`profile.py`](../tools/profile.py) writes that file: lists of words of four bytes, each after its length. The last entry of the first one is the number of the form that `model.bin` and `tokens.bin` have, and a worker refuses any other than its own. Raise `FORM` in both [the reader](profile/src/lib.rt) and `profile.py` whenever a list is added or a value in either file gets another meaning. |
 
@@ -58,6 +60,24 @@ A prompt that is too long for the model still gets the bare error of today's fro
 
 Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. So a `temperature` in the menu is always taken, and a worker with `always_greedy` does not start beside such a menu (exit 10). To have greedy replies always, give the callable `"menu": false`. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. In `bfloat16` even that doesn't always give the same reply, because another batch rounds differently. A value beyond what the callable can use, such as a temperature of 5, is moved to the nearest that it can, without an error. [vLLM's callable](../../callables/vllm/README.md#settings) does so. HTTP is the only veil. So the approved promise, [`Always_direct`](../../library/engine/conversing/specs/Direct.antt), [follows](../../library/engine/hosting/specs/Keeping.antt). It has served a real model through vLLM, with temperatures and seeds too.
 
+## Numbers handed over at the start
+
+Most numbers of an engine are built in, so another value needs another build and another proof. [`handed`](handed) asks for the engine of `conversing-log` with one number as an input: the `gain` of [`second_chance`](../../library/engine/second_chance). Its worker is proved once, for every gain up to 65535, and is told the one to use at each start. The promise is `Always_converses`, word for word, and one more: the engine that explains the worker's log runs `second_chance` with the gain that the worker read ([`Uses_gain`](admits/handed/specs/Lib.antt)).
+
+Build it with `PROBLEM=handed SELECTION=framework/first/handed-log`. The run configuration gives the number by its full name:
+
+```json
+"numbers": {"second_chance.gain": 450}
+```
+
+There is no value to fall back on. A number that is missing, unknown, of a part that isn't in this engine, or no whole number is refused before the worker starts, and so are `numbers` for a worker that takes none. The worker refuses what is out of range. When it serves, `serve` prints the numbers in use before the line `ready`:
+
+```text
+numbers {"second_chance.gain": 450}
+```
+
+The names are written down nowhere. The build takes them from the problem: an input that is a number is called after the part it is handed to and that part's name for it. It writes them in the order of the inputs into `numbers.json` beside the worker, with the worker's SHA-256. `serve` refuses a `numbers.json` that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does.
+
 ## Requests that are refused for their form
 
 Some clients send these by themselves, whatever the program asked for. The error for status 400 speaks of `Content-Length` and JSON in each case.
@@ -79,7 +99,7 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 | --- | --- |
 | 0 | It was asked to |
 | 2 | The limits, `model.bin` or `tokens.bin` can't be read |
-| 3 | A limit can't be, or `model.bin` is from another version: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other |
+| 3 | A limit or [a number handed over](#numbers-handed-over-at-the-start) can't be, or `model.bin` is from another version: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other |
 | 4 | `callable.conf` can't be read |
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
