@@ -19,7 +19,7 @@ WORDS = ["Hello", " world", "I", " a", "'s", "'LL", "12345", " 2024", "...", "-"
 NOTE = "Compared with the model's own template and tokenizer, not proved. A rule of the template that no compared conversation touched is not seen."
 
 
-def written(marks, encode, render, system, end, strip):
+def written(marks, encode, render, trim, system, end, strip):
     def around(*roles):
         names = [f"q{i}{role}" for i, role in enumerate(roles)]
         return re.split("|".join(names), render(list(zip(roles, names))))
@@ -31,10 +31,11 @@ def written(marks, encode, render, system, end, strip):
     _, reply, again, _ = around("user", "assistant", "user")
     begin, middle, _ = around("system", "user") if system else (first, again, "")
     user = shared_end(first, again, middle)
-    opening = first.removesuffix(user)
+    bare = first.removesuffix(user)
+    opening = bare if begin.startswith(bare) else begin[:max(begin.rfind(mark) for mark in marks)]
     seam = max(commonprefix([reply, close]).rfind(mark) for mark in marks)
-    if seam < 0 or not begin.startswith(opening):
-        raise ValueError("a question and its reply have no special token between them, or a system message changes the opening")
+    if seam < 0:
+        raise ValueError("a question and its reply have no special token between them")
     parts = {"user": (user, reply[:seam]), "assistant": (reply[seam:], again.removesuffix(user))}
     if system:
         parts = {"system": (begin.removeprefix(opening), middle.removesuffix(user)), **parts}
@@ -42,18 +43,20 @@ def written(marks, encode, render, system, end, strip):
     for role, (before, after) in parts.items():
         cut = max((before.rfind(mark) + len(mark) for mark in marks if mark in before), default=0)
         roles[role] = dict(before=encode(before[:cut]), lead=before[cut:], after=encode(after), next=[])
-    return dict(open=encode(opening), first=[], roles=roles, reasoning=dict(end=end, strip=strip), close=encode(close[seam:]))
+    more = (dict(open_without_system=encode(bare)) if bare != opening else {}) | (dict(trim=True) if trim else {})
+    return dict(open=encode(opening), **more, first=[], roles=roles, reasoning=dict(end=end, strip=strip), close=encode(close[seam:]))
 
 
 def shown(form, role, text):
     end, strip = form["reasoning"].values()
+    text = text.strip() if form.get("trim") else text
     if role == "assistant" and end and end in text:
         return text.split(end)[-1].lstrip(strip or "\0")
     return text
 
 
 def prompt(form, encode, talk):
-    ids = list(form["open"])
+    ids = list(form["open"] if talk[0][0] == "system" else form.get("open_without_system", form["open"]))
     for role, text in talk:
         part = form["roles"][role]
         ids += part["before"] + encode(part["lead"] + shown(form, role, text)) + part["after"]
@@ -81,9 +84,9 @@ def derive(own, marks, encode, render):
         return set(roles) <= set(form["roles"]) and not any(differs(form, roles) for _ in range(200))
 
     why = "none of the forms that library/engine/chat knows gives the same tokens"
-    for system, reasoning in product((True, False), (("</think>", "\n"), ("</think>", ""), ("", ""))):
+    for trim, system, reasoning in product((False, True), (True, False), (("</think>", "\n"), ("</think>", ""), ("", ""))):
         try:
-            form = written(marks, encode, render, system, *reasoning)
+            form = written(marks, encode, render, trim, system, *reasoning)
             if fits(form, "user") and fits(form, "user", "assistant", "user") and (not system or fits(form, "system", "user")):
                 break
         except Exception as error:
