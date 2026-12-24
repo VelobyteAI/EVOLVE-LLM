@@ -1,0 +1,24 @@
+# A back that guesses and cuts long prompts
+
+`cut_guessing` sends one call at a time. Replies may send guesses for their next tokens with it, and a long prompt goes in pieces, one in each call, so that the replies already running get their next token in between.
+
+Take it for a callable that doesn't take names for tokens to come (`later`). For one that does, [`running_ahead`](../running_ahead) guesses and cuts as well, and also sends the next call while the last one is still being computed.
+
+## A half-read prompt can lose its sequence
+
+**Between two pieces nothing protects the sequence of a prompt.** Another question may take it in the very next call. Then the prompt is read again from its beginning, and that can happen to it many times.
+
+It happens with an order that lets waiting count, such as [`response_ratio`](../response_ratio):
+
+* **A question's waiting starts again at 0 whenever it gets a place,** so also after every piece. The others have gone on waiting meanwhile and pass it.
+* **[`begun_first`](../begun_first) doesn't help.** It goes by `given`, and that counts the tokens of the reply only. A half-read prompt has none yet, so to an order it's a new question.
+
+No reply is wrong because of this, and none has to stand still. The engine only reads the same prompts over and over.
+
+**What to do:**
+
+* **Take [`running_ahead`](../running_ahead#who-keeps-a-sequence) for such an order.** There a sequence belongs to the question that went into it, also between two pieces.
+* **Or stay with an order by the tokens still to compute,** such as [`shortest_prefill`](../shortest_prefill). Each piece leaves fewer of them, so a half-read prompt moves forward.
+* **See for yourself with any order:** [`framework/first/guard/play LOG`](../../../framework/first/guard/play) plays the engine of a log and says in words whether prompts were read again and again.
+
+This was seen with a made-up model and not on a card.
