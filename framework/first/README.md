@@ -148,10 +148,10 @@ framework/first/build admit NAME
 ## Choose an engine
 
 ```bash
-framework/first/build ask -p "$PWD/framework/first/conversing" parts 5
+framework/tools/places conversing
 ```
 
-1. `parts` lists each open place of an engine once, with everything in the library that fits it. `values` are finished choices. A `fit` is a part with open settings, and `from` says at which place each of them is chosen. Pick one entry for each place and write them as one term.
+1. [`places`](../tools/places) keeps the front that the present selection has, leaves its back open, and lists each place in the back once, with everything in the library that fits it. Asked for a whole engine for `conversing` or `spreading`, EVOLVE reaches its limit before it gets there. For `welcoming` it does get there: `framework/first/build ask -p "$PWD/framework/first/welcoming" parts 4` also lists what fits in the front, such as a rule that refuses requests. `values` are finished choices. A `fit` is a part with open settings, and `from` says at which place each of them is chosen. Pick one entry for each place and write them as one term.
 2. Ask for the selection of that engine:
 
    ```bash
