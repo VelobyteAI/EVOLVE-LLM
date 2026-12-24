@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
-usage='candidate CHOICES OUT     PROBLEM=conversing SELECTION=LOG ALLOW="PLACE=CHOICE ..." DOMAINS=FILE'
+usage='candidate CHOICES OUT     PROBLEM=conversing SELECTION=LOG ALLOW="PLACE=CHOICE ..." DOMAINS=FILE BUILD=no|here GUARD=yes|no'
+side_by_side=4
 [ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
 began=$EPOCHREALTIME
 root=$(cd "$(dirname "$0")/../.." && pwd)
-problem=${PROBLEM:-conversing}
+problem=${PROBLEM:-conversing} build=${BUILD:-no} guard=${GUARD:-yes}
+case "$build" in no|here) ;; *) echo "BUILD=$build is not known here: no or here" >&2; exit 1 ;; esac
 [ -f "$root/framework/first/$problem" ] || { echo "there is no problem $problem in framework/first" >&2; exit 1; }
 log=$(realpath "${SELECTION:-$root/framework/first/$problem-log}")
-export LC_ALL=C
+export LC_ALL=C EVOLVE_HOST=$root EVOLVE_SDK_DIR
+EVOLVE_SDK_DIR=$(realpath "${RATTLE_SDK:?}")
+export EVOLVE_HOME=${EVOLVE_HOME:-$root/evolve/.evolve}
 mkdir -p "$2"
 out=$(realpath "$2")
 work=$(mktemp -d "$out/.work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+source "$root/framework/tools/logs"
 if [ "$1" = - ]; then cat > "$work/given"; else cat "$1" > "$work/given"; fi
 
 refuse() {
@@ -59,6 +64,7 @@ jq -s --arg allowed "${ALLOW:-}" "$reading"'
            elif above($d.min; $v) or above($v; $d.max) then "\($v) is not from \($d.min) to \($d.max)"
            else empty end)
         | {name: $n, why: .} ]
+      + [ $names | to_entries[] | .key as $n | select((.value | has("default") | not) and ($chosen | has($n) | not) and counts($n)) | {name: $n, why: "has no default and has to be named"} ]
       + [ $all.ties[]? | . as $tie | select($tie.names | all(.[]; counts(.))) | ($tie.names | map(value(.))) as $row
           | select($tie.only | index([$row]) == null)
           | ($tie.names | map(select(. as $n | $chosen | has($n)))[0] // $tie.names[0]) as $first
@@ -67,5 +73,107 @@ jq -s --arg allowed "${ALLOW:-}" "$reading"'
 jq -cS -s "$reading"' $names | keys | map(select(counts(.)) | {key: ., value: value(.)}) | from_entries' "$work/given" "$domains" > "$work/choices"
 
 name=$({ echo "$rests_on $problem"; cat "$log" "$work/choices"; } | key)
-jq -c --arg name "$name" --arg began "$began" --arg now "$EPOCHREALTIME" \
-    '{name: $name, worker: null, choices: ., kept: false, seconds: ((($now | tonumber) - ($began | tonumber)) * 10 | floor / 10)}' "$work/choices"
+jq -r -s '
+    .[0] as $chosen | .[1] as $all | $all.parameters as $names
+    | def fits($n; $places): $chosen[$n] as $now | $places | index([$now]) != null;
+      def filled($here): [ match("\\{([^}]*)\\}|[^{]+"; "g")
+          | if .string[0:1] != "{" then .string
+            elif .captures[0].string == "here" then $here
+            else .captures[0].string as $n | $chosen[$n] as $v | $names[$n] as $d
+                | if $d.terms then ($d.terms[$d.default] | if $v != $d.default and ($d.round // [] | index([$v])) != null then filled("") else "" end) as $inner | $d.terms[$v] | filled($inner)
+                  else $v | tostring end end ] | join("");
+      "(log", ($all.template[] | select((.when // {}) | to_entries | all(.key as $k | .value as $v | ($chosen | has($k)) and fits($k; $v))) | "  " + (.step | filled(""))), ")"' "$work/choices" "$domains" > "$work/log"
+answer() {
+    jq -c --arg name "$name" --arg worker "$1" --argjson kept "$2" --arg began "$began" --arg now "$EPOCHREALTIME" --arg guard "$3" \
+        '{name: $name, worker: (if $worker == "" then null else $worker end), choices: ., kept: $kept, seconds: ((($now | tonumber) - ($began | tonumber)) * 10 | floor / 10)}
+         + if $guard == "" then {} else {guard: $guard} end' "$work/choices"
+}
+stands() {
+    if ask 300 "$root/framework/first/$problem" -l "$work/log" check > "$work/said" 2>&1 < /dev/null; then return; fi
+    grep -q '^(refused' "$work/said" || { cat "$work/said" >&2; exit 1; }
+    tr -s '\n ' ' ' < "$work/said" | jq -R '[{name: "", why: "EVOLVE does not accept these choices together: \(.)"}]' > "$work/wrong"
+    refuse "$work/wrong"
+}
+if [ "$build" = no ]; then
+    stands
+    answer "" false ""
+    exit
+fi
+
+base=$EVOLVE_HOME crates=work/bazel-out/k8-fastbuild/bin
+quietly() { "$@" > "$work/said" 2>&1 < /dev/null || { cat "$work/said" >&2; exit 1; }; }
+packages_of() { cat "$@" | grep -oE '[a-z0-9_]+\.[A-Za-z_]' | cut -d. -f1 | sort -u | while read -r one; do [ ! -d "$root/library/engine/$one" ] || echo "$one"; done; }
+take_lane() {
+    local n
+    mkdir -p "$out/.lanes"
+    while :; do
+        for ((n = 1; n <= side_by_side; n++)); do
+            exec 7> "$out/.lanes/$n.lock"
+            if flock -n 7; then lane=$out/.lanes/$n; return; fi
+        done
+        sleep 1
+    done
+}
+fill_lane() {
+    local one crate
+    mkdir -p "$lane/stamps" "$lane/$crates" "$lane/host"
+    for one in $(packages_of "$@"); do echo "(ask closure $one)"; done > "$work/asks"
+    timeout -k 5 300 "$root/evolve/evolve" session -p "$root/framework/first/$problem" < "$work/asks" > "$work/said" 2>&1 || { cat "$work/said" >&2; exit 1; }
+    tr -s '\n ' ' ' < "$work/said" | grep -oE '\(closure [^()]*\)' > "$work/closures" || true
+    [ "$(wc -l < "$work/closures")" -eq "$(wc -l < "$work/asks")" ] || { echo "EVOLVE did not say what every package rests on" >&2; cat "$work/said" >&2; exit 1; }
+    { tr -d '()' < "$work/closures" | tr ' ' '\n' | grep -vx closure | sort -u | sed 'p; s/$/_bound/'
+      printf '%s\n' cli evolve chosen board shell engine
+      [ ! -f "$base/configured/order" ] || cut -d' ' -f2 "$base/configured/order"; } | sort -u > "$work/under"
+    (
+        flock 9
+        for one in bin disclosed linked adopted configured configured.key; do
+            if [ -e "$base/$one" ] && [ ! -e "$lane/$one" ]; then cp -a --reflink=auto "$base/$one" "$lane/$one.part" && mv "$lane/$one.part" "$lane/$one"; fi
+        done
+        [ ! -f "$base/stamps/engine.linked" ] || [ -f "$lane/stamps/engine.linked" ] || cp "$base/stamps/engine.linked" "$lane/stamps/engine.linked"
+        for crate in "$base"/host/*/; do [ ! -d "$crate" ] || [ -d "$lane/host/$(basename "$crate")" ] || cp -a --reflink=auto "$crate" "$lane/host/"; done
+        while read -r one; do
+            [ -f "$base/stamps/$one" ] && [ -d "$base/$crates/$one" ] || continue
+            ! cmp -s "$base/stamps/$one" "$lane/stamps/$one" || continue
+            rm -rf "${lane:?}/$crates/$one" "$lane/stamps/$one"
+            cp -a --reflink=auto "$base/$crates/$one" "$lane/$crates/$one"
+            cp "$base/stamps/$one" "$lane/stamps/$one"
+        done < "$work/under"
+    ) 9> "$base/lock"
+}
+play() {
+    local said=0
+    "$root/framework/first/guard/play" "$1" > "$work/played" 2> "$work/said" < /dev/null || said=$?
+    [ "$said" -eq 0 ] || tail -n 1 "$work/said" >> "$work/played"
+    sort -u "$work/played"
+}
+guarded() {
+    local today=$out/.guard-$({ echo "$rests_on $problem"; cat "$log"; } | key)
+    if [ ! -f "$today" ]; then
+        play "$log" > "$work/today"
+        mv "$work/today" "$today"
+    fi
+    play "$1" | comm -23 - "$today" | tr '\n' ' ' | sed 's/ $//' > "$work/guard"
+    [ -s "$work/guard" ] || echo clean > "$work/guard"
+}
+
+exec 8> "$out/.$name.lock"
+flock 8
+place=$out/$name lane=
+if [ -d "$place" ]; then kept=true; else
+    kept=false
+    stands
+    take_lane
+    fill_lane "$work/log" "$root/framework/first/$problem"
+    EVOLVE_HOME=$lane quietly "$root/evolve/evolve" realize -p "$root/framework/first/$problem" -l "$work/log" selected_engine "$work/engine"
+    mkdir "$work/made"
+    EVOLVE_HOME=$lane PROBLEM=$problem RUN_RESULTS_DIR=$work/made quietly "$root/framework/first/prove" "$work/engine"
+    cp "$work/log" "$work/choices" "$work/made/"
+    mv -T "$work/made" "$place"
+fi
+if [ "$guard" != no ] && [ ! -f "$place/guard" ]; then
+    if [ -z "$lane" ]; then take_lane; fi
+    fill_lane "$work/log" "$log" "$root/framework/first/guard/problem"
+    EVOLVE_HOME=$lane guarded "$work/log"
+    mv "$work/guard" "$place/guard"
+fi
+if [ "$guard" = no ]; then answer "$place" "$kept" ""; else answer "$place" "$kept" "$(cat "$place/guard")"; fi
