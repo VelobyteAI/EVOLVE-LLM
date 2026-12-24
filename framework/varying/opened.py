@@ -305,6 +305,7 @@ def main():
         session = Session(Evolve(Path(work), int(os.environ.get("CLOCK", 300))), library, log, FIRST / "conversing", int(os.environ.get("DEPTH", 40)))
         opened = Opened(session.steps, library)
     Written(opened, as_logged[0]).write_to(out)
+    shutil.copyfile(log, out / "made_from")
 
 
 if __name__ == "__main__":
