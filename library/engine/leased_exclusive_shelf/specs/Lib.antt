@@ -1,0 +1,166 @@
+pub from Rattle.leased_exclusive_shelf.types use Lease
+pub from Rattle.shelved.types use Seen, Part, Line, Place, Shelf, Job, Best
+pub from Rattle.shelved.specs.Following use word, parts, sures, texts, moved, leaving, arriving, reach
+pub from Rattle.shelved.specs.Shelving use Plan, Plans, tick, since, nothing, best, touched, gains, seen_all, written
+pub from Rattle.shelved.specs.Keeping use offered, first_store
+pub from Rattle.contract.types use Ground
+pub from Rattle.law.specs.Callable use Bytes
+pub from Rattle.scoring.specs use Score, Stored, at, Keeps
+pub from Rattle.storing.specs use Keeper
+pub from Rattle.storing.specs use Keeps as Keeps_texts
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_or
+pub from native.List use drop
+pub from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+pub from std.Option use Option, none, some
+
+abbrev pub Slack : ℕ → Type 0
+Slack n = n ≤ 256
+
+pub slack_0 : Slack 0
+slack_0 = omega
+
+pub slack_16 : Slack 16
+slack_16 = omega
+
+pub slack_64 : Slack 64
+slack_64 = omega
+
+pub slack_256 : Slack 256
+slack_256 = omega
+
+abbrev pub empty_place : Place
+empty_place = record { text = []; last = 0; made = 0; uses = 0 }
+
+abbrev pub has_place : List ℕ → ℕ → Bool
+has_place [] _ = false
+has_place (x ∷ xs) idx = cond (eqb x idx) true (has_place xs idx)
+
+abbrev pub is_leased : List Lease → ℕ → Bool
+is_leased [] _ = false
+is_leased (l ∷ ls) idx = cond (has_place l.places idx) true (is_leased ls idx)
+
+abbrev pub release_one : List Lease → ℕ → Bool → List Lease
+release_one [] _ _ = []
+release_one (l ∷ ls) port dropped =
+    cond (not dropped && eqb l.port port)
+      (release_one ls port true)
+      (l ∷ release_one ls port dropped)
+
+abbrev pub find_empty_unleased : List Place → List Lease → ℕ → Option ℕ
+find_empty_unleased [] _ _ = none
+find_empty_unleased (p ∷ ps) leases i =
+    cond (eqb (length p.text) 0 && not (is_leased leases i))
+      (some i)
+      (find_empty_unleased ps leases (suc i))
+
+abbrev pub clear_at : List Place → ℕ → List Place
+clear_at [] _ = []
+clear_at (_ ∷ ps) zero = empty_place ∷ ps
+clear_at (p ∷ ps) (suc i) = p ∷ clear_at ps i
+
+abbrev pub cleared : Shelf → ℕ → Shelf
+cleared s i = record { places = clear_at s.places i; clock = s.clock }
+
+abbrev pub should_reclaim : Shelf → Best → ℕ → Bool
+should_reclaim s b slack =
+    cond (ltb b.index (length s.places))
+      (leb (length (get_or s.places b.index empty_place).text - b.share) slack)
+      false
+
+abbrev pub is_none : Option ℕ → Bool
+is_none none = true
+is_none (some _) = false
+
+abbrev pub lowest_unleased : List ℕ → List Lease → ℕ → Option ℕ → ℕ → Option ℕ × ℕ
+lowest_unleased [] _ _ found least = (found, least)
+lowest_unleased (s ∷ ss) leases i found least =
+    cond (not (is_leased leases i))
+      (cond (is_none found || ltb s least)
+        (lowest_unleased ss leases (suc i) (some i) s)
+        (lowest_unleased ss leases (suc i) found least))
+      (lowest_unleased ss leases (suc i) found least)
+
+abbrev pub finds_leased_ex : List Lease → ℕ → ℕ → ℕ → List Part → List Bytes → Shelf → Bytes → List ℕ → Shelf × (Bytes × List ℕ)
+finds_leased_ex leases store slack i (p ∷ ps) (text ∷ news) shelf out leased =
+    let b = best shelf.places text 0 nothing in
+    let hit = gains p text b.share in
+    let next_shelf = cond hit
+      (cond (not (is_leased leases b.index) && should_reclaim shelf b slack)
+        (cleared shelf b.index)
+        (touched shelf b.index))
+      shelf in
+    finds_leased_ex leases store slack (suc i) ps news
+      next_shelf
+      (cond hit (out ++ [ 2, word i, store, word b.index ]) out)
+      (cond hit (leased ++ [ b.index ]) leased)
+finds_leased_ex _ _ _ _ _ _ shelf out leased = (shelf, (out, leased))
+
+abbrev pub choose_leased_ex : (w : Score Stored) → w.State → Shelf → List Lease → ℕ → Best → w.State × Option ℕ
+choose_leased_ex w m shelf leases room b =
+    cond b.whole
+      (m, cond (is_leased leases b.index) none (some b.index))
+      (elim (find_empty_unleased shelf.places leases 0) [
+        | some e ↦ (m, some e)
+        | none ↦
+            cond (ltb (length shelf.places) room)
+              (m, some (length shelf.places))
+              (let z = w.step m (seen_all shelf.clock shelf.places) in
+               (z.0, (lowest_unleased z.1 leases 0 none 18446744073709551615).0)) ])
+
+abbrev pub chosen_leased_ex : Score Stored → Shelf → List Lease → ℕ → Best → Score Stored × Option ℕ
+chosen_leased_ex w shelf leases room b = let z = choose_leased_ex w w.first shelf leases room b in (at w z.0, z.1)
+
+abbrev pub stash_one : Plan → List Lease → ℕ → ℕ → (w : Score Stored) → w.State → Shelf × Bytes → Job → w.State × (Shelf × Bytes)
+stash_one plan leases store room w m s job =
+    let b = best s.0.places job.text 0 nothing in
+    cond (eqb room 0) (m, s)
+      (cond (plan.wants (record { leaving = job.leaving; length = length job.text; known = b.share }))
+        (let z = choose_leased_ex w m s.0 leases room b in
+         elim z.1 [
+           | some idx ↦ (z.0, (written s.0 idx b.whole job.text, s.1 ++ (job.head ++ [ store, word idx ])))
+           | none ↦ (z.0, s) ])
+        (m, s))
+
+abbrev pub stashed_leased_ex : Plan → List Lease → ℕ → ℕ → Score Stored → Shelf × Bytes → Job → Score Stored × (Shelf × Bytes)
+stashed_leased_ex plan leases store room w s job = let z = stash_one plan leases store room w w.first s job in (at w z.0, z.1)
+
+abbrev pub stash_all_leased_ex : Plan → List Lease → ℕ → ℕ → (w : Score Stored) → w.State → Shelf × Bytes → List Job → w.State × (Shelf × Bytes)
+stash_all_leased_ex _ _ _ _ _ m s [] = (m, s)
+stash_all_leased_ex plan leases store room w m s (job ∷ jobs) =
+    let z = stash_one plan leases store room w m s job in
+    stash_all_leased_ex plan leases store room w z.0 z.1 jobs
+
+abbrev pub all_stashed_leased_ex : Plan → List Lease → ℕ → ℕ → Score Stored → Shelf × Bytes → List Job → Score Stored × (Shelf × Bytes)
+all_stashed_leased_ex plan leases store room w s jobs = let z = stash_all_leased_ex plan leases store room w w.first s jobs in (at w z.0, z.1)
+
+abbrev pub LeaseMem : Type 0
+LeaseMem = List Line × (Shelf × List Lease)
+
+mod _ (g : Ground) (plan : Plan) (store room slack : ℕ) (w : Score Stored) where
+  abbrev pub noting : w.State → LeaseMem → ℕ → Bytes → (w.State × LeaseMem) × Bytes
+  noting m s port ws =
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.0 port asked in
+      let shelf : Shelf = record { places = s.1.0.places; clock = tick s.1.0.clock } in
+      let a = stash_all_leased_ex plan s.1.1 store room w m (shelf, []) (leaving s.0 port asked news) in
+      let b = finds_leased_ex s.1.1 store slack 0 asked news a.1.0 a.1.1 [] in
+      let next_leases = s.1.1 ++ [ record { port = port; places = b.1.1 } ] in
+      let c = stash_all_leased_ex plan next_leases store room w a.0 (b.0, b.1.0) (arriving 0 (sures asked news)) in
+      cond (offered g port store) ((c.0, (moved s.0 port asked news, (c.1.0, next_leases))), c.1.1) ((m, s), [])
+
+  abbrev pub keeping : LeaseMem → Keeper
+  keeping s = record {
+      State = w.State × LeaseMem;
+      first = (w.first, s);
+      hears = λ z port _. (z.0, (z.1.0, (z.1.1.0, release_one z.1.1.1 port false)));
+      notes = λ z port ws. noting z.0 z.1 port ws }
+
+abbrev pub leased_exclusive_shelf : Ground → Plan → Score Stored → ℕ → Keeper
+leased_exclusive_shelf g plan w slack =
+    keeping g plan (first_store g.first.stores).0 (first_store g.first.stores).1 slack w ([], (record { places = []; clock = 0 }, []))
+
+pub leased_exclusive_shelf_keeps : (g : Ground) (plan : Plan) (w : Score Stored) (slack : ℕ) → Plans plan → Keeps w → Slack slack → Keeps_texts (leased_exclusive_shelf g plan w slack)
+leased_exclusive_shelf_keeps _ _ _ _ _ _ _ = tt
