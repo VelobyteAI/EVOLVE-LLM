@@ -57,6 +57,8 @@ A call can only take so many words, so with long prompts not every reply that is
 
 Nobody has to remember who was left out: the order of the waiting questions tells it. The rules for pieces work through the same order, but what a rule makes of it is its own matter. [`shared_budget`](../shared_budget), for example, serves whoever lacks a single token first.
 
+How long a running reply can go without a token is counted in [`pauses`](../pauses), and `never_silent_for_long` proves it for this engine, whatever the rules are. For the default's limits it gets a token from at least every second call, as long as its own call doesn't fail and calls come back in order.
+
 ## One group or two
 
 A question that guesses waits for the call that is out. The others don't. So the questions can fall into two groups whose calls take turns, each of them half empty, and that may take longer than one full call.
