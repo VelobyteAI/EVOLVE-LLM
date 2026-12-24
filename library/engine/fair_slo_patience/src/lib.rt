@@ -1,0 +1,293 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use expiring::{Asker, Patience};
+
+#[derive(Drop)]
+pub struct FairCodelState {
+    pub bad_since: u64,
+    pub has_bad: bool,
+    pub in_drop: bool,
+    pub next_drop: u64,
+    pub drops: u64,
+}
+
+#[total]
+fn cap_m(n: u64) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n } else { 65535 }
+}
+
+#[total]
+fn cap_p(n: usize) -> u64
+    ensures { result ≡ specs.cap_p n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn waited_of(now: u64, since: u64) -> u64
+    ensures { result ≡ specs.waited_of now since }
+{
+    if since < now { now - since } else { 0 }
+}
+
+#[total]
+fn sat_add(a: u64, b: u64) -> u64
+    requires { b ≤ 3600 }
+    ensures { result ≡ specs.sat_add a b }
+{
+    let room = 18446744073709551615 - b;
+    if a <= room { a + b } else { 18446744073709551615 }
+}
+
+#[total]
+fn deadline_of(short_sec: u64, long_sec: u64, short_cut: u64, a: &Asker) -> u64
+    ensures { result ≡ specs.deadline_of short_sec long_sec short_cut a.now }
+{
+    if (a.prompt as u64) <= short_cut { short_sec } else { long_sec }
+}
+
+#[total]
+fn work_of(qd: u64, ow: u64, a: &Asker) -> u64
+    requires { (64 ≤ qd) × (qd ≤ 4096) × (ow ≤ 8) }
+    ensures { result ≡ specs.work_of qd ow a.now }
+    ensures small { result ≤ 100000000 }
+{
+    let p = cap_p(a.prompt);
+    p + (p * p) / qd + cap_m(a.allowance) * ow
+}
+
+#[total]
+fn queue_stats(now: u64, askers: &[Asker]) -> (u64, u64)
+    ensures { result ≡ specs.queue_stats now 0 0 askers.now }
+{
+    let mut cnt: u64 = 0;
+    let mut max_w: u64 = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        if rest[0].free {
+            if cnt < 1048576 {
+                cnt += 1;
+            }
+            let w = waited_of(now, rest[0].since);
+            if max_w < w {
+                max_w = w;
+            }
+        }
+        rest = &rest[1..];
+    }
+    (cnt, max_w)
+}
+
+#[total]
+fn pick_overdue(short_sec: u64, long_sec: u64, short_cut: u64, now: u64, askers: &[Asker]) -> Option<usize>
+    ensures { result ≡ specs.pick_overdue short_sec long_sec short_cut now false 0 0 0 askers.now }
+{
+    let mut has = false;
+    let mut best_idx: usize = 0;
+    let mut best_over: u64 = 0;
+    let mut place: usize = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        if rest[0].free {
+            let w = waited_of(now, rest[0].since);
+            let dl = deadline_of(short_sec, long_sec, short_cut, &rest[0]);
+            if dl <= w {
+                let over = w - dl;
+                if !has || best_over < over {
+                    has = true;
+                    best_idx = place;
+                    best_over = over;
+                }
+            }
+        }
+        place += 1;
+        rest = &rest[1..];
+    }
+    if has { Some(best_idx) } else { None }
+}
+
+#[total]
+fn pick_aged_heaviest(min_age: u64, qd: u64, ow: u64, now: u64, askers: &[Asker]) -> Option<usize>
+    requires { (64 ≤ qd) × (qd ≤ 4096) × (ow ≤ 8) }
+    ensures { result ≡ specs.pick_aged_heaviest min_age qd ow now false 0 0 0 askers.now }
+{
+    let mut has = false;
+    let mut best_idx: usize = 0;
+    let mut best_work: u64 = 0;
+    let mut place: usize = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        if rest[0].free {
+            let w = waited_of(now, rest[0].since);
+            if min_age <= w {
+                let wk = work_of(qd, ow, &rest[0]);
+                if !has || best_work < wk {
+                    has = true;
+                    best_idx = place;
+                    best_work = wk;
+                }
+            }
+        }
+        place += 1;
+        rest = &rest[1..];
+    }
+    if has { Some(best_idx) } else { None }
+}
+
+#[total]
+fn pick_heaviest(qd: u64, ow: u64, askers: &[Asker]) -> Option<usize>
+    requires { (64 ≤ qd) × (qd ≤ 4096) × (ow ≤ 8) }
+    ensures { result ≡ specs.pick_heaviest qd ow false 0 0 0 askers.now }
+{
+    let mut has = false;
+    let mut best_idx: usize = 0;
+    let mut best_work: u64 = 0;
+    let mut place: usize = 0;
+    let mut rest = askers;
+    while !rest.is_empty() {
+        if rest[0].free {
+            let wk = work_of(qd, ow, &rest[0]);
+            if !has || best_work < wk {
+                has = true;
+                best_idx = place;
+                best_work = wk;
+            }
+        }
+        place += 1;
+        rest = &rest[1..];
+    }
+    if has { Some(best_idx) } else { None }
+}
+
+#[total]
+fn next_gap(iv: u64, drops: u64) -> u64
+    requires { 1 ≤ iv × iv ≤ 3600 × drops ≤ 64 }
+    ensures { result ≡ specs.next_gap iv drops }
+    ensures small { 1 ≤ result × result ≤ 3600 }
+{
+    let g = iv / (drops + 1);
+    if g < 1 { 1 } else { g }
+}
+
+#[derive(Drop)]
+struct FairSloPatience {
+    short_sec: u64,
+    long_sec: u64,
+    short_cut: u64,
+    target_sec: u64,
+    interval_sec: u64,
+    q_thresh: u64,
+    min_age: u64,
+    quad_div: u64,
+    out_weight: u64,
+    state: FairCodelState,
+    ghost small: {
+        specs.ShortSec short_sec
+            × specs.LongSec long_sec
+            × specs.ShortCut short_cut
+            × specs.TargetSec target_sec
+            × specs.IntervalSec interval_sec
+            × specs.QThresh q_thresh
+            × specs.MinAgeSec min_age
+            × specs.QuadDiv quad_div
+            × specs.OutWeight out_weight
+            × (state.drops ≤ 64)
+    },
+}
+
+impl<level l> Patience<l> for FairSloPatience
+where
+    l >= 1,
+{
+    ghost meaning = {
+        λ it. specs.at_state it.short_sec it.long_sec it.short_cut it.target_sec it.interval_sec it.q_thresh it.min_age it.quad_div it.out_weight it.state
+    };
+
+    #[total]
+    fn gives_up(&mut self, now: u64, askers: &[Asker]) -> Option<usize> {
+        let (cnt, max_w) = queue_stats(now, askers);
+        let congested = self.q_thresh <= cnt && self.target_sec <= max_w;
+        let mut next_bad = self.state.bad_since;
+        let mut next_has_bad = self.state.has_bad;
+        let mut next_in_drop = self.state.in_drop;
+        let mut next_drop_at = self.state.next_drop;
+        let mut next_drops = self.state.drops;
+        let mut should_shed = false;
+        if !congested {
+            next_bad = 0;
+            next_has_bad = false;
+            next_in_drop = false;
+            next_drop_at = 0;
+            next_drops = 0;
+        } else if next_in_drop {
+            if next_drop_at <= now {
+                should_shed = true;
+                next_drops = if next_drops < 64 { next_drops + 1 } else { 64 };
+                let gap = next_gap(self.interval_sec, next_drops);
+                next_drop_at = sat_add(now, gap);
+            }
+        } else if !next_has_bad {
+            next_has_bad = true;
+            next_bad = now;
+        } else if self.interval_sec <= waited_of(now, next_bad) {
+            should_shed = true;
+            next_in_drop = true;
+            next_drops = 1;
+            let gap = next_gap(self.interval_sec, 1);
+            next_drop_at = sat_add(now, gap);
+        }
+        self.state = FairCodelState {
+            bad_since: next_bad,
+            has_bad: next_has_bad,
+            in_drop: next_in_drop,
+            next_drop: next_drop_at,
+            drops: next_drops,
+        };
+        let hard_pick = pick_overdue(self.short_sec, self.long_sec, self.short_cut, now, askers);
+        if hard_pick.is_some() {
+            hard_pick
+        } else if should_shed {
+            let aged = pick_aged_heaviest(self.min_age, self.quad_div, self.out_weight, now, askers);
+            if aged.is_some() {
+                aged
+            } else {
+                pick_heaviest(self.quad_div, self.out_weight, askers)
+            }
+        } else {
+            None
+        }
+    }
+}
+
+#[total]
+pub fn fair_slo_patience_open<level l>(ss: u64, ls: u64, sc: u64, ts: u64, iv: u64, qt: u64, ma: u64, qd: u64, ow: u64) -> impl Patience<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.ShortSec ss × specs.LongSec ls × specs.ShortCut sc × specs.TargetSec ts × specs.IntervalSec iv × specs.QThresh qt × specs.MinAgeSec ma × specs.QuadDiv qd × specs.OutWeight ow }
+    ensures { result-Patience.meaning result ≡ specs.fair_slo_patience ss ls sc ts iv qt ma qd ow }
+{
+    FairSloPatience {
+        short_sec: ss,
+        long_sec: ls,
+        short_cut: sc,
+        target_sec: ts,
+        interval_sec: iv,
+        q_thresh: qt,
+        min_age: ma,
+        quad_div: qd,
+        out_weight: ow,
+        state: FairCodelState {
+            bad_since: 0,
+            has_bad: false,
+            in_drop: false,
+            next_drop: 0,
+            drops: 0,
+        },
+    }
+}
