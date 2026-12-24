@@ -1,0 +1,437 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Adviser, later};
+use coalesce_skip::Track;
+use coalesced::Question;
+use contract::Ground;
+use feeding::Portion;
+use listening::Mind;
+use packing::Limits;
+use portioned::{list_portions, table, walk};
+use reports::Fact;
+use scoring::Score;
+
+#[derive(Drop)]
+pub struct Guard {
+    pub budget: u64,
+    pub sent: u64,
+    pub streak: u64,
+    pub slows: u64,
+    pub tight: bool,
+    pub known_free: bool,
+    pub free_toks: u64,
+    pub known_room: bool,
+    pub free_places: u64,
+    pub known_holds: bool,
+    pub held_toks: u64,
+}
+
+#[total]
+fn clip(n: u64) -> u32
+    ensures { result ≡ specs.clip n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.less a b }
+{
+    if a < b { 0 } else { a - b }
+}
+
+#[total]
+fn least(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.least a b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn at_least(min_chunk: u64, n: u64) -> u64
+    ensures { result ≡ specs.at_least min_chunk n }
+{
+    if n < min_chunk { min_chunk } else { n }
+}
+
+#[total]
+fn align_chunk(raw: u64, block_align: u64, min_chunk: u64) -> u64
+    requires { (1 ≤ block_align) × (block_align ≤ 256) }
+    ensures { result ≡ specs.align_chunk raw block_align min_chunk }
+{
+    let al = ((clip(raw) as u64) / block_align) * block_align;
+    if min_chunk <= al { al } else { raw }
+}
+
+#[total]
+fn above_floor(val: u32, floor: u32) -> u64
+    ensures { result ≡ specs.above_floor val floor }
+    ensures pos { 1 ≤ result }
+{
+    if floor < val { (val - floor) as u64 } else { 1 }
+}
+
+#[total]
+fn fitting(target: u32, base_us: u32, sent: u64, spent: u32) -> u64
+    ensures { result ≡ specs.fitting target base_us sent spent }
+{
+    let tokens = clip(sent) as u64;
+    let headroom = above_floor(target, base_us);
+    let marginal = above_floor(spent, base_us);
+    clip((tokens * headroom) / marginal) as u64
+}
+
+#[total]
+fn step_aimd(
+    base_us: u32,
+    dec_us: u32,
+    pf_us: u32,
+    pf_cut: u64,
+    add_step: u64,
+    dec_pct: u64,
+    max_bud: u64,
+    min_chunk: u64,
+    budget: u64,
+    sent: u64,
+    streak: u64,
+    slows: u64,
+    spent: u32,
+) -> (u64, (u64, u64))
+    requires { (add_step ≤ 1024) × (dec_pct ≤ 95) × (max_bud ≤ 65536) × (min_chunk ≤ 1024) }
+    ensures { result ≡ specs.step_aimd base_us dec_us pf_us pf_cut add_step dec_pct max_bud min_chunk budget sent streak slows spent }
+{
+    let target = if pf_cut < sent { pf_us } else { dec_us };
+    let tu = target as u64;
+    let su = spent as u64;
+    if budget == 0 {
+        if min_chunk <= sent {
+            let fit = fitting(target, base_us, sent, spent);
+            let b = least(max_bud, at_least(min_chunk, fit));
+            let ns = if spent <= target { 1 } else { 0 };
+            (b, (ns, 0))
+        } else {
+            (0, (0, 0))
+        }
+    } else if sent == 0 {
+        (budget, (streak, slows))
+    } else if target < spent {
+        if slows == 0 && su <= tu * 2 {
+            (budget, (0, 1))
+        } else {
+            let dec = ((clip(budget) as u64) * dec_pct) / 100;
+            let b = least(max_bud, at_least(min_chunk, dec));
+            (b, (0, 0))
+        }
+    } else if budget / 2 <= sent {
+        let gain = if 2 <= streak { add_step * 2 } else { add_step };
+        let inc = (clip(budget) as u64) + gain;
+        let b = least(max_bud, at_least(min_chunk, inc));
+        let ns = if streak < 4 { streak + 1 } else { 4 };
+        (b, (ns, 0))
+    } else {
+        (budget, (streak, 0))
+    }
+}
+
+#[total]
+fn hear(
+    base_us: u32,
+    dec_us: u32,
+    pf_us: u32,
+    pf_cut: u64,
+    add_step: u64,
+    dec_pct: u64,
+    max_bud: u64,
+    min_chunk: u64,
+    mut guard: Guard,
+    facts: &[Fact],
+) -> Guard
+    requires { (add_step ≤ 1024) × (dec_pct ≤ 95) × (max_bud ≤ 65536) × (min_chunk ≤ 1024) }
+    ensures { result ≡ specs.hear base_us dec_us pf_us pf_cut add_step dec_pct max_bud min_chunk guard facts.now }
+{
+    let mut rest = facts;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Fact::Took(spent) => {
+                let (nb, pair) = step_aimd(base_us, dec_us, pf_us, pf_cut, add_step, dec_pct, max_bud, min_chunk, guard.budget, guard.sent, guard.streak, guard.slows, *spent);
+                let (ns, nl) = pair;
+                guard.budget = nb;
+                guard.streak = ns;
+                guard.slows = nl;
+                guard.sent = 0;
+            }
+            Fact::Free(_, toks) => {
+                guard.known_free = true;
+                guard.free_toks = *toks as u64;
+            }
+            Fact::Room(_, places) => {
+                guard.known_room = true;
+                guard.free_places = *places as u64;
+            }
+            Fact::Holds(_, _, held) => {
+                guard.known_holds = true;
+                guard.held_toks = *held as u64;
+            }
+        }
+        rest = &rest[1..];
+    }
+    guard
+}
+
+#[total]
+fn next_size(sizes: &[u64]) -> u64
+    ensures { result ≡ specs.next_size sizes.now }
+{
+    if sizes.is_empty() { 0 } else { sizes[0] }
+}
+
+#[total]
+fn predicted_reserve(base: u64, pred_cap: u64, waiting: &[Question]) -> u64
+    ensures { result ≡ specs.predicted_reserve (specs.clip base) pred_cap waiting.now }
+{
+    let mut total = clip(base) as u64;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        let need = least(rest[0].left as u64, pred_cap);
+        total = clip(total + clip(need) as u64) as u64;
+        rest = &rest[1..];
+    }
+    total
+}
+
+#[total]
+fn effective_reserve(guard: &Guard, base: u64, pred_cap: u64, waiting: &[Question]) -> u64
+    ensures { result ≡ specs.effective_reserve guard.now base pred_cap waiting.now }
+{
+    let raw = predicted_reserve(base, pred_cap, waiting);
+    if guard.known_holds { less(raw, least(guard.held_toks, base)) } else { raw }
+}
+
+#[total]
+fn share(left: u64, fed: bool, min_chunk: u64) -> u64
+    ensures { result ≡ specs.share left fed min_chunk }
+{
+    if left < min_chunk { if fed { 0 } else { min_chunk } } else { left }
+}
+
+#[total]
+fn next_tight(guard: &Guard, reserve: u64, hyst: u64) -> bool
+    ensures { result ≡ specs.next_tight guard.now reserve hyst }
+{
+    let hard = (guard.known_room && guard.free_places == 0) || (guard.known_free && guard.free_toks <= reserve);
+    if hard {
+        true
+    } else if guard.tight {
+        let hi = (clip(reserve) as u64) + (clip(hyst) as u64);
+        guard.known_free && guard.free_toks < hi
+    } else {
+        false
+    }
+}
+
+#[total]
+fn effective_budget(guard: &Guard, reserve: u64, min_chunk: u64) -> u64
+    ensures { result ≡ specs.effective_budget guard.now reserve min_chunk }
+{
+    if guard.known_room && guard.free_places == 0 {
+        min_chunk
+    } else if guard.known_free {
+        let head = at_least(min_chunk, less(guard.free_toks, reserve));
+        if guard.budget == 0 { head } else { least(guard.budget, head) }
+    } else {
+        guard.budget
+    }
+}
+
+#[total]
+fn pick_part(size: u64, left: u64, fed: bool, min_chunk: u64, block_align: u64, tight: bool) -> u64
+    requires { (1 ≤ block_align) × (block_align ≤ 256) }
+    ensures { result ≡ specs.pick_part size left fed min_chunk block_align tight }
+{
+    if tight {
+        if fed { 0 } else { least(size, min_chunk) }
+    } else {
+        let raw = least(size, share(left, fed, min_chunk));
+        if raw == 0 { 0 } else { align_chunk(raw, block_align, min_chunk) }
+    }
+}
+
+#[total]
+fn capped(budget: u64, min_chunk: u64, block_align: u64, tight: bool, seen: &[Portion], sizes: &[u64]) -> Vec<u64>
+    requires { (1 ≤ block_align) × (block_align ≤ 256) }
+    ensures { result ≡ specs.capped budget min_chunk block_align tight false seen.now sizes.now }
+{
+    let mut out = Vec::new();
+    let mut left = budget;
+    let mut fed = false;
+    let mut rest = seen;
+    let mut sizes = sizes;
+    while !rest.is_empty() {
+        let fresh = rest[0].fresh as u64;
+        let size = next_size(sizes);
+        if !rest[0].goes {
+            out.push(size);
+        } else if rest[0].place == 0 || fresh <= min_chunk {
+            out.push(size);
+            left = less(left, fresh);
+            fed = fed || min_chunk < fresh;
+        } else {
+            let part = pick_part(size, left, fed, min_chunk, block_align, tight);
+            out.push(part);
+            left = less(left, least(fresh, part));
+            fed = true;
+        }
+        rest = &rest[1..];
+        sizes = later(sizes);
+    }
+    out
+}
+
+#[total]
+fn limited(guard: &Guard, reserve: u64, min_chunk: u64, block_align: u64, tight: bool, seen: &[Portion], sizes: Vec<u64>) -> Vec<u64>
+    requires { (1 ≤ block_align) × (block_align ≤ 256) }
+    ensures { result ≡ specs.limited guard.now reserve min_chunk block_align tight seen.now sizes }
+{
+    let b = effective_budget(guard, reserve, min_chunk);
+    if b == 0 { sizes } else { capped(b, min_chunk, block_align, tight, seen, &sizes) }
+}
+
+#[total]
+fn sent_in(words: usize, flight: &[Track]) -> u64
+    ensures { result ≡ specs.sent_in words flight.now }
+{
+    let mut left = words as u64;
+    let mut rest = flight;
+    while !rest.is_empty() {
+        if let Track::Air(_) = &rest[0] { left = less(left, 6); }
+        rest = &rest[1..];
+    }
+    left
+}
+
+#[total]
+fn asking() -> Vec<u32>
+    ensures { result ≡ specs.asking }
+{
+    let mut out = Vec::new();
+    out.push(4);
+    out
+}
+
+#[derive(Drop)]
+struct QuadRooflineMind<A, F> {
+    most: usize,
+    base_us: u32,
+    dec_us: u32,
+    pf_us: u32,
+    pf_cut: u64,
+    add_step: u64,
+    dec_pct: u64,
+    max_bud: u64,
+    base_reserve: u64,
+    pred_cap: u64,
+    hyst: u64,
+    min_chunk: u64,
+    block_align: u64,
+    mind: A,
+    feed: F,
+    guard: Guard,
+    ghost small: { specs.AddStep add_step × specs.DecPct dec_pct × specs.MaxBudget max_bud × specs.MinChunk min_chunk × specs.BlockAlign block_align },
+}
+
+impl<level l, A: Adviser<l>, F: Score<l, Portion>> Mind<l> for QuadRooflineMind<A, F>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.guarder it.most it.base_us it.dec_us it.pf_us it.pf_cut it.add_step it.dec_pct it.max_bud it.base_reserve it.pred_cap it.hyst it.min_chunk it.block_align (A-Adviser.meaning it.mind) (F-Score.meaning it.feed) it.guard };
+
+    #[total]
+    fn hears(&mut self, facts: &[Fact]) {
+        let old = std::mem::replace(&mut self.guard, Guard {
+            budget: 0,
+            sent: 0,
+            streak: 0,
+            slows: 0,
+            tight: false,
+            known_free: false,
+            free_toks: 0,
+            known_room: false,
+            free_places: 0,
+            known_holds: false,
+            held_toks: 0,
+        });
+        self.guard = hear(self.base_us, self.dec_us, self.pf_us, self.pf_cut, self.add_step, self.dec_pct, self.max_bud, self.min_chunk, old, facts);
+    }
+
+    #[total]
+    fn pick(&mut self, limits: &Limits, slots: &[Vec<u32>], waiting: Vec<Question>) -> (Vec<u32>, usize, Vec<Track>, Vec<u32>) {
+        let shares = table(slots, &waiting);
+        let advice = self.mind.advise(slots, &waiting, &shares);
+        let portions = list_portions(&waiting, &shares, &advice);
+        let raw_sizes = self.feed.score(&portions);
+        let reserve = effective_reserve(&self.guard, self.base_reserve, self.pred_cap, &waiting);
+        let tight = next_tight(&self.guard, reserve, self.hyst);
+        let sizes = limited(&self.guard, reserve, self.min_chunk, self.block_align, tight, &portions, raw_sizes);
+        let (words, answers, flight) = walk(limits, slots, self.most, waiting, &shares, &advice, &sizes);
+        self.guard.tight = tight;
+        self.guard.sent = sent_in(words.len(), &flight);
+        (words, answers, flight, asking())
+    }
+}
+
+#[total]
+pub fn quad_roofline_mind_open<level l, A: Adviser<l> + Drop<l>, F: Score<l, Portion> + Drop<l>>(
+    ground: Ground,
+    adviser: A,
+    feed: F,
+    base_ms: u64,
+    dec_ms: u64,
+    pf_ms: u64,
+    pf_cut: u64,
+    add_step: u64,
+    dec_pct: u64,
+    max_bud: u64,
+    base_res: u64,
+    pred_cap: u64,
+    hyst: u64,
+    min_chk: u64,
+    blk_al: u64,
+) -> impl Mind<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.BaseMs base_ms × specs.DecodeMs dec_ms × specs.PrefillMs pf_ms × specs.PrefillCut pf_cut × specs.AddStep add_step × specs.DecPct dec_pct × specs.MaxBudget max_bud × specs.BaseReserve base_res × specs.PredCap pred_cap × specs.Hyst hyst × specs.MinChunk min_chk × specs.BlockAlign blk_al }
+    ensures { result-Mind.meaning result ≡ specs.quad_roofline_mind ground (A-Adviser.meaning adviser) (F-Score.meaning feed) base_ms dec_ms pf_ms pf_cut add_step dec_pct max_bud base_res pred_cap hyst min_chk blk_al }
+{
+    QuadRooflineMind {
+        most: ground.first.draws,
+        base_us: (base_ms * 1000) as u32,
+        dec_us: (dec_ms * 1000) as u32,
+        pf_us: (pf_ms * 1000) as u32,
+        pf_cut,
+        add_step,
+        dec_pct,
+        max_bud,
+        base_reserve: base_res,
+        pred_cap,
+        hyst,
+        min_chunk: min_chk,
+        block_align: blk_al,
+        mind: adviser,
+        feed,
+        guard: Guard {
+            budget: 0,
+            sent: 0,
+            streak: 0,
+            slows: 0,
+            tight: false,
+            known_free: false,
+            free_toks: 0,
+            known_room: false,
+            free_places: 0,
+            known_holds: false,
+            held_toks: 0,
+        },
+    }
+}
