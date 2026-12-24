@@ -76,7 +76,7 @@ There is no value to fall back on. A number that is missing, unknown, of a part 
 numbers {"second_chance.gain": 450}
 ```
 
-The names are written down nowhere. The build takes them from the problem: an input that is a number is called after the part it is handed to and that part's name for it. It writes them in the order of the inputs into `numbers.json` beside the worker, with the worker's SHA-256. `serve` refuses a `numbers.json` that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does.
+The names are written down nowhere. The build takes them from the problem: an input that is a number is called after the part it is handed to and that part's name for it. It writes them in the order of the inputs into `numbers.json` beside the worker, with the worker's SHA-256. `serve` refuses a `numbers.json` that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does. [`handing`](handing) shows each refusal with a built worker, and `framework/tools/domains --handed LOG` prints the names.
 
 ## Requests that are refused for their form
 
