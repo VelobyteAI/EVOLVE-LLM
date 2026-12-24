@@ -2,7 +2,7 @@
 
 Each folder here is a whole engine for one kind of load, and the folder's name is the engine's name. `ls framework/first/selections` shows them. Their pages say what each is for.
 
-**In [`fair`](fair) a reply that has begun can stand still for a long time** while other questions keep coming. Its page says when, and what to take instead.
+**Don't take [`fair`](fair) for now:** a reply that has begun can stand still for a long time, and long documents are read again and again. Its page says when, and what to take instead.
 
 ## Compare one with the default
 
