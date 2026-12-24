@@ -1,0 +1,325 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use passes::{Draft, Keep, Line, Mark, Pass, View};
+
+#[derive(Drop)]
+pub enum Spot {
+    Shut,
+    Open,
+    Held(Keep),
+}
+
+#[total]
+fn spot_of(mark: &Mark, keep: &Option<Keep>) -> Spot
+    ensures { result ≡ specs.spot_of mark.now keep.now }
+{
+    match keep {
+        None => if mark.free { Spot::Open } else { Spot::Shut },
+        Some(k) => Spot::Held(Keep { ask: k.ask, least: k.least }),
+    }
+}
+
+#[total]
+fn copied_spot(spot: &Spot) -> Spot
+    ensures { result ≡ spot.now }
+{
+    match spot {
+        Spot::Shut => Spot::Shut,
+        Spot::Open => Spot::Open,
+        Spot::Held(k) => Spot::Held(Keep { ask: k.ask, least: k.least }),
+    }
+}
+
+#[total]
+fn spots(marks: &[Mark], table: &[Option<Keep>]) -> Vec<Spot>
+    ensures { result ≡ specs.spots marks.now table.now }
+{
+    let mut out = Vec::new();
+    let mut rest = marks;
+    let mut left = table;
+    while !rest.is_empty() && !left.is_empty() {
+        out.push(spot_of(&rest[0], &left[0]));
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[total]
+fn least_of(spot: &Spot) -> usize
+    ensures { result ≡ specs.least_of spot.now }
+{
+    match spot {
+        Spot::Shut => 0,
+        Spot::Open => 0,
+        Spot::Held(k) => k.least,
+    }
+}
+
+#[total]
+fn takes(owner: u64, spot: &Spot) -> bool
+    ensures { result ≡ specs.takes owner spot.now }
+{
+    match spot {
+        Spot::Shut => false,
+        Spot::Open => true,
+        Spot::Held(k) => k.ask == owner,
+    }
+}
+
+#[total]
+fn is_mine(owner: u64, spot: &Spot) -> bool
+    ensures { result ≡ specs.is_mine owner spot.now }
+{
+    match spot {
+        Spot::Shut => false,
+        Spot::Open => false,
+        Spot::Held(k) => k.ask == owner,
+    }
+}
+
+#[total]
+fn is_open_spot(spot: &Spot) -> bool
+    ensures { result ≡ specs.is_open_spot spot.now }
+{
+    match spot {
+        Spot::Shut => false,
+        Spot::Open => true,
+        Spot::Held(_) => false,
+    }
+}
+
+#[total]
+fn left_in(room: usize, spots: &[Spot]) -> usize
+    ensures { result ≡ specs.left_in room spots.now }
+{
+    let mut left = room;
+    let mut rest = spots;
+    while !rest.is_empty() {
+        left = left.saturating_sub(least_of(&rest[0]));
+        rest = &rest[1..];
+    }
+    left
+}
+
+#[total]
+fn takes_at(owner: u64, spots: &[Spot], seat: usize) -> bool
+    ensures { result ≡ specs.takes owner (specs.spot_at spots.now seat) }
+{
+    let mut rest = spots;
+    let mut left = seat;
+    while !rest.is_empty() {
+        if left == 0 { return takes(owner, &rest[0]); }
+        left -= 1;
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn least_at(spots: &[Spot], seat: usize) -> usize
+    ensures { result ≡ specs.least_of (specs.spot_at spots.now seat) }
+{
+    let mut rest = spots;
+    let mut left = seat;
+    while !rest.is_empty() {
+        if left == 0 { return least_of(&rest[0]); }
+        left -= 1;
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn mine_in(owner: u64, spots: &[Spot]) -> Option<usize>
+    ensures { result ≡ specs.mine_in owner 0 spots.now }
+{
+    let mut at = 0;
+    let mut rest = spots;
+    while !rest.is_empty() {
+        if is_mine(owner, &rest[0]) { return Some(at); }
+        at += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn open_in(spots: &[Spot]) -> Option<usize>
+    ensures { result ≡ specs.open_in 0 spots.now }
+{
+    let mut at = 0;
+    let mut rest = spots;
+    while !rest.is_empty() {
+        if is_open_spot(&rest[0]) { return Some(at); }
+        at += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn seat_for(spots: &[Spot], line: &Line) -> Option<usize>
+    ensures { result ≡ specs.seat_for spots.now line.now }
+{
+    if !line.goes { return None; }
+    if takes_at(line.ask, spots, line.seat) { return Some(line.seat); }
+    match mine_in(line.ask, spots) {
+        Some(seat) => Some(seat),
+        None => open_in(spots),
+    }
+}
+
+#[total]
+fn shut_at(spots: &[Spot], seat: usize) -> Vec<Spot>
+    ensures { result ≡ specs.shut_at spots.now seat }
+{
+    let mut out = Vec::new();
+    let mut rest = spots;
+    let mut left = seat;
+    let mut done = false;
+    while !rest.is_empty() {
+        if done {
+            out.push(copied_spot(&rest[0]));
+        } else if left == 0 {
+            out.push(Spot::Shut);
+            done = true;
+        } else {
+            out.push(copied_spot(&rest[0]));
+            left -= 1;
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn size_for(wish: usize, least: usize, left: usize) -> usize
+    ensures { result ≡ specs.size_for wish least left }
+{
+    if wish <= least { return least; }
+    if wish - least <= left { wish } else { least + left }
+}
+
+#[total]
+fn taken(most: usize, words: &[u32]) -> Vec<u32>
+    ensures { result ≡ specs.take most words.now }
+{
+    let mut out = Vec::new();
+    let mut left = most;
+    let mut rest = words;
+    while left > 0 && !rest.is_empty() {
+        out.push(rest[0]);
+        left -= 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn cut_line(line: &Line, seat: usize, size: usize, more: usize) -> Line
+    ensures { result ≡ specs.cut_line line.now seat size more }
+{
+    let whole = size == line.read;
+    let guess = if whole { taken(more, &line.guess) } else { Vec::new() };
+    let left = more.saturating_sub(guess.len());
+    let draw = if whole { if line.draw <= left { line.draw } else { left } } else { 0 };
+    Line { ask: line.ask, goes: true, seat, read: size, guess, draw, at: line.at }
+}
+
+#[total]
+fn plain_one(seat: usize, spot: &Spot) -> Vec<Line>
+    ensures { result ≡ specs.plain_one seat spot.now }
+{
+    let mut out = Vec::new();
+    if let Spot::Held(k) = spot {
+        if k.least != 0 {
+            out.push(Line { ask: k.ask, goes: true, seat, read: k.least, guess: Vec::new(), draw: 0, at: 0 });
+        }
+    }
+    out
+}
+
+#[total]
+fn plains(spots: &[Spot]) -> Vec<Line>
+    ensures { result ≡ specs.plains 0 spots.now }
+{
+    let mut out = Vec::new();
+    let mut at = 0;
+    let mut rest = spots;
+    while !rest.is_empty() {
+        let mut one = plain_one(at, &rest[0]);
+        out.append(&mut one);
+        at += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn share(lines: &[Line], spots: Vec<Spot>, left: usize, more: usize) -> Vec<Line>
+    ensures { result ≡ specs.share lines.now spots left more }
+{
+    let mut out = Vec::new();
+    let mut rest = lines;
+    let mut spots = spots;
+    let mut left = left;
+    let mut more = more;
+    while !rest.is_empty() {
+        if let Some(seat) = seat_for(&spots, &rest[0]) {
+            let least = least_at(&spots, seat);
+            let size = size_for(rest[0].read, least, left);
+            if size != 0 {
+                let line = cut_line(&rest[0], seat, size, more);
+                spots = shut_at(&spots, seat);
+                left = left.saturating_sub(size.saturating_sub(least));
+                more = more.saturating_sub(line.guess.len()).saturating_sub(line.draw);
+                out.push(line);
+            }
+        }
+        rest = &rest[1..];
+    }
+    let mut last = plains(&spots);
+    out.append(&mut last);
+    out
+}
+
+#[total]
+fn shared(room: usize, more: usize, marks: &[Mark], table: &[Option<Keep>], lines: &[Line]) -> Vec<Line>
+    ensures { result ≡ specs.shared room more marks.now table.now lines.now }
+{
+    let places = spots(marks, table);
+    let left = left_in(room, &places);
+    share(lines, places, left, more)
+}
+
+#[derive(Drop)]
+struct SharedOut {
+    room: usize,
+    more: usize,
+}
+
+impl<level l> Pass<l> for SharedOut
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.shared_out it.room it.more };
+
+    #[total]
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft {
+        let lines = shared(self.room, self.more, &view.marks, &draft.kept, &draft.lines);
+        Draft { lines, kept: draft.kept }
+    }
+}
+
+#[total]
+pub fn shared_out_open<level l>(room: u64, more: u64) -> impl Pass<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Tokens room × specs.Tokens more }
+    ensures { result-Pass.meaning result ≡ specs.shared_out room more }
+{
+    SharedOut { room: room as usize, more: more as usize }
+}
