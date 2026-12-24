@@ -7,6 +7,7 @@ from pathlib import Path
 from .document import Json
 from .domains import Domains
 from .evolve import ROOT, Evolve
+from .handed import handed_over
 from .library import Library
 from .session import Session
 
@@ -27,10 +28,15 @@ def problem_for(log):
 
 
 def main():
-    if len(sys.argv) > 2:
-        raise SystemExit("domains [LOG]     PROBLEM=NAME DEPTH=40 CLOCK=300")
-    log = Path(sys.argv[1] if len(sys.argv) > 1 else FIRST / "conversing-log").resolve()
+    only_handed, given = sys.argv[1:2] == ["--handed"], [word for word in sys.argv[1:] if word != "--handed"]
+    if len(given) > 1:
+        raise SystemExit("domains [--handed] [LOG]     PROBLEM=NAME DEPTH=40 CLOCK=300")
+    log = Path(given[0] if given else FIRST / "conversing-log").resolve()
     problem = problem_for(log)
+    if only_handed:
+        for name in handed_over(problem, log):
+            print(name)
+        return
     os.environ.update(EVOLVE_SDK_DIR=os.path.realpath(os.environ["RATTLE_SDK"]), EVOLVE_HOST=str(ROOT), LC_ALL="C.UTF-8")
     with tempfile.TemporaryDirectory() as work:
         evolve, library = Evolve(Path(work), int(os.environ.get("CLOCK", 300))), Library()

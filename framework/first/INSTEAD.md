@@ -96,6 +96,42 @@ Whole engines aren't offered as choices. Start from the log of another one inste
 
 The problem is found from the log: its name before `-log`, or the file `problem` beside it. `PROBLEM` says another one.
 
+## From choices to a worker
+
+[`framework/tools/candidate`](../tools/candidate) takes names from `domains` with their values and answers with one line of JSON:
+
+```bash
+echo '{"ranking.order": "quad_age_order", "second_chance.gain": 200}' | framework/tools/candidate - OUT
+echo '{"ranking.order": "quad_age_order", "second_chance.gain": 200}' | BUILD=here ROOM=20000 framework/tools/candidate - OUT
+```
+
+What isn't named keeps its `default`. The first call only checks: it writes the log and asks EVOLVE whether it stands. The second also builds the worker, proves it and plays the guard. `OUT` keeps every candidate, so use the same one again.
+
+| Key | Meaning |
+| --- | --- |
+| `name` | Stands for the engine: the choices with all defaults, the log, the library, `framework` and EVOLVE. Equal engines have one name. |
+| `worker` | The folder with `offline.verdict`, its axioms and its log, or `null` if nothing was built. |
+| `choices` | All names that count, with their values. |
+| `kept` | Whether it was there already. |
+| `guard` | `clean`, `not played`, or what [the guard](#does-a-reply-stand-still) says of replies that were not finished, broke off or stood still. |
+| `remarks` | A list of what else the guard found, such as far more calls than a reply needs. What it also says of the log you started from is left out, with a line that says so. |
+
+It ends with 0 if the candidate stands, with 1 if something of ours failed, and with 3 if the candidate is refused. Then the line is `{"refused": [{"name": ..., "why": ...}]}`. An empty `name` means the choices together. Refused are unknown names, values out of range, names whose `when` doesn't hold, and choices with something under `unshown`. `ALLOW="PLACE=CHOICE ..."` lets such a choice through.
+
+`guard` doesn't look at the log you started from: a standing reply is told even if that log has the same fault. The game is small, so `clean` is a good sign and no more.
+
+`ROOM` is the disk space in MB that building may take. Each engine that is built at the same time needs a home of its own there, and there are at most four. The files must be committed, since the name stands for the commit. `SELECTION` starts from another log, `GUARD=no` leaves the game out.
+
+**If only numbers differ**, nothing has to be built. A worker of [`handed`](README.md#numbers-handed-over-at-the-start) takes them at the start, and the guard can take them as well:
+
+```bash
+PROBLEM=handed SELECTION=framework/first/handed-log RUN_RESULTS_DIR=WORKER framework/first/build
+framework/first/guard/build_open WORKER
+echo '{"second_chance.gain": 200}' | STANDING=WORKER framework/tools/candidate - OUT
+```
+
+`build_open` puts the guard's program for all these numbers beside the worker. `candidate` then gives that worker if the engine asked for is the one of `handed` with other numbers, and plays the guard with them. `name` stands for the worker alone, and `numbers` holds what to hand over to it. Every other engine is answered as before.
+
 ## What the answer means
 
 **A log means that the engine fits**: EVOLVE accepts it for this problem. It isn't built yet, and its worker isn't proved. That happens in the next step.
@@ -126,7 +162,7 @@ framework/first/guard/play framework/first/conversing-log
 framework/first/guard/play OUT/srpt_cache_order
 ```
 
-Look only at what is said of the new log and not of the present one. If a reply stood still, prompts were read again and again, or no guess got through any more, leave that part out. A new guesser may stay in the last case: the text of the game may not suit it. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
+A line that begins with `Fine.` found nothing. Lines that begin with `Stop.`, or with none of these words, tell of a reply that stood still, broke off or was not finished within the game: leave that part out. Of the lines with `Remark.`, look only at what is said of the new log and not of the present one. If prompts were read again and again, or no guess got through any more, leave the part out as well. A new guesser may stay in the last case: the text of the game may not suit it. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
 
 If it finds nothing, that is a good sign and no more. The game is small.
 

@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from .forms import arguments, is_number, part_of, put_at, short, short_name, subterms, swap, write
+from .forms import arguments, is_number, is_open_name, part_of, put_at, short, short_name, subterms, swap, write
 
 
 @dataclass
@@ -28,7 +28,7 @@ class Piece:
 class Selection:
     def __init__(self, steps, library):
         self.steps, self.library = steps, library
-        self.holes, self.pieces = [], []
+        self.holes, self.pieces, self.handed = [], [], []
         self.parts = [part_of(term) for step in steps if step[0] in ("name", "bind") for term in self.used(step[-1])]
         self.bodies = {at: self.walk(step[-1], at, (len(step) - 1,), None, "")
                        for at, step in enumerate(steps) if step[0] in ("name", "bind")}
@@ -53,6 +53,8 @@ class Selection:
             if joins and part_of(today) != part:
                 name = f"{short(part)}[{self.label(today, row)}]"
             here = step, (*path, at)
+            if sort == "Nat" and is_open_name(today):
+                self.handed.append((today, name))
             if sort == "Nat":
                 spelled.append(self.open(name, sort, today, here, when) if is_number(today) else today)
             elif any(word == "component.Component" for word in subterms(sort)):
