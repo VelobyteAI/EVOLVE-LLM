@@ -60,7 +60,42 @@ After the proof, EVOLVE looks for an engine that can't be built without the new 
 
 If that engine holds with the package and not without it, the comment names the case as its use, and the engine is built before the merge. Both files are needed, each at most 256 KiB. If a pull request brings several packages, one case counts for every package it needs. Any other extra file, also a `README.md` in the package, sends the pull request to a person.
 
+### Let a search vary it
+
 Give every argument of a part a premise that names its values, even one that asks nothing of them, as `Guesses` does for guessers. Without it EVOLVE's search can't choose a value for that argument, and it finds no engine that needs the part.
+
+Then say in the same package which values meet the premise. For a number that takes two kinds of lines, shown here for the premise `Total n = n ≤ 65535`.
+
+**First a range, so that any number can be written into a log.** EVOLVE works the condition out for the number it finds there.
+
+```
+(know any_total ((total Nat)) ((le total 65535)) ((Total total)))
+
+pub any_total : (total : ℕ) → total ≤ 65535 → Total total
+any_total _ fits = fits
+```
+
+Give the range the very bounds of the premise. With a lower bound as well it has two conditions, `(le 2 n) (le n 16)`, and the proof is `any_order _ low high = (low, high)`. If the program takes less than a statement allows, the range says the smaller one. Otherwise EVOLVE accepts an engine that can't be built.
+
+**Then a few single values, as starting points.** A search doesn't pick a number out of a range by itself: it tries the values that have a line of their own. Three to five are enough, among them the one you'd use and the one that switches the rule off, if there is one.
+
+```
+(know total_64 () () ((Total 64)))
+
+pub total_64 : Total 64
+total_64 = omega
+```
+
+**A name that stands for a whole row of parts needs an equality.** Without it nobody can look inside, and the search finds nothing to vary there. [`live_back`](library/engine/live_back) has one:
+
+```
+(know NAME_is ((ground contract.Ground)) () ((same (NAME ground) TERM)))
+
+pub NAME_is : (ground : Ground) → NAME ground ≡ TERM
+NAME_is ground = refl
+```
+
+`TERM` is the row written out. If only one of the two changes later, the proof fails. [How to open such a name](framework/first/selections/README.md#vary-the-default).
 
 ## Authority
 

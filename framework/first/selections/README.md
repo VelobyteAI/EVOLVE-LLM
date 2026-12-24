@@ -26,6 +26,25 @@ To serve the engine, pass its folder to `serve`:
 ./serve "$WORK/$NAME" "$SERVE_CONFIG"
 ```
 
+## Vary the default
+
+The default's log names its back by one word, `live_back`. A search finds nothing to vary in a name, so open it first. One more line in the log does that, and `state` prints the engine written out:
+
+```bash
+sed '$ s/)$/ (rewrite (yield 1) live_back.live_back_is 0 forth))/' framework/first/conversing-log > "$WORK/opened"
+framework/first/build ask -p "$PWD/framework/first/conversing" -l "$WORK/opened" state
+```
+
+Then take the term that stands after `yield`, put a new name where something shall vary, such as `size` in `(fixed_chunk.fixed_chunk size)`, and ask what fits there:
+
+```bash
+framework/first/build ask -p "$PWD/framework/first/conversing" parts 5 '(engine TERM)'
+```
+
+`values` are the numbers that a search tries. You can write any other one that meets the part's condition: with every place filled, `candidates 5 '(engine TERM)'` prints the log for that engine, or nothing if a number isn't allowed.
+
+To exchange a whole part, [`instead`](../INSTEAD.md) is easier. It opens the name by itself.
+
 ## Add one
 
 A new folder is all it takes. It holds:
