@@ -63,56 +63,33 @@ jobs:
           mkdir -p "$RUN_RESULTS_DIR"
           if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs"; fi
           framework/tools/lint
-          problems=()
-          for place in framework/first/admits/*/; do
-            problem=$(basename "$place")
-            for file in "$problem" "$problem-log"; do
-              if ! [ -f "framework/first/$file" ]; then
-                echo "::error::$place has no framework/first/$file: every problem there needs its statement and an engine, NAME and NAME-log"
-                exit 1
-              fi
-            done
-            problems+=("$problem")
-          done
-          mapfile -t names < <(git diff --name-only "origin/$HOME_BRANCH...HEAD" -- library/engine ':(exclude)library/engine/*/*.md' | cut -d/ -f3 | sort -u)
-          chosen=()
-          for name in "${names[@]}"; do if [ -f "library/engine/$name/package.evolve" ]; then chosen+=("$name"); fi; done
-          resting=()
-          if [ -n "$EDITED" ]; then
-            mapfile -t resting < <(for file in library/engine/*/package.evolve; do
-              tr '\n' ' ' < "$file" | sed -nE 's/^[^(]*\(package ([a-z0-9_]+) +\(use([^)]*)\).*/\1\2\n/p'
-            done | awk -v edited="$EDITED" -v chosen="${chosen[*]}" '
-              { for (i = 2; i <= NF; ++i) above[$i] = above[$i] " " $1 }
-              END {
-                n = split(edited, queue, " ")
-                m = split(chosen, known, " ")
-                for (i = 1; i <= m; ++i) named[known[i]] = 1
-                for (i = 1; i <= n; ++i) seen[queue[i]] = 1
-                for (i = 1; i <= n; ++i) {
-                  m = split(above[queue[i]], more, " ")
-                  for (k = 1; k <= m; ++k) if (!seen[more[k]]++) queue[++n] = more[k]
-                  if (!(queue[i] in named) && i > split(edited, first, " ")) print queue[i]
-                }
-              }')
-            echo "${#resting[@]} packages rest on $EDITED: ${resting[*]}"
-          fi
-          if ((${#chosen[@]} + ${#resting[@]})); then
-            framework/first/build admit "${chosen[@]}" "${resting[@]}"
-            proved=$(printf ', %s' "${chosen[@]}")
-            proved="proved: ${proved:2}"
-            if [ -n "$EDITED" ]; then proved="proved on $HOME_BRANCH $COMMIT: ${proved:8}, and the ${#resting[@]} packages that rest on $EDITED"; fi
-          elif ! git diff --quiet "origin/$HOME_BRANCH...HEAD" -- library evolve evolve.host ':(exclude)library/engine/*/*.md'; then
-            evolve/evolve check
-            proved='proved: the whole library'
-          else
-            proved="no package changed against $HOME_BRANCH, so none was proved"
-          fi
-          for problem in "${problems[@]}"; do framework/first/build ask -p "$PWD/framework/first/$problem" parts 4; done
-          for problem in "${problems[@]}"; do
-            framework/first/build realize -p "$PWD/framework/first/$problem" -l "$PWD/framework/first/$problem-log" selected_engine "$RUNNER_TEMP/engine-$problem"
-            PROBLEM=$problem RUN_RESULTS_DIR="$RUNNER_TEMP/workers/$problem" framework/first/prove "$RUNNER_TEMP/engine-$problem"
-          done
-          echo "$proved; the workers for ${problems[*]} were built" | tee -a "$GITHUB_STEP_SUMMARY"
+          say() { echo "WORDS $*"; }
+          G="$PWD/framework/first"; B="$RUNNER_TEMP/clock"; mkdir -p "$B/bin" "$B/logs"
+          gcc -O2 -o "$B/bin/timed" trial/timed.c; export PATH="$B/bin:$PATH"
+          say "cores $(nproc), memory $(free -g | awk '/Mem/ { print $2 }') GB, home $(du -sm "$EVOLVE_HOME" | cut -f1) MB after the kept proofs were read"
+          s=$SECONDS; evolve/evolve ask -p "$G/conversing" state > /dev/null; say "EVOLVE itself built in $((SECONDS - s)) s"
+          sed -i 's|&& "$toolchain_sdk/rattle"|\&\& timed "$toolchain_sdk/rattle"|; s|^toolchain_open() {|&\n  local opened=$EPOCHREALTIME|; s|^  toolchain_threads=.*|&\n  echo "$opened $EPOCHREALTIME 0 0 0 sha256sum:toolchain -" >> "${TIMED:-/dev/null}"|' evolve/framework/toolchain/rattle.sh
+          sed -i '/^ask_engine() {/,/^}/ s|"\$engine"|timed -l "$1" "$engine"|' evolve/evolve
+          sed -i 's|"$toolchain_sdk/rattle"|timed "$toolchain_sdk/rattle"|; s|^\( *\)gcc |\1timed gcc |' framework/first/prove
+          git -C evolve diff | grep '^[+]' | cut -c1-160
+          L="$G/selections/running_ahead/log"; cp "$G/conversing-log" "$B/logs/default"; cp "$L" "$B/logs/spelled"
+          sed 's/second_chance 100 /second_chance 450 /' "$L" > "$B/logs/gain450"; sed 's/second_chance 100 /second_chance 451 /' "$L" > "$B/logs/gain451"
+          sed 's/shortest_prefill\.shortest_prefill/(quad_age_order.quad_age_order 2 1 512 64)/' "$L" > "$B/logs/order"
+          sed 's/shortest_prefill\.shortest_prefill/first_come.first_come/; s/second_chance 100 /second_chance 333 /' "$L" > "$B/logs/both"
+          one() { local n=$1 log=$2 o="$B/$1"; mkdir -p "$o"; export TIMED="$o/timed" RUN_RESULTS_DIR="$o"; echo "begin $EPOCHREALTIME" > "$o/marks"; framework/tools/lint > /dev/null; echo "linted $EPOCHREALTIME" >> "$o/marks"
+            evolve/evolve realize -p "$G/conversing" -l "$B/logs/$log" selected_engine "$o/engine" > "$o/said" 2>&1 || { echo "WORDS $n NOT realized"; tail -n 5 "$o/said" | cut -c1-300; return; }
+            echo "realized $EPOCHREALTIME" >> "$o/marks"; framework/first/prove "$o/engine" >> "$o/said" 2>&1 || { echo "WORDS $n NOT proved"; tail -n 5 "$o/said" | cut -c1-300; }; echo "end $EPOCHREALTIME" >> "$o/marks"; touch "$o/timed"
+            python3 -I trial/sum.py "$n" "$o/timed" "$o/marks"; rm -rf "$o/engine"; }
+          export EVOLVE_HOST="$PWD"
+          one default-first default; one default-again default; one spelled spelled; one gain450 gain450; one gain451 gain451; one gain450-again gain450; one order order; one order-again order
+          say "home now $(du -sm "$EVOLVE_HOME" | cut -f1) MB; worker $(du -sm "$B/gain450/offline.verdict" | cut -f1) MB"
+          for n in first again; do s=$EPOCHREALTIME; TIMED="$B/guard-$n" framework/first/guard/play "$B/logs/$([ $n = first ] && echo gain450 || echo both)" > "$B/played" 2>&1 || true; e=$EPOCHREALTIME; say "guard, $n: $(awk "BEGIN { print $e - $s }") s, $(grep -c '^draw' "$B/played") sentences"; done
+          s=$SECONDS; for i in 1 2 3 4 5 6 7 8; do cp -r "$EVOLVE_HOME" "$B/home$i"; done; say "a home copied in $(((SECONDS - s) * 1000 / 8)) ms"
+          HOME0="$EVOLVE_HOME"
+          for c in 2 4 8; do EVOLVE_HOME="$B/home1" taskset -c 0-$((c - 1)) bash -c "$(declare -f one say); G='$G' B='$B'; one gain-on-$c-cores gain450" | head -n 1; done
+          for k in 2 4 8; do free -m | awk '/Mem/ { print $3 }' > "$B/used"; (while :; do free -m | awk '/Mem/ { print $3 }' >> "$B/used"; sleep 0.5; done) & w=$!
+            s=$EPOCHREALTIME; pids=(); for i in $(seq $k); do sed "s/second_chance 100 /second_chance $((500 + k * 10 + i)) /" "$L" > "$B/logs/side$k-$i"; (export EVOLVE_HOME="$B/home$i"; one side$k-$i side$k-$i | head -n 1 > "$B/side$k-$i.word") & pids+=($!); done; wait "${pids[@]}"; e=$EPOCHREALTIME; kill $w
+            say "$k at once: $(awk "BEGIN { print $e - $s }") s for all, memory above the start $(($(sort -n "$B/used" | tail -n 1) - $(head -n 1 "$B/used"))) MB"; cat "$B"/side$k-1.word; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: workers
