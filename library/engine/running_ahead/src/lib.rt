@@ -2999,11 +2999,123 @@ where
 }
 
 #[total]
-pub fn ahead_by_open<level l, M: Thinker<l> + Drop<l>>(ground: Ground, thinker: M) -> impl Component<l, Port> + Drop<l>
+fn own_free(used: &[bool], stocks: &[Stock], owner: u64) -> Option<usize>
+    ensures { result ≡ specs.own_free used.now stocks.now owner }
+{
+    match berth_of(owner, stocks) {
+        None => None,
+        Some(place) => if_free(used, place),
+    }
+}
+
+#[total]
+fn waits_for_own(stocks: &[Stock], owner: u64, careful: bool) -> bool
+    ensures { result ≡ specs.waits_for_own stocks.now owner careful }
+{
+    match berth_of(owner, stocks) {
+        None => false,
+        Some(_) => careful,
+    }
+}
+
+#[total]
+fn kept_new(first: bool, waits: bool, shut: &[bool], own: Option<usize>, a: Advice) -> (Advice, Option<usize>)
+    ensures { result ≡ specs.kept_new first waits shut.now own a }
+{
+    if let Some(place) = own { return (Advice { go: a.go, seat: place, draw: a.draw }, None); }
+    let new = if first || (a.go && !waits) { settle(shut, a.seat) } else { None };
+    (laid_one(first, None, new, true, a), new)
+}
+
+#[total]
+fn kept_one(first: bool, used: &[bool], shut: &[bool], stocks: &[Stock], choice: &Choice, a: Advice) -> (Advice, Option<usize>)
+    ensures { result ≡ specs.kept_one first used.now shut.now stocks.now choice.now a }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => kept_new(first, waits_for_own(stocks, q.owner, q.careful), shut, own_free(used, stocks, q.owner), a),
+        Choice::Ahead(_) => (a, None),
+    }
+}
+
+#[total]
+fn seized(used: &[bool], shut: &[bool], stocks: &[Stock], choice: &Choice, a: &Advice) -> Option<usize>
+    ensures { result ≡ specs.seized used.now shut.now stocks.now choice.now a.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => match berth_of(q.owner, stocks) {
+            None => match settle(shut, a.seat) {
+                None => settle(used, a.seat),
+                Some(_) => None,
+            },
+            Some(_) => None,
+        },
+        Choice::Ahead(_) => None,
+    }
+}
+
+#[total]
+fn all_kept_apart(used: Vec<bool>, shut: Vec<bool>, stocks: &[Stock], told: &[Advice], choices: &[Choice]) -> Vec<Advice>
+    ensures { result ≡ specs.all_kept_apart true used shut stocks.now told.now choices.now }
+{
+    let mut out = Vec::new();
+    let mut used = used;
+    let mut shut = shut;
+    let mut first = true;
+    let mut rest = choices;
+    let mut hints = told;
+    while !rest.is_empty() {
+        let gone = if first { seized(&used, &shut, stocks, &rest[0], &next_advice(hints)) } else { None };
+        let (one, new) = kept_one(first, &used, &shut, stocks, &rest[0], next_advice(hints));
+        out.push(one);
+        take_seat(&mut used, gone);
+        take_seat(&mut shut, new);
+        first = false;
+        rest = &rest[1..];
+        hints = later(hints);
+    }
+    out
+}
+
+#[total]
+fn kept_apart(seats: &[Seat], owners: &[Berth], told: &[Advice], choices: &[Choice]) -> Vec<Advice>
+    ensures { result ≡ specs.kept_apart seats.now owners.now told.now choices.now }
+{
+    let used = used_in(seats);
+    let stocks = stocks(seats, owners);
+    let shut = closed(&stocks, &used);
+    all_kept_apart(used, shut, &stocks, told, choices)
+}
+
+#[derive(Drop)]
+struct Keeping<M> {
+    mind: M,
+}
+
+impl<level l, M: Thinker<l>> Thinker<l> for Keeping<M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.keeping (M-Thinker.meaning it.mind) };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
+        let told = kept_apart(seats, owners, &told, &goes);
+        Considered { goes, rows, told, cuts }
+    }
+}
+
+#[total]
+fn ahead_at_open<level l, M: Thinker<l> + Drop<l>>(ground: Ground, thinker: M) -> impl Component<l, Port> + Drop<l>
 where
     l >= 1,
     logic l
-    ensures { result-Component.meaning result ≡ specs.ahead_by ground (M-Thinker.meaning thinker) }
+    ensures { result-Component.meaning result ≡ specs.ahead_at ground (M-Thinker.meaning thinker) }
 {
     let Ground { limits, settings: _, clients: _, first: port, rest: _ } = ground;
     let places = lesser(port.seats, 65536);
@@ -3022,6 +3134,16 @@ where
 }
 
 #[total]
+pub fn ahead_by_open<level l, M: Thinker<l> + Drop<l>>(ground: Ground, thinker: M) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.ahead_by ground (M-Thinker.meaning thinker) }
+{
+    ahead_at_open(ground, Keeping { mind: thinker })
+}
+
+#[total]
 pub fn running_ahead_open<level l, A: Adviser<l> + Drop<l>, F: Score<l, Portion> + Drop<l>, D: Score<l, Portion> + Drop<l>, W: Gathering<l> + Drop<l>, G: Guesser<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, adviser: A, first: F, feed: D, gather: W, guesser: G, count: C, reach: u64) -> impl Component<l, Port> + Drop<l>
 where
     l >= 1,
@@ -3029,5 +3151,5 @@ where
     requires { specs.Reach reach }
     ensures { result-Component.meaning result ≡ specs.running_ahead ground (A-Adviser.meaning adviser) (F-Score.meaning first) (D-Score.meaning feed) (W-Gathering.meaning gather) (G-Guesser.meaning guesser) (C-Count.meaning count) reach }
 {
-    ahead_by_open(ground, by_parts_open(adviser, first, feed, gather, guesser, count, reach))
+    ahead_at_open(ground, by_parts_open(adviser, first, feed, gather, guesser, count, reach))
 }
