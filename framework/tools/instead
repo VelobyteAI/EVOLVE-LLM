@@ -144,17 +144,21 @@ written() {
 
 takes() {
     local line
-    printf '(do %s)\n' "$1" >&"${engine[1]}"
-    while read -r -t "$clock" line <&"${engine[0]}"; do
+    [ -z "$mute" ] || return 1
+    trap '' PIPE
+    printf '(do %s)\n' "$1" 2> /dev/null >&"$to" || mute=yes
+    trap - PIPE
+    while read -r -t "$clock" line <&"$from"; do
         case "$line" in '(done '*) return 0 ;; '(refused '* | '(error '*) return 1 ;; esac
     done
-    echo "EVOLVE gave no answer about keeping clients apart" >&2
-    exit 1
+    mute=yes
+    return 1
 }
 
 apart() {
     local number=0 line
-    [ -z "${engine_PID:-}" ] || return 0
+    [ ! -f "$work/asked" ] || return 0
+    mute=
     : > "$work/asked"
     printf '(problem (inputs (dialect serving.Dialect) (ground contract.Ground)) (params (port_back %s)) (yield port_back %s) (promise total))\n' "$sort" "$sort" > "$work/labels"
     ask 60 "$work/labels" sufficient '(apart.Always_backs_apart dialect ground 0 port_back)' | tr -s '\n ' ' ' |
@@ -167,12 +171,12 @@ apart() {
                 while (j = index(rest, "(waiting ")) { need = term(substr(rest, j)); rest = substr(rest, j + length(need)); atom = substr(need, 10, length(need) - 10)
                     others = 0; for (n = 1; n <= m; n++) others += n != k && match(atom, "[ ]" name[n] "[ )]")
                     if (!others && match(atom, "[ ]" name[k] "[ )]")) asked = asked "\t" put(atom, name[k], "@") }
-                at = index(rule, "(" name[k] " "); if (asked && at) { sort = term(substr(rule, at)); print substr(sort, length(name[k]) + 3, length(sort) - length(name[k]) - 3) asked } } } }' > "$work/lines" ||
-        echo "EVOLVE did not say what keeps clients apart, so no part is marked"
-    [ -s "$work/lines" ] || return 0
+                at = index(rule, "(" name[k] " "); if (asked && at) { sort = term(substr(rule, at)); print substr(sort, length(name[k]) + 3, length(sort) - length(name[k]) - 3) asked } } } }' > "$work/lines" || mute=yes
+    [ -z "$mute" ] && [ -s "$work/lines" ] || return 0
     awk -v places="$(awk -F'\t' '{ printf "(line_%d %s)", NR, $1 }' "$work/lines")" "$terms"'{ s = s " " $0 } END { i = index(s, "(inputs "); j = index(s, "(assume ")
         print "(problem " term(substr(s, i)) " (params " places ")" (j ? " " term(substr(s, j)) : "") " (yield 0 Nat) (promise total))" }' "$1" > "$work/labels"
     coproc engine { "$root/evolve/evolve" session -p "$work/labels" 2> /dev/null; }
+    exec {from}<&"${engine[0]}" {to}>&"${engine[1]}"
     while IFS= read -r line; do
         number=$((number + 1))
         ! takes "(bind line_$number $2)" || cut -f2- <<< "$line"
@@ -180,17 +184,18 @@ apart() {
 }
 
 judged() {
-    local lines atom holds new
+    local lines atom lacks new missing=
     remark=
-    [ -s "$work/asked" ] || return 0
+    [ -n "$mute" ] || [ -s "$work/asked" ] || return 0
     new=$(awk -v held="$1" "$terms"'/^\(bind / { s = "(" substr($0, 7); i = match(held, /[ ]here[ )]/); if (substr(s, 1, i) == substr(held, 1, i)) print term(substr(s, i + 1)) }' "$work/found")
-    [ -n "$new" ] || { remark='   not known whether it keeps clients apart'; return 0; }
-    while IFS=$'\t' read -r -a lines; do
-        holds=yes
-        for atom in "${lines[@]}"; do takes "(state ${atom/@/$new})" || { holds=; break; }; done
-        [ -z "$holds" ] || return 0
+    while [ -n "$new" ] && IFS=$'\t' read -r -a lines; do
+        lacks=
+        for atom in "${lines[@]}"; do takes "(state ${atom/@/$new})" || { atom=${atom#(}; lacks+=${lacks:+, }${atom%% *}; }; done
+        [ -n "$lacks" ] || return 0
+        missing+=${missing:+ or }$lacks
     done < "$work/asked"
-    remark='   not shown to keep clients apart'
+    remark="   not shown to keep clients apart: $missing"
+    [ -z "$mute" ] && [ -n "$new" ] || remark='   not known whether it keeps clients apart'
 }
 
 steps "$log" | named > "$work/steps"
