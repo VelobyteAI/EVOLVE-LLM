@@ -1,0 +1,80 @@
+from Rattle.component.specs use Component, Either
+from Rattle.contract.types use Ground
+from Rattle.law.specs.Component use Act, Event, Item, Trace, given
+from Rattle.law.specs.Component.Item use gave, took
+from Rattle.law.specs.Component.Lawful use begin, next
+from Rattle.packing.specs use Channel
+from Rattle.pauses.specs use Counts, May_come, Naming, Quiet, Runs_well, Silent_step, T, Tells
+from Rattle.pauses.specs.Quiet use spoke, waits
+from Rattle.serving.specs use Dialect, Handle, Model, Offer
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+abbrev events : T → List (Event (Either Handle Channel))
+events [] = []
+events (took e ∷ t) = e ∷ events t
+events (gave _ ∷ t) = events t
+
+events_join : (t u : T) → events (t ++ u) ≡ events t ++ events u
+events_join [] u = refl
+events_join (took e ∷ t) u = ap (e ∷◌) (events_join t u)
+events_join (gave _ ∷ t) u = events_join t u
+
+no_events : (acts : List (Act (Either Handle Channel))) → events (given acts) ≡ []
+no_events [] = refl
+no_events (_ ∷ acts) = no_events acts
+
+one_event : (t : T) (e : Event (Either Handle Channel)) (acts : List (Act (Either Handle Channel))) → events (t ++ (took e ∷ given acts)) ≡ events t ++ [ e ]
+one_event t e acts = events_join t (took e ∷ given acts) ∙ ap (λ l. events t ++ (e ∷ l)) (no_events acts)
+
+none_given : (acts : List (Act (Either Handle Channel))) (t : T) (e : Event (Either Handle Channel)) (u : T) → given acts ≡ t ++ (took e ∷ u) → ⊥
+none_given [] [] e u wrong = cc wrong
+none_given [] (_ ∷ _) e u wrong = cc wrong
+none_given (_ ∷ _) [] e u wrong = cc wrong
+none_given (a ∷ acts) (x ∷ t) e u same = none_given acts t e u (cc same)
+
+same_end : (t u : T) (e f : Event (Either Handle Channel)) (a b : List (Act (Either Handle Channel))) → t ++ (took e ∷ given a) ≡ u ++ (took f ∷ given b) → (t ≡ u) × (e ≡ f)
+same_end [] [] e f a b same = (refl, cc same)
+same_end [] (x ∷ u) e f a b same = absurd (none_given a u f (given b) (cc same))
+same_end (x ∷ t) [] e f a b same = absurd (none_given b t e (given a) (sym (cc same)))
+same_end (x ∷ t) (y ∷ u) e f a b same = let one : x ≡ y = cc same in let more = same_end t u e f a b (cc same) in (ap (◌∷ t) one ∙ ap (y ∷◌) more.0, more.1)
+
+mod _ (back : Component (Either Handle Channel)) where
+  abbrev reached : back.State → List (Event (Either Handle Channel)) → back.State
+  reached s [] = s
+  reached s (e ∷ es) = reached (back.step s e).0 es
+
+  reached_end : (s : back.State) (es : List (Event (Either Handle Channel))) (e : Event (Either Handle Channel)) → reached s (es ++ [ e ]) ≡ (back.step (reached s es) e).0
+  reached_end s [] e = refl
+  reached_end s (f ∷ es) e = reached_end (back.step s f).0 es e
+
+  then_reached : (s : back.State) (t : T) (e : Event (Either Handle Channel)) → s ≡ reached back.first (events t) → (back.step s e).0 ≡ reached back.first (events (t ++ (took e ∷ given (back.step s e).1)))
+  then_reached s t e is = ap (λ s. (back.step s e).0) is ∙ sym (reached_end back.first (events t) e) ∙ ap (reached back.first) (sym (one_event t e (back.step s e).1))
+
+mod _ (dialect : Dialect) (g : Ground) (m : Model) (offers : ℕ → Offer) (back : Component (Either Handle Channel)) (names : Naming back) where
+  pub data Loosely_quiet (i : ℕ) : back.State → T → ℕ → Type 0 where
+    just_spoke : {s : back.State} {t : T} → Runs_well dialect g m offers back names s t → (e : Event (Either Handle Channel)) → Tells i (back.step s e).1 → Loosely_quiet i (back.step s e).0 (t ++ (took e ∷ given (back.step s e).1)) 0
+    still_waits : {s : back.State} {t : T} {k k2 : ℕ} → Loosely_quiet i s t k → (e : Event (Either Handle Channel)) → Silent_step dialect g m offers back names s e i → Counts dialect g m offers back names s t e i k k2 → Loosely_quiet i (back.step s e).0 (t ++ (took e ∷ given (back.step s e).1)) k2
+
+  lawful_reached : {s : back.State} {t : T} → Runs_well dialect g m offers back names s t → s ≡ reached back back.first (events t)
+  lawful_reached begin = refl
+  lawful_reached (next {s} {t} run e _) = then_reached back s t e (lawful_reached run)
+
+  quiet_reached : (i : ℕ) {s : back.State} {t : T} {k : ℕ} → Loosely_quiet i s t k → s ≡ reached back back.first (events t)
+  quiet_reached i (just_spoke {s} {t} run e _) = then_reached back s t e (lawful_reached run)
+  quiet_reached i (still_waits {s} {t} quiet e _ _) = then_reached back s t e (quiet_reached i quiet)
+
+  step_before : {s2 : back.State} {t2 : T} → Runs_well dialect g m offers back names s2 t2 → (s : back.State) (t : T) (e : Event (Either Handle Channel)) → s ≡ reached back back.first (events t) → t2 ≡ t ++ (took e ∷ given (back.step s e).1) →
+      Runs_well dialect g m offers back names s t × May_come dialect g m offers back names t e
+  step_before begin s [] e _ wrong = absurd (cc wrong)
+  step_before begin s (_ ∷ _) e _ wrong = absurd (cc wrong)
+  step_before (next {s = s0} {t = t0} run f ok) s t e is same =
+      let z = same_end t0 t f e (back.step s0 f).1 (back.step s e).1 same in
+      let states : s0 ≡ s = lawful_reached run ∙ ap (λ t. reached back back.first (events t)) z.0 ∙ sym is in
+      (subst (λ s. Runs_well dialect g m offers back names s t) states (subst (Runs_well dialect g m offers back names s0) z.0 run), subst (May_come dialect g m offers back names t) z.1 (subst (λ t. May_come dialect g m offers back names t f) z.0 ok))
+
+  pub each_step_may_come : (i : ℕ) {s : back.State} {t : T} {k : ℕ} → Runs_well dialect g m offers back names s t → Loosely_quiet i s t k → Quiet dialect g m offers back names i s t k
+  each_step_may_come i all (just_spoke {s} {t} run e tells) = spoke run e (step_before all s t e (lawful_reached run) refl).1 tells
+  each_step_may_come i all (still_waits {s} {t} quiet e silent counts) =
+      let z = step_before all s t e (quiet_reached i quiet) refl in waits z.0 (each_step_may_come i z.0 quiet) e z.1 silent counts
