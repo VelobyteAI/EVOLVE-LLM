@@ -3,8 +3,9 @@
 
 ghost { from native.List use length };
 
-use coalesced::make_used;
+use coalesced::{common, make_used};
 use packing::Limits;
+use passes::Line;
 
 #[derive(Drop)]
 pub struct Asked {
@@ -224,6 +225,93 @@ pub fn allowed(later: bool, limits: &Limits, most: usize, side: &Side, asks: &[A
             mark(&mut used, e.slot);
             sums = next;
             out.push(e);
+        }
+    }
+    out
+}
+
+#[total]
+fn asked_in<'a>(asks: &'a [Asked], who: u64) -> Option<&'a Asked>
+    ensures {
+        elim result [
+            | Some q ↦ specs.asked_in asks.now who ≡ specs.some q.now
+            | None ↦ specs.asked_in asks.now who ≡ specs.none
+        ]
+    }
+{
+    let mut rest = asks;
+    while !rest.is_empty() {
+        if rest[0].owner == who { return Some(&rest[0]); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn shared_in(side: &Side, place: usize, text: &[u32]) -> usize
+    ensures { result ≡ specs.shared_in side.now place text.now }
+    ensures inside { result ≤ length text.now }
+{
+    if place >= side.texts.len() || text.is_empty() { return 0; }
+    let same = common(&side.texts[place], text);
+    if same < text.len() - 1 { same } else { text.len() - 1 }
+}
+
+#[total]
+fn reading(line: Line, source: usize, keep: usize, text: &[u32]) -> Entry
+    requires { keep ≤ length text.now }
+    ensures { result ≡ specs.reading line source keep text.now }
+{
+    let Line { ask, goes: _, seat, source: _, read, guess, draw, ahead: _ } = line;
+    let left = &text[keep..];
+    let mut rest = Vec::new();
+    if left.len() <= read {
+        rest.extend_from_slice(left);
+        rest.extend_from_slice(&guess);
+        return Entry { who: ask, slot: seat, source, keep, rest, ahead: false, draw, more: guess.len() };
+    }
+    rest.extend_from_slice(&left[..read]);
+    Entry { who: ask, slot: seat, source, keep, rest, ahead: false, draw: 0, more: 0 }
+}
+
+#[total]
+fn going_ahead(side: &Side, line: &Line, source: usize, answer: usize) -> Option<Entry>
+    ensures { result ≡ specs.went_ahead side.now line.now source answer }
+{
+    if source >= side.holds.len() { return None; }
+    let hold = &side.holds[source];
+    let text = size_at(&side.texts, source);
+    if answer >= hold.want || text > 1048576 || hold.owed.len() > 1048576 { return None; }
+    let reached = text + hold.owed.len() + 1;
+    let back = hold.want - answer;
+    let keep = if back <= reached { reached - back } else { 0 };
+    Some(Entry { who: line.ask, slot: line.seat, source, keep, rest: Vec::new(), ahead: true, draw: line.draw, more: 0 })
+}
+
+#[total]
+fn entry_of(side: &Side, asks: &[Asked], line: Line) -> Option<Entry>
+    ensures { result ≡ specs.entry_of side.now asks.now line }
+{
+    let Some(q) = asked_in(asks, line.ask) else { return None; };
+    match (line.source, line.ahead) {
+        (None, None) => {
+            let seat = line.seat;
+            Some(reading(line, seat, 0, &q.text))
+        }
+        (None, Some(_)) => None,
+        (Some(place), None) => Some(reading(line, place, shared_in(side, place, &q.text), &q.text)),
+        (Some(place), Some(answer)) => going_ahead(side, &line, place, answer),
+    }
+}
+
+#[total]
+pub fn entries_of(side: &Side, asks: &[Asked], lines: Vec<Line>) -> Vec<Entry>
+    ensures { result ≡ specs.entries_of side.now asks.now lines }
+{
+    let mut out = Vec::new();
+    for line in lines {
+        if line.goes {
+            if let Some(entry) = entry_of(side, asks, line) { out.push(entry); }
         }
     }
     out
