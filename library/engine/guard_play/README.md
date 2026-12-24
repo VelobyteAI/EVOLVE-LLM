@@ -75,7 +75,7 @@ The number only serves to compare two backs on the same input. It says nothing a
 
 ## Two backs side by side
 
-`beside` plays two backs in the same game. [`framework/first/guard/beside LOG LOG`](../../../framework/first/guard/beside) builds them from two logs. The first back leads: its calls are answered, and both hear those answers. For each load it says either that all calls were equal, or after how many they part and what each sends there: which sequence, what it keeps, copies and reads, and how many guesses go with it. It also says when the calls are equal and the clients hear something else.
+`beside` plays two backs in the same game. [`framework/first/guard/beside LOG LOG`](../../../framework/first/guard/beside) builds them from two logs. The first back leads: its calls are answered, and both hear those answers. For each load it says either that all calls were equal, or after how many they part and what each sends there: how many entries are the same in both, and of the others which sequence it is, what it keeps, copies and reads, and how many guesses go with it. If all are the same, only their order differs. It also says when the calls are equal and the clients hear something else.
 
 From that call on the two would be in different states, so only the first difference of a load is told. Two backs that are equal to the end are equal in this small game and no further.
 
