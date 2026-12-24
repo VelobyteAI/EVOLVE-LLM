@@ -9,22 +9,25 @@ from pathlib import Path
 
 
 def main(image, config):
-    port = json.loads(Path(config).read_bytes())["port"]
+    run = json.loads(Path(config).read_bytes())
+    address, port, patience = run.get("address", "127.0.0.1"), run["port"], 1000 * run.get("patience", 600)
     image = Path(image).resolve()
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    listener.bind(("127.0.0.1", port))
-    listener.listen(512)
+    limits = run["context"], run["max_tokens"], run["default_tokens"], run["capacity"], run.get("request", 2**16), run.get("always_greedy", False)
+    told = os.memfd_create("limits")
+    os.write(told, b"".join(n.to_bytes(4, "little") for n in limits))
+    listener = socket.create_server((address, port), backlog=512)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    for option, value in {socket.TCP_NODELAY: 1, socket.TCP_KEEPIDLE: 60, socket.TCP_USER_TIMEOUT: patience}.items():
+        listener.setsockopt(socket.IPPROTO_TCP, option, value)
     listener.setblocking(False)
     host, control = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
 
     def descriptors():
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-        a, b = os.dup2(control.fileno(), 10), os.dup2(listener.fileno(), 11)
-        os.dup2(a, 3)
-        os.dup2(b, 4)
+        high = [os.dup2(fd, 10 + i) for i, fd in enumerate((control.fileno(), listener.fileno(), told))]
+        for i, fd in enumerate(high):
+            os.dup2(fd, 3 + i)
 
     worker = subprocess.Popen([image / "offline.verdict"], cwd=image, close_fds=False, restore_signals=False,
                               preexec_fn=descriptors)
@@ -36,7 +39,7 @@ def main(image, config):
             print(f"the worker did not start, exit {code} (framework/first/README.md says why, for the worker built there)", file=sys.stderr)
             raise SystemExit(code)
         host.send(b"\2")
-        print(f"ready http://127.0.0.1:{port}/v1/chat/completions", flush=True)
+        print(f"ready http://{address}:{port}/v1/chat/completions", flush=True)
         for stop in (signal.SIGINT, signal.SIGTERM):
             signal.signal(stop, signal.default_int_handler)
         host.recv(2)

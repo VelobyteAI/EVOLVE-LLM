@@ -1,0 +1,70 @@
+# A game that shows standing replies
+
+The promise of an engine says that every reply is the right one and that it comes. It doesn't say how soon. So a part can be proved and still make a reply stand still for a very long time. `guard_play` plays a back against a made-up model and says in words whether that happened.
+
+[`framework/first/guard`](../../../framework/first/guard) asks for a back and plays it:
+
+```sh
+evolve/evolve realize -p framework/first/guard/problem -l framework/first/guard/log guard OUT
+printf 1 | OUT/guard.run
+```
+
+The input is a number in decimal digits. It draws the questions. The same number gives the same game and the same answer every time.
+
+## The game
+
+The program holds everything itself: the clients, the callable and the model, whose next token follows from the last two by a rule. There's no card, no network, no tokenizer and no clock on the wall.
+
+* **Time is counted in rounds.** In each round the back gets the oldest answer that is due, then the questions that arrive.
+* **The callable computes one call after the other.** A call takes one round, and one more for every 256 tokens it reads. Otherwise cutting a long prompt into pieces would only look dearer. The answer is there one round later, so a back can send the next call while one is out.
+* **Two things are counted in calls and not in rounds:** how long a writing reply sits out, and how many calls a reply takes. A slow call isn't the fault of the reply that waits for it.
+
+## The loads
+
+Each load is here because of a fault that had been proved, merged and not noticed.
+
+A load that finds nothing says nothing by itself. When you change a load or a bound, play a back with the fault beside the sound one. Only if that one is flagged in the same run does the silence about the other mean something.
+
+### The same question from three clients
+
+More questions than sequences, each asked three times a few rounds apart. After its reply each client asks a second question in the same way.
+
+* **The fault:** with [`shortest_prefill`](../shortest_prefill) alone, a new question whose text was already stored could take the sequence of a reply that was being written. The reply stood still for as long as the question kept coming. [`begun_first`](../begun_first) cured that. The load then showed a second one: [`ranked`](../ranked) let a writing reply of a certain length wait for its twin.
+* **The bound:** a reply that has begun may sit out at most 20 calls in a row. All prompts of this load are short. A reply that makes room for a guess, for a prompt, or for having its own text read again is back after a few calls. Twenty leaves room above that. It is a chosen limit and not a derived one, set before the game was written.
+
+### One client alone
+
+One sequence and one long reply with many repetitions, each broken off after a while. A back that guesses from the text can write it in far fewer calls than it has tokens.
+
+* **The fault:** an earlier [`running_ahead`](../running_ahead) let no guess through when a single question had the engine to itself. Nothing stood still, so the first load couldn't show it.
+* **The bound:** at most twice the calls of a yardstick. The game knows the whole reply, so it can go through it once and copy up to 16 tokens wherever the last 4 stood earlier in the text. That gives the yardstick. An answer comes two rounds after its call, so a back may send one more call beside each that it needs, and that one may turn out useless. Twice the yardstick allows for it. What goes beyond is waste that the overlap doesn't explain.
+* **The yardstick isn't the least possible.** A guesser that is content with a shorter match can do better.
+* **A back that doesn't guess is flagged here.** The sentence is true for it, too. So compare a selection with the same selection before a change, and look only at what is newly flagged.
+
+### Calls that fail
+
+More questions than sequences, all with the same opening, as chats share a system prompt. The load is played twice. Once a single entry of a call fails now and then, and once a whole call does. What a sequence holds after its entry failed is unknown until it is written anew, so an entry that goes on from it fails, too.
+
+* **The fault:** before a sequence belonged to its question, a failure left the sequence of a reply in [`running_ahead`](../running_ahead) empty, and anyone could take it. `running_ahead` asks a question again after a failure if it was allowed to start from a running sequence. Such a reply had lost its place and could then stand still for a very long time. That happened to replies whose own entry had failed, by itself or because it went on from a failed sequence. Replies that no failure touched went on.
+* **What is counted:** how long a writing reply sits out, as in the first load. When its own entry fails, its count starts anew, so a long wait after that shows as well. Such a reply may break off. One that breaks off without a failure of its own is an error.
+* **The bound:** 20 calls in a row again, but here it is the price of one failure. A failed call can hit at most 15 others. If each of them has its text read again in a call of its own, that is 15 calls. One more was out when the failure arrived, and a reply may wait two for its own guess. The failures are so far apart that two of them don't add up.
+* **What is said besides:** whether the replies that a failure hit were saved: all, some or none. That is no flag. An engine may ask again or pass the failure on. In `running_ahead` it depends on when the failure comes. A reply hit while it goes ahead isn't asked again, because its entry named a token still to come. One hit at the beginning of a stretch, at its start or after a guess, is.
+
+## The output
+
+The first line is one number, lower is better. It adds up the rounds of all loads, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then comes one sentence for each load.
+
+The number only serves to compare two backs on the same input. It says nothing about seconds.
+
+## What is proved, and what is not
+
+* **Proved:** the program ends and doesn't panic, whatever back is bound and whatever the input is, as long as memory lasts. It reads its input, writes its output and does nothing else. The back in it keeps the promise that the problem asks for.
+* **Not proved:** the number and the sentences. They are the claim of whoever wrote this package. `played` has the meaning `untold`, which says nothing about the bytes, and `realize` answers `(output untold)`.
+
+## What it doesn't see
+
+* **Speed.** The rounds follow a simple rule and not a card. A call for many questions takes as long as one for few that reads the same number of tokens.
+* **The front, the connector and threads.** Only the back is played.
+* **More than one callable,** and settings such as a temperature.
+* **A callable that puts a whole call off,** and one that dies.
+* **Faults that these loads don't provoke.** That nothing is flagged means only that.

@@ -34,7 +34,7 @@ SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json RUN_RESULTS_DIR=$WORK/image frame
 
 The last line proves the engine and links it. `proofs` grows to about 1 GB and shortens the next build.
 
-GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/welcoming-log) you want, and with your configuration as `SERVE_CONFIG` in [the workflow](.github/workflows/build.yml). It keeps the worker for a week as the artifact `worker`. Then make it ready for your machine [as below](#change-something), with the downloaded `offline.verdict`.
+GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/welcoming-log) you want as `SELECTION` in [the workflow](.github/workflows/build.yml). It needs nothing of your configuration, since one worker serves them all. It keeps the worker for a week as the artifact `worker`. Then make it ready for your machine [as below](#change-something), with the downloaded `offline.verdict`.
 
 ## 3. Serve
 
@@ -42,9 +42,13 @@ GitHub can do it as well. Push a branch called `build/NAME` with [the engine](fr
 ./serve "$WORK/image" configs/qwen3-gpu-vllm-small.json
 ```
 
-It prints `ready` and its address. The first start can take several minutes, because vLLM compiles parts of itself, and `serve` says nothing of its own until then. Interrupt it to stop. It finishes the replies under way first. From then on it refuses new clients at once, so that they can go elsewhere.
+It prints `ready` and its address. The first start can take several minutes, because vLLM compiles parts of itself, and `serve` says nothing of its own until then. Interrupt it to stop. It finishes the replies under way first. Once a minute has passed in which no request was being worked on and nothing was sent, it lets go of whoever is still there: clients with half a request, or who do not take their reply. From then on it refuses new clients at once, so that they can go elsewhere.
 
 To restart without refusing anybody, start the new server as soon as the old one is told to stop. It can take the same port while the old one finishes. Clients who connect then wait until its model is loaded. Both models have to fit on the card meanwhile. Where they do not, start the new one after the old one has ended, and clients are refused in between.
+
+The server listens on this machine only. [To let others reach it](PROXY.md), put a proxy in front and, if that is on another machine, set `address` in [the configuration](README.md#configuration).
+
+A client who makes no room for the rest of its reply for 10 minutes is cut (`patience`). Someone who does take their reply steadily is cut as well if they take less than about 1,000 bytes a second while a megabyte or more waits for them: the system sees that there is room again only after a large piece has been read. There is no time limit for a client who has not finished asking.
 
 ## 4. Ask
 
@@ -66,18 +70,19 @@ PY
 
 Ordinary OpenAI programs work: `messages` with text, `stream`, `stop` with one string, and `max_tokens` or `max_completion_tokens` up to `max_tokens` of the configuration. The prompt and the reply together have to fit `context`. `GET /v1/models` and `GET /health` answer. [The full list](framework/first/README.md#an-engine-for-ordinary-clients) says what is ignored and what is refused by name, `tools` for example.
 
-With the engine built in step 2, every reply is the model's most likely one. A `temperature` above 0 is refused, unless the configuration has `"always_greedy": true` before you build. Then such requests are answered as at temperature 0. Many programs send a temperature by themselves.
+With the engine built in step 2, every reply is the model's most likely one. A `temperature` above 0 is refused, unless the configuration has `"always_greedy": true`. Then such requests are answered as at temperature 0. Many programs send a temperature by themselves.
 
-An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils) passes the temperature on to a callable that offers one, as [vLLM's](callables/vllm/README.md) does. Then `always_greedy` makes no difference to it.
+An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils) passes the temperature on to a callable that offers one, as [vLLM's](callables/vllm/README.md) does. `always_greedy` contradicts that, so with both the worker does not start and says why. To have greedy replies from such a callable, put `"menu": false` into its `config`.
 
 ## Change something
 
 | Setting | Needs |
 | --- | --- |
-| `port`, and everything under `callable` | No proof. Make the files that carry them again, as below. |
+| `address`, `port`, `patience`, `request`, `always_greedy` | A restart |
+| Everything under `callable` | No proof. Make the files that carry it again, as below. |
 | A newer version of this repository | Everything from step 2 again. The worker, the callables and `callable.conf` have to come from one version. |
-| `capacity`, `context`, `max_tokens`, `default_tokens` | The last line of step 2 again, into an empty directory. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. |
-| Another model | A profile in [`models`](models) |
+| `capacity`, `context`, `max_tokens`, `default_tokens` | A restart. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. |
+| Another model | A profile in [`models`](models). No proof. Make the files that carry it, as below. |
 | Another engine | A name from [`framework/first/selections`](framework/first/selections), where a page says what each is for and how to compare it with this one |
 
 ```bash
@@ -101,4 +106,4 @@ A callable that isn't the model itself, such as [`ngram`](callables/ngram/README
 
 `gpu_memory_utilization` is only a check here: vLLM refuses to start if less than that share of the card is free.
 
-The server listens on 127.0.0.1 only and has no keys. Put a proxy in front of it to reach it from elsewhere.
+The server has no keys. [Put a proxy in front of it](PROXY.md) to let others reach it.

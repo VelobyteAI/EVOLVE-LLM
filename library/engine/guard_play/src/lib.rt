@@ -1,0 +1,271 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+mod loads;
+mod port;
+
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use guard_ground::ground_with;
+use loads::{Load, Wish, failing, one_alone, same_question};
+use packing::{Channel, pack, unpack};
+use port::{Desk, Due, answered, asked, empty_desk, follow, number};
+use serving::Handle;
+use untold::Untold;
+
+type Port = Either<Handle, Channel>;
+
+const SEATS: usize = 16;
+const SITS_OUT: usize = 20;
+
+#[derive(Drop)]
+struct Client {
+    wish: Wish,
+    asked: bool,
+    over: bool,
+    hit: bool,
+    ended: usize,
+    fresh: bool,
+    got: usize,
+    out: usize,
+    longest: usize,
+}
+
+#[derive(Drop)]
+struct Tally {
+    finished: bool,
+    failed: usize,
+    rounds: usize,
+    calls: usize,
+    most_calls: usize,
+    longest: usize,
+    again: usize,
+    hit: usize,
+    given_up: usize,
+}
+
+#[total]
+fn clients_of(wishes: Vec<Wish>) -> Vec<Client> {
+    let mut out = Vec::new();
+    for wish in wishes {
+        out.push(Client { wish, asked: false, over: false, hit: false, ended: 0, fresh: false, got: 0, out: 0, longest: 0 });
+    }
+    out
+}
+
+#[total]
+fn since(clients: &[Client], before: usize, round: usize, now: usize) -> bool {
+    if before >= clients.len() { return false; }
+    clients[before].over && clients[before].ended.saturating_add(round) <= now
+}
+
+#[total]
+fn comes(clients: &[Client], which: usize, now: usize) -> bool {
+    if which >= clients.len() { return false; }
+    if clients[which].asked { return false; }
+    match clients[which].wish.after {
+        None => clients[which].wish.round <= now,
+        Some(before) => since(clients, before, clients[which].wish.round, now),
+    }
+}
+
+#[total]
+fn letter(clients: &mut Vec<Client>, desk: &mut Desk, which: usize) -> Vec<u8> {
+    let mut words: Vec<u64> = Vec::new();
+    words.push(which as u64);
+    if which < clients.len() {
+        clients[which].asked = true;
+        words.push(clients[which].wish.budget as u64);
+        let prompt = clients[which].wish.prompt.to_vec();
+        follow(desk, which, &prompt, clients[which].wish.budget);
+        for word in prompt {
+            words.push(word as u64);
+        }
+    }
+    pack(&words)
+}
+
+#[total]
+fn hears(clients: &mut Vec<Client>, words: &[u64], now: usize) {
+    if words.is_empty() { return; }
+    let which = words[0] as usize;
+    if which >= clients.len() { return; }
+    let count = words.len() - 1;
+    clients[which].got = clients[which].got.saturating_add(count);
+    clients[which].fresh = true;
+    if count == 0 || clients[which].got >= clients[which].wish.budget {
+        clients[which].over = true;
+        clients[which].ended = now;
+    }
+}
+
+#[total]
+fn take(acts: Vec<Act<Port>>, desk: &mut Desk, clients: &mut Vec<Client>, now: usize) {
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(_), message) => asked(desk, now, &message),
+            Act::Say(Either::Right(_), message) => hears(clients, &unpack(&message), now),
+            Act::Finish(_) => {}
+        }
+    }
+}
+
+#[total]
+fn struck(clients: &mut Vec<Client>, failed: &[usize]) {
+    for i in 0..failed.len() {
+        let which = failed[i];
+        if which < clients.len() {
+            clients[which].hit = true;
+            clients[which].fresh = true;
+        }
+    }
+}
+
+#[total]
+fn sat(client: Client) -> Client {
+    let mut client = client;
+    if client.fresh {
+        client.out = 0;
+        client.fresh = false;
+    } else if client.got > 0 && !client.over {
+        client.out = client.out.saturating_add(1);
+        if client.out > client.longest { client.longest = client.out; }
+    }
+    client
+}
+
+#[total]
+fn sit_out(clients: &mut Vec<Client>) {
+    let mut out = Vec::new();
+    for client in std::mem::take(clients) {
+        out.push(sat(client));
+    }
+    *clients = out;
+}
+
+#[total]
+fn all_over(clients: &[Client]) -> bool {
+    for i in 0..clients.len() {
+        if !clients[i].over { return false; }
+    }
+    true
+}
+
+#[total]
+fn tally(clients: &[Client], desk: &Desk, rounds: usize, most_calls: usize) -> Tally {
+    let mut failed = 0usize;
+    let mut longest = 0;
+    let mut hit = 0usize;
+    let mut given_up = 0usize;
+    for i in 0..clients.len() {
+        if clients[i].over && !clients[i].hit && clients[i].got < clients[i].wish.budget { failed = failed.saturating_add(1); }
+        if clients[i].hit { hit = hit.saturating_add(1); }
+        if clients[i].over && clients[i].hit && clients[i].got < clients[i].wish.budget { given_up = given_up.saturating_add(1); }
+        if clients[i].longest > longest { longest = clients[i].longest; }
+    }
+    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, hit, given_up }
+}
+
+#[total]
+fn play<level l, C: Component<l, Port> + Drop<l>>(back: C, load: Load, seats: usize) -> Tally
+where
+    l >= 1,
+    logic l
+{
+    let mut back = back;
+    let Load { rule, faults, wishes, rounds, most_calls } = load;
+    let mut clients = clients_of(wishes);
+    let mut desk = empty_desk(seats, rule, faults);
+    for now in 0..rounds {
+        if all_over(&clients) { return tally(&clients, &desk, now, most_calls); }
+        if let Some(due) = answered(&mut desk, now) {
+            let Due { at: _, message, failed } = due;
+            let acts = back.step(Event::Heard(Either::Left(0), message));
+            take(acts, &mut desk, &mut clients, now);
+            struck(&mut clients, &failed);
+            sit_out(&mut clients);
+        }
+        let there = clients.len();
+        for which in 0..there {
+            if comes(&clients, which, now) {
+                let message = letter(&mut clients, &mut desk, which);
+                let acts = back.step(Event::Heard(Either::Right(()), message));
+                take(acts, &mut desk, &mut clients, now);
+            }
+        }
+    }
+    tally(&clients, &desk, rounds, most_calls)
+}
+
+#[total]
+fn drawn(input: &[u8]) -> u64 {
+    let mut out = 0u64;
+    for i in 0..input.len() {
+        if input[i] >= 48 && input[i] <= 57 { out = out.wrapping_mul(10).wrapping_add((input[i] - 48) as u64); }
+    }
+    out
+}
+
+#[total]
+fn count(told: &Tally) -> u64 {
+    let still = told.longest.saturating_sub(SITS_OUT);
+    let mut out = told.rounds as u64;
+    out = out.saturating_add((still as u64).saturating_mul(100));
+    out = out.saturating_add(told.again as u64);
+    out = out.saturating_add((told.failed as u64).saturating_mul(100000));
+    if !told.finished { out = out.saturating_add(100000000); }
+    out
+}
+
+#[total]
+fn say(out: &mut Vec<u8>, name: &[u8], told: &Tally, failing: bool) {
+    out.push(10);
+    out.extend_from_slice(name);
+    if !told.finished {
+        out.extend_from_slice(b"replies were not finished.");
+    } else if told.failed > 0 {
+        out.extend_from_slice(b"replies broke off.");
+    } else if told.longest > SITS_OUT {
+        out.extend_from_slice(b"a reply stood still for a long time.");
+    } else if told.most_calls > 0 && told.calls > told.most_calls {
+        out.extend_from_slice(b"the reply took far more calls than it needs.");
+    } else if told.most_calls > 0 {
+        out.extend_from_slice(b"the reply took no more calls than it may.");
+    } else {
+        out.extend_from_slice(b"no reply stood still for long.");
+    }
+    if !failing { return; }
+    if told.hit == 0 {
+        out.extend_from_slice(b" No reply was hit.");
+    } else if told.given_up == 0 {
+        out.extend_from_slice(b" All replies that a failure hit were saved.");
+    } else if told.given_up < told.hit {
+        out.extend_from_slice(b" Some replies that a failure hit were saved.");
+    } else {
+        out.extend_from_slice(b" Every reply that a failure hit was given up.");
+    }
+}
+
+#[total]
+pub fn played_open<level l, C: Component<l, Port> + Drop<l>, F: Fn(Ground) -> C + Drop<l>>(back_for: F, input: Vec<u8>) -> impl Untold<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ghost back_for_meant: { specs.Ground → specs.Component (specs.Either specs.Handle specs.Channel) }
+    requires back_for_able { (ground : specs.Ground) → specs.Told specs.small_dialect ground → specs.Alone ground → F-Fn.pre back_for ground }
+    requires back_for_sound { (ground : specs.Ground) (made : C) → F-Fn.post back_for ground made → C-Component.meaning made ≡ back_for_meant ground }
+    ensures { result-Untold.meaning result ≡ specs.played back_for_meant input }
+{
+    let draw = drawn(&input);
+    let same = play(back_for(ground_with(SEATS)), same_question(draw), SEATS);
+    let alone = play(back_for(ground_with(1)), one_alone(draw), 1);
+    let single = play(back_for(ground_with(SEATS)), failing(draw, false), SEATS);
+    let whole = play(back_for(ground_with(SEATS)), failing(draw, true), SEATS);
+    let mut text = number(count(&same).saturating_add(count(&alone)).saturating_add(count(&single)).saturating_add(count(&whole)));
+    say(&mut text, b"The same question from three clients: ", &same, false);
+    say(&mut text, b"One client alone: ", &alone, false);
+    say(&mut text, b"One answer fails now and then: ", &single, true);
+    say(&mut text, b"A whole call fails now and then: ", &whole, true);
+    text.push(10);
+    untold::keep(text)
+}

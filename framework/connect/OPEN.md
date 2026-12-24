@@ -14,13 +14,23 @@ A component is told the time in seconds. A policy that waits for a few milliseco
 
 ## A component does not learn of a connection
 
-It first hears of a client with the client's first bytes. A client that says nothing holds one of the 512 places, and only the connector can let it go, which it does when it is told to stop. An event for a new connection would let the component decide.
+It first hears of a client with the client's first bytes. A client that says nothing holds one of the 512 places, and only the connector can let it go. It does so when it is told to stop, and when all places are taken and somebody else knocks: then the one who has been silent longest gives way. An event for a new connection would let the component decide.
 
 Until then the connector ignores what a component says to a client it has not heard from, `finish` included, and that client may still speak. `Closed` proves that nothing comes from a closed client for a component that `Serves`, since such a component finishes only clients it has heard. For any other component it could be false.
+
+## A half request in normal service
+
+The connector cannot tell half a request from a whole one that waits for the model: both are open lines to which nothing is said. Only the front knows. It may not close such a client either, since the law lets a component finish only clients that were answered or lost. While finishing, the connector goes by the whole server: no question out, and nothing sent for `STILL` seconds. While others are served that says nothing about one client.
+
+So the front would have to tell the connector of each client whether its request is whole. The connector could then cut those whose first byte came too long ago. The first byte and not the last, since a client can stretch the other by sending a byte at a time. This changes the interface between them, and every front with it. Until then a proxy has to pass on whole requests only.
 
 ## Why there are at most 512 connections
 
 `MOST` also bounds how many questions wait inside the engine. Several backs do work at each step for every waiting question, some of them more than in proportion. Raising it wants a back first that looks only at the first few hundred.
+
+## Long settings with many sequences
+
+The settings of a request go to the callable again with every step. Numbers cost next to nothing, even with a full house of a few hundred sequences. Long texts, such as a schema, do: if many requests bring one each, every reply slows down, though none breaks off. This matters once a callable takes such settings on a card with many sequences. Where the time goes then is not known yet. [`channel.h`](../vendor/channel.h) moves the rest of a message after each partial write, which is one suspect. Building, sending and reading the messages are the others. A smaller `request` in the run configuration limits it.
 
 ## What is assumed of a callable
 

@@ -1,0 +1,152 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use scoring::{Asked, Score, fresh};
+
+#[total]
+fn cap_m(n: usize) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn cap_w(n: usize) -> u64
+    ensures { result ≡ specs.cap_w n }
+    ensures small { result ≤ 65535 }
+{
+    if n < 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn add_cap(a: u64, b: usize) -> u64
+    ensures { result ≡ specs.add_cap a b }
+    ensures small { result ≤ 65535 }
+{
+    let ca = if a < 65535 { a } else { 65535 };
+    let cb = if b < 65535 { b as u64 } else { 65535 };
+    let s = ca + cb;
+    if s < 65535 { s } else { 65535 }
+}
+
+#[total]
+fn owed_of(seen: &Asked) -> u64
+    ensures { result ≡ specs.owed_of seen.now }
+    ensures small { result ≤ 1048576 }
+{
+    let a = cap_m(seen.allowance);
+    let g = cap_m(seen.given);
+    if g < a { a - g } else { 0 }
+}
+
+#[total]
+fn sum_new_fresh(seen: &[Asked]) -> u64
+    ensures { result ≡ specs.sum_new_fresh 0 seen.now }
+    ensures small { result ≤ 65535 }
+{
+    let mut acc: u64 = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        if rest[0].given == 0 {
+            acc = add_cap(acc, fresh(&rest[0]));
+        }
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn next_deficit(prev: u64, decay: u64, incoming: u64) -> u64
+    requires { (prev ≤ 65535) × (decay ≤ 65535) × (incoming ≤ 65535) }
+    ensures { result ≡ specs.next_deficit prev decay incoming }
+    ensures small { result ≤ 65535 }
+{
+    let cooled = if decay < prev { prev - decay } else { 0 };
+    let s = cooled + incoming;
+    if s < 65535 { s } else { 65535 }
+}
+
+#[total]
+fn rate_one(in_burst: bool, bp: u64, sc: usize, cs: u64, ow: u64, ag: u64, seen: &Asked) -> u64
+    requires { (bp ≤ 65536) × (cs ≤ 256) × (ow ≤ 8) × (1 ≤ ag) × (ag ≤ 256) }
+    ensures { result ≡ specs.rate_one in_burst bp sc cs ow ag seen.now }
+{
+    let fr = fresh(seen);
+    if seen.given > 0 {
+        return if fr <= 1 { 0 } else { 1 };
+    }
+    let f = cap_m(fr);
+    let c = cap_m(seen.cached);
+    let work = f + owed_of(seen) * ow;
+    let total = f + c + 1;
+    let hit_raw = (c * 100) / total;
+    let hit = if hit_raw <= 100 { hit_raw } else { 100 };
+    let miss_cost = (100 - hit) * cs;
+    let burst_cost = if in_burst && sc < fr && seen.cached < fr { bp } else { 0 };
+    let age_div = 1 + cap_w(seen.waited) / ag;
+    2 + (work + miss_cost + burst_cost) / age_div
+}
+
+#[total]
+fn score_all(in_burst: bool, bp: u64, sc: usize, cs: u64, ow: u64, ag: u64, seen: &[Asked]) -> Vec<u64>
+    requires { (bp ≤ 65536) × (cs ≤ 256) × (ow ≤ 8) × (1 ≤ ag) × (ag ≤ 256) }
+    ensures { result ≡ specs.score_all in_burst bp sc cs ow ag seen.now }
+{
+    let mut out = Vec::new();
+    let mut rest = seen;
+    while !rest.is_empty() {
+        out.push(rate_one(in_burst, bp, sc, cs, ow, ag, &rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct WritersDeficitOrder {
+    high_water: u64,
+    decay: u64,
+    burst_pen: u64,
+    short_cut: usize,
+    cache_scale: u64,
+    out_weight: u64,
+    age_step: u64,
+    deficit: u64,
+    ghost small: { (deficit ≤ 65535) × specs.HighWater high_water × specs.Decay decay × specs.BurstPen burst_pen × specs.CacheScale cache_scale × specs.OutWeight out_weight × specs.AgeStep age_step },
+}
+
+impl<level l> Score<l, Asked> for WritersDeficitOrder
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.writers_deficit_order it.high_water it.decay it.burst_pen it.short_cut it.cache_scale it.out_weight it.age_step) it.deficit };
+
+    #[total]
+    fn score(&mut self, seen: &[Asked]) -> Vec<u64> {
+        let incoming = sum_new_fresh(seen);
+        let nd = next_deficit(self.deficit, self.decay, incoming);
+        self.deficit = nd;
+        let in_burst = self.high_water <= nd;
+        score_all(in_burst, self.burst_pen, self.short_cut, self.cache_scale, self.out_weight, self.age_step, seen)
+    }
+}
+
+#[total]
+pub fn writers_deficit_order_open<level l>(hw: u64, dc: u64, bp: u64, sc: u64, cs: u64, ow: u64, ag: u64) -> impl Score<l, Asked> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.HighWater hw × specs.Decay dc × specs.BurstPen bp × specs.ShortCut sc × specs.CacheScale cs × specs.OutWeight ow × specs.AgeStep ag }
+    ensures { result-Score.meaning result ≡ specs.writers_deficit_order hw dc bp sc cs ow ag }
+{
+    WritersDeficitOrder {
+        high_water: hw,
+        decay: dc,
+        burst_pen: bp,
+        short_cut: sc as usize,
+        cache_scale: cs,
+        out_weight: ow,
+        age_step: ag,
+        deficit: 0,
+    }
+}

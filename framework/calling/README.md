@@ -6,6 +6,8 @@ The configuration has three lines for each callable: the path of its library, th
 
 A message to a port is a list of 32-bit words: a ticket, a mode, how many answers the batch wants, and the batch. The answer is the same ticket, a status, and the answers if the status is zero, followed by a report if the callable gave one. The ticket is the component's to choose. It has to differ from those still unanswered on that port. Several messages may be in flight, and answers may come in any order.
 
+A message that is too long, or wants too many answers, never reaches the callable. The host answers it as failed and says so on standard error, so only its requests fail. The sequences it would have written are unknown from then on: until one is written afresh, a message that builds on it is answered as failed too.
+
 The worker never loads a callable. [host.c](host/host.c) forks a process for each, where [runner.c](host/runner.c) loads the library and drives it, by the functions for work in flight if it has them and one step at a time if not. We chose a process over a thread because it keeps more out of the worker: a library that crashes or writes where it should not cannot reach the memory of the proved code, and its end shows as `ended` on its port.
 
 | Function | What it does |

@@ -1,0 +1,102 @@
+from Rattle.conversing.specs.Hearing use framed as framed_by, hear, opened, told_by
+from Rattle.conversing.specs.Hearing.Heard use waits, wants
+from Rattle.conversing.specs.Wishes use given, others
+from Rattle.conversing.types use Menu
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.http.specs.Frame use Framed, Partial, Refused
+from Rattle.http.specs.Framing use frame, framed, refused
+from Rattle.http.specs.Open use not_open, pending, still_open
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Chat use Request
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Read use got, malformed, unread
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book, read-Reading as Reading
+from Rattle.ordinary.types.read-Reading use Passes, Tells, Waits
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Rattle.json.specs.Message use equal
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, ap, refl, ◌∙◌
+from text.TextBytes use bytes
+
+abbrev pub in_pieces : Menu → Bytes → Option (List Piece) → List Bytes
+in_pieces menu name none = []
+in_pieces menu name (some all) = given name (others menu.settings all)
+
+abbrev pub in_body : Menu → Bytes → Option Bytes → List Bytes
+in_body menu name none = []
+in_body menu name (some body) = in_pieces menu name (pieces true body)
+
+abbrev pub in_open : Menu → Bytes → Bool → Option Bytes → List Bytes
+in_open menu name true _ = []
+in_open menu name false body = in_body menu name body
+
+abbrev pub sent : Book → Menu → Bytes → Bytes → List Bytes
+sent book menu name raw = cond (starts_with eqb raw (bytes "GET ")) [] (in_open menu name (pending book.request raw) (frame book.request raw))
+
+abbrev pub empty : List Bytes → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+abbrev pub called : Bytes → List Piece → Bool
+called name [] = false
+called name (p ∷ ps) = cond (equal p.name name) true (called name ps)
+
+pub called_is : (name : Bytes) (ps : List Piece) → empty (given name ps) ≡ cond (called name ps) false true
+called_is name [] = refl
+called_is name (p ∷ ps) = go (equal p.name name) (called_is name ps)
+  where
+    go : (b : Bool) → empty (given name ps) ≡ cond (called name ps) false true → empty (cond b (p.value ∷ given name ps) (given name ps)) ≡ cond (cond b true (called name ps)) false true
+    go true _ = refl
+    go false later = later
+
+mod _ (book : Book) (menu : Menu) (name raw : Bytes) where
+  pub at_page : starts_with eqb raw (bytes "GET ") ≡ true → sent book menu name raw ≡ []
+  at_page is = ap (λ b. cond b [] (in_open menu name (pending book.request raw) (frame book.request raw))) is
+
+  posted : starts_with eqb raw (bytes "GET ") ≡ false → sent book menu name raw ≡ in_open menu name (pending book.request raw) (frame book.request raw)
+  posted is = ap (λ b. cond b [] (in_open menu name (pending book.request raw) (frame book.request raw))) is
+
+  pub at_wait : starts_with eqb raw (bytes "GET ") ≡ false → Partial book.request raw → sent book menu name raw ≡ []
+  at_wait is part = posted is ∙ ap (λ b. in_open menu name b (frame book.request raw)) (still_open book.request raw part)
+
+  pub at_refusal : starts_with eqb raw (bytes "GET ") ≡ false → Refused book.request raw → sent book menu name raw ≡ []
+  at_refusal is bad = posted is ∙ ap (in_open menu name (pending book.request raw)) (refused book.request raw bad) ∙ go (pending book.request raw)
+    where
+      go : (b : Bool) → in_open menu name b none ≡ []
+      go true = refl
+      go false = refl
+
+  pub at_text : (body : Bytes) → starts_with eqb raw (bytes "GET ") ≡ false → Framed book.request raw body → sent book menu name raw ≡ in_pieces menu name (pieces true body)
+  at_text body is whole = posted is ∙ ap (λ b. in_open menu name b (frame book.request raw)) (not_open book.request raw body whole) ∙ ap (in_body menu name) (framed book.request raw body whole)
+
+pub record Wanted_body (dialect : Dialect) (book : Book) (menu : Menu) (raw : Bytes) : Type 0 where
+  pub body : Bytes
+  pub all : List Piece
+  pub framed_so : frame book.request raw ≡ some body
+  pub split_so : pieces true body ≡ some all
+  pub sent_so : (name : Bytes) → sent book menu name raw ≡ given name (others menu.settings all)
+
+no_wish : (r : Reading) (settings : Bytes) (q : Request) → told_by r ≡ wants settings q → ⊥
+no_wish Waits _ _ wrong = absurd (cc wrong)
+no_wish (Tells _) _ _ wrong = absurd (cc wrong)
+no_wish (Passes _) _ _ wrong = absurd (cc wrong)
+
+pub body_of : (dialect : Dialect) (book : Book) (menu : Menu) (client : ℕ) (raw settings : Bytes) (q : Request) → hear dialect book menu client raw ≡ wants settings q → Wanted_body dialect book menu raw
+body_of dialect book menu client raw settings q = go (starts_with eqb raw (bytes "GET ")) refl (pending book.request raw) refl (frame book.request raw) refl
+  where
+    from_pieces : (body : Bytes) → starts_with eqb raw (bytes "GET ") ≡ false → pending book.request raw ≡ false → frame book.request raw ≡ some body → (all : Option (List Piece)) → pieces true body ≡ all →
+        opened dialect book menu client all ≡ wants settings q → Wanted_body dialect book menu raw
+    from_pieces body page part whole none _ wrong = absurd (no_wish malformed settings q wrong)
+    from_pieces body page part whole (some all) split _ = record {
+        body = body; all = all; framed_so = whole; split_so = split;
+        sent_so = λ name. posted book menu name raw page ∙ ap (λ b. in_open menu name b (frame book.request raw)) part ∙ ap (in_body menu name) whole ∙ ap (in_pieces menu name) split }
+    go : (a : Bool) → starts_with eqb raw (bytes "GET ") ≡ a → (b : Bool) → pending book.request raw ≡ b → (f : Option Bytes) → frame book.request raw ≡ f →
+        cond a (told_by (got book raw)) (cond b waits (framed_by dialect book menu client raw f)) ≡ wants settings q → Wanted_body dialect book menu raw
+    go true _ _ _ _ _ wrong = absurd (no_wish (got book raw) settings q wrong)
+    go false _ true _ _ _ wrong = absurd (cc wrong)
+    go false _ false _ none _ wrong = absurd (no_wish (unread raw) settings q wrong)
+    go false page false part (some body) whole is = from_pieces body page part whole (pieces true body) refl is

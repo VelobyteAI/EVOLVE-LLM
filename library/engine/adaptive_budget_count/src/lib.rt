@@ -1,0 +1,226 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::{Count, Seen};
+
+#[total]
+fn add_cap_u(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.add_cap_u a b }
+{
+    let ca = if a < 1048576 { a } else { 1048576 };
+    let cb = if b < 1048576 { b } else { 1048576 };
+    let s = ca + cb;
+    if s < 1048576 { s } else { 1048576 }
+}
+
+#[total]
+fn add_cap_64(a: u64, b: usize) -> u64
+    ensures { result ≡ specs.add_cap_64 a b }
+    ensures bound { result ≤ 1048576 }
+{
+    let ca = if a < 1048576 { a } else { 1048576 };
+    let cb = if b < 1048576 { b as u64 } else { 1048576 };
+    let s = ca + cb;
+    if s < 1048576 { s } else { 1048576 }
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn lesser(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.lesser a b }
+    ensures bound { (result ≤ a) × (result ≤ b) }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn clamp_left(want: usize, left: usize) -> usize
+    ensures { result ≡ specs.clamp_left want left }
+    ensures bound { result ≤ want }
+{
+    if left <= 1 {
+        0
+    } else if want < left - 1 {
+        want
+    } else {
+        left - 1
+    }
+}
+
+#[total]
+fn cap_num(v: usize) -> u64
+    ensures { result ≡ specs.cap_num v }
+    ensures bound { result ≤ 1048576 }
+{
+    if v < 1048576 { v as u64 } else { 1048576 }
+}
+
+#[total]
+fn sum_fresh(seen: &[Seen]) -> usize
+    ensures { result ≡ specs.sum_fresh 0 seen.now }
+{
+    let mut acc: usize = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        acc = add_cap_u(acc, rest[0].fresh);
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn sum_tried(seen: &[Seen]) -> u64
+    ensures { result ≡ specs.sum_tried 0 seen.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let mut acc: u64 = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        acc = add_cap_64(acc, rest[0].tried);
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn sum_right(seen: &[Seen]) -> u64
+    ensures { result ≡ specs.sum_right 0 seen.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let mut acc: u64 = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        acc = add_cap_64(acc, rest[0].right);
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn next_ewma(alpha: u64, prev: u64, seen: &[Seen]) -> u64
+    requires { (alpha ≤ 100) × (prev ≤ 100) }
+    ensures { result ≡ specs.next_ewma alpha prev seen.now }
+    ensures bound { result ≤ 100 }
+{
+    let tried = sum_tried(seen);
+    if tried == 0 {
+        return prev;
+    }
+    let right = sum_right(seen);
+    let r = if right < tried { right } else { tried };
+    let sample_raw = (r * 100) / tried;
+    let sample = if sample_raw <= 100 { sample_raw } else { 100 };
+    let raw = (prev * alpha + sample * (100 - alpha)) / 100;
+    if raw <= 100 { raw } else { 100 }
+}
+
+#[total]
+fn eff_depth(min_d: usize, max_d: usize, ewma: u64) -> usize
+    requires { (min_d ≤ 32) × (max_d ≤ 32) × (ewma ≤ 100) }
+    ensures { result ≡ specs.eff_depth min_d max_d ewma }
+{
+    if max_d <= min_d {
+        min_d
+    } else {
+        let span = (max_d - min_d) as u64;
+        min_d + ((span * ewma) / 100) as usize
+    }
+}
+
+#[total]
+fn rate_ok(min_rate: u64, s: &Seen) -> bool
+    requires { min_rate ≤ 100 }
+    ensures { result ≡ specs.rate_ok min_rate s.now }
+{
+    if s.tried < 4 || min_rate == 0 {
+        return true;
+    }
+    let tried = cap_num(s.tried);
+    let right = cap_num(s.right);
+    let r = if right < tried { right } else { tried };
+    let rate = (r * 100) / tried;
+    min_rate <= rate
+}
+
+#[total]
+fn alloc_adaptive(depth: usize, min_d: usize, fl: usize, min_rate: u64, high_rate: u64, over_cap: bool, rem0: usize, seen: &[Seen]) -> Vec<usize>
+    requires { (min_rate ≤ 100) × (high_rate ≤ 100) }
+    ensures { result ≡ specs.alloc_adaptive depth min_d fl min_rate high_rate over_cap rem0 seen.now }
+{
+    let mut out = Vec::new();
+    let mut rem = rem0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        let s = &rest[0];
+        if s.fresh > 1 || s.left <= 1 || !rate_ok(min_rate, s) {
+            out.push(0);
+        } else if over_cap {
+            out.push(clamp_left(fl, s.left));
+        } else {
+            let want = if rate_ok(high_rate, s) { depth } else { min_d };
+            let cap = lesser(want, rem);
+            let take = clamp_left(cap, s.left);
+            rem -= take;
+            out.push(take);
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct AdaptiveBudgetCount {
+    alpha: u64,
+    graph_cap: usize,
+    min_draft: usize,
+    max_draft: usize,
+    floor_draft: usize,
+    min_rate: u64,
+    high_rate: u64,
+    ewma: u64,
+    ghost small: { (ewma ≤ 100) × specs.AlphaPct alpha × specs.GraphCap graph_cap × specs.MinDraft min_draft × specs.MaxDraft max_draft × specs.FloorDraft floor_draft × specs.MinRatePct min_rate × specs.HighRatePct high_rate },
+}
+
+impl<level l> Count<l> for AdaptiveBudgetCount
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.count_at (specs.adaptive_budget_count it.alpha it.graph_cap it.min_draft it.max_draft it.floor_draft it.min_rate it.high_rate) it.ewma };
+
+    #[total]
+    fn count(&mut self, seen: &[Seen]) -> Vec<usize> {
+        let ne = next_ewma(self.alpha, self.ewma, seen);
+        self.ewma = ne;
+        let depth = eff_depth(self.min_draft, self.max_draft, ne);
+        let base = sum_fresh(seen);
+        let over_cap = self.graph_cap <= base;
+        let rem = less(self.graph_cap, base);
+        alloc_adaptive(depth, self.min_draft, self.floor_draft, self.min_rate, self.high_rate, over_cap, rem, seen)
+    }
+}
+
+#[total]
+pub fn adaptive_budget_count_open<level l>(al: u64, gc: u64, mn: u64, mx: u64, fl: u64, mr: u64, hr: u64) -> impl Count<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.AlphaPct al × specs.GraphCap gc × specs.MinDraft mn × specs.MaxDraft mx × specs.FloorDraft fl × specs.MinRatePct mr × specs.HighRatePct hr }
+    ensures { result-Count.meaning result ≡ specs.adaptive_budget_count al gc mn mx fl mr hr }
+{
+    AdaptiveBudgetCount {
+        alpha: al,
+        graph_cap: gc as usize,
+        min_draft: mn as usize,
+        max_draft: mx as usize,
+        floor_draft: fl as usize,
+        min_rate: mr,
+        high_rate: hr,
+        ewma: 50,
+    }
+}

@@ -39,7 +39,9 @@ SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/buil
 
 The replies have to have the same digest as those of the present selection.
 
-With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and realizes the present selection. It merges nothing.
+With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and builds a worker for every problem in [`framework/first/admits`](framework/first/admits), each with the engine in its `NAME-log`. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. Its last line names the commit of `main`. It merges nothing into `main`.
+
+So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection.
 
 ### Show that a new statement can be met
 
@@ -57,6 +59,8 @@ After the proof, EVOLVE looks for an engine that can't be built without the new 
 * `case/log`: an engine for it that uses the new package, for example a changed copy of [`conversing-log`](framework/first/conversing-log).
 
 If that engine holds with the package and not without it, the comment names the case as its use, and the engine is built before the merge. Both files are needed, each at most 256 KiB. If a pull request brings several packages, one case counts for every package it needs. Any other extra file, also a `README.md` in the package, sends the pull request to a person.
+
+Give every argument of a part a premise that names its values, even one that asks nothing of them, as `Guesses` does for guessers. Without it EVOLVE's search can't choose a value for that argument, and it finds no engine that needs the part.
 
 ## Authority
 

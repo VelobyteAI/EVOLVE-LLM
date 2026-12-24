@@ -4,7 +4,7 @@
 
 ## What a running question looks like to a score
 
-A running question has one token that is not computed yet. So `shortest_prefill` ranks it ahead of any new question, however short. As long as the running questions fill every place, a new one waits until one of them ends. `take_turns` ranks by how many calls a question has waited, so a new one comes in soon, and a running one gives up its sequence for it and is computed again.
+A running question has one token that is not computed yet. So `shortest_prefill` ranks it ahead of any new question that has more to compute. A new question whose text is already stored lacks one token too, and may then take the running one's place. [`begun_first`](../begun_first) around the order puts the running one first. As long as the running questions fill every place, a new one waits until one of them ends. `take_turns` ranks by how many calls a question has waited, so a new one comes in soon, and a running one gives up its sequence for it and is computed again.
 
 ## When a prompt is stored whole
 
@@ -24,10 +24,16 @@ The same holds for `ranking`, which gives these rules as an adviser.
 
 Cutting doesn't help a long prompt that isn't in the call at all. With `shortest_prefill`, and more open questions than sequences, every shorter question goes first. So a long prompt waits until it is the oldest question, and if it had begun while a sequence was free, it may lose what was computed.
 
+## Questions that begin alike
+
+If two questions begin with the same tokens, it's enough to compute them once. So a question sits out one call if one that is already in the call begins with the same `share` tokens, and fewer than `share` of its own are stored. In the next call it starts from what the other one has computed.
+
+A question that lacks at most one token never waits for that, since there is nothing to save. That holds for a reply that is being written, and also for a new question whose text is all stored but one token. If its twin is in the same call, both compute that one token, which does no harm.
+
 ## What to choose
 
 * **`take_turns`** if short questions arrive while long ones run. A new question gets its first text much sooner.
-* **`response_ratio`** if long prompts come among many short questions. A question's rank rises while it waits, so a long prompt gets its turn sooner. The short ones wait longer for it.
+* **`response_ratio`** if long prompts come among many short questions, and the engine lets a question that has begun keep its sequence. A question's rank rises while it waits, so a long prompt gets its turn sooner. The short ones usually wait longer for it. [Its page](../response_ratio) says why another engine may have to read long prompts again.
 * **`shortest_prefill`** if the work done counts more than the wait. Every time that `take_turns` gives up a sequence, its text is computed again. With many more questions than sequences that's most of the work.
 
 The replies are the same either way.
