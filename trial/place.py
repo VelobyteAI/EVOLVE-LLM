@@ -23,27 +23,31 @@ PLACES = {"(scoring.Score scoring.Asked)": ("order", "ranking.ranking", {"rankin
           "gathering.Gathering": ("gather", None, {"running_ahead.running_ahead": 5}),
           "first": ("first", None, {"cut_guessing.cut_guessing": 3, "running_ahead.running_ahead": 3}),
           "feed": ("feed", None, {"cut_guessing.cut_guessing": 4, "running_ahead.running_ahead": 4})}
+# a part that wraps another one of its kind gets the one that stands in the engine
+WRAPS = {"drafting.Guesser": "guesser", "(scoring.Score scoring.Asked)": "order", "(scoring.Score scoring.Stored)": "worth"}
 def part(name, which):
-    """The package's term with its smallest or largest known values, and its type."""
-    text = (root / f"library/engine/{name}/package.evolve").read_text(); facts = list(lists(read(text)))
-    mean = next(x[2] for x in facts if x[2] and x[2][0][2] == "mean" and x[2][1][2] == name)
-    kind, count = mean[3], 0
-    while isinstance(kind[2], list) and kind[2][0][2] == "fn":
-        if plain(kind[2][1]) != "Nat": sys.exit(f"{name} takes {plain(kind[2][1])}, not only numbers: give the term by hand")
-        kind, count = kind[2][2], count + 1
-    if not count: return f"{name}.{name}", plain(kind)
-    said = [plain(x) for x in facts if x[2] and x[2][0][2] == "know"]; pick = min if which == "low" else max
-    whole = [tuple(map(int, m.split())) for s in said for m in re.findall(rf"\({name}((?: \d+){{{count}}})\)", s)]
-    if whole: values = pick(whole)
+    """The package's term with its smallest or largest known values, its type, and the kinds of part it wraps, in order."""
+    text = (root / f"library/engine/{name}/package.evolve").read_text(); facts = list(lists(read(text))); pick = min if which == "low" else max
+    said = [plain(x) for x in facts if x[2] and x[2][0][2] == "know"]
+    opened = [x[2] for x in facts if x[2] and x[2][0][2] == "impl" and (plain(x[2][5]) in PLACES or plain(x[2][5]) == "(scoring.Score feeding.Portion)")]
+    if not opened: sys.exit(f"{name} offers nothing that has a place here")
+    _, _, takes, needs, term, kind = opened[0][:6]; bare = plain(term)
+    if not isinstance(term[2], list): return f"{name}.{bare}", plain(kind), []
+    called = term[2][0][2]; numbers = [y[2][0][2] for y in takes[2] if plain(y[2][1]) == "Nat"]; wraps = [(y[2][0][2], plain(y[2][1])) for y in takes[2] if plain(y[2][1]) != "Nat"]
+    for _, k in wraps:
+        if k not in WRAPS: sys.exit(f"{name} takes {k}, not only numbers: give the term by hand")
+    # numbers known together, or each by itself
+    whole = [tuple(map(int, m.split())) for s in said for m in re.findall(rf"\({called}((?: \d+){{{len(numbers)}}})[ )]", s)] if numbers else []
+    if whole: known = dict(zip(numbers, pick(whole)))
     else:
-        opened = next(x[2] for x in facts if x[2] and x[2][0][2] == "impl" and plain(x[2][4]).startswith(f"({name} "))
-        names = [y[2][0][2] for y in opened[2][2]]; needs = {plain(y).strip("()").split()[1]: plain(y).strip("()").split()[0] for y in opened[3][2]}
-        values = [pick(int(v) for s in said for v in re.findall(rf"\({needs[n]} (\d+)\)", s)) for n in names]
-    return f"({name}.{name} {' '.join(map(str, values))})", plain(kind)
+        said_of = {v: k for k, v in (plain(y).strip("()").split()[:2] for y in needs[2] if len(plain(y).strip("()").split()) == 2)}
+        known = {n: pick(int(v) for s in said for v in re.findall(rf"\({re.escape(said_of[n])} (\d+)\)", s)) for n in numbers}
+    slots = {n: "{" + k + "}" for n, k in wraps}
+    return "(" + " ".join([f"{name}.{called}"] + [str(known[y[2]]) if y[2] in known else slots.get(y[2], y[2]) for y in term[2][1:]]) + ")", plain(kind), [k for _, k in wraps]
 if __name__ == "__main__":
     base, name, which, *say = sys.argv[1:]; text = Path(base).read_text()
     if name == "today": print(text, end=""); sys.exit()
-    term, kind = part(name, which)
+    term, kind, wraps = part(name, which)
     if kind == "(scoring.Score feeding.Portion)":
         if not say: sys.exit(f"{name} is a rule for pieces: say first or feed")
         kind = say[0]
@@ -54,7 +58,10 @@ if __name__ == "__main__":
             spot = x[2][at[x[2][0][2]]]
             # an order goes inside the rule that puts replies that have begun first
             if place == "order" and isinstance(spot[2], list) and spot[2][0][2] == "begun_first.begun_first" and name != "begun_first": spot = spot[2][-1]
+            inner = spot
+            while wraps and isinstance(inner[2], list) and isinstance(inner[2][-1][2], list): inner = inner[2][-1]
             # a guesser goes inside the rule that says who may guess
-            if place == "guesser" and isinstance(spot[2], list) and spot[2][0][2] == "second_chance.second_chance": spot = spot[2][-1]
+            if place == "guesser" and not wraps and isinstance(spot[2], list) and spot[2][0][2] == "second_chance.second_chance": spot = spot[2][-1]
+            for k in wraps: term = term.replace("{" + k + "}", text[inner[0]:inner[1]])
             start, end, _ = spot; print(text[:start] + term + text[end:], end=""); print(f"{place}: {text[start:end]} becomes {term}", file=sys.stderr); break
     else: sys.exit(f"this engine has no place for {place}")
