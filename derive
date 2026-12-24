@@ -7,7 +7,6 @@ import re
 import subprocess
 import sys
 from itertools import product
-from os.path import commonprefix
 from pathlib import Path
 
 from tokenizers import Tokenizer
@@ -19,32 +18,31 @@ WORDS = ["Hello", " world", "I", " a", "'s", "'LL", "12345", " 2024", "...", "-"
 NOTE = "Compared with the model's own template and tokenizer, not proved. A rule of the template that no compared conversation touched is not seen."
 
 
-def written(marks, encode, render, trim, system, end, strip):
+def written(marks, stops, encode, render, trim, system, end, strip):
     def around(*roles):
         names = [f"q{i}{role}" for i, role in enumerate(roles)]
         return re.split("|".join(names), render(list(zip(roles, names))))
 
-    def shared_end(*texts):
-        return commonprefix([text[::-1] for text in texts])[::-1]
+    def turned(text):
+        places = [(found.start(), found[0]) for found in re.finditer("|".join(map(re.escape, sorted(marks, key=len, reverse=True))), text)]
+        at = places[places[0][1] in stops][0]
+        return text[:at], text[at:]
 
     first, close = around("user")
     _, reply, again, _ = around("user", "assistant", "user")
-    begin, middle, _ = around("system", "user") if system else (first, again, "")
-    user = shared_end(first, again, middle)
-    bare = first.removesuffix(user)
-    opening = bare if begin.startswith(bare) else begin[:max(begin.rfind(mark) for mark in marks)]
-    seam = max(commonprefix([reply, close]).rfind(mark) for mark in marks)
-    if seam < 0:
-        raise ValueError("a question and its reply have no special token between them")
-    parts = {"user": (user, reply[:seam]), "assistant": (reply[seam:], again.removesuffix(user))}
+    asked, replied = turned(reply), turned(again)
+    parts = {"user": (replied[1], asked[0]), "assistant": (asked[1], replied[0])}
+    bare = opening = first.removesuffix(replied[1])
     if system:
-        parts = {"system": (begin.removeprefix(opening), middle.removesuffix(user)), **parts}
+        begin, middle, _ = around("system", "user")
+        opening = bare if begin.startswith(bare) else begin[:max(begin.rfind(mark) for mark in marks)]
+        parts = {"system": (begin.removeprefix(opening), middle.removesuffix(replied[1])), **parts}
     roles = {}
     for role, (before, after) in parts.items():
         cut = max((before.rfind(mark) + len(mark) for mark in marks if mark in before), default=0)
         roles[role] = dict(before=encode(before[:cut]), lead=before[cut:], after=encode(after), next=[])
     more = (dict(open_without_system=encode(bare)) if bare != opening else {}) | (dict(trim=True) if trim else {})
-    return dict(open=encode(opening), **more, first=[], roles=roles, reasoning=dict(end=end, strip=strip), close=encode(close[seam:]))
+    return dict(open=encode(opening), **more, first=[], roles=roles, reasoning=dict(end=end, strip=strip), close=encode(close.removeprefix(asked[0])))
 
 
 def shown(form, role, text):
@@ -63,7 +61,7 @@ def prompt(form, encode, talk):
     return ids + form["close"]
 
 
-def derive(own, marks, encode, render):
+def derive(own, marks, stops, encode, render):
     quoted = [word for word in re.findall(r"""['"](.+?)['"]""", own.chat_template) if not any(mark in word for mark in marks)]
     chance = random.Random(0)
 
@@ -86,7 +84,7 @@ def derive(own, marks, encode, render):
     why = "none of the forms that library/engine/chat knows gives the same tokens"
     for trim, system, reasoning in product((False, True), (True, False), (("</think>", "\n"), ("</think>", ""), ("", ""))):
         try:
-            form = written(marks, encode, render, trim, system, *reasoning)
+            form = written(marks, stops, encode, render, trim, system, *reasoning)
             if fits(form, "user") and fits(form, "user", "assistant", "user") and (not system or fits(form, "system", "user")):
                 break
         except Exception as error:
@@ -124,10 +122,10 @@ def main(assets, name, thinks=None):
     think, answer = (render([("user", "")], way)[-40:] for way in ("think", "answer"))
     if (think != answer) != (thinks in ("think", "answer")):
         raise ValueError(f"say whether the model thinks first. The prompt ends with {think!r} for think and with {answer!r} for answer; if they are the same, say neither")
-    form = derive(own, marks, encode, render)
-    ending = (form["roles"]["assistant"]["after"] + form["roles"]["user"]["before"])[0]
     eos = json.loads((assets / "generation_config.json").read_bytes())["eos_token_id"]
-    if ending not in (eos if isinstance(eos, list) else [eos]):
+    stops = [tokenizer.id_to_token(token) for token in (eos if isinstance(eos, list) else [eos])]
+    form = derive(own, marks, stops, encode, render)
+    if tokenizer.id_to_token((form["roles"]["assistant"]["after"] + form["roles"]["user"]["before"])[0]) not in stops:
         raise ValueError("generation_config.json doesn't stop the model at the end of its turn")
     refused = [f"{role} first" for role in ROLES if role not in form["first"]]
     refused += [f"{then} after {role}" for role, part in form["roles"].items() for then in ROLES if then not in part["next"]]
