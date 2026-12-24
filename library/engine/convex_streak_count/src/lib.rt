@@ -1,0 +1,236 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::{Count, Seen};
+
+#[total]
+fn add_cap_u(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.add_cap_u a b }
+{
+    let ca = if a < 1048576 { a } else { 1048576 };
+    let cb = if b < 1048576 { b } else { 1048576 };
+    let s = ca + cb;
+    if s < 1048576 { s } else { 1048576 }
+}
+
+#[total]
+fn add_cap_64(a: u64, b: usize) -> u64
+    ensures { result ≡ specs.add_cap_64 a b }
+    ensures bound { result ≤ 1048576 }
+{
+    let ca = if a < 1048576 { a } else { 1048576 };
+    let cb = if b < 1048576 { b as u64 } else { 1048576 };
+    let s = ca + cb;
+    if s < 1048576 { s } else { 1048576 }
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn lesser(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.lesser a b }
+    ensures bound { (result ≤ a) × (result ≤ b) }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn clamp_left(want: usize, left: usize) -> usize
+    ensures { result ≡ specs.clamp_left want left }
+    ensures bound { result ≤ want }
+{
+    if left <= 1 {
+        0
+    } else if want < left - 1 {
+        want
+    } else {
+        left - 1
+    }
+}
+
+#[total]
+fn cap_num(v: usize) -> u64
+    ensures { result ≡ specs.cap_num v }
+    ensures bound { result ≤ 1048576 }
+{
+    if v < 1048576 { v as u64 } else { 1048576 }
+}
+
+#[total]
+fn sum_fresh(seen: &[Seen]) -> usize
+    ensures { result ≡ specs.sum_fresh 0 seen.now }
+{
+    let mut acc: usize = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        acc = add_cap_u(acc, rest[0].fresh);
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn sum_tried(seen: &[Seen]) -> u64
+    ensures { result ≡ specs.sum_tried 0 seen.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let mut acc: u64 = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        acc = add_cap_64(acc, rest[0].tried);
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn sum_right(seen: &[Seen]) -> u64
+    ensures { result ≡ specs.sum_right 0 seen.now }
+    ensures bound { result ≤ 1048576 }
+{
+    let mut acc: u64 = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        acc = add_cap_64(acc, rest[0].right);
+        rest = &rest[1..];
+    }
+    acc
+}
+
+#[total]
+fn next_ewma(alpha: u64, prev: u64, seen: &[Seen]) -> u64
+    requires { (alpha ≤ 100) × (prev ≤ 100) }
+    ensures { result ≡ specs.next_ewma alpha prev seen.now }
+    ensures bound { result ≤ 100 }
+{
+    let tried = sum_tried(seen);
+    if tried == 0 {
+        return prev;
+    }
+    let right = sum_right(seen);
+    let r = if right < tried { right } else { tried };
+    let sample_raw = (r * 100) / tried;
+    let sample = if sample_raw <= 100 { sample_raw } else { 100 };
+    let raw = (prev * alpha + sample * (100 - alpha)) / 100;
+    if raw <= 100 { raw } else { 100 }
+}
+
+#[total]
+fn req_rate(ewma: u64, s: &Seen) -> u64
+    requires { ewma ≤ 100 }
+    ensures { result ≡ specs.req_rate ewma s.now }
+    ensures bound { result ≤ 100 }
+{
+    if s.tried < 4 {
+        return ewma;
+    }
+    let tried = cap_num(s.tried);
+    let right = cap_num(s.right);
+    let r = if right < tried { right } else { tried };
+    let raw = (r * 100) / tried;
+    if raw <= 100 { raw } else { 100 }
+}
+
+#[total]
+fn convex_depth(min_d: usize, max_d: usize, cold_d: usize, near_done: usize, tried: usize, left: usize, rate: u64, ewma: u64) -> usize
+    requires { (min_d ≤ 32) × (max_d ≤ 32) × (cold_d ≤ 32) × (rate ≤ 100) × (ewma ≤ 100) }
+    ensures { result ≡ specs.convex_depth min_d max_d cold_d near_done tried left rate ewma }
+{
+    if left <= near_done {
+        return max_d;
+    }
+    if tried < 4 {
+        return cold_d;
+    }
+    if max_d <= min_d {
+        return min_d;
+    }
+    let blend_raw = (rate * 3 + ewma) / 4;
+    let blend = if blend_raw <= 100 { blend_raw } else { 100 };
+    let curve = (blend * blend) / 100;
+    let span = (max_d - min_d) as u64;
+    min_d + ((span * curve) / 100) as usize
+}
+
+#[total]
+fn alloc_convex(min_d: usize, max_d: usize, cold_d: usize, near_done: usize, min_rate: u64, ewma: u64, suppress: bool, rem0: usize, seen: &[Seen]) -> Vec<usize>
+    requires { (min_d ≤ 32) × (max_d ≤ 32) × (cold_d ≤ 32) × (min_rate ≤ 100) × (ewma ≤ 100) }
+    ensures { result ≡ specs.alloc_convex min_d max_d cold_d near_done min_rate ewma suppress rem0 seen.now }
+{
+    let mut out = Vec::new();
+    let mut rem = rem0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        let s = &rest[0];
+        let rr = req_rate(ewma, s);
+        let cold_ok = s.tried < 4 || min_rate <= rr;
+        if suppress || s.fresh > 1 || s.left <= 1 || !cold_ok || rem == 0 {
+            out.push(0);
+        } else {
+            let want = convex_depth(min_d, max_d, cold_d, near_done, s.tried, s.left, rr, ewma);
+            let cap = lesser(want, rem);
+            let take = clamp_left(cap, s.left);
+            rem -= take;
+            out.push(take);
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct ConvexStreakCount {
+    alpha: u64,
+    graph_cap: usize,
+    prefill_cut: usize,
+    min_draft: usize,
+    max_draft: usize,
+    cold_draft: usize,
+    near_done: usize,
+    min_rate: u64,
+    ewma: u64,
+    ghost small: { (ewma ≤ 100) × specs.AlphaPct alpha × specs.GraphCap graph_cap × specs.PrefillCut prefill_cut × specs.MinDraft min_draft × specs.MaxDraft max_draft × specs.ColdDraft cold_draft × specs.NearDone near_done × specs.MinRatePct min_rate },
+}
+
+impl<level l> Count<l> for ConvexStreakCount
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.count_at (specs.convex_streak_count it.alpha it.graph_cap it.prefill_cut it.min_draft it.max_draft it.cold_draft it.near_done it.min_rate) it.ewma };
+
+    #[total]
+    fn count(&mut self, seen: &[Seen]) -> Vec<usize> {
+        let ne = next_ewma(self.alpha, self.ewma, seen);
+        self.ewma = ne;
+        let base = sum_fresh(seen);
+        let suppress = self.prefill_cut < base || self.graph_cap <= base;
+        let rem = less(self.graph_cap, base);
+        alloc_convex(self.min_draft, self.max_draft, self.cold_draft, self.near_done, self.min_rate, ne, suppress, rem, seen)
+    }
+}
+
+#[total]
+pub fn convex_streak_count_open<level l>(al: u64, gc: u64, pc: u64, mn: u64, mx: u64, cd: u64, nd: u64, mr: u64) -> impl Count<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.AlphaPct al × specs.GraphCap gc × specs.PrefillCut pc × specs.MinDraft mn × specs.MaxDraft mx × specs.ColdDraft cd × specs.NearDone nd × specs.MinRatePct mr }
+    ensures { result-Count.meaning result ≡ specs.convex_streak_count al gc pc mn mx cd nd mr }
+{
+    ConvexStreakCount {
+        alpha: al,
+        graph_cap: gc as usize,
+        prefill_cut: pc as usize,
+        min_draft: mn as usize,
+        max_draft: mx as usize,
+        cold_draft: cd as usize,
+        near_done: nd as usize,
+        min_rate: mr,
+        ewma: 50,
+    }
+}
