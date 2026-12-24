@@ -41,6 +41,8 @@ The replies have to have the same digest as those of the present selection.
 
 With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and writes the engine for every problem in [`framework/first/admits`](framework/first/admits), as its `NAME-log` selects it. It builds the worker for each engine that rests on a package that changed, and all of them if anything outside the packages did, except pages. Its last line says which workers were built and why, and which were left out. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. The last line then names the commit of `main`, too. It merges nothing into `main`.
 
+**Does an engine find your part?** `try` says whether it's proved, not where it fits. Without a toolchain of your own, call the branch `try/parts/NAME`: the log then lists what fits at every place, for each problem. That takes several minutes, so it's done only for a branch of that name. With a toolchain, ask `parts` as shown above, or let [`instead`](framework/first/INSTEAD.md) put it in the place of another part.
+
 So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection.
 
 After a merge, [Graphide](.github/workflows/graphide.yml) proves the packages of `main` again on its own machines and signs the result for the shared library on evocompiler.com. Merges that follow each other quickly share one run. It holds up nothing.
