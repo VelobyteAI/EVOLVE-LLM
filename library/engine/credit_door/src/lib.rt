@@ -1,0 +1,113 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use refusing::{Door, Seen};
+
+#[total]
+fn clip_u(n: usize) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn clip_64(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n <= 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn clip_bg(n: u64) -> u64
+    ensures { result ≡ specs.clip_bg n }
+    ensures bound { result ≤ 4194304 }
+{
+    if n <= 4194304 { n } else { 4194304 }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn mul_small(a: u64, b: u64) -> u64
+    requires { (a ≤ 1048576) × (b ≤ 32) }
+    ensures { result ≡ a * b }
+    ensures bound { result ≤ 33554432 }
+{
+    a * b
+}
+
+#[derive(Drop)]
+struct CreditDoor {
+    refill: u64,
+    burst_cap: u64,
+    fast_burst: u64,
+    fast_work: u64,
+    out_weight: u64,
+    high_mul: u64,
+    low_mul: u64,
+    bucket: u64,
+    overloaded: bool,
+    ghost small: { (bucket ≤ 4194304) × specs.Refill refill × specs.BurstCap burst_cap × specs.FastBurst fast_burst × specs.FastWork fast_work × specs.OutWeight out_weight × specs.HighMul high_mul × specs.LowMul low_mul },
+}
+
+impl<level l> Door<l> for CreditDoor
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.credit_door it.refill it.burst_cap it.fast_burst it.fast_work it.out_weight it.high_mul it.low_mul) (it.bucket, it.overloaded) };
+
+    #[total]
+    fn refuses(&mut self, seen: &Seen) -> bool {
+        let sv = clip_u(seen.serving);
+        let c = clip_u(seen.seats);
+        let p = clip_u(seen.prompt);
+        let a = clip_64(seen.allowance);
+        let work = p + mul_small(a, self.out_weight);
+        let eff_refill = if c < sv { self.refill / 2 } else { self.refill };
+        let cooled = less(self.bucket, eff_refill);
+        let charged = clip_bg(cooled + work);
+        let trip = mul_small(c, self.high_mul) <= sv || self.burst_cap <= cooled;
+        let clear = sv <= mul_small(c, self.low_mul) && cooled <= self.burst_cap / 2;
+        let now_over = if self.overloaded { !clear } else { trip };
+        let is_fast = work <= self.fast_work;
+        let refuse = if sv < c {
+            false
+        } else if now_over {
+            !(is_fast && cooled + work <= self.fast_burst)
+        } else {
+            let cap = if is_fast { self.fast_burst } else { self.burst_cap };
+            cap < cooled + work
+        };
+        self.bucket = if refuse { cooled } else { charged };
+        self.overloaded = now_over;
+        refuse
+    }
+}
+
+#[total]
+pub fn credit_door_open<level l>(rf: u64, bc: u64, fb: u64, fw: u64, ow: u64, hm: u64, lm: u64) -> impl Door<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Refill rf × specs.BurstCap bc × specs.FastBurst fb × specs.FastWork fw × specs.OutWeight ow × specs.HighMul hm × specs.LowMul lm }
+    ensures { result-Door.meaning result ≡ specs.credit_door rf bc fb fw ow hm lm }
+{
+    CreditDoor {
+        refill: rf,
+        burst_cap: bc,
+        fast_burst: fb,
+        fast_work: fw,
+        out_weight: ow,
+        high_mul: hm,
+        low_mul: lm,
+        bucket: 0,
+        overloaded: false,
+    }
+}

@@ -12,15 +12,15 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |
-| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the workers for `welcoming` (`worker`) and `conversing` (`worker-conversing`) for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
+| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers for `welcoming` (`worker`) and `conversing` (`worker-conversing`) for a week. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
 | [`guard`](guard) | A problem that takes any back and [plays it against a made-up model](../../library/engine/guard_play), to show replies that stand still. `log` binds [`live_back`](../../library/engine/live_back/specs/Lib.antt), the back of `conversing-log` and `spreading-log`. `welcoming` binds the back of `welcoming-log`, and `flagged` holds one that has to be flagged. `try` proves and plays them all. |
-| [`profile`](profile) | The facts of the model. The limits in them are nought and are replaced by those the worker reads. [`generate`](profile/generate) fills them into the files beside it. The only crate that differs between models. |
+| [`profile`](profile) | Reading the facts of a model from `model.bin`: its tokenizer's sizes, its template, its name and its end tokens. [`profile.py`](../tools/profile.py) writes that file: twenty lists of words of four bytes, each after its length. |
 
 ## What is proved
 
-At every system call, the worker's log is explained by a run of some component that keeps the promise of the problem it was built for (for `welcoming`, that it serves ordinary clients: [`Always_welcomes`](../../library/engine/welcome)) with the dialect it opened, the ground it describes and the book of the configuration, and that dialect states the facts of the profile with the limits the worker read, and the table it read. The log shows both: an opening of `limits.bin` and one of `tokens.bin`, and the reads that brought exactly these bytes (`Read_in`). [`serve`](../../serve) writes `limits.bin` from the run configuration, six words of four bytes. If the worker cannot use what it reads, it stops and has served nobody. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
+At every system call, the worker's log is explained by a run of some component that keeps the promise of the problem it was built for (for `welcoming`, that it serves ordinary clients: [`Always_welcomes`](../../library/engine/welcome)) with the dialect it opened, the ground it describes and the book of the configuration, and that dialect states the facts of the model, the limits and the table that the worker read. The log shows all three: an opening of `model.bin`, of `limits.bin` and of `tokens.bin`, and the reads that brought exactly these bytes (`Read_in`). So one worker is proved for every model and every limit. [`serve`](../../serve) writes `limits.bin` from the run configuration, six words of four bytes. If the worker cannot use what it reads, it stops and has served nobody. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
 
 The promise rests on what the callables offer. A worker starts only if offers exist that satisfy those conditions, and `Whole` carries the proof for the offers that the worker reads off its own callables (`possible`). So the promise isn't empty for want of an offer.
 
@@ -78,8 +78,8 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 | Exit | Why |
 | --- | --- |
 | 0 | It was asked to |
-| 2 | `limits.bin` or `tokens.bin` can't be read |
-| 3 | A limit can't be: the line above says which and why. Without a line, `tokens.bin` doesn't fit the profile the worker was built for |
+| 2 | `limits.bin`, `model.bin` or `tokens.bin` can't be read |
+| 3 | A limit can't be: the line above says which and why. Without a line, `tokens.bin` and `model.bin` don't fit each other |
 | 4 | `callable.conf` can't be read |
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
@@ -138,6 +138,22 @@ framework/first/build ask -p "$PWD/framework/first/welcoming" parts 4
 3. Put the `(log …)` it prints into a file. Build the worker with `SELECTION` set to that file, or let [GitHub](../../START.md) do it.
 
 Without a term, `candidates` lists whole engines. Every setting multiplies that list, and it has a limit and may be cut, so an engine that is missing from it may still exist.
+
+**One of each kind.** `candidates` tries every setting of one engine before it goes on to the next. To see what there is, ask for one engine with each part that fits an open place, here `back`:
+
+```bash
+framework/tools/one-of-each framework/first/conversing back OUT
+```
+
+It writes one log for each part to `OUT`, ready for `SELECTION`, and says where it found none. A fourth argument keeps only the parts whose names match it. Each question gets `CLOCK` seconds, so a part without an engine may still have one. For a place further inside, set `WHOLE` to the engine around it, with a new name for whatever is open: `WHOLE='(engine (joint.together serving.Client serving.Handle packing.Channel front (running_ahead.running_ahead ground adviser first feed gather guesser count reach)))'` and `gather` lists the rules for starting ahead.
+
+**Several cards.** EVOLVE doesn't search for a function, and an engine for [`spreading`](spreading) needs one: the back for each port. This finds a back for one port first and then puts the routers around it:
+
+```bash
+framework/tools/spread-over OUT running_ahead .
+```
+
+The second argument picks the backs and the third the routers. Without them you get every back with `least_loaded`. The front and the rule for what is kept are those of [`spreading-log`](spreading-log). The logs are in `OUT/BACK/ROUTER`. Set `PROBLEM=spreading` beside `SELECTION` when you build one.
 
 To use a part that is proved equal to another one, choose the engine with the other one first and exchange it afterwards. `remembering`, for example, is equal to `front`. The refusal gate is proved around `front`, so an engine that names `remembering` inside the gate from the start is refused. With `front` in the log, one more line exchanges it:
 
