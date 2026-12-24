@@ -5,11 +5,14 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 problem=${PROBLEM:-conversing}
 log=$(realpath "${SELECTION:-$root/framework/first/$problem-log}")
 source "$root/evolve/framework/toolchain/rattle.sh"
+home=${EVOLVE_HOME:-$root/evolve/.evolve}
 work=$(mktemp -d)
 export RATTLE_SDK=$(realpath "${RATTLE_SDK:?}")
 toolchain_open "$RATTLE_SDK" "$work"
 done=()
-while read -r _ name _; do
+declare -A below=()
+while read -r _ name rest; do
+    below[$name]=$rest
     toolchain_place "$work" "$name" "$engine/crates/$name"
     ln -s "$("$root/evolve/evolve" artifacts "$name")" "$work/$toolchain_out/$name"
     done+=("$name")
@@ -20,11 +23,46 @@ prove() {
     done+=("$2")
     echo "proved $2"
 }
-prove lib connect "$root/framework/connect"
-prove lib calling "$root/framework/calling"
-prove lib profile "$root/framework/first/profile"
-prove lib menu "$root/framework/menu"
-prove lib admits "$root/framework/first/admits/$problem"
+rests_on=$({
+    sha256sum < "$toolchain_sdk/release.json"
+    cd "$root"
+    find library evolve framework/{connect,calling,menu} framework/first/{profile,admits} \( -name .evolve -o -name .git \) -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+} | sha256sum | cut -c1-24)
+named_in() {
+    grep -rhoE 'Rattle\.[a-z0-9_]+|\b[a-z0-9_]+::' "$1" | sed -E 's/^Rattle\.//; s/::$//' | sort -u
+}
+host() {
+    local name=$1 source=$root/framework/$2 used one stamp kept
+    local -A taken=()
+    local -a under=()
+    for used in $(named_in "$source"); do
+        [[ -v below[$used] ]] && [ "$used" != "$name" ] || continue
+        for one in ${below[$used]} $used; do
+            [[ -v taken[$one] ]] || under+=("$one")
+            taken[$one]=1
+        done
+    done
+    below[$name]="${under[*]}"
+    stamp=$(printf '%s ' "$rests_on" "$name" "$2" "${under[@]}" | sha256sum | cut -c1-24)
+    kept=$home/host/$stamp
+    toolchain_place "$work" "$name" "$source"
+    if [ ! -d "$kept" ]; then
+        toolchain_crate lib "$name" "$source" "${under[@]}"
+        mkdir -p "$home/host"
+        cp -r "$work/$toolchain_out/$name" "$kept.$$"
+        mv -T "$kept.$$" "$kept" 2> /dev/null || rm -rf "$kept.$$"
+        echo "proved $name"
+    else
+        cp -r "$kept" "$work/$toolchain_out/$name"
+        echo "kept $name"
+    fi
+    done+=("$name")
+}
+host connect connect
+host calling calling
+host profile first/profile
+host menu menu
+host admits "first/admits/$problem"
 cp -r "$root/framework/first/worker" "$work.worker"
 if [ -d "$root/framework/first/workers/$problem" ]; then cp -r "$root/framework/first/workers/$problem/." "$work.worker"; fi
 prove bin worker "$work.worker"
