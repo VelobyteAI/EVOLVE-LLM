@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from assets import rows, unicode_tables, words
 
 ROLES = ("system", "user", "assistant")
-SPLIT = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+PLAIN = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+MARKED = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 SILENT = {"before": [], "lead": "", "after": [], "next": []}
 
 
@@ -56,6 +57,9 @@ def direct(ranks):
 
 
 def tiktoken(files):
+    kind = files["tokenizer_config.json"]["tokenizer_class"]
+    if kind != "Qwen4Tokenizer":
+        raise ValueError(f"tiktoken.model states no splitting rule, and library/engine/tokens does not know the one of {kind}")
     ranks = {}
     for line in files["tiktoken.model"].splitlines():
         encoded, rank = line.split()
@@ -68,15 +72,23 @@ def tiktoken(files):
                   for x, rank in ranks.items() for i in range(1, len(x))
                   if x[:i] in ranks and x[i:] in ranks)
     added = files["tokenizer_config.json"]["added_tokens_decoder"]
-    return tokens, merges, direct(ranks), sorted((int(i), t) for i, t in added.items())
+    return tokens, merges, direct(ranks), sorted((int(i), t) for i, t in added.items()), False, True
 
 
 def byte_level(files):
     config = files["tokenizer.json"]
     model = config["model"]
-    split = [part.get("pattern", part["type"]) for part in config["pre_tokenizer"].get("pretokenizers", ())]
-    if model["type"] != "BPE" or model.get("ignore_merges") or config["normalizer"] != {"type": "NFC"} or split != [{"Regex": SPLIT}, "ByteLevel"]:
-        raise ValueError("this tokenizer normalizes or splits text in a way that library/engine/tokens does not know")
+    normalizer, rule = config.get("normalizer"), config.get("pre_tokenizer")
+    steps = [{k: v for k, v in step.items() if k != "trim_offsets"} for step in (rule or {}).get("pretokenizers", [])]
+    regex = steps[0].get("pattern", {}).get("Regex") if steps else None
+    if normalizer not in (None, {"type": "NFC"}):
+        raise ValueError(f"library/engine/tokens does not know this normalizer: {json.dumps(normalizer)}")
+    if regex not in (PLAIN, MARKED) or steps != [dict(type="Split", pattern={"Regex": regex}, behavior="Isolated", invert=False),
+                                        dict(type="ByteLevel", add_prefix_space=False, use_regex=False)]:
+        raise ValueError(f"library/engine/tokens does not know this splitting rule: {json.dumps(rule)}")
+    odd = {k: v for k, v in model.items() if k not in ("type", "vocab", "merges") and v}
+    if model.get("type") != "BPE" or odd:
+        raise ValueError(f"library/engine/tokens does not know this kind of merging: {model.get('type')} {odd}")
     printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
     other = sorted(set(range(256)) - set(printable))
     reverse = {chr(b): b for b in printable}
@@ -85,7 +97,7 @@ def byte_level(files):
     tokens = numbered({bytes(reverse[c] for c in word): i for word, i in vocab.items()})
     pairs = (line.split(" ") if isinstance(line, str) else line for line in model["merges"])
     merges = rows((vocab[a], vocab[b], rank, vocab[a + b]) for rank, (a, b) in enumerate(pairs))
-    return tokens, merges, b"", [(x["id"], x) for x in config["added_tokens"]]
+    return tokens, merges, b"", [(x["id"], x) for x in config["added_tokens"]], normalizer is not None, regex == MARKED
 
 
 def concealed(template, channels):
@@ -115,8 +127,7 @@ def build(run, profile, files):
     vocab = config.get("text_config", config)["vocab_size"]
     eos = files["generation_config.json"]["eos_token_id"]
     eos = [eos] if isinstance(eos, int) else eos
-    nfc = "tokenizer.json" in files
-    tokens, merges, trie, added = byte_level(files) if nfc else tiktoken(files)
+    tokens, merges, trie, added, nfc, marks = (byte_level if "tokenizer.json" in files else tiktoken)(files)
     ordinary = len(tokens)
     symbols = {x[0]: i for i, x in enumerate(tokens) if len(x) == 1}
     initial = words([symbols[b] for b in range(256)])
@@ -142,7 +153,7 @@ def build(run, profile, files):
         raw.extend(token)
         ends.append(len(raw))
     classes, expanded, decomposition, composition = unicode_tables()
-    if not nfc:
+    if marks:
         for cp in range(0x110000):
             if unicodedata.category(chr(cp)).startswith("M"):
                 classes[cp * 2] = 1
