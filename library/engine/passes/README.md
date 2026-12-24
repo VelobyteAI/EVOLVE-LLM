@@ -106,6 +106,18 @@ This shows that the parts fit together, not that the row is a good one.
 (running_ahead.ahead_by ground (by_passes.by_passes (enough_ahead.enough_ahead 90) ROW 4294967295))
 ```
 
+The engine's log then begins with the steps of the row's log, each `(state …)` as it stands. After them come the engine's own, as in [`conversing-log`](../../../framework/first/conversing-log), with this term in place of `(live_back.live_back ground)`:
+
+```
+(log
+  (state (passes.Passes …))
+  (state (serving.Told dialect (narrowed.narrowed ground)))
+  (state (contract.Narrowed ground (narrowed.narrowed ground)))
+  (bind engine …))
+```
+
+[`guard/play`](../../../framework/first/guard/play) plays such a log and says whether a reply stands still.
+
 The engine has the last word, for any row: the first question of a call goes even if the row leaves it out.
 
 ## What it doesn't say
@@ -114,3 +126,4 @@ The engine has the last word, for any row: the first question of a call goes eve
 * That an engine carries the plan out. The floors speak of the plan.
 * Which stored text a question starts from, and whether it may go ahead. A row can't choose either.
 * When a call starts. A row is asked once a call is to be made.
+* What becomes of a reply whose entry fails. The engine decides whether it's asked again, and [`running_ahead` says when](../running_ahead#when-something-goes-wrong).

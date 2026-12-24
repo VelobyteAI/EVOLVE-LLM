@@ -67,7 +67,9 @@ A question that goes ahead always goes. `feed` can't hold it back or cut it.
 
 **The oldest gets ahead with every piece.** Only a piece that goes further than the one before is sent. If the rules ask for less, for example because the sequence was lost, the oldest goes whole. That way no rule can keep a question waiting for ever, as is proved.
 
-**After a failure a prompt goes whole.** If a question fails, it is asked once more, and that time in one piece. The running replies wait for that call. If a piece fails, the engine notices only at the end of the prompt, because nobody waits for a piece's answer. The pieces behind it still go out and fail too.
+**After a failure a prompt goes whole.** If a question fails that came into the call anew, it is asked once more, and that time in one piece. That holds for every reply that guesses, since it comes in anew after each check. The running replies wait for that call. If a piece fails, the engine notices only at the end of the prompt, because nobody waits for a piece's answer. The pieces behind it still go out and fail too.
+
+**A reply that goes ahead without a guess is given up when its entry fails,** as [the interface](../../../framework/vendor/CALLABLE.md) says of a failed entry. It isn't asked again.
 
 ## Starting from a running reply
 
