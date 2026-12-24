@@ -2,6 +2,7 @@ use packing::{pack_four, unpack_four};
 
 const LATER: u32 = 2147483648;
 const NOTES: u32 = 4294967295;
+const FAILED: u32 = 4294967295;
 const READ_IN_A_ROUND: usize = 256;
 
 #[derive(Drop)]
@@ -14,15 +15,22 @@ struct Query {
 }
 
 #[derive(Drop)]
-struct Written {
-    slot: usize,
+struct Held {
     text: Vec<u32>,
+    lost: bool,
 }
 
 #[derive(Drop)]
-struct Due {
-    at: usize,
-    message: Vec<u8>,
+struct Written {
+    slot: usize,
+    held: Held,
+}
+
+#[derive(Drop)]
+pub struct Due {
+    pub at: usize,
+    pub message: Vec<u8>,
+    pub failed: Vec<usize>,
 }
 
 #[derive(Drop)]
@@ -32,18 +40,27 @@ pub struct Rule {
 }
 
 #[derive(Drop)]
+pub struct Faults {
+    pub first: usize,
+    pub every: usize,
+    pub whole: bool,
+}
+
+#[derive(Drop)]
 struct Question {
+    client: usize,
     text: Vec<u32>,
     stored: usize,
 }
 
 #[derive(Drop)]
 pub struct Desk {
-    texts: Vec<Vec<u32>>,
+    held: Vec<Held>,
     questions: Vec<Question>,
     due: Vec<Due>,
     busy_until: usize,
     rule: Rule,
+    faults: Faults,
     pub calls: usize,
     pub again: usize,
 }
@@ -67,12 +84,12 @@ pub fn number(value: u64) -> Vec<u8> {
 }
 
 #[total]
-pub fn empty_desk(seats: usize, rule: Rule) -> Desk {
-    let mut texts = Vec::new();
+pub fn empty_desk(seats: usize, rule: Rule, faults: Faults) -> Desk {
+    let mut held = Vec::new();
     for _ in 0..seats {
-        texts.push(Vec::new());
+        held.push(Held { text: Vec::new(), lost: false });
     }
-    Desk { texts, questions: Vec::new(), due: Vec::new(), busy_until: 0, rule, calls: 0, again: 0 }
+    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, rule, faults, calls: 0, again: 0 }
 }
 
 #[total]
@@ -108,8 +125,32 @@ fn queries(words: &[u32]) -> Vec<Query> {
 }
 
 #[total]
-fn text_in(texts: &[Vec<u32>], slot: usize) -> Vec<u32> {
-    if slot < texts.len() { texts[slot].to_vec() } else { Vec::new() }
+fn held_in(held: &[Held], slot: usize) -> Held {
+    if slot < held.len() { Held { text: held[slot].text.to_vec(), lost: held[slot].lost } } else { Held { text: Vec::new(), lost: false } }
+}
+
+#[total]
+fn leans(query: &Query) -> bool {
+    if query.keep > 0 { return true; }
+    for i in 0..query.rest.len() {
+        if query.rest[i] >= LATER { return true; }
+    }
+    false
+}
+
+#[total]
+fn fails(faults: &Faults, calls: usize, entry: usize, entries: usize) -> bool {
+    if faults.every == 0 || calls < faults.first { return false; }
+    let since = calls - faults.first;
+    if since % faults.every != 0 { return false; }
+    faults.whole || entries > 0 && since / faults.every % entries == entry
+}
+
+#[total]
+fn no_answer(want: usize, out: &mut Vec<u32>) {
+    for _ in 0..want {
+        out.push(FAILED);
+    }
 }
 
 #[total]
@@ -186,9 +227,9 @@ pub fn yardstick(prompt: &[u32], budget: usize, rule: &Rule) -> usize {
 }
 
 #[total]
-pub fn follow(desk: &mut Desk, prompt: &[u32], budget: usize) {
+pub fn follow(desk: &mut Desk, client: usize, prompt: &[u32], budget: usize) {
     let text = whole_text(prompt, budget, &desk.rule);
-    desk.questions.push(Question { text, stored: 0 });
+    desk.questions.push(Question { client, text, stored: 0 });
 }
 
 #[total]
@@ -218,8 +259,25 @@ fn read_again(questions: &mut Vec<Question>, text: &[u32], kept: usize, guessed:
 }
 
 #[total]
-fn put(texts: &mut Vec<Vec<u32>>, slot: usize, text: Vec<u32>) {
-    if slot < texts.len() { texts[slot] = text; }
+fn forget(questions: &mut Vec<Question>, text: &[u32], failed: &mut Vec<usize>) {
+    let mut found = questions.len();
+    let mut most = 0usize;
+    for i in 0..questions.len() {
+        let right = common(text, &questions[i].text);
+        if right > most {
+            found = i;
+            most = right;
+        }
+    }
+    if found < questions.len() {
+        questions[found].stored = 0;
+        failed.push(questions[found].client);
+    }
+}
+
+#[total]
+fn put(held: &mut Vec<Held>, slot: usize, one: Held) {
+    if slot < held.len() { held[slot] = one; }
 }
 
 #[total]
@@ -230,30 +288,40 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     out.push(words[0]);
     out.push(0);
     let mut made = Vec::new();
+    let mut failed = Vec::new();
     let mut read = 0usize;
-    for query in queries(&words[3..]) {
-        let old = text_in(&desk.texts, query.source);
-        let text = written(&old, &query, &desk.rule);
-        answer(&text, query.want, &desk.rule, &mut out);
-        let kept = if query.keep < old.len() { query.keep } else { old.len() };
-        let again = read_again(&mut desk.questions, &text, kept, query.want.saturating_sub(1));
-        desk.again = desk.again.saturating_add(again);
+    let mut entry = 0usize;
+    let asked = queries(&words[3..]);
+    let entries = asked.len();
+    for query in asked {
+        let old = held_in(&desk.held, query.source);
+        let text = written(&old.text, &query, &desk.rule);
+        let lost = old.lost && leans(&query) || fails(&desk.faults, desk.calls, entry, entries);
+        if lost {
+            no_answer(query.want, &mut out);
+            forget(&mut desk.questions, &text, &mut failed);
+        } else {
+            answer(&text, query.want, &desk.rule, &mut out);
+            let kept = if query.keep < old.text.len() { query.keep } else { old.text.len() };
+            let again = read_again(&mut desk.questions, &text, kept, query.want.saturating_sub(1));
+            desk.again = desk.again.saturating_add(again);
+        }
         read = read.saturating_add(query.rest.len());
-        made.push(Written { slot: query.slot, text });
+        entry = entry.saturating_add(1);
+        made.push(Written { slot: query.slot, held: Held { text, lost } });
     }
     for one in made {
-        put(&mut desk.texts, one.slot, one.text);
+        put(&mut desk.held, one.slot, one.held);
     }
     let begin = if desk.busy_until > now { desk.busy_until } else { now };
     desk.busy_until = begin.saturating_add(1).saturating_add(read / READ_IN_A_ROUND);
     desk.calls = desk.calls.saturating_add(1);
-    desk.due.push(Due { at: desk.busy_until.saturating_add(1), message: pack_four(&out) });
+    desk.due.push(Due { at: desk.busy_until.saturating_add(1), message: pack_four(&out), failed });
 }
 
 #[total]
-pub fn answered(desk: &mut Desk, now: usize) -> Option<Vec<u8>> {
+pub fn answered(desk: &mut Desk, now: usize) -> Option<Due> {
     if desk.due.is_empty() { return None; }
     if desk.due[0].at > now { return None; }
-    let first = desk.due.remove(0);
-    Some(first.message)
+    Some(desk.due.remove(0))
 }

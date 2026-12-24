@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+worker=${1:?usage: two WORKER CONFIG CONFIG}
+work=$(mktemp -d)
+server=
+trap '[[ -z $server ]] || kill -INT "$server" 2> /dev/null || true; rm -rf "$work"' EXIT
+gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I "$root/framework/vendor" -shared -fPIC -o "$work/slow.so" "$root/framework/connect/slow.c"
+
+wrong() {
+    echo "FAIL $1"
+    cat "$work/said" "$work/reply"
+    exit 1
+}
+
+serves() {
+    local config=$1 prompt=$2 image=$work/$2 name url
+    name=$(jq -r .model "$root/models/$(jq -r .model "$config").json")
+    url=http://127.0.0.1:$(jq -r .port "$config")/v1
+    mkdir "$image"
+    "${ASSET_PYTHON:-python3.14}" -I -S "$root/framework/tools/profile.py" "$config" "$image"
+    cp "$worker" "$image/offline.verdict"
+    chmod +x "$image/offline.verdict"
+    printf '%s\n\ntrusted' "$work/slow.so" > "$image/callable.conf"
+    : > "$work/ready"
+    : > "$work/reply"
+    "$root/serve" "$image" "$config" > "$work/ready" 2> "$work/said" &
+    server=$!
+    for _ in $(seq 100); do
+        if grep -q '^ready' "$work/ready" || ! kill -0 "$server" 2> /dev/null; then break; fi
+        sleep 0.1
+    done
+    curl -s "$url/models" > "$work/reply" || wrong "$name does not start"
+    [[ $(jq -r '.data[0].id' "$work/reply") == "$name" ]] || wrong "$name does not say its name"
+    curl -s --data-binary "{\"model\": \"$name\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"max_tokens\": 5}" "$url/chat/completions" > "$work/reply"
+    [[ $(jq -c '[.usage.prompt_tokens, .usage.completion_tokens]' "$work/reply") == "[$prompt,5]" ]] || wrong "$name reads another prompt than its template gives"
+    curl -s --data-binary '{"model": "another", "messages": [{"role": "user", "content": "Hi"}]}' "$url/chat/completions" > "$work/reply"
+    [[ $(jq -r .error.code "$work/reply") == model_not_found ]] || wrong "$name answers for another"
+    kill -INT "$server"
+    wait "$server" || wrong "the server of $name ends with $?"
+    server=
+    echo "ok   the worker serves $name"
+}
+
+serves "$2" 13
+serves "$3" 6
