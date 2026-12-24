@@ -113,11 +113,12 @@ What isn't named keeps its `default`. The first call only checks: it writes the 
 | `worker` | The folder with `offline.verdict`, its axioms and its log, or `null` if nothing was built. |
 | `choices` | All names that count, with their values. |
 | `kept` | Whether it was there already. |
-| `guard` | `clean`, `not played`, or what [the guard](#does-a-reply-stand-still) says. |
+| `guard` | `clean`, `not played`, or what [the guard](#does-a-reply-stand-still) says of replies that were not finished, broke off or stood still. |
+| `remarks` | A list of what else the guard found, such as far more calls than a reply needs. What it also says of the log you started from is left out, with a line that says so. |
 
 It ends with 0 if the candidate stands, with 1 if something of ours failed, and with 3 if the candidate is refused. Then the line is `{"refused": [{"name": ..., "why": ...}]}`. An empty `name` means the choices together. Refused are unknown names, values out of range, names whose `when` doesn't hold, and choices with something under `unshown`. `ALLOW="PLACE=CHOICE ..."` lets such a choice through.
 
-`clean` means that the guard says nothing that it doesn't also say of the log you started from. A reply that was lost or stood still is always told, even if the first log has the same fault. The game is small, so `clean` is a good sign and no more.
+`guard` doesn't look at the log you started from: a standing reply is told even if that log has the same fault. The game is small, so `clean` is a good sign and no more.
 
 `ROOM` is the disk space in MB that building may take. Each engine that is built at the same time needs a home of its own there, and there are at most four. The files must be committed, since the name stands for the commit. `SELECTION` starts from another log, `GUARD=no` leaves the game out.
 
@@ -151,7 +152,7 @@ framework/first/guard/play framework/first/conversing-log
 framework/first/guard/play OUT/srpt_cache_order
 ```
 
-Look only at what is said of the new log and not of the present one. If a reply stood still, prompts were read again and again, or no guess got through any more, leave that part out. A new guesser may stay in the last case: the text of the game may not suit it. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
+Lines that begin with `Stop.` tell of a reply that stood still, broke off or was not finished within the game: leave that part out. Of the lines with `Remark.`, look only at what is said of the new log and not of the present one. If prompts were read again and again, or no guess got through any more, leave the part out as well. A new guesser may stay in the last case: the text of the game may not suit it. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
 
 If it finds nothing, that is a good sign and no more. The game is small.
 

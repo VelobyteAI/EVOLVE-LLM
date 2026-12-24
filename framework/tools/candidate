@@ -85,10 +85,11 @@ jq -r -s '
                 | if $d.terms then ($d.terms[$d.default] | if $v != $d.default and ($d.round // [] | index([$v])) != null then filled("") else "" end) as $inner | $d.terms[$v] | filled($inner)
                   else $v | tostring end end ] | join("");
       "(log", ($all.template[] | select((.when // {}) | to_entries | all(.key as $k | .value as $v | ($chosen | has($k)) and fits($k; $v))) | "  " + (.step | filled(""))), ")"' "$work/choices" "$domains" > "$work/log"
+unplayed='{"guard": "not played", "remarks": []}'
 answer() {
-    jq -c --arg name "$name" --arg worker "$1" --argjson kept "$2" --arg began "$began" --arg now "$EPOCHREALTIME" --arg guard "$3" \
+    jq -c --arg name "$name" --arg worker "$1" --argjson kept "$2" --arg began "$began" --arg now "$EPOCHREALTIME" --argjson guard "$3" \
         '{name: $name, worker: (if $worker == "" then null else $worker end), choices: ., kept: $kept, seconds: ((($now | tonumber) - ($began | tonumber)) * 10 | floor / 10)}
-         + {guard: $guard}' "$work/choices"
+         + $guard' "$work/choices"
 }
 stands() {
     if ask 300 "$root/framework/first/$problem" -l "$work/log" check > "$work/said" 2>&1 < /dev/null; then return; fi
@@ -108,12 +109,13 @@ stands() {
 }
 if [ "$build" = no ]; then
     stands
-    answer "" false "not played"
+    answer "" false "$unplayed"
     exit
 fi
 
 base=$EVOLVE_HOME crates=work/bazel-out/k8-fastbuild/bin
 quietly() { "$@" > "$work/said" 2>&1 < /dev/null || { cat "$work/said" >&2; exit 1; }; }
+quietly_to() { local to=$1; shift; "$@" > "$to" 2> "$work/said" < /dev/null || { cat "$work/said" >&2; exit 1; }; }
 packages_of() { cat "$@" | grep -oE '[a-z0-9_]+\.[A-Za-z_]' | cut -d. -f1 | sort -u | while read -r one; do [ ! -d "$root/library/engine/$one" ] || echo "$one"; done; }
 take_lane() {
     local n
@@ -152,22 +154,20 @@ fill_lane() {
         done < "$work/under"
     ) 9> "$base/lock"
 }
-play() {
-    local said=0
-    "$root/framework/first/guard/play" "$1" > "$work/played" 2> "$work/said" < /dev/null || said=$?
-    [ "$said" -eq 0 ] || echo "was not played: $(tail -n 1 "$work/said")" >> "$work/played"
-    sort -u "$work/played"
-}
+play() { quietly_to "$2" "$root/framework/first/guard/play" "$1"; }
 guarded() {
-    local faults='were not finished|broke off|stood still for a long time|did not end|was not played' today=$out/.guard-$({ echo "$rests_on $problem"; cat "$log"; } | key)
+    local today=$out/.guard-$({ echo "$rests_on $problem"; cat "$log"; } | key)
     if [ ! -f "$today" ]; then
-        play "$log" > "$work/today"
-        cp "$work/today" "$today.$$"
-        mv "$today.$$" "$today"
+        play "$log" "$work/today"
+        mv "$work/today" "$today"
     fi
-    play "$1" > "$work/heard"
-    { grep -E "$faults" "$work/heard" || true; comm -23 "$work/heard" "$today"; } | sort -u | tr '\n' ' ' | sed 's/ $//' > "$work/guard"
-    [ -s "$work/guard" ] || echo clean > "$work/guard"
+    play "$1" "$work/heard"
+    jq -Rn --rawfile today "$today" '
+        [inputs] as $heard | ($today | split("\n")) as $before
+        | def of($kind): map(select(test("^draw [0-9]+: \($kind)\\. ")) | sub(": \($kind)\\. "; ": "));
+          ($heard | of("Stop")) as $stops | ($heard | of("Remark")) as $remarks | ($before | of("Remark")) as $known
+        | {guard: (if $stops == [] then "clean" else $stops | join(" ") end),
+           remarks: ($remarks - $known + (if $remarks - ($remarks - $known) == [] then [] else ["\($remarks - ($remarks - $known) | length) more, which are said of the starting log too"] end))}' "$work/heard" > "$work/guard"
 }
 
 exec 8> "$out/.$name.lock"
@@ -191,4 +191,4 @@ if [ "$guard" != no ] && [ ! -f "$place/guard" ]; then
     EVOLVE_HOME=$lane guarded "$work/log"
     mv "$work/guard" "$place/guard"
 fi
-if [ "$guard" = no ]; then answer "$place" "$kept" "not played"; else answer "$place" "$kept" "$(cat "$place/guard")"; fi
+if [ "$guard" = no ]; then answer "$place" "$kept" "$unplayed"; else answer "$place" "$kept" "$(cat "$place/guard")"; fi
