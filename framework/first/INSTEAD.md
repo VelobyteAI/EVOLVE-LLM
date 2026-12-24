@@ -172,7 +172,7 @@ If it finds nothing, that is a good sign and no more. The game is small.
 framework/first/guard/all
 ```
 
-With two files, the names of the changed files and of the changed packages, it plays only the logs whose engines rest on something that changed. A log that can't be played in this game is named with the reason and is no error.
+With two files, the names of the changed files and of the changed packages, it plays only the logs whose engines rest on something that changed. A log that can't be played in this game is named with the reason and is no error. `try` runs it that way.
 
 **What did my change do?** [`guard/beside`](guard/beside) sets two logs side by side. Both engines hear the same letters and the same answers, and at the first call that isn't equal it says what each one sends:
 
