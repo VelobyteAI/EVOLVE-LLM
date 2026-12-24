@@ -40,6 +40,7 @@ def finish(new, readers):
 
 
 def prompt(kind, size):
+    size = min(size, 7500 if kind == "text" else 6500)
     if kind == "letters":
         return http(" ".join("".join(r.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(r.randint(2, 7))) for _ in range(size * 2 // 5)), 2)
     at, count = r.randrange(len(text) - size), size * 5 // 8
@@ -54,7 +55,7 @@ def prompt(kind, size):
 if what == "one":
     print("kind      tokens   the step that completes the request, ms: median, worst of 7    the longest step after it    from the last byte to the call")
     for kind in ("text", "turns", "letters"):
-        for size in (100, 500, 1000, 2000, 4000, 8000):
+        for size in (100, 500, 1000, 2000, 4000, 7500):
             reads, afters, whole, tokens = [], [], [], []
             for _ in range(7):
                 server.log.write_text("")
@@ -66,23 +67,24 @@ if what == "one":
                 tokens.append(sum(c[2] for c in calls))
                 begun = clock + calls[0][0] - at
                 reads.append(w.of(clock - 0.0005, begun, "read")[0])
-                afters.append(w.of(clock - 0.0005, begun, "clock_gettime")[0])
+                afters.append(w.of(clock - 0.0005, begun, "poll")[0])
                 whole.append(1000 * (calls[0][0] - at))
             m = statistics.median
             print(f"{kind:8} {m(tokens):7.0f}   {m(reads):8.2f} {max(reads):8.2f}   {m(afters):8.2f} {max(afters):8.2f}   {m(whole):8.2f}", flush=True)
 else:
     print(f"draws up to {draw}; six streams run, N clients come at once, each prompt = the shared beginning and a few words; worst of 3 bursts, ms")
-    print("shared  clients   longest step in the back on arrival   the N longest together   longest step on a landing   answered")
+    print("shared  clients   the back, longest round (4 or more steps)   all its rounds in 0.8 s, by N   longest step on a landing   without a burst: longest round   answered")
     guesses = 0
     for shared in (0, 1000, 4000):
         head = " ".join(text[5000 : 5000 + shared * 5 // 8])
         for clients in (16, 64, 256):
-            longest, together, landing, answered = [], [], [], []
+            longest, together, landing, answered, calm = [], [], [], [], []
             for round in range(4):
                 running = streams(server, 6, head)
                 time.sleep(0.4)
                 raws = [http(f"{head} {r.random()} please", 2) for _ in range(clients)]
                 with Watch() as w:
+                    time.sleep(0.3)
                     (at, clock), new, readers = burst(server, raws)
                     time.sleep(0.8)
                 for s in running:
@@ -92,11 +94,12 @@ else:
                 guesses += sum(c[5] for c in server.calls())
                 server.log.write_text("")
                 if round:
-                    inner = w.of(clock, clock + 0.8, "clock_gettime")
+                    inner = w.of(clock, clock + 0.8, "poll")
                     longest.append(inner[0])
-                    together.append(sum(inner[:clients]))
+                    together.append(sum(inner) / clients)
+                    calm.append(w.of(clock - 0.45, clock - 0.25, "poll")[0])
                     landing.append(w.of(clock, clock + 0.8, "recvfrom")[0])
                     answered.append(good)
-            print(f"{shared:6} {clients:8}   {max(longest):12.2f}   {max(together):12.1f}   {max(landing):12.2f}   {min(answered)}", flush=True)
+            print(f"{shared:6} {clients:8}   {max(longest):12.2f}   {max(together):12.3f}   {max(landing):12.2f}   {max(calm):12.2f}   {min(answered)}", flush=True)
 print("guessed tokens sent", guesses if what != "one" else "-")
 print("exit", server.close())
