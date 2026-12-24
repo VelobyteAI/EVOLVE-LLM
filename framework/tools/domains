@@ -35,11 +35,20 @@ reading='
 
 steps "$log" > "$work/steps"
 grep -q '^(bind ' "$work/steps" || { echo "$log is no log" >&2; exit 1; }
+opened=
 for name in $(whole_names < "$work/steps"); do
     meaning "$name" < "$root/library/engine/$name/specs/Lib.antt" > "$work/meaning" 2> /dev/null || continue
     inside "$name" < "$work/steps" > "$work/spelled"
+    cmp -s "$work/spelled" "$work/steps" || opened=yes
     mv "$work/spelled" "$work/steps"
 done
+if [ -n "$opened" ]; then
+    whole=$(sed -nE 's/^\(bind (.*)\)$/(\1)/p' "$work/steps")
+    ask "$clock" "$problem" --budget 1 candidates "$depth" "$whole" > "$work/said" < /dev/null || { echo "EVOLVE did not write the log out" >&2; exit 1; }
+    steps "$work/said" > "$work/spelled"
+    grep -qxF "(bind ${whole:1}" "$work/spelled" || { echo "EVOLVE finds no log for the engine written out" >&2; exit 1; }
+    mv "$work/spelled" "$work/steps"
+fi
 
 grep '^(bind ' "$work/steps" | awk -v library="$root/library/engine" "$terms$reading"'
     function count(t,   part, n, i) { many[whole(t)]++; n = split_up(t, part); for (i = 1; i <= n; i++) count(part[i]) }
@@ -156,14 +165,23 @@ awk -F'\t' -v library="$root/library/engine" "$terms$reading"'
     /^    \((values|fit) / { s = $0; sub(/^ +/, "", s); line[places, ++lines[places]] = term(s) }
     END { finish(); if (odd) print "not understood:" odd > "/dev/stderr" }' "$work/holes" "$work/inputs" "$work/parts" > "$work/found"
 
-awk -F'\t' 'FILENAME == ARGV[1] { pre[FNR] = $4; post[FNR] = $5; next } $1 == "choice" { print $2 "\t" $3 "\t" pre[$7] $6 post[$7] }' "$work/holes" "$work/found" > "$work/new"
-grep -v '^(bind ' "$work/steps" | paste -sd ' ' > "$work/before" || true
-{ printf '(ask standing'; cut -f3 "$work/new" | awk -v before="$(cat "$work/before")" '{ printf " (log %s (bind %s)", before, substr($0, 2) }'; echo ')'; } > "$work/question"
+awk -F'\t' "$terms"'
+    function swap(s, old, new,   i, out) { while (i = index(s, old)) { out = out substr(s, 1, i - 1) new; s = substr(s, i + length(old)) } return out s }
+    FILENAME == ARGV[1] { today[FNR] = $3; pre[FNR] = $4; post[FNR] = $5; next }
+    FILENAME == ARGV[2] { step[++count] = $0; next }
+    $1 == "choice" { was = pre[$7] today[$7] post[$7]; now = pre[$7] $6 post[$7]; logged = "(log"; around = 0; split("", old); split("", new)
+        for (i = 2; i <= length(pre[$7]); i++) { if (substr(was, i, 1) != "(") continue
+            t = term(substr(was, i)); if (i + length(t) > length(pre[$7])) { old[++around] = t; new[around] = term(substr(now, i)) } }
+        for (k = 1; k <= count; k++) { s = step[k]; if (s ~ /^\(bind /) s = "(bind " substr(now, 2)
+            else for (i = 1; i <= around; i++) if (index(s, old[i])) { s = swap(s, old[i], new[i]); break }
+            logged = logged " " s }
+        print $2 "\t" $3 "\t" logged ")" }' "$work/holes" "$work/steps" "$work/found" > "$work/new"
+{ printf '(ask standing'; cut -f3 "$work/new" | sed 's/^/ /' | tr -d '\n'; echo ')'; } > "$work/question"
 timeout -k 5 "$clock" "$root/evolve/evolve" session -p "$problem" < "$work/question" > "$work/said" || { echo "EVOLVE did not say which logs stand" >&2; exit 1; }
-tr -s '\n ' ' ' < "$work/said" | awk "$terms"'{ while (i = index($0, "(bind ")) { t = term(substr($0, i)); print "(" substr(t, 7); $0 = substr($0, i + length(t)) } }' > "$work/standing"
+tr -s '\n ' ' ' < "$work/said" | awk "$terms"'{ while (i = index($0, "(log ")) { t = term(substr($0, i)); print t; $0 = substr($0, i + length(t)) } }' > "$work/standing"
 [ -z "${KEEP:-}" ] || cp "$work"/* "$KEEP"
 
-awk -F'\t' -v log="${log#"$root"/}" '
+awk -F'\t' -v origin="${log#"$root"/}" '
     function text(s) { return "\"" s "\"" }
     function under(s,   m, i, w, out, k, eq) { m = split(s, w, " ")
         for (i = 1; i <= m; i++) { eq = index(w[i], "="); k = substr(w[i], 1, eq - 1); out = out (i > 1 ? ", " : "") text(k) ": [" text(substr(w[i], eq + 1)) round[k] "]" }
@@ -174,7 +192,7 @@ awk -F'\t' -v log="${log#"$root"/}" '
     FILENAME == ARGV[2] { if (!($3 in stands)) { refused[$1, $2] = 1; print $2 " at " $1 " does not stand with its first numbers" > "/dev/stderr" } next }
     $1 == "choice" && !(($2, $3) in refused) { choices[$2] = choices[$2] ", " text($3); terms[$2] = terms[$2] (terms[$2] ? ", " : "") text($3) ": " text($5); if ($4) round[$2] = round[$2] ", " text($3) }
     { all[++n] = $0 }
-    END { printf "{\"log\": %s,\n \"parameters\": {", text(log)
+    END { printf "{\"log\": %s,\n \"parameters\": {", text(origin)
         for (i = 1; i <= n; i++) { split(all[i], f, "\t")
             if (f[1] == "parameter") put(f[2], f[3], under(f[4]))
             if (f[1] == "place") { if (choices[f[2]] == "") continue
