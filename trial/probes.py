@@ -1,53 +1,47 @@
 """Single functions of the worker, timed by uprobes, and the time from a landing to the next call."""
-import random, re, statistics, subprocess, sys, threading, time
-from common import Server, burst, corpus, http, reader, streams
+import random, re, statistics, subprocess, sys, time
+from pathlib import Path
+from common import HERE, Server, burst, corpus, http, reader, streams
 
 state, image, config, what = sys.argv[1:5]
 r, text = random.Random(3), corpus(state)
 WANTED = {"land": r"(running_ahead|cut_guessing)::land$", "arrive": r"(running_ahead|cut_guessing)::take_letter$", "think": r"Thinker.*::think$",
           "no_place": r"running_ahead::no_place$", "suffix": r"(self_suffix|sure_match)::impl-Guesser.*::guess$",
           "second": r"second_chance::impl-Guesser.*::guess$", "even": r"evenly_cut::impl-Guesser.*::guess$", "read": r"Plays-Covered.*::hear$"}
-TRACE = "/sys/kernel/tracing"
-
-
-def root(command, text=None):
-    return subprocess.run(["sudo", "sh", "-c", command], input=text, capture_output=True, text=True, check=True).stdout
+TRACER = str(HERE / "tracer")
 
 
 class Probes:
     def __init__(self, server):
-        file = f"/proc/{server.worker}/exe"
-        self.path = subprocess.run(["sudo", "readlink", file], capture_output=True, text=True).stdout.strip()
-        heads = subprocess.run(["readelf", "-lW", self.path], capture_output=True, text=True).stdout
-        loads = [[int(x, 16) for x in m.groups()] for m in re.finditer(r"LOAD\s+(0x\w+) (0x\w+) 0x\w+ (0x\w+)", heads)]
-        lines, self.names = [], {}
-        for line in subprocess.run(["nm", self.path], capture_output=True, text=True).stdout.splitlines():
-            address, _, symbol = line.split(maxsplit=2) if len(line.split()) > 2 else ("0", "", "")
+        self.worker = server.worker
+        base = next(int(line.split("-")[0], 16) for line in Path(f"/proc/{self.worker}/maps").read_text().splitlines()
+                    if "offline.verdict" in line and line.split()[2] == "00000000")
+        path = subprocess.run(["readlink", f"/proc/{self.worker}/exe"], capture_output=True, text=True).stdout.strip()
+        self.names, self.places = [], []
+        for line in subprocess.run(["nm", path], capture_output=True, text=True).stdout.splitlines():
+            parts = line.split(maxsplit=2)
             for name, form in WANTED.items():
-                if re.search(form, symbol):
-                    at = next(int(address, 16) - v + o for o, v, size in loads if v <= int(address, 16) < v + size)
-                    event = f"{name}_{len(self.names)}"
-                    self.names[event] = name
-                    lines += [f"p:w/{event} {self.path}:{at:#x}", f"r:w/{event}_r {self.path}:{at:#x}"]
-        root(f"mount -t tracefs none {TRACE} 2>/dev/null; echo mono > {TRACE}/trace_clock; echo 65536 > {TRACE}/buffer_size_kb; cat > {TRACE}/uprobe_events", "\n".join(lines) + "\n")
-        print("probes:", *sorted(set(self.names.values())))
+                if len(parts) == 3 and re.search(form, parts[2]):
+                    self.names.append(name)
+                    self.places.append(f"{base + int(parts[0], 16):x}")
+        print("probes:", *sorted(set(self.names)), "threads", len(list(Path(f"/proc/{self.worker}/task").iterdir())))
 
     def start(self):
-        root(f"echo > {TRACE}/trace; echo 1 > {TRACE}/events/w/enable; echo 1 > {TRACE}/tracing_on")
+        self.file = open("/tmp/traced", "w+")
+        self.run = subprocess.Popen(["sudo", TRACER, str(self.worker), *self.places], stdout=self.file, stderr=subprocess.PIPE, text=True)
+        assert "attached" in self.run.stderr.readline()
 
     def stop(self):
-        root(f"echo 0 > {TRACE}/events/w/enable")
-        open_, out = {}, {}
-        for m in re.finditer(r"(\d+\.\d+): (\w+?_\d+)(_r)?: ", root(f"cat {TRACE}/trace")):
-            at, event, back = float(m[1]), m[2], m[3]
-            if not back:
-                open_[event] = at
-            elif event in open_:
-                out.setdefault(self.names[event], []).append((at, 1000 * (at - open_.pop(event))))
+        subprocess.run(["sudo", "pkill", "-INT", "-x", "tracer"], check=True)
+        assert self.run.wait(30) == 0, self.run.stderr.read()
+        out = {}
+        for line in Path("/tmp/traced").read_text().splitlines():
+            name, at, took = line.split()
+            out.setdefault(self.names[int(name)], []).append((float(at), float(took)))
         return out
 
     def close(self):
-        root(f"echo > {TRACE}/uprobe_events")
+        pass
 
 
 def lying(calls, since, until):
