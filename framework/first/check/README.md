@@ -6,7 +6,7 @@ A part can be proved and still make replies stand still, or let long prompts be 
 framework/first/check/part framework/first/conversing-log NAME...
 ```
 
-The first argument is the selection to put it into. The engine without the part is built and played first, as the reference. It needs the same environment as [`framework/first/build`](../build).
+The first argument is the selection to put it into. The engine without the part is built and played first, as the reference. It needs the same environment as [`framework/first/build`](../build). `SERVE_CONFIG` can name another configuration, but only one of a Qwen model: the made-up model finds the questions by the tokens around them.
 
 `NAME` is a package of the library. Its type says where it goes: an order, a rule for giving up stored texts, a guesser, a count or a rule for the next call. An order goes inside `begun_first`, as it would be used. A rule for pieces needs to be told which one it is: `NAME:high:first` or `NAME:high:feed`. The part gets the largest values that its package knows. `NAME:low` takes the smallest.
 

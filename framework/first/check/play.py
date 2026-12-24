@@ -101,7 +101,8 @@ class Game:
 def prepared(image, work, load, sequences, config):
     """A copy of the image with the made-up model behind it."""
     shutil.copytree(image, work / "image")
-    model = {"command": ["python3", str(HERE / "model.py"), str(work / "calls"), load]}
+    # serve.py must not divide a call, because the calls are what is counted
+    model = {"command": ["python3", str(ROOT / "callables/process/serve.py"), str(HERE / "model.py")], "log": str(work / "calls"), "load": load, "draw": 0, "budget": 1 << 20}
     run = {**config, **LIMITS, "capacity": sequences, "callable": {"library": str(ROOT / "build/callables/process.so"), "config": model}}
     if load == "chats":
         # a next turn holds the whole last reply only if the prompt doesn't end with a think block

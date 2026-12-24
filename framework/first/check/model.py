@@ -1,13 +1,10 @@
-"""model.py LOG KIND: a made-up model for callables/process. Its next token follows from the text by a rule, so a load has the same texts in every play."""
+"""A made-up model for callables/process/serve.py. Its next token follows from the text by a rule, so a load has the same texts in every play."""
 import array
 import json
-import os
-import socket
-import sys
 import time
 import zlib
+from pathlib import Path
 
-LATER, NOTES, FAILED = 1 << 31, 0xFFFFFFFF, 0xFFFFFFFF
 TURN, ANSWERS, USER, BREAK, STOP, WORDS = 151644, 77091, 872, 198, 151645, 151643
 SECONDS_A_CALL = 0.003
 
@@ -60,50 +57,22 @@ def chosen(kind, text, count):
     return 1000 + drawn(seed, place) % 3000
 
 
-def main(log, kind):
-    line = socket.socket(fileno=os.dup(0))
+def open(config, limits, budget):
+    kind, log = config["load"], Path(config["log"]).open("w", buffering=1)
 
-    def words(count):
-        data = bytearray()
-        while len(data) < 4 * count:
-            more = line.recv(4 * count - len(data))
-            if not more:
-                raise SystemExit
-            data += more
-        return array.array("I", bytes(data))
+    def forward(mode, moves, rows):
+        begun, answers, entries = time.time(), [], []
+        for _, history, tokens, want, _ in rows:
+            text = history + tokens
+            said = [chosen(kind, text, n) for n in range(len(text) - want + 1, len(text) + 1)]
+            sure = len(text) - max(want, 1) + 1
+            right = next((i for i, token in enumerate(text[sure:]) if token != said[i]), len(text) - sure)
+            starts = openings(text[:sure])
+            answers.append(said)
+            entries.append({"question": asked(text), "turn": len(starts), "keep": len(history), "fed": len(tokens), "guessed": max(want, 1) - 1, "right": right,
+                            "sure": sure, "reply": sure - starts[-1] if starts else 0})
+        log.write(json.dumps([begun, entries]) + "\n")
+        time.sleep(max(0, begun + SECONDS_A_CALL - time.time()))
+        return answers
 
-    def answer(numbers):
-        line.sendall(array.array("I", [0, len(numbers), *numbers]).tobytes())
-
-    *_, size = words(4)
-    for _ in range(size):
-        line.recv(1)
-    answer([1, 0, 1])
-    texts = {}
-    with open(log, "w", buffering=1) as calls:
-        while True:
-            _, size = words(2)
-            due, batch, at, before, answers, entries = time.time() + SECONDS_A_CALL, words(size), 0, dict(texts), [], []
-            while at < len(batch) and batch[at] != NOTES:
-                sequence, source, keep, count, _, want = batch[at:at + 6]
-                history, new = before.get(source, []), batch[at + 6:at + 6 + count].tolist()
-                at += 6 + count
-                text = texts[sequence] = history[:keep] + [chosen(kind, history, t - LATER) if t >= LATER else t for t in new]
-                sure = len(text) - max(want, 1) + 1
-                said = [chosen(kind, text, n) for n in range(len(text) - want + 1, len(text) + 1)]
-                right = next((i for i, token in enumerate(text[sure:]) if token != said[i]), len(text) - sure)
-                starts = openings(text[:sure])
-                answers += said
-                entries.append({"question": asked(text), "turn": len(starts), "keep": keep, "fed": count, "guessed": max(want, 1) - 1, "right": right,
-                                "sure": sure, "reply": sure - starts[-1] if starts else 0})
-            calls.write(json.dumps([time.time(), entries]) + "\n")
-            time.sleep(max(0, due - time.time()))
-            answer(answers)
-
-
-if __name__ == "__main__":
-    try:
-        main(*sys.argv[1:])
-    except (BrokenPipeError, ConnectionResetError):
-        # the worker has ended and wants no more answers
-        pass
+    return forward, 1
