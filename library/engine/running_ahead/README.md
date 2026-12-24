@@ -86,9 +86,12 @@ The number `reach` says how many tokens a new question may take over from a sequ
 
 `running_ahead` is one case of `ahead_by ground thinker`. The back keeps the calls, lands what comes and tells the clients. The thinker is asked before each call who goes, where, with which guess and how far a prompt is read. `by_parts` is the thinker made of the seven parts above, and `running_ahead` is `ahead_by` with it.
 
-`ahead_by_does` holds for ANY `Thinker`: every client gets its reply to the end, whatever the thinker wants. So a new way to choose needs no proof about calls, only a program that does what its meaning says. What the back takes from a thinker and what it doesn't:
+`ahead_by_does` holds for ANY `Thinker`: every client gets its reply to the end, whatever the thinker wants. It doesn't say that the reply comes without long waits. A thinker can still hold a reply back for many calls, so play a new one in [the guard](../guard_play) as well. So a new way to choose needs no proof about calls, only a program that does what its meaning says. What the back takes from a thinker and what it doesn't:
 
 * The first question always goes, and the order of the others stays the back's own.
+* A question goes into its own sequence if that one is free. Otherwise it goes into a free one that belongs to nobody: the one the thinker names, or else the first. If there's none, it waits for the next call. So no thinker can take a sequence from somebody (`nobody_loses_its_sequence`).
+* The first question is the one exception, and only if no call is out and every free sequence belongs to somebody (`first_takes_only_when_all_owned`). Then it takes one, because everybody gets an answer. While a call is out, it waits for that one instead. A thinker that never lets more questions begin than there are sequences doesn't get into this.
+* A question that a failure hit waits until its own sequence is free again. A prompt that's being read in pieces may go on while its last piece is out. The thinker's advice doesn't say which of its sequences are at rest, so a free one is set aside for the prompt in case it can't stay in its own. If there's none to set aside, it waits a call.
 * A reply that goes ahead stays in its sequence, and so does a prompt whose reading has begun. A thinker's wish for another one isn't heard.
 * A reply that would go ahead sits this call out if the thinker has a guess for it.
 * Guesses are cut to the vocabulary, to the number the thinker allows and to what's left of the reply.
