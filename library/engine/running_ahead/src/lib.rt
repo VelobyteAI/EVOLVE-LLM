@@ -1004,6 +1004,23 @@ fn berth_of(id: u64, stocks: &[Stock]) -> Option<usize>
 }
 
 #[total]
+fn has_berth(stocks: &[Stock], id: u64) -> bool
+    ensures { result ≡ specs.has_berth stocks.now id }
+{
+    match berth_of(id, stocks) {
+        None => false,
+        Some(_) => true,
+    }
+}
+
+#[total]
+fn in_pass(mine: bool, stocks: &[Stock], id: u64) -> bool
+    ensures { result ≡ specs.in_pass mine stocks.now id }
+{
+    if mine { has_berth(stocks, id) } else { !has_berth(stocks, id) }
+}
+
+#[total]
 fn if_free(used: &[bool], place: usize) -> Option<usize>
     ensures { result ≡ specs.if_free used.now place }
 {
@@ -1362,15 +1379,17 @@ fn place_for(owner: u64, used: &[bool], stocks: &[Stock], rows: &[Vec<usize>], w
 }
 
 #[total]
-fn taken_up(used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<bool>
-    ensures { result ≡ specs.taken_up used stocks.now rows.now waiting.now }
+fn taken_up(mine: bool, used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<bool>
+    ensures { result ≡ specs.taken_up mine used stocks.now rows.now waiting.now }
 {
     let mut used = used;
     let mut rest = waiting;
     let mut left = rows;
     while !rest.is_empty() {
-        let seat = claim_for(&used, stocks, left, rest[0].owner);
-        take_seat(&mut used, seat);
+        if in_pass(mine, stocks, rest[0].owner) {
+            let seat = claim_for(&used, stocks, left, rest[0].owner);
+            take_seat(&mut used, seat);
+        }
         rest = &rest[1..];
         left = later(left);
     }
@@ -1378,20 +1397,30 @@ fn taken_up(used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], waiting: &[Q
 }
 
 #[total]
-fn taken_beside(owner: u64, used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<bool>
-    ensures { result ≡ specs.taken_beside owner used stocks.now rows.now waiting.now }
+fn taken_beside(owner: u64, mine: bool, used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<bool>
+    ensures { result ≡ specs.taken_beside owner mine used stocks.now rows.now waiting.now }
 {
     let mut used = used;
     let mut rest = waiting;
     let mut left = rows;
     while !rest.is_empty() {
-        if rest[0].owner == owner { return taken_up(used, stocks, later(left), &rest[1..]); }
-        let seat = claim_for(&used, stocks, left, rest[0].owner);
-        take_seat(&mut used, seat);
+        if rest[0].owner == owner { return taken_up(mine, used, stocks, later(left), &rest[1..]); }
+        if in_pass(mine, stocks, rest[0].owner) {
+            let seat = claim_for(&used, stocks, left, rest[0].owner);
+            take_seat(&mut used, seat);
+        }
         rest = &rest[1..];
         left = later(left);
     }
     used
+}
+
+#[total]
+fn taken_by_all(owner: u64, used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<bool>
+    ensures { result ≡ specs.taken_by_all owner used stocks.now rows.now waiting.now }
+{
+    let back = taken_beside(owner, true, used, stocks, rows, waiting);
+    taken_beside(owner, false, back, stocks, rows, waiting)
 }
 
 #[total]
@@ -1399,7 +1428,7 @@ fn full_for(owner: u64, used: Vec<bool>, stocks: &[Stock], rows: &[Vec<usize>], 
     ensures { result ≡ specs.full_for owner used stocks.now rows.now waiting.now }
 {
     if place_for(owner, &used, stocks, rows, waiting) { return false; }
-    all_used(&closed(stocks, &taken_beside(owner, used, stocks, rows, waiting)))
+    all_used(&closed(stocks, &taken_by_all(owner, used, stocks, rows, waiting)))
 }
 
 #[total]
@@ -1460,7 +1489,8 @@ fn all_guess(small: u32, caps: &[usize], says: &[Vec<u32>], asked: &[Question], 
     let mut left = bare;
     while !rest.is_empty() {
         if left.is_empty() { return true; }
-        if rides_on(&left[0]) && guess_for(small, caps, says, &rest[0]).is_empty() { return false; }
+        if !rides_on(&left[0]) { return true; }
+        if guess_for(small, caps, says, &rest[0]).is_empty() { return false; }
         caps = later(caps);
         says = later(says);
         rest = &rest[1..];
@@ -1759,6 +1789,31 @@ fn walk(seats: usize, most: usize, used: Vec<bool>, rows: &[Vec<usize>], told: &
 }
 
 #[total]
+fn had_turn(loads: &[Load], id: u64) -> bool
+    ensures { result ≡ specs.had_turn loads.now id }
+{
+    let mut rest = loads;
+    while !rest.is_empty() {
+        if rest[0].ride.question.owner == id { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn behind_others(loads: &[Load], waiting: Vec<Question>) -> Vec<Question>
+    ensures { result ≡ specs.behind_others loads.now waiting }
+{
+    let mut out = Vec::new();
+    let mut had = Vec::new();
+    for q in waiting {
+        if had_turn(loads, q.owner) { had.push(q); } else { out.push(q); }
+    }
+    out.append(&mut had);
+    out
+}
+
+#[total]
 fn all_bare(loads: &[Load]) -> bool
     ensures { result ≡ specs.all_bare (specs.probes_in loads.now) }
 {
@@ -1932,6 +1987,51 @@ fn seat_ready(second: bool, seats: &[Seat], away: &[Ride], ahead: &[Choice], own
 }
 
 #[total]
+fn is_turn(turns: &[u64], id: u64) -> bool
+    ensures { result ≡ specs.is_turn turns.now id }
+{
+    if turns.is_empty() { return false; }
+    id == turns[0]
+}
+
+#[total]
+fn goes_first(turns: &[u64], choice: &Choice) -> bool
+    ensures { result ≡ specs.goes_first turns.now choice.now }
+{
+    match choice {
+        Choice::Fresh(_, _, _, _, _) => false,
+        Choice::Ahead(r) => is_turn(turns, r.question.owner),
+    }
+}
+
+#[total]
+fn comes_back(stocks: &[Stock], choice: &Choice) -> bool
+    ensures { result ≡ specs.comes_back stocks.now choice.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => has_berth(stocks, q.owner),
+        Choice::Ahead(_) => false,
+    }
+}
+
+#[total]
+fn lined(turns: &[u64], stocks: &[Stock], choices: Vec<Choice>) -> Vec<Choice>
+    ensures { result ≡ specs.lined turns.now stocks.now choices }
+{
+    let mut first = Vec::new();
+    let mut back = Vec::new();
+    let mut behind = Vec::new();
+    for choice in choices {
+        if goes_first(turns, &choice) { first.push(choice); }
+        else if comes_back(stocks, &choice) { back.push(choice); }
+        else { behind.push(choice); }
+    }
+    back.append(&mut behind);
+    first.append(&mut back);
+    first
+}
+
+#[total]
 fn choices_for(later: bool, second: bool, h: &mut Flights) -> Vec<Choice>
     requires { specs.Steady h.old }
     ensures { result ≡ specs.choices later second h.old }
@@ -1947,10 +2047,10 @@ fn choices_for(later: bool, second: bool, h: &mut Flights) -> Vec<Choice>
         waiting = others;
         if let Some(q) = first { out.push(Choice::Fresh(q, Vec::new(), 0, None, None)); }
     }
-    out.append(&mut on);
     for q in waiting {
-        out.push(Choice::Fresh(q, Vec::new(), 0, None, None));
+        on.push(Choice::Fresh(q, Vec::new(), 0, None, None));
     }
+    out.append(&mut lined(&h.turns, &stocks(&h.seats, &h.owners), on));
     out
 }
 
@@ -2060,12 +2160,47 @@ fn put_flight(h: &mut Flights, second: bool, rides: Vec<Ride>)
 }
 
 #[total]
-fn lead_waiting(on: &[Choice], turns: &[u64], waiting: &[Question]) -> Option<u64>
-    ensures { result ≡ specs.lead_waiting on.now turns.now waiting.now }
+fn rides_first(turns: &[u64], on: &[Choice]) -> bool
+    ensures { result ≡ specs.rides_first turns.now on.now }
 {
-    if !turns.is_empty() && holds(turns[0], waiting) { return Some(turns[0]); }
+    let mut rest = on;
+    while !rest.is_empty() {
+        if goes_first(turns, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn first_berthed(stocks: &[Stock], waiting: &[Question]) -> Option<u64>
+    ensures { result ≡ specs.first_berthed stocks.now waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if has_berth(stocks, rest[0].owner) { return Some(rest[0].owner); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn lead_from(on: &[Choice], waiting: &[Question]) -> Option<u64>
+    ensures { result ≡ specs.lead_from on.now waiting.now }
+{
     if !on.is_empty() || waiting.is_empty() { return None; }
     Some(waiting[0].owner)
+}
+
+#[total]
+fn lead_waiting(stocks: &[Stock], on: &[Choice], turns: &[u64], waiting: &[Question]) -> Option<u64>
+    ensures { result ≡ specs.lead_waiting stocks.now on.now turns.now waiting.now }
+{
+    if !turns.is_empty() && holds(turns[0], waiting) { return Some(turns[0]); }
+    if rides_first(turns, on) { return None; }
+    match first_berthed(stocks, waiting) {
+        Some(owner) => Some(owner),
+        None => lead_from(on, waiting),
+    }
 }
 
 #[total]
@@ -2073,7 +2208,7 @@ fn stuck(later: bool, second: bool, h: &Flights, on: &[Choice]) -> bool
     requires { specs.Steady h.now × (on.now ≡ specs.going_on later second h.now) }
     ensures { result ≡ specs.stuck later second h.now }
 {
-    let Some(owner) = lead_waiting(on, &h.turns, &h.waiting) else { return false; };
+    let Some(owner) = lead_waiting(&stocks(&h.seats, &h.owners), on, &h.turns, &h.waiting) else { return false; };
     if home_for(!second, &h.seats, flight_of(h, !second), &slots_ahead(on), owner).is_some() { return false; }
     no_place(owner, &h.seats, &h.owners, &h.waiting)
 }
@@ -2195,7 +2330,7 @@ where
     if choices.is_empty() { return Vec::new(); }
     let Thought { goes, rows, told, led, led_for } = considered(limits.vocabulary, h, mind, second, choices);
     let (loads, left) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, goes);
-    h.waiting = left;
+    h.waiting = behind_others(&loads, left);
     h.led = led;
     h.led_for = led_for;
     let mut acts = Vec::new();
@@ -2629,8 +2764,9 @@ fn landed(h: &mut Flights, second: bool, rides: Vec<Ride>, heard: &[Heard]) -> V
     clip_all(&rides, &kept, &mut h.seats);
     let mut away = take_flight(h, !second);
     let mut acts = Vec::new();
-    let mut waiting = conclude(second, rides, &kept, &away, &mut acts);
-    waiting.append(&mut h.waiting);
+    let mut landing = conclude(second, rides, &kept, &away, &mut acts);
+    let mut waiting = std::mem::take(&mut h.waiting);
+    waiting.append(&mut landing);
     h.waiting = waiting;
     rides_after(second, heard, &mut away);
     put_flight(h, !second, away);

@@ -46,6 +46,19 @@ These theorems guard this, for any adviser, any guesser and any rules:
 
 If another call is out, whoever stands first has a place of its own, or a start waits. Sometimes every reply that could go ahead has a guess and would wait for its check. If nobody else has a place then, the first of them does without its guess once and goes ahead by one token.
 
+## Who goes when a call is full
+
+A call can only take so many words, so with long prompts not every reply that is being written fits into it. Then the order decides who is left out:
+
+1. The oldest question.
+2. Whoever owns a sequence and waits, the longest waiting first. So whoever was left out of the last call comes before those who have just landed.
+3. The replies that go ahead. They are in the call that is out, so leaving them out costs them less.
+4. New questions.
+
+Whoever had a turn stands behind everybody who was left out, also a question that is read in pieces and got only the next piece. The likely price: a long question may get its first token somewhat later when the calls are full.
+
+Nobody has to remember who was left out: the order of the waiting questions tells it. The rules for pieces work through the same order, but what a rule makes of it is its own matter. [`shared_budget`](../shared_budget), for example, serves whoever lacks a single token first.
+
 ## One group or two
 
 A question that guesses waits for the call that is out. The others don't. So the questions can fall into two groups whose calls take turns, each of them half empty, and that may take longer than one full call.
