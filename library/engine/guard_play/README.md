@@ -13,7 +13,7 @@ The input is a number in decimal digits. It draws the questions. The same number
 
 ## The game
 
-The program holds everything itself: the clients, the callable and the model, whose next token follows from the last two by a rule. There's no card, no network, no tokenizer and no clock on the wall.
+The program holds everything itself: the clients, the callable and the model, whose next token follows from the text before it by a rule. There's no card, no network, no tokenizer and no clock on the wall.
 
 * **Time is counted in rounds.** In each round the back gets the oldest answer that is due, then the questions that arrive.
 * **The callable computes one call after the other.** A call takes one round, and one more for every 256 tokens it reads. Otherwise cutting a long prompt into pieces would only look dearer. The answer is there one round later, so a back can send the next call while one is out.
@@ -49,6 +49,15 @@ More questions than sequences, all with the same opening, as chats share a syste
 * **What is counted:** how long a writing reply sits out, as in the first load. When its own entry fails, its count starts anew, so a long wait after that shows as well. Such a reply may break off. One that breaks off without a failure of its own is an error.
 * **The bound:** 20 calls in a row again, but here it is the price of one failure. A failed call can hit at most 15 others. If each of them has its text read again in a call of its own, that is 15 calls. One more was out when the failure arrived, and a reply may wait two for its own guess. The failures are so far apart that two of them don't add up.
 * **What is said besides:** whether the replies that a failure hit were saved: all, some or none. That is no flag. An engine may ask again or pass the failure on. In `running_ahead` it depends on when the failure comes. A reply hit while it goes ahead isn't asked again, because its entry named a token still to come. One hit at the beginning of a stretch, at its start or after a guess, is.
+
+### Long prompts beside short ones
+
+More questions than sequences. Every third client sends long prompts, the others short ones. Each asks a new question as soon as its reply has ended. The replies end before their budget is used up, as most replies do.
+
+* **The fault:** a long prompt goes in pieces, and between two pieces its sequence is free. With some orders, even inside `begun_first`, another question then takes it, and the prompt starts over. No reply stands still, so the other loads don't show it. The engine only computes the same prompts again and again.
+* **What is counted:** the tokens that a question has computed again although they had been stored for it. A guess that was wrong doesn't count, and neither does a text that another question had stored.
+* **The bound:** at most 5 for every 100 prompt tokens. A question computes again only if it has begun and then loses its sequence. In a sound engine that is a rare exception, and 5 of 100 allows for some three of the long prompts to be read twice. An engine that takes sequences from half-read prompts does it to most of them.
+* **A long wait for the first token is no fault here.** With more questions than sequences, an order that prefers short ones lets long ones wait. The program doesn't speak of it.
 
 ## The output
 
