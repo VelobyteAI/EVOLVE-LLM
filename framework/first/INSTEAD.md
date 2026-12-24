@@ -60,6 +60,41 @@ It puts each kind of pass that the library has into each place, leaves each pass
 
 `PROBLEM`, `DEPTH` and `CLOCK` mean the same as for `instead`.
 
+## All that can be varied, for a program
+
+`instead` answers a person, one part at a time. A program that searches wants everything at once:
+
+```bash
+framework/tools/domains framework/first/conversing-log > domains.json
+```
+
+It takes under a minute and prints JSON. Under `parameters` stand each place of the log with the parts that fit there, and each number with its bounds:
+
+```
+"ranking.order": {"kind": "str", "choices": ["shortest_prefill", "begun_first", ...], "default": "shortest_prefill", ...}
+"second_chance.gain": {"kind": "int", "min": 0, "max": 65535, "default": 100, "values": [0, 50, 100, ...], "when": ...}
+"ranking.order=quad_age_order.cw": {"kind": "int", ...}
+```
+
+**Names** are the part and its own parameter, as its package writes it. What comes only with a choice has the place and the choice in front. If a part stands twice in the log, its place stands in front, with a slash. In a row of passes a place has the name of the pass that stands there: `passes.and_then[lead_piece]`.
+
+| Key | Meaning |
+| --- | --- |
+| `default` | What the log has now. |
+| `min`, `max` | Every number between them is proved to fit, with the rest of the log as it is. Without them there are `choices`: only those numbers have a statement. |
+| `values` | Numbers that the library lists. Begin with them. |
+| `when` | The name counts only if one of these choices is taken at that place, and if that place counts itself. |
+| `round` | These choices go around the part that stands there, which stays inside with its numbers. The others take its place. |
+| `terms` | How each choice is written in a log, with the names of its numbers, and `here` for the part that stays inside. A part that comes along inside a new one is the first that fits. |
+
+Under `ties` stand numbers that are proved only together, with the rows that are.
+
+Each choice was tried in the log with the first numbers for it. Whether two changes fit together isn't said, so ask EVOLVE about the whole log before you build it. The number of places and choices grows with the library, so read the answer again after a change.
+
+Whole engines aren't offered as choices. Start from the log of another one instead. The answer doesn't say either which parts are not shown to keep clients apart: `instead` does.
+
+The problem is found from the log: its name before `-log`, or the file `problem` beside it. `PROBLEM` says another one.
+
 ## What the answer means
 
 **A log means that the engine fits**: EVOLVE accepts it for this problem. It isn't built yet, and its worker isn't proved. That happens in the next step.
