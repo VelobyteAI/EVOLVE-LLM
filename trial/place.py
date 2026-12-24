@@ -47,7 +47,11 @@ def part(name, which):
 if __name__ == "__main__":
     base, name, which, *say = sys.argv[1:]; text = Path(base).read_text()
     if name == "today": print(text, end=""); sys.exit()
-    term, kind, wraps = part(name, which)
+    given = Path(__file__).resolve().parent / "terms" / name
+    if given.exists():
+        # a term written by hand, after the name of its place
+        place, term = given.read_text().strip().split(" ", 1); kind, wraps = next(k for k, v in PLACES.items() if v[0] == place), []
+    else: term, kind, wraps = part(name, which)
     if kind == "(scoring.Score feeding.Portion)":
         if not say: sys.exit(f"{name} is a rule for pieces: say first or feed")
         kind = say[0]

@@ -11,7 +11,9 @@ def play(where, load):
         return json.loads(Path(f.name).read_text()) if not done.returncode else None
 def size(a, b, more, less):
     if a == b: return "the same"
+    if not b: return "none at all"
     r = (b + 1e-9) / (a + 1e-9); d = max(r, 1 / r)
+    if r < .5: return "less than " + ("a tenth" if r < .1 else "a quarter" if r < .25 else "half") + " of before"
     return "about the same" if d < 1.05 else ("somewhat " if d < 1.25 else "much ") + (more if r > 1 else less)
 def calls(a, b): return "the same" if abs(a - b) <= 1 else ("longer" if b > a else "shorter") + (", but still short" if b <= 20 else "")
 mid = lambda runs, f: statistics.median(f(r) for r in runs)

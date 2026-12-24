@@ -38,6 +38,11 @@ def nxt(whole, n):
         u = h(q, "kind") % 100; last = 20 + h(q, "end") % 180 if u < 70 else 300 + h(q, "end") % 600 if u < 97 or os.environ["LENGTHS"] == "all end" else 1 << 30
         if k >= last: return 151645
     elif ENDS and k >= END + h(q, "end") % SPAN: return 151645
+    if kind == "guessers" and os.environ.get("TEXT") == "phrases":
+        # six phrases in no order; two and two begin alike and then differ, so a match can go on in two ways
+        i = 0; at = k
+        while at >= 8 + h(q, "p", h(q, i) % 6) % 7: at -= 8 + h(q, "p", h(q, i) % 6) % 7; i += 1
+        p = h(q, i) % 6; return 1000 + (h(q, "head", p // 2, at) if at < 3 else h(q, "tail", p, at)) % 3000
     if kind == "guessers": return 1000 + h(q, k % 9) % 3000
     if kind in ("writers", "chats"):
         name = asked(whole) or "0 0"; who = int(name.split()[0] or 0)

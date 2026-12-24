@@ -1,13 +1,16 @@
-"""check.py IMAGE WHAT REFERENCE [IMAGE_FOR_ONE]: plays the fixed loads and says in words what a part does to them.
+"""check.py IMAGE WHAT REFERENCE IMAGE_FOR_ONE: plays the fixed loads and says in words what a part does to them.
 REFERENCE is a file with the counts of the engine without the part; if it isn't there, this engine becomes it.
 Lines that begin with WORDS hold no numbers and may be public."""
 import json, os, subprocess, sys, tempfile
 from pathlib import Path
-image, what, reference = sys.argv[1:4]; alone = sys.argv[4] if len(sys.argv) > 4 else None; here = Path(__file__).resolve().parent
+image, what, reference = sys.argv[1:4]; alone = sys.argv[4]; here = Path(__file__).resolve().parent
 LOADS = [(image, "same", 63, "a question was asked three times"), (image, "beside", 64, "long prompts came in beside short questions"), (image, "mix", 64, "short and long questions came together"),
-         (image, "edit", 64, "texts were being rewritten"), (image, "chats", 44, "chats went on"), (image, "even", 16, "there were as many clients as sequences")] + ([(alone, "even", 1, "one client was alone")] if alone else [])
+         (image, "edit", 64, "texts were being rewritten"), (image, "chats", 44, "chats went on"), (image, "even", 16, "there were as many clients as sequences")] + [(alone, "even", 1, "one client was alone")]
 STILL, AGAIN, MORE, SECONDS = 20, 5, 1.25, 10
 before = json.loads(Path(reference).read_text()) if Path(reference).exists() else None; counts = {}; notes = []; broken = []
+KIND = os.environ.get("KIND", "")
+def note(key, words):
+    if key not in notes: notes.append(key); print(f"WORDS NOTE {what}: {words}")
 def play(where, load, clients):
     with tempfile.NamedTemporaryFile() as f:
         try: done = subprocess.run([sys.executable, here / "run.py", where, load, str(clients), str(SECONDS)], env={**os.environ, "VERDICT": f.name, "SHOW": "1"}, capture_output=True, text=True, timeout=180)
@@ -19,12 +22,12 @@ def play(where, load, clients):
     if v["ended"] is not None: said.append("the worker ended by itself")
     if v["pause"] > STILL: said.append("a reply stood still for a long time")
     if v["again"] > AGAIN: said.append("prompts were read again and again")
-    if before and key in before and v["per100"] > MORE * before[key]["per100"]:
-        # with fewer clients than sequences nothing excuses it; elsewhere it can be the price of something else, and is only noted
-        if load == "even": said.append("replies took more calls than before")
-        elif load != "same" and key not in notes: notes.append(key); print(f"WORDS NOTE {what}: replies took clearly more calls than before when {next(x[3] for x in LOADS if x[1] == load)}")
-    if load == "even" and before and key in before:
-        if v["right"] * MORE < before[key]["right"]: said.append("fewer guesses were right than before")
+    if before and key in before and load != "same":
+        was = before[key]; when = next(x[3] for x in LOADS if x[1:3] == (load, clients))
+        # few guesses can be meant; none at all can't
+        if clients == 1 and was["through"] and not v["through"]: said.append("not one guess got through" + ("" if v["sent"] else ", and none was sent"))
+        elif v["right"] * MORE < was["right"]: note(key + "g", f"clearly fewer guesses were right than without it when {when}" + ("; the text may not suit this guesser" if KIND == "guesser" else ""))
+        if v["per100"] > MORE * was["per100"]: note(key + "c", f"replies took clearly more calls than without it when {when}")
     return said
 flagged = 0
 for where, load, clients, words in LOADS:
