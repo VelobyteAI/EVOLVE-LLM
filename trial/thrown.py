@@ -57,13 +57,37 @@ def opened():
     return Server(state, image, config, base=base, ready=mounted)
 
 
-def thrown(server):
-    done = subprocess.run(["sudo", str(HERE / "pageout"), str(server.worker), "offline.verdict"], capture_output=True, text=True)
+FRONT = {"playing", "hosting", "chat", "response", "strings", "reply", "channels", "tokens", "talk"}
+BACK = {"running_ahead", "cut_guessing", "connect", "calling", "heap", "joint", "packing", "share_table", "guessing", "coalesced"}
+
+
+def places(server, part):
+    line = next(l for l in Path(f"/proc/{server.worker}/maps").read_text().splitlines() if "offline.verdict" in l and l.split()[2] == "00000000")
+    start = int(line.split("-")[0], 16)
+    file = Path(image) / "offline.verdict"
+    symbols = [l.split(maxsplit=2) for l in subprocess.run(["nm", "-n", str(file)], capture_output=True, text=True).stdout.splitlines()]
+    symbols = [(int(w[0], 16), w[2]) for w in symbols if len(w) == 3 and w[1] == "T"]
+    first = min(at for at, name in symbols if "::" in name)
+    pages = {}
+    for (at, name), (to, _) in zip(symbols, symbols[1:]):
+        if at >= first and to - at < 1 << 20:
+            for page in range(at >> 12, ((to - 1) >> 12) + 1):
+                pages.setdefault(page, set()).add(name.split("::")[0])
+    chosen = [p for p, who in pages.items() if (who & FRONT and not who & BACK if part == "later" else who & BACK and not who & FRONT)]
+    return [f"@{start + (p << 12):x}" for p in chosen]
+
+
+def thrown(server, part="all"):
+    if part == "none":
+        return 0
+    what = ["offline.verdict"] if part == "all" else server.parts[part]
+    done = subprocess.run(["sudo", str(HERE / "pageout"), str(server.worker), *what], capture_output=True, text=True)
     if done.stderr:
         print(done.stderr[:300])
+    return int(done.stdout or 0) // 4096
 
 
-def play(server, ahead, delay, before):
+def play(server, ahead, delay, before, part):
     kept = set_ahead(ahead)
     server.log.write_text("")
     heard, open_, samples, going = [], [], [], [True]
@@ -87,7 +111,7 @@ def play(server, ahead, delay, before):
     threading.Thread(target=sample, daemon=True).start()
     time.sleep(0.02)
     a = time.monotonic()
-    thrown(server)
+    pages = thrown(server, part)
     time.sleep(1.5 + delay * 0.075)
     going[0] = False
     end = time.monotonic()
@@ -105,20 +129,20 @@ def play(server, ahead, delay, before):
     time.sleep(0.4)
     ends = got[-1] > end - 0.1
     return (1000 * size, 1000 * (first - x), 1000 * (y - first), known(first) - known(a), known(y) - known(first), known(end) - known(y), len(sent), len(reads), sum(reads),
-            1000 * (last - a), int(ends)), kept
+            1000 * (last - a), int(ends), pages), kept
 
 
 NAMES = ("no tokens at any client, ms", "of it before the call, ms", "of it after the call, ms", "major faults before the call", "major faults after the call", "major faults later",
-         "calls sent in it", "reads of the slow place", "kB read", "last fault, ms", "smooth again at the end")
+         "calls sent in it", "reads of the slow place", "kB read", "last fault, ms", "smooth again at the end", "pages named")
 print("kernel", os.uname().release)
-for before in (0, 4):
-    for ahead, delay in ((128, 20), (8192, 20), (128, 80)):
-        rows = []
-        for _ in range(6):
-            server = opened()
-            row, kept = play(server, ahead, delay, before)
-            rows.append(row)
-            server.close()
-        print(f"-- thrown out {'for the first time' if not before else f'{before} times before'}; reading ahead {kept} kB, each read {delay} ms late; 6 fresh workers")
-        for name, column in zip(NAMES, zip(*rows)):
-            print(f"   {name:30} median {statistics.median(column):7.1f}   each {' '.join(f'{v:.0f}' for v in column)}", flush=True)
+for part in ("none", "earlier", "later", "all"):
+    rows = []
+    for _ in range(12 if part == "later" else 6):
+        server = opened()
+        server.parts = {p: places(server, p) for p in ("earlier", "later")}
+        row, kept = play(server, 128, 20, 0, part)
+        rows.append(row)
+        server.close()
+    print(f"-- thrown out: {part}; reading ahead {kept} kB, each read 20 ms late; {len(rows)} fresh workers")
+    for name, column in zip(NAMES, zip(*rows)):
+        print(f"   {name:30} median {statistics.median(column):7.1f}   each {' '.join(f'{v:.0f}' for v in column)}", flush=True)

@@ -22,6 +22,13 @@ int main(int argc, char **argv) {
         long did = syscall(SYS_process_madvise, fd, &part, 1, 21, 0);
         if (did < 0) perror(line); else total += did;
     }
+    for (int i = 2; i < argc; ++i) {
+        unsigned long at;
+        if (sscanf(argv[i], "@%lx", &at) != 1) continue;
+        struct iovec part = {(void *)at, 4096};
+        long did = syscall(SYS_process_madvise, fd, &part, 1, 21, 0);
+        if (did < 0) perror(argv[i]); else total += did;
+    }
     printf("%ld\n", total);
     return 0;
 }
