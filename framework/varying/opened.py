@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -274,6 +275,7 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
 """
 
     def write_to(self, out):
+        shutil.copytree(FIRST / "opened/admits", out / "admits", dirs_exist_ok=True)
         for name, text in {
             "problem": write(self.problem()) + "\n",
             "log": write(("log", *self.opened.steps)) + "\n",
