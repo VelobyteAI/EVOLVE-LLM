@@ -99,7 +99,7 @@ hf download Qwen/Qwen3-1.7B
 
 `derive` reads the model's own files and writes `models/qwen3-1.7b.json`, the name that `model` in the configuration then takes. Where a template offers the choice, say `think` or `answer`: whether the model thinks before it replies. Leave the word out, and it shows you both.
 
-It compares the profile with the model's own template and tokenizer on 5,000 random conversations and writes one only if all tokens are the same. **That is no proof.** A rule of the template that none of the conversations touched goes unseen. The last line, and `derived` in the profile, name the orders of messages that the server will refuse. For Qwen2.5 that is every conversation with a system message.
+It compares the profile with the model's own template and tokenizer on 5,000 random conversations and writes one only if all tokens are the same. **That is no proof.** A rule of the template that none of the conversations touched goes unseen. The last line, and `derived` in the profile, name the orders of messages that the server will refuse. For Qwen3.6 those are the ones with a system message anywhere but at the start.
 
 Many models are refused, mostly because their tokenizer splits text in a way that our packages don't know, such as those of Llama, Gemma, gpt-oss and DeepSeek-R1. Then it says why and writes nothing.
 
