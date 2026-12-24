@@ -36,7 +36,7 @@ reading='
 steps "$log" > "$work/steps"
 grep -q '^(bind ' "$work/steps" || { echo "$log is no log" >&2; exit 1; }
 opened=
-for name in $(whole_names < "$work/steps"); do
+for name in $(grep -E '^\((name|bind) ' "$work/steps" | whole_names); do
     meaning "$name" < "$root/library/engine/$name/specs/Lib.antt" > "$work/meaning" 2> /dev/null || continue
     inside "$name" < "$work/steps" > "$work/spelled"
     cmp -s "$work/spelled" "$work/steps" || opened=yes
@@ -50,11 +50,11 @@ if [ -n "$opened" ]; then
     mv "$work/spelled" "$work/steps"
 fi
 
-grep '^(bind ' "$work/steps" | awk -v library="$root/library/engine" "$terms$reading"'
+awk -v library="$root/library/engine" "$terms$reading"'
     function count(t,   part, n, i) { many[whole(t)]++; n = split_up(t, part); for (i = 1; i <= n; i++) count(part[i]) }
     function label(t,   part) { split_up(t, part); return kind(t) (pieces[kind(t)] > 1 && whole(part[1]) ? "(" kind(part[1]) ")" : "") }
     function row(t, k,   part, n, i) { if (whole(t) != k) { pieces[kind(t)]++; return } n = split_up(t, part); for (i = 1; i <= n; i++) row(part[i], k) }
-    function say(what, name, today, pre, post, when) { print what "\t" name "\t" today "\t" pre "\t" post "\t" when }
+    function say(what, name, today, pre, post, when) { print what "\t" name "\t" today "\t" pre "\t" post "\t" when "\t" one[which] }
     function walk(t, pre, post, when, place, inrow,   part, n, k, i, name, before, behind, own_when) {
         k = whole(t); n = split_up(t, part); if (!k || !n || learn(k) != n) return
         if (joins(k) && !inrow) { split("", pieces); row(t, k) }
@@ -66,15 +66,30 @@ grep '^(bind ' "$work/steps" | awk -v library="$root/library/engine" "$terms$rea
             else if (joins(k) && whole(part[i]) == k) walk(part[i], before " ", behind, when, place, 1)
             else if (whole(part[i])) { if (joins(k)) name = kind(t) "[" label(part[i]) "]"
                 say("place", name, part[i], before " ", behind, when)
-                own_when = when (when ? " " : "") name "=" kind(part[i]); walk(part[i], before " ", behind, own_when, name, 0) }
+                own_when = name "=" kind(part[i]); walk(part[i], before " ", behind, own_when, name, 0) }
             before = before " " part[i] } }
-    { whole_bind = substr($0, 7, length($0) - 7); engine = term(whole_bind); t = after(whole_bind, engine); count(t); walk(t, "(" engine " ", ")", "", "", 0) }' > "$work/holes"
+    /^\((name|bind) / { step[++steps] = $0; t = substr($0, 7, length($0) - 7); one[steps] = term(t); t = after(t, one[steps])
+        if (/^\(name /) { spare = term(t); t = after(t, spare); begin[steps] = "(name " one[steps] " " spare " " } else begin[steps] = "(bind " one[steps] " "
+        body[steps] = t; count(t) }
+    END { for (which = 1; which <= steps; which++) walk(body[which], begin[which], ")", "", "", 0) }' "$work/steps" > "$work/holes"
 [ -s "$work/holes" ] || { echo "EVOLVE names nothing to vary in $log" >&2; exit 1; }
-{
-    awk -F'\t' -v depth="$depth" '{ print "(ask parts " depth " " $4 "here" $5 ")" }' "$work/holes"
-} > "$work/asks"
-timeout -k 5 "$clock" "$root/evolve/evolve" session -p "$problem" < "$work/asks" > "$work/parts" || { echo "EVOLVE did not say what fits" >&2; exit 1; }
-[ "$(grep -c '^(parts' "$work/parts")" -eq "$(wc -l < "$work/holes")" ] || { grep '^(' "$work/parts" | grep -v '^(parts' | head -n 3 >&2; echo "EVOLVE did not answer every question" >&2; exit 1; }
+engine=$(sed -nE 's/^\(bind ([^ ]+) .*/\1/p' "$work/steps")
+: > "$work/parts"
+for made in $(cut -f7 "$work/holes" | uniq); do
+    case "$made" in
+        "$engine") asked=$problem ;;
+        *)
+            IFS='|' read -r _ given claim < <(claims "$problem" "$depth" "$made" "$(sed -nE 's/^\(bind (.*)\)$/(\1)/p' "$work/steps")") || { echo "EVOLVE does not say what is asked of $made" >&2; exit 1; }
+            one_port "$given" "$claim" > "$work/port"
+            asked=$work/port ;;
+    esac
+    awk -F'\t' -v depth="$depth" -v made="$made" -v engine="$engine" '$7 == made { t = $4 "here" $5; if (made == engine) sub(/^\(bind /, "(", t)
+        else { sub(/^\(name [^ ]+ \(\(own contract\.Ground\)\) /, "(port_back ", t); t = t " "; while (match(t, /[ (]own[ )]/)) t = substr(t, 1, RSTART) "ground" substr(t, RSTART + 4); sub(/ $/, "", t) }
+        print "(ask parts " depth " " t ")" }' "$work/holes" > "$work/asks"
+    timeout -k 5 "$clock" "$root/evolve/evolve" session -p "$asked" < "$work/asks" > "$work/heard" || { echo "EVOLVE did not say what fits" >&2; exit 1; }
+    [ "$(grep -c '^(parts' "$work/heard")" -eq "$(wc -l < "$work/asks")" ] || { grep '^(' "$work/heard" | grep -v '^(parts' | head -n 3 >&2; echo "EVOLVE did not answer every question" >&2; exit 1; }
+    cat "$work/heard" >> "$work/parts"
+done
 
 tr -s '\n ' ' ' < "$problem" | awk "$terms$reading"'{ s = substr($0, index($0, "(inputs ")); s = term(s); s = after(substr(s, 2, length(s) - 2), "inputs"); while (s != "") { t = term(s); s = after(s, t); t = substr(t, 2, length(t) - 2); print after(t, term(t)) "\t" term(t) } }' > "$work/inputs"
 
@@ -87,6 +102,7 @@ awk -F'\t' -v library="$root/library/engine" "$terms$reading"'
         if (!ranged[g] || hi - lo > high[g] - low[g]) { low[g] = lo; high[g] = hi }
         ranged[g] = 1 }
     function gather(g, p, v, lo, hi, seen,   i, s, t, x, q, l, h, need, two, free, from, any_sort, m, w, r) {
+        if (alone[p] != "") v = alone[p]
         if ((p, v) in seen) return
         seen[p, v] = 1
         for (i = 1; i <= lines[p]; i++) { s = line[p, i]
@@ -136,7 +152,7 @@ awk -F'\t' -v library="$root/library/engine" "$terms$reading"'
                 if (x ~ /^[a-z0-9_]+$/ && x !~ /^[0-9]+$/) {
                     if (!((g, i, x) in place_of)) { w = free_of[g, i, x]
                         if (w == "Nat") { h = ++groups; range(h, 0, most); x = 0 } else { h = 0; x = input[w]; if (x == "") bad = "nothing of the sort " w } }
-                    else if (((place_of[g, i, x], x) in seen) && !old_in) { old_in = 1; made = made " " today[at]; spelled = spelled " here"; continue }
+                    else if (((place_of[g, i, x], alone[place_of[g, i, x]] != "" ? alone[place_of[g, i, x]] : x) in seen) && !old_in) { old_in = 1; made = made " " today[at]; spelled = spelled " here"; continue }
                     else { split("", inner); h = look(place_of[g, i, x], x, inner); w = fill(place_of[g, i, x], x, 0)
                         if (rows) { split_up(row[1], cells); if (cells[j] != "") w = cells[j] }
                         if (sort[k, j] != "Nat") h = 0
@@ -155,14 +171,16 @@ awk -F'\t' -v library="$root/library/engine" "$terms$reading"'
                 for (j = 1; j <= rows; j++) { split_up(row[j], cells); y = ""; for (c = 1; c <= count_own; c++) y = y (y == "" ? "" : ", ") cells[own_column[c]]; x = x (x == "" ? "" : ", ") "[" y "]" }
                 print "tie\t" name[at] "\t" kind(t) "\t{\"names\": [" w "], \"only\": [" x "]}" } }
         print "place\t" name[at] "\t" kind(today[at]) "\t" when[at] }
-    function finish() { if (!at) return; answer(); split("", line); split("", lines); split("", atom); places = 0; split("", place_of); split("", free_of); groups = 0
+    function finish() { if (!at) return; answer(); split("", line); split("", lines); split("", atom); places = 0; split("", alone); split("", place_of); split("", free_of); groups = 0
         split("", values); split("", value); split("", fits); split("", term_of); split("", ends); split("", finished); split("", ranged); split("", low); split("", high) }
     BEGIN { most = "18446744073709551615" }
     FILENAME == ARGV[1] { holes++; what[holes] = $1; name[holes] = $2; today[holes] = $3; when[holes] = $6; next }
     FILENAME == ARGV[2] { input[$1] = $2; next }
     /^\(parts/ { finish(); at++; next }
     /^  \(place / { places = $0; sub(/^  \(place /, "", places); sub(/ .*/, "", places); atom[places] = $0 " "; next }
-    /^    \((values|fit) / { s = $0; sub(/^ +/, "", s); line[places, ++lines[places]] = term(s) }
+    /^    \((values|fit) / { s = $0; sub(/^ +/, "", s); line[places, ++lines[places]] = term(s)
+        if (sub(/^\(fit /, "", s)) { t = term(s); rest = after(s, t); if (rest !~ /^\((from|needs|any) / && rest !~ /^\)/) next
+            sub(/^\(/, "", t); alone[places] = term(t) } }
     END { finish(); if (odd) print "not understood:" odd > "/dev/stderr" }' "$work/holes" "$work/inputs" "$work/parts" > "$work/found"
 
 awk -F'\t' "$terms"'
@@ -172,8 +190,8 @@ awk -F'\t' "$terms"'
     $1 == "choice" { was = pre[$7] today[$7] post[$7]; now = pre[$7] $6 post[$7]; logged = "(log"; around = 0; split("", old); split("", new)
         for (i = 2; i <= length(pre[$7]); i++) { if (substr(was, i, 1) != "(") continue
             t = term(substr(was, i)); if (i + length(t) > length(pre[$7])) { old[++around] = t; new[around] = term(substr(now, i)) } }
-        for (k = 1; k <= count; k++) { s = step[k]; if (s ~ /^\(bind /) s = "(bind " substr(now, 2)
-            else for (i = 1; i <= around; i++) if (index(s, old[i])) { s = swap(s, old[i], new[i]); break }
+        for (k = 1; k <= count; k++) { s = step[k]; if (s == was) s = now
+            else for (i = 1; i <= around; i++) s = swap(s, old[i], new[i])
             logged = logged " " s }
         print $2 "\t" $3 "\t" logged ")" }' "$work/holes" "$work/steps" "$work/found" > "$work/new"
 { printf '(ask standing'; cut -f3 "$work/new" | sed 's/^/ /' | tr -d '\n'; echo ')'; } > "$work/question"
@@ -197,6 +215,6 @@ awk -F'\t' -v origin="${log#"$root"/}" '
             if (f[1] == "parameter") put(f[2], f[3], under(f[4]))
             if (f[1] == "place") { if (choices[f[2]] == "") continue
                 put(f[2], "\"kind\": \"str\", \"choices\": [" text(f[3]) choices[f[2]] "], \"default\": " text(f[3]) (round[f[2]] ? ", \"round\": [" substr(round[f[2]], 3) "]" : "") ", \"terms\": {" terms[f[2]] "}", under(f[4]))
-                outer = under(f[4]); for (j = 1; j <= n; j++) { split(all[j], f2, "\t"); if (f2[1] == "own" && f2[2] == f[2] && !((f2[2], f2[3]) in refused)) put(f2[4], f2[5], outer (outer == "" ? "" : ", ") text(f2[2]) ": [" text(f2[3]) "]") } }
+                for (j = 1; j <= n; j++) { split(all[j], f2, "\t"); if (f2[1] == "own" && f2[2] == f[2] && !((f2[2], f2[3]) in refused)) put(f2[4], f2[5], text(f2[2]) ": [" text(f2[3]) "]") } }
             if (f[1] == "tie" && !((f[2], f[3]) in refused)) ties = ties (ties ? ",\n    " : "") f[4] }
         print "},\n \"ties\": [" ties "]}"; exit failed }' "$work/standing" "$work/new" "$work/found"
