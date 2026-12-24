@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+worker=${1:?usage: refusals WORKER, a directory with offline.verdict, numbers.json and opened}
+numbers=$worker/numbers.json
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/image"
+install -m 0755 "$worker/offline.verdict" "$work/image/"
+
+jq -r '.numbers | to_entries[] | "\(.value | gsub("[^a-z0-9]+"; "_")) \(24 + 4 * .key)"' "$numbers" > "$work/named"
+sed -n '/^handed said = /p' "$worker/opened/worker/specs/Opened.antt" | grep -oE '[a-z0-9_]+ = word said [0-9]+' | awk '{ print $1, $5 }' > "$work/read"
+[[ -s $work/named ]] && diff "$work/named" "$work/read" || { echo 'FAIL the worker reads its numbers in another order than numbers.json lists them'; exit 1; }
+echo "ok   the worker reads $(wc -l < "$work/read") numbers in the order of numbers.json"
+
+says() {
+    local wanted=$1 change=$2 words=$3 code=0
+    jq "{context: 64, max_tokens: 8, default_tokens: 8, capacity: 1, port: 0, numbers: (.ranges | map_values(.[0]))} | $change" "$numbers" > "$work/config"
+    timeout -s KILL 60 "$root/serve" "$work/image" "$work/config" > "$work/said" 2>&1 || code=$?
+    if [[ $code != "$wanted" ]] || ! grep -qF -- "$words" "$work/said"; then
+        echo "FAIL $change ends with $code, not $wanted and: $words"
+        cat "$work/said"
+        exit 1
+    fi
+    echo "ok   $change: $words"
+}
+
+one=$(jq -r '.numbers[0]' "$numbers")
+says 3 'del(.numbers)' 'was handed others'
+says 3 . 'this worker has no numbers.json beside it'
+jq '.worker = "0"' "$numbers" > "$work/image/numbers.json"
+says 3 . 'numbers.json belongs to another worker'
+cp "$numbers" "$work/image/"
+says 3 'del(.numbers)' "$one is missing"
+says 3 "del(.numbers[\"$one\"])" "$one is missing"
+says 3 '.numbers["no_part.number"] = 1' 'no_part.number is not a number this worker takes'
+says 3 ".numbers[\"$one\"] = \"1\"" "$one has to be a whole number"
+while read -r name value; do
+    says 3 ".numbers[\"$name\"] = $value" "$name has to be from"
+done < <(jq -r '.ranges | to_entries[] | .key as $name | (.value[0] - 1, .value[1] + 1) | select(0 <= . and . < 4294967296) | "\($name) \(.)"' "$numbers")
+says 2 . 'the worker did not start, exit 2'
+says 2 ".numbers = $(jq -c '.ranges | map_values(.[1])' "$numbers")" 'the worker did not start, exit 2'

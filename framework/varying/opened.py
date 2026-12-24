@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sys
@@ -276,7 +277,8 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
         for name, text in {
             "problem": write(self.problem()) + "\n",
             "log": write(("log", *self.opened.steps)) + "\n",
-            "names": self.lines("{n.name}") + "\n",
+            "numbers.json": json.dumps({"numbers": [number.name for number in self.numbers],
+                                        "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers}}, indent=1) + "\n",
             "admits/src/opened.rt": self.numbers_source(),
             "admits/specs/Opened.antt": self.numbers_statement(),
             "same/src/lib.rt": '#![targets("x86_64-linux")]\n',
