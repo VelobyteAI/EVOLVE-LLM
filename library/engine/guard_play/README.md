@@ -41,6 +41,14 @@ One sequence and one long reply with many repetitions, each broken off after a w
 * **The yardstick isn't the least possible.** A guesser that is content with a shorter match can do better.
 * **A back that doesn't guess is flagged here.** The sentence is true for it, too. So compare a selection with the same selection before a change, and look only at what is newly flagged.
 
+A second sentence says what became of the guesses:
+
+* **"Guesses got through":** at least one guessed token was right.
+* **"Guesses went out and not one was right."**
+* **"No guess went out":** the game can't tell whether the engine let none go or its guesser found nothing in this text.
+
+The limit is zero and nothing else. How many guesses are enough depends on the count that a selection chose, and a small one is a choice. But in a long reply that repeats itself, not one is no choice. If the engine before the change got guesses through and the new one doesn't, the part that was changed keeps them back. **If that part is a guesser,** it's only a remark: the text may not suit it.
+
 ### Calls that fail
 
 More questions than sequences, all with the same opening, as chats share a system prompt. The load is played twice. Once a single entry of a call fails now and then, and once a whole call does. What a sequence holds after its entry failed is unknown until it is written anew, so an entry that goes on from it fails, too.
@@ -61,7 +69,7 @@ More questions than sequences. Every third client sends long prompts, the others
 
 ## The output
 
-The first line is one number, lower is better. It adds up the rounds of all loads, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then comes one sentence for each load.
+The first line is one number, lower is better. It adds up the rounds of all loads, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then comes a line for each load.
 
 The number only serves to compare two backs on the same input. It says nothing about seconds.
 
