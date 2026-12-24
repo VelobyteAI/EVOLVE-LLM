@@ -15,6 +15,13 @@ FIRST = ROOT / "framework/first"
 START = 24
 LARGEST = 2 ** 32 - 1
 
+SORTS = """from Rattle.component.specs use Component, Either
+from Rattle.contract.specs use Ground
+from Rattle.conversing.types use Menu
+from Rattle.ordinary.types use plain-Book as Book
+from Rattle.serving.specs use Client, Dialect, Handle
+"""
+
 
 @dataclass
 class Range:
@@ -140,7 +147,7 @@ class Written:
         yield "le", number.word, str(number.range.most)
 
     def lines(self, form, between="\n"):
-        return between.join(form.format(at=at, n=number, bytes=START + 4 * at) for at, number in enumerate(self.numbers))
+        return between.join(form.format(n=number, place=at + 1, bytes=START + 4 * at) for at, number in enumerate(self.numbers))
 
     def numbers_source(self):
         checks = "".join(self.check(number) for number in self.numbers)
@@ -172,39 +179,36 @@ pub fn in_range(n: &Numbers) -> bool
         said = f"{number.name} has to be from {number.range.least} to {number.range.most}"
         return f'    if {" || ".join(wrong)} {{ return b"{said}\\n"; }}\n' if wrong else ""
 
+    def uses(self, *terms):
+        parts = sorted(set(re.findall(r"[( ]([a-z0-9_]+)\.", " ".join(map(write, terms)))))
+        return "".join(f"use Rattle.{part}.specs as {part}\n" for part in parts)
+
     def numbers_statement(self):
-        term = write(self.opened.with_each([f"n.{number.word}" for number in self.numbers]))
-        renumbered = self.opened.renumbered()
-        takes = "(dialect : Dialect) (ground : Ground) (book : Book) (menu : Menu)"
-        engine = "Dialect → Ground → Book → Menu → Component (Either Client Handle)"
-        parts = sorted(set(re.findall(r"[( ]([a-z0-9_]+)\.", " ".join([write(self.opened.engine), write(self.as_logged)]))))
+        term = self.opened.with_each([f"n.{number.word}" for number in self.numbers])
         ranges = "\n".join(f"  pub {number.word} : {self.within(number)}" for number in self.numbers if number.asked)
         return f"""mod Opened where
-{"".join(f"use Rattle.{part}.specs as {part}{chr(10)}" for part in parts)}from Rattle.admits.types use opened-Numbers as Numbers
-from Rattle.component.specs use Component, Either
-from Rattle.contract.specs use Ground
-from Rattle.conversing.types use Menu
-from Rattle.ordinary.types use plain-Book as Book
-from Rattle.serving.specs use Client, Dialect, Handle
-from Prim.Native.Nat use ℕ, ◌≤◌
-from std.Path use ◌≡◌, refl
+{self.uses(self.opened.engine)}from Rattle.admits.types use opened-Numbers as Numbers
+{SORTS}from Prim.Native.Nat use ℕ, ◌≤◌
 
 pub record In_range (n : Numbers) : Type 0 where
 {ranges}
 
 abbrev pub opened : Dialect → Ground → Book → Menu → Numbers → Component (Either Client Handle)
-opened dialect ground book menu n = {term}
+opened dialect ground book menu n = {write(term)}
+"""
 
-abbrev pub in_the_log : {engine}
-in_the_log dialect ground book menu = {write(self.as_logged)}
+    def same_statement(self):
+        given = "(dialect : Dialect) (ground : Ground) (book : Book) (menu : Menu)"
+        opened = "opened dialect ground book menu"
+        return f"""{self.uses(self.opened.engine, self.as_logged)}from Rattle.admits.specs use opened
+{SORTS}from std.Path use ◌≡◌, refl
 
-pub as_in_the_log : {takes} → opened dialect ground book menu (record {{ {self.lines("{n.word} = {n.today}", "; ")} }}) ≡ in_the_log dialect ground book menu
+pub as_in_the_log : {given} → {opened} (record {{ {self.lines("{n.word} = {n.today}", "; ")} }}) ≡
+    {write(self.as_logged)}
 as_in_the_log _ _ _ _ = refl
 
-abbrev pub renumbered : {engine}
-renumbered dialect ground book menu = {renumbered}
-
-pub each_in_its_place : {takes} → opened dialect ground book menu (record {{ {"; ".join(f"{number.word} = {at}" for at, number in enumerate(self.numbers, 1))} }}) ≡ renumbered dialect ground book menu
+pub each_in_its_place : {given} → {opened} (record {{ {self.lines("{n.word} = {place}", "; ")} }}) ≡
+    {self.opened.renumbered()}
 each_in_its_place _ _ _ _ = refl
 """
 
@@ -275,6 +279,8 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             "names": self.lines("{n.name}") + "\n",
             "admits/src/opened.rt": self.numbers_source(),
             "admits/specs/Opened.antt": self.numbers_statement(),
+            "same/src/lib.rt": '#![targets("x86_64-linux")]\n',
+            "same/specs/Lib.antt": self.same_statement(),
             "worker/src/opened.rt": self.frame_source(),
             "worker/specs/Opened.antt": self.frame_statement(),
         }.items():
