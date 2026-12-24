@@ -1,0 +1,245 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, best_row, later};
+use gathering::{Crowd, Gathering};
+use guessed::Question;
+use overlapped::Seat;
+use passes::{Ask, Draft, Line, Mark, Pass, View};
+use running_ahead::{Berth, Choice, Considered, Lent, Thinker, carried, lend};
+use view_facts::{Memory, asked_facts, remembered, seen_facts, stored_facts};
+
+#[total]
+fn marks_of(seats: &[Seat], owners: &[Berth]) -> Vec<Mark>
+    ensures { result ≡ specs.marks_of seats.now owners.now }
+{
+    let mut out = Vec::new();
+    let mut rest = seats;
+    let mut left = owners;
+    while !rest.is_empty() {
+        let free = rest[0].last.is_none() && rest[0].owed.is_empty();
+        out.push(Mark { free, owner: if left.is_empty() { None } else { left[0].owner } });
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn copied(shares: &[usize]) -> Vec<usize>
+    ensures { result ≡ shares.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(shares);
+    out
+}
+
+#[total]
+fn row_at(rows: &[Vec<usize>]) -> Vec<usize>
+    ensures { result ≡ specs.next_row rows.now }
+{
+    if rows.is_empty() { Vec::new() } else { copied(&rows[0]) }
+}
+
+#[total]
+fn unread(rides: bool, best: usize, size: usize) -> usize
+    ensures { result ≡ specs.unread rides best size }
+{
+    if rides { return 1; }
+    let most = size.saturating_sub(1);
+    size.saturating_sub(if best <= most { best } else { most })
+}
+
+#[total]
+fn asks_of(questions: &[Question], rows: &[Vec<usize>], rides: &[bool]) -> Vec<Ask>
+    ensures { result ≡ specs.asks_of questions.now rows.now rides.now }
+{
+    let mut out = Vec::new();
+    let mut rest = questions;
+    let mut shares = rows;
+    let mut left = rides;
+    while !rest.is_empty() {
+        let shared = row_at(shares);
+        let on = if left.is_empty() { false } else { left[0] };
+        let (_, best) = best_row(&shared);
+        out.push(Ask { owner: rest[0].owner, unread: unread(on, best, rest[0].text.len()), shared, rides: on });
+        rest = &rest[1..];
+        shares = later(shares);
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn guess_in(owner: u64, lines: &[Line]) -> Vec<u32>
+    ensures { result ≡ specs.guess_in owner lines.now }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if rest[0].ask == owner {
+            let mut out = Vec::new();
+            out.extend_from_slice(&rest[0].guess);
+            return out;
+        }
+        rest = &rest[1..];
+    }
+    Vec::new()
+}
+
+#[total]
+fn says_of(questions: &[Question], lines: &[Line]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.says_of questions.now lines.now }
+{
+    let mut out = Vec::new();
+    let mut rest = questions;
+    while !rest.is_empty() {
+        out.push(guess_in(rest[0].owner, lines));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn sizes_of(says: &[Vec<u32>]) -> Vec<usize>
+    ensures { result ≡ specs.sizes_of says.now }
+{
+    let mut out = Vec::new();
+    let mut rest = says;
+    while !rest.is_empty() {
+        out.push(rest[0].len());
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn told_of(line: &Line, rides: bool, best: usize, size: usize) -> Advice
+    ensures { result ≡ specs.told_of line.now rides best size }
+{
+    Advice { go: line.goes && (rides || line.read > 0 || size.saturating_sub(best) <= 1), seat: line.seat, draw: line.draw }
+}
+
+#[total]
+fn cut_of(line: &Line, rides: bool, best: usize, size: usize) -> usize
+    ensures { result ≡ specs.cut_of line.now rides best size }
+{
+    if !rides && line.read > 0 && line.read < size.saturating_sub(best) { best + line.read } else { 0 }
+}
+
+#[total]
+fn known_of(choice: &Choice) -> (u64, usize, bool)
+    ensures { result ≡ specs.known_of choice.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => (q.owner, q.text.len(), false),
+        Choice::Ahead(r) => (r.question.owner, r.question.text.len(), true),
+    }
+}
+
+#[total]
+fn one_told(choice: &Choice, shared: &[usize], lines: &[Line]) -> (Advice, usize)
+    ensures { result ≡ specs.one_told choice.now shared.now lines.now }
+{
+    let (owner, size, rides) = known_of(choice);
+    let (_, best) = best_row(shared);
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if rest[0].ask == owner { return (told_of(&rest[0], rides, best, size), cut_of(&rest[0], rides, best, size)); }
+        rest = &rest[1..];
+    }
+    (Advice { go: false, seat: 0, draw: 0 }, 0)
+}
+
+#[total]
+fn all_told(goes: &[Choice], rows: &[Vec<usize>], lines: &[Line]) -> (Vec<Advice>, Vec<usize>)
+    ensures told { result.0 ≡ specs.all_told goes.now rows.now lines.now }
+    ensures cuts { result.1 ≡ specs.all_cuts goes.now rows.now lines.now }
+{
+    let mut told = Vec::new();
+    let mut cuts = Vec::new();
+    let mut rest = goes;
+    let mut shares = rows;
+    while !rest.is_empty() {
+        let (one, cut) = one_told(&rest[0], &row_at(shares), lines);
+        told.push(one);
+        cuts.push(cut);
+        rest = &rest[1..];
+        shares = later(shares);
+    }
+    (told, cuts)
+}
+
+#[derive(Drop)]
+struct Row<P> {
+    memory: Memory,
+    row: P,
+}
+
+#[total]
+fn planned<level l, P: Pass<l>>(it: &mut Row<P>, marks: Vec<Mark>, lent: &mut Lent) -> Vec<Line>
+where
+    l >= 1,
+    logic l
+    ensures kept { lent.new ≡ lent.old }
+    ensures memory { it.new.memory ≡ (specs.planned it.old.memory (P-Pass.meaning it.old.row) marks lent.old).0.0 }
+    ensures row { P-Pass.meaning it.new.row ≡ specs.pass_at (P-Pass.meaning it.old.row) (specs.planned it.old.memory (P-Pass.meaning it.old.row) marks lent.old).0.1 }
+    ensures lines { result ≡ (specs.planned it.old.memory (P-Pass.meaning it.old.row) marks lent.old).1 }
+{
+    let texts = std::mem::take(&mut lent.texts);
+    let questions = std::mem::take(&mut lent.questions);
+    let asks = asks_of(&questions, &lent.rows, &lent.rides);
+    let asked = asked_facts(&it.memory, &asks, &questions);
+    let stored = stored_facts(&it.memory, &texts, &asks);
+    let seen = seen_facts(&asks, &questions);
+    let view = View { texts, marks, asks, questions, asked, stored, seen };
+    let Draft { lines, kept: _ } = it.row.pass(&view, Draft { lines: Vec::new(), kept: Vec::new() });
+    let View { texts, marks, asks: _, questions, asked: _, stored: _, seen: _ } = view;
+    let memory = std::mem::replace(&mut it.memory, Memory { began: Vec::new(), idle: Vec::new(), ages: Vec::new(), uses: Vec::new() });
+    it.memory = remembered(memory, marks.len(), &questions, &lines);
+    lent.texts = texts;
+    lent.questions = questions;
+    lines
+}
+
+#[derive(Drop)]
+struct ByPasses<W, P> {
+    reach: usize,
+    gather: W,
+    hands: Row<P>,
+}
+
+impl<level l, W: Gathering<l>, P: Pass<l>> Thinker<l> for ByPasses<W, P>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.passes_at it.reach (W-Gathering.meaning it.gather) (P-Pass.meaning it.hands.row) it.hands.memory };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.gather.goes(seen)
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let marks = marks_of(seats, owners);
+        let mut lent = lend(self.reach, seats, choices);
+        let lines = planned(&mut self.hands, marks, &mut lent);
+        let says = says_of(&lent.questions, &lines);
+        let caps = sizes_of(&says);
+        let (goes, rows) = carried(small, lent, &caps, &says, seats);
+        let (told, cuts) = all_told(&goes, &rows, &lines);
+        Considered { goes, rows, told, cuts }
+    }
+}
+
+#[total]
+pub fn by_passes_open<level l, W: Gathering<l> + Drop<l>, P: Pass<l> + Drop<l>>(gather: W, row: P, reach: u64) -> impl Thinker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Reach reach }
+    ensures { result-Thinker.meaning result ≡ specs.by_passes (W-Gathering.meaning gather) (P-Pass.meaning row) reach }
+{
+    let memory = Memory { began: Vec::new(), idle: Vec::new(), ages: Vec::new(), uses: Vec::new() };
+    ByPasses { reach: reach as usize, gather, hands: Row { memory, row } }
+}
