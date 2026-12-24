@@ -81,6 +81,8 @@ The last line begins with `Over.` and says how many loads were played. If it is 
 
 The number only serves to compare two backs on the same input. It says nothing about seconds.
 
+A program of your own can play a back, too: `played_by` takes five of them, made anew, and gives the same answer. [`framework/first/guard/open`](../../../framework/first/guard/open) uses it for a back whose numbers are handed over at the start.
+
 ## Two backs side by side
 
 You changed a part, or built a back from parts of your own, and want to know what it does otherwise than another one. One command plays both in the same game:

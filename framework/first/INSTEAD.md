@@ -122,6 +122,16 @@ It ends with 0 if the candidate stands, with 1 if something of ours failed, and 
 
 `ROOM` is the disk space in MB that building may take. Each engine that is built at the same time needs a home of its own there, and there are at most four. The files must be committed, since the name stands for the commit. `SELECTION` starts from another log, `GUARD=no` leaves the game out.
 
+**If only numbers differ**, nothing has to be built. A worker of [`handed`](README.md#numbers-handed-over-at-the-start) takes them at the start, and the guard can take them as well:
+
+```bash
+PROBLEM=handed SELECTION=framework/first/handed-log RUN_RESULTS_DIR=WORKER framework/first/build
+framework/first/guard/build_open WORKER
+echo '{"second_chance.gain": 200}' | STANDING=WORKER framework/tools/candidate - OUT
+```
+
+`build_open` puts the guard's program for all these numbers beside the worker. `candidate` then gives that worker if the engine asked for is the one of `handed` with other numbers, and plays the guard with them. `name` stands for the worker alone, and `numbers` holds what to hand over to it. Every other engine is answered as before.
+
 ## What the answer means
 
 **A log means that the engine fits**: EVOLVE accepts it for this problem. It isn't built yet, and its worker isn't proved. That happens in the next step.
