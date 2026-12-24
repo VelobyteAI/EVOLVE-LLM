@@ -38,6 +38,7 @@ Some parts go around another one. `begun_first`, for example, puts replies that 
 | `SELECTION` | The log to start from, for example one that `instead` wrote. The present selection of the problem if you say nothing. |
 | `ONLY` | A pattern for the names of the new parts, such as `ONLY=running_ahead`. |
 | `CLOCK` | Seconds for each question to EVOLVE. |
+| `DEPTH` | How deep EVOLVE looks, `4 8` if you say nothing: first 4, then 8 if the list was cut short. If it still was, `instead` says "This list may be short", and `DEPTH=16` may find more. |
 
 If a part stands in several places, the first is taken and you are told. `least_recent:2` names the second.
 
