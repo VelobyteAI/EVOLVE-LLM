@@ -12,6 +12,7 @@ from assets import rows, unicode_tables, words
 ROLES = ("system", "user", "assistant")
 PLAIN = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 MARKED = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+NEVER = 0xffffffff
 SILENT = {"before": [], "lead": "", "after": [], "next": []}
 
 
@@ -38,41 +39,37 @@ def numbered(ranks):
 def reachable(ranks, token):
     parts = [bytes([b]) for b in token]
     while len(parts) > 1:
-        rank, i = min((ranks.get(a + b, len(ranks)), i)
-                      for i, (a, b) in enumerate(zip(parts, parts[1:])))
-        if rank == len(ranks):
+        rank, i = min((ranks.get(pair, NEVER), i) for i, pair in enumerate(zip(parts, parts[1:])))
+        if rank == NEVER:
             return False
         parts[i:i + 2] = [parts[i] + parts[i + 1]]
     return True
 
 
-def direct(ranks):
-    exceptions = {x: i for x, i in ranks.items() if not reachable(ranks, x)}
+def merging(ids, ranks, whole):
+    merges = rows((ids[a], ids[b], rank, ids[a + b]) for (a, b), rank in ranks.items())
+    exceptions = {x: i for x, i in ids.items() if whole and not reachable(ranks, x)}
     nodes = {b"": 0}
     for x in sorted(exceptions):
         for end in range(1, len(x) + 1):
             nodes.setdefault(x[:end], len(nodes))
-    return rows((nodes[x[:-1]], ranks[x[-1:]], node, exceptions.get(x, 0xffffffff))
-                for x, node in nodes.items() if node)
+    return merges, rows((nodes[x[:-1]], ids[x[-1:]], node, exceptions.get(x, NEVER)) for x, node in nodes.items() if node)
 
 
 def tiktoken(files):
     kind = files["tokenizer_config.json"]["tokenizer_class"]
     if kind != "Qwen4Tokenizer":
         raise ValueError(f"tiktoken.model states no splitting rule, and library/engine/tokens does not know the one of {kind}")
-    ranks = {}
+    ids = {}
     for line in files["tiktoken.model"].splitlines():
         encoded, rank = line.split()
         token = base64.b64decode(encoded, validate=True)
-        if token in ranks:
+        if token in ids:
             raise ValueError("duplicate token")
-        ranks[token] = int(rank)
-    tokens = numbered(ranks)
-    merges = rows((ranks[x[:i]], ranks[x[i:]], rank, rank)
-                  for x, rank in ranks.items() for i in range(1, len(x))
-                  if x[:i] in ranks and x[i:] in ranks)
+        ids[token] = int(rank)
+    ranks = {(x[:i], x[i:]): rank for x, rank in ids.items() for i in range(1, len(x)) if x[:i] in ids and x[i:] in ids}
     added = files["tokenizer_config.json"]["added_tokens_decoder"]
-    return tokens, merges, direct(ranks), sorted((int(i), t) for i, t in added.items()), False, True
+    return numbered(ids), *merging(ids, ranks, True), sorted((int(i), t) for i, t in added.items()), False, True
 
 
 def byte_level(files):
@@ -86,18 +83,20 @@ def byte_level(files):
     if regex not in (PLAIN, MARKED) or steps != [dict(type="Split", pattern={"Regex": regex}, behavior="Isolated", invert=False),
                                         dict(type="ByteLevel", add_prefix_space=False, use_regex=False)]:
         raise ValueError(f"library/engine/tokens does not know this splitting rule: {json.dumps(rule)}")
-    odd = {k: v for k, v in model.items() if k not in ("type", "vocab", "merges") and v}
+    odd = {k: v for k, v in model.items() if k not in ("type", "vocab", "merges", "ignore_merges") and v}
     if model.get("type") != "BPE" or odd:
         raise ValueError(f"library/engine/tokens does not know this kind of merging: {model.get('type')} {odd}")
     printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
     other = sorted(set(range(256)) - set(printable))
     reverse = {chr(b): b for b in printable}
     reverse.update({chr(256 + i): b for i, b in enumerate(other)})
-    vocab = model["vocab"]
-    tokens = numbered({bytes(reverse[c] for c in word): i for word, i in vocab.items()})
-    pairs = (line.split(" ") if isinstance(line, str) else line for line in model["merges"])
-    merges = rows((vocab[a], vocab[b], rank, vocab[a + b]) for rank, (a, b) in enumerate(pairs))
-    return tokens, merges, b"", [(x["id"], x) for x in config["added_tokens"]], normalizer is not None, regex == MARKED
+    ids = {bytes(reverse[c] for c in word): i for word, i in model["vocab"].items()}
+    pairs = [line.split(" ") if isinstance(line, str) else line for line in model["merges"]]
+    ranks = {tuple(bytes(reverse[c] for c in part) for part in pair): rank for rank, pair in enumerate(pairs)}
+    if len(ranks) != len(pairs):
+        raise ValueError("duplicate merge")
+    return (numbered(ids), *merging(ids, ranks, model.get("ignore_merges")), [(x["id"], x) for x in config["added_tokens"]],
+            normalizer is not None, regex == MARKED)
 
 
 def concealed(template, channels):
