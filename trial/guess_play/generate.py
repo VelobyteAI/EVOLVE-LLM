@@ -43,6 +43,17 @@ for path in sorted(library.glob("*/package.evolve")):
                     term = f"{opener}({', '.join(str(value[a]) for a in numbers)})"
                     if form == "in place": term = today(term)
                 parts.append((opener[:-5], form, row, term))
+known = {p[3] for p in parts}
+def more(name, form, row, term):
+    if term not in known: known.add(term); parts.append((name, form, row, term))
+if not only:
+    import itertools
+    grids = {"self_suffix": [[3, 4, 5], [8, 16, 32], [1, 2, 4], [4096]], "conf_lz_guesser": [[3, 4], [5, 6, 8], [1, 2, 4], [128, 256, 512], [1, 2], [4096]]}
+    for name, grid in grids.items():
+        for v in itertools.product(*grid): more(name, "in place", " ".join(map(str, v)), today(f"{name}_open({', '.join(map(str, v))})"))
+    for label, inner in (("self_suffix 4 8 2", SOURCE), ("self_suffix 5 32 4", "self_suffix_open(5, 32, 4, 4096)"), ("conf_lz 4 8 4 512 2", "conf_lz_guesser_open(4, 8, 4, 512, 2, 4096)")):
+        for e, v in (("earning_all", "25, 1, 0"), ("earning", "100, 64, 40"), ("earning_all", "50, 16, 40")):
+            more(e, "within", f"{v.replace(',', '')} | {label}", f"evenly_cut_open(112, 3, {e}_open({v}, second_chance_open(100, 16, 64, 2, {inner})))")
 groups = {}
 for i, p in enumerate(parts): groups.setdefault(p[0], []).append((i, p[3]))
 code = []
@@ -51,7 +62,13 @@ for g, arms in groups.items():
     code += [f"    if which == {i} {{ for _ in 0..plays {{ tally = play({term}, talks, seats, count); }} }}" for i, term in arms]
     code.append("    tally\n}\n")
 code.append("fn chosen(which: usize, plays: usize, talks: &[Talk], seats: usize, count: usize) -> Tally {")
-code += [f"    if which <= {arms[-1][0]} {{ return of_{g}(which, plays, talks, seats, count); }}" for g, arms in groups.items()]
+for g, arms in groups.items():
+    # the numbers of a part stand together, but some come later
+    runs = []
+    for i, _ in arms:
+        if runs and runs[-1][1] == i - 1: runs[-1][1] = i
+        else: runs.append([i, i])
+    code += [f"    if which >= {a} && which <= {b} {{ return of_{g}(which, plays, talks, seats, count); }}" for a, b in runs]
 code.append("    none()\n}")
 text = (here / "play.rt").read_text().replace("USES", "\n".join(f"use {p}::{{{', '.join(sorted(o))}}};" if len(o) > 1 else f"use {p}::{min(o)};" for p, o in sorted(uses.items()))).replace("PARTS", "\n".join(code))
 (here / "src/main.rt").write_text(text)

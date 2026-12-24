@@ -1,6 +1,6 @@
 """play.py DIR check: plays made-up texts and compares today's guesser with a second writing of it, in words.
 play.py DIR texts FILE.json... > TABLE: plays every part over each file, a list of [prompt, reply], and gives one line for each part and file."""
-import json, random, struct, subprocess, sys, time
+import threading, json, random, struct, subprocess, sys, time
 from pathlib import Path
 here = Path(sys.argv[1]); LOG = {}; FIELDS = "calls asked silent sent guessed right tokens".split()
 parts = [l.rstrip("\n").split("\t") for l in open(here / "parts.txt")]
@@ -9,10 +9,10 @@ def run(which, body, plays=1, seats=16, count=16, limit=600):
     begin = time.perf_counter()
     done = subprocess.run([here / "guess_play"], input=struct.pack("<4I", which, plays, seats, count) + body, capture_output=True, timeout=limit)
     took = time.perf_counter() - begin
-    if done.returncode or len(done.stdout) < 28: raise RuntimeError(f"exit {done.returncode}")
-    said = struct.unpack(f"<{len(done.stdout) // 4}I", done.stdout); log = list(zip(*[iter(said[7:])] * 3))
+    if done.returncode or len(done.stdout) < 32: raise RuntimeError(f"exit {done.returncode}")
+    said = struct.unpack(f"<{len(done.stdout) // 4}I", done.stdout); log = list(zip(*[iter(said[len(said) - said[7]:])] * 3)); rounds = said[8:len(said) - said[7]]
     got = dict(zip(FIELDS, said)); assert sum(c[2] for c in log) == got["guessed"] and sum(c[1] for c in log) == got["sent"]
-    LOG[which] = log; return got, took
+    LOG[which, threading.get_ident()] = log, rounds; return got, took
 def found(x, least, longest, stretch, window, most):
     last = len(x) - 1; best = 0; at = last; end = last; left = min(window, last)
     while left > 0 and best < longest:
