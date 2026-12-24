@@ -1,0 +1,448 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use contract::{Ground, Store};
+use scoring::{Score, Stored};
+use serving::Handle;
+use shelved::{Best, Job, Line, Part, Place, Plan, Seen, Shelf, best, coming, finds, leaving, moved, offered, parts, reach, since, stash_all, texts, tick, touch, write};
+use storing::Keeper;
+
+#[derive(Drop)]
+pub struct Lease {
+    pub port: u32,
+    pub places: Vec<usize>,
+}
+
+#[total]
+fn word(n: usize) -> u32
+    ensures { result ≡ specs.word n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn body(words: &[u32]) -> &[u32]
+    ensures { result.now ≡ specs.drop 3 words.now }
+{
+    if words.len() < 3 { &words[words.len()..] } else { &words[3..] }
+}
+
+#[total]
+fn gains(part: &Part, text: &[u32], share: usize) -> bool
+    ensures { result ≡ specs.gains part.now text.now share }
+{
+    let most = reach(part, text.len()).1;
+    if share < most { part.keep < share } else { part.keep < most }
+}
+
+#[total]
+fn seen_all(shelf: &Shelf) -> Vec<Stored>
+    ensures { result ≡ specs.seen_all shelf.now.clock shelf.now.places }
+{
+    let mut out = Vec::new();
+    let mut rest = &shelf.places[..];
+    while !rest.is_empty() {
+        out.push(Stored { length: rest[0].text.len(), idle: since(shelf.clock, rest[0].last), age: since(shelf.clock, rest[0].made), uses: rest[0].uses, wanted: 0 });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn has_place(places: &[usize], index: usize) -> bool
+    ensures { result ≡ specs.has_place places.now index }
+{
+    let mut rest = places;
+    while !rest.is_empty() {
+        if rest[0] == index { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn is_leased(leases: &[Lease], index: usize) -> bool
+    ensures { result ≡ specs.is_leased leases.now index }
+{
+    let mut rest = leases;
+    while !rest.is_empty() {
+        if has_place(&rest[0].places, index) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn release_one(leases: Vec<Lease>, port: u32) -> Vec<Lease>
+    ensures { result ≡ specs.release_one leases port specs.false }
+{
+    let mut out = Vec::new();
+    let mut dropped = false;
+    for lease in leases {
+        if !dropped && lease.port == port {
+            dropped = true;
+        } else {
+            out.push(lease);
+        }
+    }
+    out
+}
+
+#[total]
+fn find_empty_unleased(places: &[Place], leases: &[Lease]) -> Option<usize>
+    ensures { result ≡ specs.find_empty_unleased places.now leases.now 0 }
+{
+    let mut i: usize = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        if rest[0].text.is_empty() && !is_leased(leases, i) { return Some(i); }
+        i += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn clear_at(shelf: &mut Shelf, index: usize)
+    ensures { shelf.new ≡ specs.cleared shelf.old index }
+{
+    if index < shelf.places.len() {
+        let place = &mut shelf.places[index];
+        place.text = Vec::new();
+        place.last = 0;
+        place.made = 0;
+        place.uses = 0;
+    }
+}
+
+#[total]
+fn should_reclaim(shelf: &Shelf, found: &Best, slack: usize) -> bool
+    ensures { result ≡ specs.should_reclaim shelf.now found.now slack }
+{
+    if found.index < shelf.places.len() {
+        less(shelf.places[found.index].text.len(), found.share) <= slack
+    } else {
+        false
+    }
+}
+
+#[total]
+fn lowest_unleased(scores: &[u64], leases: &[Lease]) -> Option<usize>
+    ensures { result ≡ (specs.lowest_unleased scores.now leases.now 0 specs.none 18446744073709551615).0 }
+{
+    let mut found: Option<usize> = None;
+    let mut least: u64 = 18446744073709551615;
+    let mut i: usize = 0;
+    let mut rest = scores;
+    while !rest.is_empty() {
+        if !is_leased(leases, i) {
+            if found.is_none() || rest[0] < least {
+                found = Some(i);
+                least = rest[0];
+            }
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    found
+}
+
+#[total]
+fn finds_leased_ex(shelf: &mut Shelf, leases: &[Lease], store: u32, slack: usize, asked: &[Part], news: &[Vec<u32>], out: &mut Vec<u32>) -> Vec<usize>
+    ensures { (shelf.new, (out.new, result)) ≡ specs.finds_leased_ex leases.now store slack 0 asked.now news.now shelf.old out.old [] }
+{
+    let mut leased = Vec::new();
+    let mut i: usize = 0;
+    let mut rest = asked;
+    let mut to = news;
+    while !rest.is_empty() {
+        if to.is_empty() { return leased; }
+        let found = best(&shelf.places, &to[0]);
+        if gains(&rest[0], &to[0], found.share) {
+            out.push(2);
+            out.push(word(i));
+            out.push(store);
+            out.push(word(found.index));
+            if !is_leased(leases, found.index) && should_reclaim(shelf, &found, slack) {
+                clear_at(shelf, found.index);
+            } else {
+                touch(shelf, found.index);
+            }
+            leased.push(found.index);
+        }
+        i += 1;
+        rest = &rest[1..];
+        to = &to[1..];
+    }
+    leased
+}
+
+#[total]
+fn choose_leased_ex<level l, W: Score<l, Stored>>(worth: &mut W, shelf: &Shelf, leases: &[Lease], room: usize, found: &Best) -> Option<usize>
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, result) ≡ specs.chosen_leased_ex (W-Score.meaning worth.old) shelf.now leases.now room found.now }
+{
+    if found.whole {
+        if is_leased(leases, found.index) { return None; } else { return Some(found.index); }
+    }
+    if let Some(empty) = find_empty_unleased(&shelf.places, leases) { return Some(empty); }
+    if shelf.places.len() < room { return Some(shelf.places.len()); }
+    lowest_unleased(&worth.score(&seen_all(shelf)), leases)
+}
+
+#[total]
+fn down_s3(store: u32, index: usize, clock: usize, min_l3: usize, min_uses: usize, place: &Place) -> Vec<Job>
+    ensures { result ≡ specs.down_s3 store index clock min_l3 min_uses place.now }
+{
+    let mut out = Vec::new();
+    if place.last < clock && min_l3 <= place.text.len() && min_uses <= place.uses {
+        let mut head = Vec::new();
+        head.push(1);
+        head.push(store);
+        head.push(word(index));
+        out.push(Job { leaving: true, head, text: copied(&place.text) });
+    }
+    out
+}
+
+#[total]
+fn given_up_s3(store: u32, shelf: &Shelf, index: usize, min_l3: usize, min_uses: usize, whole: bool) -> Vec<Job>
+    ensures { result ≡ specs.given_up_s3 store shelf.now index min_l3 min_uses whole }
+{
+    if whole { return Vec::new(); }
+    if index < shelf.places.len() { down_s3(store, index, shelf.clock, min_l3, min_uses, &shelf.places[index]) } else { Vec::new() }
+}
+
+#[total]
+fn keep_one<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, shelf: &mut Shelf, leases: &[Lease], store: u32, room: usize, min_l3: usize, min_uses: usize, job: Job, out: &mut Vec<u32>, lost: &mut Vec<Job>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (shelf.new, (out.new, lost.new))) ≡ specs.kept_one (P-Plan.meaning plan.now) leases.now store room min_l3 min_uses (W-Score.meaning worth.old) (shelf.old, (out.old, lost.old)) job }
+{
+    let Job { leaving, head, text } = job;
+    let found = best(&shelf.places, &text);
+    if room == 0 { return; }
+    if !plan.wants(&Seen { leaving, length: text.len(), known: found.share }) { return; }
+    if let Some(index) = choose_leased_ex(worth, shelf, leases, room, &found) {
+        out.extend_from_slice(&head);
+        out.push(store);
+        out.push(word(index));
+        let mut gone = given_up_s3(store, shelf, index, min_l3, min_uses, found.whole);
+        lost.append(&mut gone);
+        write(shelf, index, found.whole, text);
+    }
+}
+
+#[total]
+fn keep_all<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, shelf: &mut Shelf, leases: &[Lease], store: u32, room: usize, min_l3: usize, min_uses: usize, jobs: Vec<Job>, out: &mut Vec<u32>, lost: &mut Vec<Job>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (shelf.new, (out.new, lost.new))) ≡ specs.kept_all (P-Plan.meaning plan.now) leases.now store room min_l3 min_uses (W-Score.meaning worth.old) (shelf.old, (out.old, lost.old)) jobs }
+{
+    for job in jobs {
+        keep_one(plan, worth, shelf, leases, store, room, min_l3, min_uses, job, out, lost);
+    }
+}
+
+#[total]
+fn promote_one<level l, W: Score<l, Stored>>(
+    worth: &mut W,
+    near: &mut Shelf,
+    far: &Shelf,
+    leases: &[Lease],
+    upper_store: u32,
+    upper_room: usize,
+    lower_store: u32,
+    min_share: usize,
+    min_l3: usize,
+    min_uses: usize,
+    target: &[u32],
+    out: &mut Vec<u32>,
+    lost: &mut Vec<Job>,
+) -> bool
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (near.new, (out.new, (lost.new, result)))) ≡ specs.promoted_one leases.now upper_store upper_room lower_store min_share min_l3 min_uses far.now (W-Score.meaning worth.old) (near.old, (out.old, lost.old)) target.now }
+{
+    if upper_room == 0 { return false; }
+    let in_far = best(&far.places, target);
+    let in_near = best(&near.places, target);
+    if in_far.share < min_share || in_far.share <= in_near.share || in_far.index >= far.places.len() {
+        return false;
+    }
+    let text = copied(&far.places[in_far.index].text);
+    let found = best(&near.places, &text);
+    if let Some(dst) = choose_leased_ex(worth, near, leases, upper_room, &found) {
+        out.push(1);
+        out.push(lower_store);
+        out.push(word(in_far.index));
+        out.push(upper_store);
+        out.push(word(dst));
+        let mut gone = given_up_s3(upper_store, near, dst, min_l3, min_uses, found.whole);
+        lost.append(&mut gone);
+        write(near, dst, found.whole, text);
+        return true;
+    }
+    false
+}
+
+#[total]
+fn promote_hits<level l, W: Score<l, Stored>>(
+    worth: &mut W,
+    near: &mut Shelf,
+    far: &Shelf,
+    leases: &[Lease],
+    upper_store: u32,
+    upper_room: usize,
+    lower_store: u32,
+    min_share: usize,
+    min_l3: usize,
+    min_uses: usize,
+    limit: usize,
+    news: &[Vec<u32>],
+    out: &mut Vec<u32>,
+    lost: &mut Vec<Job>,
+)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (near.new, (out.new, lost.new))) ≡ specs.promoted_all leases.now upper_store upper_room lower_store min_share min_l3 min_uses far.now (W-Score.meaning worth.old) (near.old, (out.old, lost.old)) limit news.now }
+{
+    let mut rest = news;
+    let mut rem = limit;
+    while !rest.is_empty() && rem > 0 {
+        if promote_one(worth, near, far, leases, upper_store, upper_room, lower_store, min_share, min_l3, min_uses, &rest[0], out, lost) {
+            rem -= 1;
+        }
+        rest = &rest[1..];
+    }
+}
+
+#[derive(Drop)]
+struct LeasedPromoteKeeper<P, W, Q, V> {
+    ground: Ground,
+    plan: P,
+    worth: W,
+    below: Q,
+    value: V,
+    upper: (u32, usize),
+    lower: (u32, usize),
+    min_l3: usize,
+    min_uses: usize,
+    min_share: usize,
+    promo_limit: usize,
+    slack: usize,
+    lines: Vec<Line>,
+    near: Shelf,
+    far: Shelf,
+    leases: Vec<Lease>,
+}
+
+impl<level l, P: Plan<l>, W: Score<l, Stored>, Q: Plan<l>, V: Score<l, Stored>> Keeper<l> for LeasedPromoteKeeper<P, W, Q, V>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.keeping it.ground it.upper it.lower it.min_l3 it.min_uses it.min_share it.promo_limit it.slack (P-Plan.meaning it.plan) (Q-Plan.meaning it.below) (W-Score.meaning it.worth) (V-Score.meaning it.value) (it.lines, ((it.near, it.far), it.leases)) };
+
+    #[total]
+    fn hears(&mut self, port: Handle, words: &[u32]) {
+        let old = std::mem::take(&mut self.leases);
+        self.leases = release_one(old, port);
+    }
+
+    #[total]
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32> {
+        let both = offered(&self.ground, port, self.upper.0) && offered(&self.ground, port, self.lower.0);
+        if !both { return Vec::new(); }
+        let asked = parts(body(words));
+        let news = texts(&self.lines, port, &asked);
+        let mut out = Vec::new();
+        let mut lost = Vec::new();
+        self.near.clock = tick(self.near.clock);
+        let going = leaving(&self.lines, port, &asked, &news);
+        keep_all(&self.plan, &mut self.worth, &mut self.near, &self.leases, self.upper.0, self.upper.1, self.min_l3, self.min_uses, going, &mut out, &mut lost);
+        let leased = finds_leased_ex(&mut self.near, &self.leases, self.upper.0, self.slack, &asked, &news, &mut out);
+        self.leases.push(Lease { port, places: leased });
+        promote_hits(&mut self.worth, &mut self.near, &self.far, &self.leases, self.upper.0, self.upper.1, self.lower.0, self.min_share, self.min_l3, self.min_uses, self.promo_limit, &news, &mut out, &mut lost);
+        let fresh = coming(&asked, &news);
+        keep_all(&self.plan, &mut self.worth, &mut self.near, &self.leases, self.upper.0, self.upper.1, self.min_l3, self.min_uses, fresh, &mut out, &mut lost);
+        let mut first = Vec::new();
+        self.far.clock = tick(self.far.clock);
+        stash_all(&self.below, &mut self.value, &mut self.far, self.lower.0, self.lower.1, lost, &mut first);
+        finds(&mut self.far, self.lower.0, &asked, &news, &mut first);
+        let lines = std::mem::take(&mut self.lines);
+        self.lines = moved(lines, port, &asked, news);
+        first.extend_from_slice(&out);
+        first
+    }
+}
+
+#[total]
+fn store_at(stores: &[Store], index: usize) -> (u32, usize)
+    requires { index ≤ 1 }
+    ensures { result ≡ specs.cond (specs.eqb index 0) (specs.first_store stores.now) (specs.second_store stores.now) }
+{
+    if index < stores.len() { (stores[index].name, stores[index].places as usize) } else { (0, 0) }
+}
+
+#[total]
+pub fn leased_promote_keeper_open<level l, P: Plan<l> + Drop<l>, W: Score<l, Stored> + Drop<l>, Q: Plan<l> + Drop<l>, V: Score<l, Stored> + Drop<l>>(
+    ground: Ground,
+    plan: P,
+    worth: W,
+    lower_plan: Q,
+    lower_worth: V,
+    ml: u64,
+    mu: u64,
+    ms: u64,
+    pl: u64,
+    sl: u64,
+) -> impl Keeper<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MinL3Len ml × specs.MinL3Uses mu × specs.MinShare ms × specs.PromoLimit pl × specs.Slack sl }
+    ensures { result-Keeper.meaning result ≡ specs.leased_promote_keeper ground (P-Plan.meaning plan) (W-Score.meaning worth) (Q-Plan.meaning lower_plan) (V-Score.meaning lower_worth) ml mu ms pl sl }
+{
+    let upper = store_at(&ground.first.stores, 0);
+    let lower = store_at(&ground.first.stores, 1);
+    LeasedPromoteKeeper {
+        ground,
+        plan,
+        worth,
+        below: lower_plan,
+        value: lower_worth,
+        upper,
+        lower,
+        min_l3: ml as usize,
+        min_uses: mu as usize,
+        min_share: ms as usize,
+        promo_limit: pl as usize,
+        slack: sl as usize,
+        lines: Vec::new(),
+        near: Shelf { places: Vec::new(), clock: 0 },
+        far: Shelf { places: Vec::new(), clock: 0 },
+        leases: Vec::new(),
+    }
+}
