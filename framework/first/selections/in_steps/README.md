@@ -12,7 +12,7 @@ The passes are taken from the default's rules and have the same numbers. **But p
 
 | `measure` prints | Expect |
 | --- | --- |
-| `slowest_first`, the longest wait for a first piece of text | longer for short questions when there are more clients than sequences |
+| `slowest_first`, the longest wait for a first piece of text | either way when there are more clients than sequences: a short question may wait longer, a long document isn't passed over |
 | `wall`, the time for the whole load | about the same |
 
 It hasn't been measured. It has only been played in [the guard's game](../../guard/play), where no reply stood still.
