@@ -44,8 +44,8 @@ One sequence and one long reply with many repetitions, each broken off after a w
 A second sentence says what became of the guesses:
 
 * **"Guesses got through":** at least one guessed token was right.
-* **"Guesses went out and not one was right."**
-* **"No guess went out":** the game can't tell whether the engine let none go or its guesser found nothing in this text.
+* **"guesses went out and not one was right."**
+* **"no guess went out":** the game can't tell whether the engine let none go or its guesser found nothing in this text.
 
 The limit is zero and nothing else. How many guesses are enough depends on the count that a selection chose, and a small one is a choice. But in a long reply that repeats itself, not one is no choice. If the engine before the change got guesses through and the new one doesn't, the part that was changed keeps them back. **If that part is a guesser,** it's only a remark: the text may not suit it.
 
@@ -69,9 +69,19 @@ More questions than sequences. Every third client sends long prompts, the others
 
 ## The output
 
-The first line is one number, lower is better. It adds up the rounds of all loads, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then comes a line for each load.
+The first line is one number, lower is better. It adds up the rounds of all loads, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then come the lines about the loads.
+
+**The first word of a line says how to take it**, for a person as well as for a program:
+
+* **`Stop.`** Replies weren't finished within the game, broke off without a failure of their own, or stood still for longer than the bound. Whoever sees it leaves the engine out, whatever another engine does. A reply that isn't finished within the game may still end later.
+* **`Remark.`** A reply took far more calls than it needs, no guess got through, or prompts were read again and again. Compare it with the engine before the change.
+* **`Fine.`** Nothing was found.
+
+The last line begins with `Over.` and says how many loads were played. If it is missing, or fewer loads were spoken of, the answer is worth nothing. A line that begins with anything else counts as a stop. [`judged`](../../../framework/first/guard/judged) reads the lines that way, so ask it and don't look for sentences.
 
 The number only serves to compare two backs on the same input. It says nothing about seconds.
+
+A program of your own can play a back, too: `played_by` takes five of them, made anew, and gives the same answer. [`framework/first/guard/open`](../../../framework/first/guard/open) uses it for a back whose numbers are handed over at the start.
 
 ## Two backs side by side
 

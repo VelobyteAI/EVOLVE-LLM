@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage='candidate CHOICES OUT     PROBLEM=conversing SELECTION=LOG ALLOW="PLACE=CHOICE ..." DOMAINS=FILE BUILD=no|here GUARD=yes|no ROOM=2000 STANDING=FOLDER'
+one_home=4400 most_homes=4
+[ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
+began=$EPOCHREALTIME
+root=$(cd "$(dirname "$0")/../.." && pwd)
+problem=${PROBLEM:-conversing} build=${BUILD:-no} guard=${GUARD:-yes} room=${ROOM:-2000}
+case "$build" in no|here) ;; *) echo "BUILD=$build is not known here: no or here" >&2; exit 1 ;; esac
+[ -f "$root/framework/first/$problem" ] || { echo "there is no problem $problem in framework/first" >&2; exit 1; }
+log=$(realpath "${SELECTION:-$root/framework/first/$problem-log}")
+side_by_side=$((room / one_home < most_homes ? room / one_home : most_homes))
+if [ "$build" = here ] && [ "$side_by_side" -lt 1 ]; then echo "nothing is built here: a home for one engine takes $one_home MB and may take $room (ROOM)" >&2; exit 1; fi
+export LC_ALL=C.UTF-8 EVOLVE_HOST=$root EVOLVE_SDK_DIR=${RATTLE_SDK:+$(realpath "$RATTLE_SDK")}
+export EVOLVE_HOME=${EVOLVE_HOME:-$root/evolve/.evolve}
+mkdir -p "$2"
+out=$(realpath "$2")
+work=$(mktemp -d "$out/.work.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+source "$root/framework/tools/logs"
+if [ "$1" = - ]; then cat > "$work/given"; else cat "$1" > "$work/given"; fi
+
+refuse() {
+    jq -c '{refused: .}' "$1"
+    exit 3
+}
+changed=$(git -C "$root" status --porcelain --untracked-files=all -- library framework evolve)
+[ -z "$changed" ] || { printf 'a candidate is named by the commit it rests on, and these files are not committed:\n%s\n' "$changed" >&2; exit 1; }
+rests_on=$(git -C "$root" rev-parse HEAD:library HEAD:framework HEAD:evolve)
+key() { sha256sum | cut -c1-24; }
+
+domains=${DOMAINS:-$out/.domains-$({ echo "$rests_on $problem"; cat "$log"; } | key).json}
+if ! [ -s "$domains" ]; then
+    [ -z "${DOMAINS:-}" ] || { echo "$DOMAINS holds no answer of domains" >&2; exit 1; }
+    PROBLEM=$problem "$root/framework/tools/domains" "$log" > "$work/domains" 2> "$work/said" || { cat "$work/said" >&2; exit 1; }
+    if grep -q '"not known"' "$work/domains"; then domains=$work/domains; else mv "$work/domains" "$domains"; fi
+fi
+
+standing=${STANDING:+$(realpath "$STANDING")} engine=()
+if [ -n "$standing" ]; then
+    [ -s "$standing/guard.json" ] || { echo "$standing has no guard.json: run framework/first/guard/build_open on it" >&2; exit 1; }
+    [ "$(jq -r .rests_on "$standing/guard.json")" = "$(git -C "$root" rev-parse HEAD:library HEAD:evolve | paste -sd ' ')" ] || { echo "the worker in $standing was made from another library or EVOLVE than this commit has" >&2; exit 1; }
+    mapfile -t engine < <(jq -r --arg root "$root/" '$root + (.problem, .log)' "$standing/guard.json")
+fi
+PYTHONPATH=$root/framework python3 -B -m varying.candidate "$work/given" "$domains" "$work" "${engine[@]}" > "$work/refused" || { code=$?; cat "$work/refused"; exit "$code"; }
+
+name=$({ echo "$rests_on $problem"; cat "$log" "$work/choices"; } | key)
+unplayed='{"guard": "not played", "remarks": []}'
+answer() {
+    jq -c --arg name "$name" --arg worker "$1" --argjson kept "$2" --arg began "$began" --arg now "$EPOCHREALTIME" --argjson guard "$3" \
+        '{name: $name, worker: (if $worker == "" then null else $worker end), choices: ., kept: $kept, seconds: ((($now | tonumber) - ($began | tonumber)) * 10 | floor / 10)}
+         + $guard' "$work/choices"
+}
+stands() {
+    if ask 300 "$root/framework/first/$problem" -l "$work/log" check > "$work/said" 2>&1 < /dev/null; then return; fi
+    grep -q '^(refused' "$work/said" || { cat "$work/said" >&2; exit 1; }
+    local at before=()
+    at=$(sed -nE 's/^\(refused ([0-9]+).*/\1/p' "$work/said")
+    if [ "${at:-1}" -gt 1 ]; then
+        { echo '(log'; steps "$work/log" | head -n "$((at - 1))"; echo ')'; } > "$work/begun"
+        before=(-l "$work/begun")
+    fi
+    tr -s '\n ' ' ' < "$work/said" | awk "$terms"'{ i = index($0, "(unproved "); if (i) print term(substr($0, i + 10)) }' > "$work/unproved"
+    [ ! -s "$work/unproved" ] || ask 300 "$root/framework/first/$problem" "${before[@]}" lacking "$(cat "$work/unproved")" 2>&1 < /dev/null |
+        tr -s '\n ' ' ' | awk "$terms"'{ while (i = index($0, "(gap ")) { t = term(substr($0, i)); $0 = substr($0, i + length(t)); print substr(t, 6, length(t) - 6) } }' > "$work/gaps" || true
+    [ -s "$work/gaps" ] || tr -s '\n ' ' ' < "$work/said" > "$work/gaps"
+    jq -R . "$work/gaps" | jq -s '[{name: "", why: "EVOLVE does not accept these choices together, it lacks \(join(", and "))"}]' > "$work/wrong"
+    refuse "$work/wrong"
+}
+quietly_to() { local to=$1; shift; "$@" > "$to" 2> "$work/said" < /dev/null || { cat "$work/said" >&2; exit 1; }; }
+if [ -f "$work/numbers" ]; then
+    worker=$(sha256sum < "$standing/offline.verdict" | cut -c1-24)
+    played() {
+        local place
+        place=$out/.played-$({ cat "$standing/guard.json" "$1"; } | key)
+        [ -f "$place" ] || { quietly_to "$work/played" "$root/framework/first/guard/play_open" "$standing" "$1"; mv "$work/played" "$place"; }
+        echo "$place"
+    }
+    if [ "$guard" != no ]; then
+        now=$(played "$work/numbers")
+        before=()
+        if [ -f "$work/numbers_before" ]; then from=$(played "$work/numbers_before"); before=("$from"); fi
+        quietly_to "$work/guard" "$root/framework/first/guard/judged" "$now" "${before[@]}"
+        unplayed=$(cat "$work/guard")
+    fi
+    name=$worker
+    answer "$standing" true "$(jq -c --slurpfile numbers "$work/numbers" '{numbers: $numbers[0]} + .' <<< "$unplayed")"
+    exit
+fi
+if [ "$build" = no ]; then
+    stands
+    answer "" false "$unplayed"
+    exit
+fi
+
+base=$EVOLVE_HOME crates=work/bazel-out/k8-fastbuild/bin
+quietly() { "$@" > "$work/said" 2>&1 < /dev/null || { cat "$work/said" >&2; exit 1; }; }
+packages_of() { cat "$@" | grep -oE '[a-z0-9_]+\.[A-Za-z_]' | cut -d. -f1 | sort -u | while read -r one; do [ ! -d "$root/library/engine/$one" ] || echo "$one"; done; }
+take_lane() {
+    local n
+    mkdir -p "$out/.lanes"
+    while :; do
+        for ((n = 1; n <= side_by_side; n++)); do
+            exec 7> "$out/.lanes/$n.lock"
+            if flock -n 7; then lane=$out/.lanes/$n; return; fi
+        done
+        sleep 1
+    done
+}
+fill_lane() {
+    local one crate
+    mkdir -p "$lane/stamps" "$lane/$crates" "$lane/host"
+    for one in $(packages_of "$@"); do echo "(ask closure $one)"; done > "$work/asks"
+    timeout -k 5 300 "$root/evolve/evolve" session -p "$root/framework/first/$problem" < "$work/asks" > "$work/said" 2>&1 || { cat "$work/said" >&2; exit 1; }
+    tr -s '\n ' ' ' < "$work/said" | grep -oE '\(closure [^()]*\)' > "$work/closures" || true
+    [ "$(wc -l < "$work/closures")" -eq "$(wc -l < "$work/asks")" ] || { echo "EVOLVE did not say what every package rests on" >&2; cat "$work/said" >&2; exit 1; }
+    { tr -d '()' < "$work/closures" | tr ' ' '\n' | grep -vx closure | sort -u | sed 'p; s/$/_bound/'
+      printf '%s\n' cli evolve chosen board shell engine
+      [ ! -f "$base/configured/order" ] || cut -d' ' -f2 "$base/configured/order"; } | sort -u > "$work/under"
+    (
+        flock 9
+        for one in bin disclosed linked adopted configured configured.key; do
+            if [ -e "$base/$one" ] && [ ! -e "$lane/$one" ]; then cp -a --reflink=auto "$base/$one" "$lane/$one.part" && mv "$lane/$one.part" "$lane/$one"; fi
+        done
+        [ ! -f "$base/stamps/engine.linked" ] || [ -f "$lane/stamps/engine.linked" ] || cp "$base/stamps/engine.linked" "$lane/stamps/engine.linked"
+        for crate in "$base"/host/*/; do [ ! -d "$crate" ] || [ -d "$lane/host/$(basename "$crate")" ] || cp -a --reflink=auto "$crate" "$lane/host/"; done
+        while read -r one; do
+            [ -f "$base/stamps/$one" ] && [ -d "$base/$crates/$one" ] || continue
+            ! cmp -s "$base/stamps/$one" "$lane/stamps/$one" || continue
+            rm -rf "${lane:?}/$crates/$one" "$lane/stamps/$one"
+            cp -a --reflink=auto "$base/$crates/$one" "$lane/$crates/$one"
+            cp "$base/stamps/$one" "$lane/stamps/$one"
+        done < "$work/under"
+    ) 9> "$base/lock"
+}
+play() { quietly_to "$2" "$root/framework/first/guard/play" "$1"; }
+guarded() {
+    local today=$out/.guard-$({ echo "$rests_on $problem"; cat "$log"; } | key)
+    if [ ! -f "$today" ]; then
+        play "$log" "$work/today"
+        mv "$work/today" "$today"
+    fi
+    play "$1" "$work/heard"
+    quietly_to "$work/guard" "$root/framework/first/guard/judged" "$work/heard" "$today"
+}
+
+exec 8> "$out/.$name.lock"
+flock 8
+place=$out/$name lane=
+if [ -d "$place" ]; then kept=true; else
+    kept=false
+    stands
+    take_lane
+    fill_lane "$work/log" "$root/framework/first/$problem"
+    EVOLVE_HOME=$lane quietly "$root/evolve/evolve" realize -p "$root/framework/first/$problem" -l "$work/log" selected_engine "$work/engine"
+    mkdir "$work/made"
+    EVOLVE_HOME=$lane PROBLEM=$problem RUN_RESULTS_DIR=$work/made quietly "$root/framework/first/prove" "$work/engine"
+    cp "$work/log" "$work/choices" "$work/made/"
+    mv -T "$work/made" "$place"
+fi
+cmp -s "$work/log" "$place/log" || { echo "$place was made from another log than $name stands for" >&2; exit 1; }
+if [ "$guard" != no ] && [ ! -f "$place/guard" ]; then
+    if [ -z "$lane" ]; then take_lane; fi
+    fill_lane "$work/log" "$log" "$root/framework/first/guard/problem"
+    EVOLVE_HOME=$lane guarded "$work/log"
+    mv "$work/guard" "$place/guard"
+fi
+if [ "$guard" = no ]; then answer "$place" "$kept" "$unplayed"; else answer "$place" "$kept" "$(cat "$place/guard")"; fi
