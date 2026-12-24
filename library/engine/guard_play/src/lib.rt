@@ -7,9 +7,9 @@ mod port;
 use component::{Act, Component, Either, Event};
 use contract::Ground;
 use guard_ground::ground_with;
-use loads::{Load, Wish, failing, long_beside_short, one_alone, same_question};
+use loads::{Load, Wish, failing, long_beside_short, one_alone, pauses, same_question};
 use packing::{Channel, pack, unpack};
-use port::{Desk, Due, answered, asked, empty_desk, follow, number};
+use port::{Desk, Due, answered, asked, empty_desk, follow, noted, number};
 use serving::Handle;
 use untold::Untold;
 
@@ -47,6 +47,7 @@ struct Tally {
     given_up: usize,
     guessed: usize,
     right: usize,
+    log: Vec<u8>,
 }
 
 #[total]
@@ -111,7 +112,15 @@ fn take(acts: Vec<Act<Port>>, desk: &mut Desk, clients: &mut Vec<Client>, now: u
     for act in acts {
         match act {
             Act::Say(Either::Left(_), message) => asked(desk, now, &message),
-            Act::Say(Either::Right(_), message) => hears(clients, &unpack(&message), now),
+            Act::Say(Either::Right(_), message) => {
+                let told = unpack(&message);
+                if !told.is_empty() {
+                    noted(&mut desk.log, b"\nH ", now);
+                    noted(&mut desk.log, b" ", told[0] as usize);
+                    noted(&mut desk.log, b" ", told.len() - 1);
+                }
+                hears(clients, &told, now);
+            }
             Act::Finish(_) => {}
         }
     }
@@ -180,11 +189,11 @@ fn tally(clients: &[Client], desk: &Desk, rounds: usize, most_calls: usize) -> T
         prompts = prompts.saturating_add(clients[i].wish.prompt.len());
         if clients[i].longest > longest { longest = clients[i].longest; }
     }
-    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right }
+    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right, log: desk.log.to_vec() }
 }
 
 #[total]
-fn play<level l, C: Component<l, Port> + Drop<l>>(back: C, load: Load, seats: usize) -> Tally
+fn play<level l, C: Component<l, Port> + Drop<l>>(back: C, load: Load, seats: usize, prices: Vec<usize>) -> Tally
 where
     l >= 1,
     logic l
@@ -192,7 +201,7 @@ where
     let mut back = back;
     let Load { rule, faults, wishes, rounds, most_calls } = load;
     let mut clients = clients_of(wishes);
-    let mut desk = empty_desk(seats, rule, faults);
+    let mut desk = empty_desk(seats, rule, faults, prices);
     for now in 0..rounds {
         if all_over(&clients) { return tally(&clients, &desk, now, most_calls); }
         if let Some(due) = answered(&mut desk, now) {
@@ -213,6 +222,9 @@ where
         }
         for which in 0..there {
             if comes(&clients, which, now) {
+                noted(&mut desk.log, b"\nA ", now);
+                noted(&mut desk.log, b" ", which);
+                if which < clients.len() { noted(&mut desk.log, b" ", clients[which].wish.prompt.len()); }
                 let message = letter(&mut clients, &mut desk, which);
                 let acts = back.step(Event::Heard(Either::Right(()), message));
                 take(acts, &mut desk, &mut clients, now);
@@ -228,6 +240,25 @@ fn drawn(input: &[u8]) -> u64 {
     for i in 0..input.len() {
         if input[i] >= 48 && input[i] <= 57 { out = out.wrapping_mul(10).wrapping_add((input[i] - 48) as u64); }
     }
+    out
+}
+
+#[total]
+fn numbers(input: &[u8]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut now = 0usize;
+    let mut open = false;
+    for i in 0..input.len() {
+        if input[i] >= 48 && input[i] <= 57 {
+            now = now.saturating_mul(10).saturating_add((input[i] - 48) as usize);
+            open = true;
+        } else if open {
+            out.push(now);
+            now = 0;
+            open = false;
+        }
+    }
+    if open { out.push(now); }
     out
 }
 
@@ -301,12 +332,27 @@ where
     requires back_for_sound { (ground : specs.Ground) (made : C) → F-Fn.post back_for ground made → C-Component.meaning made ≡ back_for_meant ground }
     ensures { result-Untold.meaning result ≡ specs.played back_for_meant input }
 {
+    let given = numbers(&input);
+    if given.len() > 2 {
+        let prices = given[2..].to_vec();
+        let load = pauses(given[0] as u64, given[1] == 1);
+        let told = play(back_for(ground_with(SEATS)), load, SEATS, prices);
+        let mut text = number(told.rounds as u64);
+        noted(&mut text, b" calls ", told.calls);
+        noted(&mut text, b" guessed ", told.guessed);
+        noted(&mut text, b" right ", told.right);
+        noted(&mut text, b" failed ", told.failed);
+        if !told.finished { text.extend_from_slice(b" NOT FINISHED"); }
+        text.extend_from_slice(&told.log);
+        text.push(10);
+        return untold::keep(text);
+    }
     let draw = drawn(&input);
-    let same = play(back_for(ground_with(SEATS)), same_question(draw), SEATS);
-    let alone = play(back_for(ground_with(1)), one_alone(draw), 1);
-    let single = play(back_for(ground_with(SEATS)), failing(draw, false), SEATS);
-    let whole = play(back_for(ground_with(SEATS)), failing(draw, true), SEATS);
-    let long = play(back_for(ground_with(SEATS)), long_beside_short(draw), SEATS);
+    let same = play(back_for(ground_with(SEATS)), same_question(draw), SEATS, Vec::new());
+    let alone = play(back_for(ground_with(1)), one_alone(draw), 1, Vec::new());
+    let single = play(back_for(ground_with(SEATS)), failing(draw, false), SEATS, Vec::new());
+    let whole = play(back_for(ground_with(SEATS)), failing(draw, true), SEATS, Vec::new());
+    let long = play(back_for(ground_with(SEATS)), long_beside_short(draw), SEATS, Vec::new());
     let mut text = number(count(&same).saturating_add(count(&alone)).saturating_add(count(&single)).saturating_add(count(&whole)).saturating_add(count(&long)));
     say(&mut text, b"The same question from three clients: ", &same, false);
     say(&mut text, b"One client alone: ", &alone, false);

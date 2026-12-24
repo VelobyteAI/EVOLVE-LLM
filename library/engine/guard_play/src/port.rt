@@ -65,6 +65,8 @@ pub struct Desk {
     pub again: usize,
     pub guessed: usize,
     pub right: usize,
+    pub prices: Vec<usize>,
+    pub log: Vec<u8>,
 }
 
 #[total]
@@ -86,12 +88,12 @@ pub fn number(value: u64) -> Vec<u8> {
 }
 
 #[total]
-pub fn empty_desk(seats: usize, rule: Rule, faults: Faults) -> Desk {
+pub fn empty_desk(seats: usize, rule: Rule, faults: Faults, prices: Vec<usize>) -> Desk {
     let mut held = Vec::new();
     for _ in 0..seats {
         held.push(Held { text: Vec::new(), lost: false });
     }
-    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, rule, faults, calls: 0, again: 0, guessed: 0, right: 0 }
+    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, rule, faults, calls: 0, again: 0, guessed: 0, right: 0, prices, log: Vec::new() }
 }
 
 #[total]
@@ -334,6 +336,46 @@ fn put(held: &mut Vec<Held>, slot: usize, one: Held) {
 }
 
 #[total]
+pub fn noted(log: &mut Vec<u8>, name: &[u8], value: usize) {
+    log.extend_from_slice(name);
+    log.extend_from_slice(&number(value as u64));
+}
+
+#[total]
+fn kind_of(read: usize) -> usize {
+    if read <= 16 { return 0; }
+    if read <= 32 { return 1; }
+    if read <= 64 { return 2; }
+    if read <= 128 { return 3; }
+    if read <= 256 { return 4; }
+    if read <= 384 { return 5; }
+    if read <= 512 { return 6; }
+    7
+}
+
+#[total]
+fn price_at(prices: &[usize], at: usize) -> usize {
+    if at < prices.len() { prices[at] } else { 0 }
+}
+
+#[total]
+fn lasts(prices: &[usize], read: usize, behind: bool, held: usize, copies: bool) -> usize {
+    if prices.is_empty() { return 1usize.saturating_add(read / READ_IN_A_ROUND); }
+    let row = if behind { 8 } else { 0 };
+    let long = price_at(prices, kind_of(read) + row).saturating_add(price_at(prices, 16).saturating_mul(held) / 1000);
+    if copies { long.saturating_add(price_at(prices, 17)) } else { long }
+}
+
+#[total]
+fn held_now(held: &[Held]) -> usize {
+    let mut out = 0usize;
+    for i in 0..held.len() {
+        out = out.saturating_add(held[i].text.len());
+    }
+    out
+}
+
+#[total]
 pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     let words = unpack_four(message);
     if words.len() < 3 { return; }
@@ -344,6 +386,7 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     let mut failed = Vec::new();
     let mut read = 0usize;
     let mut entry = 0usize;
+    let mut copies = false;
     let asked = queries(&words[3..]);
     let entries = asked.len();
     for query in asked {
@@ -362,6 +405,7 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
             let again = read_again(&mut desk.questions, &text, kept, query.want.saturating_sub(1));
             desk.again = desk.again.saturating_add(again);
         }
+        if query.keep > 0 && query.source != query.slot { copies = true; }
         read = read.saturating_add(query.rest.len());
         entry = entry.saturating_add(1);
         made.push(Written { slot: query.slot, held: Held { text, lost } });
@@ -370,7 +414,14 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
         put(&mut desk.held, one.slot, one.held);
     }
     let begin = if desk.busy_until > now { desk.busy_until } else { now };
-    desk.busy_until = begin.saturating_add(1).saturating_add(read / READ_IN_A_ROUND);
+    let behind = desk.busy_until > now;
+    let held = held_now(&desk.held);
+    desk.busy_until = begin.saturating_add(lasts(&desk.prices, read, behind, held, copies));
+    noted(&mut desk.log, b"\nC ", now);
+    noted(&mut desk.log, b" ", begin);
+    noted(&mut desk.log, b" ", desk.busy_until);
+    noted(&mut desk.log, b" ", read);
+    noted(&mut desk.log, b" ", entries);
     desk.calls = desk.calls.saturating_add(1);
     desk.due.push(Due { at: desk.busy_until.saturating_add(1), message: pack_four(&out), failed });
 }
