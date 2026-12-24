@@ -1,0 +1,200 @@
+use component::{Act, Component, Either, Event};
+use crate::Port;
+use crate::port::number;
+use packing::unpack_four;
+
+const LATER: u32 = 2147483648;
+const NOTES: u32 = 4294967295;
+
+#[derive(Drop)]
+pub struct Beside<A, B> {
+    pub first: A,
+    pub second: B,
+    pub calls: u64,
+    pub parted: bool,
+    pub words: Vec<u8>,
+}
+
+#[total]
+pub fn beside<A: Drop, B: Drop>(first: A, second: B) -> Beside<A, B>
+    ensures { result.first ≡ first }
+{
+    Beside { first, second, calls: 0, parted: false, words: Vec::new() }
+}
+
+#[total]
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        if i < b.len() && a[i] != b[i] { return false; }
+    }
+    true
+}
+
+#[total]
+fn calls_in(acts: &[Act<Port>]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for i in 0..acts.len() {
+        if let Act::Say(Either::Left(_), message) = &acts[i] { out.push(message.to_vec()); }
+    }
+    out
+}
+
+#[total]
+fn tells_in(acts: &[Act<Port>]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for i in 0..acts.len() {
+        if let Act::Say(Either::Right(_), message) = &acts[i] { out.push(message.to_vec()); }
+    }
+    out
+}
+
+#[total]
+fn same_messages(a: &[Vec<u8>], b: &[Vec<u8>]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        if i < b.len() && !same_bytes(&a[i], &b[i]) { return false; }
+    }
+    true
+}
+
+#[total]
+fn say(out: &mut Vec<u8>, words: &[u8]) {
+    out.extend_from_slice(words);
+}
+
+#[total]
+fn say_number(out: &mut Vec<u8>, value: u64) {
+    let digits = number(value);
+    out.extend_from_slice(&digits);
+}
+
+#[total]
+fn rides(rest: &[u32]) -> bool {
+    for i in 0..rest.len() {
+        if rest[i] >= LATER { return true; }
+    }
+    false
+}
+
+#[total]
+fn say_entry(out: &mut Vec<u8>, slot: u32, source: u32, keep: u32, guesses: u32, rest: &[u32]) {
+    say(out, b"\n    sequence ");
+    say_number(out, slot as u64);
+    if rides(rest) {
+        say(out, b" goes ahead with the token still to come");
+        return;
+    }
+    if keep == 0 {
+        say(out, b" starts anew");
+    } else if source == slot {
+        say(out, b" goes on after ");
+        say_number(out, keep as u64);
+        say(out, b" tokens");
+    } else {
+        say(out, b" takes ");
+        say_number(out, keep as u64);
+        say(out, b" tokens from sequence ");
+        say_number(out, source as u64);
+    }
+    say(out, b", reads ");
+    say_number(out, (rest.len() as u64).saturating_sub(guesses as u64));
+    if guesses > 0 {
+        say(out, b" and sends ");
+        say_number(out, guesses as u64);
+        say(out, b" guesses");
+    }
+}
+
+#[total]
+fn say_call(out: &mut Vec<u8>, message: &[u8]) {
+    let words = unpack_four(message);
+    if words.len() < 3 { return; }
+    let mut rest: &[u32] = &words[3..];
+    while rest.len() >= 6 {
+        if rest[0] == NOTES { return; }
+        let room = rest.len() - 6;
+        let told = rest[3] as usize;
+        let count = if told < room { told } else { room };
+        say_entry(out, rest[0], rest[1], rest[2], rest[5].saturating_sub(rest[4]).saturating_sub(1), &rest[6..6 + count]);
+        rest = &rest[6 + count..];
+    }
+}
+
+#[total]
+fn say_side(out: &mut Vec<u8>, name: &[u8], calls: &[Vec<u8>]) {
+    say(out, b"\n  ");
+    say(out, name);
+    if calls.is_empty() { say(out, b" sends no call now."); }
+    for i in 0..calls.len() {
+        if i > 0 { say(out, b"\n  and another call:"); } else { say(out, b" sends a call:"); }
+        say_call(out, &calls[i]);
+    }
+}
+
+#[total]
+fn parting(calls: u64, one: &[Act<Port>], two: &[Act<Port>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mine = calls_in(one);
+    let others = calls_in(two);
+    say(&mut out, b"equal for ");
+    say_number(&mut out, calls);
+    say(&mut out, b" calls. ");
+    if same_messages(&mine, &others) {
+        say(&mut out, b"Then the calls are still equal, but the clients hear something else.");
+        return out;
+    }
+    say(&mut out, b"Then they part.");
+    say_side(&mut out, b"The first", &mine);
+    say_side(&mut out, b"The second", &others);
+    out
+}
+
+#[total]
+pub fn ending<A: Drop, B: Drop>(both: Beside<A, B>) -> Vec<u8> {
+    if both.parted { return both.words; }
+    let mut out = Vec::new();
+    say(&mut out, b"equal to the end, ");
+    say_number(&mut out, both.calls);
+    say(&mut out, b" calls.");
+    out
+}
+
+#[total]
+fn twin(event: &Event<Port>) -> Event<Port> {
+    match event {
+        Event::Heard(port, message) => Event::Heard(port_of(port), message.to_vec()),
+        Event::Ended(port) => Event::Ended(port_of(port)),
+        Event::Idle(time) => Event::Idle(*time),
+    }
+}
+
+#[total]
+fn port_of(port: &Port) -> Port {
+    match port {
+        Either::Left(handle) => Either::Left(*handle),
+        Either::Right(_) => Either::Right(()),
+    }
+}
+
+impl<level l, A: Component<l, Port>, B: Component<l, Port>> Component<l, Port> for Beside<A, B>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. A-Component.meaning it.first };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        if self.parted { return self.first.step(event); }
+        let other = twin(&event);
+        let one = self.first.step(event);
+        let two = self.second.step(other);
+        if same_messages(&calls_in(&one), &calls_in(&two)) && same_messages(&tells_in(&one), &tells_in(&two)) {
+            self.calls = self.calls.saturating_add(calls_in(&one).len() as u64);
+        } else {
+            self.parted = true;
+            self.words = parting(self.calls, &one, &two);
+        }
+        one
+    }
+}
