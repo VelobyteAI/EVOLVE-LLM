@@ -1,11 +1,11 @@
 export RATTLE_SDK EVOLVE_HOME
 unset SELECTION PROBLEM
+export EVOLVE_SDK_DIR=$RATTLE_SDK
 [ ! -f "$RUNNER_TEMP/kept-proofs" ] || evolve/evolve kept "$RUNNER_TEMP/kept-proofs" > /dev/null
-A=framework/first/guard/all
-echo "#### everything"; s=$SECONDS; $A; echo "status $? $((SECONDS-s)) s"
-ch() { echo "#### $1 | $2"; printf '%s\n' $1 > /tmp/files; printf '%s\n' $2 | sed '/^$/d' > /tmp/packages; s=$SECONDS; LOGS="framework/first/selections/smooth/log framework/first/selections/in_steps/log" $A /tmp/files /tmp/packages; echo "status $? $((SECONDS-s)) s"; }
-ch "START.md library/engine/law/README.md" ""
-ch "library/engine/hearing_cuts/specs/Lib.antt" hearing_cuts
-ch "framework/first/selections/in_steps/log" ""
-echo "#### a fault that is not flagged"; mkdir -p /tmp/f; echo 'Stop. A sentence that never comes.' > framework/first/guard/flagged/reads_again.says; LOGS=framework/first/drawing-log $A; echo "status $?"
+F=framework/first
+echo "#### guard try"; $F/guard/try 2>&1 | grep -aE "WORDS|error" | cut -c1-1300
+echo "#### everything"; s=$SECONDS; $F/guard/all; echo "status $? $((SECONDS-s)) s"
+echo "#### more draws"
+for l in conversing-log welcoming-log selections/smooth/log selections/running_ahead/log selections/in_steps/log selections/overlapped/log; do echo "-- $l"; $F/guard/play $F/$l $(seq 9 32) | grep -E "Stop|Remark" | sed -E 's/^draw [0-9]+: //' | sort | uniq -c; done
+echo "-- beside"; $F/guard/beside $F/conversing-log $F/selections/in_steps/log 1 | cut -c1-160
 echo "#### parts"
