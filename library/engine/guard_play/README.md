@@ -75,7 +75,9 @@ The first line is one number, lower is better. It adds up the rounds of all load
 
 * **`Stop.`** Replies weren't finished within the game, broke off without a failure of their own, or stood still for longer than the bound. Whoever sees it leaves the engine out, whatever another engine does. A reply that isn't finished within the game may still end later.
 * **`Remark.`** A reply took far more calls than it needs, no guess got through, or prompts were read again and again. Compare it with the engine before the change.
-* **Without either word** nothing was found.
+* **`Fine.`** Nothing was found.
+
+A line that begins with anything else counts as a stop. [`judged`](../../../framework/first/guard/judged) reads the lines that way, so ask it and don't look for sentences.
 
 The number only serves to compare two backs on the same input. It says nothing about seconds.
 
