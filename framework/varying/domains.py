@@ -3,7 +3,7 @@ import subprocess
 from .choices import Choices, Number
 from .evolve import warn
 from .forms import short_name
-from .judge import Judge
+from .judge import NOT_KNOWN, Judge
 from .selection import Selection
 from .session import by_step
 
@@ -46,7 +46,7 @@ class Domains:
                     for place, found in self.judge_step(judge, self.session.steps[at], holes).items()}
         except (SystemExit, subprocess.TimeoutExpired) as stopped:
             warn(f"not known what keeps clients apart: {stopped}")
-            return {place: {name: ["not known"] for name in self.names_at(place)} for place in self.choices}
+            return {place: {name: NOT_KNOWN for name in self.names_at(place)} for place in self.choices}
 
     def names_at(self, place):
         return [short_name(self.selection.by_name[place].today), *(choice.name for choice in self.choices[place])]
