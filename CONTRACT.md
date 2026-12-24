@@ -4,7 +4,7 @@ An engine is right if **everything it tells a client follows from answers that s
 
 ## Today's chat
 
-[`Always_welcomes`](library/engine/welcome) is what [the worker's problem](framework/first/welcoming) asks for:
+[`Always_converses`](library/engine/conversing) is what [the worker's problem](framework/first/conversing) asks for:
 
 * **A reply is the model's.** Each token of it is the model's next token after the prompt and the tokens before. The prompt is the one that the model's own template gives for the messages.
 * **What was sent is never taken back.** At every moment a client has received a start of its reply.
@@ -13,7 +13,9 @@ An engine is right if **everything it tells a client follows from answers that s
 * **Every whole request gets an end,** if the callable answers every call.
 * **Fields that would change the reply and aren't supported** are refused by name.
 
-[The list of fields](framework/first/README.md#an-engine-for-ordinary-clients) and [checked examples](library/engine/ordinary/specs/Examples.antt) say how a request is read. [`conversing`](library/engine/conversing) states the promise for chat with settings such as a temperature. [`framework/first/conversing`](framework/first/README.md#an-engine-for-chat-behind-veils) asks for it with an empty list of settings.
+[The list of fields](framework/first/README.md#an-engine-for-ordinary-clients) and [checked examples](library/engine/ordinary/specs/Examples.antt) say how a request is read. The next token is the model's under the settings of the request, such as a temperature, where the callable takes any.
+
+**One thing is assumed beyond that:** a callable that lets the engine send the next call before the last one is answered (`later`) answers only with tokens of the model's vocabulary. [The first steps](START.md#2-build) say who sees to it. [`Always_welcomes`](library/engine/welcome), which [`welcoming`](framework/first/welcoming) asks for, promises the same for chat without settings and doesn't assume this.
 
 ## What a part has to prove
 

@@ -4,9 +4,9 @@
 
 ## What it does differently
 
-One word in the engine: the rule for who gets a sequence next.
+One word in the engine of [`welcoming-log`](../../welcoming-log), beside which this page compares it: the rule for who gets a sequence next.
 
-The default lets the question with the fewest tokens to compute go first. That serves the most questions soonest, but a long one waits until it is the oldest, however many short ones come after it. In `fair` the wait counts too: a question's rank is its tokens to compute divided by how long it has waited, so a long one moves up until its turn comes. Everything else is the default.
+That engine lets the question with the fewest tokens to compute go first. That serves the most questions soonest, but a long one waits until it is the oldest, however many short ones come after it. In `fair` the wait counts too: a question's rank is its tokens to compute divided by how long it has waited, so a long one moves up until its turn comes. Everything else is the same.
 
 ## What to look at
 
@@ -21,4 +21,4 @@ With as many sequences as open questions, both engines do the same.
 
 * It doesn't put a long question first. It only lets it move up.
 * It doesn't shorten the pauses within a reply. [`smooth`](../smooth) is for that, and it lets questions in by order of arrival.
-* If short questions matter most, keep the default.
+* If short questions matter most, keep the engine it is compared with.
