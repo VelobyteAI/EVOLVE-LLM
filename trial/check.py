@@ -25,7 +25,9 @@ def play(where, load, clients):
     if before and key in before and load != "same":
         was = before[key]; when = next(x[3] for x in LOADS if x[1:3] == (load, clients))
         # few guesses can be meant; none at all can't
-        if clients == 1 and was["through"] and not v["through"]: said.append("not one guess got through" + ("" if v["sent"] else ", and none was sent"))
+        none = clients == 1 and was["through"] and not v["through"]
+        if none and KIND == "guesser": note(key + "g", "not one of its guesses was right when one client was alone; the text may not suit this guesser")
+        elif none: said.append("not one guess got through" + ("" if v["sent"] else ", and none was sent"))
         elif v["right"] * MORE < was["right"]: note(key + "g", f"clearly fewer guesses were right than without it when {when}" + ("; the text may not suit this guesser" if KIND == "guesser" else ""))
         if v["per100"] > MORE * was["per100"]: note(key + "c", f"replies took clearly more calls than without it when {when}")
     return said

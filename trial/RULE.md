@@ -14,7 +14,8 @@ Each has to show in the first play and in one of two more.
 **Only noted**
 
 * Replies take clearly more calls than without the part, a quarter more or worse.
-* Clearly fewer guesses are right. A small setting can want that. For a guesser the note says that the text may not suit it.
+* Clearly fewer guesses are right. A small setting can want that.
+* A new guesser with few right guesses in the played text, or none: the text may not suit it. So rule 3 is for everything else that stands in the engine, not for the guesser itself.
 
 **Tried on things the rule wasn't made from**
 
