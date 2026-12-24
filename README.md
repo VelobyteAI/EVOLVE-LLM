@@ -36,7 +36,7 @@ A model's profile also says how a prompt ends. [`qwen3.json`](models/qwen3.json)
 | `always_greedy` | Optional. Answer requests with a `temperature` above 0 as at temperature 0. Without it they are refused. Where [the engine passes a temperature on to the callable](framework/first/README.md#an-engine-for-chat-behind-veils), the worker does not start with it, unless the callable has `"menu": false`. |
 | `callable` | The library to load and the settings to pass to it. `{root}` is this repository and `{assets}` the tokenizer files. |
 
-The limits, `request` and `always_greedy` are part of what is proved, so a change of these needs a new build.
+The worker reads all of these at the start, so a restart is enough to change them. Its proof holds for whatever limits it reads, and for whatever model: what it has to know of one stands in files that [`profile.py`](framework/tools/profile.py) writes. So one build serves every model that has a [profile](models).
 
 ## Measure
 
