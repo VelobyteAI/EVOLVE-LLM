@@ -6,26 +6,63 @@ ghost { from Rattle.std.specs.System.Io use Own, all_calls };
 use drafting::Guesser;
 use guessed::Question;
 use adaptive_order_corpus::adaptive_order_corpus_open;
+use budget_guesser::{budget_trim_open, budget_whole_open};
 use conf_lz_guesser::conf_lz_guesser_open;
+use earning::{earning_all_open, earning_open};
 use evenly_cut::evenly_cut_open;
-use fallback_order_corpus::fallback_order_corpus_open;
-use kept_corpus::kept_corpus_open;
+use lz_suffix::lz_suffix_open;
+use priority_budget_guesser::priority_budget_open;
 use second_chance::second_chance_open;
 use self_suffix::self_suffix_open;
-use sure_match::sure_match_open;
+use streak_budget_guesser::streak_budget_open;
+use worthwhile::worthwhile_open;
 
 #[derive(Drop)]
 struct Talk {
     prompt: Vec<u32>,
     reply: Vec<u32>,
+    need: usize,
+    at: usize,
+    copy: bool,
+}
+
+#[derive(Drop)]
+struct Game {
+    talks: Vec<Talk>,
+    gather: usize,
+    budget: usize,
+    lead: usize,
+    gap: usize,
+    alone: Vec<usize>,
+    behind: Vec<usize>,
+    over: usize,
 }
 
 #[derive(Drop)]
 struct Mark {
     talk: usize,
-    got: usize,
-    begun: bool,
     seat: usize,
+    got: usize,
+    sent: usize,
+    fed: usize,
+    out: usize,
+    tried: usize,
+    right: usize,
+}
+
+#[derive(Drop)]
+struct Ride {
+    talk: usize,
+    guess: usize,
+    right: usize,
+    part: usize,
+}
+
+#[derive(Drop)]
+struct Lane {
+    out: bool,
+    end: usize,
+    rides: Vec<Ride>,
 }
 
 #[derive(Drop)]
@@ -36,163 +73,275 @@ struct Tally {
     sent: usize,
     guessed: usize,
     right: usize,
-    tokens: usize,
-    log: Vec<usize>,
-    rounds: Vec<usize>,
+    wall: usize,
+    begun: Vec<usize>,
+    ended: Vec<usize>,
+}
+
+#[derive(Drop)]
+struct Table {
+    next: usize,
+    alive: Vec<Mark>,
+    slots: Vec<Vec<u32>>,
+    first: Lane,
+    second: Lane,
+    now: usize,
+    tail: usize,
+    tally: Tally,
 }
 
 fn none() -> Tally {
-    Tally { calls: 0, asked: 0, silent: 0, sent: 0, guessed: 0, right: 0, tokens: 0, log: Vec::new(), rounds: Vec::new() }
-}
-
-fn copied(words: &[u32]) -> Vec<u32> {
-    let mut out = Vec::new();
-    out.extend_from_slice(words);
-    out
+    Tally { calls: 0, asked: 0, silent: 0, sent: 0, guessed: 0, right: 0, wall: 0, begun: Vec::new(), ended: Vec::new() }
 }
 
 fn lesser(a: usize, b: usize) -> usize {
     if a < b { a } else { b }
 }
 
-fn next_of(talks: &[Talk], talk: usize, got: usize) -> Option<u32> {
-    if talk >= talks.len() { return None; }
-    if got >= talks[talk].reply.len() { return None; }
-    Some(talks[talk].reply[got])
+fn length_of(game: &Game, talk: usize) -> usize {
+    if talk < game.talks.len() { game.talks[talk].reply.len() } else { 0 }
 }
 
-fn length_of(talks: &[Talk], talk: usize) -> usize {
-    if talk < talks.len() { talks[talk].reply.len() } else { 0 }
+fn need_of(game: &Game, talk: usize) -> usize {
+    if talk < game.talks.len() { game.talks[talk].need } else { 0 }
 }
 
-fn free_seat(marks: &[Mark], seats: usize) -> usize {
+fn prompt_of(game: &Game, talk: usize) -> usize {
+    if talk < game.talks.len() { game.talks[talk].prompt.len() } else { 0 }
+}
+
+fn text_of(game: &Game, talk: usize, got: usize) -> Vec<u32> {
+    let mut out = Vec::new();
+    if talk < game.talks.len() {
+        out.extend_from_slice(&game.talks[talk].prompt);
+        for i in 0..got {
+            if i < game.talks[talk].reply.len() { out.push(game.talks[talk].reply[i]); }
+        }
+    }
+    out
+}
+
+fn place_of(alive: &[Mark], talk: usize) -> usize {
+    for i in 0..alive.len() {
+        if alive[i].talk == talk { return i; }
+    }
+    alive.len()
+}
+
+fn free_seat(alive: &[Mark], seats: usize) -> usize {
     for seat in 0..seats {
         let mut taken = false;
-        for i in 0..marks.len() {
-            if marks[i].begun && marks[i].seat == seat { taken = true; }
+        for i in 0..alive.len() {
+            if alive[i].seat == seat { taken = true; }
         }
         if !taken { return seat; }
     }
     seats
 }
 
-fn caps_of(marks: &[Mark], waiting: &[Question], count: usize) -> Vec<usize> {
-    let mut out = Vec::new();
-    for i in 0..marks.len() {
-        let room = if i < waiting.len() { waiting[i].left.saturating_sub(1) } else { 0 };
-        out.push(if marks[i].begun { lesser(count, room) } else { 0 });
-    }
-    out
-}
-
-fn right_in(talks: &[Talk], mark: &Mark, guess: &[u32], cap: usize) -> usize {
+fn right_in(game: &Game, talk: usize, got: usize, guess: &[u32], cap: usize) -> usize {
     let mut right = 0usize;
+    if talk >= game.talks.len() { return 0; }
     for i in 0..guess.len() {
-        if i >= cap { return right; }
-        match next_of(talks, mark.talk, mark.got.saturating_add(i)) {
-            None => return right,
-            Some(token) => if token != guess[i] { return right; },
-        }
+        let at = got.saturating_add(i);
+        if i >= cap || at >= game.talks[talk].reply.len() { return right; }
+        if game.talks[talk].reply[at] != guess[i] { return right; }
         right = right.saturating_add(1);
     }
     right
 }
 
-fn grown(talks: &[Talk], mark: &mut Mark, question: &mut Question, count: usize) {
-    for _ in 0..count {
-        if let Some(token) = next_of(talks, mark.talk, mark.got) {
-            question.text.push(token);
-            question.left = question.left.saturating_sub(1);
-            mark.got = mark.got.saturating_add(1);
-        }
-    }
+fn step_of(fed: usize) -> usize {
+    if fed <= 16 { return 0; }
+    if fed <= 64 { return 1; }
+    if fed <= 512 { return fed.saturating_add(63) / 64; }
+    if fed <= 640 { return 9; }
+    if fed <= 768 { return 10; }
+    11
 }
 
-fn stored(text: &[u32]) -> Vec<u32> {
-    let mut out = Vec::new();
-    out.extend_from_slice(text);
-    let _ = out.pop();
+fn price(table: &[usize], over: usize, fed: usize, held: usize, copies: bool) -> usize {
+    let step = step_of(fed);
+    let mut out = if step < table.len() { table[step] } else { 0 };
+    if fed > 1024 { out = out.saturating_add(over.saturating_mul(fed - 1024)); }
+    if table.len() >= 15 {
+        out = out.saturating_add(held.saturating_mul(if fed <= 128 { table[12] } else { table[13] }));
+        if copies { out = out.saturating_add(table[14]); }
+    }
     out
 }
 
-fn play<level l, G: Guesser<l> + Drop<l>>(guesser: G, talks: &[Talk], seats: usize, count: usize) -> Tally
+fn start<level l, G: Guesser<l> + Drop<l>>(guesser: &mut G, game: &Game, table: &mut Table, lane: usize, seats: usize, count: usize)
+where
+    l >= 1,
+    logic l
+{
+    if if lane == 0 { table.first.out } else { table.second.out } { return; }
+    let beside = if lane == 0 { table.second.out } else { table.first.out };
+    let mut cands: Vec<usize> = Vec::new();
+    if beside {
+        let rides = if lane == 0 { &table.second.rides } else { &table.first.rides };
+        for i in 0..rides.len() {
+            let at = place_of(&table.alive, rides[i].talk);
+            if rides[i].part == 0 && rides[i].guess == 0 && at < table.alive.len() {
+                if table.alive[at].got.saturating_add(table.alive[at].out) < length_of(game, rides[i].talk) { cands.push(rides[i].talk); }
+            }
+        }
+        if game.gather.saturating_mul(rides.len()) > cands.len().saturating_mul(100) { return; }
+    }
+    let ahead = cands.len();
+    while table.next < game.talks.len() && table.alive.len() < seats && game.talks[table.next].at <= table.now {
+        let seat = free_seat(&table.alive, seats);
+        table.alive.push(Mark { talk: table.next, seat, got: 0, sent: 0, fed: 0, out: 0, tried: 0, right: 0 });
+        table.next += 1;
+    }
+    let mut parts: Vec<usize> = Vec::new();
+    for i in 0..table.alive.len() {
+        let need = need_of(game, table.alive[i].talk);
+        if table.alive[i].out == 0 && table.alive[i].sent >= need && table.alive[i].fed >= need { cands.push(table.alive[i].talk); }
+        if table.alive[i].sent < need && (table.alive[i].out == 0 || i == 0) { parts.push(i); }
+    }
+    if cands.is_empty() && parts.is_empty() { return; }
+    let mut asked: Vec<Question> = Vec::new();
+    let mut caps: Vec<usize> = Vec::new();
+    for i in 0..cands.len() {
+        let at = place_of(&table.alive, cands[i]);
+        if at < table.alive.len() {
+            let got = table.alive[at].got;
+            let left = length_of(game, cands[i]).saturating_sub(got).saturating_sub(if i < ahead { 1 } else { 0 });
+            caps.push(lesser(count, left.saturating_sub(1)));
+            asked.push(Question { owner: cands[i] as u64, text: text_of(game, cands[i], got), left, settings: Vec::new(), tried: table.alive[at].tried, right: table.alive[at].right, careful: false });
+        }
+    }
+    for i in 0..parts.len() {
+        if parts[i] < table.alive.len() {
+            let talk = table.alive[parts[i]].talk;
+            caps.push(0);
+            asked.push(Question { owner: talk as u64, text: text_of(game, talk, 0), left: length_of(game, talk), settings: Vec::new(), tried: 0, right: 0, careful: false });
+        }
+    }
+    let says = guesser.guess(&table.slots, &asked, &caps);
+    let mut rides: Vec<Ride> = Vec::new();
+    let mut fed = 0usize;
+    let mut held = 0usize;
+    for i in 0..cands.len() {
+        let at = place_of(&table.alive, cands[i]);
+        if at < table.alive.len() && i < caps.len() {
+            let got = table.alive[at].got;
+            let size = if i < says.len() { lesser(caps[i], says[i].len()) } else { 0 };
+            let right = if i < says.len() { right_in(game, cands[i], got, &says[i], caps[i]) } else { 0 };
+            if caps[i] > 0 {
+                table.tally.asked += 1;
+                if size == 0 { table.tally.silent += 1; }
+            }
+            if size == 0 || i >= ahead {
+                if size > 0 { table.tally.sent += 1; }
+                table.tally.guessed += size;
+                table.tally.right += right;
+                fed += 1 + size;
+                held += prompt_of(game, cands[i]) + got + 1 + size;
+                rides.push(Ride { talk: cands[i], guess: size, right, part: 0 });
+            }
+        }
+    }
+    let mut left = game.budget.saturating_sub(cands.len());
+    let mut copies = false;
+    for i in 0..parts.len() {
+        let at = parts[i];
+        if at < table.alive.len() {
+            let talk = table.alive[at].talk;
+            let need = need_of(game, talk);
+            let lead = if at == 0 { game.lead } else { need };
+            let size = lesser(lesser(need.saturating_sub(table.alive[at].sent), lead), left);
+            if size > 0 && talk < game.talks.len() {
+                if table.alive[at].sent == 0 && game.talks[talk].copy { copies = true; }
+                left -= size;
+                fed += size;
+                table.alive[at].sent += size;
+                held += (table.alive[at].sent + prompt_of(game, talk)).saturating_sub(need);
+                rides.push(Ride { talk, guess: 0, right: 0, part: size });
+            }
+        }
+    }
+    if rides.is_empty() { return; }
+    for i in 0..rides.len() {
+        let at = place_of(&table.alive, rides[i].talk);
+        if at < table.alive.len() { table.alive[at].out += 1; }
+    }
+    let takes = price(if beside { &game.behind } else { &game.alone }, game.over, fed, held, copies);
+    let end = if beside { table.tail + takes } else { table.now + game.gap + takes };
+    table.tail = end;
+    table.tally.calls += 1;
+    let one = Lane { out: true, end, rides };
+    if lane == 0 { table.first = one; } else { table.second = one; }
+}
+
+fn land(game: &Game, table: &mut Table, lane: usize) {
+    let empty = Lane { out: false, end: 0, rides: Vec::new() };
+    let landed = if lane == 0 { std::mem::replace(&mut table.first, empty) } else { std::mem::replace(&mut table.second, empty) };
+    table.now = landed.end;
+    for i in 0..landed.rides.len() {
+        let talk = landed.rides[i].talk;
+        let at = place_of(&table.alive, talk);
+        if at < table.alive.len() {
+            table.alive[at].out = table.alive[at].out.saturating_sub(1);
+            let mut goes = true;
+            if landed.rides[i].part > 0 {
+                table.alive[at].fed += landed.rides[i].part;
+                goes = table.alive[at].fed >= need_of(game, talk);
+            } else {
+                table.alive[at].got += landed.rides[i].right;
+                table.alive[at].tried += landed.rides[i].guess;
+                table.alive[at].right += landed.rides[i].right;
+            }
+            if goes {
+                table.alive[at].got += 1;
+                if talk < table.tally.begun.len() && table.tally.begun[talk] == 0 { table.tally.begun[talk] = table.now; }
+                if talk < table.tally.ended.len() { table.tally.ended[talk] = table.now; }
+                let seat = table.alive[at].seat;
+                if seat < table.slots.len() { table.slots[seat] = text_of(game, talk, table.alive[at].got.saturating_sub(1)); }
+            }
+        }
+    }
+    let old = std::mem::take(&mut table.alive);
+    for mark in old {
+        if mark.got < length_of(game, mark.talk) { table.alive.push(mark); }
+    }
+}
+
+fn play<level l, G: Guesser<l> + Drop<l>>(guesser: G, game: &Game, seats: usize, count: usize) -> Tally
 where
     l >= 1,
     logic l
 {
     let mut guesser = guesser;
-    let mut tally = none();
-    let mut slots: Vec<Vec<u32>> = Vec::new();
-    for _ in 0..seats { slots.push(Vec::new()); }
-    let mut waiting: Vec<Question> = Vec::new();
-    let mut marks: Vec<Mark> = Vec::new();
-    for talk in 0..talks.len() {
-        waiting.push(Question { owner: talk as u64, text: copied(&talks[talk].prompt), left: talks[talk].reply.len(), settings: Vec::new(), tried: 0, right: 0, careful: false });
-        tally.rounds.push(0);
-        marks.push(Mark { talk, got: 0, begun: false, seat: 0 });
+    let mut table = Table { next: 0, alive: Vec::new(), slots: Vec::new(), first: Lane { out: false, end: 0, rides: Vec::new() }, second: Lane { out: false, end: 0, rides: Vec::new() }, now: 0, tail: 0, tally: none() };
+    for _ in 0..seats { table.slots.push(Vec::new()); }
+    for _ in 0..game.talks.len() {
+        table.tally.begun.push(0);
+        table.tally.ended.push(0);
     }
-    while !waiting.is_empty() {
-        let caps = caps_of(&marks, &waiting, count);
-        let says = guesser.guess(&slots, &waiting, &caps);
-        tally.calls = tally.calls.saturating_add(1);
-        let mut old_marks = std::mem::take(&mut marks);
-        let mut old_waiting = std::mem::take(&mut waiting);
-        let mut rows = 0usize;
-        let mut guessing = 0usize;
-        let mut guessed = 0usize;
-        let mut i = 0usize;
-        for i in 0..old_marks.len() {
-            if i < old_marks.len() && i < old_waiting.len() && !old_marks[i].begun {
-                let seat = free_seat(&old_marks, seats);
-                if seat < seats {
-                    old_marks[i].begun = true;
-                    old_marks[i].seat = seat;
-                    grown(talks, &mut old_marks[i], &mut old_waiting[i], 1);
-                    tally.tokens = tally.tokens.saturating_add(1);
-                }
-            } else if i < old_marks.len() && i < old_waiting.len() {
-                let cap = if i < caps.len() { caps[i] } else { 0 };
-                let size = if i < says.len() { lesser(cap, says[i].len()) } else { 0 };
-                let right = if i < says.len() { right_in(talks, &old_marks[i], &says[i], cap) } else { 0 };
-                rows = rows.saturating_add(1);
-                if size > 0 { guessing = guessing.saturating_add(1); }
-                guessed = guessed.saturating_add(size);
-                if cap > 0 { tally.asked = tally.asked.saturating_add(1); }
-                if cap > 0 && size == 0 { tally.silent = tally.silent.saturating_add(1); }
-                if size > 0 { tally.sent = tally.sent.saturating_add(1); }
-                tally.guessed = tally.guessed.saturating_add(size);
-                tally.right = tally.right.saturating_add(right);
-                old_waiting[i].tried = old_waiting[i].tried.saturating_add(size);
-                old_waiting[i].right = old_waiting[i].right.saturating_add(right);
-                grown(talks, &mut old_marks[i], &mut old_waiting[i], right.saturating_add(1));
-                tally.tokens = tally.tokens.saturating_add(right.saturating_add(1));
+    start(&mut guesser, game, &mut table, 0, seats, count);
+    start(&mut guesser, game, &mut table, 1, seats, count);
+    loop {
+        if !table.first.out && !table.second.out {
+            let before = table.tally.calls;
+            start(&mut guesser, game, &mut table, 0, seats, count);
+            start(&mut guesser, game, &mut table, 1, seats, count);
+            if table.tally.calls == before {
+                if table.next >= game.talks.len() { break; }
+                if game.talks[table.next].at <= table.now { break; }
+                table.now = game.talks[table.next].at;
             }
-            if i < old_marks.len() && old_marks[i].begun && old_marks[i].talk < tally.rounds.len() {
-                tally.rounds[old_marks[i].talk] = tally.rounds[old_marks[i].talk].saturating_add(1);
-            }
-            if i < old_marks.len() && i < old_waiting.len() && old_marks[i].begun && old_marks[i].seat < slots.len() {
-                slots[old_marks[i].seat] = stored(&old_waiting[i].text);
-            }
+            continue;
         }
-        if rows > 0 {
-            tally.log.push(rows);
-            tally.log.push(guessing);
-            tally.log.push(guessed);
-        }
-        let mut keep: Vec<bool> = Vec::new();
-        for i in 0..old_marks.len() { keep.push(old_marks[i].got < length_of(talks, old_marks[i].talk)); }
-        i = 0;
-        for mark in old_marks {
-            if i < keep.len() && keep[i] { marks.push(mark); }
-            i = i.saturating_add(1);
-        }
-        i = 0;
-        for question in old_waiting {
-            if i < keep.len() && keep[i] { waiting.push(question); }
-            i = i.saturating_add(1);
-        }
+        let lane = if table.first.out && (!table.second.out || table.first.end <= table.second.end) { 0 } else { 1 };
+        land(game, &mut table, lane);
+        start(&mut guesser, game, &mut table, lane, seats, count);
+        start(&mut guesser, game, &mut table, 1 - lane, seats, count);
     }
-    tally
+    table.tally.wall = table.now;
+    table.tally
 }
 
 fn words_of(input: &[u8]) -> Vec<u32> {
@@ -218,18 +367,24 @@ fn taken(words: &[u32], from: usize, count: usize) -> Vec<u32> {
     out
 }
 
-fn talks_in(words: &[u32]) -> Vec<Talk> {
-    let mut out = Vec::new();
-    let mut at = 4usize;
+fn game_in(words: &[u32]) -> Game {
+    let mut alone = Vec::new();
+    let mut behind = Vec::new();
+    for i in 0..15usize {
+        alone.push(word(words, 9 + i));
+        behind.push(word(words, 24 + i));
+    }
+    let mut talks = Vec::new();
+    let mut at = 39usize;
     while at < words.len() {
         let prompt = word(words, at);
         let reply = word(words, at.saturating_add(1));
-        let from = at.saturating_add(2);
+        let from = at.saturating_add(5);
         let next = from.saturating_add(prompt);
-        out.push(Talk { prompt: taken(words, from, prompt), reply: taken(words, next, reply) });
+        talks.push(Talk { prompt: taken(words, from, prompt), reply: taken(words, next, reply), need: word(words, at.saturating_add(2)), at: word(words, at.saturating_add(3)).saturating_mul(1000), copy: word(words, at.saturating_add(4)) == 1 });
         at = next.saturating_add(reply);
     }
-    out
+    Game { talks, gather: word(words, 4), budget: word(words, 5), lead: word(words, 6), gap: word(words, 7), over: word(words, 8), alone, behind }
 }
 
 fn tell(out: &mut Vec<u8>, value: usize) {
@@ -239,402 +394,238 @@ fn tell(out: &mut Vec<u8>, value: usize) {
     out.push((value / 16777216 % 256) as u8);
 }
 
-fn of_today(which: usize, plays: usize, talks: &[Talk], seats: usize, count: usize) -> Tally {
+fn of_0(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    if which == 0 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), talks, seats, count); } }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
     tally
 }
 
-fn of_adaptive_order_corpus(which: usize, plays: usize, talks: &[Talk], seats: usize, count: usize) -> Tally {
+fn of_1(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    if which == 1 { for _ in 0..plays { tally = play(adaptive_order_corpus_open(2, 3, 2, 4, 2, 25, 4, 64, 0, 128, 0, 32, 2048), talks, seats, count); } }
-    if which == 2 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, adaptive_order_corpus_open(2, 3, 2, 4, 2, 25, 4, 64, 0, 128, 0, 32, 2048))), talks, seats, count); } }
-    if which == 3 { for _ in 0..plays { tally = play(adaptive_order_corpus_open(3, 4, 3, 8, 4, 40, 8, 128, 1, 256, 2, 64, 4096), talks, seats, count); } }
-    if which == 4 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, adaptive_order_corpus_open(3, 4, 3, 8, 4, 40, 8, 128, 1, 256, 2, 64, 4096))), talks, seats, count); } }
-    if which == 5 { for _ in 0..plays { tally = play(adaptive_order_corpus_open(3, 5, 4, 12, 8, 60, 16, 256, 1, 256, 2, 64, 8192), talks, seats, count); } }
-    if which == 6 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, adaptive_order_corpus_open(3, 5, 4, 12, 8, 60, 16, 256, 1, 256, 2, 64, 8192))), talks, seats, count); } }
-    if which == 349 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, adaptive_order_corpus_open(3, 5, 4, 12, 8, 60, 16, 256, 1, 256, 2, 32, 8192))), talks, seats, count); } }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
     tally
 }
 
-fn of_conf_lz_guesser(which: usize, plays: usize, talks: &[Talk], seats: usize, count: usize) -> Tally {
+fn of_2(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    if which == 7 { for _ in 0..plays { tally = play(conf_lz_guesser_open(2, 5, 1, 128, 1, 1024), talks, seats, count); } }
-    if which == 8 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(2, 5, 1, 128, 1, 1024))), talks, seats, count); } }
-    if which == 9 { for _ in 0..plays { tally = play(conf_lz_guesser_open(3, 6, 2, 256, 2, 4096), talks, seats, count); } }
-    if which == 10 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(3, 6, 2, 256, 2, 4096))), talks, seats, count); } }
-    if which == 11 { for _ in 0..plays { tally = play(conf_lz_guesser_open(4, 8, 4, 512, 2, 4096), talks, seats, count); } }
-    if which == 12 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 512, 2, 4096))), talks, seats, count); } }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 4, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
     tally
 }
 
-fn of_fallback_order_corpus(which: usize, plays: usize, talks: &[Talk], seats: usize, count: usize) -> Tally {
+fn of_3(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    if which == 13 { for _ in 0..plays { tally = play(fallback_order_corpus_open(2, 3, 3, 4, 4, 15, 4, 64, 0, 128, 0, 32, 2048), talks, seats, count); } }
-    if which == 14 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, fallback_order_corpus_open(2, 3, 3, 4, 4, 15, 4, 64, 0, 128, 0, 32, 2048))), talks, seats, count); } }
-    if which == 15 { for _ in 0..plays { tally = play(fallback_order_corpus_open(3, 4, 4, 8, 16, 25, 16, 128, 1, 256, 2, 64, 4096), talks, seats, count); } }
-    if which == 16 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, fallback_order_corpus_open(3, 4, 4, 8, 16, 25, 16, 128, 1, 256, 2, 64, 4096))), talks, seats, count); } }
-    if which == 17 { for _ in 0..plays { tally = play(fallback_order_corpus_open(3, 5, 4, 12, 32, 40, 32, 256, 1, 256, 2, 64, 8192), talks, seats, count); } }
-    if which == 18 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, fallback_order_corpus_open(3, 5, 4, 12, 32, 40, 32, 256, 1, 256, 2, 64, 8192))), talks, seats, count); } }
-    if which == 350 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, fallback_order_corpus_open(3, 5, 4, 12, 32, 40, 32, 128, 1, 256, 2, 32, 8192))), talks, seats, count); } }
-    if which == 351 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, fallback_order_corpus_open(3, 5, 4, 12, 32, 40, 32, 128, 1, 256, 2, 64, 8192))), talks, seats, count); } }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 0, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
     tally
 }
 
-fn of_kept_corpus(which: usize, plays: usize, talks: &[Talk], seats: usize, count: usize) -> Tally {
+fn of_4(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
     let mut tally = none();
-    if which == 19 { for _ in 0..plays { tally = play(kept_corpus_open(64, 1024, 3, 12, 2, 4), talks, seats, count); } }
-    if which == 20 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 12, 2, 4))), talks, seats, count); } }
-    if which == 21 { for _ in 0..plays { tally = play(kept_corpus_open(128, 2048, 4, 16, 4, 16), talks, seats, count); } }
-    if which == 22 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 16, 4, 16))), talks, seats, count); } }
-    if which == 23 { for _ in 0..plays { tally = play(kept_corpus_open(256, 4096, 5, 32, 8, 64), talks, seats, count); } }
-    if which == 24 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(256, 4096, 5, 32, 8, 64))), talks, seats, count); } }
-    if which == 25 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 12, 2, 16))), talks, seats, count); } }
-    if which == 26 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 12, 2, 64))), talks, seats, count); } }
-    if which == 27 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 12, 4, 4))), talks, seats, count); } }
-    if which == 28 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 12, 4, 16))), talks, seats, count); } }
-    if which == 29 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 12, 4, 64))), talks, seats, count); } }
-    if which == 30 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 12, 8, 4))), talks, seats, count); } }
-    if which == 31 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 12, 8, 16))), talks, seats, count); } }
-    if which == 32 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 12, 8, 64))), talks, seats, count); } }
-    if which == 33 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 32, 2, 4))), talks, seats, count); } }
-    if which == 34 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 32, 2, 16))), talks, seats, count); } }
-    if which == 35 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 32, 2, 64))), talks, seats, count); } }
-    if which == 36 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 32, 4, 4))), talks, seats, count); } }
-    if which == 37 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 32, 4, 16))), talks, seats, count); } }
-    if which == 38 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 32, 4, 64))), talks, seats, count); } }
-    if which == 39 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 32, 8, 4))), talks, seats, count); } }
-    if which == 40 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 32, 8, 16))), talks, seats, count); } }
-    if which == 41 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 3, 32, 8, 64))), talks, seats, count); } }
-    if which == 42 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 12, 2, 4))), talks, seats, count); } }
-    if which == 43 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 12, 2, 16))), talks, seats, count); } }
-    if which == 44 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 12, 2, 64))), talks, seats, count); } }
-    if which == 45 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 12, 4, 4))), talks, seats, count); } }
-    if which == 46 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 12, 4, 16))), talks, seats, count); } }
-    if which == 47 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 12, 4, 64))), talks, seats, count); } }
-    if which == 48 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 12, 8, 4))), talks, seats, count); } }
-    if which == 49 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 12, 8, 16))), talks, seats, count); } }
-    if which == 50 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 12, 8, 64))), talks, seats, count); } }
-    if which == 51 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 32, 2, 4))), talks, seats, count); } }
-    if which == 52 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 32, 2, 16))), talks, seats, count); } }
-    if which == 53 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 32, 2, 64))), talks, seats, count); } }
-    if which == 54 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 32, 4, 4))), talks, seats, count); } }
-    if which == 55 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 32, 4, 16))), talks, seats, count); } }
-    if which == 56 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 32, 4, 64))), talks, seats, count); } }
-    if which == 57 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 32, 8, 4))), talks, seats, count); } }
-    if which == 58 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 32, 8, 16))), talks, seats, count); } }
-    if which == 59 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 4, 32, 8, 64))), talks, seats, count); } }
-    if which == 60 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 12, 2, 4))), talks, seats, count); } }
-    if which == 61 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 12, 2, 16))), talks, seats, count); } }
-    if which == 62 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 12, 2, 64))), talks, seats, count); } }
-    if which == 63 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 12, 4, 4))), talks, seats, count); } }
-    if which == 64 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 12, 4, 16))), talks, seats, count); } }
-    if which == 65 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 12, 4, 64))), talks, seats, count); } }
-    if which == 66 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 12, 8, 4))), talks, seats, count); } }
-    if which == 67 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 12, 8, 16))), talks, seats, count); } }
-    if which == 68 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 12, 8, 64))), talks, seats, count); } }
-    if which == 69 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 32, 2, 4))), talks, seats, count); } }
-    if which == 70 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 32, 2, 16))), talks, seats, count); } }
-    if which == 71 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 32, 2, 64))), talks, seats, count); } }
-    if which == 72 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 32, 4, 4))), talks, seats, count); } }
-    if which == 73 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 32, 4, 16))), talks, seats, count); } }
-    if which == 74 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 32, 4, 64))), talks, seats, count); } }
-    if which == 75 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 32, 8, 4))), talks, seats, count); } }
-    if which == 76 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 32, 8, 16))), talks, seats, count); } }
-    if which == 77 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 1024, 5, 32, 8, 64))), talks, seats, count); } }
-    if which == 78 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 12, 2, 4))), talks, seats, count); } }
-    if which == 79 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 12, 2, 16))), talks, seats, count); } }
-    if which == 80 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 12, 2, 64))), talks, seats, count); } }
-    if which == 81 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 12, 4, 4))), talks, seats, count); } }
-    if which == 82 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 12, 4, 16))), talks, seats, count); } }
-    if which == 83 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 12, 4, 64))), talks, seats, count); } }
-    if which == 84 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 12, 8, 4))), talks, seats, count); } }
-    if which == 85 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 12, 8, 16))), talks, seats, count); } }
-    if which == 86 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 12, 8, 64))), talks, seats, count); } }
-    if which == 87 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 32, 2, 4))), talks, seats, count); } }
-    if which == 88 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 32, 2, 16))), talks, seats, count); } }
-    if which == 89 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 32, 2, 64))), talks, seats, count); } }
-    if which == 90 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 32, 4, 4))), talks, seats, count); } }
-    if which == 91 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 32, 4, 16))), talks, seats, count); } }
-    if which == 92 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 32, 4, 64))), talks, seats, count); } }
-    if which == 93 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 32, 8, 4))), talks, seats, count); } }
-    if which == 94 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 32, 8, 16))), talks, seats, count); } }
-    if which == 95 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 3, 32, 8, 64))), talks, seats, count); } }
-    if which == 96 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 12, 2, 4))), talks, seats, count); } }
-    if which == 97 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 12, 2, 16))), talks, seats, count); } }
-    if which == 98 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 12, 2, 64))), talks, seats, count); } }
-    if which == 99 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 12, 4, 4))), talks, seats, count); } }
-    if which == 100 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 12, 4, 16))), talks, seats, count); } }
-    if which == 101 { for _ in 0..plays { tally = play(kept_corpus_open(64, 2048, 4, 12, 4, 16), talks, seats, count); } }
-    if which == 102 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 12, 4, 64))), talks, seats, count); } }
-    if which == 103 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 12, 8, 4))), talks, seats, count); } }
-    if which == 104 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 12, 8, 16))), talks, seats, count); } }
-    if which == 105 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 12, 8, 64))), talks, seats, count); } }
-    if which == 106 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 32, 2, 4))), talks, seats, count); } }
-    if which == 107 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 32, 2, 16))), talks, seats, count); } }
-    if which == 108 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 32, 2, 64))), talks, seats, count); } }
-    if which == 109 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 32, 4, 4))), talks, seats, count); } }
-    if which == 110 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 32, 4, 16))), talks, seats, count); } }
-    if which == 111 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 32, 4, 64))), talks, seats, count); } }
-    if which == 112 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 32, 8, 4))), talks, seats, count); } }
-    if which == 113 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 32, 8, 16))), talks, seats, count); } }
-    if which == 114 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 4, 32, 8, 64))), talks, seats, count); } }
-    if which == 115 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 12, 2, 4))), talks, seats, count); } }
-    if which == 116 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 12, 2, 16))), talks, seats, count); } }
-    if which == 117 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 12, 2, 64))), talks, seats, count); } }
-    if which == 118 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 12, 4, 4))), talks, seats, count); } }
-    if which == 119 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 12, 4, 16))), talks, seats, count); } }
-    if which == 120 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 12, 4, 64))), talks, seats, count); } }
-    if which == 121 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 12, 8, 4))), talks, seats, count); } }
-    if which == 122 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 12, 8, 16))), talks, seats, count); } }
-    if which == 123 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 12, 8, 64))), talks, seats, count); } }
-    if which == 124 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 32, 2, 4))), talks, seats, count); } }
-    if which == 125 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 32, 2, 16))), talks, seats, count); } }
-    if which == 126 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 32, 2, 64))), talks, seats, count); } }
-    if which == 127 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 32, 4, 4))), talks, seats, count); } }
-    if which == 128 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 32, 4, 16))), talks, seats, count); } }
-    if which == 129 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 32, 4, 64))), talks, seats, count); } }
-    if which == 130 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 32, 8, 4))), talks, seats, count); } }
-    if which == 131 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 32, 8, 16))), talks, seats, count); } }
-    if which == 132 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 2048, 5, 32, 8, 64))), talks, seats, count); } }
-    if which == 133 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 12, 2, 4))), talks, seats, count); } }
-    if which == 134 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 12, 2, 16))), talks, seats, count); } }
-    if which == 135 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 12, 2, 64))), talks, seats, count); } }
-    if which == 136 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 12, 4, 4))), talks, seats, count); } }
-    if which == 137 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 12, 4, 16))), talks, seats, count); } }
-    if which == 138 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 12, 4, 64))), talks, seats, count); } }
-    if which == 139 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 12, 8, 4))), talks, seats, count); } }
-    if which == 140 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 12, 8, 16))), talks, seats, count); } }
-    if which == 141 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 12, 8, 64))), talks, seats, count); } }
-    if which == 142 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 32, 2, 4))), talks, seats, count); } }
-    if which == 143 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 32, 2, 16))), talks, seats, count); } }
-    if which == 144 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 32, 2, 64))), talks, seats, count); } }
-    if which == 145 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 32, 4, 4))), talks, seats, count); } }
-    if which == 146 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 32, 4, 16))), talks, seats, count); } }
-    if which == 147 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 32, 4, 64))), talks, seats, count); } }
-    if which == 148 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 32, 8, 4))), talks, seats, count); } }
-    if which == 149 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 32, 8, 16))), talks, seats, count); } }
-    if which == 150 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 3, 32, 8, 64))), talks, seats, count); } }
-    if which == 151 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 12, 2, 4))), talks, seats, count); } }
-    if which == 152 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 12, 2, 16))), talks, seats, count); } }
-    if which == 153 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 12, 2, 64))), talks, seats, count); } }
-    if which == 154 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 12, 4, 4))), talks, seats, count); } }
-    if which == 155 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 12, 4, 16))), talks, seats, count); } }
-    if which == 156 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 12, 4, 64))), talks, seats, count); } }
-    if which == 157 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 12, 8, 4))), talks, seats, count); } }
-    if which == 158 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 12, 8, 16))), talks, seats, count); } }
-    if which == 159 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 12, 8, 64))), talks, seats, count); } }
-    if which == 160 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 32, 2, 4))), talks, seats, count); } }
-    if which == 161 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 32, 2, 16))), talks, seats, count); } }
-    if which == 162 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 32, 2, 64))), talks, seats, count); } }
-    if which == 163 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 32, 4, 4))), talks, seats, count); } }
-    if which == 164 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 32, 4, 16))), talks, seats, count); } }
-    if which == 165 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 32, 4, 64))), talks, seats, count); } }
-    if which == 166 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 32, 8, 4))), talks, seats, count); } }
-    if which == 167 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 32, 8, 16))), talks, seats, count); } }
-    if which == 168 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 4, 32, 8, 64))), talks, seats, count); } }
-    if which == 169 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 12, 2, 4))), talks, seats, count); } }
-    if which == 170 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 12, 2, 16))), talks, seats, count); } }
-    if which == 171 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 12, 2, 64))), talks, seats, count); } }
-    if which == 172 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 12, 4, 4))), talks, seats, count); } }
-    if which == 173 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 12, 4, 16))), talks, seats, count); } }
-    if which == 174 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 12, 4, 64))), talks, seats, count); } }
-    if which == 175 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 12, 8, 4))), talks, seats, count); } }
-    if which == 176 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 12, 8, 16))), talks, seats, count); } }
-    if which == 177 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 12, 8, 64))), talks, seats, count); } }
-    if which == 178 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 32, 2, 4))), talks, seats, count); } }
-    if which == 179 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 32, 2, 16))), talks, seats, count); } }
-    if which == 180 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 32, 2, 64))), talks, seats, count); } }
-    if which == 181 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 32, 4, 4))), talks, seats, count); } }
-    if which == 182 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 32, 4, 16))), talks, seats, count); } }
-    if which == 183 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 32, 4, 64))), talks, seats, count); } }
-    if which == 184 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 32, 8, 4))), talks, seats, count); } }
-    if which == 185 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 32, 8, 16))), talks, seats, count); } }
-    if which == 186 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(64, 4096, 5, 32, 8, 64))), talks, seats, count); } }
-    if which == 187 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 12, 2, 4))), talks, seats, count); } }
-    if which == 188 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 12, 2, 16))), talks, seats, count); } }
-    if which == 189 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 12, 2, 64))), talks, seats, count); } }
-    if which == 190 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 12, 4, 4))), talks, seats, count); } }
-    if which == 191 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 12, 4, 16))), talks, seats, count); } }
-    if which == 192 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 12, 4, 64))), talks, seats, count); } }
-    if which == 193 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 12, 8, 4))), talks, seats, count); } }
-    if which == 194 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 12, 8, 16))), talks, seats, count); } }
-    if which == 195 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 12, 8, 64))), talks, seats, count); } }
-    if which == 196 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 32, 2, 4))), talks, seats, count); } }
-    if which == 197 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 32, 2, 16))), talks, seats, count); } }
-    if which == 198 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 32, 2, 64))), talks, seats, count); } }
-    if which == 199 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 32, 4, 4))), talks, seats, count); } }
-    if which == 200 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 32, 4, 16))), talks, seats, count); } }
-    if which == 201 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 32, 4, 64))), talks, seats, count); } }
-    if which == 202 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 32, 8, 4))), talks, seats, count); } }
-    if which == 203 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 32, 8, 16))), talks, seats, count); } }
-    if which == 204 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 3, 32, 8, 64))), talks, seats, count); } }
-    if which == 205 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 12, 2, 4))), talks, seats, count); } }
-    if which == 206 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 12, 2, 16))), talks, seats, count); } }
-    if which == 207 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 12, 2, 64))), talks, seats, count); } }
-    if which == 208 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 12, 4, 4))), talks, seats, count); } }
-    if which == 209 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 12, 4, 16))), talks, seats, count); } }
-    if which == 210 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 12, 4, 64))), talks, seats, count); } }
-    if which == 211 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 12, 8, 4))), talks, seats, count); } }
-    if which == 212 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 12, 8, 16))), talks, seats, count); } }
-    if which == 213 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 12, 8, 64))), talks, seats, count); } }
-    if which == 214 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 32, 2, 4))), talks, seats, count); } }
-    if which == 215 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 32, 2, 16))), talks, seats, count); } }
-    if which == 216 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 32, 2, 64))), talks, seats, count); } }
-    if which == 217 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 32, 4, 4))), talks, seats, count); } }
-    if which == 218 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 32, 4, 16))), talks, seats, count); } }
-    if which == 219 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 32, 4, 64))), talks, seats, count); } }
-    if which == 220 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 32, 8, 4))), talks, seats, count); } }
-    if which == 221 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 32, 8, 16))), talks, seats, count); } }
-    if which == 222 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 4, 32, 8, 64))), talks, seats, count); } }
-    if which == 223 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 12, 2, 4))), talks, seats, count); } }
-    if which == 224 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 12, 2, 16))), talks, seats, count); } }
-    if which == 225 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 12, 2, 64))), talks, seats, count); } }
-    if which == 226 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 12, 4, 4))), talks, seats, count); } }
-    if which == 227 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 12, 4, 16))), talks, seats, count); } }
-    if which == 228 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 12, 4, 64))), talks, seats, count); } }
-    if which == 229 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 12, 8, 4))), talks, seats, count); } }
-    if which == 230 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 12, 8, 16))), talks, seats, count); } }
-    if which == 231 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 12, 8, 64))), talks, seats, count); } }
-    if which == 232 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 32, 2, 4))), talks, seats, count); } }
-    if which == 233 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 32, 2, 16))), talks, seats, count); } }
-    if which == 234 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 32, 2, 64))), talks, seats, count); } }
-    if which == 235 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 32, 4, 4))), talks, seats, count); } }
-    if which == 236 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 32, 4, 16))), talks, seats, count); } }
-    if which == 237 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 32, 4, 64))), talks, seats, count); } }
-    if which == 238 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 32, 8, 4))), talks, seats, count); } }
-    if which == 239 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 32, 8, 16))), talks, seats, count); } }
-    if which == 240 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 1024, 5, 32, 8, 64))), talks, seats, count); } }
-    if which == 241 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 12, 2, 4))), talks, seats, count); } }
-    if which == 242 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 12, 2, 16))), talks, seats, count); } }
-    if which == 243 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 12, 2, 64))), talks, seats, count); } }
-    if which == 244 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 12, 4, 4))), talks, seats, count); } }
-    if which == 245 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 12, 4, 16))), talks, seats, count); } }
-    if which == 246 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 12, 4, 64))), talks, seats, count); } }
-    if which == 247 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 12, 8, 4))), talks, seats, count); } }
-    if which == 248 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 12, 8, 16))), talks, seats, count); } }
-    if which == 249 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 12, 8, 64))), talks, seats, count); } }
-    if which == 250 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 32, 2, 4))), talks, seats, count); } }
-    if which == 251 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 32, 2, 16))), talks, seats, count); } }
-    if which == 252 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 32, 2, 64))), talks, seats, count); } }
-    if which == 253 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 32, 4, 4))), talks, seats, count); } }
-    if which == 254 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 32, 4, 16))), talks, seats, count); } }
-    if which == 255 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 32, 4, 64))), talks, seats, count); } }
-    if which == 256 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 32, 8, 4))), talks, seats, count); } }
-    if which == 257 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 32, 8, 16))), talks, seats, count); } }
-    if which == 258 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 3, 32, 8, 64))), talks, seats, count); } }
-    if which == 259 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 12, 2, 4))), talks, seats, count); } }
-    if which == 260 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 12, 2, 16))), talks, seats, count); } }
-    if which == 261 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 12, 2, 64))), talks, seats, count); } }
-    if which == 262 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 12, 4, 4))), talks, seats, count); } }
-    if which == 263 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 12, 4, 16))), talks, seats, count); } }
-    if which == 264 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 12, 4, 64))), talks, seats, count); } }
-    if which == 265 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 12, 8, 4))), talks, seats, count); } }
-    if which == 266 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 12, 8, 16))), talks, seats, count); } }
-    if which == 267 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 12, 8, 64))), talks, seats, count); } }
-    if which == 268 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 32, 2, 4))), talks, seats, count); } }
-    if which == 269 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 32, 2, 16))), talks, seats, count); } }
-    if which == 270 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 32, 2, 64))), talks, seats, count); } }
-    if which == 271 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 32, 4, 4))), talks, seats, count); } }
-    if which == 272 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 32, 4, 16))), talks, seats, count); } }
-    if which == 273 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 32, 4, 64))), talks, seats, count); } }
-    if which == 274 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 32, 8, 4))), talks, seats, count); } }
-    if which == 275 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 32, 8, 16))), talks, seats, count); } }
-    if which == 276 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 4, 32, 8, 64))), talks, seats, count); } }
-    if which == 277 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 12, 2, 4))), talks, seats, count); } }
-    if which == 278 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 12, 2, 16))), talks, seats, count); } }
-    if which == 279 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 12, 2, 64))), talks, seats, count); } }
-    if which == 280 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 12, 4, 4))), talks, seats, count); } }
-    if which == 281 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 12, 4, 16))), talks, seats, count); } }
-    if which == 282 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 12, 4, 64))), talks, seats, count); } }
-    if which == 283 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 12, 8, 4))), talks, seats, count); } }
-    if which == 284 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 12, 8, 16))), talks, seats, count); } }
-    if which == 285 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 12, 8, 64))), talks, seats, count); } }
-    if which == 286 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 32, 2, 4))), talks, seats, count); } }
-    if which == 287 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 32, 2, 16))), talks, seats, count); } }
-    if which == 288 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 32, 2, 64))), talks, seats, count); } }
-    if which == 289 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 32, 4, 4))), talks, seats, count); } }
-    if which == 290 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 32, 4, 16))), talks, seats, count); } }
-    if which == 291 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 32, 4, 64))), talks, seats, count); } }
-    if which == 292 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 32, 8, 4))), talks, seats, count); } }
-    if which == 293 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 32, 8, 16))), talks, seats, count); } }
-    if which == 294 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 2048, 5, 32, 8, 64))), talks, seats, count); } }
-    if which == 295 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 12, 2, 4))), talks, seats, count); } }
-    if which == 296 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 12, 2, 16))), talks, seats, count); } }
-    if which == 297 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 12, 2, 64))), talks, seats, count); } }
-    if which == 298 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 12, 4, 4))), talks, seats, count); } }
-    if which == 299 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 12, 4, 16))), talks, seats, count); } }
-    if which == 300 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 12, 4, 64))), talks, seats, count); } }
-    if which == 301 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 12, 8, 4))), talks, seats, count); } }
-    if which == 302 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 12, 8, 16))), talks, seats, count); } }
-    if which == 303 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 12, 8, 64))), talks, seats, count); } }
-    if which == 304 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 32, 2, 4))), talks, seats, count); } }
-    if which == 305 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 32, 2, 16))), talks, seats, count); } }
-    if which == 306 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 32, 2, 64))), talks, seats, count); } }
-    if which == 307 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 32, 4, 4))), talks, seats, count); } }
-    if which == 308 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 32, 4, 16))), talks, seats, count); } }
-    if which == 309 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 32, 4, 64))), talks, seats, count); } }
-    if which == 310 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 32, 8, 4))), talks, seats, count); } }
-    if which == 311 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 32, 8, 16))), talks, seats, count); } }
-    if which == 312 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 3, 32, 8, 64))), talks, seats, count); } }
-    if which == 313 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 12, 2, 4))), talks, seats, count); } }
-    if which == 314 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 12, 2, 16))), talks, seats, count); } }
-    if which == 315 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 12, 2, 64))), talks, seats, count); } }
-    if which == 316 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 12, 4, 4))), talks, seats, count); } }
-    if which == 317 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 12, 4, 16))), talks, seats, count); } }
-    if which == 318 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 12, 4, 64))), talks, seats, count); } }
-    if which == 319 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 12, 8, 4))), talks, seats, count); } }
-    if which == 320 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 12, 8, 16))), talks, seats, count); } }
-    if which == 321 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 12, 8, 64))), talks, seats, count); } }
-    if which == 322 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 32, 2, 4))), talks, seats, count); } }
-    if which == 323 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 32, 2, 16))), talks, seats, count); } }
-    if which == 324 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 32, 2, 64))), talks, seats, count); } }
-    if which == 325 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 32, 4, 4))), talks, seats, count); } }
-    if which == 326 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 32, 4, 16))), talks, seats, count); } }
-    if which == 327 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 32, 4, 64))), talks, seats, count); } }
-    if which == 328 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 32, 8, 4))), talks, seats, count); } }
-    if which == 329 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 32, 8, 16))), talks, seats, count); } }
-    if which == 330 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 4, 32, 8, 64))), talks, seats, count); } }
-    if which == 331 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 12, 2, 4))), talks, seats, count); } }
-    if which == 332 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 12, 2, 16))), talks, seats, count); } }
-    if which == 333 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 12, 2, 64))), talks, seats, count); } }
-    if which == 334 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 12, 4, 4))), talks, seats, count); } }
-    if which == 335 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 12, 4, 16))), talks, seats, count); } }
-    if which == 336 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 12, 4, 64))), talks, seats, count); } }
-    if which == 337 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 12, 8, 4))), talks, seats, count); } }
-    if which == 338 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 12, 8, 16))), talks, seats, count); } }
-    if which == 339 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 12, 8, 64))), talks, seats, count); } }
-    if which == 340 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 32, 2, 4))), talks, seats, count); } }
-    if which == 341 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 32, 2, 16))), talks, seats, count); } }
-    if which == 342 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 32, 2, 64))), talks, seats, count); } }
-    if which == 343 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 32, 4, 4))), talks, seats, count); } }
-    if which == 344 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 32, 4, 16))), talks, seats, count); } }
-    if which == 345 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 32, 4, 64))), talks, seats, count); } }
-    if which == 346 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 32, 8, 4))), talks, seats, count); } }
-    if which == 347 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 32, 8, 16))), talks, seats, count); } }
-    if which == 348 { for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, kept_corpus_open(128, 4096, 5, 32, 8, 64))), talks, seats, count); } }
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 0, 16, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
     tally
 }
 
-fn chosen(which: usize, plays: usize, talks: &[Talk], seats: usize, count: usize) -> Tally {
-    if which >= 0 && which <= 0 { return of_today(which, plays, talks, seats, count); }
-    if which >= 1 && which <= 6 { return of_adaptive_order_corpus(which, plays, talks, seats, count); }
-    if which >= 349 && which <= 349 { return of_adaptive_order_corpus(which, plays, talks, seats, count); }
-    if which >= 7 && which <= 12 { return of_conf_lz_guesser(which, plays, talks, seats, count); }
-    if which >= 13 && which <= 18 { return of_fallback_order_corpus(which, plays, talks, seats, count); }
-    if which >= 350 && which <= 351 { return of_fallback_order_corpus(which, plays, talks, seats, count); }
-    if which >= 19 && which <= 348 { return of_kept_corpus(which, plays, talks, seats, count); }
+fn of_5(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 256, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_6(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 8, 256, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_7(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 1, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_8(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(300, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_9(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_10(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(800, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_11(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(300, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_12(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 8, 64, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_13(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(450, 8, 256, 2, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_14(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, worthwhile_open(100, 8, 64, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_15(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    tally
+}
+
+fn of_16(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, earning_all_open(25, 1, 0, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    tally
+}
+
+fn of_17(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, earning_all_open(50, 16, 40, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    tally
+}
+
+fn of_18(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, earning_open(100, 64, 40, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    tally
+}
+
+fn of_19(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, budget_trim_open(64, 40, 8, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_20(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, budget_trim_open(64, 40, 8, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    tally
+}
+
+fn of_21(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, budget_trim_open(64, 20, 8, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    tally
+}
+
+fn of_22(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, budget_whole_open(64, 20, 8, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    tally
+}
+
+fn of_23(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, streak_budget_open(64, 150, 8, 64, 3, self_suffix_open(4, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_24(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, priority_budget_open(64, 85, 40, 8, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), game, seats, count); }
+    tally
+}
+
+fn of_25(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(5, 8, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_26(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(5, 32, 4, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_27(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_28(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)))), game, seats, count); }
+    tally
+}
+
+fn of_29(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, lz_suffix_open(3, 32, 8, 4096))), game, seats, count); }
+    tally
+}
+
+fn of_30(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, adaptive_order_corpus_open(3, 5, 4, 12, 8, 60, 16, 256, 1, 256, 2, 32, 8192))), game, seats, count); }
+    tally
+}
+
+fn of_31(plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    let mut tally = none();
+    for _ in 0..plays { tally = play(second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)), game, seats, count); }
+    tally
+}
+
+fn chosen(which: usize, plays: usize, game: &Game, seats: usize, count: usize) -> Tally {
+    if which == 0 { return of_0(plays, game, seats, count); }
+    if which == 1 { return of_1(plays, game, seats, count); }
+    if which == 2 { return of_2(plays, game, seats, count); }
+    if which == 3 { return of_3(plays, game, seats, count); }
+    if which == 4 { return of_4(plays, game, seats, count); }
+    if which == 5 { return of_5(plays, game, seats, count); }
+    if which == 6 { return of_6(plays, game, seats, count); }
+    if which == 7 { return of_7(plays, game, seats, count); }
+    if which == 8 { return of_8(plays, game, seats, count); }
+    if which == 9 { return of_9(plays, game, seats, count); }
+    if which == 10 { return of_10(plays, game, seats, count); }
+    if which == 11 { return of_11(plays, game, seats, count); }
+    if which == 12 { return of_12(plays, game, seats, count); }
+    if which == 13 { return of_13(plays, game, seats, count); }
+    if which == 14 { return of_14(plays, game, seats, count); }
+    if which == 15 { return of_15(plays, game, seats, count); }
+    if which == 16 { return of_16(plays, game, seats, count); }
+    if which == 17 { return of_17(plays, game, seats, count); }
+    if which == 18 { return of_18(plays, game, seats, count); }
+    if which == 19 { return of_19(plays, game, seats, count); }
+    if which == 20 { return of_20(plays, game, seats, count); }
+    if which == 21 { return of_21(plays, game, seats, count); }
+    if which == 22 { return of_22(plays, game, seats, count); }
+    if which == 23 { return of_23(plays, game, seats, count); }
+    if which == 24 { return of_24(plays, game, seats, count); }
+    if which == 25 { return of_25(plays, game, seats, count); }
+    if which == 26 { return of_26(plays, game, seats, count); }
+    if which == 27 { return of_27(plays, game, seats, count); }
+    if which == 28 { return of_28(plays, game, seats, count); }
+    if which == 29 { return of_29(plays, game, seats, count); }
+    if which == 30 { return of_30(plays, game, seats, count); }
+    if which == 31 { return of_31(plays, game, seats, count); }
     none()
 }
 
 fn work(input: &[u8]) -> Vec<u8> {
     let words = words_of(input);
-    let which = word(&words, 0);
-    let plays = word(&words, 1);
-    let seats = word(&words, 2);
-    let count = word(&words, 3);
-    let talks = talks_in(&words);
-    let tally = chosen(which, plays, &talks, seats, count);
+    let game = game_in(&words);
+    let tally = chosen(word(&words, 0), word(&words, 1), &game, word(&words, 2), word(&words, 3));
     let mut out = Vec::new();
     tell(&mut out, tally.calls);
     tell(&mut out, tally.asked);
@@ -642,10 +633,9 @@ fn work(input: &[u8]) -> Vec<u8> {
     tell(&mut out, tally.sent);
     tell(&mut out, tally.guessed);
     tell(&mut out, tally.right);
-    tell(&mut out, tally.tokens);
-    tell(&mut out, tally.log.len());
-    for i in 0..tally.rounds.len() { tell(&mut out, tally.rounds[i]); }
-    for i in 0..tally.log.len() { tell(&mut out, tally.log[i]); }
+    tell(&mut out, tally.wall / 1000);
+    for i in 0..tally.begun.len() { tell(&mut out, tally.begun[i] / 1000); }
+    for i in 0..tally.ended.len() { tell(&mut out, tally.ended[i] / 1000); }
     out
 }
 
