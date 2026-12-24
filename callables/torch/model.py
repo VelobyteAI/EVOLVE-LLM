@@ -1,5 +1,3 @@
-import os
-
 import torch
 from transformers import AutoModelForCausalLM, Cache
 
@@ -135,4 +133,4 @@ def open(config, limits, budget):
     if forward(0, [], [(0, [], [0], 1, [])]) == [None]:
         raise ValueError("the model has no finite answer")
     places = config.get("places", 0) if carry else 0
-    return (forward, modes, [(os.getppid(), places, 0)], carry) if places else (forward, modes)
+    return (forward, modes, [(config["store"], places, 0)], carry) if places else (forward, modes)
