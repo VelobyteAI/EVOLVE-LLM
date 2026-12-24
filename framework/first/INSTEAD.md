@@ -50,7 +50,7 @@ If a part stands in several places, the first is taken and you are told. `least_
 
 **"Nothing found" doesn't mean that there is none.** The search has limits. A part that isn't mentioned at all has no statement that says it fits there.
 
-**"Not shown to keep clients apart"** stands beside a part that has no proof of what an engine asks of it that keeps clients apart, as [`labelled`](../../library/engine/labelled) does. Some of these parts read what other clients sent. The replies are still the model's own, but their timing can tell a client that somebody else sent the same words. For other parts, only the proof is missing. If that matters to you, take a part without this mark, or prove the missing statement for yours.
+**"Not shown to keep clients apart"** stands beside a part that has no proof of what an engine asks of it that keeps clients apart, as [`labelled`](../../library/engine/labelled) does. Some of these parts read what other clients sent. The replies are still the model's own, but their timing can tell a client that somebody else sent the same words. Others, such as [`evenly_cut`](../../library/engine/evenly_cut), share one budget among all questions. Their timing can tell how much others are guessing, but not what they sent. And a part may only lack the proof. If that matters to you, take a part without this mark, or prove the missing statement for yours.
 
 A part without the mark doesn't yet keep clients apart in your engine. That takes an engine that promises it. And where no such engine asks for anything, as with orders today, nothing is marked.
 
