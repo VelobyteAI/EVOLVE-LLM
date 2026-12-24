@@ -5,13 +5,22 @@ image, load, clients, secs = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(s
 kind = {"silent": "fresh", "stops": "fresh", "leave": "mix", "fails": "mix"}.get(load, load); PORT = 18377; CHATS = 0 if load != "chats" else int(os.environ.get("CHATS", 40)); PAUSE = float(os.environ.get("PAUSE", 0)); HEAD = 3 if load in ("chats", "twice") else 7
 here = Path(__file__).resolve().parent; root = here.parent
 f = Path(tempfile.mkdtemp()) / "image"; shutil.copytree(image, f); (f / "offline.verdict").chmod(0o755); log = f / "calls"
-(f / "callable.conf").write_text("\n".join([str(root / "build/callables/process.so"), json.dumps({"command": ["python3", str(here / "child.py"), str(log), "0.003", "fails" if load == "fails" else kind]}), "trusted"]))
 # the limits the image was built with, or is to be started with, and the server of the tree it comes from
 limits = json.loads(((f / "limits.json") if (f / "limits.json").exists() else here / "config.json").read_text()); limits.pop("callable", None)
 (f / "conf.json").write_text(json.dumps({**limits, "port": PORT}))
 served = Path((f / "tree").read_text().strip()) if (f / "tree").exists() else root
+(f / "callable.conf").write_text("\n".join([str(root / "build/callables/process.so"), json.dumps({"command": ["python3", str(here / "child.py"), str(log), "0.003", "fails" if load == "fails" else kind]}), "trusted"]))
 if load in ("chats", "twice"):
-    profile = json.loads((f / "profile.json").read_text()); profile["template"]["close"] = profile["template"]["close"][:3]; (f / "profile.json").write_text(json.dumps(profile))
+    # a next turn holds the whole last reply only if the prompt doesn't end with a think block
+    if (f / "profile.json").exists():
+        profile = json.loads((f / "profile.json").read_text()); profile["template"]["close"] = profile["template"]["close"][:3]; (f / "profile.json").write_text(json.dumps(profile))
+    else:
+        run = {**json.loads((here / "config.json").read_text()), **limits}; bare = served / "models" / "bare.json"
+        profile = json.loads((served / "models" / f"{run['model']}.json").read_text()); profile["template"]["close"] = profile["template"]["close"][:3]; bare.write_text(json.dumps(profile))
+        (f.parent / "bare-config.json").write_text(json.dumps({**run, "model": "bare"})); (f.parent / "facts").mkdir()
+        subprocess.run([os.environ["ASSET_PYTHON"], "-I", "-S", served / "framework/tools/profile.py", f.parent / "bare-config.json", f.parent / "facts"], check=True)
+        bare.unlink()
+        shutil.copy(f.parent / "facts/model.bin", f / "model.bin")
 env = {**os.environ, "ENDS": "1", **({"PLAIN": "1"} if load == "silent" else {}), **({"ENDS_AT": "9,30"} if load == "stops" else {})}
 p = subprocess.Popen([served / "serve", f, f / "conf.json"], stdout=subprocess.PIPE, stderr=open(f / "err", "w"), text=True, env=env)
 if "ready" not in p.stdout.readline(): print(load, "did not start:", (f / "err").read_text()[-600:]); sys.exit(1)
