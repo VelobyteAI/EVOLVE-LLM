@@ -13,7 +13,7 @@ Take `Text` where more than one holder needs the same tokens, for instance two r
 | `push(word)` | the text with one token more. Other holders keep theirs as it was | mostly just the token. Now and then the end is put away. If somebody else holds the text, the list of what was put away is copied then, but never the tokens in it |
 | `first(count)` | the first tokens, or all if there are fewer | hands out a copy, so ask for as little as you need |
 | `last(count)` | the last tokens, or all if there are fewer | hands out a copy, so ask for as little as you need |
-| `cut(count)` | a new text with only the first tokens. This one stays as it is | next to nothing if the cut falls into the short end: only that is copied. Otherwise it shares every part it keeps whole, and copies the one the cut goes through. For a prompt that came in one piece that is all that is kept of it |
+| `cut(count)` | a new text with only the first tokens. This one stays as it is | next to nothing if the cut falls into the short end: only that is copied. Otherwise it shares every part it keeps whole and copies what it keeps of the part that the cut goes through. A prompt that came in one piece is one part |
 | `alike(other)` | how many tokens from the start are the same? | reads only what comes behind the part both hold in common, up to the first difference |
 
 ## Where it's no better than a list
