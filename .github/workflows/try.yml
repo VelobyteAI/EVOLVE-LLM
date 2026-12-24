@@ -71,69 +71,29 @@ jobs:
           mkdir -p "$RUN_RESULTS_DIR"
           if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs"; fi
           framework/tools/lint
-          problems=()
-          for place in framework/first/admits/*/; do
-            problem=$(basename "$place")
-            for file in "$problem" "$problem-log"; do
-              if ! [ -f "framework/first/$file" ]; then
-                echo "::error::$place has no framework/first/$file: every problem there needs its statement and an engine, NAME and NAME-log"
-                exit 1
-              fi
-            done
-            problems+=("$problem")
-          done
-          mapfile -t names < <(git diff --name-only "origin/$HOME_BRANCH...HEAD" -- library/engine ':(exclude)library/engine/*/*.md' | cut -d/ -f3 | sort -u)
-          chosen=()
-          for name in "${names[@]}"; do if [ -f "library/engine/$name/package.evolve" ]; then chosen+=("$name"); fi; done
-          resting=()
-          if [ -n "$EDITED" ]; then
-            mapfile -t resting < <(for file in library/engine/*/package.evolve; do
-              tr '\n' ' ' < "$file" | sed -nE 's/^[^(]*\(package ([a-z0-9_]+) +\(use([^)]*)\).*/\1\2\n/p'
-            done | awk -v edited="$EDITED" -v chosen="${chosen[*]}" '
-              { for (i = 2; i <= NF; ++i) above[$i] = above[$i] " " $1 }
-              END {
-                n = split(edited, queue, " ")
-                m = split(chosen, known, " ")
-                for (i = 1; i <= m; ++i) named[known[i]] = 1
-                for (i = 1; i <= n; ++i) seen[queue[i]] = 1
-                for (i = 1; i <= n; ++i) {
-                  m = split(above[queue[i]], more, " ")
-                  for (k = 1; k <= m; ++k) if (!seen[more[k]]++) queue[++n] = more[k]
-                  if (!(queue[i] in named) && i > split(edited, first, " ")) print queue[i]
-                }
-              }')
-            echo "${#resting[@]} packages rest on $EDITED: ${resting[*]}"
-          fi
-          if ((${#chosen[@]} + ${#resting[@]})); then
-            framework/first/build admit "${chosen[@]}" "${resting[@]}"
-            proved=$(printf ', %s' "${chosen[@]}")
-            proved="proved: ${proved:2}"
-            if [ -n "$EDITED" ]; then proved="proved on $HOME_BRANCH $COMMIT: ${proved:8}, and the ${#resting[@]} packages that rest on $EDITED"; fi
-          elif ! git diff --quiet "origin/$HOME_BRANCH...HEAD" -- library evolve evolve.host ':(exclude)library/engine/*/*.md'; then
-            evolve/evolve check
-            proved='proved: the whole library'
-          else
-            proved="no package changed against $HOME_BRANCH, so none was proved"
-          fi
-          if [[ "$GITHUB_REF_NAME" == try/parts/* ]]; then
-            for problem in "${problems[@]}"; do framework/tools/places "$problem"; done
-          fi
-          git diff --name-only --no-renames "origin/$HOME_BRANCH...HEAD" > "$RUNNER_TEMP/files"
-          printf '%s\n' "${names[@]}" "${resting[@]}" | sed '/^$/d' > "$RUNNER_TEMP/packages"
-          framework/tools/touched-answers
-          built=() left=()
-          mkdir -p "$RUNNER_TEMP/workers"
-          for problem in "${problems[@]}"; do
-            framework/first/build realize -p "$PWD/framework/first/$problem" -l "$PWD/framework/first/$problem-log" selected_engine "$RUNNER_TEMP/engine-$problem"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$problem" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$problem"); continue; fi
-            PROBLEM=$problem RUN_RESULTS_DIR="$RUNNER_TEMP/workers/$problem" framework/first/prove "$RUNNER_TEMP/engine-$problem"
-            built+=("$problem ($why)")
-          done
-          workers='no worker was built'
-          if ((${#built[@]})); then workers=$(printf ', %s' "${built[@]}"); workers="workers built: ${workers:2}"; fi
-          if ((${#left[@]})); then workers+="; left out, since their engines rest on nothing that changed: ${left[*]}"; fi
-          echo "$proved; $workers" | tee "$RUNNER_TEMP/workers/which" | tee -a "$GITHUB_STEP_SUMMARY"
+          say() { echo "WORDS $*"; }
+          framework/tools/lint && say "lint clean"
+          export EVOLVE_HOST="$PWD"; G="$PWD/framework/first"; B="$RUNNER_TEMP/try" K="$RUNNER_TEMP/workers"; mkdir -p "$B/out" "$K"; O="$B/out"
+          since() { awk "BEGIN { printf \"%.1f\", $EPOCHREALTIME - $1 }"; }
+          folder() { sed "s/shortest_prefill\.shortest_prefill/$1.$1/" "$G/handed-log" > "$B/$1-log"; mkdir -p "$K/$1"; local at=$EPOCHREALTIME; PROBLEM=handed SELECTION="$B/$1-log" RUN_RESULTS_DIR="$K/$1" framework/first/build > "$B/said" 2>&1 || { say "$1 FAILS $(tail -n 3 "$B/said")"; return; }; say "$1, worker: $(since "$at") s, $(sha256sum < "$K/$1/offline.verdict" | cut -d' ' -f1)"
+            at=$EPOCHREALTIME; framework/first/guard/build_open "$K/$1" > "$B/said" 2>&1 || { say "$1, build_open FAILS $(tail -n 5 "$B/said")"; return; }; rm -rf "$K/$1/engine"; say "$1, guard: $(since "$at") s; $(grep 'bind order' "$K/$1/log"), guard.run $(sha256sum < "$K/$1/guard.run" | cut -c1-16)"; }
+          for order in shortest_prefill first_come longest_output; do folder $order; done
+          jq -c '.rests_on | keys | map(select(startswith("library") | not))' "$K/first_come/guard.json" | sed 's/^/WORDS rests on, beside packages: /'
+          framework/tools/domains framework/first/conversing-log > "$K/domains.json"
+          export DOMAINS="$K/domains.json"
+          t() { local code=0 said; said=$(framework/tools/candidate - "$O" <<< "$2" 2> "$B/err") || code=$?
+            echo "WORDS $1 $2: exit $code, $(jq -c 'if .refused then . else {worker, guard, remarks} end' <<< "$said" 2> /dev/null | sed "s|$K/||g; s|$B/||g" | cut -c1-${3:-500}) $(tail -c 700 "$B/err" | tr '\n' ' ' | sed "s|$K/||g; s|$B/||g")"; }
+          export STANDING="$K"
+          for f in shortest_prefill first_come longest_output; do for more in '' ', "shared_budget.tokens": 2048' ', "shared_budget.tokens": 8192' ', "fixed_chunk.tokens": 1024' ', "fixed_chunk.tokens": 8192'; do t "all in one," "{\"ranking.order\": \"$f\"$more}" 1500; done; done
+          t "a part nobody has," '{"ranking.order": "quad_age_order"}'
+          export STANDING="$K"; start=$(git rev-parse HEAD)
+          after() { git add library framework; git -c user.name=try -c user.email=try@localhost commit -q -m try; t "$1," '{"ranking.order": "first_come"}'; git checkout -q --detach "$start"; }
+          for own in framework/first/worker/src/start.rt framework/first/workers/handed/src/main.rt framework/first/admits/handed/src/lib.rt framework/first/guard/open/src/main.rt; do printf '\n' >> $own; after "a changed $own"; done
+          unset STANDING; export BUILD=here ROOM=20000
+          built() { local at=$EPOCHREALTIME; t "built, ${2:-guard played}," "$1"; say "$(since "$at") s, homes $(du -sm "$O"/.lanes/*/ | cut -f1 | tr '\n' ' ')MB, $(find "$O/.lanes" -name '*.cache' | wc -l) caches"; }
+          built '{"ranking.order": "quad_age_order"}'; export GUARD=no; built '{"second_chance.gain": 450}' 'no guard'; built '{"fixed_chunk.tokens": 300}' 'no guard'
+          for d in "$O"/[0-9a-f]*/; do n=$(basename "$d"); mkdir -p "$B/plain-$n"; at=$EPOCHREALTIME; RUN_RESULTS_DIR="$B/plain-$n" SELECTION="$d/log" framework/first/build > "$B/said" 2>&1 || tail -n 3 "$B/said"; say "$n: $(cmp "$d/offline.verdict" "$B/plain-$n/offline.verdict" && cmp "$d/offline.verdict.axioms" "$B/plain-$n/offline.verdict.axioms" && echo "SAME BYTES as by framework/first/build with its full link"), that one $(since "$at") s"; done
+          du -sk "$K"/* | sed "s|$K/||" | tr '\t\n' '  ' | sed 's/^/WORDS sizes in KB: /'; echo
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: workers
