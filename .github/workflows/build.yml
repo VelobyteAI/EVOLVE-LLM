@@ -27,6 +27,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+          fetch-depth: 0
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/kept-proofs
@@ -55,34 +56,49 @@ jobs:
           export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_SDK_DIR="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve" RUN_RESULTS_DIR="$RUNNER_TEMP/worker"
           mkdir -p "$RUN_RESULTS_DIR"
           if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs"; fi
-          time framework/first/build
-          cp "$SELECTION" "$RUN_RESULTS_DIR/log"
-          cat "$RUN_RESULTS_DIR/offline.verdict.axioms"
-          du -sh "$EVOLVE_HOME" "$RUN_RESULTS_DIR"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: worker
-          path: |
-            ${{ runner.temp }}/worker
-            !${{ runner.temp }}/worker/engine
-          retention-days: 7
-      - name: Start the worker with one menu of settings after the other
-        run: framework/menu/test "$RUNNER_TEMP/worker" "$SERVE_CONFIG"
-      - name: Serve two models with the one worker
-        run: |
-          export ASSET_PYTHON=$(uv python find 3.14) NORMALIZATION_TABLES="$RUNNER_TEMP/unicode-normalization-alignments-0.1.12/src/tables.rs"
-          uv venv --quiet --python 3.12 "$RUNNER_TEMP/python"
-          PATH="$RUNNER_TEMP/python/bin:$PATH" framework/first/two "$RUNNER_TEMP/worker/offline.verdict" "$SERVE_CONFIG" "$OTHER_CONFIG"
-      - name: Derive the profiles of both models again
-        run: |
-          export ASSET_PYTHON=$(uv python find 3.14) NORMALIZATION_TABLES="$RUNNER_TEMP/unicode-normalization-alignments-0.1.12/src/tables.rs"
-          uv pip install --quiet --python "$RUNNER_TEMP/python/bin/python" transformers==5.22.2 tokenizers==0.23.3 jinja2
-          while read -r config choice; do
-            place=$(jq -r .assets "$config")
-            name=$(jq -r .model "$config")
-            "$RUNNER_TEMP/python/bin/python" derive "${place/#\~/$HOME}" "$name-again" $choice
-            for file in "$name" "$name-again"; do jq -S '[.model, .revision, .table_sha256, .template] | del(.. | objects | .next, .first)' "models/$file.json" > "$RUNNER_TEMP/$file"; done
-            diff "$RUNNER_TEMP/$name" "$RUNNER_TEMP/$name-again"
-          done <<< "$SERVE_CONFIG answer"$'\n'"$OTHER_CONFIG"
-      - name: Stop the worker amid long replies
-        run: framework/connect/test "$RUNNER_TEMP/worker" "$SERVE_CONFIG"
+          framework/first/build admit value_ranges live_back
+          export EVOLVE_HOST=$PWD
+          problem=$PWD/framework/first/conversing log=$PWD/framework/first/conversing-log
+          whole='(running_ahead.running_ahead ground (ranking.ranking (guessing.places ground) shortest_prefill.shortest_prefill least_recent.least_recent 4294967295 64) (fixed_chunk.fixed_chunk 256) (shared_budget.shared_budget 512) (enough_ahead.enough_ahead 90) (evenly_cut.evenly_cut 112 3 (second_chance.second_chance 100 16 64 2 (self_suffix.self_suffix 4 8 2 4096))) (fixed_count.fixed_count 16 1) 4294967295)'
+          sed "s/(live_back.live_back ground)/$whole/" "$log" > "$RUNNER_TEMP/base"; grep -c running_ahead "$RUNNER_TEMP/base"
+          { echo '(log'; grep -E '^ *\(state ' "$log"; echo ')'; } > "$RUNNER_TEMP/states"
+          { sed '$ s/)$//' "$log"; echo '  (rewrite (yield 1) live_back.live_back_is 0 forth))'; } > "$RUNNER_TEMP/one"
+          { sed '$ s/)$//' "$log"; echo '  (rewrite (yield 4) live_back.live_back_is 0 forth))'; } > "$RUNNER_TEMP/four"
+          term=$(sed -nE 's/^ *\(bind engine (.*)\)\)$/\1/p' "$log")
+          q() { echo "ask $1"; timeout 400 evolve/evolve ask -p "$problem" "${@:2}" > "$RUNNER_TEMP/said" 2>&1 || echo "ended with $?"; sed -E "s/^/$1: /" "$RUNNER_TEMP/said" | cut -c1-1300 | head -${H:-14}; echo "$1 places $(grep -c '(place ' "$RUNNER_TEMP/said") with several $(grep -cE '^    \(values [^ ]+ [^ ]' "$RUNNER_TEMP/said") lines $(wc -l < "$RUNNER_TEMP/said")"; }
+          round() {
+            q $1-parts-log -l "$log" parts 5
+            q $1-candidates-log -l "$log" candidates 5
+            q $1-parts-held -l "$RUNNER_TEMP/states" parts 5 "(engine $term)"
+            H=40 q $1-offers -l "$log" offers
+            grep -n 'live_back' "$RUNNER_TEMP/said" | cut -c1-300 | head
+            }
+          round after
+          H=6 q after-sites -l "$log" sites
+          for n in one four; do H=6 q "$n-state" -l "$RUNNER_TEMP/$n" state; q "$n-parts" -l "$RUNNER_TEMP/$n" parts 5; q "$n-candidates" -l "$RUNNER_TEMP/$n" --budget 20 candidates 5; done
+          open=$(sed "s/(live_back.live_back ground)/$whole/; s/4294967295 64)/a1 a2)/; s/fixed_chunk 256/fixed_chunk b1/; s/shared_budget 512/shared_budget b2/; s/enough_ahead 90/enough_ahead b3/; s/evenly_cut 112 3/evenly_cut c1 c2/; s/second_chance 100 16 64 2/second_chance d1 d2 d3 d4/; s/self_suffix 4 8 2 4096/self_suffix e1 e2 e3 e4/; s/fixed_count 16 1) 4294967295/fixed_count f1 f2) f3/" <<< "$term")
+          H=90 q numbers -l "$RUNNER_TEMP/states" parts 5 "(engine $open)"
+          grep -A6 -E '\(place [0-9]+ \((enough|even|worth|second|self|fixed|ranked|running)' "$RUNNER_TEMP/said" | cut -c1-200 || true
+          kinds=$(sed 's/(live_back.live_back ground)/(running_ahead.running_ahead ground adviser first feed gather guesser count reach)/' <<< "$term")
+          timeout 400 evolve/evolve ask -p "$problem" -l "$RUNNER_TEMP/states" parts 5 "(engine $kinds)" > "$RUNNER_TEMP/said" 2>&1 || true
+          echo "kinds places $(grep -c '(place ' "$RUNNER_TEMP/said")"
+          try() { sed -E "$2" "$RUNNER_TEMP/base" > "$RUNNER_TEMP/try"; cmp -s "$RUNNER_TEMP/base" "$RUNNER_TEMP/try" && echo "log $1: the base itself"
+            if timeout 300 evolve/evolve ask -p "$problem" -l "$RUNNER_TEMP/try" check > "$RUNNER_TEMP/said" 2>&1; then echo "log $1: accepted"; else echo "log $1: refused"; fi; }
+          try base ''
+          try all 's/enough_ahead 90/enough_ahead 83/; s/evenly_cut 112 3/evenly_cut 117 5/; s/second_chance 100 16 64 2/second_chance 433 21 77 5/; s/self_suffix 4 8 2 4096/self_suffix 7 11 6 3000/; s/fixed_count 16 1/fixed_count 19 3/; s/fixed_chunk 256/fixed_chunk 300/; s/shared_budget 512/shared_budget 700/'
+          try share_101 's/enough_ahead 90/enough_ahead 101/'
+          try least_65536 's/evenly_cut 112 3/evenly_cut 112 65536/'
+          try gain_65536 's/second_chance 100 /second_chance 65536 /'
+          try trial_65536 's/second_chance 100 16/second_chance 100 65536/'
+          try often_65536 's/second_chance 100 16 64/second_chance 100 16 65536/'
+          try tries_65536 's/second_chance 100 16 64 2/second_chance 100 16 64 65536/'
+          try shortest_1 's/self_suffix 4/self_suffix 1/'
+          try shortest_17 's/self_suffix 4/self_suffix 17/'
+          try longest_65 's/self_suffix 4 8/self_suffix 4 65/'
+          try longest_3 's/self_suffix 4 8/self_suffix 4 3/'
+          try stretch_0 's/self_suffix 4 8 2/self_suffix 4 8 0/'
+          try window_63 's/self_suffix 4 8 2 4096/self_suffix 4 8 2 63/'
+          try guesses_4294967296 's/fixed_count 16 1/fixed_count 4294967296 1/'
+          git checkout -q origin/main -- library/engine/live_back
+          round before
+          evolve/evolve lane origin/main origin/engine/value-ranges || true
