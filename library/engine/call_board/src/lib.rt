@@ -1,6 +1,11 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+ghost { from native.List use length };
+
+use coalesced::make_used;
+use packing::Limits;
+
 #[derive(Drop)]
 pub struct Asked {
     pub owner: u64,
@@ -74,4 +79,152 @@ pub struct Entry {
     pub ahead: bool,
     pub draw: usize,
     pub more: usize,
+}
+
+#[derive(Drop)]
+pub struct Sums {
+    pub count: usize,
+    pub words: usize,
+    pub answers: usize,
+    pub notes: usize,
+}
+
+#[total]
+fn typed(small: u32, words: &[u32]) -> bool
+    ensures { result ≡ specs.typed small words.now }
+{
+    let mut rest = words;
+    while !rest.is_empty() {
+        if rest[0] >= small { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn notes_for(asks: &[Asked], who: u64) -> Option<usize>
+    ensures { result ≡ specs.notes_for asks.now who }
+{
+    let mut rest = asks;
+    while !rest.is_empty() {
+        if rest[0].owner == who { return Some(rest[0].settings.len()); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn size_at(texts: &[Vec<u32>], place: usize) -> usize
+    ensures { result ≡ length (specs.text_in texts.now place) }
+{
+    if place < texts.len() { texts[place].len() } else { 0 }
+}
+
+#[total]
+fn is_open(used: &[bool], slot: usize) -> bool
+    ensures { result ≡ specs.not (specs.get_or used.now slot specs.true) }
+{
+    slot < used.len() && !used[slot]
+}
+
+#[total]
+fn has_room(keep: usize, fed: usize, draw: usize, top: usize) -> bool
+    ensures { result ≡ specs.leb (keep + fed + draw) top }
+{
+    keep <= top && fed <= top - keep && draw <= top - keep - fed
+}
+
+#[total]
+fn was_asked(keep: usize, want: usize, text: usize, owed: usize) -> bool
+    ensures { result ≡ (specs.leb keep (text + owed) && specs.ltb (text + owed) (keep + want)) }
+{
+    if keep <= text { return owed < want && text - keep < want - owed; }
+    let more = keep - text;
+    more <= owed && owed - more < want
+}
+
+#[total]
+fn within(sum: usize, add: usize) -> bool
+    ensures { result ≡ specs.leb (sum + add) 1048576 }
+{
+    sum <= 1048576 && add <= 1048576 - sum
+}
+
+#[total]
+fn ahead_well(later: bool, side: &Side, e: &Entry) -> bool
+    ensures { result ≡ specs.ahead_well later side.now e.now }
+{
+    if e.source >= side.holds.len() { return false; }
+    let hold = &side.holds[e.source];
+    let text = size_at(&side.texts, e.source);
+    later && hold.last.is_some() && 0 < text && 0 < e.keep && was_asked(e.keep, hold.want, text, hold.owed.len()) && e.more == 0
+}
+
+#[total]
+fn begins_well(later: bool, limits: &Limits, side: &Side, e: &Entry) -> bool
+    ensures { result ≡ specs.every (specs.begins_well e.now.ahead later limits.now side.now e.now) }
+    ensures way { result ≡ specs.true → specs.eqb e.now.more 0 || specs.eqb e.now.draw 0 ≡ specs.true }
+{
+    if e.ahead { return ahead_well(later, side, e); }
+    e.keep <= size_at(&side.texts, e.source) && e.more < e.rest.len() && typed(limits.vocabulary, &e.rest) && (e.more == 0 || e.draw == 0)
+}
+
+#[total]
+fn fed_by(e: &Entry) -> usize
+    ensures { result ≡ length (specs.fed_by e.now) }
+{
+    if e.ahead { 1 } else { e.rest.len() }
+}
+
+#[total]
+fn added(sums: &Sums, fed: usize, answers: usize, notes: usize) -> Option<Sums>
+    requires { specs.Under sums.now }
+    ensures { result ≡ specs.added sums.now fed answers notes }
+{
+    if sums.count >= 65536 || !within(sums.words + 6, fed) || !within(sums.answers + 1, answers) || !within(sums.notes + 1, notes) { return None; }
+    Some(Sums { count: sums.count + 1, words: sums.words + 6 + fed, answers: sums.answers + 1 + answers, notes: sums.notes + 1 + notes })
+}
+
+#[total]
+fn answers_by(e: &Entry) -> usize
+    requires { specs.eqb e.now.more 0 || specs.eqb e.now.draw 0 ≡ specs.true }
+    ensures { result ≡ e.now.draw + e.now.more }
+{
+    if e.more == 0 { e.draw } else { e.more }
+}
+
+#[total]
+fn fitting(later: bool, limits: &Limits, most: usize, side: &Side, asks: &[Asked], used: &[bool], sums: &Sums, e: &Entry) -> Option<Sums>
+    requires { specs.Under sums.now }
+    ensures { result ≡ specs.fitting later limits.now most side.now asks.now used.now sums.now e.now }
+{
+    let Some(notes) = notes_for(asks, e.who) else { return None; };
+    let fed = fed_by(e);
+    if !(is_open(used, e.slot) && e.source < side.texts.len() && e.draw <= most && has_room(e.keep, fed, e.draw, limits.context as usize)) { return None; }
+    if !begins_well(later, limits, side, e) { return None; }
+    added(sums, fed, answers_by(e), notes)
+}
+
+#[total]
+fn mark(used: &mut Vec<bool>, slot: usize)
+    ensures { used.new ≡ specs.set used.old slot specs.true }
+{
+    if slot < used.len() { used[slot] = true; }
+}
+
+#[total]
+pub fn allowed(later: bool, limits: &Limits, most: usize, side: &Side, asks: &[Asked], entries: Vec<Entry>) -> Vec<Entry>
+    ensures { result ≡ specs.allowed later limits.now most side.now asks.now entries }
+{
+    let mut used = make_used(side.texts.len());
+    let mut sums = Sums { count: 0, words: 0, answers: 0, notes: 0 };
+    let mut out = Vec::new();
+    for e in entries {
+        if let Some(next) = fitting(later, limits, most, side, asks, &used, &sums, &e) {
+            mark(&mut used, e.slot);
+            sums = next;
+            out.push(e);
+        }
+    }
+    out
 }
