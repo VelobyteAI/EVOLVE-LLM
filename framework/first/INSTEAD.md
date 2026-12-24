@@ -96,6 +96,31 @@ Whole engines aren't offered as choices. Start from the log of another one inste
 
 The problem is found from the log: its name before `-log`, or the file `problem` beside it. `PROBLEM` says another one.
 
+## From choices to a worker
+
+[`framework/tools/candidate`](../tools/candidate) takes names from `domains` with their values and answers with one line of JSON:
+
+```bash
+echo '{"ranking.order": "quad_age_order", "second_chance.gain": 200}' | framework/tools/candidate - OUT
+echo '{"ranking.order": "quad_age_order", "second_chance.gain": 200}' | BUILD=here ROOM=20000 framework/tools/candidate - OUT
+```
+
+What isn't named keeps its `default`. The first call only checks: it writes the log and asks EVOLVE whether it stands. The second also builds the worker, proves it and plays the guard. `OUT` keeps every candidate, so use the same one again.
+
+| Key | Meaning |
+| --- | --- |
+| `name` | Stands for the engine: the choices with all defaults, the log, the library, `framework` and EVOLVE. Equal engines have one name. |
+| `worker` | The folder with `offline.verdict`, its axioms and its log, or `null` if nothing was built. |
+| `choices` | All names that count, with their values. |
+| `kept` | Whether it was there already. |
+| `guard` | `clean`, `not played`, or what [the guard](#does-a-reply-stand-still) says. |
+
+It ends with 0 if the candidate stands, with 1 if something of ours failed, and with 3 if the candidate is refused. Then the line is `{"refused": [{"name": ..., "why": ...}]}`. An empty `name` means the choices together. Refused are unknown names, values out of range, names whose `when` doesn't hold, and choices with something under `unshown`. `ALLOW="PLACE=CHOICE ..."` lets such a choice through.
+
+`clean` means that the guard says nothing that it doesn't also say of the log you started from. A reply that was lost or stood still is always told, even if the first log has the same fault. The game is small, so `clean` is a good sign and no more.
+
+`ROOM` is the disk space in MB that building may take. Each engine that is built at the same time needs a home of its own there, and there are at most four. The files must be committed, since the name stands for the commit. `SELECTION` starts from another log, `GUARD=no` leaves the game out.
+
 ## What the answer means
 
 **A log means that the engine fits**: EVOLVE accepts it for this problem. It isn't built yet, and its worker isn't proved. That happens in the next step.
