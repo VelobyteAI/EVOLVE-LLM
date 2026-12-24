@@ -77,7 +77,7 @@ The first line is one number, lower is better. It adds up the rounds of all load
 * **`Remark.`** A reply took far more calls than it needs, no guess got through, or prompts were read again and again. Compare it with the engine before the change.
 * **`Fine.`** Nothing was found.
 
-A line that begins with anything else counts as a stop. [`judged`](../../../framework/first/guard/judged) reads the lines that way, so ask it and don't look for sentences.
+The last line begins with `Over.` and says how many loads were played. If it is missing, or fewer loads were spoken of, the answer is worth nothing. A line that begins with anything else counts as a stop. [`judged`](../../../framework/first/guard/judged) reads the lines that way, so ask it and don't look for sentences.
 
 The number only serves to compare two backs on the same input. It says nothing about seconds.
 
