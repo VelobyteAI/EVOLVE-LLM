@@ -1,0 +1,288 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+#[derive(Drop)]
+pub struct Mark {
+    pub free: bool,
+    pub owner: Option<u64>,
+}
+
+#[derive(Drop)]
+pub struct Ask {
+    pub owner: u64,
+    pub text: Vec<u32>,
+    pub settings: Vec<u32>,
+    pub left: usize,
+    pub unread: usize,
+    pub resting: Vec<usize>,
+    pub running: Vec<usize>,
+    pub was_read: usize,
+    pub was_guessed: usize,
+    pub waited: usize,
+}
+
+#[derive(Drop)]
+pub struct View {
+    pub texts: Vec<Vec<u32>>,
+    pub marks: Vec<Mark>,
+    pub asks: Vec<Ask>,
+}
+
+#[derive(Drop)]
+pub struct Line {
+    pub ask: u64,
+    pub goes: bool,
+    pub seat: usize,
+    pub source: Option<usize>,
+    pub read: usize,
+    pub guess: Vec<u32>,
+    pub draw: usize,
+    pub ahead: Option<usize>,
+}
+
+#[derive(Drop)]
+pub struct Keep {
+    pub ask: u64,
+    pub least: usize,
+}
+
+#[derive(Drop)]
+pub struct Draft {
+    pub lines: Vec<Line>,
+    pub kept: Vec<Option<Keep>>,
+    pub hold: bool,
+}
+
+pub trait Pass<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Pass };
+
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft
+        ensures state { meaning self.new ≡ specs.pass_after (meaning self.old) view.now draft }
+        ensures answer { result ≡ specs.pass_says (meaning self.old) view.now draft };
+}
+
+pub trait Floor<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Floor };
+
+    fn claims(&self, view: &View, table: &[Option<Keep>]) -> Vec<Option<Keep>>
+        ensures { result ≡ (meaning self.now).claims view.now table.now };
+}
+
+#[total]
+pub fn copied_keep(keep: &Option<Keep>) -> Option<Keep>
+    ensures { result ≡ keep.now }
+{
+    match keep {
+        None => None,
+        Some(k) => Some(Keep { ask: k.ask, least: k.least }),
+    }
+}
+
+#[total]
+pub fn merged(keep: &Option<Keep>, ask: u64, least: usize) -> Keep
+    ensures { result ≡ specs.merged keep.now ask least }
+{
+    match keep {
+        None => Keep { ask, least },
+        Some(k) => Keep { ask: k.ask, least: if k.least <= least { least } else { k.least } },
+    }
+}
+
+#[total]
+pub fn reads(line: &Line) -> usize
+    ensures { result ≡ specs.reads line.now }
+{
+    match line.ahead {
+        None => line.read,
+        Some(_) => 1,
+    }
+}
+
+#[total]
+fn copied_words(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn copied_line(line: &Line) -> Line
+    ensures { result ≡ line.now }
+{
+    Line { ask: line.ask, goes: line.goes, seat: line.seat, source: line.source, read: line.read, guess: copied_words(&line.guess), draw: line.draw, ahead: line.ahead }
+}
+
+#[total]
+fn copied_table(table: &[Option<Keep>]) -> Vec<Option<Keep>>
+    ensures { result ≡ table.now }
+{
+    let mut out = Vec::new();
+    let mut rest = table;
+    while !rest.is_empty() {
+        out.push(copied_keep(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn blank(marks: &[Mark]) -> Vec<Option<Keep>>
+    ensures { result ≡ specs.blank marks.now }
+{
+    let mut out = Vec::new();
+    let mut rest = marks;
+    while !rest.is_empty() {
+        out.push(None);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn meets(seat: usize, keep: &Keep, line: &Line) -> bool
+    ensures { result ≡ specs.meets seat keep.now line.now }
+{
+    line.goes && line.seat == seat && line.ask == keep.ask && keep.least <= reads(line)
+}
+
+#[total]
+fn found(seat: usize, keep: &Keep, lines: &[Line]) -> Option<Line>
+    ensures { result ≡ specs.found seat keep.now lines.now }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if meets(seat, keep, &rest[0]) { return Some(copied_line(&rest[0])); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn front_one(lines: &[Line], seat: usize, keep: &Option<Keep>) -> Vec<Line>
+    ensures { result ≡ specs.front_one lines.now seat keep.now }
+{
+    let mut out = Vec::new();
+    let Some(k) = keep else { return out; };
+    match found(seat, k, lines) {
+        Some(line) => out.push(line),
+        None => if k.least != 0 {
+            out.push(Line { ask: k.ask, goes: true, seat, source: None, read: k.least, guess: Vec::new(), draw: 0, ahead: None });
+        },
+    }
+    out
+}
+
+#[total]
+fn fronts(lines: &[Line], table: &[Option<Keep>]) -> Vec<Line>
+    ensures { result ≡ specs.fronts lines.now 0 table.now }
+{
+    let mut out = Vec::new();
+    let mut seat = 0;
+    let mut rest = table;
+    while !rest.is_empty() {
+        let mut one = front_one(lines, seat, &rest[0]);
+        out.append(&mut one);
+        seat += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn is_kept(table: &[Option<Keep>], seat: usize) -> bool
+    ensures { result ≡ specs.is_some (specs.at table.now seat) }
+{
+    let mut rest = table;
+    let mut left = seat;
+    while !rest.is_empty() {
+        if left == 0 { return rest[0].is_some(); }
+        left -= 1;
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn others(table: &[Option<Keep>], lines: &[Line]) -> Vec<Line>
+    ensures { result ≡ specs.others table.now lines.now }
+{
+    let mut out = Vec::new();
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if !(rest[0].goes && is_kept(table, rest[0].seat)) { out.push(copied_line(&rest[0])); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn settled(table: &[Option<Keep>], lines: &[Line]) -> Vec<Line>
+    ensures { result ≡ specs.settled table.now lines.now }
+{
+    let mut out = fronts(lines, table);
+    let mut more = others(table, lines);
+    out.append(&mut more);
+    out
+}
+
+#[derive(Drop)]
+struct Both<F, G> {
+    first: F,
+    second: G,
+}
+
+impl<level l, F: Floor<l>, G: Floor<l>> Floor<l> for Both<F, G>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.both (F-Floor.meaning it.first) (G-Floor.meaning it.second) };
+
+    #[total]
+    fn claims(&self, view: &View, table: &[Option<Keep>]) -> Vec<Option<Keep>> {
+        let mine = self.first.claims(view, table);
+        self.second.claims(view, &mine)
+    }
+}
+
+#[derive(Drop)]
+struct Under<F, P> {
+    floor: F,
+    rest: P,
+}
+
+impl<level l, F: Floor<l>, P: Pass<l>> Pass<l> for Under<F, P>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.under (F-Floor.meaning it.floor) (P-Pass.meaning it.rest) };
+
+    #[total]
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft {
+        let nothing = blank(&view.marks);
+        let table = self.floor.claims(view, &nothing);
+        let made = self.rest.pass(view, Draft { lines: draft.lines, kept: copied_table(&table), hold: draft.hold });
+        Draft { lines: settled(&table, &made.lines), kept: table, hold: made.hold }
+    }
+}
+
+#[total]
+pub fn both_open<level l, F: Floor<l> + Drop<l>, G: Floor<l> + Drop<l>>(first: F, second: G) -> impl Floor<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Floor.meaning result ≡ specs.both (F-Floor.meaning first) (G-Floor.meaning second) }
+{
+    Both { first, second }
+}
+
+#[total]
+pub fn under_open<level l, F: Floor<l> + Drop<l>, P: Pass<l> + Drop<l>>(floor: F, rest: P) -> impl Pass<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Pass.meaning result ≡ specs.under (F-Floor.meaning floor) (P-Pass.meaning rest) }
+{
+    Under { floor, rest }
+}
