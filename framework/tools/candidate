@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage='candidate CHOICES OUT     PROBLEM=conversing SELECTION=LOG ALLOW="PLACE=CHOICE ..." DOMAINS=FILE'
+[ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
+began=$EPOCHREALTIME
+root=$(cd "$(dirname "$0")/../.." && pwd)
+problem=${PROBLEM:-conversing}
+[ -f "$root/framework/first/$problem" ] || { echo "there is no problem $problem in framework/first" >&2; exit 1; }
+log=$(realpath "${SELECTION:-$root/framework/first/$problem-log}")
+export LC_ALL=C
+mkdir -p "$2"
+out=$(realpath "$2")
+work=$(mktemp -d "$out/.work.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+if [ "$1" = - ]; then cat > "$work/given"; else cat "$1" > "$work/given"; fi
+
+refuse() {
+    jq -c '{refused: .}' "$1"
+    exit 3
+}
+if ! jq -se 'length == 1 and (.[0] | type) == "object"' "$work/given" > /dev/null 2>&1; then
+    jq -n '[{name: "", why: "the choices have to be one JSON object, a name to its value"}]' > "$work/wrong"
+    refuse "$work/wrong"
+fi
+jq -c --stream 'select(length == 2) | .[0][0]' "$work/given" | sort | uniq -d | jq -s 'map({name: ., why: "is given more than once"})' > "$work/wrong"
+[ "$(jq length "$work/wrong")" -eq 0 ] || refuse "$work/wrong"
+
+changed=$(git -C "$root" status --porcelain --untracked-files=all -- library framework evolve)
+[ -z "$changed" ] || { printf 'a candidate is named by the commit it rests on, and these files are not committed:\n%s\n' "$changed" >&2; exit 1; }
+rests_on=$(git -C "$root" rev-parse HEAD:library HEAD:framework HEAD:evolve)
+key() { sha256sum | cut -c1-24; }
+
+domains=${DOMAINS:-$out/.domains-$({ echo "$rests_on $problem"; cat "$log"; } | key).json}
+if ! [ -s "$domains" ]; then
+    [ -z "${DOMAINS:-}" ] || { echo "$DOMAINS holds no answer of domains" >&2; exit 1; }
+    PROBLEM=$problem "$root/framework/tools/domains" "$log" > "$work/domains" 2> "$work/said" || { cat "$work/said" >&2; exit 1; }
+    mv "$work/domains" "$domains"
+fi
+
+reading='
+    .[0] as $chosen | .[1] as $all | $all.parameters as $names
+    | def value($n): if $chosen | has($n) then $chosen[$n] else $names[$n].default end;
+      def fits($n; $places): value($n) as $now | $places | index([$now]) != null;
+      def counts($n): ($names[$n].when // {}) | to_entries | all(.key as $k | .value as $v | counts($k) and fits($k; $v));
+      def lacks($n): ($names[$n].when // {}) | to_entries | map(.key as $k | .value as $v | if fits($k; $v) then lacks($k) else "\($k) is \(value($k)) and would have to be \($v | join(" or "))" end) | map(select(. != "")) | join(", ");
+      def digits: tostring | ltrimstr("+");
+      def above($a; $b): ($a | digits) as $x | ($b | digits) as $y | ($x | length) > ($y | length) or (($x | length) == ($y | length) and $x > $y);'
+jq -s --arg allowed "${ALLOW:-}" "$reading"'
+      [ $chosen | to_entries[] | .key as $n | .value as $v | $names[$n] as $d
+        | (if $d == null then "is not a name that domains prints"
+           elif counts($n) | not then "does not count: \(lacks($n))"
+           elif $d.choices then
+               if $d.choices | index([$v]) == null then "\($v | tojson) is none of \($d.choices | map(tostring) | join(", "))"
+               elif $d.kind != "str" or $v == $d.default or ($allowed | split(" ") | index(["\($n)=\($v)"])) != null then empty
+               elif $d | has("unshown") | not then "\($v) is not known to keep clients apart: domains does not say"
+               elif ($d.unshown[$v] // []) != [] then "\($v) is not shown to keep clients apart: \([$d.unshown[$v]] | flatten | join(", "))"
+               else empty end
+           elif ($v | type) != "number" or ($v | tojson | test("^[0-9]+$") | not) then "\($v | tojson) is not a whole number written in digits"
+           elif above($d.min; $v) or above($v; $d.max) then "\($v) is not from \($d.min) to \($d.max)"
+           else empty end)
+        | {name: $n, why: .} ]
+      + [ $all.ties[]? | . as $tie | select($tie.names | all(.[]; counts(.))) | ($tie.names | map(value(.))) as $row
+          | select($tie.only | index([$row]) == null)
+          | ($tie.names | map(select(. as $n | $chosen | has($n)))[0] // $tie.names[0]) as $first
+          | {name: $first, why: "\($tie.names | join(", ")) go only together, as \($tie.only | map(map(tostring) | join(" ")) | join(" or "))"} ]' "$work/given" "$domains" > "$work/wrong"
+[ "$(jq length "$work/wrong")" -eq 0 ] || refuse "$work/wrong"
+jq -cS -s "$reading"' $names | keys | map(select(counts(.)) | {key: ., value: value(.)}) | from_entries' "$work/given" "$domains" > "$work/choices"
+
+name=$({ echo "$rests_on $problem"; cat "$log" "$work/choices"; } | key)
+jq -c --arg name "$name" --arg began "$began" --arg now "$EPOCHREALTIME" \
+    '{name: $name, worker: null, choices: ., kept: false, seconds: ((($now | tonumber) - ($began | tonumber)) * 10 | floor / 10)}' "$work/choices"
