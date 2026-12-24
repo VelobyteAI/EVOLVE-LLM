@@ -16,7 +16,7 @@ It needs `RATTLE_SDK`, as [the build](README.md#build-and-run) does. The new log
 | What else could guess the next tokens? | `framework/tools/instead sure_match OUT` | seconds |
 | What whole engine instead? | `framework/tools/instead cut_guessing OUT` | about half a minute |
 | Several cards: what else could share out the questions? | `PROBLEM=spreading framework/tools/instead least_loaded OUT` | seconds |
-| Several cards: what else could run on each card? | `PROBLEM=spreading framework/tools/instead cut_guessing OUT` | up to a few minutes |
+| Several cards: what else could run on each card? | `PROBLEM=spreading framework/tools/instead cut_guessing OUT` | about a minute |
 
 The first use after a change of EVOLVE takes longer, because EVOLVE is built first.
 
