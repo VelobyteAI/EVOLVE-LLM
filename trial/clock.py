@@ -15,7 +15,7 @@ def open(config, limits, budget):
         def told():
             if time.monotonic() < due:
                 return None
-            log.write(json.dumps([*entry, time.monotonic()]) + "\n")
+            log.write(json.dumps([*entry, time.monotonic(), sum(max(0, r[3] - 1) for r in rows)]) + "\n")
             log.flush()
             return out
 
