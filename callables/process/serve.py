@@ -1,3 +1,4 @@
+import atexit
 import importlib.util
 import json
 import os
@@ -352,9 +353,10 @@ def listen(path):
 
 
 def host(model, path):
-    door = listen(path)
     for end in (signal.SIGINT, signal.SIGTERM):
         signal.signal(end, lambda *_: sys.exit(0))
+    door = listen(path)
+    atexit.register(os.unlink, path)
     print(f"listening at {path}", flush=True)
     while True:
         relay = door.accept()[0]

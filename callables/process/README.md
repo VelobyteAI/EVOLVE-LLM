@@ -36,7 +36,7 @@ python3 callables/process/serve.py callables/vllm/model.py /run/user/1000/model.
 {"command": ["python3", "callables/process/relay.py", "/run/user/1000/model.sock"], "model": "Qwen/Qwen3-0.6B", "dtype": "float32"}
 ```
 
-The relay hands its line to the host and lives as long as the host works for that worker. The rest of the configuration is as without a host, and the first worker's opens the model. So the first one waits for it, and the later ones don't. Relative paths and variables such as `CUDA_VISIBLE_DEVICES` are those of the host.
+The relay hands its line to the host and lives as long as the host works for that worker. The rest of the configuration is as without a host, and the first worker's opens the model. So the first one waits for it, and the later ones don't. When that worker is ready, the model is loaded. If it does not start, its standard error says why. The host's command line is the `command` you would use without it, with the path of the socket added at the end. Relative paths and variables such as `CUDA_VISIBLE_DEVICES` are those of the host.
 
 * **What a later worker finds.** No text of the ones before: histories and stores begin empty. The host asks the model for one token before it says that it is ready. Kernels that were compiled for an earlier worker are there, so only a fresh start shows what a first request costs.
 * **What has to be the same.** The three limits, `budget` and all settings of the model. If one differs, the worker does not start, and the relay names it. `draw` and `menu` may change.
@@ -44,7 +44,7 @@ The relay hands its line to the host and lives as long as the host works for tha
 * **One worker at a time.** The relay of a second one tries for ten seconds and then gives up. So two callables of one worker can't use one host.
 * **When the model fails,** at the start or at that one token, the host ends, because memory may be left in a bad state. It does not start again by itself. A worker whose host has gone gives up after [its five starts](#failure).
 
-What a file keeps outside the sequences, such as [torch](../torch/README.md)'s stored states, stays in memory until it is overwritten or the host ends. Who may open the socket gets the model to work for them, so only its owner may. End the host with an interrupt or `SIGTERM`.
+What a file keeps outside the sequences, such as [torch](../torch/README.md)'s stored states, stays in memory until it is overwritten or the host ends. Who may open the socket gets the model to work for them, so only its owner may. End the host with an interrupt or `SIGTERM`: it removes the socket and exits with 0, though while a model loads it may take a while to notice. A socket left by a host that was killed does not stop the next one.
 
 ## Messages
 
