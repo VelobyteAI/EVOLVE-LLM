@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+source "$root/evolve/framework/toolchain/rattle.sh"
+work=$(mktemp -d)
+toolchain_open "$RATTLE_SDK" "$work"
+done=()
+have=" "
+below() {
+    local name=$1 used
+    [[ $have != *" $name "* ]] || return 0
+    have+="$name "
+    for used in $(tr '\n' ' ' < "$root/library/engine/$name/package.evolve" | sed -nE 's/^[^(]*\(package [a-z0-9_]+ +\(use([^)]*)\).*/\1/p'); do below "$used"; done
+    local place=$root/library/engine/$name
+    if [ -d "$EVOLVE_HOME/staged/$name" ]; then place=$EVOLVE_HOME/staged/$name; fi
+    toolchain_place "$work" "$name" "$place"
+    ln -s "$("$root/evolve/evolve" artifacts "$name")" "$work/$toolchain_out/$name"
+    done+=("$name")
+}
+for part in by_passes every_ask first_rides live_back oldest_goes ordered_by owners_stay piece_at_most repeats_wait seated_by shared_out turns_home guessed_by; do below $part; done
+toolchain_place "$work" cli "$root/evolve/framework/filter"
+toolchain_crate lib cli "$root/evolve/framework/filter" "${done[@]}"
+done+=(cli)
+bare() {
+    local kind=$1 name=$2 dep; shift 2
+    local out="$toolchain_out/$name/$name" root_file="$name/src/lib.rt"
+    [ "$kind" = lib ] || root_file="$name/src/main.rt"
+    toolchain_place "$work" "$name" "$root/trial/$name"
+    mkdir -p "$work/$toolchain_out/$name"
+    local -a interfaces=() layouts=()
+    for dep in "$@"; do interfaces+=(--interface "$toolchain_out/$dep/$dep.rti"); layouts+=(--codegen-interface "$toolchain_out/$dep/$dep.rtc"); done
+    [ "$kind" != lib ] || toolchain_step interface --crate-name "$name" --threads 1 --output "$out.rti" "${toolchain_std_interfaces[@]}" "${interfaces[@]}" "$root_file"
+    toolchain_step bodies --crate-name "$name" --threads 1 --output "$out.rtb" "${toolchain_std_interfaces[@]}" "${interfaces[@]}" "${toolchain_std_layouts[@]}" "${layouts[@]}" --export-output "$out.rtg" "$root_file"
+    [ "$kind" != lib ] || toolchain_step codegen-interface --crate-name "$name" --threads 1 --output "$out.rtc" "${toolchain_std_interfaces[@]}" "${interfaces[@]}" "${toolchain_std_layouts[@]}" "${layouts[@]}" "$root_file"
+}
+linked() {
+    local main=$1 path k; shift
+    local -a units=() exports=() objects=()
+    for k in ${toolchain_library_crates//,/ }; do units+=("sdk/$toolchain_out/external/rattle+/library/$k/$k"); done
+    for k in "$@"; do units+=("$toolchain_out/$k/$k"); done
+    ( cd "$work"; mkdir -p "$main.objects"
+      for path in "${units[@]}"; do k=${path##*/}
+        "$toolchain_sdk/rattle" object --crate-name "$k" --threads 3 --output "$main.objects/$k.rts" "$path.rtb" "${exports[@]}"
+        "$toolchain_sdk/rattle" export --crate-name "$k" --output "$main.objects/$k.rtg" "$path.rtb"
+        exports+=("$main.objects/$k.rtg"); objects+=("$main.objects/$k.rts")
+      done
+      "$toolchain_sdk/rattle" link --unproved --crate-name "$main" --threads 3 --output "$main.image" "${objects[@]}"; chmod +x "$main.image" ) >&2
+    echo "$work/$main.image"
+}
+bare bin play_parts "${done[@]}"
+run=$(linked play_parts "${done[@]}" play_parts)
+le() { local n; for n in "$@"; do printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((n & 255)) $((n >> 8 & 255)) $((n >> 16 & 255)) $((n >> 24 & 255)))"; done; }
+nproc; grep -m1 'model name' /proc/cpuinfo
+for shape in "1 4" "3 4" "8 4" "12 4" "12 16" "40 16"; do for seed in 1 2 3 4 5; do
+    set -- $shape
+    le $seed $1 $2 4000 > "$work/in"
+    timeout 60 "$run" < "$work/in" > "$work/out" 2> "$work/err" || echo "PARTS ended badly $?"
+    echo "PARTS letters=$1 seats=$2"; sed 's/^/PARTS /' "$work/out" | cut -c1-300 | head -60
+    grep -q "differs" "$work/out" && tac "$work/err" | awk '{ print } /^ROW/ { exit }' | tac | sed 's/^/PARTS   row /' | cut -c1-300 | head -90
+done; done
+exit 0

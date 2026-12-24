@@ -1,0 +1,241 @@
+#![targets("x86_64-linux")]
+
+use by_passes::by_passes_open;
+use component::{Act, Component, Either, Event};
+use contract::{Ground, Port};
+use enough_ahead::enough_ahead_open;
+use evenly_cut::evenly_cut_open;
+use every_ask::every_ask_open;
+use first_rides::first_rides_open;
+use fixed_count::fixed_count_open;
+use guessed_by::guessed_by_open;
+use least_recent::least_recent_open;
+use live_back::live_back_open;
+use oldest_goes::oldest_goes_open;
+use ordered_by::ordered_by_open;
+use owners_stay::owners_stay_open;
+use packing::{Channel, Limits, pack, pack_four, unpack_four};
+use passes::{Draft, Pass, View, and_then_open, both_open, under_open};
+use piece_at_most::piece_at_most_open;
+use repeats_wait::repeats_wait_open;
+use running_ahead::ahead_by_open;
+use seated_by::seated_by_open;
+use second_chance::second_chance_open;
+use self_suffix::self_suffix_open;
+use serving::Handle;
+use shared_out::shared_out_open;
+use shortest_prefill::shortest_prefill_open;
+use turns_home::turns_home_open;
+
+type Way = Either<Handle, Channel>;
+
+fn byte(input: &[u8], i: usize) -> u8 {
+    if i < input.len() { input[i] } else { 0 }
+}
+
+fn word(input: &[u8], i: usize) -> usize {
+    u32::from_le_bytes([byte(input, 4 * i), byte(input, 4 * i + 1), byte(input, 4 * i + 2), byte(input, 4 * i + 3)]) as usize
+}
+
+fn mixed(seed: usize, n: usize) -> usize {
+    let mut x = (seed as u64 + 1) * 2654435761 % 4294967296 + n as u64 * 40503;
+    x = (x ^ (x >> 7)) * 69069 % 4294967296;
+    x = (x ^ (x >> 11)) * 1103515 % 4294967296;
+    ((x ^ (x >> 13)) % 1000003) as usize
+}
+
+fn letter(seed: usize, who: usize) -> Vec<u8> {
+    let draw = mixed(seed, who * 10);
+    let size = if draw % 8 == 0 { 900 + draw % 700 } else { 5 + draw % 200 };
+    let family = mixed(seed, who * 10 + 1) % 4;
+    let common = if family == 0 { 0 } else { 40 + family * 50 };
+    let mut words: Vec<u64> = Vec::new();
+    words.push(who as u64 + 1);
+    words.push((3 + mixed(seed, who * 10 + 2) % 60) as u64);
+    for j in 0..common { words.push((3000 + family * 200 + j) as u64); }
+    words.push(1000 + who as u64);
+    for j in 0..size { words.push((5000 + mixed(seed, who * 1000 + j) % 400) as u64); }
+    pack(&words)
+}
+
+fn next_word(text: &[u32]) -> u32 {
+    let n = text.len();
+    if n < 2 { return 77; }
+    let a = text[n - 1] as u64;
+    let b = text[n - 2] as u64;
+    (2000 + (a * 3 + b * 5 + 1) % 23) as u32
+}
+
+fn answered(message: &[u8], texts: &mut Vec<Vec<u32>>) -> Vec<u8> {
+    let words = unpack_four(message);
+    let mut out: Vec<u32> = Vec::new();
+    out.push(words[0]);
+    out.push(0);
+    let wanted = words[2] as usize;
+    let mut at = 3;
+    let mut given = 0;
+    while given < wanted && at + 6 <= words.len() {
+        let slot = words[at] as usize;
+        let source = words[at + 1] as usize;
+        let keep = words[at + 2] as usize;
+        let more = words[at + 3] as usize;
+        let draw = words[at + 4] as usize;
+        let answers = words[at + 5] as usize;
+        let guess = answers - 1 - draw;
+        let mut text = Vec::new();
+        for i in 0..keep { text.push(texts[source][i]); }
+        for i in 0..more - guess {
+            let one = words[at + 6 + i];
+            if one >= 2147483648 { let old = texts[slot][(one - 2147483648) as usize]; text.push(old); } else { text.push(one); }
+        }
+        out.push(next_word(&text));
+        for i in 0..guess {
+            text.push(words[at + 6 + more - guess + i]);
+            out.push(next_word(&text));
+        }
+        for _ in 0..draw {
+            let one = next_word(&text);
+            text.push(one);
+            out.push(next_word(&text));
+        }
+        let last = next_word(&text);
+        text.push(last);
+        texts[slot] = text;
+        given += answers;
+        at += 6 + more;
+    }
+    pack_four(&out)
+}
+
+fn shown(name: &str, message: &[u8], texts: &[Vec<u32>]) {
+    let words = unpack_four(message);
+    println!("  {name}: group {}, answers {}", words[0], words[2]);
+    let mut at = 3;
+    while at + 6 <= words.len() && words[at] != 4294967295 {
+        let keep = words[at + 2] as usize;
+        let more = words[at + 3] as usize;
+        let source = words[at + 1] as usize;
+        let mut who = 0;
+        for i in 0..keep { if texts[source][i] >= 1000 && texts[source][i] < 2000 { who = texts[source][i] - 999; } }
+        for i in 0..more { let one = words[at + 6 + i]; if one >= 1000 && one < 2000 && who == 0 { who = one - 999; } }
+        println!("    question {who} sequence {} source {source} kept {keep} read {more} (with guess {}) draw {}", words[at], words[at + 5] - 1 - words[at + 4], words[at + 4]);
+        at += 6 + more;
+    }
+}
+
+#[derive(Drop)]
+struct Spy<P> {
+    row: P,
+}
+
+impl<level l, P: Pass<l>> Pass<l> for Spy<P>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. P-Pass.meaning it.row };
+
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft {
+        eprintln!("ROW");
+        for i in 0..view.marks.len() {
+            let owner = match view.marks[i].owner { None => 0, Some(o) => o };
+            eprintln!("  sequence {i} free {} owner {owner} holds {}", view.marks[i].free, view.texts[i].len());
+        }
+        for i in 0..view.asks.len() {
+            let ask = &view.asks[i];
+            eprint!("  question {} rides {} unread {} of {} left {} waited {} shares", ask.owner, ask.rides, ask.unread, view.questions[i].text.len(), view.questions[i].left, view.asked[i].waited);
+            for j in 0..ask.shared.len() { eprint!(" {}", ask.shared[j]); }
+            eprintln!("");
+        }
+        let made = self.row.pass(view, draft);
+        for i in 0..made.lines.len() {
+            let line = &made.lines[i];
+            eprintln!("  line {} goes {} sequence {} read {} guess {} draw {}", line.ask, line.goes, line.seat, line.read, line.guess.len(), line.draw);
+        }
+        made
+    }
+}
+
+fn ground(seats: usize) -> Ground {
+    Ground {
+        limits: Limits { vocabulary: 200000, context: 1048000 },
+        settings: 0,
+        clients: 64,
+        first: Port { trusted: true, seats, draws: 0, modes: 1, later: true, stores: Vec::new() },
+        rest: Vec::new(),
+    }
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() { if a[i] != b[i] { return false; } }
+    true
+}
+
+fn parted(acts: Vec<Act<Way>>, calls: &mut Vec<Vec<u8>>, tells: &mut usize) {
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(_), message) => calls.push(message),
+            Act::Say(Either::Right(_), message) => { *tells += message.len(); }
+            Act::Finish(_) => { *tells += 1; }
+        }
+    }
+}
+
+fn played<level l, C: Component<l, Way> + Drop<l>, D: Component<l, Way> + Drop<l>>(first: C, second: D, seed: usize, count: usize, seats: usize, rounds: usize)
+where
+    l >= 1,
+    logic l
+{
+    let mut first = first;
+    let mut second = second;
+    let mut texts: Vec<Vec<u32>> = Vec::new();
+    for _ in 0..seats { texts.push(Vec::new()); }
+    let mut due: Vec<Vec<u8>> = Vec::new();
+    let mut sent = 0;
+    let mut calls = 0;
+    for now in 0..rounds {
+        let write = sent < count && (due.is_empty() || mixed(seed, 900000 + now) % 3 == 0);
+        if !write && due.is_empty() { break; }
+        let mut one = Vec::new();
+        let mut two = Vec::new();
+        let mut told_one = 0;
+        let mut told_two = 0;
+        if write {
+            let text = letter(seed, sent);
+            sent += 1;
+            parted(first.step(Event::Heard(Either::Right(()), text.to_vec())), &mut one, &mut told_one);
+            parted(second.step(Event::Heard(Either::Right(()), text)), &mut two, &mut told_two);
+        } else {
+            let message = due.remove(0);
+            let answer = answered(&message, &mut texts);
+            parted(first.step(Event::Heard(Either::Left(0), answer.to_vec())), &mut one, &mut told_one);
+            parted(second.step(Event::Heard(Either::Left(0), answer)), &mut two, &mut told_two);
+        }
+        let mut differs = one.len() != two.len() || told_one != told_two;
+        for i in 0..one.len() { if i < two.len() && !same(&one[i], &two[i]) { differs = true; } }
+        if differs {
+            println!("seed {seed}: after {calls} equal calls, {sent} letters, event {now} differs; bytes told {told_one} and {told_two}");
+            for i in 0..one.len() { shown("today", &one[i], &texts); }
+            for i in 0..two.len() { shown("parts", &two[i], &texts); }
+            return;
+        }
+        calls += one.len();
+        for call in one { due.push(call); }
+    }
+    println!("seed {seed}: all {calls} calls equal, {sent} letters");
+}
+
+fn main() -> u8 {
+    let Some(input) = cli::read_input() else { return cli::CALL_FAILED; };
+    let seed = word(&input, 0);
+    let count = word(&input, 1);
+    let seats = word(&input, 2);
+    let rounds = word(&input, 3);
+    let guesser = evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)));
+    let tail = and_then_open(guessed_by_open(fixed_count_open(16, 1), guesser), and_then_open(first_rides_open(), and_then_open(piece_at_most_open(256), shared_out_open(512, 112))));
+    let middle = and_then_open(repeats_wait_open(64), and_then_open(seated_by_open(least_recent_open()), and_then_open(turns_home_open(), tail)));
+    let row = under_open(both_open(owners_stay_open(), oldest_goes_open(256)), and_then_open(every_ask_open(), and_then_open(ordered_by_open(shortest_prefill_open()), middle)));
+    let parts = ahead_by_open(ground(seats), by_passes_open(enough_ahead_open(90), Spy { row }, 4294967295));
+    played(live_back_open(ground(seats)), parts, seed, count, seats, rounds);
+    0
+}
