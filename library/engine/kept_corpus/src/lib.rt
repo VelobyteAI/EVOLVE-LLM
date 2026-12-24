@@ -1,0 +1,396 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Guesser;
+use guessed::Question;
+
+#[derive(Drop)]
+pub struct Row {
+    pub owner: u64,
+    pub size: usize,
+}
+
+#[derive(Drop)]
+pub struct Kept {
+    pub words: Vec<u32>,
+    pub links: Vec<usize>,
+    pub heads: Vec<usize>,
+    pub rows: Vec<Row>,
+    pub next: usize,
+}
+
+#[derive(Drop)]
+pub struct Found {
+    pub same: usize,
+    pub row: usize,
+    pub place: usize,
+    pub ahead: usize,
+}
+
+#[total]
+fn word_at(list: &[u32], i: usize) -> u32
+    ensures { result ≡ specs.get_or list.now i 0 }
+{
+    if i < list.len() { list[i] } else { 0 }
+}
+
+#[total]
+fn number_at(list: &[usize], i: usize) -> usize
+    ensures { result ≡ specs.get_or list.now i 0 }
+{
+    if i < list.len() { list[i] } else { 0 }
+}
+
+#[total]
+fn row_at(rows: &[Row], i: usize) -> Row
+    ensures { result ≡ specs.get_or rows.now i specs.no_row }
+{
+    if i < rows.len() { Row { owner: rows[i].owner, size: rows[i].size } } else { Row { owner: 0, size: 0 } }
+}
+
+#[total]
+fn put_word(list: &mut Vec<u32>, i: usize, value: u32)
+    ensures { list.new ≡ specs.set list.old i value }
+{
+    if i < list.len() { list[i] = value; }
+}
+
+#[total]
+fn put_number(list: &mut Vec<usize>, i: usize, value: usize)
+    ensures { list.new ≡ specs.set list.old i value }
+{
+    if i < list.len() { list[i] = value; }
+}
+
+#[total]
+fn put_row(list: &mut Vec<Row>, i: usize, value: Row)
+    ensures { list.new ≡ specs.set list.old i value }
+{
+    if i < list.len() { list[i] = value; }
+}
+
+#[total]
+fn lesser(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.lesser a b }
+{
+    if a <= b { a } else { b }
+}
+
+#[total]
+fn spot(row: usize, width: usize, place: usize) -> usize
+    requires { (1 ≤ width) × (width ≤ 65536) }
+    ensures { result ≡ specs.spot row width place }
+{
+    lesser(row, 65535) * width + place % width
+}
+
+#[total]
+fn key(text: &[u32], end: usize, count: usize) -> usize
+    ensures { result ≡ specs.key text.now end count 0 }
+{
+    let mut at = end;
+    let mut left = count;
+    let mut sum: usize = 0;
+    while left > 0 {
+        sum = (sum * 31 + word_at(text, at) as usize) % 16384;
+        at = at.saturating_sub(1);
+        left -= 1;
+    }
+    sum
+}
+
+#[total]
+fn linked(kept: Kept, place: usize, name: usize) -> Kept
+    ensures { result ≡ specs.linked kept place name }
+{
+    let Kept { words, links, heads, rows, next } = kept;
+    let mut links = links;
+    let mut heads = heads;
+    let before = number_at(&heads, name);
+    put_number(&mut links, place, before);
+    put_number(&mut heads, name, place.saturating_add(1));
+    Kept { words, links, heads, rows, next }
+}
+
+#[total]
+fn written(kept: Kept, place: usize, word: u32) -> Kept
+    ensures { result ≡ specs.written kept place word }
+{
+    let Kept { words, links, heads, rows, next } = kept;
+    let mut words = words;
+    put_word(&mut words, place, word);
+    Kept { words, links, heads, rows, next }
+}
+
+#[total]
+fn took_in(kept: Kept, row: usize, width: usize, least: usize, text: &[u32], place: usize) -> Kept
+    requires { (1 ≤ width) × (width ≤ 65536) }
+    ensures { result ≡ specs.took_in kept row width least text.now place }
+{
+    let kept = written(kept, spot(row, width, place), word_at(text, place));
+    if place < least { return kept; }
+    let before = place.saturating_sub(1);
+    linked(kept, spot(row, width, before), key(text, before, least))
+}
+
+#[total]
+fn all_in(kept: Kept, row: usize, width: usize, least: usize, text: &[u32], from: usize, count: usize) -> Kept
+    requires { (1 ≤ width) × (width ≤ 65536) }
+    ensures { result ≡ specs.all_in kept row width least text.now from count }
+{
+    let mut kept = kept;
+    let mut place = from;
+    let mut left = count;
+    while left > 0 {
+        kept = took_in(kept, row, width, least, text, place);
+        place = place.saturating_add(1);
+        left -= 1;
+    }
+    kept
+}
+
+#[total]
+fn row_of(rows: &[Row], owner: u64) -> usize
+    ensures { result ≡ specs.row_of rows.now owner 0 }
+{
+    let mut at = 0;
+    let mut rest = rows;
+    while !rest.is_empty() {
+        if rest[0].owner == owner && 0 < rest[0].size { return at; }
+        at += 1;
+        rest = &rest[1..];
+    }
+    at
+}
+
+#[total]
+fn goes_on(kept: &Kept, row: usize, width: usize, size: usize, text: &[u32]) -> bool
+    requires { (1 ≤ width) × (width ≤ 65536) }
+    ensures { result ≡ specs.goes_on kept.now row width size text.now }
+{
+    if text.len() < size { return false; }
+    if size < 2 { return 0 < size; }
+    word_at(&kept.words, spot(row, width, size - 2)) == word_at(text, size - 2)
+}
+
+#[total]
+fn seated(kept: Kept, row: usize, owner: u64, size: usize, next: usize) -> Kept
+    ensures { result ≡ specs.seated kept row owner size next }
+{
+    let Kept { words, links, heads, rows, next: _ } = kept;
+    let mut rows = rows;
+    put_row(&mut rows, row, Row { owner, size });
+    Kept { words, links, heads, rows, next }
+}
+
+#[total]
+fn stored(kept: Kept, width: usize, least: usize, owner: u64, text: &[u32]) -> (Kept, usize)
+    requires { (1 ≤ width) × (width ≤ 65536) }
+    ensures { result ≡ specs.stored kept width least owner text.now }
+{
+    let count = kept.rows.len();
+    let found = row_of(&kept.rows, owner);
+    let size = text.len();
+    if found < count {
+        let before = row_at(&kept.rows, found).size;
+        if goes_on(&kept, found, width, before, text) {
+            let last = before.saturating_sub(1);
+            let next = kept.next;
+            let kept = written(kept, spot(found, width, last), word_at(text, last));
+            let kept = all_in(kept, found, width, least, text, before, size.saturating_sub(before));
+            return (seated(kept, found, owner, size, next), found);
+        }
+    }
+    let row = if found < count { found } else { kept.next };
+    let next = if found < count { kept.next } else if row.saturating_add(1) < count { row.saturating_add(1) } else { 0 };
+    let from = size.saturating_sub(width);
+    let kept = all_in(kept, row, width, least, text, from, size - from);
+    (seated(kept, row, owner, size, next), row)
+}
+
+#[total]
+fn same_back(words: &[u32], row: usize, width: usize, place: usize, text: &[u32], end: usize, most: usize) -> usize
+    requires { (1 ≤ width) × (width ≤ 65536) }
+    ensures { result ≡ specs.same_back words.now row width place text.now end most 0 }
+{
+    let mut a = place;
+    let mut b = end;
+    let mut left = most;
+    let mut same: usize = 0;
+    while left > 0 {
+        if word_at(words, spot(row, width, a)) != word_at(text, b) { return same; }
+        same = same.saturating_add(1);
+        if a == 0 || b == 0 { return same; }
+        a -= 1;
+        b -= 1;
+        left -= 1;
+    }
+    same
+}
+
+#[total]
+fn seen(kept: &Kept, width: usize, longest: usize, text: &[u32], slot: usize) -> Found
+    requires { (1 ≤ width) × (width ≤ 65536) }
+    ensures { result ≡ specs.seen kept.now width longest text.now slot }
+{
+    let row = slot / width;
+    let size = row_at(&kept.rows, row).size;
+    let last = size.saturating_sub(1);
+    let low = last % width;
+    let off = slot % width;
+    let ahead = if off <= low { low - off } else { low + width - off };
+    if last < ahead { return Found { same: 0, row, place: 0, ahead: 0 }; }
+    let place = last - ahead;
+    let same = same_back(&kept.words, row, width, place, text, text.len().saturating_sub(1), lesser(longest, width));
+    Found { same, row, place, ahead }
+}
+
+#[total]
+fn better(best: &Found, other: &Found) -> bool
+    ensures { result ≡ specs.better best.now other.now }
+{
+    best.same < other.same && 0 < other.ahead
+}
+
+#[total]
+fn looked(kept: &Kept, width: usize, longest: usize, text: &[u32], from: usize, tries: usize) -> Found
+    requires { (1 ≤ width) × (width ≤ 65536) }
+    ensures { result ≡ specs.looked kept.now width longest text.now from tries specs.nothing }
+{
+    let mut at = from;
+    let mut left = tries;
+    let mut best = Found { same: 0, row: 0, place: 0, ahead: 0 };
+    while left > 0 {
+        if at == 0 || longest <= best.same { return best; }
+        let slot = at - 1;
+        let other = seen(kept, width, longest, text, slot);
+        if better(&best, &other) { best = other; }
+        at = number_at(&kept.links, slot);
+        left -= 1;
+    }
+    best
+}
+
+#[total]
+fn read_on(words: &[u32], row: usize, width: usize, from: usize, count: usize) -> Vec<u32>
+    requires { (1 ≤ width) × (width ≤ 65536) }
+    ensures { result ≡ specs.read_on words.now row width from count }
+{
+    let mut out = Vec::new();
+    let mut place = from;
+    let mut left = count;
+    while left > 0 {
+        out.push(word_at(words, spot(row, width, place)));
+        place = place.saturating_add(1);
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn answer(kept: &Kept, width: usize, least: usize, longest: usize, stretch: usize, tries: usize, text: &[u32], most: usize) -> Vec<u32>
+    requires { (1 ≤ width) × (width ≤ 65536) × (stretch ≤ 65535) }
+    ensures { result ≡ specs.answer kept.now width least longest stretch tries text.now most }
+{
+    if text.len() < least { return Vec::new(); }
+    let end = text.len().saturating_sub(1);
+    let found = looked(kept, width, longest, text, number_at(&kept.heads, key(text, end, least)), tries);
+    if found.same < least { return Vec::new(); }
+    let long = lesser(found.same, 65535) * stretch;
+    read_on(&kept.words, found.row, width, found.place.saturating_add(1), lesser(most, lesser(found.ahead, long)))
+}
+
+#[derive(Drop)]
+struct KeptCorpus {
+    width: usize,
+    least: usize,
+    longest: usize,
+    stretch: usize,
+    tries: usize,
+    kept: Kept,
+    ghost small: { (1 ≤ width) × (width ≤ 65536) × (stretch ≤ 65535) },
+}
+
+impl<level l> Guesser<l> for KeptCorpus
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.kept_at it.width it.least it.longest it.stretch it.tries it.kept };
+
+    #[total]
+    fn guess(&mut self, _slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let kept = std::mem::replace(&mut self.kept, Kept { words: Vec::new(), links: Vec::new(), heads: Vec::new(), rows: Vec::new(), next: 0 });
+        let (kept, out) = all_answers(kept, self.width, self.least, self.longest, self.stretch, self.tries, waiting, most);
+        self.kept = kept;
+        out
+    }
+}
+
+#[total]
+fn all_answers(kept: Kept, width: usize, least: usize, longest: usize, stretch: usize, tries: usize, waiting: &[Question], most: &[usize]) -> (Kept, Vec<Vec<u32>>)
+    requires { (1 ≤ width) × (width ≤ 65536) × (stretch ≤ 65535) }
+    ensures { result ≡ specs.all_answers kept width least longest stretch tries waiting.now most.now }
+{
+    let mut kept = kept;
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    let mut caps = most;
+    while !rest.is_empty() && !caps.is_empty() {
+        if caps[0] == 0 {
+            out.push(Vec::new());
+        } else {
+            let (now, _) = stored(kept, width, least, rest[0].owner, &rest[0].text);
+            out.push(answer(&now, width, least, longest, stretch, tries, &rest[0].text, caps[0]));
+            kept = now;
+        }
+        rest = &rest[1..];
+        caps = &caps[1..];
+    }
+    (kept, out)
+}
+
+#[total]
+fn words_of(count: usize) -> Vec<u32>
+    ensures { result ≡ specs.replicate count 0 }
+{
+    let mut out = Vec::new();
+    while out.len() < count { out.push(0); }
+    out
+}
+
+#[total]
+fn numbers_of(count: usize) -> Vec<usize>
+    ensures { result ≡ specs.replicate count 0 }
+{
+    let mut out = Vec::new();
+    while out.len() < count { out.push(0); }
+    out
+}
+
+#[total]
+fn rows_of(count: usize) -> Vec<Row>
+    ensures { result ≡ specs.replicate count specs.no_row }
+{
+    let mut out = Vec::new();
+    while out.len() < count { out.push(Row { owner: 0, size: 0 }); }
+    out
+}
+
+#[total]
+pub fn kept_corpus_open<level l>(rows: u64, width: u64, least: u64, longest: u64, stretch: u64, tries: u64) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Rows rows × specs.Width width × specs.Least least × specs.Longest longest × specs.Stretch stretch × specs.Tries tries }
+    ensures { result-Guesser.meaning result ≡ specs.kept_corpus rows width least longest stretch tries }
+{
+    let places = rows as usize * width as usize;
+    KeptCorpus {
+        width: width as usize,
+        least: least as usize,
+        longest: longest as usize,
+        stretch: stretch as usize,
+        tries: tries as usize,
+        kept: Kept { words: words_of(places), links: numbers_of(places), heads: numbers_of(16384), rows: rows_of(rows as usize), next: 0 },
+    }
+}
