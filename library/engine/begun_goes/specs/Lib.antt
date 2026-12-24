@@ -1,0 +1,115 @@
+from Rattle.floors_bind.specs use Binds, oldest_binds
+pub from Rattle.oldest_goes.specs use Piece, can_open, due, fits_open, owns, placed, takes
+from Rattle.oldest_goes.specs use Oldest_has, needed, oldest_goes, oldest_goes_floors, oldest_goes_gives, oldest_placed, oldest_placed_lasts
+pub from Rattle.passes.specs use is_owner
+from Rattle.passes.specs use Fits, Floor, Floors, Gives, Grows, Lasts, Promise, Table, grows_same, open_left
+from Rattle.passes.types use Ask, Mark, View
+from Rattle.scoring.specs use Asked
+from Rattle.shared_out.specs use least_sum
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, ◌&&◌
+pub from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ◌≡◌, refl, ap, subst
+
+abbrev pub own_free : ℕ → List Mark → Bool
+own_free q [] = false
+own_free q (m ∷ ms) = cond (m.free && is_owner m.owner q) true (own_free q ms)
+
+abbrev pub reads_again : List Mark → Ask → Asked → Bool
+reads_again ms a b = ltb 0 b.given && (ltb 1 a.unread && own_free a.owner ms)
+
+abbrev pub first_begun : List Mark → List Ask → List Asked → Option (ℕ × ℕ)
+first_begun ms [] _ = none
+first_begun ms (_ ∷ _) [] = none
+first_begun ms (a ∷ more) (b ∷ bs) = cond (reads_again ms a b) (some (a.owner, a.unread)) (first_begun ms more bs)
+
+abbrev pub as_ask : ℕ × ℕ → Ask
+as_ask b = record { owner = b.0; unread = b.1; shared = []; rides = false }
+
+abbrev pub due_for : ℕ → ℕ → ℕ
+due_for piece unread = due piece (as_ask (0, unread))
+
+abbrev pub begun_placed : ℕ → List Mark → Option (ℕ × ℕ) → Table → Table
+begun_placed piece ms none t = t
+begun_placed piece ms (some b) t = oldest_placed piece ms [ as_ask b ] t
+
+abbrev pub begun_goes : ℕ → Floor
+begun_goes piece = record { needs = λ _. 0; claims = λ v t. begun_placed piece v.marks (first_begun v.marks v.asks v.asked) t }
+
+abbrev asking : View → ℕ × ℕ → View
+asking v b = record { texts = v.texts; marks = v.marks; asks = [ as_ask b ]; questions = v.questions; asked = v.asked; stored = v.stored; seen = v.seen }
+
+free_owned : (q : ℕ) (ms : List Mark) → own_free q ms ≡ true → owns ms q ≡ true
+free_owned q [] wrong = absurd (cc wrong)
+free_owned q (m ∷ ms) has = go m.free (is_owner m.owner q) has (free_owned q ms)
+  where
+    go : (f o : Bool) → cond (f && o) true (own_free q ms) ≡ true → (own_free q ms ≡ true → owns ms q ≡ true) → cond o true (owns ms q) ≡ true
+    go true true _ _ = refl
+    go false true _ _ = refl
+    go true false rest more = more rest
+    go false false rest more = more rest
+
+found_owns : (ms : List Mark) (asks : List Ask) (bs : List Asked) (b : ℕ × ℕ) → first_begun ms asks bs ≡ some b → owns ms b.0 ≡ true
+found_owns ms [] _ b wrong = absurd (cc wrong)
+found_owns ms (_ ∷ _) [] b wrong = absurd (cc wrong)
+found_owns ms (a ∷ more) (x ∷ xs) b is = go (reads_again ms a x) refl is (found_owns ms more xs b)
+  where
+    last : (p q r : Bool) → (p && (q && r)) ≡ true → r ≡ true
+    last true true _ on = on
+    last true false _ wrong = absurd (cc wrong)
+    last false _ _ wrong = absurd (cc wrong)
+    go : (z : Bool) → reads_again ms a x ≡ z → cond z (some (a.owner, a.unread)) (first_begun ms more xs) ≡ some b → (first_begun ms more xs ≡ some b → owns ms b.0 ≡ true) → owns ms b.0 ≡ true
+    go true on here _ = subst (λ (c : ℕ × ℕ). owns ms c.0 ≡ true) (some_inj.0 here) (free_owned a.owner ms (last (ltb 0 x.given) (ltb 1 a.unread) (own_free a.owner ms) on))
+    go false _ there more = more there
+
+no_need : (v : View) (b : ℕ × ℕ) → first_begun v.marks v.asks v.asked ≡ some b → needed v.marks [ as_ask b ] ≡ 0
+no_need v b is = ap (λ (z : Bool). cond z 0 1) (found_owns v.marks v.asks v.asked b is)
+
+pub begun_goes_floors : (piece : ℕ) → Piece piece → Floors (begun_goes piece)
+begun_goes_floors piece c = record {
+    grows = λ v t on. grows v t on (first_begun v.marks v.asks v.asked);
+    fits = λ v t on. fits v t on (first_begun v.marks v.asks v.asked);
+    spares = λ v t on. spares v t on (first_begun v.marks v.asks v.asked) refl }
+  where
+    grows : (v : View) (t : Table) → Fits v.marks t → (o : Option (ℕ × ℕ)) → Grows t (begun_placed piece v.marks o t)
+    grows v t on none = grows_same t
+    grows v t on (some b) = (oldest_goes_floors piece c).grows (asking v b) t on
+    fits : (v : View) (t : Table) → Fits v.marks t → (o : Option (ℕ × ℕ)) → Fits v.marks (begun_placed piece v.marks o t)
+    fits v t on none = on
+    fits v t on (some b) = (oldest_goes_floors piece c).fits (asking v b) t on
+    spares : (v : View) (t : Table) → Fits v.marks t → (o : Option (ℕ × ℕ)) → first_begun v.marks v.asks v.asked ≡ o → open_left v.marks t ≤ 0 + open_left v.marks (begun_placed piece v.marks o t)
+    spares v t on none _ = omega
+    spares v t on (some b) is =
+        let low : open_left v.marks t ≤ needed v.marks [ as_ask b ] + open_left v.marks (oldest_placed piece v.marks [ as_ask b ] t) = (oldest_goes_floors piece c).spares (asking v b) t on in
+        let nothing = no_need v b is in omega only (low, nothing)
+
+abbrev pub Begun_has : ℕ → List Mark → Option (ℕ × ℕ) → Table → Type 0
+Begun_has piece ms none t = Unit {0}
+Begun_has piece ms (some b) t = Oldest_has piece ms [ as_ask b ] t
+
+abbrev pub Begun_placed : ℕ → Promise
+Begun_placed piece v t = Begun_has piece v.marks (first_begun v.marks v.asks v.asked) t
+
+pub begun_placed_lasts : (piece : ℕ) → Lasts (Begun_placed piece)
+begun_placed_lasts piece v t u grows has = go (first_begun v.marks v.asks v.asked) has
+  where
+    go : (o : Option (ℕ × ℕ)) → Begun_has piece v.marks o t → Begun_has piece v.marks o u
+    go none _ = tt
+    go (some b) h = oldest_placed_lasts piece (asking v b) t u grows h
+
+pub begun_goes_gives : (piece : ℕ) → Gives (begun_goes piece) (Begun_placed piece)
+begun_goes_gives piece v t on _ = go (first_begun v.marks v.asks v.asked) refl
+  where
+    go : (o : Option (ℕ × ℕ)) → first_begun v.marks v.asks v.asked ≡ o → Begun_has piece v.marks o (begun_placed piece v.marks o t)
+    go none _ = tt
+    go (some b) is = let nothing = no_need v b is in oldest_goes_gives piece (asking v b) t on (omega only nothing)
+
+pub begun_binds : (piece : ℕ) → Piece piece → Binds (begun_goes piece) (λ _. piece)
+begun_binds piece c v t = go (first_begun v.marks v.asks v.asked)
+  where
+    go : (o : Option (ℕ × ℕ)) → least_sum (begun_placed piece v.marks o t) ≤ least_sum t + piece
+    go none = omega
+    go (some b) = oldest_binds piece c (asking v b) t
