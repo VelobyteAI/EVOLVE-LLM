@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from assets import rows, unicode_tables, words
 
 ROLES = ("system", "user", "assistant")
+SPLIT = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 SILENT = {"before": [], "lead": "", "after": [], "next": []}
 
 
@@ -73,8 +74,9 @@ def tiktoken(files):
 def byte_level(files):
     config = files["tokenizer.json"]
     model = config["model"]
-    if model["type"] != "BPE" or config["normalizer"] != {"type": "NFC"}:
-        raise ValueError("expected NFC byte-level BPE")
+    split = [part.get("pattern", part["type"]) for part in config["pre_tokenizer"].get("pretokenizers", ())]
+    if model["type"] != "BPE" or model.get("ignore_merges") or config["normalizer"] != {"type": "NFC"} or split != [{"Regex": SPLIT}, "ByteLevel"]:
+        raise ValueError("this tokenizer normalizes or splits text in a way that library/engine/tokens does not know")
     printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
     other = sorted(set(range(256)) - set(printable))
     reverse = {chr(b): b for b in printable}
@@ -151,7 +153,7 @@ def build(run, profile, files):
     if offsets[:6] != [36, 1060, 2229284, 2375368, 2587080, 2780872]:
         raise ValueError("unexpected Unicode layout")
     sizes = [len(tokens) if profile.get("literal_markers") else ordinary, len(tokens), vocab, offsets[5] + len(merges), *offsets[6:9], nfc]
-    facts = stated(profile, sizes, [tokens.index(b"<think>"), tokens.index(b"</think>")], skip, eos)
+    facts = stated(profile, sizes, [tokens.index(t) if t in tokens else vocab for t in (b"<think>", b"</think>")], skip, eos)
     return facts, words(offsets) + b"".join(pieces)
 
 
@@ -161,9 +163,11 @@ def settings(part, assets):
     return text.replace("{root}", str(Path(__file__).resolve().parents[2])).replace("{assets}", str(assets))
 
 
-def main(path, out):
+def main(path, out=None):
     run, base, profile, files = load(path)
     facts, tokens = build(run, profile, files)
+    if out is None:
+        return print(hashlib.sha256(tokens).hexdigest())
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
         raise ValueError("table digest mismatch")
     assets = (base / Path(run["assets"]).expanduser()).resolve()

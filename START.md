@@ -82,13 +82,26 @@ An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind
 | Everything under `callable` | No proof. Make the files that carry it again, as below. |
 | A newer version of this repository | Everything from step 2 again. The worker, the callables and `callable.conf` have to come from one version. |
 | `capacity`, `context`, `max_tokens`, `default_tokens` | A restart. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. |
-| Another model | A profile in [`models`](models). No proof. Make the files that carry it, as below. |
+| Another model | A profile in [`models`](models). [Derive one](#a-model-without-a-profile) if it has none. No proof. Make the files that carry it, as below. |
 | Another engine | A name from [`framework/first/selections`](framework/first/selections), where a page says what each is for and how to compare it with this one |
 
 ```bash
 ./prepare "$WORK/worker" configs/YOURS.json "$WORK/other"
 ./serve "$WORK/other" configs/YOURS.json
 ```
+
+### A model without a profile
+
+```bash
+hf download Qwen/Qwen3-1.7B
+./derive ~/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/* qwen3-1.7b answer
+```
+
+`derive` reads the model's own files and writes `models/qwen3-1.7b.json`, the name that `model` in the configuration then takes. Where a template offers the choice, say `think` or `answer`: whether the model thinks before it replies. Leave the word out, and it shows you both.
+
+It compares the profile with the model's own template and tokenizer on 5,000 random conversations and writes one only if all tokens are the same. **That is no proof.** A rule of the template that none of the conversations touched goes unseen. The last line, and `derived` in the profile, name the orders of messages that the server will refuse. For Qwen2.5 that is every conversation with a system message.
+
+Many models are refused, mostly because their tokenizer splits text in a way that our packages don't know, such as those of Llama, Gemma, gpt-oss and DeepSeek-R1. Then it says why and writes nothing.
 
 ### A store for texts that come back
 
