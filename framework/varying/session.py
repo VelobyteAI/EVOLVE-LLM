@@ -1,0 +1,77 @@
+from .answers import Answer
+from .forms import read_forms, subterms, swap, write
+
+
+class Session:
+    def __init__(self, evolve, library, log, problem, depth):
+        self.evolve, self.library, self.problem, self.depth = evolve, library, problem, depth
+        self.ports, self.begun = {}, None
+        steps = self.read_steps(log)
+        written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
+        self.read_ports(written)
+        self.steps = self.written_steps(written) if written != steps else steps
+        self.remember_ports(self.steps)
+
+    def read_steps(self, log):
+        text = log.read_text()
+        logs = read_forms(text[text.index("(log"):]) if "(log" in text else [()]
+        steps = logs[0][1:]
+        if not any(step[0] == "bind" for step in steps):
+            raise SystemExit(f"{log} is no log")
+        if any(step[0] == "rewrite" for step in steps):
+            raise SystemExit(f"{log} exchanges parts after its choice: take those lines out first")
+        return read_forms(self.evolve.helper("named", text="\n".join(map(write, steps))))
+
+    def read_ports(self, steps):
+        engine = next(step for step in steps if step[0] == "bind")
+        for made in [step[1] for step in steps if step[0] == "name"]:
+            said = self.evolve.helper("claims", self.problem, self.depth, made, write(engine[1:])).splitlines()
+            if not said:
+                raise SystemExit(f"EVOLVE does not say what is asked of {made}")
+            fact, given, claim = said[0].split("|")
+            port = self.evolve.keep(f"{made}.port", self.evolve.helper("one_port", given, claim))
+            self.ports[made] = fact, port
+
+    def written_steps(self, steps):
+        made = [form for step in steps if step[0] == "name" for form in self.made_steps(step)]
+        self.remember_ports(made)
+        engine = next(step for step in steps if step[0] == "bind")
+        found = self.evolve.a_log_for(self.problem, self.depth, engine[1:], self.begun)
+        return list(dict.fromkeys([*made, *found]))
+
+    def made_steps(self, step):
+        fact, port = self.ports[step[1]]
+        found = self.evolve.a_log_for(port, self.depth, ("port_back", swap(step[-1], "own", "ground")))
+        return read_forms(self.evolve.helper("makes", step[1], fact, text="\n".join(map(write, found))))
+
+    def remember_ports(self, steps):
+        made = {step[1] for step in steps if step[0] == "name"}
+        kept = [step for step in steps
+                if step[0] == "name" or step[0] == "state" and any(name in subterms(step) for name in made)]
+        self.begun = self.evolve.keep("begun", write(("log", *kept))) if made else None
+
+    def problem_of(self, step):
+        return self.ports[step[1]][1] if step[0] == "name" else self.problem
+
+    def in_problem(self, step, term):
+        return swap(term, "own", "ground") if step[0] == "name" else term
+
+    def answers_for(self, selection):
+        for at, holes in by_step(selection.holes).items():
+            step = self.steps[at]
+            opened = [selection.with_open(hole) for hole in holes]
+            engines = [("port_back" if step[0] == "name" else step[1], self.in_problem(step, body[-1])) for body in opened]
+            log = self.begun if step[0] == "bind" else None
+            for hole, answer in zip(holes, self.evolve.places(self.problem_of(step), self.depth, engines, log)):
+                yield hole, Answer(answer[1:], self.inputs())
+
+    def inputs(self):
+        forms = read_forms(self.problem.read_text())[0][1:]
+        return {sort: name for form in forms if form[0] == "inputs" for name, sort in form[1:]}
+
+
+def by_step(holes):
+    grouped = {}
+    for hole in holes:
+        grouped.setdefault(hole.step, []).append(hole)
+    return grouped
