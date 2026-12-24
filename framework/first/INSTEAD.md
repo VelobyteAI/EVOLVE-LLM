@@ -21,8 +21,8 @@ You can start from any other log as well. These two start from [selections](sele
 | Question | Command | Takes |
 | --- | --- | --- |
 | What else could guess the next tokens? | `SELECTION=framework/first/selections/running_ahead/log framework/tools/instead sure_match OUT` | seconds |
-| What whole engine instead? | `SELECTION=framework/first/selections/running_ahead/log framework/tools/instead running_ahead OUT` | about a minute |
-| Several cards: what else could run on each card? | `PROBLEM=spreading SELECTION=framework/first/selections/spread_ahead/log framework/tools/instead running_ahead OUT` | about a minute |
+| What whole engine instead? | `SELECTION=framework/first/selections/running_ahead/log framework/tools/instead running_ahead OUT` | about three minutes |
+| Several cards: what else could run on each card? | `PROBLEM=spreading SELECTION=framework/first/selections/spread_ahead/log framework/tools/instead running_ahead OUT` | about three minutes |
 
 The first use after a change of EVOLVE takes longer, because EVOLVE is built first.
 
@@ -38,6 +38,7 @@ Some parts go around another one. `begun_first`, for example, puts replies that 
 | `SELECTION` | The log to start from, for example one that `instead` wrote. The present selection of the problem if you say nothing. |
 | `ONLY` | A pattern for the names of the new parts, such as `ONLY=running_ahead`. |
 | `CLOCK` | Seconds for each question to EVOLVE. |
+| `DEPTH` | How deep EVOLVE looks, `4 8` if you say nothing: first 4, then 8 if the list was cut short. If it still was, `instead` says "This list may be short", and `DEPTH=16` may find more. |
 
 If a part stands in several places, the first is taken and you are told. `least_recent:2` names the second.
 
