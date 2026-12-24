@@ -1,10 +1,11 @@
 # fair
 
+**Warning: until this is mended, take another one.** [`smooth`](../smooth) lets questions in by order of arrival, so no long document is passed over, and it showed neither of these faults in [the same game](../../INSTEAD.md#does-a-reply-stand-still):
+
+* **A reply that has begun can stand still for a long time** when there are more clients than sequences and several ask the same question. The others go while it waits. It does end, and nothing is lost.
+* **Long documents are read again and again** when they come in beside short questions and there are more clients than sequences. Between two pieces of a document somebody else takes its sequence, and it starts over. That's the very load this engine was made for.
+
 **A few people send long documents to a busy server where most questions are short, and the documents wait and wait.** There are more open questions than sequences.
-
-**Warning: a reply that has begun can stand still for a long time.** When there are more open questions than sequences and new ones keep coming, another question can take the sequence of a reply that is being written. That reply goes on only when its turn comes again. No reply is lost, but whoever reads along waits in the middle of a sentence. [The guard's game](../../INSTEAD.md#does-a-reply-stand-still) shows it with the same question from several clients.
-
-**Take [`smooth`](../smooth) instead** if long documents wait too long. It lets questions in by order of arrival, so none is passed over, and no reply stood still in the same game.
 
 ## What it does differently
 
