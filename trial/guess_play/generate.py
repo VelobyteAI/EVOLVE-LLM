@@ -1,0 +1,59 @@
+"""generate.py [PACKAGE...]: writes src/main.rt with every guesser of the library, and parts.txt with a line for each number that the program takes.
+Parts and values are read from the packages: the smallest, the middle and the largest value that has a line."""
+import re, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent; library = here.parents[1] / "library/engine"; only = sys.argv[1:]
+def read(text):
+    stack, items = [], []
+    for m in re.finditer(r"\(|\)|[^\s()]+", text):
+        if m[0] == "(": stack.append(items); items = []
+        elif m[0] == ")": outer = stack.pop(); outer.append(items); items = outer
+        else: items.append(m[0])
+    return items
+def flat(t): return t if isinstance(t, str) else "(" + " ".join(map(flat, t)) + ")"
+def facts(name): return read((library / name / "package.evolve").read_text())[0]
+def values(name, pred):
+    if "." in pred: name, pred = pred.split(".")
+    return sorted({int(z[1]) for k in facts(name) if k[0] == "know" and k[2] == [] and k[3] == [] for z in k[4] if isinstance(z, list) and len(z) == 2 and z[0] == pred and z[1].isdigit()})
+SOURCE = "self_suffix_open(4, 8, 2, 4096)"; TRIED = f"second_chance_open(100, 16, 64, 2, {SOURCE})"
+today = lambda inner: f"evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, {inner}))"
+uses = {"self_suffix": {"self_suffix_open"}, "second_chance": {"second_chance_open"}, "evenly_cut": {"evenly_cut_open"}, "sure_match": {"sure_match_open"}}
+parts = [("today", "in place", "today's", today(SOURCE))]
+for path in sorted(library.glob("*/package.evolve")):
+    name = path.parent.name
+    if only and name not in only: continue
+    pack = facts(name)
+    for f in pack:
+        if f[0] != "impl" or flat(f[5]) != "drafting.Guesser": continue
+        opener, takes, needs = f[1], f[2], {n[1]: n[0] for n in f[3] if isinstance(n, list) and len(n) == 2}
+        rows = sorted({tuple(map(int, r.split())) for k in pack if k[0] == "know" for r in re.findall(rf"\({flat(f[4][0])}((?: \d+)+)\)", flat(k[4]))})
+        inner = [a for a, t in takes if t == "drafting.Guesser"]; numbers = [a for a, t in takes if t == "Nat"]
+        assert len(inner) + len(numbers) == len(takes), name
+        seen = set(); uses.setdefault(name, set()).add(opener)
+        for word, pick in (("low", lambda v: v[0]), ("middle", lambda v: v[len(v) // 2]), ("high", lambda v: v[-1])):
+            value = dict(zip(numbers, pick(rows))) if rows and not inner else {a: pick(values(name, needs[a])) for a in numbers}
+            row = " ".join(str(value[a]) for a in numbers)
+            if row in seen: continue
+            seen.add(row)
+            for form in ("alone", "in place"):
+                if inner:
+                    fill = {a: [SOURCE if form == "alone" else TRIED, "sure_match_open(5, 4096)"][i] for i, a in enumerate(inner)}
+                    term = f"{opener}({', '.join(fill.get(a) or str(value[a]) for a, _ in takes)})"
+                else:
+                    term = f"{opener}({', '.join(str(value[a]) for a in numbers)})"
+                    if form == "in place": term = today(term)
+                parts.append((opener[:-5], form, row, term))
+groups = {}
+for i, p in enumerate(parts): groups.setdefault(p[0], []).append((i, p[3]))
+code = []
+for g, arms in groups.items():
+    code.append(f"fn of_{g}(which: usize, plays: usize, talks: &[Talk], seats: usize, count: usize) -> Tally {{\n    let mut tally = none();")
+    code += [f"    if which == {i} {{ for _ in 0..plays {{ tally = play({term}, talks, seats, count); }} }}" for i, term in arms]
+    code.append("    tally\n}\n")
+code.append("fn chosen(which: usize, plays: usize, talks: &[Talk], seats: usize, count: usize) -> Tally {")
+code += [f"    if which <= {arms[-1][0]} {{ return of_{g}(which, plays, talks, seats, count); }}" for g, arms in groups.items()]
+code.append("    none()\n}")
+text = (here / "play.rt").read_text().replace("USES", "\n".join(f"use {p}::{{{', '.join(sorted(o))}}};" if len(o) > 1 else f"use {p}::{min(o)};" for p, o in sorted(uses.items()))).replace("PARTS", "\n".join(code))
+(here / "src/main.rt").write_text(text)
+(here / "parts.txt").write_text("".join(f"{i}\t{a}\t{b}\t{c}\t{d}\n" for i, (a, b, c, d) in enumerate(parts)))
+(here / "packages.txt").write_text("\n".join(sorted(uses)) + "\n")

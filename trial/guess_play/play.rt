@@ -1,0 +1,251 @@
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.cli.specs.Filter use Exits, OnCourse };
+ghost { from Rattle.std.specs.System.Io use Own, all_calls };
+
+use drafting::Guesser;
+use guessed::Question;
+USES
+
+#[derive(Drop)]
+struct Talk {
+    prompt: Vec<u32>,
+    reply: Vec<u32>,
+}
+
+#[derive(Drop)]
+struct Mark {
+    talk: usize,
+    got: usize,
+    begun: bool,
+    seat: usize,
+}
+
+#[derive(Drop)]
+struct Tally {
+    calls: usize,
+    asked: usize,
+    silent: usize,
+    sent: usize,
+    guessed: usize,
+    right: usize,
+    tokens: usize,
+}
+
+fn none() -> Tally {
+    Tally { calls: 0, asked: 0, silent: 0, sent: 0, guessed: 0, right: 0, tokens: 0 }
+}
+
+fn copied(words: &[u32]) -> Vec<u32> {
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+fn lesser(a: usize, b: usize) -> usize {
+    if a < b { a } else { b }
+}
+
+fn next_of(talks: &[Talk], talk: usize, got: usize) -> Option<u32> {
+    if talk >= talks.len() { return None; }
+    if got >= talks[talk].reply.len() { return None; }
+    Some(talks[talk].reply[got])
+}
+
+fn length_of(talks: &[Talk], talk: usize) -> usize {
+    if talk < talks.len() { talks[talk].reply.len() } else { 0 }
+}
+
+fn free_seat(marks: &[Mark], seats: usize) -> usize {
+    for seat in 0..seats {
+        let mut taken = false;
+        for i in 0..marks.len() {
+            if marks[i].begun && marks[i].seat == seat { taken = true; }
+        }
+        if !taken { return seat; }
+    }
+    seats
+}
+
+fn caps_of(marks: &[Mark], waiting: &[Question], count: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    for i in 0..marks.len() {
+        let room = if i < waiting.len() { waiting[i].left.saturating_sub(1) } else { 0 };
+        out.push(if marks[i].begun { lesser(count, room) } else { 0 });
+    }
+    out
+}
+
+fn right_in(talks: &[Talk], mark: &Mark, guess: &[u32], cap: usize) -> usize {
+    let mut right = 0usize;
+    for i in 0..guess.len() {
+        if i >= cap { return right; }
+        match next_of(talks, mark.talk, mark.got.saturating_add(i)) {
+            None => return right,
+            Some(token) => if token != guess[i] { return right; },
+        }
+        right = right.saturating_add(1);
+    }
+    right
+}
+
+fn grown(talks: &[Talk], mark: &mut Mark, question: &mut Question, count: usize) {
+    for _ in 0..count {
+        if let Some(token) = next_of(talks, mark.talk, mark.got) {
+            question.text.push(token);
+            question.left = question.left.saturating_sub(1);
+            mark.got = mark.got.saturating_add(1);
+        }
+    }
+}
+
+fn stored(text: &[u32]) -> Vec<u32> {
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    let _ = out.pop();
+    out
+}
+
+fn play<level l, G: Guesser<l> + Drop<l>>(guesser: G, talks: &[Talk], seats: usize, count: usize) -> Tally
+where
+    l >= 1,
+    logic l
+{
+    let mut guesser = guesser;
+    let mut tally = none();
+    let mut slots: Vec<Vec<u32>> = Vec::new();
+    for _ in 0..seats { slots.push(Vec::new()); }
+    let mut waiting: Vec<Question> = Vec::new();
+    let mut marks: Vec<Mark> = Vec::new();
+    for talk in 0..talks.len() {
+        waiting.push(Question { owner: talk as u64, text: copied(&talks[talk].prompt), left: talks[talk].reply.len(), settings: Vec::new(), tried: 0, right: 0, careful: false });
+        marks.push(Mark { talk, got: 0, begun: false, seat: 0 });
+    }
+    while !waiting.is_empty() {
+        let caps = caps_of(&marks, &waiting, count);
+        let says = guesser.guess(&slots, &waiting, &caps);
+        tally.calls = tally.calls.saturating_add(1);
+        let mut old_marks = std::mem::take(&mut marks);
+        let mut old_waiting = std::mem::take(&mut waiting);
+        let mut i = 0usize;
+        for i in 0..old_marks.len() {
+            if i < old_marks.len() && i < old_waiting.len() && !old_marks[i].begun {
+                let seat = free_seat(&old_marks, seats);
+                if seat < seats {
+                    old_marks[i].begun = true;
+                    old_marks[i].seat = seat;
+                    grown(talks, &mut old_marks[i], &mut old_waiting[i], 1);
+                    tally.tokens = tally.tokens.saturating_add(1);
+                }
+            } else if i < old_marks.len() && i < old_waiting.len() {
+                let cap = if i < caps.len() { caps[i] } else { 0 };
+                let size = if i < says.len() { lesser(cap, says[i].len()) } else { 0 };
+                let right = if i < says.len() { right_in(talks, &old_marks[i], &says[i], cap) } else { 0 };
+                if cap > 0 { tally.asked = tally.asked.saturating_add(1); }
+                if cap > 0 && size == 0 { tally.silent = tally.silent.saturating_add(1); }
+                if size > 0 { tally.sent = tally.sent.saturating_add(1); }
+                tally.guessed = tally.guessed.saturating_add(size);
+                tally.right = tally.right.saturating_add(right);
+                old_waiting[i].tried = old_waiting[i].tried.saturating_add(size);
+                old_waiting[i].right = old_waiting[i].right.saturating_add(right);
+                grown(talks, &mut old_marks[i], &mut old_waiting[i], right.saturating_add(1));
+                tally.tokens = tally.tokens.saturating_add(right.saturating_add(1));
+            }
+            if i < old_marks.len() && i < old_waiting.len() && old_marks[i].begun && old_marks[i].seat < slots.len() {
+                slots[old_marks[i].seat] = stored(&old_waiting[i].text);
+            }
+        }
+        let mut keep: Vec<bool> = Vec::new();
+        for i in 0..old_marks.len() { keep.push(old_marks[i].got < length_of(talks, old_marks[i].talk)); }
+        i = 0;
+        for mark in old_marks {
+            if i < keep.len() && keep[i] { marks.push(mark); }
+            i = i.saturating_add(1);
+        }
+        i = 0;
+        for question in old_waiting {
+            if i < keep.len() && keep[i] { waiting.push(question); }
+            i = i.saturating_add(1);
+        }
+    }
+    tally
+}
+
+fn words_of(input: &[u8]) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < input.len() && input.len() - i >= 4 {
+        out.push(u32::from_le_bytes([input[i], input[i + 1], input[i + 2], input[i + 3]]));
+        i += 4;
+    }
+    out
+}
+
+fn word(words: &[u32], i: usize) -> usize {
+    if i < words.len() { words[i] as usize } else { 0 }
+}
+
+fn taken(words: &[u32], from: usize, count: usize) -> Vec<u32> {
+    let mut out = Vec::new();
+    for i in 0..count {
+        let at = from.saturating_add(i);
+        if at < words.len() { out.push(words[at]); }
+    }
+    out
+}
+
+fn talks_in(words: &[u32]) -> Vec<Talk> {
+    let mut out = Vec::new();
+    let mut at = 4usize;
+    while at < words.len() {
+        let prompt = word(words, at);
+        let reply = word(words, at.saturating_add(1));
+        let from = at.saturating_add(2);
+        let next = from.saturating_add(prompt);
+        out.push(Talk { prompt: taken(words, from, prompt), reply: taken(words, next, reply) });
+        at = next.saturating_add(reply);
+    }
+    out
+}
+
+fn tell(out: &mut Vec<u8>, value: usize) {
+    out.push((value % 256) as u8);
+    out.push((value / 256 % 256) as u8);
+    out.push((value / 65536 % 256) as u8);
+    out.push((value / 16777216 % 256) as u8);
+}
+
+PARTS
+
+fn work(input: &[u8]) -> Vec<u8> {
+    let words = words_of(input);
+    let which = word(&words, 0);
+    let plays = word(&words, 1);
+    let seats = word(&words, 2);
+    let count = word(&words, 3);
+    let talks = talks_in(&words);
+    let tally = chosen(which, plays, &talks, seats, count);
+    let mut out = Vec::new();
+    tell(&mut out, tally.calls);
+    tell(&mut out, tally.asked);
+    tell(&mut out, tally.silent);
+    tell(&mut out, tally.sent);
+    tell(&mut out, tally.guessed);
+    tell(&mut out, tally.right);
+    tell(&mut out, tally.tokens);
+    out
+}
+
+fn main() -> u8
+    always io { Own (OnCourse λ input output. ⊤) io.log }
+    ensures io { Exits (λ input output. ⊤) (all_calls io.log) result }
+{
+    let Some(input) = cli::read_input() else {
+        return cli::CALL_FAILED;
+    };
+    let said = work(&input);
+    if cli::write_output(&said) != 0 {
+        return cli::CALL_FAILED;
+    }
+    0
+}
