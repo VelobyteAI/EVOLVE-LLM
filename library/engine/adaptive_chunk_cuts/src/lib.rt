@@ -1,0 +1,175 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use feeding::Portion;
+use scoring::Score;
+
+#[total]
+fn add_cap(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.add_cap a b }
+    ensures bound { result ≤ 1048576 }
+{
+    let ca = if a < 1048576 { a } else { 1048576 };
+    let cb = if b < 1048576 { b } else { 1048576 };
+    let s = ca + cb;
+    if s < 1048576 { s } else { 1048576 }
+}
+
+#[total]
+fn bump_cnt(c: u64) -> u64
+    ensures { result ≡ specs.bump_cnt c }
+    ensures bound { result ≤ 1024 }
+{
+    if c < 1024 { c + 1 } else { 1024 }
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn lesser(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.lesser a b }
+    ensures bound { (result ≤ a) × (result ≤ b) }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn is_decode(short_cut: u64, seen: &Portion) -> bool
+    ensures { result ≡ specs.is_decode short_cut seen.now }
+{
+    seen.goes && (seen.fresh as u64) <= short_cut
+}
+
+#[total]
+fn decode_stats(short_cut: u64, seen: &[Portion]) -> (u64, u64)
+    ensures { result ≡ specs.decode_stats short_cut 0 0 seen.now }
+    ensures bound { (result.0 ≤ 1048576) × (result.1 ≤ 1024) }
+{
+    let mut toks: u64 = 0;
+    let mut cnt: u64 = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        if is_decode(short_cut, &rest[0]) {
+            toks = add_cap(toks, rest[0].fresh as u64);
+            cnt = bump_cnt(cnt);
+        }
+        rest = &rest[1..];
+    }
+    (toks, cnt)
+}
+
+#[total]
+fn bucket_snap(used: u64, cap: u64, bucket: u64, margin: u64, min_chunk: u64) -> u64
+    requires { (used ≤ 1048576) × (cap ≤ 4096) × (16 ≤ bucket) × (bucket ≤ 512) × (margin ≤ 32) × (min_chunk ≤ 512) }
+    ensures { result ≡ specs.bucket_snap used cap bucket margin min_chunk }
+    ensures bound { result ≤ cap }
+{
+    let tot = used + cap;
+    let k = (tot + margin) / bucket;
+    if k == 0 {
+        cap
+    } else {
+        let bound = less(k * bucket, margin);
+        if used < bound {
+            let take = bound - used;
+            if min_chunk <= take && take <= cap { take } else { cap }
+        } else {
+            cap
+        }
+    }
+}
+
+#[total]
+fn assign_all(rem0: u64, used0: u64, short_cut: u64, min_chunk: u64, eff_cap: u64, bucket: u64, margin: u64, seen: &[Portion]) -> Vec<u64>
+    requires { (rem0 ≤ 16384) × (used0 ≤ 1048576) × (min_chunk ≤ 512) × (eff_cap ≤ 4096) × (16 ≤ bucket) × (bucket ≤ 512) × (margin ≤ 32) }
+    ensures { result ≡ specs.assign_all rem0 used0 short_cut min_chunk eff_cap bucket margin seen.now }
+{
+    let mut out = Vec::new();
+    let mut rem = rem0;
+    let mut used = used0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        let s = &rest[0];
+        let fr = s.fresh as u64;
+        if is_decode(short_cut, s) {
+            out.push(fr);
+        } else if s.place == 0 {
+            used = add_cap(used, fr);
+            out.push(fr);
+        } else if !s.goes {
+            out.push(0);
+        } else {
+            let cap = lesser(rem, eff_cap);
+            if fr <= cap {
+                rem -= fr;
+                used = add_cap(used, fr);
+                out.push(fr);
+            } else if cap < min_chunk {
+                out.push(0);
+            } else {
+                let take = bucket_snap(used, cap, bucket, margin, min_chunk);
+                rem -= take;
+                used = add_cap(used, take);
+                out.push(take);
+            }
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct AdaptiveChunkCuts {
+    step_budget: u64,
+    dec_mul: u64,
+    dec_cut: u64,
+    short_cut: u64,
+    min_chunk: u64,
+    max_chunk: u64,
+    heavy_cap: u64,
+    bucket: u64,
+    margin: u64,
+    ghost small: { specs.StepBudget step_budget × specs.DecMul dec_mul × specs.DecCut dec_cut × specs.ShortCut short_cut × specs.MinChunk min_chunk × specs.MaxChunk max_chunk × specs.HeavyCap heavy_cap × specs.Bucket bucket × specs.Margin margin },
+}
+
+impl<level l> Score<l, Portion> for AdaptiveChunkCuts
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.adaptive_chunk_cuts it.step_budget it.dec_mul it.dec_cut it.short_cut it.min_chunk it.max_chunk it.heavy_cap it.bucket it.margin };
+
+    #[total]
+    fn score(&mut self, seen: &[Portion]) -> Vec<u64> {
+        let (dt, dc) = decode_stats(self.short_cut, seen);
+        let reserve = dt * self.dec_mul;
+        let rem = less(self.step_budget, reserve);
+        let eff_cap = if self.dec_cut <= dc { lesser(self.max_chunk, self.heavy_cap) } else { self.max_chunk };
+        assign_all(rem, dt, self.short_cut, self.min_chunk, eff_cap, self.bucket, self.margin, seen)
+    }
+}
+
+#[total]
+pub fn adaptive_chunk_cuts_open<level l>(sb: u64, dm: u64, dc: u64, sc: u64, mn: u64, mx: u64, hc: u64, bk: u64, mg: u64) -> impl Score<l, Portion> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.StepBudget sb × specs.DecMul dm × specs.DecCut dc × specs.ShortCut sc × specs.MinChunk mn × specs.MaxChunk mx × specs.HeavyCap hc × specs.Bucket bk × specs.Margin mg }
+    ensures { result-Score.meaning result ≡ specs.adaptive_chunk_cuts sb dm dc sc mn mx hc bk mg }
+{
+    AdaptiveChunkCuts {
+        step_budget: sb,
+        dec_mul: dm,
+        dec_cut: dc,
+        short_cut: sc,
+        min_chunk: mn,
+        max_chunk: mx,
+        heavy_cap: hc,
+        bucket: bk,
+        margin: mg,
+    }
+}
