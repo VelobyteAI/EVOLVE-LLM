@@ -15,6 +15,8 @@ rows = [("today", T), ("trial 8", second(100, 8, 64, 2)), ("trial 4", second(100
     ("self_suffix 5 8 2", second(100, 16, 64, 2, "self_suffix_open(5, 8, 2, 4096)")), ("self_suffix 5 32 4", second(100, 16, 64, 2, "self_suffix_open(5, 32, 4, 4096)")),
     ("conf_lz 4 8 4 128 2", second(100, 16, 64, 2, C)), ("conf_lz, worthwhile 150 round today", f"worthwhile_open(150, 16, 64, {second(100, 16, 64, 2, C)})"),
     ("lz_suffix 3 32 8", second(100, 16, 64, 2, "lz_suffix_open(3, 32, 8, 4096)")), ("adaptive_order_corpus", second(100, 16, 64, 2, "adaptive_order_corpus_open(3, 5, 4, 12, 8, 60, 16, 256, 1, 256, 2, 32, 8192)")),
+    ("conf_lz, gain 300, trial 8", second(300, 8, 64, 2, C)), ("conf_lz, gain 450, trial 8", second(450, 8, 64, 2, C)), ("self_suffix 4 16 4", second(100, 16, 64, 2, "self_suffix_open(4, 16, 4, 4096)")),
+    ("second_chance 150 round today", f"second_chance_open(150, 16, 64, 2, {T})"), ("self_suffix 5 32 4, gain 450, trial 8", second(450, 8, 64, 2, "self_suffix_open(5, 32, 4, 4096)")),
     ("no evenly_cut", None)]
 terms = [T if t is None else f"evenly_cut_open(112, 3, {t})" for _, t in rows]
 owner = {"earning_all_open": "earning", "budget_trim_open": "budget_guesser", "budget_whole_open": "budget_guesser", "streak_budget_open": "streak_budget_guesser", "priority_budget_open": "priority_budget_guesser"}
