@@ -8,7 +8,7 @@ Take it for a callable that doesn't take names for tokens to come (`later`). For
 
 **Between two pieces nothing protects the sequence of a prompt.** Another question may take it in the very next call. Then the prompt is read again from its beginning, and that can happen to it many times.
 
-It happens with an order that lets waiting count, such as [`response_ratio`](../response_ratio), [`writers_piece_order`](../writers_piece_order) or [`writers_band_order`](../writers_band_order):
+It happens with an order that lets waiting count, such as [`response_ratio`](../response_ratio):
 
 * **A question's waiting starts again at 0 whenever it gets a place,** so also after every piece. The others have gone on waiting meanwhile and pass it.
 * **[`begun_first`](../begun_first) doesn't help.** It goes by `given`, and that counts the tokens of the reply only. A half-read prompt has none yet, so to an order it's a new question.
