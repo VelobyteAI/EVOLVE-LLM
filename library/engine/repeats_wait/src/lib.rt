@@ -2,7 +2,7 @@
 #![never_panics]
 
 use guessed::Question;
-use passes::{Ask, Draft, Line, Pass, View};
+use passes::{Ask, Draft, Line, Pass, View, place_in};
 
 #[total]
 fn alike(share: usize, a: &[u32], b: &[u32]) -> bool
@@ -22,27 +22,69 @@ fn alike(share: usize, a: &[u32], b: &[u32]) -> bool
 }
 
 #[total]
-fn text_of<'a>(owner: u64, questions: &'a [Question]) -> &'a [u32]
-    ensures { result.now ≡ specs.text_of owner questions.now }
+fn known(owner: u64, owners: &[u64], kinds: &[u64]) -> Option<u64>
+    ensures { result ≡ specs.known owner owners.now kinds.now }
 {
-    let mut rest = questions;
-    while !rest.is_empty() {
-        if rest[0].owner == owner { return &rest[0].text; }
+    let mut rest = owners;
+    let mut left = kinds;
+    while !rest.is_empty() && !left.is_empty() {
+        if rest[0] == owner { return Some(left[0]); }
         rest = &rest[1..];
+        left = &left[1..];
     }
-    &[]
+    None
 }
 
 #[total]
-fn repeats(share: usize, owner: u64, gone: &[u64], questions: &[Question]) -> bool
-    ensures { result ≡ specs.repeats share owner gone.now questions.now }
+fn first_like(share: usize, text: &[u32], questions: &[Question], kinds: &[u64]) -> Option<u64>
+    ensures { result ≡ specs.first_like share text.now questions.now kinds.now }
 {
-    let mut rest = gone;
+    let mut rest = questions;
+    let mut left = kinds;
+    while !rest.is_empty() && !left.is_empty() {
+        if alike(share, &rest[0].text, text) { return Some(left[0]); }
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    None
+}
+
+#[total]
+fn kind_for(share: usize, owners: &[u64], kinds: &[u64], questions: &[Question], now: &[u64], question: &Question) -> u64
+    ensures { result ≡ specs.kind_for share owners.now kinds.now questions.now now.now question.now }
+{
+    if let Some(kind) = known(question.owner, owners, kinds) { return kind; }
+    match first_like(share, &question.text, questions, now) {
+        Some(kind) => kind,
+        None => question.owner,
+    }
+}
+
+#[total]
+fn all_kinds(share: usize, owners: &[u64], kinds: &[u64], questions: &[Question]) -> Vec<u64>
+    ensures { result ≡ specs.all_kinds share owners.now kinds.now questions.now [] questions.now }
+{
+    let mut out = Vec::new();
+    let mut rest = questions;
     while !rest.is_empty() {
-        if alike(share, text_of(rest[0], questions), text_of(owner, questions)) { return true; }
+        let kind = kind_for(share, owners, kinds, questions, &out, &rest[0]);
+        out.push(kind);
         rest = &rest[1..];
     }
-    false
+    out
+}
+
+#[total]
+fn owners_in(questions: &[Question]) -> Vec<u64>
+    ensures { result ≡ specs.owners_in questions.now }
+{
+    let mut out = Vec::new();
+    let mut rest = questions;
+    while !rest.is_empty() {
+        out.push(rest[0].owner);
+        rest = &rest[1..];
+    }
+    out
 }
 
 #[total]
@@ -58,27 +100,43 @@ fn reaches(share: usize, shares: &[usize]) -> bool
 }
 
 #[total]
-fn is_warm(share: usize, owner: u64, asks: &[Ask]) -> bool
-    ensures { result ≡ specs.is_warm share owner asks.now }
+fn all_warm(share: usize, asks: &[Ask]) -> Vec<bool>
+    ensures { result ≡ specs.all_warm share asks.now }
 {
+    let mut out = Vec::new();
     let mut rest = asks;
     while !rest.is_empty() {
-        if rest[0].owner == owner { return reaches(share, &rest[0].shared); }
+        out.push(reaches(share, &rest[0].shared));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn is_among(kind: u64, gone: &[u64]) -> bool
+    ensures { result ≡ specs.is_among kind gone.now }
+{
+    let mut rest = gone;
+    while !rest.is_empty() {
+        if rest[0] == kind { return true; }
         rest = &rest[1..];
     }
     false
 }
 
 #[total]
-fn waited(share: usize, asks: &[Ask], questions: &[Question], lines: Vec<Line>) -> Vec<Line>
-    ensures { result ≡ specs.waited share asks.now questions.now [] lines }
+fn waited(asks: &[Ask], warm: &[bool], kinds: &[u64], lines: Vec<Line>) -> Vec<Line>
+    ensures { result ≡ specs.waited asks.now warm.now kinds.now [] lines }
 {
     let mut out = Vec::new();
     let mut gone = Vec::new();
     for line in lines {
-        let goes = line.goes && (is_warm(share, line.ask, asks) || !repeats(share, line.ask, &gone, questions));
-        if goes { gone.push(line.ask); }
-        out.push(Line { ask: line.ask, goes, seat: line.seat, source: line.source, read: line.read, guess: line.guess, draw: line.draw, ahead: line.ahead });
+        let at = place_in(asks, &line);
+        let is_warm = if at < warm.len() { warm[at] } else { false };
+        let kind = if at < kinds.len() { kinds[at] } else { 0 };
+        let goes = line.goes && (is_warm || !is_among(kind, &gone));
+        if goes { gone.push(kind); }
+        out.push(Line { ask: line.ask, goes, seat: line.seat, source: line.source, read: line.read, guess: line.guess, draw: line.draw, ahead: line.ahead, at: line.at });
     }
     out
 }
@@ -86,17 +144,23 @@ fn waited(share: usize, asks: &[Ask], questions: &[Question], lines: Vec<Line>) 
 #[derive(Drop)]
 struct RepeatsWait {
     share: usize,
+    owners: Vec<u64>,
+    kinds: Vec<u64>,
 }
 
 impl<level l> Pass<l> for RepeatsWait
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.repeats_wait it.share };
+    ghost meaning = { λ it. specs.repeats_at it.share it.owners it.kinds };
 
     #[total]
     fn pass(&mut self, view: &View, draft: Draft) -> Draft {
-        Draft { lines: waited(self.share, &view.asks, &view.questions, draft.lines), kept: draft.kept, hold: draft.hold }
+        let kinds = all_kinds(self.share, &self.owners, &self.kinds, &view.questions);
+        let lines = waited(&view.asks, &all_warm(self.share, &view.asks), &kinds, draft.lines);
+        self.owners = owners_in(&view.questions);
+        self.kinds = kinds;
+        Draft { lines, kept: draft.kept, hold: draft.hold }
     }
 }
 
@@ -108,5 +172,5 @@ where
     requires { specs.Share share }
     ensures { result-Pass.meaning result ≡ specs.repeats_wait share }
 {
-    RepeatsWait { share: share as usize }
+    RepeatsWait { share: share as usize, owners: Vec::new(), kinds: Vec::new() }
 }
