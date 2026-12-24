@@ -155,6 +155,30 @@ if load in ("same", "twice", "full"):
         print(f"    ^ {k}: {d} calls, {lo}..{hi}: " + " | ".join(f"{x - lo}: " + " ".join(f"s{e[S]}<{e[SRC]} {e[KEEP]}+{e[FED]}w{e[WANT]}" for e in calls[x][2] if e[NAME] == k[0]) for x in range(max(0, lo - 3), min(len(calls), hi + 1)) if any(e[NAME] == k[0] for e in calls[x][2]))[:700])
 if load in ("same", "twice"): kinds.clear(); lost.clear(); rows.clear()
 for r, x in kinds.most_common(): print(f"    {x} x {', '.join(r)}")
+if os.environ.get("TRACE"):
+    # what happens to prompts between two pieces, in words
+    share = lambda x, of: "none" if not x else "all" if x == of else "nearly all" if x > .9 * of else "most" if x > .5 * of else "some"
+    half = [(k, n, a, m, b, taker(n, a, m, k)) for again, k, n, a, m, b in lost if not writes(k, a) and m < len(inside)]
+    print(f"WORDS {load}: prompts that lost their sequence half-read: {'none' if not half else 'some' if len({x[0] for x in half}) < 10 else 'many'}")
+    if half:
+        by = [x for x in half if x[5]]; size = len(by); times = collections.Counter(x[0] for x in half)
+        asked_first = lambda x: came[x[5][1][0]][x[5][1][1] - 1] < came[x[0][0]][x[0][1] - 1]
+        print(f"WORDS   the sequence was taken in the very next call: {share(sum(x[5][0] == x[1] + 1 for x in by), size)}; within a few calls: {share(sum(x[5][0] <= x[1] + 4 for x in by), size)}")
+        for who in ("new", "half-read", "running"): print(f"WORDS   by a question that was {who}: {share(sum(what(x[5][1], x[5][0]) == who for x in by), size)}")
+        print(f"WORDS   by a question asked before it: {share(sum(asked_first(x) for x in by), size)}")
+        print(f"WORDS   it was then read again from its opening: {share(sum(x[4][KEEP] < 16 for x in half), len(half))}; lost its sequence more than once: {share(sum(v > 1 for v in times.values()), len(times))} of these questions")
+        k = times.most_common(1)[0][0]; tale = []
+        for (n, _, a), (m, _, b) in list(zip(where[k], where[k][1:]))[:40]:
+            hit = next((x for x in half if x[0] == k and x[1] == n), None)
+            if hit: tale.append("a piece is read" + (", then a " + what(hit[5][1], hit[5][0]) + " question asked " + ("before" if asked_first(hit) else "after") + " it gets its sequence " + ("in the next call" if hit[5][0] == n + 1 else "a little later" if hit[5][0] <= n + 4 else "later") if hit[5] else ", then its text is gone") + (", and it starts again from the opening" if b[KEEP] < 16 else ", and it starts again part of the way"))
+            elif not writes(k, a): tale.append("a piece is read and the next one follows")
+            else: tale.append("the reply is being written"); break
+        short = []
+        for x in tale:
+            if short and short[-1][0] == x: short[-1][1] += 1
+            else: short.append([x, 1])
+        short = [x + (" (this again and again)" if n > 2 else " (twice)" if n == 2 else "") for x, n in short]
+        print("WORDS   the one that lost it most often: " + "; ".join(short[:9]))
 for again, k, n, a, m, b in sorted(lost, key=lambda x: (not writes(x[1], x[3]), x[2] - x[4]))[:int(os.environ.get("SHOW", 4))]:
     t = taker(n, a, m, k)
     print(f"    - {k[0]}.{k[1]} {'writing' if writes(k, a) else 'half-read'}, last in call {n} seq {a[S]} keep {a[KEEP]} fed {a[FED]} want {a[WANT]} right {a[RIGHT]}; back in call {m} seq {b[S]} from {b[SRC]} keep {b[KEEP]} fed {b[FED]}, {again} again" + (f"; seq taken in call {t[0]} by {t[1][0]}.{t[1][1]} ({what(t[1], t[0])}, from {t[2][SRC]} keep {t[2][KEEP]} fed {t[2][FED]}, came {came[t[1][0]][t[1][1] - 1] - came[k[0]][k[1] - 1]:+.2f} s), finished one in the other call: {ghost(t[0])}; entries {[len(calls[x][2]) for x in range(max(0, n), min(len(calls), n + 5))]}" if t else ""))
