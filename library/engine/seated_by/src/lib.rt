@@ -1,0 +1,122 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use passes::{Draft, Line, Mark, Pass, View};
+use scoring::{Score, Stored};
+
+#[total]
+fn is_among(seat: usize, seats: &[usize]) -> bool
+    ensures { result ≡ specs.is_among seat seats.now }
+{
+    let mut rest = seats;
+    while !rest.is_empty() {
+        if rest[0] == seat { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn improves(score: u64, found: &Option<(usize, u64)>) -> bool
+    ensures { result ≡ specs.improves score found.now }
+{
+    match found {
+        None => true,
+        Some(best) => score < best.1,
+    }
+}
+
+#[total]
+fn lowest(marks: &[Mark], worths: &[u64], used: &[usize]) -> Option<(usize, u64)>
+    ensures { result ≡ specs.lowest 0 marks.now worths.now used.now specs.none }
+{
+    let mut found: Option<(usize, u64)> = None;
+    let mut at = 0;
+    let mut rest = marks;
+    let mut left = worths;
+    while !rest.is_empty() && !left.is_empty() {
+        if rest[0].free && rest[0].owner.is_none() && !is_among(at, used) && improves(left[0], &found) { found = Some((at, left[0])); }
+        at += 1;
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    found
+}
+
+#[total]
+fn is_owner(who: Option<u64>, id: u64) -> bool
+    ensures { result ≡ specs.is_owner who id }
+{
+    match who {
+        None => false,
+        Some(owner) => owner == id,
+    }
+}
+
+#[total]
+fn owns(marks: &[Mark], owner: u64) -> bool
+    ensures { result ≡ specs.owns marks.now owner }
+{
+    let mut rest = marks;
+    while !rest.is_empty() {
+        if is_owner(rest[0].owner, owner) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn seat_or(seat: usize, found: &Option<(usize, u64)>) -> usize
+    ensures { result ≡ specs.seat_or seat found.now }
+{
+    match found {
+        None => seat,
+        Some(best) => best.0,
+    }
+}
+
+#[total]
+fn seated(marks: &[Mark], worths: &[u64], lines: Vec<Line>) -> Vec<Line>
+    ensures { result ≡ specs.seated marks.now worths.now [] lines }
+{
+    let mut out = Vec::new();
+    let mut used = Vec::new();
+    for line in lines {
+        if line.goes && !owns(marks, line.ask) {
+            let seat = seat_or(line.seat, &lowest(marks, worths, &used));
+            used.push(seat);
+            out.push(Line { ask: line.ask, goes: line.goes, seat, source: line.source, read: line.read, guess: line.guess, draw: line.draw, ahead: line.ahead });
+        } else {
+            out.push(line);
+        }
+    }
+    out
+}
+
+#[derive(Drop)]
+struct SeatedBy<W> {
+    worth: W,
+}
+
+impl<level l, W: Score<l, Stored>> Pass<l> for SeatedBy<W>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.seated_by (W-Score.meaning it.worth) };
+
+    #[total]
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft {
+        let worths = self.worth.score(&view.stored);
+        Draft { lines: seated(&view.marks, &worths, draft.lines), kept: draft.kept, hold: draft.hold }
+    }
+}
+
+#[total]
+pub fn seated_by_open<level l, W: Score<l, Stored> + Drop<l>>(worth: W) -> impl Pass<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Pass.meaning result ≡ specs.seated_by (W-Score.meaning worth) }
+{
+    SeatedBy { worth }
+}
