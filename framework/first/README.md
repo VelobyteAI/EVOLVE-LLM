@@ -107,6 +107,29 @@ What happens to clients when a trusted callable fails, tried with two copies of 
 
 So watch the process of the worker, start it again on exit 8, and give clients a limit on waiting for the first token.
 
+### Search for another one
+
+Asked for a whole engine for several callables, `candidates` finds nothing: the search reaches its limit first. So write the engine out and leave one place open, or two. Here it's the rule that shares out the requests:
+
+```bash
+problem=$PWD/framework/first/spreading
+term=$(tr -s '\n ' ' ' < framework/first/spreading-log | sed -E 's/.*\(bind engine (.*)\)\) ?$/\1/')
+framework/first/build ask -p "$problem" candidates 3 "(engine ${term/(least_loaded.least_loaded 4)/router})"
+```
+
+It prints logs within seconds, 64 at most. `--budget 200` before `candidates` allows more. Most of them differ only in the numbers of one rule, so to see every rule once, ask [`instead`](INSTEAD.md) for `least_loaded`. **Stay at depth 3:** deeper, the search finds nothing and takes minutes.
+
+This works because [`spread_live`](../../library/engine/spread_live) says that `live_back` may run on each callable. For a back of your own the log has to say so, since the search doesn't prove it by itself. [`spread_ahead`](selections/spread_ahead/log) does that for another one: `name` gives the back a name, and the `state` steps show what each callable's back needs. Take all steps but the last as the log to start from:
+
+```bash
+log=framework/first/selections/spread_ahead/log
+term=$(tr -s '\n ' ' ' < "$log" | sed -E 's/.*\(bind engine (.*)\)\) ?$/\1/')
+tr -s '\n ' ' ' < "$log" | sed 's/ (bind engine .*/)/' > steps
+framework/first/build ask -p "$problem" -l steps candidates 3 "(engine ${term/(least_loaded.least_loaded 4)/router})"
+```
+
+If a log is refused as unproved, `lacking` with the fact from the refusal says what is missing.
+
 ## Build and run
 
 ```bash
