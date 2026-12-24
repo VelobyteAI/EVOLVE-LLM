@@ -7,13 +7,13 @@ image, what, reference = sys.argv[1:4]; alone = sys.argv[4] if len(sys.argv) > 4
 LOADS = [(image, "same", 63, "a question was asked three times"), (image, "beside", 64, "long prompts came in beside short questions"), (image, "mix", 64, "short and long questions came together"),
          (image, "edit", 64, "texts were being rewritten"), (image, "chats", 44, "chats went on"), (image, "even", 16, "there were as many clients as sequences")] + ([(alone, "even", 1, "one client was alone")] if alone else [])
 STILL, AGAIN, MORE, SECONDS = 20, 5, 1.25, 10
-before = json.loads(Path(reference).read_text()) if Path(reference).exists() else None; counts = {}; notes = []
+before = json.loads(Path(reference).read_text()) if Path(reference).exists() else None; counts = {}; notes = []; broken = []
 def play(where, load, clients):
     with tempfile.NamedTemporaryFile() as f:
         try: done = subprocess.run([sys.executable, here / "run.py", where, load, str(clients), str(SECONDS)], env={**os.environ, "VERDICT": f.name, "SHOW": "1"}, capture_output=True, text=True, timeout=180)
         except subprocess.TimeoutExpired: return ["the replies were not done after three minutes"]
         print(done.stdout, done.stderr[-600:])
-        if done.returncode: return ["the play broke off"]
+        if done.returncode: broken.append("the play broke off"); return ["the play broke off"]
         v = json.loads(Path(f.name).read_text())
     said = []; key = f"{load} {clients}"; counts.setdefault(key, v)
     if v["ended"] is not None: said.append("the worker ended by itself")
@@ -34,4 +34,5 @@ for where, load, clients, words in LOADS:
         if any([play(where, load, clients) for _ in range(2)]): flagged += 1; print(f"WORDS FLAG {what}: {' and '.join(said)} when {words}")
         else: print(f"WORDS once only {what}: {' and '.join(said)} when {words}")
 if not before: Path(reference).write_text(json.dumps(counts))
+if not before and any("the play broke off" in x for x in broken): print(f"WORDS NO REFERENCE: {what} could not be played, so nothing can be compared"); Path(reference).unlink(missing_ok=True); sys.exit(3)
 print(f"WORDS VERDICT {what}: " + ("flagged" if flagged else "only noted" if notes else "nothing to remark"))

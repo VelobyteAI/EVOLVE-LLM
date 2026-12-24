@@ -6,11 +6,14 @@ kind = {"silent": "fresh", "stops": "fresh", "leave": "mix", "fails": "mix"}.get
 here = Path(__file__).resolve().parent; root = here.parent
 f = Path(tempfile.mkdtemp()) / "image"; shutil.copytree(image, f); (f / "offline.verdict").chmod(0o755); log = f / "calls"
 (f / "callable.conf").write_text("\n".join([str(root / "build/callables/process.so"), json.dumps({"command": ["python3", str(here / "child.py"), str(log), "0.003", "fails" if load == "fails" else kind]}), "trusted"]))
-(f / "conf.json").write_text(json.dumps({"port": PORT}))
+# the limits the image was built with, or is to be started with, and the server of the tree it comes from
+limits = json.loads(((f / "limits.json") if (f / "limits.json").exists() else here / "config.json").read_text()); limits.pop("callable", None)
+(f / "conf.json").write_text(json.dumps({**limits, "port": PORT}))
+served = Path((f / "tree").read_text().strip()) if (f / "tree").exists() else root
 if load in ("chats", "twice"):
     profile = json.loads((f / "profile.json").read_text()); profile["template"]["close"] = profile["template"]["close"][:3]; (f / "profile.json").write_text(json.dumps(profile))
 env = {**os.environ, "ENDS": "1", **({"PLAIN": "1"} if load == "silent" else {}), **({"ENDS_AT": "9,30"} if load == "stops" else {})}
-p = subprocess.Popen([root / "serve", f, f / "conf.json"], stdout=subprocess.PIPE, stderr=open(f / "err", "w"), text=True, env=env)
+p = subprocess.Popen([served / "serve", f, f / "conf.json"], stdout=subprocess.PIPE, stderr=open(f / "err", "w"), text=True, env=env)
 if "ready" not in p.stdout.readline(): print(load, "did not start:", (f / "err").read_text()[-600:]); sys.exit(1)
 begin = time.time(); end = begin + secs; came, done, first, bad = collections.defaultdict(list), {}, {}, []
 def words(r, n): return "".join(f" w{r.randrange(9999)}" for _ in range(n))
