@@ -1,0 +1,413 @@
+#![targets("x86_64-linux")]
+
+mod loads;
+mod port;
+
+use by_passes::by_passes_open;
+use component::{Act, Component, Either, Event};
+
+use enough_ahead::enough_ahead_open;
+use evenly_cut::evenly_cut_open;
+use every_ask::every_ask_open;
+use first_come::first_come_open;
+use first_rides::first_rides_open;
+use fixed_chunk::fixed_chunk_open;
+use fixed_count::fixed_count_open;
+use gathering::Crowd;
+use guessed::Question;
+use guessed_by::guessed_by_open;
+use least_recent::least_recent_open;
+use oldest_goes::oldest_goes_open;
+use overlapped::Seat;
+use ordered_by::ordered_by_open;
+use owners_stay::owners_stay_open;
+use packing::{Channel, pack, unpack, unpack_four};
+use passes::{Draft, Pass, View, and_then_open, both_open, under_open};
+use lead_piece::lead_piece_open;
+use repeats_wait::repeats_wait_open;
+use ranking::ranking_open;
+use running_ahead::{Berth, Choice, Considered, Ride, Thinker, ahead_by_open, by_parts_open};
+use seated_by::seated_by_open;
+use second_chance::second_chance_open;
+use self_suffix::self_suffix_open;
+use serving::Handle;
+use shared_budget::shared_budget_open;
+use shared_out::shared_out_open;
+use shortest_prefill::shortest_prefill_open;
+use turns_home::turns_home_open;
+
+use guard_ground::ground_with;
+use loads::{Load, Wish, failing, long_beside_short, one_alone, same_question};
+use port::{Desk, Due, answered, asked, empty_desk, follow};
+use std::cell::Cell;
+use std::rc::Rc;
+
+type Port = Either<Handle, Channel>;
+
+const SEATS: usize = 16;
+const SITS_OUT: usize = 20;
+const AGAIN_IN_100: usize = 5;
+
+#[derive(Drop)]
+struct Client {
+    wish: Wish,
+    asked: bool,
+    over: bool,
+    hit: bool,
+    leaves: bool,
+    ended: usize,
+    fresh: bool,
+    got: usize,
+    out: usize,
+    longest: usize,
+}
+
+#[derive(Drop)]
+struct Tally {
+    finished: bool,
+    failed: usize,
+    rounds: usize,
+    calls: usize,
+    most_calls: usize,
+    longest: usize,
+    again: usize,
+    prompts: usize,
+    hit: usize,
+    given_up: usize,
+    guessed: usize,
+    right: usize,
+}
+
+fn clients_of(wishes: Vec<Wish>) -> Vec<Client> {
+    let mut out = Vec::new();
+    for wish in wishes {
+        out.push(Client { wish, asked: false, over: false, hit: false, leaves: false, ended: 0, fresh: false, got: 0, out: 0, longest: 0 });
+    }
+    out
+}
+
+fn since(clients: &[Client], before: usize, round: usize, now: usize) -> bool {
+    if before >= clients.len() { return false; }
+    clients[before].over && clients[before].ended.saturating_add(round) <= now
+}
+
+fn comes(clients: &[Client], which: usize, now: usize) -> bool {
+    if which >= clients.len() { return false; }
+    if clients[which].asked { return false; }
+    match clients[which].wish.after {
+        None => clients[which].wish.round <= now,
+        Some(before) => since(clients, before, clients[which].wish.round, now),
+    }
+}
+
+fn letter(clients: &mut Vec<Client>, desk: &mut Desk, which: usize) -> Vec<u8> {
+    let mut words: Vec<u64> = Vec::new();
+    words.push(which as u64);
+    if which < clients.len() {
+        clients[which].asked = true;
+        words.push(clients[which].wish.budget as u64);
+        let prompt = clients[which].wish.prompt.to_vec();
+        follow(desk, which, &prompt, clients[which].wish.budget);
+        for word in prompt {
+            words.push(word as u64);
+        }
+    }
+    pack(&words)
+}
+
+fn hears(clients: &mut Vec<Client>, words: &[u64], now: usize) {
+    if words.is_empty() { return; }
+    let which = words[0] as usize;
+    if which >= clients.len() { return; }
+    if clients[which].over { return; }
+    let count = words.len() - 1;
+    clients[which].got = clients[which].got.saturating_add(count);
+    clients[which].fresh = true;
+    if count == 0 || clients[which].got >= clients[which].wish.ends {
+        clients[which].over = true;
+        clients[which].leaves = count > 0 && clients[which].got < clients[which].wish.budget;
+        clients[which].ended = now;
+    }
+}
+
+fn take(acts: Vec<Act<Port>>, desk: &mut Desk, clients: &mut Vec<Client>, now: usize) {
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(_), message) => asked(desk, now, &message),
+            Act::Say(Either::Right(_), message) => hears(clients, &unpack(&message), now),
+            Act::Finish(_) => {}
+        }
+    }
+}
+
+fn struck(clients: &mut Vec<Client>, failed: &[usize]) {
+    for i in 0..failed.len() {
+        let which = failed[i];
+        eprintln!("FAILED client {which}");
+        if which < clients.len() {
+            clients[which].hit = true;
+            clients[which].fresh = true;
+        }
+    }
+}
+
+fn sat(client: Client) -> Client {
+    let mut client = client;
+    if client.fresh {
+        client.out = 0;
+        client.fresh = false;
+    } else if client.got > 0 && !client.over {
+        client.out = client.out.saturating_add(1);
+        if client.out > client.longest { client.longest = client.out; }
+    }
+    client
+}
+
+fn sit_out(clients: &mut Vec<Client>) {
+    let mut out = Vec::new();
+    let mut place = 0;
+    for client in std::mem::take(clients) {
+        let one = sat(client);
+        if one.out == 21 { eprintln!("STANDS client {place}, 21 calls without a token"); }
+        out.push(one);
+        place += 1;
+    }
+    *clients = out;
+}
+
+fn leaving(clients: &mut Vec<Client>, which: usize) -> bool {
+    if which >= clients.len() { return false; }
+    let leaves = clients[which].leaves;
+    clients[which].leaves = false;
+    leaves
+}
+
+fn all_over(clients: &[Client]) -> bool {
+    for i in 0..clients.len() {
+        if !clients[i].over { return false; }
+    }
+    true
+}
+
+fn tally(clients: &[Client], desk: &Desk, rounds: usize, most_calls: usize) -> Tally {
+    let mut failed = 0usize;
+    let mut longest = 0;
+    let mut prompts = 0usize;
+    let mut hit = 0usize;
+    let mut given_up = 0usize;
+    for i in 0..clients.len() {
+        if clients[i].over && !clients[i].hit && clients[i].got < clients[i].wish.ends { failed = failed.saturating_add(1); }
+        if clients[i].hit { hit = hit.saturating_add(1); }
+        if clients[i].over && clients[i].hit && clients[i].got < clients[i].wish.ends { given_up = given_up.saturating_add(1); }
+        prompts = prompts.saturating_add(clients[i].wish.prompt.len());
+        if clients[i].longest > longest { longest = clients[i].longest; }
+    }
+    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right }
+}
+
+fn play<level l, C: Component<l, Port> + Drop<l>>(back: C, load: Load, seats: usize) -> Tally
+where
+    l >= 1,
+    logic l
+{
+    let mut back = back;
+    let Load { rule, faults, wishes, rounds, most_calls } = load;
+    let mut clients = clients_of(wishes);
+    let mut desk = empty_desk(seats, rule, faults);
+    for now in 0..rounds {
+        if all_over(&clients) { return tally(&clients, &desk, now, most_calls); }
+        if let Some(due) = answered(&mut desk, now) {
+            let Due { at: _, message, failed } = due;
+            let acts = back.step(Event::Heard(Either::Left(0), message));
+            take(acts, &mut desk, &mut clients, now);
+            struck(&mut clients, &failed);
+            sit_out(&mut clients);
+        }
+        let there = clients.len();
+        for which in 0..there {
+            if leaving(&mut clients, which) {
+                let mut words: Vec<u64> = Vec::new();
+                words.push(which as u64);
+                let acts = back.step(Event::Heard(Either::Right(()), pack(&words)));
+                take(acts, &mut desk, &mut clients, now);
+            }
+        }
+        for which in 0..there {
+            if comes(&clients, which, now) {
+                let message = letter(&mut clients, &mut desk, which);
+                let acts = back.step(Event::Heard(Either::Right(()), message));
+                take(acts, &mut desk, &mut clients, now);
+            }
+        }
+    }
+    tally(&clients, &desk, rounds, most_calls)
+}
+
+fn drawn(input: &[u8]) -> u64 {
+    let mut out = 0u64;
+    for i in 0..input.len() {
+        if input[i] >= 48 && input[i] <= 57 { out = out.wrapping_mul(10).wrapping_add((input[i] - 48) as u64); }
+    }
+    out
+}
+
+fn count(told: &Tally) -> u64 {
+    let still = told.longest.saturating_sub(SITS_OUT);
+    let mut out = told.rounds as u64;
+    out = out.saturating_add((still as u64).saturating_mul(100));
+    out = out.saturating_add(told.again as u64);
+    out = out.saturating_add((told.failed as u64).saturating_mul(100000));
+    if !told.finished { out = out.saturating_add(100000000); }
+    out
+}
+
+
+#[derive(Drop)]
+struct Spy<P> {
+    row: P,
+}
+
+impl<level l, P: Pass<l>> Pass<l> for Spy<P>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. P-Pass.meaning it.row };
+
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft {
+        eprintln!("ROW");
+        for i in 0..view.marks.len() {
+            let owner = match view.marks[i].owner { None => 0, Some(o) => o };
+            eprintln!("  sequence {i} free {} owner {owner} holds {}", view.marks[i].free, view.texts[i].len());
+        }
+        for i in 0..view.asks.len() {
+            let ask = &view.asks[i];
+            eprint!("  question {} rides {} unread {} of {} left {} careful {} waited {} given {} cached {} shares", ask.owner, ask.rides, ask.unread, view.questions[i].text.len(), view.questions[i].left, view.questions[i].careful, view.asked[i].waited, view.asked[i].given, view.asked[i].cached);
+            for j in 0..ask.shared.len() { eprint!(" {}", ask.shared[j]); }
+            eprintln!("");
+        }
+        let made = self.row.pass(view, draft);
+        for i in 0..made.lines.len() {
+            let line = &made.lines[i];
+            eprintln!("  line {} goes {} sequence {} read {} guess {} draw {}", line.ask, line.goes, line.seat, line.read, line.guess.len(), line.draw);
+        }
+        for i in 0..made.kept.len() { if let Some(k) = &made.kept[i] { eprintln!("  kept sequence {i} for {} at least {}", k.ask, k.least); } }
+        made
+    }
+}
+
+fn words_of(words: &[u32]) -> Vec<u32> { words.to_vec() }
+
+fn pairs_of(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for i in 0..pairs.len() { out.push((pairs[i].0, pairs[i].1)); }
+    out
+}
+
+fn question_of(q: &Question) -> Question {
+    Question { owner: q.owner, text: words_of(&q.text), left: q.left, settings: words_of(&q.settings), tried: q.tried, right: q.right, careful: q.careful }
+}
+
+fn choice_of(choice: &Choice) -> Choice {
+    match choice {
+        Choice::Fresh(q, guess, reach, cut, home) => Choice::Fresh(question_of(q), words_of(guess), *reach, *cut, *home),
+        Choice::Ahead(r) => Choice::Ahead(Ride { slot: r.slot, draw: r.draw, before: pairs_of(&r.before), guess: words_of(&r.guess), leans: r.leans, wanted: r.wanted, question: question_of(&r.question) }),
+    }
+}
+
+fn facts(made: &Considered, i: usize) -> (u64, bool, usize, bool, usize, usize) {
+    let (owner, rides, guess) = match &made.goes[i] {
+        Choice::Fresh(q, guess, _, _, _) => (q.owner, false, guess.len()),
+        Choice::Ahead(r) => (r.question.owner, true, r.guess.len()),
+    };
+    let (go, seat) = if i < made.told.len() { (made.told[i].go || i == 0, made.told[i].seat) } else { (i == 0, 0) };
+    let cut = if i < made.cuts.len() { made.cuts[i] } else { 0 };
+    (owner, rides, guess, go, if go && !rides { seat } else { 0 }, if go { cut } else { 0 })
+}
+
+fn left_out(a: &Considered, b: &Considered, swap: bool) -> u64 {
+    let one = if swap { b } else { a };
+    let two = if swap { a } else { b };
+    for i in 0..one.goes.len() {
+        let x = facts(one, i);
+        if x.3 && !x.1 {
+            let mut goes = false;
+            for j in 0..two.goes.len() { let y = facts(two, j); if y.0 == x.0 && y.3 { goes = true; } }
+            if !goes { return x.0 + 1; }
+        }
+    }
+    0
+}
+
+fn told_about(name: &str, made: &Considered) {
+    for i in 0..made.goes.len() {
+        let x = facts(made, i);
+        eprintln!("SHADOW   {name}: question {} rides {} goes {} sequence {} guess {} read up to {}", x.0, x.1, x.3, x.4, x.2, x.5);
+    }
+}
+
+#[derive(Drop)]
+struct Shadowed<A, B> {
+    lead: A,
+    shadow: B,
+    calls: usize,
+    swap: bool,
+    apart: usize,
+}
+
+impl<level l, A: Thinker<l>, B: Thinker<l>> Thinker<l> for Shadowed<A, B>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. A-Thinker.meaning it.lead };
+
+    fn gathers(&self, seen: &Crowd) -> bool { self.lead.gathers(seen) }
+
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let mut twins = Vec::new();
+        for i in 0..seats.len() { twins.push(Seat { text: words_of(&seats[i].text), owed: pairs_of(&seats[i].owed), last: seats[i].last }); }
+        let mut same = Vec::new();
+        for i in 0..choices.len() { same.push(choice_of(&choices[i])); }
+        let one = self.lead.think(small, seats, owners, choices);
+        let two = self.shadow.think(small, &mut twins, owners, same);
+        self.calls += 1;
+        let who = left_out(&one, &two, self.swap);
+        let mut failed = false;
+        for i in 0..one.goes.len() { if let Choice::Fresh(q, _, _, _, _) = &one.goes[i] { if q.careful { failed = true; } } }
+        if who > 0 {
+            self.apart += 1;
+            eprintln!("SHADOW thought {} leaves out {} careful somewhere {}", self.calls, who - 1, failed);
+            told_about(if self.swap { "parts leads" } else { "today leads" }, &one);
+            told_about(if self.swap { "today beside" } else { "parts beside" }, &two);
+        } else {
+            eprintln!("SHADOW thought {} equal", self.calls);
+        }
+        one
+    }
+}
+
+
+fn word(input: &[u8], i: usize) -> usize {
+    if i < input.len() { input[i] as usize } else { 0 }
+}
+
+fn main() -> u8 {
+    let Some(input) = cli::read_input() else { return cli::CALL_FAILED; };
+    let draw = word(&input, 0) as u64;
+    let swap = word(&input, 1) == 1;
+    let seats = SEATS as u64;
+    let guesser = evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)));
+    let own = evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)));
+    let front = and_then_open(and_then_open(every_ask_open(), ordered_by_open(shortest_prefill_open())), and_then_open(repeats_wait_open(64), seated_by_open(least_recent_open())));
+    let middle = and_then_open(turns_home_open(), and_then_open(guessed_by_open(fixed_count_open(16, 1), guesser), first_rides_open()));
+    let last = and_then_open(lead_piece_open(256), and_then_open(ordered_by_open(first_come_open()), shared_out_open(512, 112)));
+    let row = under_open(both_open(owners_stay_open(), oldest_goes_open(256)), and_then_open(front, and_then_open(middle, last)));
+    let today = by_parts_open(ranking_open(seats, shortest_prefill_open(), least_recent_open(), 4294967295, 64), fixed_chunk_open(256), shared_budget_open(512), enough_ahead_open(90), own, fixed_count_open(16, 1), 4294967295);
+    let parts = by_passes_open(enough_ahead_open(90), Spy { row }, 4294967295);
+    let told = if swap {
+        play(ahead_by_open(ground_with(SEATS), Shadowed { lead: parts, shadow: today, calls: 0, swap, apart: 0 }), failing(draw, false), SEATS)
+    } else {
+        play(ahead_by_open(ground_with(SEATS), Shadowed { lead: today, shadow: parts, calls: 0, swap, apart: 0 }), failing(draw, false), SEATS)
+    };
+    println!("draw {draw} parts lead {swap}: finished {} rounds {} calls {} longest wait {} hit {}", told.finished, told.rounds, told.calls, told.longest, told.hit);
+    0
+}
