@@ -19,12 +19,14 @@ pub struct Turn {
 #[derive(Clone, Drop)]
 pub struct Template {
     pub opening: Vec<u32>,
+    pub bare: Vec<u32>,
     pub system: Turn,
     pub user: Turn,
     pub assistant: Turn,
     pub closing: Vec<u32>,
     pub end: Vec<u8>,
     pub stripped: Vec<u8>,
+    pub trimmed: Vec<Vec<u8>>,
     pub conceal: u32,
     pub reveal: u32,
     pub concealed: bool,
@@ -102,7 +104,7 @@ impl Template {
         ensures { (result ≡ true) ↔ specs.Fits vocabulary self.now }
     {
         !self.closing.is_empty() && valid(vocabulary, &self.opening) && valid(vocabulary, &self.closing)
-            && self.system.fitted(vocabulary) && self.user.fitted(vocabulary) && self.assistant.fitted(vocabulary)
+            && self.system.fitted(vocabulary) && self.user.fitted(vocabulary) && self.assistant.fitted(vocabulary) && valid(vocabulary, &self.bare)
     }
 
     #[total]
@@ -117,13 +119,24 @@ impl Template {
     }
 
     #[total]
-    fn arrange(&self, turns: &[u32]) -> Vec<u32>
+    fn opening(&self, messages: &[Message]) -> &[u32]
+        ensures { result.now ≡ specs.opening self.now messages.now }
+    {
+        if messages.is_empty() { return &self.bare; }
+        match messages[0].role {
+            Role::System => &self.opening,
+            Role::User | Role::Assistant => &self.bare,
+        }
+    }
+
+    #[total]
+    fn arrange(&self, messages: &[Message], turns: &[u32]) -> Vec<u32>
         requires { 0 < length self.now.closing }
-        ensures { result ≡ (self.now.opening ++ turns.now) ++ self.now.closing }
+        ensures { result ≡ specs.arrange self.now messages.now turns.now }
         ensures positive { 0 < length result }
     {
         let mut ids = Vec::new();
-        ids.extend_from_copies(&self.opening);
+        ids.extend_from_copies(self.opening(messages));
         ids.extend_from_copies(turns);
         ids.extend_from_copies(&self.closing);
         ids
@@ -254,6 +267,63 @@ pub fn check_markers(t: &Tables, content: &[u8]) -> Option<()>
 }
 
 #[total]
+fn at_front(white: &[Vec<u8>], text: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.at_front white.now text.now }
+    ensures size { elim result [ Some n ↦ (0 < n) × (n ≤ length text.now) | None ↦ ⊤ ] }
+{
+    let mut rest = white;
+    while !rest.is_empty() {
+        let one = rest[0].as_slice();
+        if !one.is_empty() && text.starts_with(one) { return Some(one.len()); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn at_back(white: &[Vec<u8>], text: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.at_back white.now text.now }
+    ensures size { elim result [ Some n ↦ (0 < n) × (n ≤ length text.now) | None ↦ ⊤ ] }
+{
+    let mut rest = white;
+    while !rest.is_empty() {
+        let one = rest[0].as_slice();
+        if !one.is_empty() && one.len() <= text.len() && &text[text.len() - one.len()..] == one { return Some(one.len()); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn led<'a>(white: &[Vec<u8>], source: &'a [u8]) -> &'a [u8]
+    ensures { result.now ≡ specs.led white.now source.now }
+{
+    let mut rest = source;
+    while let Some(n) = at_front(white, rest) {
+        rest = &rest[n..];
+    }
+    rest
+}
+
+#[total]
+fn trailed<'a>(white: &[Vec<u8>], source: &'a [u8]) -> &'a [u8]
+    ensures { result.now ≡ specs.from_back white.now (length source.now) source.now }
+{
+    let mut rest = source;
+    while let Some(n) = at_back(white, rest) {
+        rest = &rest[..rest.len() - n];
+    }
+    rest
+}
+
+#[total]
+fn trim<'a>(white: &[Vec<u8>], source: &'a [u8]) -> &'a [u8]
+    ensures { result.now ≡ specs.trim white.now source.now }
+{
+    trailed(white, led(white, source))
+}
+
+#[total]
 fn answer<'a>(form: &Template, content: &'a [u8]) -> &'a [u8]
     ensures { result.now ≡ specs.answer form.now content.now }
 {
@@ -275,9 +345,10 @@ fn answer<'a>(form: &Template, content: &'a [u8]) -> &'a [u8]
 fn shown<'a>(form: &Template, m: &'a Message) -> &'a [u8]
     ensures { result.now ≡ specs.wording form.now m.now }
 {
+    let text = trim(&form.trimmed, m.content.as_bytes());
     match m.role {
-        Role::Assistant => answer(form, m.content.as_bytes()),
-        Role::System | Role::User => m.content.as_bytes(),
+        Role::Assistant => answer(form, text),
+        Role::System | Role::User => text,
     }
 }
 
@@ -325,7 +396,7 @@ pub fn prompt(t: &Tables, form: &Template, messages: &[Message]) -> Option<Vec<u
         turns.extend_from_copies(&turn(t, form, &rest[0])?);
         rest = &rest[1..];
     }
-    Some(form.arrange(&turns))
+    Some(form.arrange(messages, &turns))
 }
 
 #[derive(Drop)]

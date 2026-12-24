@@ -16,7 +16,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | Loading the files, opening the callable and serving |
 | [`guard`](guard) | A problem that takes any back and [plays it against a made-up model](../../library/engine/guard_play), to show replies that stand still and prompts that are read again and again. `log` binds the back of `welcoming-log`, `ahead` binds `running_ahead`, and `flagged` holds two that have to be flagged. `try` proves and plays them all, and `play LOG` plays the back of any log. |
-| [`profile`](profile) | Reading the facts of a model from `model.bin`: its tokenizer's sizes, its template, its name and its end tokens. [`profile.py`](../tools/profile.py) writes that file: twenty lists of words of four bytes, each after its length. |
+| [`profile`](profile) | Reading the facts of a model from `model.bin`: its tokenizer's sizes, its template, its name and its end tokens. [`profile.py`](../tools/profile.py) writes that file: lists of words of four bytes, each after its length. The last entry of the first one says how many lists there are, so that a worker refuses a file made for another version. |
 
 ## What is proved
 
@@ -79,7 +79,7 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 | --- | --- |
 | 0 | It was asked to |
 | 2 | The limits, `model.bin` or `tokens.bin` can't be read |
-| 3 | A limit can't be: the line above says which and why. Without a line, `tokens.bin` and `model.bin` don't fit each other |
+| 3 | A limit can't be, or `model.bin` is from another version: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other |
 | 4 | `callable.conf` can't be read |
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
