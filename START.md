@@ -34,7 +34,7 @@ SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json RUN_RESULTS_DIR=$WORK/image frame
 
 The last line proves the engine and links it. `proofs` grows to about 1 GB and shortens the next build.
 
-GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/welcoming-log) you want, and with your configuration as `SERVE_CONFIG` in [the workflow](.github/workflows/build.yml). It keeps the worker for a week as the artifact `worker`. Then make it ready for your machine [as below](#change-something), with the downloaded `offline.verdict`.
+GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/welcoming-log) you want as `SELECTION` in [the workflow](.github/workflows/build.yml). It needs nothing of your configuration, since one worker serves them all. It keeps the worker for a week as the artifact `worker`. Then make it ready for your machine [as below](#change-something), with the downloaded `offline.verdict`.
 
 ## 3. Serve
 
