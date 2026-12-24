@@ -41,7 +41,7 @@ Then take the term that stands after `yield`, put a new name where something sha
 framework/first/build ask -p "$PWD/framework/first/conversing" parts 5 '(engine TERM)'
 ```
 
-`values` are the numbers that a search tries. You can write any other one that meets the part's condition: with every place filled, `candidates 5 '(engine TERM)'` prints the log for that engine, or nothing if a number isn't allowed.
+`values` are the numbers that a search tries. `candidates` in place of `parts` prints a log for each of them. You can also write any other number that meets the part's condition. With every place filled, `candidates` prints the log for that one engine, or none if a number isn't allowed.
 
 To exchange a whole part, [`instead`](../INSTEAD.md) is easier. It opens the name by itself.
 
