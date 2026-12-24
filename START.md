@@ -101,6 +101,8 @@ hf download Qwen/Qwen3-1.7B
 
 It compares the profile with the model's own template and tokenizer on 5,000 random conversations and writes one only if all tokens are the same. **That is no proof.** A rule of the template that none of the conversations touched goes unseen. The last line, and `derived` in the profile, name the orders of messages that the server will refuse. For Qwen3.6 those are the ones with a system message anywhere but at the start.
 
+Qwen3-1.7B and Qwen2.5-0.5B have been served with vLLM this way, from their own files to sensible answers. For Qwen3 and Qwen2.5 in other sizes, Qwen3.6 and Ornith 1.0, `derive` writes a profile too, but we haven't run those models.
+
 Many models are refused, mostly because their tokenizer splits text in a way that our packages don't know, such as those of Llama, Gemma, gpt-oss and DeepSeek-R1. Then it says why and writes nothing.
 
 ### A store for texts that come back

@@ -158,9 +158,14 @@ def open(config, limits, budget):
 
         return read
 
-    first = forward(0, [], [(0, [], [0] * min(length, budget), 1, [0, 3, *b"0.5", 1, 3, *b"0.5"])])
-    while (answers := first()) is None:
-        pass
-    if answers == [None]:
-        raise ValueError("the model has no finite answer")
-    return forward, 2 if settings.compilation_config.cudagraph_mode else 1
+    compiled = settings.compilation_config
+    captured = compiled.max_prefill_cudagraph_capture_tokens or compiled.max_cudagraph_capture_size or 0
+    alone = [(0, [], [0] * min(length, budget), 1, [0, 3, *b"0.5", 1, 3, *b"0.5"])]
+    pair = [(sequence, [], [0] * min(length, budget // 2, captured // 2 + 1), 1, []) for sequence in range(2)]
+    for rows in (alone, pair)[:count]:
+        call = forward(0, [], rows)
+        while (answers := call()) is None:
+            pass
+        if None in answers:
+            raise ValueError("the model has no finite answer")
+    return forward, 2 if compiled.cudagraph_mode else 1
