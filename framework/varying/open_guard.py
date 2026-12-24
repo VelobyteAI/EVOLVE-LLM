@@ -1,7 +1,8 @@
 import sys
 from pathlib import Path
 
-from .forms import read_forms, subterms, swap, write
+from .forms import subterms, write
+from .handed import OpenEngine
 
 BACK = "open_back"
 JOINED = "joint.together"
@@ -50,24 +51,17 @@ pub fn play(n: &Numbers, draw: &Vec<u8>) -> Vec<u8>
 
 class OpenBack:
     def __init__(self, problem, log):
-        asked = {entry[0]: entry[1:] for entry in read_forms(problem.read_text())[0][1:]}
-        self.numbers = [name for name, sort in asked["inputs"] if sort == "Nat"]
-        self.others = {name for name, _ in asked["inputs"] + asked["params"]} - set(self.numbers)
-        self.assumed = [fact for fact in asked["assume"] if self.is_about_numbers(fact)]
-        self.back = self.written_out(asked["yield"][0], log)
+        engine = OpenEngine(problem, log)
+        self.numbers = engine.inputs
+        self.others = {name for name, _ in engine.asked["inputs"] + engine.asked["params"]} - set(self.numbers)
+        self.assumed = [fact for fact in engine.asked["assume"] if self.is_about_numbers(fact)]
+        if engine.term[0] != JOINED:
+            raise SystemExit(f"the engine is not a front and a back put together by {JOINED}")
+        self.back = engine.term[-1]
 
     def is_about_numbers(self, fact):
         named = {term for term in subterms(fact) if isinstance(term, str)}
         return bool(named & set(self.numbers)) and not named & self.others
-
-    def written_out(self, engine, log):
-        if engine[0] != JOINED:
-            raise SystemExit(f"the engine is not a front and a back put together by {JOINED}")
-        back = engine[-1]
-        for step in read_forms(log.read_text())[0][1:]:
-            if step[0] == "bind":
-                back = swap(back, step[1], step[2])
-        return back
 
     def problem(self):
         return ("problem",
