@@ -7,6 +7,10 @@ A guess is a few tokens that a question sends along with its next call. The mode
 
 Neither can make a reply wrong, whatever it says, because every guess is checked. So neither has anything to prove.
 
+## What the time of a reply can tell
+
+Some guessers also look through the texts of other questions, `corpus_lookup` and `ring_corpus` for example. The reply stays the model's own, but it comes faster if somebody else had the same words. **So a client who watches the time can learn what another client sent or was told.** Where clients must not learn that, take a guesser that is proved to look only at its own question: [`own_guesses`](../own_guesses/package.evolve) has the two statements, `Own_text` and `Own_question`.
+
 ## What a count doesn't know
 
 * **It is asked before the guesser.** It learns how many questions may guess, not which of them will have a guess. Tokens it sets aside for a question without one are lost to the others.

@@ -59,10 +59,12 @@ A `README.md` in the package sends it to a person. So let the names in the state
 A row is a term. This one lets short questions go first, seats them where the text was used longest ago, reads prompts in pieces, and has both floors beneath it:
 
 ```
-(passes.under (passes.both owners_stay.owners_stay (oldest_goes.oldest_goes 256)) (passes.and_then every_ask.every_ask (passes.and_then (ordered_by.ordered_by shortest_prefill.shortest_prefill) (passes.and_then (seated_by.seated_by least_recent.least_recent) (passes.and_then (piece_at_most.piece_at_most 256) (shared_out.shared_out 512 112))))))
+(passes.under (passes.both owners_stay.owners_stay (oldest_goes.oldest_goes 256)) (passes.and_then (passes.and_then every_ask.every_ask (passes.and_then (ordered_by.ordered_by shortest_prefill.shortest_prefill) (passes.and_then (seated_by.seated_by least_recent.least_recent) (piece_at_most.piece_at_most 256)))) (shared_out.shared_out 512 112)))
 ```
 
 It has seven parts besides the joints: two floors and five passes. `every_ask` comes first, because it writes the lines, and `shared_out` last, because it makes them fit. A pass in between sees what those before it have wished, and a later one may overrule an earlier one.
+
+**Write it in this form:** the passes as a chain, and `shared_out` outside, as the second part of the last `and_then`. What is proved about the size of a message, in [`floors_bind`](../floors_bind/specs/Fitting.antt) and [`floors_case`](../floors_case), speaks only of rows that end like this. A row with `shared_out` inside the chain makes the same calls, but those bounds can't be used for it as they stand.
 
 **The two floors are all that the library has.** Keep both.
 
@@ -93,6 +95,38 @@ The second prints a whole `(log …)`. If it finds none for a long row, try a la
 ```bash
 DEPTH=8 PROBLEM=$WORK/row SELECTION=$WORK/row-log framework/tools/instead shortest_prefill OUT
 ```
+
+**Let the search fill one place.** Put a name of your own where a part would stand, here `order`:
+
+```bash
+framework/first/build ask -p "$WORK/row" candidates 8 '(row (passes.under (passes.both owners_stay.owners_stay (oldest_goes.oldest_goes 256)) (passes.and_then (passes.and_then every_ask.every_ask (passes.and_then (ordered_by.ordered_by order) (passes.and_then (seated_by.seated_by least_recent.least_recent) (piece_at_most.piece_at_most 256)))) (shared_out.shared_out 512 112))))'
+```
+
+You get whole logs with different orders in that place, but not every order there is. An order that takes another one, such as [`begun_first`](../begun_first), comes in many forms and fills much of the list. `(stopped budget)` at its head says that there are more: `framework/first/build --budget 512 ask …` allows more answers.
+
+Leave only one place open at a time: with two, the many choices for the second use up the answers before the first one changes. If you leave the whole row open, you mostly get single passes, since nothing that `Passes` says makes a long row better than a short one.
+
+The problem has to `ensure` what you're looking for, as the one above does. If it only `require`s it, the answer is empty and doesn't say why.
+
+**If `candidates` comes back empty,** ask what the row lacks. Most often it's a number that nobody has listed yet:
+
+```bash
+framework/first/build ask -p "$WORK/row" lacking '(passes.Passes TERM)'
+```
+
+For a row with `oldest_goes 128`, `piece_at_most 128` and `shared_out 256 112` it said, before the library knew these numbers:
+
+```
+(lacking
+  (gap (oldest_goes.Piece 128)
+    (holds (oldest_goes.Piece 256)))
+  (gap (piece_at_most.Most 128)
+    (holds (piece_at_most.Most 256)))
+  (gap (shared_out.Tokens 256)
+    (holds (shared_out.Tokens 512) (shared_out.Tokens 112))))
+```
+
+So the parts fit, and only the numbers are unknown. Take one that stands under `holds`, or bring yours along with a `know` line, as [`pass_values`](../pass_values/package.evolve) does. A `gap` with nothing under it isn't about a number: look for another part there.
 
 This shows that the parts fit together, not that the row is a good one.
 
