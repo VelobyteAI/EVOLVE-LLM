@@ -1,0 +1,127 @@
+pub from Rattle.kept_corpus.types use Found, Kept, Row
+from Rattle.drafting.specs use Guesser
+from Rattle.guessed.types use Question
+from Rattle.law.specs.Callable use Bytes
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length, replicate, set
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub no_row : Row
+no_row = record { owner = 0; size = 0 }
+
+abbrev pub nothing : Found
+nothing = record { same = 0; row = 0; place = 0; ahead = 0 }
+
+abbrev pub blank : ℕ → ℕ → Kept
+blank rows width = record { words = replicate (rows * width) 0; links = replicate (rows * width) 0; heads = replicate 16384 0; rows = replicate rows no_row; next = 0 }
+
+abbrev pub lesser : ℕ → ℕ → ℕ
+lesser a b = cond (leb a b) a b
+
+abbrev pub later : ℕ → ℕ
+later n = cond (ltb n 4294967295) (n + 1) 0
+
+abbrev pub spot : ℕ → ℕ → ℕ → ℕ
+spot row width place = lesser row 65535 * width + place % width
+
+abbrev pub key : Bytes → ℕ → ℕ → ℕ → ℕ
+key text at zero sum = sum
+key text at (suc left) sum = key text (at - 1) left ((sum * 31 + get_or text at 0) % 16384)
+
+abbrev pub linked : Kept → ℕ → ℕ → Kept
+linked kept place name = record kept { links = set kept.links place (get_or kept.heads name 0); heads = set kept.heads name (later place) }
+
+abbrev pub written : Kept → ℕ → ℕ → Kept
+written kept place word = record kept { words = set kept.words place word }
+
+abbrev pub took_in : Kept → ℕ → ℕ → ℕ → Bytes → ℕ → Kept
+took_in kept row width least text place =
+    let now = written kept (spot row width place) (get_or text place 0) in
+    cond (ltb place least) now (linked now (spot row width (place - 1)) (key text (place - 1) least 0))
+
+abbrev pub all_in : Kept → ℕ → ℕ → ℕ → Bytes → ℕ → ℕ → Kept
+all_in kept row width least text place zero = kept
+all_in kept row width least text place (suc left) = all_in (took_in kept row width least text place) row width least text (later place) left
+
+abbrev pub row_of : List Row → ℕ → ℕ → ℕ
+row_of [] owner at = at
+row_of (r ∷ rs) owner at = cond (eqb r.owner owner && ltb 0 r.size) at (row_of rs owner (suc at))
+
+abbrev pub goes_on : Kept → ℕ → ℕ → ℕ → Bytes → Bool
+goes_on kept row width size text =
+    cond (ltb (length text) size) false
+      (cond (ltb size 2) (ltb 0 size) (eqb (get_or kept.words (spot row width (size - 2)) 0) (get_or text (size - 2) 0)))
+
+abbrev pub seated : Kept → ℕ → ℕ → ℕ → ℕ → Kept
+seated kept row owner size next = record kept { rows = set kept.rows row (record { owner = owner; size = size }); next = next }
+
+abbrev pub went_on : Kept → ℕ → ℕ → ℕ → Bytes → ℕ → ℕ → Kept
+went_on kept width least owner text row before =
+    seated (all_in (written kept (spot row width (before - 1)) (get_or text (before - 1) 0)) row width least text before (length text - before)) row owner (length text) kept.next
+
+abbrev pub began : Kept → ℕ → ℕ → ℕ → Bytes → ℕ → ℕ → Kept
+began kept width least owner text row next =
+    let from = length text - width in
+    seated (all_in kept row width least text from (length text - from)) row owner (length text) next
+
+abbrev pub stored : Kept → ℕ → ℕ → ℕ → Bytes → Kept × ℕ
+stored kept width least owner text =
+    let count = length kept.rows in
+    let found = row_of kept.rows owner 0 in
+    let before = (get_or kept.rows found no_row).size in
+    cond (ltb found count)
+      (cond (goes_on kept found width before text) (went_on kept width least owner text found before, found) (began kept width least owner text found kept.next, found))
+      (began kept width least owner text kept.next (cond (ltb (later kept.next) count) (later kept.next) 0), kept.next)
+
+abbrev pub same_back : Bytes → ℕ → ℕ → ℕ → Bytes → ℕ → ℕ → ℕ → ℕ
+same_back words row width a text b zero same = same
+same_back words row width a text b (suc left) same =
+    cond (eqb (get_or words (spot row width a) 0) (get_or text b 0))
+      (cond (eqb a 0 || eqb b 0) (suc same) (same_back words row width (a - 1) text (b - 1) left (suc same))) same
+
+abbrev pub seen : Kept → ℕ → ℕ → Bytes → ℕ → Found
+seen kept width longest text slot =
+    let row = slot / width in
+    let last = (get_or kept.rows row no_row).size - 1 in
+    let low = last % width in
+    let off = slot % width in
+    let ahead = cond (leb off low) (low - off) (low + width - off) in
+    cond (ltb last ahead) (record { same = 0; row = row; place = 0; ahead = 0 })
+      (record { same = same_back kept.words row width (last - ahead) text (length text - 1) (lesser longest width) 0; row = row; place = last - ahead; ahead = ahead })
+
+abbrev pub better : Found → Found → Bool
+better best other = ltb best.same other.same && ltb 0 other.ahead
+
+abbrev pub looked : Kept → ℕ → ℕ → Bytes → ℕ → ℕ → Found → Found
+looked kept width longest text at zero best = best
+looked kept width longest text at (suc left) best =
+    cond (eqb at 0 || leb longest best.same) best
+      (let other = seen kept width longest text (at - 1) in
+       looked kept width longest text (get_or kept.links (at - 1) 0) left (cond (better best other) other best))
+
+abbrev pub read_on : Bytes → ℕ → ℕ → ℕ → ℕ → Bytes
+read_on words row width place zero = []
+read_on words row width place (suc left) = get_or words (spot row width place) 0 ∷ read_on words row width (later place) left
+
+abbrev pub answer : Kept → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → ℕ → Bytes
+answer kept width least longest stretch tries text most =
+    cond (ltb (length text) least) []
+      (let found = looked kept width longest text (get_or kept.heads (key text (length text - 1) least 0) 0) tries nothing in
+       cond (ltb found.same least) []
+         (read_on kept.words found.row width (later found.place) (lesser most (lesser found.ahead (lesser found.same 65535 * stretch)))))
+
+abbrev pub all_answers : Kept → ℕ → ℕ → ℕ → ℕ → ℕ → List Question → List ℕ → Kept × List Bytes
+all_answers kept width least longest stretch tries (q ∷ qs) (n ∷ ns) =
+    cond (eqb n 0)
+      (let r = all_answers kept width least longest stretch tries qs ns in (r.0, [] ∷ r.1))
+      (let now = (stored kept width least q.owner q.text).0 in
+       let r = all_answers now width least longest stretch tries qs ns in (r.0, answer now width least longest stretch tries q.text n ∷ r.1))
+all_answers kept width least longest stretch tries _ _ = (kept, [])
+
+abbrev pub kept_at : ℕ → ℕ → ℕ → ℕ → ℕ → Kept → Guesser
+kept_at width least longest stretch tries kept = record {
+    State = Kept;
+    first = kept;
+    step = λ now slots qs most. all_answers now width least longest stretch tries qs most }
