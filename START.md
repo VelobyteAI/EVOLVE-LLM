@@ -34,7 +34,9 @@ RUN_RESULTS_DIR=$WORK/worker framework/first/build
 
 The first line proves the engine and links it. The second makes everything that the worker needs for this configuration. If something is missing on the machine, it lists all of it, says how to get it, and changes nothing. `proofs` grows to about 1 GB and shortens the next build.
 
-GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/welcoming-log) you want as `SELECTION` in [the workflow](.github/workflows/build.yml). It needs nothing of your configuration, since one worker serves them all. It keeps the worker for a week as the artifact `worker`. Then only the second line is left to run here, with the downloaded `offline.verdict` in place of `$WORK/worker`.
+The engine is the one in [`conversing-log`](framework/first/conversing-log). It sends the next call before the last one is answered, if the callable allows that. Its promise then assumes that the callable answers only with tokens of the model's vocabulary. A callable that runs through [`process`](callables/process/README.md), as vLLM's does, is given up at its first answer outside. A library of your own has to keep to it by itself. The engine in [`welcoming-log`](framework/first/welcoming-log) assumes nothing of the kind and takes no settings. To build that one, put `PROBLEM=welcoming SELECTION=framework/first/welcoming-log` in front of `framework/first/build`.
+
+GitHub can do it as well. Push a branch called `build/NAME` with [the engine](framework/first/conversing-log) you want as `SELECTION` in [the workflow](.github/workflows/build.yml), and its problem as `PROBLEM`. It needs nothing of your configuration, since one worker serves them all. It keeps the worker for a week as the artifact `worker`. Then only the second line is left to run here, with the downloaded `offline.verdict` in place of `$WORK/worker`.
 
 ## 3. Serve
 
@@ -68,11 +70,20 @@ PY
 
 ## What a request may say
 
-Ordinary OpenAI programs work: `messages` with text, `stream`, `stop` with one string, and `max_tokens` or `max_completion_tokens` up to `max_tokens` of the configuration. The prompt and the reply together have to fit `context`. `GET /v1/models` and `GET /health` answer. [The full list](framework/first/README.md#an-engine-for-ordinary-clients) says what is ignored and what is refused by name, `tools` for example.
+Ordinary OpenAI programs work: `messages` with text, `stream`, `stop` with one string, and `max_tokens` or `max_completion_tokens` up to `max_tokens` of the configuration. The prompt and the reply together have to fit `context`. `GET /v1/models` and `GET /health` answer. [The full list](framework/first/README.md#an-engine-for-ordinary-clients), with [what is different here](framework/first/README.md#an-engine-for-chat-behind-veils), says what is ignored and what is refused by name, `tools` for example.
 
-With the engine built in step 2, every reply is the model's most likely one. A `temperature` above 0 is refused, unless the configuration has `"always_greedy": true`. Then such requests are answered as at temperature 0. Many programs send a temperature by themselves.
+A request without a `temperature`, or with 0, gets the model's most likely reply. The engine built in step 2 passes a temperature above 0, `top_p`, `top_k`, `min_p` and `seed` on to a callable that takes them, as [vLLM's](callables/vllm/README.md#settings) does. Many programs send a temperature by themselves.
 
-An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils) passes the temperature on to a callable that offers one, as [vLLM's](callables/vllm/README.md) does. `always_greedy` contradicts that, so with both the worker does not start and says why. To have greedy replies from such a callable, put `"menu": false` into its `config`.
+To have the most likely reply always, put `"menu": false` into the callable's `config` and `"always_greedy": true` into the configuration. With `always_greedy` alone the worker doesn't start and says why. With `"menu": false` alone, a temperature above 0 is refused.
+
+### If you have served with these steps before
+
+Step 2 used to build the engine for `welcoming`. You can [still build it](#2-build). With the present one, this is different:
+
+* A `temperature` above 0 used to be refused. Now it is passed on to a callable that takes it, and so are `top_p`, `top_k`, `min_p` and `seed`, which used to be ignored.
+* `always_greedy` beside such a callable keeps the server from starting, unless the callable has `"menu": false`.
+* If you set `SELECTION` to an engine for `welcoming`, such as [`drawing-log`](framework/first/drawing-log), set `PROBLEM=welcoming` too.
+* Without `max_tokens`, a reply may still have `default_tokens` tokens. If `context` leaves fewer after the prompt, it gets those. Such a request used to be refused.
 
 ## Change something
 
@@ -107,11 +118,11 @@ Many models are refused, mostly because their tokenizer splits text in a way tha
 
 ### A store for texts that come back
 
-With more conversations than `capacity`, a returning one is computed again from its start, unless its text was stored. That takes a callable with a store and an engine that uses it. So far only [the callable for `transformers`](callables/torch/README.md) has one: put `"places": 32` into its `config`, and look there for the memory that takes. A chat takes a new place at every turn and its older ones stay until places run out, so count turns, not chats. A store pays when computing a text again costs more than copying its state, as with large models and long texts. A model as small as this one gets no faster by it. The engine needs `(storing.storing BACK (shelved.shelved ground (min_write_back.min_write_back 64 32) least_recent.least_recent))` in place of its back `BACK`, which is the last part of [the selection](framework/first/welcoming-log). Then build again.
+With more conversations than `capacity`, a returning one is computed again from its start, unless its text was stored. That takes a callable with a store and an engine that uses it. So far only [the callable for `transformers`](callables/torch/README.md) has one: put `"places": 32` into its `config`, and look there for the memory that takes. A chat takes a new place at every turn and its older ones stay until places run out, so count turns, not chats. A store pays when computing a text again costs more than copying its state, as with large models and long texts. A model as small as this one gets no faster by it. The engine needs `(storing.storing BACK (shelved.shelved ground (min_write_back.min_write_back 64 32) least_recent.least_recent))` in place of its back `BACK`, which is the last part of [the selection](framework/first/conversing-log). Then build again.
 
 ### Two copies of the model
 
-Make `callable` a list of two objects, each like the one that is there now. To give each its own GPU, begin its `command` with `"env", "CUDA_VISIBLE_DEVICES=0"` and `"env", "CUDA_VISIBLE_DEVICES=1"`. Each copy gets the back that [`spreading-log`](framework/first/spreading-log) names. That can be another than in the engine of step 2, which is [`welcoming-log`](framework/first/welcoming-log). The front is the one of [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils), so a few answers differ from the default, such as the error for a prompt that is too long. We have tried two copies with a made-up model on one machine, not on two GPUs.
+Make `callable` a list of two objects, each like the one that is there now. To give each its own GPU, begin its `command` with `"env", "CUDA_VISIBLE_DEVICES=0"` and `"env", "CUDA_VISIBLE_DEVICES=1"`. Each copy gets the back that [`spreading-log`](framework/first/spreading-log) names. That can be another than in the engine of step 2. The front is the same. We have tried two copies with a made-up model on one machine, not on two GPUs.
 
 Build with `PROBLEM=spreading SELECTION=framework/first/spreading-log` in step 2, in front of `framework/first/build`. Every copy needs `capacity` sequences. A copy whose process dies is started again, and its requests only take longer. If it is lost for good, the others take over its requests, and nobody gets an error. But if that was the first copy, the server takes no new requests, finishes the ones it has and stops. [What clients see then](framework/first/README.md#more-than-one-callable). With the default engine, the server refuses two copies at the start with exit 9.
 

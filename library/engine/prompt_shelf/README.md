@@ -25,7 +25,7 @@ While a prompt arrives in pieces, all of it counts. If several questions follow 
 
 ## Selecting it
 
-Take [`welcoming-log`](../../../framework/first/welcoming-log), the default, and put this around its back, the last argument of `joint.together`:
+Take [`conversing-log`](../../../framework/first/conversing-log), the default, and put this around its back, the last argument of `joint.together`:
 
 ```
 (watching.watching BACK (prompt_shelf.prompt_shelf ground write_back.write_back most_wanted.most_wanted 16 16))
