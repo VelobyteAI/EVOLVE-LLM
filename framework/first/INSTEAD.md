@@ -50,6 +50,17 @@ If a part stands in several places, the first is taken and you are told. `least_
 
 **"Nothing found" doesn't mean that there is none.** The search has limits. A part that isn't mentioned at all has no statement that says it fits there.
 
+**"Not shown to keep clients apart"** stands beside a part that has no proof of what an engine asks of it that keeps clients apart, as [`labelled`](../../library/engine/labelled) does. The names behind it are the statements that are missing. The replies are the model's own either way, but their timing can tell a client something about the others:
+
+* **`Own_text`**: a guess is made from the question's own text, whole or not at all. Without it, the part may read what other clients sent, as `ring_corpus` does. Then a client can learn that somebody else sent the same words. A part that only shortens guesses lacks it, too, such as [`evenly_cut`](../../library/engine/evenly_cut).
+* **`Own_question`**: a guess doesn't depend on the other questions at all. If only this one is missing, as for [`earning`](../../library/engine/earning), a client can learn how much others are guessing, but not their words.
+
+A statement can also be missing only because nobody has proved it. If this matters to you, take a part without this mark, or prove the missing statement for yours.
+
+"Not known whether it keeps clients apart" means that EVOLVE didn't answer that question in time. The engine fits all the same.
+
+A part without the mark doesn't yet keep clients apart in your engine. That takes an engine that promises it. And where no such engine asks for anything, as with orders today, nothing is marked.
+
 `instead` reads what EVOLVE prints in the form that [its protocol](../../evolve/docs/protocol.md) describes, and skips what it doesn't know.
 
 ## Does a reply stand still?
@@ -64,6 +75,14 @@ framework/first/guard/play OUT/srpt_cache_order
 Look only at what is said of the new log and not of the present one. If a reply stood still, prompts were read again and again, or no guess got through any more, leave that part out. A new guesser may stay in the last case: the text of the game may not suit it. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
 
 If it finds nothing, that is a good sign and no more. The game is small.
+
+**What did my change do?** [`guard/beside`](guard/beside) sets two logs side by side. Both engines hear the same letters and the same answers, and at the first call that isn't equal it says what each one sends:
+
+```bash
+framework/first/guard/beside framework/first/conversing-log OUT/my_count
+```
+
+"Equal to the end" only means equal in this small game. After the first difference the two are no longer in the same state, so it says nothing about what comes later.
 
 **You wrote a part yourself?** Put it where one of its kind stands, and play it in one line. Here `my_count` takes the place of `fixed_count`:
 
