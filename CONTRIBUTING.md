@@ -43,6 +43,8 @@ With write access you can have a branch proved on GitHub's runners instead: push
 
 So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection.
 
+After a merge, [Graphide](.github/workflows/graphide.yml) proves the packages of `main` again on its own machines and signs the result for the shared library on evocompiler.com. Merges that follow each other quickly share one run. It holds up nothing.
+
 ### Show that a new statement can be met
 
 A proof says: if the premises hold, the promise holds. If a premise can never hold, the proof is accepted all the same, and it promises nothing. No check finds that.

@@ -2,6 +2,8 @@
 
 Each folder here is a whole engine for one kind of load, and the folder's name is the engine's name. `ls framework/first/selections` shows them. Their pages say what each is for.
 
+**Don't take [`fair`](fair) for now:** a reply that has begun can stand still for a long time, and long documents are read again and again. Its page says when, and what to take instead.
+
 ## Compare one with the default
 
 Do steps 1 and 2 of [START.md](../../../START.md) first. They build the default engine into `$WORK/image`. Then, in the same shell:

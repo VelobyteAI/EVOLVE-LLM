@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[ $# -eq 2 ] || { echo 'neighbours LOG OUT     PROBLEM=conversing DEPTH="4 8" CLOCK=300' >&2; exit 2; }
+root=$(cd "$(dirname "$0")/../.." && pwd)
+problem=${PROBLEM:-conversing}
+[ -f "$problem" ] || problem=$root/framework/first/$problem
+problem=$(realpath "$problem") log=$(realpath "$1") depths=${DEPTH:-4 8} clock=${CLOCK:-300}
+export EVOLVE_SDK_DIR=$(realpath "${RATTLE_SDK:?}") EVOLVE_HOST=$root
+mkdir -p "$2"
+out=$(realpath "$2") work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+[ -z "$(ls -A "$out")" ] || { echo "$out is not empty" >&2; exit 1; }
+source "$root/framework/tools/logs"
+
+rows='function after(s, t) { s = substr(s, length(t) + 1); sub(/^ +/, "", s); return s }
+    function passes(t,   rest, one) { if (index(t, joint) != 1) { pass[++size] = t; return }
+        rest = substr(t, length(joint) + 1); one = term(rest); passes(one); passes(term(after(rest, one))) }'
+
+row() {
+    awk -v joint='(passes.and_then ' "$terms$rows"'/^\((name|bind) / { s = $0; while (i = index(s, joint)) { t = term(substr(s, i)); if (!(t in seen)) { seen[t] = 1; print t } s = substr(s, i + length(t)) } }' "$1"
+}
+
+steps "$log" > "$work/steps"
+[ -s "$work/steps" ] || { echo "$log is no log" >&2; exit 1; }
+row "$work/steps" > "$work/row"
+if [ ! -s "$work/row" ]; then
+    for name in $(whole_names < "$work/steps"); do
+        meaning "$name" < "$root/library/engine/$name/specs/Lib.antt" > "$work/meaning" 2> /dev/null || continue
+        inside "$name" < "$work/steps" > "$work/spelled"
+        row "$work/spelled" > "$work/row"
+        [ -s "$work/row" ] || continue
+        mv "$work/spelled" "$work/steps"
+        echo "The row stands in $name, so the new logs spell out $name"
+        break
+    done
+fi
+[ "$(wc -l < "$work/row")" -eq 1 ] || { echo "$log has $(wc -l < "$work/row") rows of passes, and one is needed" >&2; exit 1; }
+
+echo '(problem (inputs (ground contract.Ground)) (params (here passes.Pass)) (require (passes.Passes here)) (yield here passes.Pass) (ensure (passes.Passes result)) (promise total))' > "$work/pass"
+ask "$clock" "$work/pass" parts 2 > "$work/parts" || { echo "EVOLVE did not say which passes there are" >&2; exit 1; }
+awk "$terms"'/^  \(place / { n = $2; own = / here[ )]/; if (own) mine = n }
+    own && /^    \(values / { s = substr($0, 13); while (t = term(s)) { print t; s = substr(s, length(t) + 1); sub(/^ +/, "", s) } }
+    own && /^    \(fit \(here / && $0 !~ "[(]from [a-z0-9_ ]* " mine "[)]" { print term(substr($0, 16)) }' "$work/parts" | awk "$terms"'!seen[kind($0)]++' > "$work/fits"
+[ -s "$work/fits" ] || { echo "EVOLVE named no pass that could be put in" >&2; exit 1; }
+while IFS= read -r fit; do
+    for depth in $depths; do
+        ask "$clock" "$work/pass" --budget 1 candidates "$depth" "(here $fit)" > "$work/said" 2> /dev/null < /dev/null || true
+        steps "$work/said" > "$work/found"
+        [ ! -s "$work/found" ] || break
+    done
+    if [ -s "$work/found" ]; then paste -sd '\t' "$work/found"; else echo "no values were found for $fit" >&2; fi
+done < "$work/fits" > "$work/passes"
+
+awk -v joint='(passes.and_then ' "$terms$rows"'
+    function label(t,   inner) { if (many[kind(t)] < 2) return kind(t)
+        inner = t; sub(/^\([^ ]+ /, "", inner); return kind(t) " " kind(inner) }
+    function chain(from, to) { return from == to ? now[from] : joint now[from] " " chain(from + 1, to) ")" }
+    function offer(words, with,   k, i, t, s, told, whole, line) {
+        whole = m > 1 ? joint chain(1, m - 1) " " now[m] ")" : now[1]
+        if (whole in seen) return
+        seen[whole] = 1; line = with; if (now[m] != pass[size]) words = words ", changes the last pass"
+        for (k = 1; k <= count; k++) { s = step[k]
+            if (index(s, state) == 1) { t = term(substr(s, length(state) + 1)); if (index(t, joint) == 1 || t in mine) continue }
+            if (index(s, row)) {
+                for (i = m - 1; i > 0 && !told; i--) line = line " " state chain(i, m - 1) "))"
+                if (!told) line = line " " state whole "))"
+                told = 1
+                for (t = ""; i = index(s, row); s = substr(s, i + length(row))) t = t substr(s, 1, i - 1) whole
+                s = t s }
+            line = line " " s }
+        print words "\t(log" line ")" }
+    BEGIN { state = "(state (passes.Passes " }
+    FILENAME == ARGV[1] { row = $0; passes(row); next }
+    FILENAME == ARGV[2] { step[++count] = $0; next }
+    { m = split($0, part, "\t"); t = part[m]; t = substr(t, 12, length(t) - 12); if (kind(t) in kept) next
+        new[++kinds] = t; for (k = 1; k < m; k++) needs[kinds] = needs[kinds] " " part[k] }
+    END { for (i = 1; i <= size; i++) { mine[pass[i]] = 1; many[kind(pass[i])]++; now[i] = pass[i] }
+        m = size; seen[joint chain(1, m - 1) " " now[m] ")"] = 1
+        for (i = 1; i <= size; i++) if (!(kind(pass[i]) in has)) { has[kind(pass[i])] = 1; all[++n] = pass[i] }
+        for (k = 1; k <= kinds; k++) if (!(kind(new[k]) in has)) { all[++n] = new[k]; with[n] = needs[k] }
+        for (i = 0; i <= size; i++) for (k = 1; k <= n; k++) { m = size + 1
+            for (j = 1; j <= m; j++) now[j] = j <= i ? pass[j] : j == i + 1 ? all[k] : pass[j - 1]
+            offer(label(all[k]) " put in " (i ? "behind " label(pass[i]) : "before " label(pass[1])), with[k]) }
+        for (i = 1; i <= size && size > 1; i++) { m = size - 1; for (j = 1; j <= m; j++) now[j] = pass[j + (j >= i)]; offer(label(pass[i]) " left out", "") }
+        for (i = 1; i < size; i++) { m = size; for (j = 1; j <= m; j++) now[j] = pass[j == i ? i + 1 : j == i + 1 ? i : j]
+            offer(label(pass[i]) " and " label(pass[i + 1]) " changed places", "") } }' "$work/row" "$work/steps" "$work/passes" > "$work/new"
+
+{ printf '(ask standing'; cut -f2 "$work/new" | sed 's/^/ /' | tr -d '\n'; echo ')'; } > "$work/question"
+timeout -k 5 "$clock" "$root/evolve/evolve" session -p "$problem" < "$work/question" > "$work/said" || { echo "EVOLVE did not say which logs stand" >&2; exit 1; }
+tr -s '\n ' ' ' < "$work/said" | awk "$terms"'{ while (i = index($0, "(log ")) { t = term(substr($0, i)); print t; $0 = substr($0, i + length(t)) } }' > "$work/standing"
+awk -F'\t' 'FILENAME == ARGV[1] { stands[$0] = 1; next } { print (($2 in stands) ? "yes" : "no") "\t" $0 }' "$work/standing" "$work/new" > "$work/list"
+number=0
+while IFS=$'\t' read -r stands words new; do
+    [ "$stands" = yes ] || { echo "$words: does not stand"; continue; }
+    number=$((number + 1))
+    name=$(printf '%03d-%s' "$number" "$(tr -d , <<< "$words" | tr ' ' -)")
+    echo "$new" > "$work/one"
+    { echo '(log'; steps "$work/one" | sed 's/^/  /' | sed '$s/$/)/'; } > "$out/$name"
+    echo "$words: $out/$name"
+done < "$work/list"
+[ "$number" -gt 0 ] || { echo "none of the $(wc -l < "$work/new") rows stands" >&2; exit 1; }
