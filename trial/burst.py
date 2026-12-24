@@ -17,7 +17,8 @@ words = "the weather in Paris is fine today and we went to see the old bridge ov
 
 
 def spent():
-    return [int(x) for x in Path(f"/proc/{server.pid}/schedstat").read_text().split()[:2]]
+    kids = Path(f"/proc/{server.pid}/task/{server.pid}/children").read_text().split()
+    return [int(x) for x in Path(f"/proc/{(kids or [server.pid])[0]}/schedstat").read_text().split()[:2]]
 
 
 def http(text, most, stream=True):
