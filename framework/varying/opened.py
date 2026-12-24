@@ -279,6 +279,7 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             "log": write(("log", *self.opened.steps)) + "\n",
             "numbers.json": json.dumps({"numbers": [number.name for number in self.numbers],
                                         "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers}}, indent=1) + "\n",
+            "today.json": json.dumps({number.name: int(number.today) for number in self.numbers}, indent=1) + "\n",
             "admits/src/opened.rt": self.numbers_source(),
             "admits/specs/Opened.antt": self.numbers_statement(),
             "same/src/lib.rt": '#![targets("x86_64-linux")]\n',
