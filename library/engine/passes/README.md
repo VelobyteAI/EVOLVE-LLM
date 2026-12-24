@@ -59,17 +59,17 @@ A `README.md` in the package sends it to a person. So let the names in the state
 A row is a term. This one lets short questions go first, seats them where the text was used longest ago, reads prompts in pieces, and has both floors beneath it:
 
 ```
-(passes.under (passes.both owners_stay.owners_stay (oldest_goes.oldest_goes 256)) (passes.and_then every_ask.every_ask (passes.and_then (ordered_by.ordered_by shortest_prefill.shortest_prefill) (passes.and_then (seated_by.seated_by least_recent.least_recent) (passes.and_then (piece_at_most.piece_at_most 256) (shared_out.shared_out 512 112))))))
+(passes.under (passes.both owners_stay.owners_stay (oldest_goes.oldest_goes 256)) (passes.and_then (passes.and_then every_ask.every_ask (passes.and_then (ordered_by.ordered_by shortest_prefill.shortest_prefill) (passes.and_then (seated_by.seated_by least_recent.least_recent) (piece_at_most.piece_at_most 256)))) (shared_out.shared_out 512 112)))
 ```
 
 It has seven parts besides the joints: two floors and five passes. `every_ask` comes first, because it writes the lines, and `shared_out` last, because it makes them fit. A pass in between sees what those before it have wished, and a later one may overrule an earlier one.
+
+**Write it in this form:** the passes as a chain, and `shared_out` outside, as the second part of the last `and_then`. What is proved about the size of a message, in [`floors_bind`](../floors_bind/specs/Fitting.antt) and [`floors_case`](../floors_case), speaks only of rows that end like this. A row with `shared_out` inside the chain makes the same calls, but those bounds can't be used for it as they stand.
 
 **The two floors are all that the library has.** Keep both.
 
 * [`owners_stay`](../owners_stay/specs) keeps a sequence for the question that owns it. It makes the owner go only if a single token of it is unread. One that has more to read, after a failure for example, keeps its sequence and can still be left waiting by the row.
 * [`oldest_goes`](../oldest_goes/specs) `piece` makes the oldest question go in every call in which its sequence isn't busy, with up to `piece` tokens.
-
-**Count the parts of a long row.** EVOLVE has refused a chain of ten passes over these two floors as too large or too deep. Where exactly the limit lies isn't known.
 
 **Let the search write the log, not your hand.** A log also has to name steps in between, or EVOLVE refuses it as unproved. Put this into a file, here `$WORK/row`:
 
@@ -96,6 +96,38 @@ The second prints a whole `(log …)`. If it finds none for a long row, try a la
 DEPTH=8 PROBLEM=$WORK/row SELECTION=$WORK/row-log framework/tools/instead shortest_prefill OUT
 ```
 
+**Let the search fill one place.** Put a name of your own where a part would stand, here `order`:
+
+```bash
+framework/first/build ask -p "$WORK/row" candidates 8 '(row (passes.under (passes.both owners_stay.owners_stay (oldest_goes.oldest_goes 256)) (passes.and_then (passes.and_then every_ask.every_ask (passes.and_then (ordered_by.ordered_by order) (passes.and_then (seated_by.seated_by least_recent.least_recent) (piece_at_most.piece_at_most 256)))) (shared_out.shared_out 512 112))))'
+```
+
+You get whole logs with different orders in that place, but not every order there is. An order that takes another one, such as [`begun_first`](../begun_first), comes in many forms and fills much of the list. `(stopped budget)` at its head says that there are more: `framework/first/build --budget 512 ask …` allows more answers.
+
+Leave only one place open at a time: with two, the many choices for the second use up the answers before the first one changes. If you leave the whole row open, you mostly get single passes, since nothing that `Passes` says makes a long row better than a short one.
+
+The problem has to `ensure` what you're looking for, as the one above does. If it only `require`s it, the answer is empty and doesn't say why.
+
+**If `candidates` comes back empty,** ask what the row lacks. Most often it's a number that nobody has listed yet:
+
+```bash
+framework/first/build ask -p "$WORK/row" lacking '(passes.Passes TERM)'
+```
+
+For a row with `oldest_goes 128`, `piece_at_most 128` and `shared_out 256 112` it said, before the library knew these numbers:
+
+```
+(lacking
+  (gap (oldest_goes.Piece 128)
+    (holds (oldest_goes.Piece 256)))
+  (gap (piece_at_most.Most 128)
+    (holds (piece_at_most.Most 256)))
+  (gap (shared_out.Tokens 256)
+    (holds (shared_out.Tokens 512) (shared_out.Tokens 112))))
+```
+
+So the parts fit, and only the numbers are unknown. Take one that stands under `holds`, or bring yours along with a `know` line, as [`pass_values`](../pass_values/package.evolve) does. A `gap` with nothing under it isn't about a number: look for another part there.
+
 This shows that the parts fit together, not that the row is a good one.
 
 **On GitHub** there's no command that takes a term and builds the row. What there is needs the finished log: with [`case/problem` and `case/log`](../../../CONTRIBUTING.md#show-what-a-new-part-is-for) in your package, the engine is built before the merge. To get the log you need EVOLVE on some machine.
@@ -108,6 +140,18 @@ This shows that the parts fit together, not that the row is a good one.
 (running_ahead.ahead_by ground (by_passes.by_passes (enough_ahead.enough_ahead 90) ROW 4294967295))
 ```
 
+The engine's log then begins with the steps of the row's log, each `(state …)` as it stands. After them come the engine's own, as in [`conversing-log`](../../../framework/first/conversing-log), with this term in place of `(live_back.live_back ground)`:
+
+```
+(log
+  (state (passes.Passes …))
+  (state (serving.Told dialect (narrowed.narrowed ground)))
+  (state (contract.Narrowed ground (narrowed.narrowed ground)))
+  (bind engine …))
+```
+
+[`guard/play`](../../../framework/first/guard/play) plays such a log and says whether a reply stands still.
+
 The engine has the last word, for any row: the first question of a call goes even if the row leaves it out.
 
 ## What it doesn't say
@@ -116,3 +160,4 @@ The engine has the last word, for any row: the first question of a call goes eve
 * That an engine carries the plan out. The floors speak of the plan.
 * Which stored text a question starts from, and whether it may go ahead. A row can't choose either.
 * When a call starts. A row is asked once a call is to be made.
+* What becomes of a reply whose entry fails. The engine decides whether it's asked again, and [`running_ahead` says when](../running_ahead#when-something-goes-wrong).

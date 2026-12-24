@@ -67,7 +67,9 @@ A question that goes ahead always goes. `feed` can't hold it back or cut it.
 
 **The oldest gets ahead with every piece.** Only a piece that goes further than the one before is sent. If the rules ask for less, for example because the sequence was lost, the oldest goes whole. That way no rule can keep a question waiting for ever, as is proved.
 
-**After a failure a prompt goes whole.** If a question fails, it is asked once more, and that time in one piece. The running replies wait for that call. If a piece fails, the engine notices only at the end of the prompt, because nobody waits for a piece's answer. The pieces behind it still go out and fail too.
+**After a failure a prompt goes whole.** If a question fails that came into the call anew, it is asked once more, and that time in one piece. That holds for every reply that guesses, since it comes in anew after each check. The running replies wait for that call. If a piece fails, the engine notices only at the end of the prompt, because nobody waits for a piece's answer. The pieces behind it still go out and fail too.
+
+**A reply that goes ahead without a guess is given up when its entry fails,** as [the interface](../../../framework/vendor/CALLABLE.md) says of a failed entry. It isn't asked again.
 
 ## Starting from a running reply
 
@@ -84,9 +86,12 @@ The number `reach` says how many tokens a new question may take over from a sequ
 
 `running_ahead` is one case of `ahead_by ground thinker`. The back keeps the calls, lands what comes and tells the clients. The thinker is asked before each call who goes, where, with which guess and how far a prompt is read. `by_parts` is the thinker made of the seven parts above, and `running_ahead` is `ahead_by` with it.
 
-`ahead_by_does` holds for ANY `Thinker`: every client gets its reply to the end, whatever the thinker wants. So a new way to choose needs no proof about calls, only a program that does what its meaning says. What the back takes from a thinker and what it doesn't:
+`ahead_by_does` holds for ANY `Thinker`: every client gets its reply to the end, whatever the thinker wants. It doesn't say that the reply comes without long waits. A thinker can still hold a reply back for many calls, so play a new one in [the guard](../guard_play) as well. So a new way to choose needs no proof about calls, only a program that does what its meaning says. What the back takes from a thinker and what it doesn't:
 
 * The first question always goes, and the order of the others stays the back's own.
+* After the first question of a call, each one is TOLD its own sequence if that one is free. Otherwise it's told a free one that belongs to nobody: the one the thinker names, or else the first. If there's none, it waits for the next call. That's what `told_only_its_own_or_nobodys` says. It speaks of what a question is told and not of where it ends up. The back takes the sequence it's told if that's still free, and otherwise the first free one, whoever owns it. So the same step also sets aside what the first question is going to take. `only_one_gives_way` computes a case of that, and there's no theorem for every case yet.
+* The first question is the one exception, and only if no call is out and every free sequence belongs to somebody (`first_takes_only_when_all_owned`). Then it takes one, because everybody gets an answer. While a call is out, it waits for that one instead. A thinker that never lets more questions begin than there are sequences doesn't get into this.
+* A question that a failure hit waits until its own sequence is free again, unless it's the first: that one goes into a free one of nobody's if there is one. A prompt that's being read in pieces may go on while its last piece is out. The thinker's advice doesn't say which of its sequences are at rest, so a free one is set aside for the prompt in case it can't stay in its own. If there's none to set aside, it waits a call.
 * A reply that goes ahead stays in its sequence, and so does a prompt whose reading has begun. A thinker's wish for another one isn't heard.
 * A reply that would go ahead sits this call out if the thinker has a guess for it.
 * Guesses are cut to the vocabulary, to the number the thinker allows and to what's left of the reply.
