@@ -8,8 +8,9 @@ KINDS = [x for i, x in enumerate(ROW) if i != 9] + ["(draws_all.draws_all 16)", 
 FLOOR = "(passes.both owners_stay.owners_stay (oldest_goes.oldest_goes 256))"
 GUESS = ["(state (drafting.Guesses (self_suffix.self_suffix 4 8 2 4096)))"]
 def chain(row): return row[0] if len(row) == 1 else f"(passes.and_then {row[0]} {chain(row[1:])})"
-def whole(row): return f"(passes.under {FLOOR} {chain(row)})"
-def states(row): return GUESS + [f"(state (passes.Passes {chain(row[i:])}))" for i in range(len(row) - 1, -1, -1)] + [f"(state (passes.Passes {whole(row)}))"]
+def last(row): return f"(passes.and_then {chain(row[:-1])} {row[-1]})"
+def whole(row): return f"(passes.under {FLOOR} {last(row)})"
+def states(row): return GUESS + [f"(state (passes.Passes {chain(row[i:-1])}))" for i in range(len(row) - 2, -1, -1)] + [f"(state (passes.Passes {last(row)}))"] + [f"(state (passes.Passes {whole(row)}))"]
 def log(row): return "(log " + " ".join([*states(row), f"(bind row {whole(row)})"]) + ")"
 def engine(row):
     think = f"(by_passes.by_passes (enough_ahead.enough_ahead 90) {whole(row)} 4294967295)"
