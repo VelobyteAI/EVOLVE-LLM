@@ -1,5 +1,7 @@
 from .forms import arguments, part_of, read_forms, swap, write
 
+NOT_KNOWN = ["not known"]
+
 
 class Judge:
     def __init__(self, evolve, library):
@@ -14,6 +16,9 @@ class Judge:
         labels = self.evolve.keep("labels", write(self.problem_with(problem, open_places)))
         taken = self.evolve.accepted(labels, [("bind", f"line_{number}", by_sort[sort])
                                              for number, (sort, _) in enumerate(open_places)])
+        for (sort, at), yes in zip(open_places, taken):
+            if sort == self.asks_about(at) and not yes:
+                raise SystemExit(f"EVOLVE does not take {write(by_sort[sort])} where {write(sort)} is asked for")
         lines = {sort: [at for (other, at), yes in zip(open_places, taken) if yes and other == sort] for sort in by_sort}
         questions = [(term, at, atom) for sort, term in wanted for at in lines[sort] for atom in self.asked[at][1:]]
         shown = self.evolve.accepted(labels, [("state", swap(read_forms(atom)[0], "@", term)) for term, _, atom in questions])
@@ -23,9 +28,12 @@ class Judge:
                 missing[term, at].append(read_forms(atom)[0][0])
         return {whole: self.lacks(whole, sort, lines, missing) for whole, sort in terms}
 
+    def asks_about(self, at):
+        return read_forms(self.asked[at][0])[0]
+
     def problem_with(self, problem, open_places):
         forms = {form[0]: form for form in read_forms(problem.read_text())[0][1:]}
-        params = [(f"line_{number}", read_forms(self.asked[at][0])[0]) for number, (_, at) in enumerate(open_places)]
+        params = [(f"line_{number}", self.asks_about(at)) for number, (_, at) in enumerate(open_places)]
         kept = [forms[name] for name in ("inputs", "assume") if name in forms]
         return ("problem", kept[0], ("params", *params), *kept[1:], ("yield", "0", "Nat"), ("promise", "total"))
 
@@ -39,10 +47,15 @@ class Judge:
                 yield from self.parts_in(part, inner)
 
     def lacks(self, term, sort, lines, missing):
-        if lines[sort]:
+        if lines.get(sort):
             return min((missing[term, at] for at in lines[sort]), key=len)
-        signature = self.library.takes(term) if arguments(term) else None
-        inner = [self.lacks(part, other, lines, missing)
-                 for part, other in zip(arguments(term), signature.sorts if signature else ())
-                 if other != "Nat" and part_of(part)]
-        return list(dict.fromkeys(name for names in inner for name in names))
+        return NOT_KNOWN if self.hides_a_judged_part(term, lines) else []
+
+    def hides_a_judged_part(self, term, lines):
+        if not part_of(term) or not arguments(term):
+            return False
+        signature = self.library.takes(term)
+        if not signature:
+            return True
+        return any(sort != "Nat" and (lines.get(sort) or self.hides_a_judged_part(part, lines))
+                   for part, sort in zip(arguments(term), signature.sorts))

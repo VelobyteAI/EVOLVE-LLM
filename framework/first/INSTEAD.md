@@ -86,7 +86,7 @@ It takes under a minute and prints JSON. Under `parameters` stand each place of 
 | `when` | The name counts only if one of these choices is taken at that place, and if that place counts itself. Leave it out otherwise. |
 | `round` | These choices go around the part that stands there, which stays inside with its numbers. The others take its place. |
 | `terms` | How each choice is written in a log. A name in braces is another entry of this list, and `{here}` is the part that stays inside. |
-| `unshown` | The statements that a choice lacks to keep clients apart, as `instead` prints them. A choice that isn't named there lacks nothing that is asked. |
+| `unshown` | The statements that a choice lacks to keep clients apart, as `instead` prints them. `not known` stands there if EVOLVE didn't answer, and for a choice that brings a part of that kind inside it, such as `guessed_by` with its guesser. Take it as lacking. A choice that isn't named there lacks nothing that is asked. |
 
 Under `ties` stand numbers that are proved only together, with the rows that are. Under `template` stands the log itself, step by step, with names in braces: leave out the steps whose `when` doesn't hold, and put the values in from the outside to the inside.
 
