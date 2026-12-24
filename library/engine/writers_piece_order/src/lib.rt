@@ -1,0 +1,142 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use scoring::{Asked, Score, fresh};
+
+#[total]
+fn cap_m(n: usize) -> u64
+    ensures { result ≡ specs.cap_m n }
+    ensures small { result ≤ 1048576 }
+{
+    if n < 1048576 { n as u64 } else { 1048576 }
+}
+
+#[total]
+fn cap_wt(n: usize) -> u64
+    ensures { result ≡ specs.cap_wt n }
+    ensures small { result ≤ 4095 }
+{
+    if n < 4095 { n as u64 } else { 4095 }
+}
+
+#[total]
+fn scan_queue(seen: &[Asked]) -> (bool, u64)
+    ensures { result ≡ specs.scan_queue false 0 seen.now }
+{
+    let mut has = false;
+    let mut max_w: u64 = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        if rest[0].given == 0 {
+            has = true;
+            let w = cap_wt(rest[0].waited);
+            if max_w < w {
+                max_w = w;
+            }
+        }
+        rest = &rest[1..];
+    }
+    (has, max_w)
+}
+
+#[total]
+fn rate_mode(pm: u64, sl: u64, fw: u64, aw: u64, drain: bool, seen: &Asked) -> u64
+    requires { (16 ≤ pm) × (pm ≤ 4096) × (4 ≤ sl) × (sl ≤ 1024) × (fw ≤ 64) × (aw ≤ 1024) }
+    ensures { result ≡ specs.rate_mode pm sl fw aw drain seen.now }
+{
+    let fr = fresh(seen);
+    if seen.given > 0 {
+        return if fr <= 1 { 0 } else { 1 };
+    }
+    let f = cap_m(fr);
+    let c = cap_m(seen.cached);
+    let w = cap_wt(seen.waited);
+    if sl * 2 <= w {
+        return 2 + f;
+    }
+    if pm <= c {
+        return 1048579 + f;
+    }
+    if drain {
+        let denom = 16 + (w * w) / 4;
+        let hrrn = (f * 16) / denom;
+        2097156 + hrrn
+    } else {
+        let lpm_inv = 1048576 - c;
+        let fr_term = (f * fw) / 16;
+        let raw = lpm_inv + fr_term;
+        let age = w * aw;
+        let aged = if age < raw { raw - age } else { 0 };
+        2097156 + aged
+    }
+}
+
+#[total]
+fn score_all(pm: u64, sl: u64, fw: u64, aw: u64, drain: bool, seen: &[Asked]) -> Vec<u64>
+    requires { (16 ≤ pm) × (pm ≤ 4096) × (4 ≤ sl) × (sl ≤ 1024) × (fw ≤ 64) × (aw ≤ 1024) }
+    ensures { result ≡ specs.rates (specs.rate_mode pm sl fw aw drain) seen.now }
+{
+    let mut out = Vec::new();
+    let mut rest = seen;
+    while !rest.is_empty() {
+        out.push(rate_mode(pm, sl, fw, aw, drain, &rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct WritersPieceOrder {
+    piece_min: u64,
+    sla: u64,
+    burst: u64,
+    fresh_w: u64,
+    age_w: u64,
+    streak: u64,
+    ghost small: {
+        specs.PieceMin piece_min
+            × specs.SlaSteps sla
+            × specs.BurstCap burst
+            × specs.FreshWeight fresh_w
+            × specs.AgeWeight age_w
+            × (streak ≤ 4096)
+    },
+}
+
+impl<level l> Score<l, Asked> for WritersPieceOrder
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at_streak it.piece_min it.sla it.burst it.fresh_w it.age_w it.streak };
+
+    #[total]
+    fn score(&mut self, seen: &[Asked]) -> Vec<u64> {
+        let (has_q, max_w) = scan_queue(seen);
+        let next_streak = if has_q {
+            if self.streak < 4096 { self.streak + 1 } else { 4096 }
+        } else {
+            0
+        };
+        let drain = self.sla <= max_w || self.burst <= next_streak;
+        self.streak = next_streak;
+        score_all(self.piece_min, self.sla, self.fresh_w, self.age_w, drain, seen)
+    }
+}
+
+#[total]
+pub fn writers_piece_order_open<level l>(pm: u64, sl: u64, bc: u64, fw: u64, aw: u64) -> impl Score<l, Asked> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.PieceMin pm × specs.SlaSteps sl × specs.BurstCap bc × specs.FreshWeight fw × specs.AgeWeight aw }
+    ensures { result-Score.meaning result ≡ specs.writers_piece_order pm sl bc fw aw }
+{
+    WritersPieceOrder {
+        piece_min: pm,
+        sla: sl,
+        burst: bc,
+        fresh_w: fw,
+        age_w: aw,
+        streak: 0,
+    }
+}
