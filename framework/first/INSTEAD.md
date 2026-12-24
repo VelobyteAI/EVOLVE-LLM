@@ -130,7 +130,7 @@ framework/first/guard/build_open WORKER
 echo '{"second_chance.gain": 200}' | STANDING=WORKER framework/tools/candidate - OUT
 ```
 
-`build_open` puts the guard's program for all these numbers beside the worker. `candidate` then gives that worker if the engine asked for is the one of `handed` with other numbers, and plays the guard with them. `name` stands for the worker alone, and `numbers` holds what to hand over to it. For another order or another worth, build both with a copy of `handed-log` that names it as `SELECTION`, into a folder of its own. A folder can be used until EVOLVE or one of the packages it rests on changes; `candidate` says so. Every other engine is answered as before.
+`build_open` puts the guard's program for all these numbers beside the worker. `candidate` then gives that worker if the engine asked for is the one of `handed` with other numbers, and plays the guard with them. `name` stands for the worker alone, and `numbers` holds what to hand over to it. For another order or another worth, build both with a copy of `handed-log` that names it as `SELECTION`, into a folder of its own. `STANDING` may also be the folder that holds several such folders: `candidate` takes the one that has the engine asked for. A worker can be used until something it was made from changes: EVOLVE, a package it rests on, or our own files for it. Then it is passed over, and `candidate` says so. Every other engine is answered as before.
 
 ## What the answer means
 
