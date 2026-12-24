@@ -1,8 +1,9 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use drafting::Guesser;
+use drafting::{Guesser, SharedQuestion};
 use guessed::Question;
+use texts::Text;
 
 #[total]
 fn clip(n: usize) -> usize
@@ -21,10 +22,10 @@ fn clip_long(n: usize) -> usize
 }
 
 #[total]
-fn pays(gain: usize, trial: usize, q: &Question, guess: &[u32]) -> bool
-    ensures { result ≡ specs.pays gain trial q.now guess.now }
+fn pays(gain: usize, trial: usize, tried: usize, right: usize, guess: &[u32]) -> bool
+    ensures { result ≡ (specs.ltb tried trial || specs.ltb (specs.clip gain * specs.clip_long tried) (100 * specs.clip (length guess.now) * specs.clip_long right)) }
 {
-    q.tried < trial || clip(gain) * clip_long(q.tried) < 100 * clip(guess.len()) * clip_long(q.right)
+    tried < trial || clip(gain) * clip_long(tried) < 100 * clip(guess.len()) * clip_long(right)
 }
 
 #[total]
@@ -45,11 +46,35 @@ fn sifted(gain: usize, trial: usize, all: bool, waiting: &[Question], guesses: &
     let mut left = guesses;
     while !rest.is_empty() {
         if left.is_empty() { return out; }
-        out.push(if all || pays(gain, trial, &rest[0], &left[0]) { copied(&left[0]) } else { Vec::new() });
+        out.push(if all || pays(gain, trial, rest[0].tried, rest[0].right, &left[0]) { copied(&left[0]) } else { Vec::new() });
         rest = &rest[1..];
         left = &left[1..];
     }
     out
+}
+
+#[total]
+fn sifted_shared(gain: usize, trial: usize, all: bool, waiting: &[SharedQuestion], guesses: &[Vec<u32>]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.sifted gain trial all waiting.now guesses.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    let mut left = guesses;
+    while !rest.is_empty() {
+        if left.is_empty() { return out; }
+        out.push(if all || pays(gain, trial, rest[0].tried(), rest[0].right(), &left[0]) { copied(&left[0]) } else { Vec::new() });
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[total]
+fn next_quiet(often: usize, tries: usize, quiet: usize) -> usize
+    requires { (often ≤ 65535) × (tries ≤ 65535) }
+    ensures { result ≡ specs.cond (specs.leb (often + (tries - 1)) quiet) 0 (quiet + 1) }
+{
+    if often + tries.saturating_sub(1) <= quiet { 0 } else { quiet + 1 }
 }
 
 #[derive(Drop)]
@@ -73,8 +98,16 @@ where
     fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
         let guesses = self.guesser.guess(slots, waiting, most);
         let all = self.often <= self.quiet;
-        self.quiet = if self.often + self.tries.saturating_sub(1) <= self.quiet { 0 } else { self.quiet + 1 };
+        self.quiet = next_quiet(self.often, self.tries, self.quiet);
         sifted(self.gain, self.trial, all, waiting, &guesses)
+    }
+
+    #[total]
+    fn guess_shared(&mut self, slots: &[Text], waiting: &[SharedQuestion], most: &[usize]) -> Vec<Vec<u32>> {
+        let guesses = self.guesser.guess_shared(slots, waiting, most);
+        let all = self.often <= self.quiet;
+        self.quiet = next_quiet(self.often, self.tries, self.quiet);
+        sifted_shared(self.gain, self.trial, all, waiting, &guesses)
     }
 }
 
