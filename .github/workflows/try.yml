@@ -63,69 +63,25 @@ jobs:
           mkdir -p "$RUN_RESULTS_DIR"
           if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs"; fi
           framework/tools/lint
-          problems=()
-          for place in framework/first/admits/*/; do
-            problem=$(basename "$place")
-            for file in "$problem" "$problem-log"; do
-              if ! [ -f "framework/first/$file" ]; then
-                echo "::error::$place has no framework/first/$file: every problem there needs its statement and an engine, NAME and NAME-log"
-                exit 1
-              fi
-            done
-            problems+=("$problem")
-          done
-          mapfile -t names < <(git diff --name-only "origin/$HOME_BRANCH...HEAD" -- library/engine ':(exclude)library/engine/*/*.md' | cut -d/ -f3 | sort -u)
-          chosen=()
-          for name in "${names[@]}"; do if [ -f "library/engine/$name/package.evolve" ]; then chosen+=("$name"); fi; done
-          resting=()
-          if [ -n "$EDITED" ]; then
-            mapfile -t resting < <(for file in library/engine/*/package.evolve; do
-              tr '\n' ' ' < "$file" | sed -nE 's/^[^(]*\(package ([a-z0-9_]+) +\(use([^)]*)\).*/\1\2\n/p'
-            done | awk -v edited="$EDITED" -v chosen="${chosen[*]}" '
-              { for (i = 2; i <= NF; ++i) above[$i] = above[$i] " " $1 }
-              END {
-                n = split(edited, queue, " ")
-                m = split(chosen, known, " ")
-                for (i = 1; i <= m; ++i) named[known[i]] = 1
-                for (i = 1; i <= n; ++i) seen[queue[i]] = 1
-                for (i = 1; i <= n; ++i) {
-                  m = split(above[queue[i]], more, " ")
-                  for (k = 1; k <= m; ++k) if (!seen[more[k]]++) queue[++n] = more[k]
-                  if (!(queue[i] in named) && i > split(edited, first, " ")) print queue[i]
-                }
-              }')
-            echo "${#resting[@]} packages rest on $EDITED: ${resting[*]}"
-          fi
-          if ((${#chosen[@]} + ${#resting[@]})); then
-            framework/first/build admit "${chosen[@]}" "${resting[@]}"
-            proved=$(printf ', %s' "${chosen[@]}")
-            proved="proved: ${proved:2}"
-            if [ -n "$EDITED" ]; then proved="proved on $HOME_BRANCH $COMMIT: ${proved:8}, and the ${#resting[@]} packages that rest on $EDITED"; fi
-          elif ! git diff --quiet "origin/$HOME_BRANCH...HEAD" -- library evolve evolve.host ':(exclude)library/engine/*/*.md'; then
-            evolve/evolve check
-            proved='proved: the whole library'
-          else
-            proved="no package changed against $HOME_BRANCH, so none was proved"
-          fi
-          if [[ "$GITHUB_REF_NAME" == try/parts/* ]]; then
-            for problem in "${problems[@]}"; do framework/tools/places "$problem"; done
-          fi
-          git diff --name-only --no-renames "origin/$HOME_BRANCH...HEAD" > "$RUNNER_TEMP/files"
-          printf '%s\n' "${names[@]}" "${resting[@]}" | sed '/^$/d' > "$RUNNER_TEMP/packages"
-          framework/tools/touched-answers
-          built=() left=()
-          mkdir -p "$RUNNER_TEMP/workers"
-          for problem in "${problems[@]}"; do
-            framework/first/build realize -p "$PWD/framework/first/$problem" -l "$PWD/framework/first/$problem-log" selected_engine "$RUNNER_TEMP/engine-$problem"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$problem" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$problem"); continue; fi
-            PROBLEM=$problem RUN_RESULTS_DIR="$RUNNER_TEMP/workers/$problem" framework/first/prove "$RUNNER_TEMP/engine-$problem"
-            built+=("$problem ($why)")
-          done
-          workers='no worker was built'
-          if ((${#built[@]})); then workers=$(printf ', %s' "${built[@]}"); workers="workers built: ${workers:2}"; fi
-          if ((${#left[@]})); then workers+="; left out, since their engines rest on nothing that changed: ${left[*]}"; fi
-          echo "$proved; $workers" | tee "$RUNNER_TEMP/workers/which" | tee -a "$GITHUB_STEP_SUMMARY"
+          say() { echo "WORDS $*"; }
+          export EVOLVE_HOST="$PWD"; G="$PWD/framework/first"; B="$RUNNER_TEMP/try"; mkdir -p "$B"
+          since() { awk "BEGIN { printf \"%.1f\", $EPOCHREALTIME - $1 }"; }
+          git show "origin/$HOME_BRANCH:framework/first/prove" > framework/first/prove-before; chmod +x framework/first/prove-before
+          made() { local p=${3:-conversing} at; [ -d "$B/e-$p" ] || framework/first/build realize -p "$G/$p" -l "$G/$p-log" selected_engine "$B/e-$p" > /dev/null; at=$EPOCHREALTIME; rm -rf "$B/w"
+            if PROBLEM=$p RUN_RESULTS_DIR="$B/w" framework/first/$2 "$B/e-$p" > "$B/said" 2>&1; then say "$1: $(since "$at") s, worker $(sha256sum < "$B/w/offline.verdict" | cut -c1-16), axioms $(sha256sum < "$B/w/offline.verdict.axioms" | cut -c1-8), $(grep -E '^(kept|proved) ' "$B/said" | tr '\n' ' ')"; else say "$1 FAILS $(tail -n 5 "$B/said" | cut -c1-500 | tr '\n' ' ')"; fi; }
+          edited() { cp "$2" "$B/was"; printf '\n' >> "$2"; made "one byte in $1" prove; cp "$B/was" "$2"; made "that byte back" prove; }
+          made "script before" prove-before; made "new, nothing kept" prove; made "new, kept" prove
+          edited library library/engine/ranked_ranges/package.evolve
+          edited EVOLVE evolve/README.md
+          edited "the host's crates" framework/menu/src/lib.rt
+          cp -a "$RATTLE_SDK" "$B/sdk"; printf '\n' >> "$B/sdk/release.json"; cp evolve/framework/toolchain/rattle.sh "$B/pin"; plain=$RATTLE_SDK
+          sed -i "s/^toolchain_release_sha=.*/toolchain_release_sha=\"$(sha256sum < "$B/sdk/release.json" | cut -d' ' -f1)\"/" evolve/framework/toolchain/rattle.sh
+          export RATTLE_SDK="$B/sdk" EVOLVE_SDK_DIR="$B/sdk"; made "one byte in the toolchain's list, and its pin" prove
+          export RATTLE_SDK="$plain" EVOLVE_SDK_DIR="$plain"; cp "$B/pin" evolve/framework/toolchain/rattle.sh; made "toolchain back" prove
+          sed -i 's/^const SPINS: u32 = 64;/const SPINS: u32 = 63;/' framework/connect/src/lib.rt; git diff --stat -- framework/connect | tail -n 1
+          made "connect does something else, same statement, crates kept from before are there" prove; made "the same, script before, from nothing" prove-before; mv "$EVOLVE_HOME/host" "$B/aside"; made "the same, new script, from nothing" prove
+          git checkout -q -- framework/connect; rm -rf "$EVOLVE_HOME/host"; mv "$B/aside" "$EVOLVE_HOME/host"; made "connect back" prove
+          made "welcoming, script before" prove-before welcoming; made "welcoming, new" prove welcoming
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: workers
