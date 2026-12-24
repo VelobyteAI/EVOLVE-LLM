@@ -1,0 +1,347 @@
+from Rattle.roofline_chunk_picker.specs.Spec use TokenBudget, ChunkSize, BlockSize, DecodeReserve, HitPct, CtxCut, ShortCut, DupShare, Chunk_acc, hit_ok, align_idle_go, align_idle_from, lru_score, scan_lru_go, scan_lru, pick_lru_seat, Option_seat, eff_budget, eff_chunk_size, align_chunk, can_full, chunk_len, run_chunked, step_chunked, roofline_chunk_picker
+from Rattle.pieced.specs.Choosing use Cut_from, Matched, Piece_ok, Valid_piece_picker, not_replacing_legs
+from Rattle.pieced.specs.Picking use Picks, at as picker_at, chosen_by
+from Rattle.coalesce_skip.specs.Hands use Held, Track, Air, Kept, Question, Leg, Skip_acc, common, best_of, lesser, no_used, flight_shares, air_of, queue_flight
+from Rattle.coalesce_skip.specs.Sounds use All_fit, Air_slots, All_fit_flight
+from Rattle.coalesced.specs.Choosing use Used_free, Distinct_legs, head_slot, best_is_good, lesser_left, lesser_right, no_used_len, no_used_at, shared_front, used_set_free, free_count, free_count_set
+from Rattle.coalesced.specs.Place use text_in, widest, Fits, Offer, most_words
+from Rattle.site.specs.Layout use Entry, words_of, answers_wanted
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Private use In
+from Rattle.packing.types use Limits
+from Rattle.serving.types use Room
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, take, drop, set, get_or, length-set, length-drop, length-append
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+pub align_idle_len : (idle : List ℕ) (i n : ℕ) → length (align_idle_from idle i n) ≡ n - i
+align_idle_len idle i n = go (n - i) i
+  where
+    go : (k j : ℕ) → length (align_idle_go idle k j) ≡ k
+    go zero _ = refl
+    go (suc k) j = ap suc (go k (suc j))
+
+pub length_take_le : (n : ℕ) (xs : Bytes) → n ≤ length xs → length (take n xs) ≡ n
+length_take_le zero _ _ = refl
+length_take_le (suc n) [] wrong = absurd (omega only wrong)
+length_take_le (suc n) (_ ∷ xs) le = ap suc (length_take_le n xs (omega only le))
+
+pub take_take_le : (a b : ℕ) (xs : Bytes) → a ≤ b → take a (take b xs) ≡ take a xs
+take_take_le zero _ _ _ = refl
+take_take_le (suc a) zero _ wrong = absurd (omega only wrong)
+take_take_le (suc a) (suc b) [] _ = refl
+take_take_le (suc a) (suc b) (x ∷ xs) le = ap (x ∷◌) (take_take_le a b xs (omega only le))
+
+pub scan_lru_sound : (slots : List Bytes) (used : List Bool) (idle : List ℕ) (i n bs bsc : ℕ) (f : Bool) →
+    i ≤ n → n ≤ length slots → (f ≡ true → (bs < length slots) × (get_or used bs true ≡ false)) →
+    Option_seat slots used (scan_lru slots used idle i n bs bsc f)
+scan_lru_sound slots used idle i n bs bsc f ile nle fok = go (n - i) i bs bsc f (omega only ile) fok
+  where
+    go : (k j bs0 bsc0 : ℕ) (f0 : Bool) → k + j ≤ n → (f0 ≡ true → (bs0 < length slots) × (get_or used bs0 true ≡ false)) →
+        Option_seat slots used (scan_lru_go slots used idle k j bs0 bsc0 f0)
+    go zero _ bs0 _ false _ _ = tt
+    go zero _ bs0 _ true _ ok = ok refl
+    go (suc k) j bs0 bsc0 f0 le ok = by_u (get_or used j true) refl (λ bs1 bsc1 f1 ok1. go k (suc j) bs1 bsc1 f1 (omega only le) ok1)
+      where
+        by_u : (u : Bool) → get_or used j true ≡ u →
+            ((bs1 bsc1 : ℕ) (f1 : Bool) → (f1 ≡ true → (bs1 < length slots) × (get_or used bs1 true ≡ false)) → Option_seat slots used (scan_lru_go slots used idle k (suc j) bs1 bsc1 f1)) →
+            Option_seat slots used (scan_lru_go slots used idle (suc k) j bs0 bsc0 f0)
+        by_u true on ih = rw on (ih bs0 bsc0 f0 ok)
+        by_u false off ih = rw off (ih (cond tk j bs0) (cond tk sc bsc0) true (λ _. by_tk tk refl))
+          where
+            sc : ℕ
+            sc = lru_score slots idle j
+            tk : Bool
+            tk = not f0 || ltb bsc0 sc
+            by_tk : (c : Bool) → tk ≡ c → (cond c j bs0 < length slots) × (get_or used (cond c j bs0) true ≡ false)
+            by_tk true _ = (omega only (le, nle), off)
+            by_tk false off_t =
+                let f_true : f0 ≡ true = elim f0 as (λ b. not b || ltb bsc0 sc ≡ false → b ≡ true) [ | false ↦ λ w. absurd (cc w) | true ↦ λ _. refl ] off_t in
+                ok f_true
+
+pub pick_lru_seat_some : (slots : List Bytes) (used : List Bool) (idle : List ℕ) (source shared : ℕ) →
+    Option_seat slots used (pick_lru_seat slots used idle source shared)
+pick_lru_seat_some slots used idle source shared = go cond_b refl
+  where
+    cond_b : Bool
+    cond_b = ltb source (length slots) && not (get_or used source true) && ltb 0 shared && eqb shared (length (get_or slots source []))
+    go : (c : Bool) → cond_b ≡ c → Option_seat slots used (cond c (some source) (scan_lru slots used idle 0 (length slots) 0 0 false))
+    go true on = (grind only on, grind only on)
+    go false _ = scan_lru_sound slots used idle 0 (length slots) 0 0 false omega omega (λ w. absurd (cc w))
+
+pub scan_lru_hit : (slots : List Bytes) (used : List Bool) (idle : List ℕ) (i n bs bsc : ℕ) (f : Bool) →
+    i ≤ n → (f ≡ true ⊎ ((j : ℕ) × (i ≤ j) × (j < n) × (get_or used j true ≡ false))) →
+    scan_lru slots used idle i n bs bsc f ≡ none → ⊥
+scan_lru_hit slots used idle i n bs bsc f ile has none_eq = go (n - i) i bs bsc f (omega only ile) has none_eq
+  where
+    go : (k j bs0 bsc0 : ℕ) (f0 : Bool) → j + k ≡ n →
+        (f0 ≡ true ⊎ ((p : ℕ) × (j ≤ p) × (p < n) × (get_or used p true ≡ false))) →
+        scan_lru_go slots used idle k j bs0 bsc0 f0 ≡ none → ⊥
+    go zero _ _ _ true _ _ wrong = cc wrong
+    go zero j _ _ false jk (inl wrong) _ = cc wrong
+    go zero j _ _ false jk (inr (p, lo, hi, _)) _ = omega only (jk, lo, hi)
+    go (suc k) j bs0 bsc0 f0 jk has0 wrong = by_u (get_or used j true) refl wrong (λ bs1 bsc1 f1 has1 w1. go k (suc j) bs1 bsc1 f1 (omega only jk) has1 w1)
+      where
+        by_u : (u : Bool) → get_or used j true ≡ u → scan_lru_go slots used idle (suc k) j bs0 bsc0 f0 ≡ none →
+            ((bs1 bsc1 : ℕ) (f1 : Bool) → (f1 ≡ true ⊎ ((p : ℕ) × (suc j ≤ p) × (p < n) × (get_or used p true ≡ false))) → scan_lru_go slots used idle k (suc j) bs1 bsc1 f1 ≡ none → ⊥) → ⊥
+        by_u false off w ih = ih _ _ true (inl refl) (rw off at w)
+        by_u true on w ih = ih bs0 bsc0 f0 (step_has has0) (rw on at w)
+          where
+            step_has : (f0 ≡ true ⊎ ((p : ℕ) × (j ≤ p) × (p < n) × (get_or used p true ≡ false))) →
+                (f0 ≡ true ⊎ ((p : ℕ) × (suc j ≤ p) × (p < n) × (get_or used p true ≡ false)))
+            step_has (inl ft) = inl ft
+            step_has (inr (p, lo, hi, pfree)) = elim (dec_eq j p) [
+                | inl jp ↦ absurd (cc (sym on ∙ ap (λ idx. get_or used idx true) jp ∙ pfree))
+                | inr neq ↦ inr (p, omega only (lo, neq), hi, pfree) ]
+              where
+                dec_eq : (a b : ℕ) → (a ≡ b) ⊎ (a ≡ b → ⊥)
+                dec_eq a b = d (eqb a b) refl
+                  where
+                    d : (c : Bool) → eqb a b ≡ c → (a ≡ b) ⊎ (a ≡ b → ⊥)
+                    d true sm = inl (grind only sm)
+                    d false df = inr (λ sm. grind only (df, sm))
+
+pub pick_lru_seat_hit : (slots : List Bytes) (idle : List ℕ) (source shared : ℕ) → 0 < length slots →
+    pick_lru_seat slots (no_used (length slots)) idle source shared ≡ none → ⊥
+pick_lru_seat_hit slots idle source shared pos wrong = go cond_b refl wrong
+  where
+    cond_b : Bool
+    cond_b = ltb source (length slots) && not (get_or (no_used (length slots)) source true) && ltb 0 shared && eqb shared (length (get_or slots source []))
+    go : (c : Bool) → cond_b ≡ c → cond c (some source) (scan_lru slots (no_used (length slots)) idle 0 (length slots) 0 0 false) ≡ none → ⊥
+    go true _ w = cc w
+    go false _ w = scan_lru_hit slots (no_used (length slots)) idle 0 (length slots) 0 0 false omega (inr (0, omega, pos, no_used_at (length slots) 0 pos)) w
+
+pub run_chunked_ok : (limits : Limits) (slots : List Bytes) (most token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share : ℕ)
+    (whole : List Question) (fl_acc : List Track) (used : List Bool) (idle : List ℕ) (turn wlen alen in_tok decodes : ℕ) (has_any : Bool) (qs : List Question) →
+    length used ≡ length slots → turn < length slots → limits.context + 10 ≤ most_words → wlen ≤ most_words → alen ≤ most_words →
+    (has_any ≡ false → (wlen ≡ 0) × (alen ≡ 0)) → ((p : Question) → In p qs → In p whole) → All_fit limits qs →
+    (let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share fl_acc used idle wlen alen in_tok decodes has_any qs in
+     Piece_ok limits slots most whole used wlen alen qs (r.1, r.2, turn))
+run_chunked_ok limits slots most token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share whole fl_acc used idle turn wlen alen in_tok decodes has_any [] size fit short wsmall asmall zero_a _ _ = record {
+    next_turn = fit; queue_same = refl; used_free = tt; distinct_entries = λ _ _ _ _. tt; distinct_legs = tt; matched = tt; air_slots = tt; flight_fit = tt; count_le = omega; words_le = omega only wsmall; answers_le = omega only asmall }
+run_chunked_ok limits slots most token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share whole fl_acc used idle turn wlen alen in_tok decodes has_any (q ∷ qs) size fit short wsmall asmall zero_a sub (fq, fqs) =
+    go want_seat refl (cond want_seat (pick_lru_seat slots used idle b.0 b.1) none) refl
+      (run_chunked_ok limits slots most token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share whole (fl_acc ++ [ Kept k0 ]) used idle turn wlen alen in_tok decodes has_any qs size fit short wsmall asmall zero_a sub_qs fqs)
+      (λ s b0 b1.
+        let ndec = cond (ltb decodes 8 && is_dec) (decodes + 1) decodes in
+        let l0 : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+        run_chunked_ok limits slots most token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share whole (fl_acc ++ [ Air l0 ]) (set used s true) (set idle s 0) turn (wlen + ew_full) (alen + 1) (in_tok + rlen) ndec true qs (length-set used s true ∙ size) fit short b0 b1 (λ w. absurd (cc w)) sub_qs fqs)
+      (λ s b0 b1.
+        let cut = keep + clen in
+        let prefix = take cut q.text in
+        let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+        let l0 : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+        run_chunked_ok limits slots most token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share whole (fl_acc ++ (Air l0 ∷ [ Kept k0 ])) (set used s true) (set idle s 0) turn (wlen + (6 + clen)) (alen + 1) (in_tok + clen) decodes true qs (length-set used s true ∙ size) fit short b0 b1 (λ w. absurd (cc w)) sub_qs fqs)
+  where
+    b : ℕ × ℕ
+    b = best_of slots q.text 0 (0, 0)
+    tlen : ℕ
+    tlen = length q.text
+    keep : ℕ
+    keep = lesser b.1 (tlen - 1)
+    rlen : ℕ
+    rlen = tlen - keep
+    is_dec : Bool
+    is_dec = leb rlen short_cut
+    ew_full : ℕ
+    ew_full = 6 + rlen
+    cold_dup : Bool
+    cold_dup = ltb keep dup_share && flight_shares fl_acc q.text dup_share
+    hh : Bool
+    hh = hit_ok keep tlen hit_pct
+    eb : ℕ
+    eb = eff_budget token_budget decode_reserve decodes hh
+    eff_chunk : ℕ
+    eff_chunk = eff_chunk_size chunk_size decodes keep ctx_cut hh
+    do_full : Bool
+    do_full = can_full has_any wlen ew_full alen in_tok rlen eb eff_chunk cold_dup
+    clen : ℕ
+    clen = cond do_full 0 (chunk_len has_any wlen alen in_tok rlen eb eff_chunk block_size cold_dup)
+    want_seat : Bool
+    want_seat = do_full || ltb 0 clen
+    sub_qs : (p : Question) → In p qs → In p whole
+    sub_qs p (bf, af, eq) = sub p (q ∷ bf, af, ap (q ∷◌) eq)
+    q_in_whole : In q whole
+    q_in_whole = sub q ([], qs, refl)
+    good : (b.0 < length slots) × (b.1 ≤ common (text_in slots b.0) q.text)
+    good = best_is_good slots q.text (omega only fit)
+    keep_lt : keep < length q.text
+    keep_lt = let x = lesser_right b.1 (length q.text - 1) in omega only (x, fq.0)
+    k0 : Held
+    k0 = record { wanted = true; question = q }
+    go : (ws : Bool) → want_seat ≡ ws → (chosen : Option ℕ) → cond ws (pick_lru_seat slots used idle b.0 b.1) none ≡ chosen →
+        (let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share (fl_acc ++ [ Kept k0 ]) used idle wlen alen in_tok decodes has_any qs in
+         Piece_ok limits slots most whole used wlen alen qs (r.1, r.2, turn)) →
+        ((s : ℕ) → wlen + ew_full ≤ most_words → alen + 1 ≤ most_words →
+         let ndec = cond (ltb decodes 8 && is_dec) (decodes + 1) decodes in
+         let l0 : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+         let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share (fl_acc ++ [ Air l0 ]) (set used s true) (set idle s 0) (wlen + ew_full) (alen + 1) (in_tok + rlen) ndec true qs in
+         Piece_ok limits slots most whole (set used s true) (wlen + ew_full) (alen + 1) qs (r.1, r.2, turn)) →
+        ((s : ℕ) → wlen + (6 + clen) ≤ most_words → alen + 1 ≤ most_words →
+         let cut = keep + clen in
+         let prefix = take cut q.text in
+         let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+         let l0 : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+         let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share (fl_acc ++ (Air l0 ∷ [ Kept k0 ])) (set used s true) (set idle s 0) (wlen + (6 + clen)) (alen + 1) (in_tok + clen) decodes true qs in
+         Piece_ok limits slots most whole (set used s true) (wlen + (6 + clen)) (alen + 1) qs (r.1, r.2, turn)) →
+        (let r : Chunk_acc = elim chosen [
+          | none ↦
+              let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share (fl_acc ++ [ Kept k0 ]) used idle wlen alen in_tok decodes has_any qs in
+              (r.0, r.1, Kept k0 ∷ r.2)
+          | some s ↦
+              cond do_full
+                (let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+                 let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+                 let ndec = cond (ltb decodes 8 && is_dec) (decodes + 1) decodes in
+                 let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share (fl_acc ++ [ Air l ]) (set used s true) (set idle s 0) (wlen + ew_full) (alen + 1) (in_tok + rlen) ndec true qs in
+                 (r.0, e ∷ r.1, Air l ∷ r.2))
+                (let cut = keep + clen in
+                 let prefix = take cut q.text in
+                 let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+                 let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+                 let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+                 let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share (fl_acc ++ (Air l ∷ [ Kept k0 ])) (set used s true) (set idle s 0) (wlen + (6 + clen)) (alen + 1) (in_tok + clen) decodes true qs in
+                 (r.0, e ∷ r.1, Air l ∷ (Kept k0 ∷ r.2))) ] in
+         Piece_ok limits slots most whole used wlen alen (q ∷ qs) (r.1, r.2, turn))
+    go _ _ none _ ih _ _ =
+        record {
+          next_turn = ih.next_turn; queue_same = ap (q ∷◌) ih.queue_same;
+          used_free = ih.used_free; distinct_entries = ih.distinct_entries; distinct_legs = ih.distinct_legs; matched = ih.matched;
+          air_slots = ih.air_slots; flight_fit = (fq, ih.flight_fit); count_le = ih.count_le; words_le = ih.words_le; answers_le = ih.answers_le }
+    go false _ (some _) wrong _ _ _ = absurd (cc wrong)
+    go true ws_on (some s) picked _ ih_full ih_chunk =
+        let ps : (s < length slots) × (get_or used s true ≡ false) = subst (Option_seat slots used) picked (pick_lru_seat_some slots used idle b.0 b.1) in
+        by_mode do_full refl ps ws_on
+      where
+        by_mode : (df : Bool) → do_full ≡ df → (s < length slots) × (get_or used s true ≡ false) → (do_full || ltb 0 clen) ≡ true →
+            (let r : Chunk_acc = cond df
+                (let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+                 let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+                 let ndec = cond (ltb decodes 8 && is_dec) (decodes + 1) decodes in
+                 let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share (fl_acc ++ [ Air l ]) (set used s true) (set idle s 0) (wlen + ew_full) (alen + 1) (in_tok + rlen) ndec true qs in
+                 (r.0, e ∷ r.1, Air l ∷ r.2))
+                (let cut = keep + clen in
+                 let prefix = take cut q.text in
+                 let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+                 let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+                 let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+                 let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share (fl_acc ++ (Air l ∷ [ Kept k0 ])) (set used s true) (set idle s 0) (wlen + (6 + clen)) (alen + 1) (in_tok + clen) decodes true qs in
+                 (r.0, e ∷ r.1, Air l ∷ (Kept k0 ∷ r.2))) in
+             Piece_ok limits slots most whole used wlen alen (q ∷ qs) (r.1, r.2, turn))
+        by_mode true df_on ps _ =
+            let bounds : (wlen + ew_full ≤ most_words) × (alen + 1 ≤ most_words) = by_ha has_any refl df_on in
+            let ndec = cond (ltb decodes 8 && is_dec) (decodes + 1) decodes in
+            let l0 : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+            let ih = ih_full s bounds.0 bounds.1 in
+            let r_sub = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share (fl_acc ++ [ Air l0 ]) (set used s true) (set idle s 0) (wlen + ew_full) (alen + 1) (in_tok + rlen) ndec true qs in
+            let uf = used_set_free used s r_sub.1 (subst (s <◌) (sym size) ps.0) ih.used_free in
+            let fc = free_count_set used s (subst (s <◌) (sym size) ps.0) ps.1 in
+            let rest_len = length-drop keep q.text in
+            let wapp = length-append (drop keep q.text) (words_of r_sub.1) in
+            record {
+              next_turn = ih.next_turn; queue_same = ap (q ∷◌) ih.queue_same; used_free = (ps.1, uf.0);
+              distinct_entries = λ offer few_seq few_wide few_draw. (omega only (ps.0, few_seq), omega only (ps.0, few_wide), omega only (good.0, few_seq), omega, omega only (rest_len, keep_lt), uf.1, ih.distinct_entries offer few_seq few_wide few_draw);
+              distinct_legs = (not_replacing_legs s whole slots most _ _ ih.matched uf.1, ih.distinct_legs);
+              matched = (refl, refl, inl refl, ps.0, good.0, omega, fq.1, keep_lt, shared_front (text_in slots b.0) q.text keep (let kl = lesser_left b.1 (length q.text - 1) in omega only (kl, good.1)), refl, omega only (rest_len, keep_lt), ih.matched);
+              air_slots = (ps.0, ih.air_slots); flight_fit = ((fq, fq.1), ih.flight_fit);
+              count_le = (let c = ih.count_le in omega only (c, fc));
+              words_le = (let w = ih.words_le in omega only (w, wapp, rest_len));
+              answers_le = (let a = ih.answers_le in omega only a) }
+          where
+            by_ha : (ha : Bool) → has_any ≡ ha → can_full ha wlen ew_full alen in_tok rlen eb eff_chunk cold_dup ≡ true → (wlen + ew_full ≤ most_words) × (alen + 1 ≤ most_words)
+            by_ha false off _ = let z = zero_a off in (omega only (z.0, fq.2, short), omega only (z.1, fq.2, short))
+            by_ha true _ ok = (grind only ok, grind only ok)
+        by_mode false df_off ps ws_is =
+            let cl_raw = chunk_len has_any wlen alen in_tok rlen eb eff_chunk block_size cold_dup in
+            let cl_pos_raw : ltb 0 cl_raw ≡ true = rw df_off at ws_is in
+            let cl_eq : clen ≡ cl_raw = rw df_off refl in
+            let cand = align_chunk (lesser eff_chunk (eb - in_tok)) block_size in
+            let cl_ok : (has_any && not cold_dup && ltb in_tok eb && ltb 0 cand && ltb cand rlen && leb (wlen + (6 + cand)) 1048576 && leb (alen + 1) 1048576) ≡ true =
+                by_chk (has_any && not cold_dup && ltb in_tok eb && ltb 0 cand && ltb cand rlen && leb (wlen + (6 + cand)) 1048576 && leb (alen + 1) 1048576) refl cl_pos_raw in
+            let cl_val : clen ≡ cand = cl_eq ∙ rw cl_ok refl in
+            let c_pos : 0 < clen = subst (0 <◌) (sym cl_eq) (grind only cl_pos_raw) in
+            let c_lt_r : clen < rlen = let x : cand < rlen = grind only cl_ok in subst (◌< rlen) (sym cl_val) x in
+            let wb : wlen + (6 + clen) ≤ most_words = let x : wlen + (6 + cand) ≤ 1048576 = grind only cl_ok in omega only (x, cl_val) in
+            let ab : alen + 1 ≤ most_words = let x : alen + 1 ≤ 1048576 = grind only cl_ok in omega only x in
+            let cut = keep + clen in
+            let cut_lt : cut < length q.text = omega only (c_lt_r, keep_lt) in
+            let prefix = take cut q.text in
+            let plen : length prefix ≡ cut = length_take_le cut q.text (omega only cut_lt) in
+            let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+            let fpq : (0 < length pq.text) × (0 < pq.left) × (length pq.text + pq.left ≤ limits.context) = (omega only (plen, c_pos), fq.1, omega only (plen, cut_lt, fq.2)) in
+            let l0 : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+            let ih = ih_chunk s wb ab in
+            let r_sub = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share (fl_acc ++ (Air l0 ∷ [ Kept k0 ])) (set used s true) (set idle s 0) (wlen + (6 + clen)) (alen + 1) (in_tok + clen) decodes true qs in
+            let uf = used_set_free used s r_sub.1 (subst (s <◌) (sym size) ps.0) ih.used_free in
+            let fc = free_count_set used s (subst (s <◌) (sym size) ps.0) ps.1 in
+            let rest_len : length (drop keep prefix) ≡ clen = length-drop keep prefix ∙ omega only plen in
+            let wapp = length-append (drop keep prefix) (words_of r_sub.1) in
+            let pref_eq : take keep (text_in slots b.0) ≡ take keep prefix =
+                shared_front (text_in slots b.0) q.text keep (let kl = lesser_left b.1 (length q.text - 1) in omega only (kl, good.1)) ∙ sym (take_take_le keep cut q.text omega) in
+            record {
+              next_turn = ih.next_turn; queue_same = ap (q ∷◌) ih.queue_same; used_free = (ps.1, uf.0);
+              distinct_entries = λ offer few_seq few_wide few_draw. (omega only (ps.0, few_seq), omega only (ps.0, few_wide), omega only (good.0, few_seq), omega, omega only (rest_len, c_pos), uf.1, ih.distinct_entries offer few_seq few_wide few_draw);
+              distinct_legs = (not_replacing_legs s whole slots most _ _ ih.matched uf.1, ih.distinct_legs);
+              matched = (refl, refl, inr (q, cut, q_in_whole, refl, omega), ps.0, good.0, omega, fq.1, omega only (plen, c_pos), pref_eq, refl, omega only (rest_len, c_pos), ih.matched);
+              air_slots = (ps.0, ih.air_slots); flight_fit = ((fpq, fq.1), (fq, ih.flight_fit));
+              count_le = (let c = ih.count_le in omega only (c, fc));
+              words_le = (let w = ih.words_le in omega only (w, wapp, rest_len));
+              answers_le = (let a = ih.answers_le in omega only a) }
+          where
+            by_chk : (g : Bool) → (has_any && not cold_dup && ltb in_tok eb && ltb 0 (align_chunk (lesser eff_chunk (eb - in_tok)) block_size) && ltb (align_chunk (lesser eff_chunk (eb - in_tok)) block_size) rlen && leb (wlen + (6 + align_chunk (lesser eff_chunk (eb - in_tok)) block_size)) 1048576 && leb (alen + 1) 1048576) ≡ g →
+                ltb 0 (cond g (align_chunk (lesser eff_chunk (eb - in_tok)) block_size) 0) ≡ true → g ≡ true
+            by_chk true _ _ = refl
+            by_chk false _ w = absurd (cc w)
+
+pub chunked_nonempty : (token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share : ℕ) (idle : List ℕ) (slots : List Bytes) (turn : ℕ) (q : Question) (qs : List Question) →
+    turn < length slots →
+    (let p = step_chunked token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share idle slots (q ∷ qs) in
+     let r : Skip_acc = (p.1.0, p.1.1, turn) in
+     (0 < length r.0) × (0 < length r.1) × (0 < length (air_of r.1)) × (d : ℕ) ×
+     (r.1 ≡ Air (record { slot = head_slot (air_of r.1); draw = d; wanted = true; question = q }) ∷ drop 1 r.1))
+chunked_nonempty token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share idle slots turn q qs fit =
+    go (pick_lru_seat slots (no_used (length slots)) idle0 b.0 b.1) refl
+  where
+    idle0 : List ℕ
+    idle0 = align_idle_from idle 0 (length slots)
+    b : ℕ × ℕ
+    b = best_of slots q.text 0 (0, 0)
+    tlen : ℕ
+    tlen = length q.text
+    keep : ℕ
+    keep = lesser b.1 (tlen - 1)
+    rlen : ℕ
+    rlen = tlen - keep
+    is_dec : Bool
+    is_dec = leb rlen short_cut
+    ew_full : ℕ
+    ew_full = 6 + rlen
+    ndec : ℕ
+    ndec = cond is_dec (0 + 1) 0
+    go : (o : Option ℕ) → pick_lru_seat slots (no_used (length slots)) idle0 b.0 b.1 ≡ o →
+        (let r : Chunk_acc = elim o [
+          | none ↦
+              let k : Held = record { wanted = true; question = q } in
+              let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share [ Kept k ] (no_used (length slots)) idle0 0 0 0 0 false qs in
+              (r.0, r.1, Kept k ∷ r.2)
+          | some s ↦
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let r = run_chunked slots token_budget chunk_size block_size decode_reserve hit_pct ctx_cut short_cut dup_share [ Air l ] (set (no_used (length slots)) s true) (set idle0 s 0) (0 + ew_full) (0 + 1) (0 + rlen) ndec true qs in
+              (r.0, e ∷ r.1, Air l ∷ r.2) ] in
+         (0 < length r.1) × (0 < length r.2) × (0 < length (air_of r.2)) × (d : ℕ) ×
+         (r.2 ≡ Air (record { slot = head_slot (air_of r.2); draw = d; wanted = true; question = q }) ∷ drop 1 r.2))
+    go none wrong = absurd (pick_lru_seat_hit slots idle0 b.0 b.1 (omega only fit) wrong)
+    go (some _) _ = (omega, omega, omega, 0, refl)
+
+pub roofline_chunk_picker_picks : (room : Room) (bud chk blk res hit ctx cut dup : ℕ) →
+    TokenBudget bud → ChunkSize chk → BlockSize blk → DecodeReserve res → HitPct hit → CtxCut ctx → ShortCut cut → DupShare dup →
+    Picks room (roofline_chunk_picker bud chk blk res hit ctx cut dup)
+roofline_chunk_picker_picks room bud chk blk res hit ctx cut dup _ _ _ _ _ _ _ _ idle = record {
+    ok = λ slots turn qs fit short fits. run_chunked_ok room.limits slots room.draws bud chk blk res hit ctx cut dup qs [] (no_used (length slots)) (align_idle_from idle 0 (length slots)) turn 0 0 0 0 false qs (no_used_len (length slots)) fit short omega omega (λ _. (refl, refl)) (λ _ at. at) fits;
+    nonempty = λ slots turn q qs fit. chunked_nonempty bud chk blk res hit ctx cut dup idle slots turn q qs fit }
