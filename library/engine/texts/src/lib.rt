@@ -58,6 +58,52 @@ fn add_piece(past: &mut Rc<Vec<Rc<Vec<u32>>>>, piece: Vec<u32>)
 }
 
 #[total]
+fn grown(past: &mut Rc<Vec<Rc<Vec<u32>>>>, tail: &mut Vec<u32>, word: u32)
+    ensures { specs.flat past.new ++ tail.new ≡ (specs.flat past.old ++ tail.old) ++ [ word ] }
+{
+    tail.push(word);
+    if tail.len() < 256 { return; }
+    let piece = std::mem::replace(tail, Vec::new());
+    add_piece(past, piece);
+}
+
+#[total]
+fn token_at(past: &[Rc<Vec<u32>>], tail: &[u32], place: usize) -> Option<u32>
+    ensures { result ≡ specs.get_elem? (specs.flat past.now ++ tail.now) place }
+{
+    let mut rest = past;
+    let mut left = place;
+    while !rest.is_empty() {
+        let size = rest[0].len();
+        if left < size { return Some(rest[0][left]); }
+        left -= size;
+        rest = &rest[1..];
+    }
+    if left < tail.len() { Some(tail[left]) } else { None }
+}
+
+#[total]
+fn after(past: &[Rc<Vec<u32>>], tail: &[u32], place: usize) -> Vec<u32>
+    ensures { result ≡ specs.drop place (specs.flat past.now ++ tail.now) }
+{
+    let mut left = place;
+    let mut out = Vec::new();
+    let mut rest = past;
+    while !rest.is_empty() {
+        let size = rest[0].len();
+        if left < size {
+            out.extend_from_slice(&rest[0][left..]);
+            left = 0;
+        } else {
+            left -= size;
+        }
+        rest = &rest[1..];
+    }
+    if left < tail.len() { out.extend_from_slice(&tail[left..]); }
+    out
+}
+
+#[total]
 fn matched(a: &[u32], b: &[u32]) -> usize
     ensures { result ≡ specs.alike a.now b.now }
     ensures inside { result ≤ length a.now }
@@ -119,6 +165,23 @@ fn met(past: &[Rc<Vec<u32>>], tail: &[u32], others: &[Rc<Vec<u32>>], end: &[u32]
 }
 
 #[total]
+fn matched_from(past: &[Rc<Vec<u32>>], tail: &[u32], others: &[Rc<Vec<u32>>], end: &[u32]) -> usize
+    requires { length (specs.flat past.now ++ tail.now) ≤ 18446744073709551615 }
+    ensures { result ≡ specs.alike (specs.flat past.now ++ tail.now) (specs.flat others.now ++ end.now) }
+{
+    let mut xs = past;
+    let mut ys = others;
+    let mut same: usize = 0;
+    while !xs.is_empty() && !ys.is_empty() {
+        if !Rc::ptr_eq(&xs[0], &ys[0]) { return same + met(xs, tail, ys, end); }
+        same += xs[0].len();
+        xs = &xs[1..];
+        ys = &ys[1..];
+    }
+    same + met(xs, tail, ys, end)
+}
+
+#[total]
 pub fn text_of(words: Vec<u32>) -> Text
     ensures { result ≡ words }
 {
@@ -140,15 +203,7 @@ impl Text {
     pub fn at(&self, place: usize) -> Option<u32>
         ensures { result ≡ specs.get_elem? self.now place }
     {
-        let mut rest: &[Rc<Vec<u32>>] = &self.past;
-        let mut left = place;
-        while !rest.is_empty() {
-            let size = rest[0].len();
-            if left < size { return Some(rest[0][left]); }
-            left -= size;
-            rest = &rest[1..];
-        }
-        if left < self.tail.len() { Some(self.tail[left]) } else { None }
+        token_at(&self.past, &self.tail, place)
     }
 
     #[total]
@@ -164,47 +219,21 @@ impl Text {
     {
         if self.size == 18446744073709551615 { handle_alloc_error(Layout::new::<u32>()); }
         self.size += 1;
-        self.tail.push(word);
-        if self.tail.len() >= 256 {
-            let piece = std::mem::take(&mut self.tail);
-            add_piece(&mut self.past, piece);
-        }
+        grown(&mut self.past, &mut self.tail, word);
     }
 
     #[total]
     pub fn last(&self, count: usize) -> Vec<u32>
         ensures { result ≡ specs.last count self.now }
     {
-        let mut left = if count < self.size { self.size - count } else { 0 };
-        let mut out = Vec::new();
-        let mut rest: &[Rc<Vec<u32>>] = &self.past;
-        while !rest.is_empty() {
-            let size = rest[0].len();
-            if left < size {
-                out.extend_from_slice(&rest[0][left..]);
-                left = 0;
-            } else {
-                left -= size;
-            }
-            rest = &rest[1..];
-        }
-        if left < self.tail.len() { out.extend_from_slice(&self.tail[left..]); }
-        out
+        let place = if count < self.size { self.size - count } else { 0 };
+        after(&self.past, &self.tail, place)
     }
 
     #[total]
     pub fn alike(&self, other: &Text) -> usize
         ensures { result ≡ specs.alike self.now other.now }
     {
-        let mut xs: &[Rc<Vec<u32>>] = &self.past;
-        let mut ys: &[Rc<Vec<u32>>] = &other.past;
-        let mut same: usize = 0;
-        while !xs.is_empty() && !ys.is_empty() {
-            if !Rc::ptr_eq(&xs[0], &ys[0]) { return same + met(xs, &self.tail, ys, &other.tail); }
-            same += xs[0].len();
-            xs = &xs[1..];
-            ys = &ys[1..];
-        }
-        same + met(xs, &self.tail, ys, &other.tail)
+        matched_from(&self.past, &self.tail, &other.past, &other.tail)
     }
 }
