@@ -2,16 +2,8 @@ export RATTLE_SDK EVOLVE_HOME
 unset SELECTION PROBLEM
 evolve/evolve build > /dev/null
 rm -rf /tmp/k; mkdir -p /tmp/k
-for l in conversing-log spreading-log; do n=$(echo $l | sed 's/selections.//; s/.log//')
-echo "#### start $l"; s=$SECONDS; framework/tools/domains framework/first/$l > /tmp/k/$n.json 2> /tmp/k/$n.err; echo "status $? $((SECONDS - s)) s"; sort /tmp/k/$n.err | uniq -c | cut -c1-300 | head -40
-python3 -c '
-import json,sys;d=json.load(open(sys.argv[1]));p=d["parameters"];print(len(p),"names",sum(v["kind"]=="str" for v in p.values()),"places",len(d["ties"]),"ties; no default:",sum("default" not in v for v in p.values()))
-for n,v in p.items():
-    if v["kind"]=="str": print("  ",n,len(v["choices"]),"unshown",len(v["unshown"]),v["unshown"].get(v["default"]))
-for s in d["template"]: print("   ",s["step"][:300],s.get("when"))' /tmp/k/$n.json; done
-python3 trial/fill.py /tmp/k/conversing.json > /tmp/f1
-python3 trial/fill.py /tmp/k/conversing.json '{"ranking.order":"quad_age_order","evenly_cut.guesser":"worthwhile","second_chance.gain":123}' > /tmp/f2
-python3 trial/fill.py /tmp/k/conversing.json '{"second_chance.gain":70000}' > /tmp/f3
-for i in 1; do :; done
-SELECTION=framework/first/selections/running_ahead/log ONLY='^(self_suffix|ring_corpus|earning)$' framework/tools/instead sure_match /tmp/i
+for l in conversing-log selections/{in_steps,smooth,overlapped,running_ahead}/log spreading-log; do n=$(echo $l | sed 's/selections.//; s/.log//')
+echo "#### start $l"; for t in domains-before domains; do s=$SECONDS; framework/tools/$t framework/first/$l > /tmp/k/$n.$t 2> /tmp/k/$n.$t.err; echo "$t status $? $((SECONDS - s)) s"; done
+diff <(sort /tmp/k/$n.domains-before.err) <(sort /tmp/k/$n.domains.err) | cut -c1-600 | head -40
+python3 trial/compare.py /tmp/k/$n.domains-before /tmp/k/$n.domains; done
 echo "#### parts"; tar czf - -C /tmp k | base64 -w 200
