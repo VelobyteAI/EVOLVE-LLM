@@ -75,7 +75,7 @@ pub any_total : (total : ℕ) → total ≤ 65535 → Total total
 any_total _ fits = fits
 ```
 
-Give the range the very bounds of the premise. With a lower bound as well it has two conditions, `(le 2 n) (le n 16)`, and the proof is `any_order _ low high = (low, high)`. If the program takes less than a statement allows, the range says the smaller one. Otherwise EVOLVE accepts an engine that can't be built.
+Give the range the very bounds of the premise. With a lower bound as well it has two conditions, `(le 2 n) (le n 16)`, and the proof is `any_order _ low high = (low, high)`. If the program takes less than a statement allows, the range says the smaller one. Otherwise `check` accepts a number that the program can't take. No wrong engine comes of it: `plan` and the build refuse it with `no-default-realization` before anything is built. But whoever chose the number learns it late.
 
 **Then a few single values, as starting points.** A search doesn't pick a number out of a range by itself: it tries the values that have a line of their own. Three to five are enough, among them the one you'd use and the one that switches the rule off, if there is one.
 
