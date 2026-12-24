@@ -1,0 +1,474 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesce_skip::{Held, Track, flight_shares};
+use coalesced::{Leg, Question, best, common, lesser, make_used, push_entry};
+use packing::Limits;
+use pieced::Picker;
+
+#[total]
+fn cap_tok(v: usize) -> usize
+    ensures { result ≡ specs.cap_tok v }
+    ensures small { result ≤ 1048576 }
+{
+    if v < 1048576 { v } else { 1048576 }
+}
+
+#[total]
+fn cap_small(v: usize) -> usize
+    ensures { result ≡ specs.cap_small v }
+    ensures small { result ≤ 16384 }
+{
+    if v < 16384 { v } else { 16384 }
+}
+
+#[total]
+fn bump_cap(v: usize) -> usize
+    ensures { result ≡ specs.bump_cap v }
+{
+    if v < 1048576 { v + 1 } else { 1048576 }
+}
+
+#[total]
+fn add_cap(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.add_cap a b }
+    ensures small { result ≤ 1048576 }
+{
+    let s = cap_tok(a) + cap_tok(b);
+    if s < 1048576 { s } else { 1048576 }
+}
+
+#[total]
+fn next_decodes(decodes: usize, is_dec: bool) -> usize
+    requires { decodes ≤ 8 }
+    ensures { result ≡ specs.next_decodes decodes is_dec }
+    ensures small { result ≤ 8 }
+{
+    if decodes < 8 && is_dec { decodes + 1 } else { decodes }
+}
+
+#[total]
+fn next_prefills(prefills: usize, is_dec: bool) -> usize
+    requires { prefills ≤ 16 }
+    ensures { result ≡ specs.next_prefills prefills is_dec }
+    ensures small { result ≤ 16 }
+{
+    if !is_dec && prefills < 16 { prefills + 1 } else { prefills }
+}
+
+#[total]
+fn bump_prefills(prefills: usize) -> usize
+    requires { prefills ≤ 16 }
+    ensures { result ≡ specs.bump_prefills prefills }
+    ensures small { result ≤ 16 }
+{
+    if prefills < 16 { prefills + 1 } else { 16 }
+}
+
+#[total]
+fn prefill_cost(keep: usize, rlen: usize, quad_div: usize) -> usize
+    requires { (256 ≤ quad_div) × (quad_div ≤ 65536) }
+    ensures { result ≡ specs.prefill_cost keep rlen quad_div }
+    ensures small { result ≤ 1048576 }
+{
+    let kc = cap_small(keep);
+    let rc = cap_small(rlen);
+    let quad = (rc * (2 * kc + rc)) / quad_div;
+    add_cap(rlen, quad)
+}
+
+#[total]
+fn depth_scale(keep: usize, quad_div: usize) -> usize
+    requires { (256 ≤ quad_div) × (quad_div ≤ 65536) }
+    ensures { result ≡ specs.depth_scale keep quad_div }
+    ensures pos { (1 ≤ result) × (result ≤ 256) }
+{
+    1 + (2 * cap_small(keep)) / quad_div
+}
+
+#[total]
+fn warm_fast(keep: usize, tlen: usize, hit_pct: usize, piece_min: usize) -> bool
+    requires { hit_pct ≤ 95 }
+    ensures { result ≡ specs.warm_fast keep tlen hit_pct piece_min }
+{
+    let kc = cap_tok(keep);
+    let tc = cap_tok(tlen);
+    let hi_hit = 0 < keep && hit_pct * tc <= kc * 100;
+    hi_hit || (0 < piece_min && piece_min <= keep)
+}
+
+#[total]
+fn align_idle(idle: &[usize], n: usize) -> Vec<usize>
+    ensures { result ≡ specs.align_idle_from idle.now 0 n }
+    ensures len { length result ≡ n }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let v = if i < idle.len() { bump_cap(idle[i]) } else { 0 };
+        out.push(v);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn has_peer(slots: &[Vec<u32>], idx: usize, warm_min: usize) -> bool
+    requires { idx < length slots.now }
+    ensures { result ≡ specs.has_peer_from slots.now idx warm_min 0 (length slots.now) }
+{
+    let mut j: usize = 0;
+    while j < slots.len() {
+        if j != idx && common(&slots[idx], &slots[j]) >= warm_min {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+#[total]
+fn peer_lru_score(slots: &[Vec<u32>], idle: &[usize], i: usize, warm_min: usize) -> usize
+    requires { (i < length slots.now) × (length idle.now ≡ length slots.now) }
+    ensures { result ≡ specs.peer_lru_score slots.now idle.now i warm_min }
+{
+    if slots[i].is_empty() {
+        8388608
+    } else {
+        let id_c = cap_tok(idle[i]);
+        if has_peer(slots, i, warm_min) {
+            4194304 + id_c
+        } else {
+            let len_c = cap_tok(slots[i].len());
+            id_c + (1048576 - len_c)
+        }
+    }
+}
+
+#[total]
+fn pick_peer_seat(slots: &[Vec<u32>], used: &[bool], idle: &[usize], source: usize, shared: usize, warm_min: usize) -> Option<usize>
+    requires { (length used.now ≡ length slots.now) × (length idle.now ≡ length slots.now) }
+    ensures { result ≡ specs.pick_peer_seat slots.now used.now idle.now source shared warm_min }
+    ensures sound { specs.Option_seat slots.now used.now result }
+{
+    if source < slots.len() && !used[source] && shared > 0 && shared == slots[source].len() {
+        return Some(source);
+    }
+    let mut best_slot: usize = 0;
+    let mut best_score: usize = 0;
+    let mut found = false;
+    let mut i: usize = 0;
+    while i < slots.len() {
+        if !used[i] {
+            let sc = peer_lru_score(slots, idle, i, warm_min);
+            if !found || best_score < sc {
+                best_slot = i;
+                best_score = sc;
+                found = true;
+            }
+        }
+        i += 1;
+    }
+    if found { Some(best_slot) } else { None }
+}
+
+#[total]
+fn copy_prefix(words: &[u32], n: usize) -> Vec<u32>
+    requires { n ≤ length words.now }
+    ensures { result ≡ take n words.now }
+    ensures len { length result ≡ n }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(words[i]);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn eff_budget(cost_budget: usize, decode_reserve: usize, decodes: usize, high_hit: bool) -> usize
+    requires { (decode_reserve ≤ 256) × (decodes ≤ 8) }
+    ensures { result ≡ specs.eff_budget cost_budget decode_reserve decodes high_hit }
+{
+    if high_hit {
+        return cost_budget;
+    }
+    let res = decodes * decode_reserve;
+    let raw = if res < cost_budget { cost_budget - res } else { 0 };
+    let fl = lesser(cost_budget, 64);
+    if raw < fl { fl } else { raw }
+}
+
+#[total]
+fn eff_chunk_size(chunk_size: usize, decodes: usize, scale: usize, block_size: usize, high_hit: bool) -> usize
+    requires { (chunk_size ≤ 4096) × (1 ≤ scale) × (scale ≤ 256) × (1 ≤ block_size) × (block_size ≤ 256) }
+    ensures { result ≡ specs.eff_chunk_size chunk_size decodes scale block_size high_hit }
+    ensures small { result ≤ 4096 }
+{
+    let base = if high_hit {
+        chunk_size
+    } else if decodes >= 8 && chunk_size >= 4 {
+        chunk_size / 4
+    } else if decodes >= 4 && chunk_size >= 2 {
+        chunk_size / 2
+    } else {
+        chunk_size
+    };
+    let scaled = base / scale;
+    let fl = lesser(base, block_size);
+    if scaled < fl { fl } else { scaled }
+}
+
+#[total]
+fn align_chunk(raw: usize, block_size: usize) -> usize
+    requires { (raw ≤ 4096) × (1 ≤ block_size) × (block_size ≤ 256) }
+    ensures { result ≡ specs.align_chunk raw block_size }
+{
+    let al = (raw / block_size) * block_size;
+    if al > 0 { al } else { raw }
+}
+
+#[total]
+fn can_full(
+    has_any: bool,
+    wlen: usize,
+    ew: usize,
+    alen: usize,
+    in_cost: usize,
+    rlen: usize,
+    cost: usize,
+    eff_b: usize,
+    eff_chunk: usize,
+    skip: bool,
+) -> bool
+    ensures { result ≡ specs.can_full has_any wlen ew alen in_cost rlen cost eff_b eff_chunk skip }
+{
+    if !has_any {
+        true
+    } else {
+        rlen <= eff_chunk
+            && wlen <= 1048576
+            && ew <= 1048576 - wlen
+            && alen < 1048576
+            && in_cost <= eff_b
+            && cost <= eff_b - in_cost
+            && !skip
+    }
+}
+
+#[total]
+fn chunk_len(
+    has_any: bool,
+    wlen: usize,
+    alen: usize,
+    in_cost: usize,
+    rlen: usize,
+    eff_b: usize,
+    eff_chunk: usize,
+    scale: usize,
+    block_size: usize,
+    skip: bool,
+) -> usize
+    requires { (eff_chunk ≤ 4096) × (1 ≤ scale) × (scale ≤ 256) × (1 ≤ block_size) × (block_size ≤ 256) }
+    ensures { result ≡ specs.chunk_len has_any wlen alen in_cost rlen eff_b eff_chunk scale block_size skip }
+{
+    if !has_any || skip || in_cost >= eff_b {
+        return 0;
+    }
+    let max_tok = (eff_b - in_cost) / scale;
+    let raw = lesser(eff_chunk, max_tok);
+    let c = align_chunk(raw, block_size);
+    if c > 0 && c < rlen && wlen <= 1048576 && c <= 1048576 - wlen && 6 <= 1048576 - wlen - c && alen < 1048576 {
+        c
+    } else {
+        0
+    }
+}
+
+#[total]
+fn should_skip(
+    flight: &[Track],
+    text: &[u32],
+    keep: usize,
+    dup_share: usize,
+    is_dec: bool,
+    warm: bool,
+    decodes: usize,
+    prefills: usize,
+    max_prefills: usize,
+    decode_cut: usize,
+) -> bool
+    ensures { result ≡ specs.should_skip flight.now text.now keep dup_share is_dec warm decodes prefills max_prefills decode_cut }
+{
+    let cap_pf = if decode_cut <= decodes { 1 } else { max_prefills };
+    let pf_cap = !is_dec && !warm && cap_pf <= prefills;
+    pf_cap || (keep < dup_share && flight_shares(flight, text, dup_share))
+}
+
+#[total]
+fn pick_chunked(
+    limits: &Limits,
+    slots: &[Vec<u32>],
+    cost_budget: usize,
+    chunk_size: usize,
+    block_size: usize,
+    decode_reserve: usize,
+    hit_pct: usize,
+    piece_min: usize,
+    max_prefills: usize,
+    decode_cut: usize,
+    quad_div: usize,
+    short_cut: usize,
+    dup_share: usize,
+    warm_min: usize,
+    idle_in: &[usize],
+    waiting: Vec<Question>,
+) -> (Vec<usize>, Vec<u32>, usize, Vec<Track>)
+    requires {
+        (0 < length slots.now) × (length slots.now ≤ specs.widest) ×
+        (chunk_size ≤ 4096) × (1 ≤ block_size) × (block_size ≤ 256) × (decode_reserve ≤ 256) × (hit_pct ≤ 95) × (256 ≤ quad_div) × (quad_div ≤ 65536) ×
+        specs.All_fit limits.now waiting
+    }
+    ensures {
+        let r = specs.step_chunked cost_budget chunk_size block_size decode_reserve hit_pct piece_min max_prefills decode_cut quad_div short_cut dup_share warm_min idle_in.now slots.now waiting in
+        (result.0 ≡ r.0) × (result.1 ≡ specs.words_of r.1.0) × (result.2 ≡ specs.answers_wanted r.1.0) × (result.3 ≡ r.1.1)
+    }
+    ensures sound { specs.Air_slots slots.now (specs.air_of result.3) × specs.All_fit_flight limits.now result.3 × (result.2 < 4294967296) }
+{
+    let n = slots.len();
+    let mut used = make_used(n);
+    let mut idle = align_idle(idle_in, n);
+    let mut words = Vec::new();
+    let mut words_len: usize = 0;
+    let mut answers_len: usize = 0;
+    let mut in_cost: usize = 0;
+    let mut decodes: usize = 0;
+    let mut prefills: usize = 0;
+    let mut flight = Vec::new();
+    let mut has_any = false;
+    for q in waiting {
+        let (source, shared) = best(slots, &q.text);
+        let tlen = q.text.len();
+        let keep = lesser(shared, tlen - 1);
+        let rlen = tlen - keep;
+        let cost = prefill_cost(keep, rlen, quad_div);
+        let scale = depth_scale(keep, quad_div);
+        let is_dec = cost <= short_cut;
+        let ew_full = 6 + rlen;
+        let warm = warm_fast(keep, tlen, hit_pct, piece_min);
+        let skip = should_skip(&flight, &q.text, keep, dup_share, is_dec, warm, decodes, prefills, max_prefills, decode_cut);
+        let eb = eff_budget(cost_budget, decode_reserve, decodes, warm);
+        let eff_chunk = eff_chunk_size(chunk_size, decodes, scale, block_size, warm);
+        let do_full = can_full(has_any, words_len, ew_full, answers_len, in_cost, rlen, cost, eb, eff_chunk, skip);
+        let clen = if do_full { 0 } else { chunk_len(has_any, words_len, answers_len, in_cost, rlen, eb, eff_chunk, scale, block_size, skip) };
+        let chosen = if do_full || clen > 0 { pick_peer_seat(slots, &used, &idle, source, shared, warm_min) } else { None };
+        if let Some(s) = chosen {
+            if do_full {
+                used[s] = true;
+                idle[s] = 0;
+                push_entry(&mut words, s, source, keep, 0, &q.text[keep..]);
+                words_len += ew_full;
+                answers_len += 1;
+                in_cost = add_cap(in_cost, cost);
+                decodes = next_decodes(decodes, is_dec);
+                prefills = next_prefills(prefills, is_dec);
+                has_any = true;
+                flight.push(Track::Air(Leg { slot: s, draw: 0, wanted: true, question: q }));
+            } else {
+                used[s] = true;
+                idle[s] = 0;
+                let cut = keep + clen;
+                let prefix = copy_prefix(&q.text, cut);
+                push_entry(&mut words, s, source, keep, 0, &prefix[keep..]);
+                words_len += 6 + clen;
+                answers_len += 1;
+                in_cost = add_cap(in_cost, prefill_cost(keep, clen, quad_div));
+                prefills = bump_prefills(prefills);
+                has_any = true;
+                let owner = q.owner;
+                let left = q.left;
+                flight.push(Track::Air(Leg { slot: s, draw: 0, wanted: false, question: Question { owner, text: prefix, left } }));
+                flight.push(Track::Kept(Held { wanted: true, question: q }));
+            }
+        } else {
+            flight.push(Track::Kept(Held { wanted: true, question: q }));
+        }
+    }
+    (idle, words, answers_len, flight)
+}
+
+#[derive(Drop)]
+struct PrefixFairPicker {
+    cost_budget: usize,
+    chunk_size: usize,
+    block_size: usize,
+    decode_reserve: usize,
+    hit_pct: usize,
+    piece_min: usize,
+    max_prefills: usize,
+    decode_cut: usize,
+    quad_div: usize,
+    short_cut: usize,
+    dup_share: usize,
+    warm_min: usize,
+    idle: Vec<usize>,
+    ghost small: { specs.CostBudget cost_budget × specs.ChunkSize chunk_size × specs.BlockSize block_size × specs.DecodeReserve decode_reserve × specs.HitPct hit_pct × specs.PieceMin piece_min × specs.MaxPrefills max_prefills × specs.DecodeCut decode_cut × specs.QuadDiv quad_div × specs.WarmMin warm_min },
+}
+
+impl<level l> Picker<l> for PrefixFairPicker
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.picker_at (specs.prefix_fair_picker it.cost_budget it.chunk_size it.block_size it.decode_reserve it.hit_pct it.piece_min it.max_prefills it.decode_cut it.quad_div it.short_cut it.dup_share it.warm_min) it.idle };
+
+    #[total]
+    fn pick(&mut self, limits: &Limits, slots: &[Vec<u32>], waiting: Vec<Question>) -> (Vec<u32>, usize, Vec<Track>) {
+        let (next_idle, words, answers_len, flight) = pick_chunked(
+            limits,
+            slots,
+            self.cost_budget,
+            self.chunk_size,
+            self.block_size,
+            self.decode_reserve,
+            self.hit_pct,
+            self.piece_min,
+            self.max_prefills,
+            self.decode_cut,
+            self.quad_div,
+            self.short_cut,
+            self.dup_share,
+            self.warm_min,
+            &self.idle,
+            waiting,
+        );
+        self.idle = next_idle;
+        (words, answers_len, flight)
+    }
+}
+
+#[total]
+pub fn prefix_fair_picker_open<level l>(bud: u64, chk: u64, blk: u64, res: u64, hit: u64, pm: u64, mp: u64, dc: u64, qd: u64, cut: u64, dup: u64, wm: u64) -> impl Picker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.CostBudget bud × specs.ChunkSize chk × specs.BlockSize blk × specs.DecodeReserve res × specs.HitPct hit × specs.PieceMin pm × specs.MaxPrefills mp × specs.DecodeCut dc × specs.QuadDiv qd × specs.ShortCut cut × specs.DupShare dup × specs.WarmMin wm }
+    ensures { result-Picker.meaning result ≡ specs.prefix_fair_picker bud chk blk res hit pm mp dc qd cut dup wm }
+{
+    PrefixFairPicker {
+        cost_budget: bud as usize,
+        chunk_size: chk as usize,
+        block_size: blk as usize,
+        decode_reserve: res as usize,
+        hit_pct: hit as usize,
+        piece_min: pm as usize,
+        max_prefills: mp as usize,
+        decode_cut: dc as usize,
+        quad_div: qd as usize,
+        short_cut: cut as usize,
+        dup_share: dup as usize,
+        warm_min: wm as usize,
+        idle: Vec::new(),
+    }
+}
