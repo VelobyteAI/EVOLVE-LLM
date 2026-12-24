@@ -72,6 +72,6 @@ Around a back that guesses, the log has to spell out the steps between, and [`no
 
 `cut_guessing` goes the same way, with a `(state (feeding.Feeds …))` for each of its two feeds. But it cuts prompts into pieces, and loads a stored prompt piece by piece, so `guessing` suits a prefill port better.
 
-The backs in these logs are examples written on 2026-12-23, not the default in [`welcoming-log`](../../../framework/first/welcoming-log), which changes. To use that one, put its back in place of `guessing` in every line that names it.
+The backs in these logs are examples written on 2026-12-23, not the one in [`welcoming-log`](../../../framework/first/welcoming-log), which changes. To use that one, put its back in place of `guessing` in every line that names it.
 
 All were assembled on 2026-12-23. None has run with a second port or a store.
