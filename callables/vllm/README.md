@@ -114,6 +114,10 @@ The mask is applied before the choice. Four threads fill the masks. A call waits
 
 **Still open:** under the formats `json-pointer` and `relative-json-pointer`, and under a `pattern` that asks for a line break, a raw line break can get into a text.
 
+**What a client can still do on purpose:** keep new schemas waiting, other clients' too, until some of them fail with a reason in the log. Replies that are being written go on, and so do requests without a schema. A limit on how much each client may send belongs [in front of the server](../../PROXY.md).
+
+**A guess may never change what a client gets.** Whoever changes how guesses and masks work together can check it by that. An answer behind a guess counts only if the model chose every guess before it, and a mask that is empty behind a wrong guess fails nobody. Only [rounding](../../framework/vendor/CALLABLE.md#what-the-answers-depend-on) can still make a difference.
+
 ### Thoughts and schemas
 
 With `thinking_ends`, each request decides by its own prompt whether the reply still thinks. The last sign in the prompt's last turn counts:
