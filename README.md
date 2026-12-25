@@ -51,6 +51,8 @@ The worker reads all of these at the start, so a restart is enough to change the
 
 `./measure BUILD CONFIG WORKLOAD` runs one of the [workloads](workloads) and prints times and a digest of the replies. If the configuration has the [meter](callables/meter/README.md), it also prints what the callable was asked for. Two engines for the same model and data type give the same digest at `float32`. Use a [configuration with the meter](configs/qwen3-cpu-metered.json).
 
+It stops if a request isn't answered. For an engine that may refuse, `./measure --refusals BUILD CONFIG WORKLOAD` counts those who got status 429, prints how many of how many, and gives its times over the answered only. **Look at both together:** whoever refuses half the load looks fast. Any other status still stops it.
+
 ## Limits
 
 * The default engine passes `temperature`, `seed` and the like on [to a callable that takes them](framework/first/README.md#an-engine-for-chat-behind-veils). Without a `temperature`, and with a callable that takes none, replies are the model's most likely tokens. Such a callable's server refuses one above 0 by name.

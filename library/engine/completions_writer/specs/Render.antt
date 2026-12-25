@@ -1,0 +1,82 @@
+from Rattle.completions_writer.specs.Sending use Adds, Form
+from Rattle.core.specs.Numbers.Decimal use of_natural as decimal
+from Rattle.hosting.specs.Tidying use Opens
+from Rattle.response.specs.Render use headers, json, quoted, reason
+from Rattle.response.specs.Render use begins as starts_one
+from Rattle.strings.specs.Decode use Bytes
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌, ◌++◌, append_assoc
+from std.Path use ◌≡◌, ap, refl, sym, ◌∙◌
+from text.TextBytes use bytes
+
+abbrev pub begins : ℕ → Bool
+begins b = starts_one true b
+
+abbrev pub alone : ℕ → Bytes
+alone b = quoted [] b
+
+abbrev pub escaped : Bytes → Bytes
+escaped [] = []
+escaped (b ∷ text) = alone b ++ escaped text
+
+abbrev pub done : Bytes
+done = bytes "\",\"logprobs\":null,\"finish_reason\":null}]}\n\n"
+
+abbrev pub shut : Bool → Bytes
+shut inside = cond inside done []
+
+abbrev pub events : Bytes → Bool → Bytes → Bytes
+events pre inside [] = shut inside
+events pre inside (b ∷ text) = cond (begins b) (shut inside ++ (pre ++ (alone b ++ events pre true text))) (alone b ++ events pre inside text)
+
+abbrev pub greeting : Bytes
+greeting = headers (bytes "HTTP/1.1 200 OK\r\n") (bytes "text/event-stream") ++ bytes "\r\n"
+
+unfoldable pub counts : ℕ → ℕ → Bytes
+counts prompt sampled = bytes ",\"usage\":{\"prompt_tokens\":" ++ (decimal prompt ++ (bytes ",\"completion_tokens\":" ++ (decimal sampled ++ (bytes ",\"total_tokens\":" ++ (decimal (prompt + sampled) ++ bytes "}")))))
+
+abbrev pub last : Bool → Bytes
+last stopped = bytes "\",\"logprobs\":null,\"finish_reason\":\"" ++ (reason stopped ++ bytes "\"}]")
+
+mod _ (name : Bytes) (id created : ℕ) where
+  abbrev pub label : Bytes
+  label = bytes "{\"id\":\"cmpl-" ++ (decimal id ++ (bytes "\",\"object\":\"text_completion\",\"created\":" ++ (decimal created ++ (bytes ",\"model\":\"" ++ (name ++ bytes "\",\"choices\":[")))))
+
+  abbrev pub event : Bytes
+  event = bytes "data: " ++ (label ++ bytes "{\"index\":0,\"text\":\"")
+
+  abbrev pub tally : Bool → ℕ → ℕ → Bytes
+  tally false prompt sampled = []
+  tally true prompt sampled = bytes "data: " ++ (label ++ (bytes "]" ++ (counts prompt sampled ++ bytes "}\n\n")))
+
+  abbrev pub conclusion : Bool → ℕ → ℕ → Bool → Bytes
+  conclusion counted prompt sampled stopped = event ++ (last stopped ++ (bytes "}\n\n" ++ (tally counted prompt sampled ++ bytes "data: [DONE]\n\n")))
+
+  abbrev pub whole : Bytes → ℕ → ℕ → Bool → Bytes
+  whole text prompt sampled stopped = json (bytes "HTTP/1.1 200 OK\r\n") (label ++ (bytes "{\"index\":0,\"text\":\"" ++ (escaped text ++ (last stopped ++ (counts prompt sampled ++ bytes "}")))))
+
+abbrev pub form : Bytes → Bool → ℕ → Form
+form name counted id = record {
+    opens = λ _. greeting;
+    says = λ created text. events (event name id created) false text;
+    ends = λ created prompt sampled stopped. conclusion name id created counted prompt sampled stopped;
+    whole = λ created text prompt sampled stopped. whole name id created text prompt sampled stopped }
+
+adds : (pre : Bytes) (inside : Bool) (a r : Bytes) → Opens r → events pre inside (a ++ r) ≡ events pre inside a ++ events pre false r
+adds pre true [] [] _ = refl
+adds pre false [] [] _ = refl
+adds pre inside [] (b ∷ r) on = rw on refl
+adds pre inside (x ∷ a) r on = go (begins x) (λ i. adds pre i a r on)
+  where
+    go : (first : Bool) → ((i : Bool) → events pre i (a ++ r) ≡ events pre i a ++ events pre false r) →
+        cond first (shut inside ++ (pre ++ (alone x ++ events pre true (a ++ r)))) (alone x ++ events pre inside (a ++ r)) ≡
+          cond first (shut inside ++ (pre ++ (alone x ++ events pre true a))) (alone x ++ events pre inside a) ++ events pre false r
+    go true later = ap (λ z. shut inside ++ (pre ++ (alone x ++ z))) (later true) ∙ sym (moved (shut inside) pre (alone x) (events pre true a) (events pre false r))
+      where
+        moved : (p q s t u : Bytes) → (p ++ (q ++ (s ++ t))) ++ u ≡ p ++ (q ++ (s ++ (t ++ u)))
+        moved p q s t u = append_assoc p (q ++ (s ++ t)) u ∙ ap (p ++◌) (append_assoc q (s ++ t) u ∙ ap (q ++◌) (append_assoc s t u))
+    go false later = ap (alone x ++◌) (later inside) ∙ sym (append_assoc (alone x) (events pre inside a) (events pre false r))
+
+pub form_adds : (name : Bytes) (counted : Bool) (id : ℕ) → Adds (form name counted id)
+form_adds name counted id created a r on = adds (event name id created) false a r on
