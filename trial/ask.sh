@@ -2,10 +2,6 @@ set -o pipefail
 export RATTLE_SDK EVOLVE_HOME EVOLVE_HOST=$PWD
 mkdir -p /tmp/l
 echo "#### start"
-if (PROBLEM=answering SELECTION=$PWD/trial/log framework/first/build) > /tmp/l/built 2>&1; then
-  echo "built and proved"; tail -4 /tmp/l/built | cut -c1-300; cat "$RUN_RESULTS_DIR/offline.verdict.axioms" | cut -c1-300
-  python3 trial/asks.py "$RUN_RESULTS_DIR" "$SERVE_CONFIG" 2>&1 | tail -40
-else grep -v "^admitted" /tmp/l/built | cut -c1-700 | tail -50; fi
 unset SELECTION PROBLEM SERVE_CONFIG
 export RATTLE_SDK EVOLVE_HOME EVOLVE_HOST=$PWD
 g=framework/first/guard
@@ -26,11 +22,12 @@ play() {
 }
 logof "$live" "" /tmp/l/live
 room() { logof "(waiting.waiting $live (by_rank.by_rank 1000 $1) $2 64 ground)" "\\n  (state (by_rank.Ranks 1000 $1))\\n  (state (waiting.Allowed_past 64))" /tmp/l/room$1-$2; }
-room 0 0; room 16 16; room 65536 65536
+short() { logof "(waiting.waiting $live (rank_sjf_order.rank_sjf_order 1000 60 0 $1) 0 64 ground)" "\\n  (state (rank_sjf_order.Usual 1000))\\n  (state (rank_sjf_order.AgeStep 60))\\n  (state (rank_sjf_order.OutWeight 0))\\n  (state (rank_sjf_order.Reserved $1))\\n  (state (waiting.Allowed_past 64))" /tmp/l/short$1; }
+room 0 0; room 4 0; room 65536 65536; short 0; short 4
 echo "many ended first_mean first_longest over_50 done_mean last_done last_came calls rounds"
 play live /tmp/l/live
-for x in 0-0 16-16 65536-65536; do play "reserved-ahead $x" /tmp/l/room$x; done
-for x in 65536-65536 16-16; do echo "== beside $x, no flex"; $g/beside /tmp/l/live /tmp/l/room$x 1 2 3 4 5 6 > /tmp/l/out 2>&1 || true; tail -c 6000 /tmp/l/out | cut -c1-260; done
+for x in room0-0 short0 room4-0 short4 room65536-65536; do play "$x" /tmp/l/$x; done
+echo "== beside short0, no flex"; $g/beside /tmp/l/live /tmp/l/short0 1 2 3 > /tmp/l/out 2>&1 || true; grep "^==\|equal\|error" /tmp/l/out | cut -c1-200 | head -60
 echo "$((SECONDS-s)) s"
 echo "#### stop"
 exit 0
