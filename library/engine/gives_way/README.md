@@ -15,12 +15,13 @@ Use it with `sharing_by`:
 
 ## What is proved
 
-* With a part whose guesses stay within `long`, the engine keeps the promise for shared memory, `Always_backs_sharing` (`gives_way_shares`, `sharing_by_does`): right answers, and never more in memory than fits.
+* With any rule for `coming_in` and a part whose guesses stay within `long`, the engine keeps the promise for shared memory, `Always_backs_sharing` (`gives_way_shares`, `sharing_by_does`): right answers, and never more in memory than fits.
 * Nobody gives way if everything fits, and the oldest never does (`begun_stay_if_they_fit`, `oldest_never_yields`).
+* For one start of a call it is proved of the engine itself, for any rule that lets in only what fits whole, that everyone who has begun, and every unfinished reply older than one that has begun, still fits into the memory with its full length if that was so before the start (`gives_way_keeps_room`).
 
 ## What isn't proved
 
-* **That whoever has begun never has to stop.** The rule is made for it, and its pieces are proved, but not that they join up to this in the engine. [The guard](../guard_play) has played it. If it ever fails, a reply loses its text and the text is computed again. The answer is still right, and the memory never gets too full.
+* **That whoever has begun never has to stop.** Of a whole run, with answers landing and questions arriving and ending, the line above is not proved; [the guard](../guard_play) plays it. If it ever fails, a reply loses its text and the text is computed again. The answer is still right, and the memory never gets too full.
 * **How long a reply may stand still, or how often its text is computed again.** `sharing_by_does` says nothing about either, and [`Keeps_answering`](../pauses) is proved for `running_ahead` only.
 
 ## What to know
