@@ -17,8 +17,8 @@ else:
         got = load(path); turns = sorted({r["turn"] for r in got["rows"]}); said = []
         for t in turns:
             first = sorted(1000 * (r["first"] or r["took"]) for r in got["rows"] if r["turn"] == t)
-            said.append(f"{f'turn {t}' if t else 'questions that come once'}: {statistics.median(first):.0f} ({first[0]:.0f} to {first[-1]:.0f})")
-        long = [r["first"] or r["took"] for r in got["rows"] if r["turn"] > 1 and (r["prompt"] or 0) >= 2500]
+            said.append(f"{'back alone, nobody beside' if t == 100 else f'turn {t}' if t else 'questions that come once'}: {statistics.median(first):.0f} ({first[0]:.0f} to {first[-1]:.0f})")
+        long = [r["first"] or r["took"] for r in got["rows"] if 1 < r["turn"] < 100 and (r["prompt"] or 0) >= 2500]
         gaps = ", ".join(f"{1000 * w['gap']:.0f}" for w in sorted(got["writers"], key=lambda w: w["turn"]))
         once = [r["took"] for r in got["rows"] if not r["turn"]]
         if once: said.append(f"those to their end: {1000 * statistics.median(once):.0f}")

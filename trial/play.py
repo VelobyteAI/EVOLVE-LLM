@@ -1,11 +1,13 @@
 """play.py PORT MODEL OUT PEOPLE TURNS AT_ONCE REPLY: talks that come back after their sequence went to others. Every person has one turn before anybody has the next.
-Then as many questions that come once and never again (turn 0): with a full store each of them drives a text out."""
+Then as many questions that come once and never again (turn 0): with a full store each of them drives a text out.
+LONE=8 in the environment: before those, the first 8 people come back once more, one after another with nobody beside them (turn 100), with a reply of 8 tokens."""
 import http.client, json, os, random, sys, threading, time
 port, model, out = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 people, turns, at_once, most = map(int, sys.argv[4:8])
 WORDS = "river stone lamp winter bread paper field copper window letter garden engine salt bridge music shadow harbor clock forest road".split()
 dice = random.Random(20261225)
 longest = int(os.environ.get("LONGEST", 3300))
+lone = min(people, int(os.environ.get("LONE", 0)))
 ONCE = [f"Slip {n}. " + " ".join(dice.choice(WORDS) for _ in range(dice.randrange(300, max(301, longest * 5 // 11)))) + ". What are these words about? Two sentences." for n in range(people)]
 MORE = ["Which word came first? Answer in one sentence.", "Make one sentence from five of the words.", "Which of the words would you strike out, and why? Two sentences.", "Say your last answer again in other words."]
 texts = [f"Note {n}. " + " ".join(dice.choice(WORDS) for _ in range(dice.randrange(longest * 4 // 11, longest))) + ". What are these words about? Two sentences." for n in range(people)]
@@ -45,6 +47,10 @@ def ask(messages, most):
 talks, rows, lost, writers = [[] for _ in range(people)], [], [], []
 ask([{"role": "user", "content": "Say one word."}], 4)
 for turn in [*range(turns), -1]:
+    if turn < 0:
+        for n in range(lone if not lost else 0):
+            talks[n].append({"role": "user", "content": MORE[n % len(MORE)]})
+            rows.append({"person": n, "turn": 100, **ask(talks[n], 8)})
     waiting, lock = iter(range(people)), threading.Lock()
 
     def client():
