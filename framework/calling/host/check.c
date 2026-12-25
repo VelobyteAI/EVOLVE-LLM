@@ -93,6 +93,8 @@ int main(int count, char **words) {
     expect(said[1] == ports, "counts them");
     const uint32_t *offer = said + 3;
     for (uint32_t port = 0; port < ports; ++port, offer += 1 + offer[0]) expect(offer[1] == (!port || getenv("TRUSTED")), "says which is trusted");
+    if (getenv("WHOLE"))
+        expect(said[8] == strtoul(getenv("WHOLE"), NULL, 10) && said[9] == strtoul(getenv("STEP"), NULL, 10), "how much memory the sequences share");
     if (getenv("LONGEST")) {
         lengths(ports, strtoul(getenv("LONGEST"), NULL, 10));
         expect(!llm_close(0), "closes");
