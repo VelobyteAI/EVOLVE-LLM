@@ -30,6 +30,15 @@ uint32_t callable_extras(uint32_t *words, size_t room) {
     return 3 + bytes;
 }
 
+#ifdef WHOLE
+uint32_t callable_memory(uint32_t *words, size_t room) {
+    if (room < 2) return 0;
+    words[0] = WHOLE;
+    words[1] = 16;
+    return 2;
+}
+#endif
+
 uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words, uint32_t *next, size_t next_words) {
     size_t at = 0;
     (void)mode;

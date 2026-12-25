@@ -10,6 +10,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | --- | --- |
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it |
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
+| [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers five more kinds of request](#an-engine-that-answers-five-more-kinds-of-request), and its selection. It stands beside the default, and you get it only by asking for it. |
 | [`tooling`](tooling), [`tooling-log`](tooling-log) | Chat that [serves tool calls](#an-engine-that-serves-tool-calls) for Qwen3, and its selection. It stands beside the default, and you get it only by asking for it. |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
@@ -88,11 +89,7 @@ Requests are otherwise read as above, except for the settings in [the callable's
 
 **Where the prompt differs from vLLM's:** [`tooled_json`](../../library/engine/tooled_json#where-the-prompt-can-differ-from-vllms) lists it.
 
-**Other requests** are read as in `conversing`, with three differences:
-
-* Several text parts in a message are joined with a line break, as in vLLM.
-* `stop` may be a list of up to 32 texts of 1 to 64 bytes, `include_reasoning` may be `true`, and `chat_template_kwargs` may hold `enable_thinking: false`. This goes for requests with tools, too.
-* If the value of one of these three fields isn't served, the error says why.
+**Other requests** are read as in [`answering`](#an-engine-that-answers-five-more-kinds-of-request), with two differences: several text parts in a message are joined with a line break, as in vLLM, and a `tool_choice` that forces a call is refused. The five kinds may also stand in a request with tools.
 
 ## Numbers handed over at the start
 
@@ -144,6 +141,26 @@ Some clients send these by themselves, whatever the program asked for. The error
 
 curl of today, Python's `openai` and `requests` and Node's `fetch` send none of them. `GET` requests are only refused for `HTTP/1.0`. [nginx with the right lines](../../PROXY.md#nginx) takes care of the first five.
 
+## An engine that answers five more kinds of request
+
+[`answering`](answering) asks for [`Always_answers`](../../library/engine/today_first). Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`. What `conversing` accepts gets the same reply here. Of the requests that `conversing` refuses, it answers these:
+
+* `stop` with 2 to 32 texts, each of 1 to 64 bytes
+* `stop` with one text of more than 66 bytes as written, quotes and escapes included, and at most 64 as read
+* `stop` as an empty list with white space in it, which stops nothing
+* `include_reasoning: true`. No reasoning is shown: the reply is the one without the field.
+* `chat_template_kwargs` with `{"enable_thinking": false}`, or an empty object with white space in it
+
+With several stop texts, the reply ends at the one that is complete first, and of two that end together at the one listed first, as in vLLM. The stop text isn't part of the reply.
+
+If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Tools are not served, and thinking can't be switched on. Every other refusal is the same as in `conversing`.
+
+The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
+
+Its numbers can't be handed over at the start: `opened.py` writes the promise of `conversing` and no other.
+
+**It hasn't served a real model yet.** So far it has been compared with the worker of `conversing` on a made-up model.
+
 ## When the worker stops
 
 | Exit | Why |
@@ -158,7 +175,7 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 | 8 | The first callable was lost while serving. Start the worker again. |
 | 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
 | 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state, or one has to keep texts apart and the engine doesn't promise that, or `always_greedy` stands beside a `temperature` that the engine would pass on. The line above says which it was. |
-| 11 | No callable could keep what the proof assumes of it, so the worker would promise nothing. `context` may be at most 1,048,566 tokens and the vocabulary 2,147,483,648. A callable may have at most 65,536 sequences, an untrusted one too, and has to offer a mode. The line above says which it was. |
+| 11 | No callable could keep what the proof assumes of it, so the worker would promise nothing. `context` may be at most 1,048,566 tokens and the vocabulary 2,147,483,648. A callable may have at most 65,536 sequences, an untrusted one too, and has to offer a mode. If its sequences share one memory, that has to hold them all at full length, because today's engines never give a text back. The line above says which it was. |
 
 ## More than one callable
 
