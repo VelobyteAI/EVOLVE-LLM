@@ -65,7 +65,31 @@ More questions than sequences. Every third client sends long prompts, the others
 * **The fault:** a long prompt goes in pieces, and between two pieces its sequence is free. With some orders, even inside `begun_first`, another question then takes it, and the prompt starts over. No reply stands still, so the other loads don't show it. The engine only computes the same prompts again and again.
 * **What is counted:** the tokens that a question has computed again although they had been stored for it. A guess that was wrong doesn't count, and neither does a text that another question had stored.
 * **The bound:** at most 5 for every 100 prompt tokens. A question computes again only if it has begun and then loses its sequence. In a sound engine that is a rare exception, and 5 of 100 allows for some three of the long prompts to be read twice. An engine that takes sequences from half-read prompts does it to most of them.
-* **A long wait for the first token is no fault here.** With more questions than sequences, an order that prefers short ones lets long ones wait. The program doesn't speak of it.
+
+### Questions with a common beginning
+
+Six groups of eight questions, one group after the other. The eight arrive in the same round and begin with the same 200 tokens. There is room for all of them.
+
+* **The fault:** a back that sends them all at once computes the common beginning several times, though the first of them would have stored it for the others. [`ranked`](../ranked) and [`repeats_wait`](../repeats_wait) let the others wait one call.
+* **What is counted:** the prompt tokens computed, against the least possible: each common beginning once and each question's own tokens.
+* **The bound:** a quarter more than that least. An engine that reads each beginning twice computes about four tenths more or worse, and one that never does stays within a few in a hundred.
+* **The same setting needn't show in another back:** `running_ahead` is flagged when its questions don't wait for each other, and [`cut_guessing`](../cut_guessing) isn't.
+* **An engine that sends the next call before it has the last answer** may be flagged here, as `overlapped` is: it starts the others before the first has stored anything. That's the price of its overlap, so compare it with the same engine before a change.
+
+### A long wait for the first token
+
+This is looked at in every load but the one with a single client. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
+
+* **The fault:** with a budget of 8 tokens a call, [`shared_budget`](../shared_budget) lets no reply stand still, so nothing else showed it. But questions wait and wait, and everything takes several times the calls.
+* **The bound:** twice the rounds that the whole load needs if every sequence is busy and each call writes one token for each reply. All selections stay below that in every load. The one that comes nearest is [`welcoming-log`](../../../framework/first/welcoming-log), whose order prefers short questions.
+* **A question that never got its first token** has waited until the end of the game.
+
+### Two more loads, only side by side
+
+`beside` plays two loads more. No fault is known that a bound in them would show, so `played` doesn't speak of them.
+
+* **A second turn:** each client goes on from its first question and the reply to it. It shows what [`turns_home`](../turns_home) does. All engines tried computed only what was new.
+* **Two clients for one sequence:** replies that repeat in a short circle. It shows what [`first_rides`](../first_rides) does. Sound engines differ widely here in the number of calls, so no bound would tell a fault from a choice.
 
 ## The output
 
@@ -74,14 +98,14 @@ The first line is one number, lower is better. It adds up the rounds of all load
 **The first word of a line says how to take it**, for a person as well as for a program:
 
 * **`Stop.`** Replies weren't finished within the game, broke off without a failure of their own, or stood still for longer than the bound. Whoever sees it leaves the engine out, whatever another engine does. A reply that isn't finished within the game may still end later.
-* **`Remark.`** A reply took far more calls than it needs, no guess got through, or prompts were read again and again. Compare it with the engine before the change.
+* **`Remark.`** A reply took far more calls than it needs, no guess got through, prompts were read again and again, a common beginning was read more than once, or a question waited very long for its first token. Compare it with the engine before the change.
 * **`Fine.`** Nothing was found.
 
 The last line begins with `Over.` and says how many loads were played. If it is missing, or fewer loads were spoken of, the answer is worth nothing. A line that begins with anything else counts as a stop. [`judged`](../../../framework/first/guard/judged) reads the lines that way, so ask it and don't look for sentences.
 
 The number only serves to compare two backs on the same input. It says nothing about seconds.
 
-A program of your own can play a back, too: `played_by` takes five of them, made anew, and gives the same answer. [`framework/first/guard/open`](../../../framework/first/guard/open) uses it for a back whose numbers are handed over at the start.
+A program of your own can play a back, too: `played_by` takes six of them, made anew, and gives the same answer. [`framework/first/guard/open`](../../../framework/first/guard/open) uses it for a back whose numbers are handed over at the start.
 
 ## Two backs side by side
 

@@ -44,7 +44,7 @@ where
 pub fn play(n: &Numbers, draw: &Vec<u8>) -> Vec<u8>
     requires {{ specs.In_range n.now }}
 {{
-    played_by(back(n, SEATS), back(n, 1), back(n, SEATS), back(n, SEATS), back(n, SEATS), draw)
+    played_by(back(n, SEATS), back(n, 1), back(n, SEATS), back(n, SEATS), back(n, SEATS), back(n, SEATS), draw)
 }}
 """
 
