@@ -10,6 +10,7 @@ import torch
 import xgrammar
 from errors import SHOWN
 from filling import FAILED, LATE, Fillings
+from keywords import loose, loose_tag
 from patterns import settled
 from pydantic import TypeAdapter
 from vllm.entrypoints.generate.base.protocol import AnyResponseFormat, structured_outputs_from_response_format
@@ -19,7 +20,7 @@ from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS,
 from vllm.v1.structured_output.request import get_structured_output_key
 
 MENU = {"response_format": {"form": "anything", "state": "same"}, "reply_begins": {"form": [], "state": "same"}}
-MOST, TAIL = 256, 16
+MOST, TAIL, NAMED = 256, 16, 10
 CONTROLS = {code for code in range(32) if chr(code) not in "\n\r"}
 UNUSABLE = object()
 
@@ -106,6 +107,10 @@ class Schemas:
             return None
         params = SamplingParams(structured_outputs=wanted)
         validate_xgrammar_grammar(params)
+        held = json.loads(wanted.structural_tag) if wanted.structural_tag else json.loads(wanted.json) if isinstance(wanted.json, str) else wanted.json
+        found = loose_tag(held) if wanted.structural_tag else loose(held) if held is not None else []
+        if found:
+            print(f"a schema is served, but its replies are not held to: {', '.join(found[:NAMED])}{f', and {len(found) - NAMED} more' if len(found) > NAMED else ''}", file=sys.stderr, flush=True)
         grammar = self.backend.compile_grammar(*get_structured_output_key(params.structured_outputs), stop_token_ids=set(self.ends)).ctx
         if self.readable is None:
             self.readable = self.without(CONTROLS, grammar.tokenizer_info.decoded_vocab)
