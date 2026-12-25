@@ -3,42 +3,82 @@ import importlib.util
 import json
 import os
 import select
+import signal
 import socket
+import stat
 import sys
+import threading
 import time
 import traceback
 from array import array
+from contextlib import contextmanager, suppress
 
 FAILED = 0xFFFFFFFF
 LATER = 0x80000000
 OPEN = -1
 PAUSE = 0.00005
 NOTES = {1: 5, 2: 4, 3: 4, 4: 1}
+OURS = {"command", "budget", "draw", "menu"}
+
+
+class Gone(Exception):
+    pass
+
+
+class Refused(Exception):
+    pass
+
+
+class Broken(Exception):
+    pass
+
+
+@contextmanager
+def failing():
+    try:
+        yield
+    except Exception as error:
+        raise Broken(f"the model fails: {error}") from error
+
+
+def settled(results):
+    while callable(results):
+        answers = results()
+        if answers is not None:
+            return answers
+        time.sleep(PAUSE)
+    return results
 
 
 class Line:
-    def __init__(self):
-        self.socket = socket.socket(fileno=os.dup(0))
-        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    def __init__(self, end, door=None):
+        self.socket, self.door = end, door
 
     def read(self, count):
         data = bytearray(count)
         view = memoryview(data)
         while view:
-            got = self.socket.recv_into(view)
+            try:
+                got = self.socket.recv_into(view)
+            except ConnectionResetError:
+                got = 0
             if not got:
-                sys.exit(0)
+                raise Gone
             view = view[got:]
         return bytes(data)
 
     def words(self, count):
         return array("I", self.read(4 * count))
 
-    def waiting(self):
-        return bool(select.select([self.socket], [], [], PAUSE)[0])
+    def waiting(self, pause=None):
+        ready = select.select([end for end in (self.socket, self.door) if end], [], [], pause)[0]
+        if ready == [self.door]:
+            self.door.accept()[0].close()
+        return self.socket in ready
 
     def reply(self, status, words=()):
-        self.socket.sendall(array("I", [status, len(words), *words]).tobytes())
+        with suppress(BrokenPipeError, ConnectionResetError):
+            self.socket.sendall(array("I", [status, len(words), *words]).tobytes())
 
 
 class Text:
@@ -138,11 +178,7 @@ class Sequences:
         self.unread = None
         *_, self.rows, self.hold = memory or (None, None)
         self.made = self.full = 0
-        if any(self.places.values()):
-            atexit.register(self.count)
-
-    def count(self):
-        print(f"stores: {self.made} copies made, {self.full} not made for lack of room", flush=True)
+        self.seen = set()
 
     def step(self, mode, batch):
         entries, given, place = [], [], 0
@@ -197,8 +233,11 @@ class Sequences:
         self.finish(last=bool(notes) or not callable(results))
 
     def fit(self, texts):
+        if not self.hold:
+            return True
+        self.seen.update(sequence for sequence, *_ in texts)
         try:
-            self.hold and self.hold(texts)
+            self.hold(texts)
             return True
         except Exception:
             traceback.print_exc()
@@ -275,33 +314,136 @@ class Sequences:
         while self.unread and (last or self.unread[4] or any(entry.tokens or entry.draw for entry in self.unread[3])):
             self.look() or time.sleep(PAUSE)
 
+    def leave(self):
+        with suppress(Exception):
+            settled(self.unread and self.unread[-1])
+        for target in list(self.shelf):
+            with suppress(Exception):
+                self.carry((0, 0), target, 0)
+        self.fit([(sequence, sequence, 0, 0) for sequence in self.seen])
+        if any(self.places.values()):
+            print(f"stores: {self.made} copies made, {self.full} not made for lack of room", flush=True)
 
-def main():
-    line = Line()
+
+class Model:
+    def __init__(self, path, name):
+        self.path, self.name, self.asked = path, name, None
+
+    def open(self, limits, budget, config):
+        own = {key: config[key] for key in config if key not in OURS}
+        asked = {"limits": limits, "budget": budget, **own}
+        if self.asked is None:
+            if budget < min(limits[0], own.get("rows", limits[0])):
+                raise Refused("budget is smaller than the number of rows in a call")
+            spec = importlib.util.spec_from_file_location("computation", self.path)
+            self.module = importlib.util.module_from_spec(spec)
+            with failing():
+                spec.loader.exec_module(self.module)
+                self.forward, self.modes, *self.stores = self.module.open({**own, "store": self.name}, limits, budget)
+            self.asked = asked
+            return
+        other = [f"{key} {json.dumps(asked.get(key))}, open with {json.dumps(self.asked.get(key))}"
+                 for key in {**self.asked, **asked} if self.asked.get(key) != asked.get(key)]
+        if other:
+            raise Refused("; ".join(other))
+        with failing():
+            hold = self.stores[2][3] if self.stores[2:] else lambda texts: None
+            hold([(0, 0, 0, 1)])
+            if settled(self.forward(0, [], [(0, [], [0], 1, [])])) == [None]:
+                raise ValueError("it has no finite answer any more")
+            hold([(0, 0, 0, 0)])
+
+
+def session(line, model):
     *limits, size = line.words(4)
     config = json.loads(line.read(size))
     budget = config.get("budget", max(2048, limits[0]))
+    model.open(limits, budget, config)
+    sequences = Sequences(model.forward, limits, budget, line.reply, *model.stores)
+    menu = json.dumps(model.module.MENU).encode() if config.get("menu", True) and hasattr(model.module, "MENU") else b""
+    extras = [limits[0], 256 if menu else 0, len(menu), *menu, *(word for store in model.stores[:1] for word in sum(store, ()))]
+    whole, step = model.stores[2][:2] if model.stores[2:] else (min(limits[0] * limits[1], FAILED), 1)
+    line.reply(0, [model.modes, config.get("draw", 16), 3, whole, step, *extras])
     try:
-        if budget < min(limits[0], config.get("rows", limits[0])):
-            raise ValueError("budget is smaller than the number of rows in a call")
-        spec = importlib.util.spec_from_file_location("computation", sys.argv[1])
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        forward, modes, *stores = module.open(config, limits, budget)
+        while True:
+            while sequences.unread and not sequences.look() and not line.waiting(PAUSE):
+                pass
+            while not line.waiting():
+                pass
+            mode, size = line.words(2)
+            sequences.step(mode, line.words(size))
+    finally:
+        sequences.leave()
+
+
+def child(model):
+    line = Line(socket.socket(fileno=os.dup(0)))
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    try:
+        session(line, model)
+    except Gone:
+        pass
     except Exception:
         traceback.print_exc()
-        return line.reply(1)
-    sequences = Sequences(forward, limits, budget, line.reply, *stores)
-    menu = json.dumps(module.MENU).encode() if config.get("menu", True) and hasattr(module, "MENU") else b""
-    extras = [limits[0], 256 if menu else 0, len(menu), *menu, *(word for store in stores[:1] for word in sum(store, ()))]
-    whole, step = stores[2][:2] if stores[2:] else (min(limits[0] * limits[1], FAILED), 1)
-    line.reply(0, [modes, config.get("draw", 16), 3, whole, step, *extras])
+        line.reply(1)
+
+
+def listen(path):
+    door = socket.socket(socket.AF_UNIX)
+    if os.path.lexists(path):
+        if not stat.S_ISSOCK(os.lstat(path).st_mode):
+            raise SystemExit(f"{path} is no socket")
+        if door.connect_ex(path) == 0:
+            raise SystemExit(f"another host listens at {path}")
+        os.unlink(path)
+    door = socket.socket(socket.AF_UNIX)
+    before = os.umask(0o177)
+    door.bind(path)
+    os.umask(before)
+    door.listen()
+    return door
+
+
+def follow():
+    while os.read(0, 4096):
+        pass
+    signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+
+
+def host(model, path, follows):
+    for end in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(end, lambda *_: sys.exit(0))
+    door = listen(path)
+    atexit.register(os.unlink, path)
+    if follows:
+        threading.Thread(target=follow, daemon=True).start()
+    print(f"listening at {path}", flush=True)
     while True:
-        while sequences.unread and not sequences.look() and not line.waiting():
-            pass
-        mode, size = line.words(2)
-        sequences.step(mode, line.words(size))
+        relay = door.accept()[0]
+        relay.settimeout(1)
+        with relay, suppress(OSError):
+            for end in socket.recv_fds(relay, 1, 1)[1]:
+                with socket.socket(fileno=end) as end:
+                    relay.sendall(b"\1")
+                    try:
+                        session(Line(end, door), model)
+                    except Gone:
+                        pass
+                    except Exception as error:
+                        traceback.print_exc()
+                        relay.sendall(str(error).encode())
+                        if isinstance(error, Broken):
+                            sys.exit(1)
+
+
+def main(path, place=None, follows=None):
+    if follows not in (None, "stdin"):
+        raise SystemExit("usage: serve.py FILE [SOCKET [stdin]]")
+    if place:
+        host(Model(path, os.getpid()), place, follows)
+    else:
+        child(Model(path, os.getppid()))
 
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:])

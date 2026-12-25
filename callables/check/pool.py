@@ -11,7 +11,7 @@ def open(config, limits, budget):
     cells, kept, last, calls, steps, death = {}, {}, {}, count(1), count(1), config.get("death", 0)
 
     def spots(pool, name, end):
-        return [(block, n) for block in pool.held[name] for n in range(size)][:end]
+        return [(block, n) for block in pool.held.get(name, []) for n in range(size)][:end]
 
     def hold(texts):
         if early and sum(length > 0 for *_, length in texts) > 1 and next(calls) % early == 0:
@@ -47,4 +47,4 @@ def open(config, limits, budget):
         waits = [None] * config.get("late", 0)
         return (lambda: waits.pop() if waits else results) if waits else results
 
-    return forward, 1, [(os.getppid(), config.get("places", 0), 0)], carry, (config["whole"], size, most, hold)
+    return forward, 1, [(config["store"], config.get("places", 0), 0)], carry, (config["whole"], size, most, hold)

@@ -1,5 +1,4 @@
 import atexit
-import os
 from contextlib import suppress
 from itertools import accumulate, cycle
 from operator import eq
@@ -148,7 +147,7 @@ def open(config, limits, budget):
         card.arrange([(sequence, sequence, 0, length) for sequence in range(count)])
 
     def blocks(sequence, tokens):
-        return card.held[sequence][: card.cover(tokens)]
+        return card.held.get(sequence, [])[: card.cover(tokens)]
 
     def hold(texts):
         renewed.extend(card.arrange(texts))
@@ -239,4 +238,4 @@ def open(config, limits, budget):
         if None in answers:
             raise ValueError("the model has no finite answer")
     shared and hold([(sequence, sequence, 0, 0) for sequence in range(2)])
-    return forward, 2 if compiled.cudagraph_mode else 1, [(os.getppid(), places, 0)] if places else [], carry, *([((cache.num_blocks - 1) * size, size, most, hold)] if shared else [])
+    return forward, 2 if compiled.cudagraph_mode else 1, [(config["store"], places, 0)] if places else [], carry, *([((cache.num_blocks - 1) * size, size, most, hold)] if shared else [])
