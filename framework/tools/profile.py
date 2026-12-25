@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import re
 import sys
 import unicodedata
 from pathlib import Path
@@ -24,15 +25,47 @@ SILENT = {"before": [], "lead": "", "after": [], "next": []}
 def load(path):
     run = json.loads(path.read_bytes())
     base = path.resolve().parent
-    root = Path(__file__).resolve().parents[2]
-    profile = json.loads((root / "models" / (run["model"] + ".json")).read_bytes())
+    models = Path(__file__).resolve().parents[2] / "models"
+    assets = base / Path(run["assets"]).expanduser()
+    said = json.loads((models / (run["model"] + ".json")).read_bytes())
+    size = said if "family" in said else None
+    family = json.loads((models / "families" / (size["family"] + ".json")).read_bytes()) if size else said
+    if "vocab_size" not in family:
+        raise ValueError(f"models/{run['model']}.json has an older form: remove it and derive it again")
+    data = (assets / "config.json").read_bytes()
+    name = named(run, size, hashlib.sha256(data).hexdigest())
     files = {}
-    for name, digest in profile["inputs"].items():
-        data = (base / Path(run["assets"]).expanduser() / name).read_bytes()
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError(name)
-        files[name] = json.loads(data) if name.endswith(".json") else data
-    return run, base, profile, files
+    for file, digest in family["inputs"].items():
+        read = (assets / file).read_bytes()
+        if hashlib.sha256(read).hexdigest() != digest:
+            raise ValueError(f"{file} in {assets} is not the one that this profile rests on, so the model may have another tokenizer or template: it needs a profile of its own, see derive")
+        files[file] = json.loads(read) if file.endswith(".json") else read
+    if "chat_template.jinja" not in files and (assets / "chat_template.jinja").exists():
+        raise ValueError(f"{assets} has a chat_template.jinja that this profile does not know, so the model may have another template: it needs a profile of its own, see derive")
+    fits(run, family, json.loads(data))
+    return run, base, {**family, "model": name}, files
+
+
+def named(run, size, digest):
+    if size is None:
+        name = run.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r'[!#-\[\]-~]+', name):
+            raise ValueError(f"{run['model']} fits every size of its family: say in \"name\" what this model is called, without spaces, quotes or backslashes")
+        return name
+    if "name" in run:
+        raise ValueError(f"models/{run['model']}.json says the name already, {size['model']}: leave \"name\" out, or put families/{size['family']} in \"model\"")
+    if digest != size["config_sha256"]:
+        raise ValueError(f"config.json is not the one of {size['model']}: let \"model\" name the file of this model in models, or say \"families/{size['family']}\" there and in \"name\" what it is called")
+    return size["model"]
+
+
+def fits(run, family, config):
+    text = config.get("text_config", config)
+    if text["vocab_size"] != family["vocab_size"]:
+        raise ValueError(f"the model has a vocabulary of {text['vocab_size']} tokens and this profile is for one of {family['vocab_size']}")
+    longest = text.get("max_position_embeddings")
+    if longest is not None and run.get("context", 0) > longest:
+        raise ValueError(f"the context is {run['context']} tokens and the model takes at most {longest}")
 
 
 def numbered(ranks):
@@ -129,8 +162,7 @@ def stated(profile, sizes, channels, skip, eos):
 
 
 def build(run, profile, files):
-    config = files["config.json"]
-    vocab = config.get("text_config", config)["vocab_size"]
+    vocab = profile["vocab_size"]
     eos = files["generation_config.json"]["eos_token_id"]
     eos = [eos] if isinstance(eos, int) else eos
     tokens, merges, trie, added, nfc, changed = (byte_level if "tokenizer.json" in files else tiktoken)(files)
@@ -209,4 +241,7 @@ def main(path, out=None):
 
 
 if __name__ == "__main__":
-    main(*map(Path, sys.argv[1:]))
+    try:
+        main(*map(Path, sys.argv[1:]))
+    except ValueError as why:
+        raise SystemExit(str(why))
