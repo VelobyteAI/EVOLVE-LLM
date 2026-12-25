@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -uo pipefail
+root=$PWD hub=$HOME/.cache/huggingface/hub t=$RUNNER_TEMP/fam
+export ASSET_PYTHON=$(uv python find 3.14) NORMALIZATION_TABLES="$RUNNER_TEMP/unicode-normalization-alignments-0.1.12/src/tables.rs"
+mkdir -p "$t/old" "$t/o"
+git archive origin/main models configs framework serve | tar -x -C "$t/old"
+fetch() {
+    local place=$hub/models--${1/\//--}/snapshots/$2 file; mkdir -p "$place"
+    for file in "${@:3}"; do curl -fsSL --retry 8 --retry-all-errors -o "$place/$file" "https://huggingface.co/$1/resolve/$2/$file"; done
+    echo "$place"
+}
+plain=(config.json generation_config.json tokenizer_config.json tokenizer.json)
+s8=$(fetch Qwen/Qwen3-8B b968826d9c46dd6066d109eabc6255188de91218 "${plain[@]}")
+s17=$(fetch Qwen/Qwen3-1.7B 70d244cc86ccca08cf5af4e1e306ecf908b1ad5e "${plain[@]}")
+s4=$(fetch Qwen/Qwen4-35B-A3B c93e56b88723044caa5fb44d752795e41f7a0cc8 config.json generation_config.json tokenizer_config.json tiktoken.model)
+coder=$(fetch Qwen/Qwen3-Coder-30B-A3B-Instruct b2cff646eb4bb1d68355c01b18ae02e7cf42d120 "${plain[@]}" chat_template.jinja)
+files() { mkdir -p "$t/o/$3"; "$ASSET_PYTHON" -I -S "$1/framework/tools/profile.py" "$2" "$t/o/$3" 2>&1 | tail -1; }
+jq --arg a "$s4" '.assets = $a | .model = "qwen4"' configs/qwen3-cpu.json > "$t/qwen4.json"
+jq --arg a "$s8" '.assets = $a | .model = "qwen3-8b"' configs/qwen3-cpu-metered.json > "$t/8b.json"
+jq --arg a "$coder" '.assets = $a' configs/qwen3-cpu.json > "$t/coder.json"
+jq --arg a "$coder" '.assets = $a | .model = "families/qwen3" | .name = "Qwen/Qwen3-Coder-30B-A3B-Instruct"' configs/qwen3-cpu.json > "$t/coder-named.json"
+declare -A run=([qwen3]=$root/configs/qwen3-cpu.json [deepseek]=$root/configs/deepseek-r1-distill-cpu.json [qwen4]=$t/qwen4.json)
+for name in qwen3 deepseek qwen4; do
+    files "$t/old" "${run[$name]}" "old-$name"; files "$root" "${run[$name]}" "new-$name"
+    for file in tokens.bin model.bin forms.json; do cmp "$t/o/old-$name/$file" "$t/o/new-$name/$file" && echo "FAMILY $name $file same as main's"; done
+    for side in old new; do
+        touch "$t/o/$side-$name/offline.verdict"
+        jq -n --arg w "$(sha256sum < "$t/o/$side-$name/offline.verdict" | cut -d' ' -f1)" '{worker: $w, needs: {tools: "qwen3"}}' > "$t/o/$side-$name/needs.json"
+        echo "FAMILY $side $name $(cat "$t/o/$side-$name/forms.json") before a worker that needs tools qwen3: $(python3 -c 'import runpy, sys; from pathlib import Path; runpy.run_path(sys.argv[1])["fits"](Path(sys.argv[2])); print("goes on")' "$root/serve" "$t/o/$side-$name" 2>&1 | tail -1 | cut -c1-160)"
+    done
+done
+echo "FAMILY coder: $(files "$root" "$t/coder.json" coder)"
+echo "FAMILY coder named: $(files "$root" "$t/coder-named.json" coder-named)"
+PATH="$RUNNER_TEMP/python/bin:$PATH" framework/first/two "$RUNNER_TEMP/worker/offline.verdict" "$t/8b.json" "$OTHER_CONFIG" 2>&1 | sed 's/^/FAMILY 8b: /'
+derived() { "$RUNNER_TEMP/python/bin/python" derive "$@" 2>&1 | tail -1 | sed 's/^/FAMILY /' | cut -c1-420; }
+derived "$s8" qwen3-8b-again answer
+diff models/qwen3-8b.json models/qwen3-8b-again.json && echo 'FAMILY 8b derived again: the same small file'
+derived "$s17" qwen3-1.7b answer
+derived "$s17" qwen3-1.7b-think think
+mv models/families/qwen3.json "$t/qwen3.json"
+derived "$s17" qwen3-first answer
+mv "$t/qwen3.json" models/families/
+for file in models/qwen3-1.7b models/qwen3-1.7b-think models/families/qwen3-1.7b-think models/families/qwen3-first; do echo "FAMILY $file $(jq -c 'del(.inputs, .derived) | if .template then .template = .template.close else . end' $file.json)"; done
+ls models models/families | tr '\n' ' '
