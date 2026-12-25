@@ -23,7 +23,7 @@ A store in its `config`. For [vLLM's](../../../../callables/vllm/README.md#texts
 "store_bytes": 20000000000
 ```
 
-**Without `places` the engine runs as `never_ahead` and says nothing about it.** Don't set `share` and `schemas` together with `places`.
+**Without `places` the engine runs as `never_ahead` and says nothing about it.** What `share` asks of an engine is on [the page of the callable](../../../../callables/vllm/README.md#shared-memory).
 
 ## What it costs
 
