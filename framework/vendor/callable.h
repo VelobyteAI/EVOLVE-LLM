@@ -7,6 +7,7 @@ extern "C" {
 #endif
 
 #define CALLABLE_FAILED UINT32_MAX
+#define CALLABLE_AGAIN (UINT32_MAX - 1)
 #define CALLABLE_ANSWER 1u
 #define CALLABLE_LATER 0x80000000u
 #define CALLABLE_WORDS ((1u << 20) + 6 * 65536u + 1 + (1u << 20))

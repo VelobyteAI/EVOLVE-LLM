@@ -11,7 +11,7 @@ Do steps 1 and 2 of [START.md](../../../START.md) first. They build the default 
 ```bash
 export NAME=smooth SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json
 mkdir "$WORK/$NAME"
-PROBLEM=$(cat "framework/first/selections/$NAME/problem" 2>/dev/null || echo welcoming) SELECTION=framework/first/selections/$NAME/log RUN_RESULTS_DIR=$WORK/$NAME framework/first/build
+PROBLEM=$(cat "framework/first/selections/$NAME/problem") SELECTION=framework/first/selections/$NAME/log RUN_RESULTS_DIR=$WORK/$NAME framework/first/build
 cat workloads/*.jsonl > "$WORK/load.jsonl"
 for engine in image "$NAME"; do ./measure "$WORK/$engine" "$SERVE_CONFIG" "$WORK/load.jsonl"; done
 ```
@@ -51,12 +51,22 @@ To exchange a whole part, [`instead`](../INSTEAD.md) is easier. It opens the nam
 
 A new folder is all it takes. It holds:
 
-* **`log`**, the engine, as [`candidates` prints it](../README.md#choose-an-engine).
-* **`problem`**, one line with the name of the [problem](..) it is built for. Leave it out for `welcoming`.
+* **`log`**, the engine, as [`candidates` prints it](../README.md#choose-an-engine). Or **`back`**, if only the back is different, never both.
+* **`problem`**, one line with the name of the [problem](..) it is built for.
 * **`README.md`**, which answers these questions, in this order:
   1. Which load is it for? One sentence in which a person with that load recognizes it, before any package is named.
   2. What does it do differently from the default?
   3. Which numbers of `measure` should show it, and what does it cost?
   4. What doesn't it do?
 
-Every build proves the engine anew, so what runs is always proved. Nothing checks yet that every selection here still builds, for example after a new version of EVOLVE.
+**A `back` takes its front from the problem's own log,** `NAME-log`, so a change there reaches it by itself. It reads `(back STEPS PART)`. `PART` stands in place of the back in that log. `STEPS` are `name` or `state` lines and may be missing. They go before the `bind`, and the word `back` in them means the part. If EVOLVE doesn't find the proof because it would have to go too deep, a line that says what the back does helps, for `conversing` and `answering` this one:
+
+```
+(back
+  (state (contract.Always_backs_within dialect ground back))
+  (storing.storing ...))
+```
+
+`SELECTION` takes the path of the `back` like that of a `log`, and the problem is then the one named beside it. The whole log that was built lies with the worker as `made_from`. A [standing worker](../INSTEAD.md) made from it is no longer taken once the problem's log has changed.
+
+Every build proves the engine anew, so what runs is always proved. `try` builds every `back` that a change concerns. Nothing checks yet that every `log` here still builds, for example after a new version of EVOLVE.

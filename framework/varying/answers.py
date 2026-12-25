@@ -73,7 +73,8 @@ class Answer:
             if form[0] == "from":
                 line.places.update({name: form[-1] for name in form[1:-1]})
             elif form[0] == "any":
-                line.free[form[1]] = form[2]
+                name, *sort = form[1:]
+                line.free[name] = sort[0] if sort else None
             elif form[0] == "needs":
                 line.needs.append(form[1])
             else:

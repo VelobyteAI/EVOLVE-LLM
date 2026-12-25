@@ -35,13 +35,10 @@ class Evolve:
             raise SystemExit("EVOLVE did not say what fits: " + write(wrong[0])[:300])
         return said
 
-    def a_log_for(self, problem, depth, engine, log=None):
+    def logs_for(self, problem, depth, engine, log=None):
         given = ["-l", log] if log else []
         said = self.run(["ask", "-p", problem, *given, "--budget", 1, "candidates", depth, write(engine)])
-        logs = [term for answer in read_forms(said) for term in answer if term[0] == "log"]
-        if not logs:
-            raise SystemExit("EVOLVE finds no log for the engine written out")
-        return logs[0][1:]
+        return [term for answer in read_forms(said) for term in answer if term[0] == "log"]
 
     def standing(self, problem, logs):
         return set(self.answers(problem, [("ask", "standing", *logs)])[0][1:])
