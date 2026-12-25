@@ -9,6 +9,10 @@ from .selection import Selection
 LARGEST_NUMBER = runpy.run_path(str(ROOT / "serve"))["LARGEST_NUMBER"]
 
 
+def other_steps(steps):
+    return [step for step in steps if step[0] not in ("state", "bind")]
+
+
 class OpenEngine:
     def __init__(self, problem, log):
         self.asked = {entry[0]: entry[1:] for entry in read_forms(problem.read_text())[0][1:]}
@@ -18,6 +22,10 @@ class OpenEngine:
         for step in self.steps:
             if step[0] == "bind":
                 self.term = swap(self.term, step[1], step[2])
+
+    @property
+    def others(self):
+        return other_steps(self.steps)
 
     def names(self):
         if not self.inputs:
