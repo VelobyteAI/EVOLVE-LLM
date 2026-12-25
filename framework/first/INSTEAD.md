@@ -96,7 +96,9 @@ Each choice was tried in the log with the first numbers for it. Whether two chan
 
 Whole engines aren't offered as choices. Start from the log of another one instead.
 
-The problem is found from the log: its name before `-log`, or the file `problem` beside it. `PROBLEM` says another one.
+The problem is found from the log: its name before `-log`, or the file `problem` beside it, or the folder it lies in if a problem is called that. If nothing names one, it refuses and says which file is missing. `PROBLEM` says another one.
+
+Only the back is varied: the parts and numbers behind the front, which decide how requests are served. The front decides what a client may ask for and gets, so no other front is offered, not even one that EVOLVE would accept too. EVOLVE is asked about the back alone, by the statement that the library asks of it for this problem. What was found of the back goes into the log as a `state` line before the `bind`, with the choice in it, so that EVOLVE can prove the back first and the whole engine from that. Every choice is tried in that log, and one that doesn't stand there is left out with a line that says so.
 
 ## From choices to a worker
 

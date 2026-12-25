@@ -7,13 +7,13 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .built_for import FIRST, problem_for
 from .evolve import ROOT, Evolve
 from .forms import is_number, part_of, put_at, read_forms, subterms, write
 from .handed import LARGEST_NUMBER
 from .library import Library
 from .selection import Selection
 
-FIRST = ROOT / "framework/first"
 HANDED = ("dialect", "ground", "book", "menu")
 LIMITS = int(re.search(r"^limits_size = (\d+)$", (FIRST / "worker/specs/Start.antt").read_text(), re.M)[1])
 
@@ -366,27 +366,12 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             path.write_text(text)
 
 
-def problem_of(log):
-    beside = log.parent / "problem"
-    if "FOR" in os.environ:
-        name = os.environ["FOR"]
-    elif log.name.endswith("-log"):
-        name = log.name.removesuffix("-log")
-    elif beside.is_file():
-        name = beside.read_text().strip()
-    else:
-        name = log.parent.name if (FIRST / log.parent.name).is_file() else "conversing"
-    if not (FIRST / name).is_file():
-        raise CannotOpen(f"there is no problem {name} in framework/first")
-    return FIRST / name
-
-
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("opened LOG DIRECTORY     FOR=PROBLEM CLOCK=300")
     log, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
     os.environ.update(EVOLVE_SDK_DIR=os.path.realpath(os.environ["RATTLE_SDK"]), EVOLVE_HOST=str(ROOT), LC_ALL="C.UTF-8")
-    asked, steps = Asked(problem_of(log)), read_forms(log.read_text())[0][1:]
+    asked, steps = Asked(problem_for(log, os.environ.get("FOR"))), read_forms(log.read_text())[0][1:]
     with tempfile.TemporaryDirectory() as work:
         evolve = Evolve(Path(work), int(os.environ.get("CLOCK", 300)))
         if not evolve.standing(asked.path, [("log", *steps)]):
