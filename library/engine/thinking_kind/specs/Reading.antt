@@ -1,0 +1,113 @@
+from Rattle.contract.types use Ground
+from Rattle.conversing.specs.Hearing use Heard
+from Rattle.conversing.specs.Hearing.Heard use tells, waits, wants
+from Rattle.conversing.specs.Readers use Reader, complete
+from Rattle.conversing.types use Menu
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.hosting.specs use Fine_wants, Reads_within
+from Rattle.json_kind.specs.Handing use Hands_on
+from Rattle.json_kind.specs.Placing use Bodies
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Chat use Request
+from Rattle.qwen_calls.specs.Calling use Offered
+from Rattle.reasoning.specs.Sorting use Wanted
+from Rattle.serving.specs use Dialect
+from Rattle.stop_texts.specs.Stopping use Wished
+from Rattle.talk.specs.Dialect use vocabulary
+from Rattle.talk.specs.Speech use empty_choice, fine, typed
+from Rattle.today_first.specs.Serving use explained
+from Rattle.tools_alone.specs.Refusing use Clash, filled
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+abbrev pub format_refused : Bytes
+format_refused = explained (bytes "\"response_format\"") (bytes "This server can't hold a reply to a format while the model's thoughts are shown. Leave out response_format or include_reasoning.")
+
+abbrev pub tools_refused : Bytes
+tools_refused = explained (bytes "\"tools\"") (bytes "This server can't show the model's thoughts while tools are offered. Leave out tools or include_reasoning.")
+
+abbrev pub relieved : List Bytes → Request → Request
+relieved [] q = q
+relieved (_ ∷ _) q = record q { stop = [] }
+
+abbrev pub settled : Bool → Bool → List Bytes → Bytes → Request → Heard
+settled formed called stops settings q = cond formed (tells format_refused) (cond called (tells tools_refused) (wants settings (relieved stops q)))
+
+abbrev pub judged : Bool → (Bool → Bool) → Bool → List Bytes → Heard → Heard
+judged _ _ _ _ waits = waits
+judged _ _ _ _ (tells wire) = tells wire
+judged asks clashes called stops (wants settings q) = cond asks (settled (clashes (filled q.stop)) called stops settings q) (wants settings q)
+
+mod _ (asked : Wanted) (offered : Offered) (clash : Clash) (stops : Wished) (inner : Reader) where
+  abbrev pub thinking_shown : Reader
+  thinking_shown = record {
+      hear = λ client raw. judged (asked.wants client raw) (clash.clashes client raw) (offered.offers client raw) (stops.wish client raw) (inner.hear client raw);
+      notes = inner.notes }
+
+record Behind (h : Heard) (settings : Bytes) (r : Request) : Type 0 where
+  q : Request
+  before : h ≡ wants settings q
+  still_fine : (dialect : Dialect) → fine dialect q ≡ true → fine dialect r ≡ true
+
+quiet : (a b c d : Bool) → (a && (b && (c && d))) ≡ true → (a && (b && (c && true))) ≡ true
+quiet true true true _ _ = refl
+quiet false _ _ _ wrong = absurd (cc wrong)
+quiet true false _ _ wrong = absurd (cc wrong)
+quiet true true false _ wrong = absurd (cc wrong)
+
+relieved_fine : (dialect : Dialect) (stops : List Bytes) (q : Request) → fine dialect q ≡ true → fine dialect (relieved stops q) ≡ true
+relieved_fine _ [] q good = good
+relieved_fine dialect (_ ∷ _) q good = quiet (empty_choice q.choice) (ltb 0 (length q.prompt) && (ltb 0 q.budget && leb (length q.prompt + q.budget) dialect.context)) (typed (vocabulary dialect) q.prompt) (is_utf8 q.stop) good
+
+through : (settings : Bytes) (q : Request) (asks formed called : Bool) (stops : List Bytes) (more : Bytes) (r : Request) → cond asks (settled formed called stops settings q) (wants settings q) ≡ wants more r → Behind (wants settings q) more r
+through settings q false _ _ _ more r is = record { q = r; before = is; still_fine = λ _ good. good }
+through settings q true true _ _ _ _ wrong = absurd (cc wrong)
+through settings q true false true _ _ _ wrong = absurd (cc wrong)
+through settings q true false false stops more r is =
+    let same : settings ≡ more = cc is in
+    let there : relieved stops q ≡ r = cc is in
+    record { q = q; before = subst (λ s. wants settings q ≡ wants s q) same refl; still_fine = λ dialect good. subst (λ r. fine dialect r ≡ true) there (relieved_fine dialect stops q good) }
+
+behind : (asks : Bool) (clashes : Bool → Bool) (called : Bool) (stops : List Bytes) (h : Heard) (more : Bytes) (r : Request) → judged asks clashes called stops h ≡ wants more r → Behind h more r
+behind _ _ _ _ waits _ _ wrong = absurd (cc wrong)
+behind _ _ _ _ (tells _) _ _ wrong = absurd (cc wrong)
+behind asks clashes called stops (wants settings q) more r is = through settings q asks (clashes (filled q.stop)) called stops more r is
+
+done : (settings : Bytes) (q : Request) (asks formed called : Bool) (stops : List Bytes) → complete (cond asks (settled formed called stops settings q) (wants settings q)) ≡ true
+done _ _ false _ _ _ = refl
+done _ _ true true _ _ = refl
+done _ _ true false true _ = refl
+done _ _ true false false _ = refl
+
+judged_complete : (asks : Bool) (clashes : Bool → Bool) (called : Bool) (stops : List Bytes) (h : Heard) → complete (judged asks clashes called stops h) ≡ complete h
+judged_complete _ _ _ _ waits = refl
+judged_complete _ _ _ _ (tells _) = refl
+judged_complete asks clashes called stops (wants settings q) = done settings q asks (clashes (filled q.stop)) called stops
+
+mod _ (asked : Wanted) (offered : Offered) (clash : Clash) (stops : Wished) (inner : Reader) where
+  abbrev new : Reader
+  new = thinking_shown asked offered clash stops inner
+
+  as_complete : (client : ℕ) (raw : Bytes) → complete (new.hear client raw) ≡ complete (inner.hear client raw)
+  as_complete client raw = judged_complete (asked.wants client raw) (clash.clashes client raw) (offered.offers client raw) (stops.wish client raw) (inner.hear client raw)
+
+  before_it : (client : ℕ) (raw settings : Bytes) (r : Request) → new.hear client raw ≡ wants settings r → Behind (inner.hear client raw) settings r
+  before_it client raw = behind (asked.wants client raw) (clash.clashes client raw) (offered.offers client raw) (stops.wish client raw) (inner.hear client raw)
+
+  pub shown_within : (dialect : Dialect) (g : Ground) → Reads_within dialect g inner → Reads_within dialect g new
+  shown_within dialect g reads = record {
+      unread = as_complete 0 [] ∙ reads.unread;
+      same = λ i j raw. as_complete i raw ∙ reads.same i j raw ∙ sym (as_complete j raw);
+      well = λ client raw settings r is. let b = before_it client raw settings r is in let w = reads.well client raw settings b.q b.before in (b.still_fine dialect w.0, w.1, w.2);
+      noted = reads.noted }
+
+  pub shown_fine : (dialect : Dialect) → Fine_wants dialect inner → Fine_wants dialect new
+  shown_fine dialect wants_fine = record { well = λ client raw settings r is. let b = before_it client raw settings r is in b.still_fine dialect (wants_fine.well client raw settings b.q b.before) }
+
+  pub shown_hands_on : (bodies : Bodies) (menu : Menu) → Hands_on bodies menu inner → Hands_on bodies menu new
+  shown_hands_on bodies menu hands client raw settings value r is there = let b = before_it client raw settings r is in hands client raw settings value b.q b.before there

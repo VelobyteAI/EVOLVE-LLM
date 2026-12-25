@@ -1,0 +1,178 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.List use ◌++◌ };
+
+use bytewise::Reader;
+use talk::Dialect;
+
+#[derive(Drop)]
+pub struct Sorter {
+    pub inside: bool,
+    pub mode: u8,
+    pub held: Vec<u8>,
+    pub left: Vec<u8>,
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn passing(inside: bool) -> Sorter
+    ensures { result ≡ specs.passing inside }
+{
+    Sorter { inside, mode: 3, held: Vec::new(), left: Vec::new() }
+}
+
+#[total]
+fn thinking(inside: bool) -> Sorter
+    ensures { result ≡ specs.thinking inside }
+{
+    Sorter { inside, mode: 2, held: Vec::new(), left: copied(b"</think>") }
+}
+
+#[total]
+fn start_step(kept: Sorter, byte: u8, out: &mut Vec<u8>) -> Sorter
+    ensures { result ≡ (specs.start_step kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.start_step kept byte).1 }
+{
+    out.push(byte);
+    if byte == 254 { return passing(kept.inside); }
+    if byte == 252 {
+        if kept.inside { out.push(249); }
+        return Sorter { inside: kept.inside, mode: 1, held: Vec::new(), left: copied(b"<think>") };
+    }
+    kept
+}
+
+#[total]
+fn think_afresh(kept: Sorter, byte: u8, out: &mut Vec<u8>) -> Sorter
+    ensures { result ≡ (specs.think_afresh kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.think_afresh kept byte).1 }
+{
+    out.extend_from_bytes(&kept.held);
+    if byte == 60 { return Sorter { inside: kept.inside, mode: 2, held: copied(b"<"), left: copied(b"/think>") }; }
+    out.push(byte);
+    thinking(kept.inside)
+}
+
+#[total]
+fn strayed(kept: Sorter, byte: u8, out: &mut Vec<u8>) -> Sorter
+    ensures { result ≡ (specs.strayed kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.strayed kept byte).1 }
+{
+    if kept.inside {
+        if byte == 47 && kept.held.len() == 1 { return Sorter { inside: kept.inside, mode: 2, held: copied(b"</"), left: copied(b"think>") }; }
+        return think_afresh(kept, byte, out);
+    }
+    out.extend_from_bytes(&kept.held);
+    out.push(byte);
+    passing(kept.inside)
+}
+
+#[total]
+fn held_on(kept: Sorter, byte: u8) -> Sorter
+    requires { 0 < length kept.left }
+    ensures { result ≡ (specs.held_on kept byte (specs.drop 1 kept.left)).0 }
+{
+    let mut held = kept.held;
+    held.push(byte);
+    Sorter { inside: kept.inside, mode: kept.mode, held, left: copied(&kept.left[1..]) }
+}
+
+#[total]
+fn open_step(kept: Sorter, byte: u8, out: &mut Vec<u8>) -> Sorter
+    ensures { result ≡ (specs.open_step kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.open_step kept byte).1 }
+{
+    if byte >= 248 {
+        out.extend_from_bytes(&kept.held);
+        out.push(byte);
+        return passing(kept.inside);
+    }
+    if kept.left.is_empty() || kept.left[0] != byte { return strayed(kept, byte, out); }
+    if kept.left.len() > 1 { return held_on(kept, byte); }
+    if !kept.inside { out.push(249); }
+    thinking(kept.inside)
+}
+
+#[total]
+fn think_step(kept: Sorter, byte: u8, out: &mut Vec<u8>) -> Sorter
+    ensures { result ≡ (specs.think_step kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.think_step kept byte).1 }
+{
+    if byte >= 248 {
+        out.extend_from_bytes(&kept.held);
+        out.push(byte);
+        return passing(kept.inside);
+    }
+    if kept.left.is_empty() || kept.left[0] != byte { return think_afresh(kept, byte, out); }
+    if kept.left.len() > 1 { return held_on(kept, byte); }
+    out.push(248);
+    passing(kept.inside)
+}
+
+#[total]
+fn step(kept: Sorter, byte: u8, out: &mut Vec<u8>) -> Sorter
+    ensures { result ≡ (specs.step kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.step kept byte).1 }
+{
+    if kept.mode == 0 { return start_step(kept, byte, out); }
+    if kept.mode == 1 { return open_step(kept, byte, out); }
+    if kept.mode == 2 { return think_step(kept, byte, out); }
+    out.push(byte);
+    kept
+}
+
+#[derive(Drop)]
+struct ThinkingTags {
+    dialect: Dialect,
+}
+
+impl<level l> Reader<l> for ThinkingTags
+where
+    l >= 1,
+{
+    type Kept = Sorter;
+    ghost State = { specs.Sorter };
+    ghost view = { λ x. x };
+    ghost rules = { λ it. specs.rules it.dialect.template.concealed };
+    ghost meaning = { λ it. specs.thinking_tags it.dialect };
+    ghost whole = { λ it. refl };
+
+    #[total]
+    fn first(&self, id: u64, raw: &[u8]) -> Sorter {
+        Sorter { inside: self.dialect.template().concealed, mode: 0, held: Vec::new(), left: Vec::new() }
+    }
+
+    #[total]
+    fn step(&self, kept: Sorter, byte: u8, out: &mut Vec<u8>) -> Sorter {
+        step(kept, byte, out)
+    }
+
+    #[total]
+    fn copy(&self, kept: &Sorter) -> Sorter {
+        Sorter { inside: kept.inside, mode: kept.mode, held: copied(&kept.held), left: copied(&kept.left) }
+    }
+
+    #[total]
+    fn rest(&self, kept: &Sorter) -> Vec<u8> {
+        copied(&kept.held)
+    }
+}
+
+#[total]
+pub fn thinking_tags_open<level l>(dialect: Dialect) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reader.meaning result ≡ specs.thinking_tags dialect }
+{
+    ThinkingTags { dialect }
+}
