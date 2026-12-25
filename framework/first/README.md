@@ -15,6 +15,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
+| [`promised`](promised) | Whether the engine of a log promises [a token from at least every second call](#how-often-a-running-reply-gets-a-token) |
 | [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | What every worker does, in `start.rt` and `Start.antt`: loading the files, opening the callable, saying what is wrong. Beside it, what the worker for most problems promises, and its `main`. |
 | [`workers`](workers) | For a problem that takes more than the others, its own half of the worker, laid over `worker` by `prove` |
@@ -110,6 +111,20 @@ A number whose part names a condition without a range in the library is refused 
 When it serves, `serve` prints the numbers in use before the line `ready`, as `numbers {...}`.
 
 `numbers.json` has the names in the order of the start frame, and the worker's SHA-256. `serve` refuses one that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does.
+
+## How often a running reply gets a token
+
+Some engines promise that a running reply gets a token from at least every second call, as long as everybody fits. `serve` says before the line `ready` whether that holds for the configuration it was given:
+
+| Line | Meaning |
+| --- | --- |
+| `promised: ...` | The engine promises it, and everybody fits |
+| `not promised with so many sequences at this length: ...` | The engine promises it only where everybody fits, and here they may not. It serves all the same. Fewer sequences or a shorter `context` bring the promise back. |
+| no such line | Nothing of the kind was found for this engine. That doesn't say that replies stand still. |
+
+[`promised`](promised) asks EVOLVE for each selection whether [`Keeps_answering`](../../library/engine/pauses) follows for its back, and `prove` puts the answer beside the worker as `promises.json`. The worker checks at the start whether [everybody fits](../../library/engine/everybody_fits). It is a word and no refusal.
+
+It speaks of tokens and calls, not of time, and not of what a client can read: the front [may hold letters back](../../library/engine/pauses/README.md).
 
 ## Requests that are refused for their form
 
