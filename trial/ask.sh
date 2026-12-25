@@ -2,7 +2,7 @@ export RATTLE_SDK EVOLVE_HOME
 unset SELECTION PROBLEM
 evolve/evolve build > /dev/null
 rm -rf /tmp/k; mkdir -p /tmp/k
-for l in conversing-log selections/in_steps/log selections/smooth/log; do n=$(echo $l | sed 's/selections.//; s/.log//'); s=$SECONDS; echo "#### $l"
+for l in conversing-log; do n=$(echo $l | sed 's/selections.//; s/.log//'); s=$SECONDS; echo "#### $l"
 framework/tools/domains framework/first/$l > /tmp/k/$n.json; echo "$? $((SECONDS-s)) s"
 python3 -c '
 import json,sys
