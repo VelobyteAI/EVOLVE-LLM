@@ -130,11 +130,40 @@ fn is_owner(who: Option<u64>, id: u64) -> bool
 }
 
 #[total]
-fn next_cost(step: u32, grow: usize, ends: &[(u64, u64)], berth: &Berth) -> u64
-    ensures { result ≡ specs.next_cost step grow ends.now berth.now }
+fn text_in(id: u64, waiting: &[Question]) -> usize
+    ensures { result ≡ specs.text_in id waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id { return rest[0].text.len(); }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn owner_text(who: Option<u64>, waiting: &[Question]) -> usize
+    ensures { result ≡ specs.owner_text who waiting.now }
+{
+    match who {
+        Some(i) => text_in(i, waiting),
+        None => 0,
+    }
+}
+
+#[total]
+fn greater(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.greater a b }
+{
+    if a <= b { b } else { a }
+}
+
+#[total]
+fn next_cost(step: u32, grow: usize, ends: &[(u64, u64)], waiting: &[Question], berth: &Berth) -> u64
+    ensures { result ≡ specs.next_cost step grow ends.now waiting.now berth.now }
     ensures low { result ≤ specs.top }
 {
-    few_blocks(step, near(held(berth), grow, owner_end(berth.owner, ends)))
+    few_blocks(step, near(greater(held(berth), owner_text(berth.owner, waiting)), grow, owner_end(berth.owner, ends)))
 }
 
 #[total]
@@ -162,14 +191,14 @@ fn begun_whole(step: u32, ends: &[(u64, u64)], owners: &[Berth]) -> u64
 }
 
 #[total]
-fn begun_total(step: u32, grow: usize, ends: &[(u64, u64)], owners: &[Berth]) -> u64
-    ensures { result ≡ specs.begun_total step grow ends.now 0 owners.now }
+fn begun_total(step: u32, grow: usize, ends: &[(u64, u64)], waiting: &[Question], owners: &[Berth]) -> u64
+    ensures { result ≡ specs.begun_total step grow ends.now waiting.now 0 owners.now }
     ensures low { result ≤ specs.top }
 {
     let mut t = 0;
     let mut rest = owners;
     while !rest.is_empty() {
-        if begun(&rest[0]) { t = pile(t, next_cost(step, grow, ends, &rest[0])); }
+        if begun(&rest[0]) { t = pile(t, next_cost(step, grow, ends, waiting, &rest[0])); }
         rest = &rest[1..];
     }
     t
@@ -209,15 +238,15 @@ fn free(seat: &Seat) -> bool
 }
 
 #[total]
-fn find(step: u32, grow: usize, ends: &[(u64, u64)], id: u64, seats: &[Seat], owners: &[Berth]) -> Option<(usize, u64)>
-    ensures { result ≡ specs.find step grow ends.now id 0 seats.now owners.now }
+fn find(step: u32, grow: usize, ends: &[(u64, u64)], waiting: &[Question], id: u64, seats: &[Seat], owners: &[Berth]) -> Option<(usize, u64)>
+    ensures { result ≡ specs.find step grow ends.now waiting.now id 0 seats.now owners.now }
 {
     let mut at = 0;
     let mut rest = seats;
     let mut left = owners;
     while !rest.is_empty() {
         if left.is_empty() { return None; }
-        if is_owner(left[0].owner, id) && held(&left[0]) != 0 && free(&rest[0]) { return Some((at, next_cost(step, grow, ends, &left[0]))); }
+        if is_owner(left[0].owner, id) && held(&left[0]) != 0 && free(&rest[0]) { return Some((at, next_cost(step, grow, ends, waiting, &left[0]))); }
         at += 1;
         rest = &rest[1..];
         left = &left[1..];
@@ -236,7 +265,7 @@ fn shed(room: u64, step: u32, grow: usize, ends: &[(u64, u64)], h: &Flights, sta
     let mut left = h.turns.len();
     while left > 1 && t > room {
         left -= 1;
-        if let Some((slot, less)) = find(step, grow, ends, h.turns[left], &h.seats, &h.owners) {
+        if let Some((slot, less)) = find(step, grow, ends, &h.waiting, h.turns[left], &h.seats, &h.owners) {
             out.push(slot);
             t = t.saturating_sub(less);
         }
@@ -297,17 +326,32 @@ fn waits_outside(turns: &[u64], refused: &[u64], owners: &[Berth], id: u64) -> b
 }
 
 #[total]
-fn admit(room: u64, step: u32, percent: u64, grow: usize, refused: &[u64], h: &Flights, start: u64) -> u64
+fn seats_open(owners: &[Berth]) -> usize
+    ensures { result ≡ specs.seats_open 0 owners.now }
+{
+    let mut n = 0;
+    let mut rest = owners;
+    while !rest.is_empty() {
+        if !begun(&rest[0]) { n += 1; }
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
+fn admit(room: u64, step: u32, percent: u64, grow: usize, refused: &[u64], h: &Flights, open_seats: usize, start: u64) -> u64
     requires { (start ≤ specs.top) × specs.Percent percent }
-    ensures { result ≡ specs.admit room step percent grow h.now.turns refused.now h.now.owners start h.now.waiting }
+    ensures { result ≡ specs.admit room step percent grow h.now.turns refused.now h.now.owners open_seats start h.now.waiting }
     ensures low { result ≤ specs.top }
 {
     let mut t = start;
+    let mut seats = open_seats;
     let mut rest = &h.waiting[..];
     while !rest.is_empty() {
         if !waits_outside(&h.turns, refused, &h.owners, rest[0].owner) {
             let more = pile(t, ask_cost(step, percent, grow, &rest[0]));
-            if more > room { return t; }
+            if seats == 0 || more > room { return t; }
+            seats -= 1;
             t = more;
         }
         rest = &rest[1..];
@@ -352,8 +396,8 @@ fn making_room(memory: &Memory, percent: u64, grow: usize, ends: &[(u64, u64)], 
     if flying(h, second) { return Vec::new(); }
     let room = room_of(memory);
     let step = memory.step;
-    let (mut out, t) = shed(room, step, grow, ends, h, pile(begun_total(step, grow, ends, &h.owners), oldest_cost(step, percent, grow, h)));
-    let n = admit(room, step, percent, grow, refused, h, t);
+    let (mut out, t) = shed(room, step, grow, ends, h, pile(begun_total(step, grow, ends, &h.waiting, &h.owners), oldest_cost(step, percent, grow, h)));
+    let n = admit(room, step, percent, grow, refused, h, seats_open(&h.owners), t);
     let mut loose = shed_loose(room, step, loose_total(step, n, &h.owners), &h.seats, &h.owners);
     out.append(&mut loose);
     out
