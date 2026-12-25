@@ -25,6 +25,15 @@ from Rattle.serving.specs use Client, Dialect, Handle
 """
 
 
+BY_ITSELF = """from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+"""
+
+
 class CannotOpen(SystemExit):
     pass
 
@@ -309,6 +318,7 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             "today.json": json.dumps({number.name: int(number.today) for number in self.numbers}, indent=1) + "\n",
             "numbers/src/lib.rt": self.numbers_source(),
             "numbers/specs/Lib.antt": self.numbers_statement(),
+            "numbers/proofs/Lib.antt": BY_ITSELF,
             "same/src/lib.rt": '#![targets("x86_64-linux")]\n',
             "same/specs/Lib.antt": self.same_statement(),
             "worker/src/opened.rt": self.frame_source(),
