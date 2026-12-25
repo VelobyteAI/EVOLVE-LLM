@@ -10,9 +10,10 @@ import stat
 import sys
 import threading
 import time
-import traceback
 from array import array
 from contextlib import contextmanager, suppress
+
+from errors import tell
 
 FAILED = 0xFFFFFFFF
 AGAIN = 0xFFFFFFFE
@@ -272,8 +273,8 @@ class Sequences:
         try:
             self.hold(texts)
             return True
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
             return False
 
     def read(self, notes, entries):
@@ -297,8 +298,8 @@ class Sequences:
             if self.carry(source, target, length) is not False:
                 return True
             self.full += 1
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
         self.shelf.pop(target, None)
         return False
 
@@ -314,8 +315,8 @@ class Sequences:
         rows = [(e.sequence, e.text.tokens, e.tokens[:n], max(0, n - e.skip), e.settings) for e, n in zip(now, sizes)]
         try:
             results = fits and (self.forward(mode, moves, rows) if rows else [])
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
             results = False
         for entry, (_, _, tokens, wanted, _) in zip(now, rows):
             entry.feed(tokens, wanted)
@@ -325,8 +326,8 @@ class Sequences:
         mode, entries, keeps, now, rest, results = self.unread
         try:
             results = results() if callable(results) else results
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
             results = False
         if results is None:
             return False
@@ -434,8 +435,8 @@ def child(model):
         session(line, model)
     except Gone:
         pass
-    except Exception:
-        traceback.print_exc()
+    except Exception as error:
+        tell(error, plain=not model.asked)
         line.reply(1)
 
 
@@ -481,8 +482,9 @@ def host(model, path, follows):
                     except Gone:
                         pass
                     except Exception as error:
-                        traceback.print_exc()
-                        relay.sendall(str(error).encode())
+                        plain = isinstance(error, (Broken, Refused))
+                        tell(error, plain)
+                        relay.sendall((str(error) if plain else type(error).__name__).encode())
                         if isinstance(error, Broken):
                             sys.exit(1)
 

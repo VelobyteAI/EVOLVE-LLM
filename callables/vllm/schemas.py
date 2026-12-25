@@ -1,12 +1,13 @@
 import json
+import sys
 import time
-import traceback
 from concurrent.futures import ThreadPoolExecutor
 from os.path import commonprefix
 
 import numpy as np
 import torch
 import xgrammar
+from errors import SHOWN
 from pydantic import TypeAdapter
 from vllm.entrypoints.generate.base.protocol import AnyResponseFormat, structured_outputs_from_response_format
 from vllm.sampling_params import SamplingParams
@@ -88,8 +89,8 @@ class Schemas:
             if grammar and begins is None:
                 raise ValueError("a schema without reply_begins")
             return grammar and (value, grammar, json.loads(begins)["from"])
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            print(f"a schema is refused: {type(error).__name__}{f': {error}' if SHOWN else ''}", file=sys.stderr, flush=True)
             return UNUSABLE
 
     def mask(self, rows):
