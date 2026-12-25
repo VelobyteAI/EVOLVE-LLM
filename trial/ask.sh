@@ -5,7 +5,8 @@ g=framework/first/guard
 s=$SECONDS
 mkdir -p /tmp/l
 echo "#### start"
-evolve/evolve admit guard_play 2>&1 | tail -c 1500
+evolve/evolve admit guard_play > /tmp/l/said 2>&1 || { grep -A6 "goal\|error" /tmp/l/said | cut -c1-400 | head -60; echo "#### stop"; exit 0; }
+tail -1 /tmp/l/said
 tail -1 framework/first/conversing-log | grep -c "(live_back.live_back ground)"
 for order in default shortest_prefill.shortest_prefill first_come.first_come response_ratio.response_ratio "(stall_guard_order.stall_guard_order 16 128)" "(stall_guard_order.stall_guard_order 16 32)"; do
   back="running_ahead.running_ahead ground (ranking.ranking (guessing.places ground) $order least_recent.least_recent 4294967295 64) (fixed_chunk.fixed_chunk 256) (shared_budget.shared_budget 512) (enough_ahead.enough_ahead 90) (evenly_cut.evenly_cut 112 3 (second_chance.second_chance 100 16 64 2 (self_suffix.self_suffix 4 8 2 4096))) (fixed_count.fixed_count 16 1) 4294967295"
