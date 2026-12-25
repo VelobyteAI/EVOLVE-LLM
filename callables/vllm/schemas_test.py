@@ -7,6 +7,7 @@ import time
 from os.path import dirname
 from types import SimpleNamespace as Made
 
+import numpy as np
 import torch
 from transformers import AutoTokenizer
 
@@ -38,8 +39,7 @@ def masks(made, rows):
 
 
 def allowed(bits, row):
-    words = bits[row].numpy().astype("uint32")
-    return [n for n in range(VOCABULARY) if words[n >> 5] >> (n & 31) & 1]
+    return np.flatnonzero(np.unpackbits(bits[row].numpy().view(np.uint8), bitorder="little")[:VOCABULARY]).tolist()
 
 
 def write(made, sequence, start, prompt, before=()):
@@ -124,7 +124,9 @@ for bad in (b"{", b'{"type": "json_schema", "json_schema": {"name": "x", "schema
     assert ready(made, bad, 1) is schemas.UNUSABLE, bad
 TAB, LINE = (tokenizer.encode(sign)[0] for sign in "\t\n")
 LIMITED = {"type": "object", "properties": {"a": {"type": "string", "minLength": 3, "maxLength": 12}, "b": {"type": "array", "items": {"type": "string", "maxLength": 9}, "maxItems": 3}, "c": {"type": "object", "propertyNames": {"maxLength": 8}, "additionalProperties": {"type": "null"}}}, "required": ["a", "b", "c"], "additionalProperties": False}
-signs = [n for n in range(VOCABULARY) if any(ord(sign) < 32 and sign not in "\n\r" for sign in tokenizer.decode([n]))]
+spelled = [tokenizer.decode([n]) for n in range(VOCABULARY)]
+signs = {n for n, text in enumerate(spelled) if any(ord(sign) < 32 and sign not in "\n\r" for sign in text)}
+closing = {n for n, text in enumerate(spelled) if n in made.ends or any(sign in text for sign in '"}],:')}
 
 
 def random_reply(made, sequence, schema, value=None):
@@ -132,8 +134,8 @@ def random_reply(made, sequence, schema, value=None):
     while not text or text[-1] not in made.ends:
         bits, firsts = masks(made, [(sequence, begun, 0, text, 1)])
         free = allowed(bits, firsts[sequence])
-        assert free and not set(free) & set(signs), "a control character may stand in a JSON text"
-        near = [n for n in free if n in made.ends or any(sign in tokenizer.decode([n]) for sign in '"}],:')]
+        assert free and signs.isdisjoint(free), "a control character may stand in a JSON text"
+        near = [n for n in free if n in closing]
         text.append(dice.choice(near if near and dice.random() < 0.6 else free))
     return tokenizer.decode(text[:-1])
 
@@ -143,7 +145,7 @@ for n in range(25):
 DEMANDS = {"type": "string", "pattern": "^a\t$"}
 begun, first = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": DEMANDS}}).encode(), 0), tokenizer.encode('"a')
 with contextlib.redirect_stderr(io.StringIO()) as said:
-    while not (late := made.mask([(5100, begun, 0, first, 1)])[2]) or late[5100] is False:
+    while False in (late := made.mask([(5100, begun, 0, first, 1)])[2]).values():
         pass
 assert late == {5100: None} and said.getvalue() == "a request with a schema fails, no token is left that its reply could go on with\n", "a row without a token goes to the card, or nobody says why it does not"
 TAG = {"type": "structural_tag", "structures": [{"begin": "<call>", "schema": LIMITED, "end": "</call>"}], "triggers": ["<call>"]}
