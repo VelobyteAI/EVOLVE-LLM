@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -uo pipefail
+image=$1 config=$2 work=$(mktemp -d) server= bad=0
+trap '[[ -z $server ]] || kill -INT "$server" 2> /dev/null; rm -rf "$work"' EXIT
+gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I framework/vendor -shared -fPIC -o "$work/shaped.so" callables/check/shaped.c
+cp -r "$image" "$work/image"; chmod +x "$work/image/offline.verdict"
+url=http://127.0.0.1:$(jq -r .port "$config")
+start() {
+    printf '%s\n%s\ntrusted\n' "$work/shaped.so" "$1" > "$work/image/callable.conf"
+    ./serve "$work/image" "$config" > "$work/ready" 2> "$work/said" & server=$!
+    for _ in $(seq 100); do grep -q '^ready' "$work/ready" && return; kill -0 "$server" 2> /dev/null || break; sleep 0.1; done
+    echo "WORDS FAIL it did not start"; cat "$work/said"; exit 1
+}
+stop() { kill -INT "$server"; wait "$server"; server=; }
+ask() { curl -s -o "$work/$1" -w '%{http_code}' --max-time 60 --data-binary "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi $1\"}], \"max_tokens\": ${3:-64}$2}" "$url/v1/chat/completions" > "$work/$1.code"; }
+wants() { if [[ $(cat "$work/$1.code") == "$2" ]] && grep -q -- "$3" "$work/$1"; then echo "WORDS ok   $1"; else bad=1; echo "WORDS FAIL $1: status $(cat "$work/$1.code"), $(head -c 400 "$work/$1")"; fi; }
+object=', "response_format": {"type": "json_object"}'
+schema() { echo ", \"response_format\": {\"type\": \"json_schema\", \"json_schema\": {\"name\": \"x\", \"schema\": $1}}"; }
+right='"content":"{\\"ok\\":true}"'
+for late in 0 3 400; do
+    start "$late 151645"
+    ask plain ''; wants plain 200 '"content"'
+    ask object "$object"; wants object 200 "$right"
+    ask text ', "response_format": {"type": "text"}'; wants text 200 '"content"'
+    ask kept "$(schema '{"type": "object", "properties": {"contains": {"type": "string"}}}')"; wants kept 200 "$right"
+    ask short "$object" 3; wants short 200 '"finish_reason":"length"'
+    ask compiler "$(schema '{"title": "refused"}')"; wants compiler 500 error
+    ask keyword "$(schema '{"type": "integer", "multipleOf": 5}')"; wants keyword 400 "can't apply the keyword multipleOf"
+    ask broken "$(schema '{"type" "integer"}')"; wants broken 400 "isn't valid JSON"
+    ask none ', "response_format": {"type": "json_schema"}'; wants none 400 'needs a type'
+    ask forged ', "reply_begins": 3'; wants forged 400 reply_begins
+    pids=()
+    for i in 1 2 3; do ask "fresh$i" "$(schema "{\"title\": \"$i\"}")" & pids+=($!); ask "beside$i" '' & pids+=($!); done
+    wait "${pids[@]}"
+    for i in 1 2 3; do wants "fresh$i" 200 "$right"; wants "beside$i" 200 '"content"'; done
+    ask stream "$object, \"stream\": true"; wants stream 200 'data: \[DONE\]'
+    stop
+    echo "WORDS == late $late done"
+done
+exit $bad
