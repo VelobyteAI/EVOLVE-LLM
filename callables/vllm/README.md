@@ -98,11 +98,11 @@ Sequences with a common beginning share its full blocks, and a last block that i
 
 | In the configuration | Meaning |
 | --- | --- |
-| `schemas` | `true` if replies can be held to a `response_format` |
+| `schemas` | `true` if replies can be held to a `response_format`. Only for clients you trust |
 | `thinking_ends` | The token that ends the model's thinking, such as `</think>`. [The schema starts behind it](#thoughts-and-schemas). Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
 | `schema_seconds` | How long a schema may take to compile before its requests fail, 60 by default |
 
-vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. So think twice before you offer this to strangers. An entry has room for 32,000 words of settings, and a schema takes one word a byte.
+vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. But xgrammar accepts some keywords that it does not apply, such as `not` or a misspelt one, and nothing is logged then: the reply may break that part of the schema. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. **So set `schemas` only for clients you trust.** An entry has room for 32,000 words of settings, and a schema takes one word a byte.
 
 The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
 
@@ -117,6 +117,22 @@ With `thinking_ends`, each request decides by its own prompt whether the reply s
 | does neither | binds at once, but the first token may also open a thought. Then it starts behind that thought. |
 
 An end token before the reply ends the turn, so the thoughts of earlier turns don't count. The token that opens the thinking is found by its name, `<think>` for `</think>`. The callable refuses to open if there is none.
+
+## A trained guesser
+
+A draft head is a small network trained to guess the next tokens of one model. Name it as in vLLM:
+
+```json
+"engine": {"speculative_config": {"method": "eagle3", "model": "RedHatAI/Qwen3-8B-speculator.eagle3", "num_speculative_tokens": 3}}
+```
+
+vLLM's own code runs it after each pass, from the last right token on. The guesses go out [in the report](../../framework/vendor/CALLABLE.md#settings-stores-and-reports), and an engine that reads them, such as [learned](../../framework/first/selections/learned), sends them back to be checked. The model's answers don't depend on them. In `bfloat16` a reply can still part from one without guesses, because several tokens in one pass are rounded otherwise than one at a time, whoever guessed them.
+
+* **It refuses to open** with any kind of head but `eagle3`, with a head of another hidden size or vocabulary, with one whose file lacks a layer, and with one made for another model, if both names are published ones. Otherwise it prints both names. The engine can't notice a missing head: every reply stays right and only takes longer.
+* If the head fails during a call, that costs guesses and no answer. The error is on stderr, and the texts of that call have no guesses until they are computed anew.
+* Copies between sequences and [texts in host memory](#texts-in-host-memory) include what the head computed. It does not work with [`share`](#shared-memory) yet.
+
+[drafted.py](drafted.py) tests this on a card and says how many tokens a step brings.
 
 ## Texts in host memory
 
