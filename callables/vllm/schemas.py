@@ -1,4 +1,5 @@
 import json
+import sys
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +19,7 @@ from vllm.v1.structured_output.request import get_structured_output_key
 
 MENU = {"response_format": {"form": "anything", "state": "same"}, "reply_begins": {"form": [], "state": "same"}}
 MOST, TAIL = 256, 16
+CONTROLS = {code for code in range(32) if chr(code) not in "\n\r"}
 UNUSABLE = object()
 
 
@@ -47,7 +49,7 @@ class Schemas:
         self.opens = self.opener(tokenizer) if self.after is not None else None
         self.backend = XgrammarBackend(settings, tokenizer=tokenizer, vocab_size=vocabulary)
         self.pool, self.known, self.requests = ThreadPoolExecutor(config.get("schema_threads", 4)), {}, {}
-        self.width = -(-vocabulary // 32)
+        self.width, self.readable = -(-vocabulary // 32), None
         self.fillings = Fillings(self.blank, self.patience)
 
     @staticmethod
@@ -92,7 +94,17 @@ class Schemas:
             return None
         params = SamplingParams(structured_outputs=wanted)
         validate_xgrammar_grammar(params)
-        return self.backend.compile_grammar(*get_structured_output_key(params.structured_outputs), stop_token_ids=set(self.ends)).ctx
+        grammar = self.backend.compile_grammar(*get_structured_output_key(params.structured_outputs), stop_token_ids=set(self.ends)).ctx
+        if self.readable is None:
+            self.readable = self.without(CONTROLS, grammar.tokenizer_info.decoded_vocab)
+        return grammar, wanted.structural_tag is None
+
+    def without(self, codes, vocabulary):
+        bits = np.full(self.width, 2**32 - 1, np.uint32)
+        for token, text in enumerate(vocabulary):
+            if not codes.isdisjoint(text):
+                bits[token >> 5] &= np.uint32(2**32 - 1 - (1 << (token & 31)))
+        return bits
 
     def find(self, value):
         if value not in self.known:
@@ -131,7 +143,7 @@ class Schemas:
 
     def mask(self, rows, others=False):
         firsts, verdicts, asked, opening, count = {}, {}, [], [], 0
-        for sequence, (grammar, request), start, tokens, want in rows:
+        for sequence, ((grammar, _), request), start, tokens, want in rows:
             texts, opens = map(list, zip(*self.texts(request, start, tokens, want)))
             firsts[sequence] = count
             opening += [count + at for at, may in enumerate(opens) if may]
@@ -140,11 +152,18 @@ class Schemas:
                 asked.append((sequence, request.schema, request, partial(xgrammar.GrammarMatcher, grammar, override_stop_tokens=self.ends), texts))
         bits = self.blank(max(1, count))
         words = bits.numpy().view(np.uint32)
+        whole = {sequence for sequence, ((_, json_only), _), *_ in rows if json_only}
         for (sequence, *_, texts), made in zip(asked, self.fillings.masks(asked, others or len(asked) < len(rows))):
             if made is LATE or made is FAILED:
                 verdicts[sequence] = False if made is LATE else None
             else:
-                words[firsts[sequence] : firsts[sequence] + len(texts)] = made.numpy().view(np.uint32)
+                own = words[firsts[sequence] : firsts[sequence] + len(texts)]
+                own[:] = made.numpy().view(np.uint32)
+                if sequence in whole:
+                    own[[text is not None for text in texts]] &= self.readable
+                if not own.any(axis=1).all():
+                    print("a request with a schema fails, no token is left that its reply could go on with", file=sys.stderr, flush=True)
+                    verdicts[sequence] = None
         for place in opening:
             words[place, self.opens >> 5] |= np.uint32(1 << (self.opens & 31))
         return bits, firsts, verdicts
