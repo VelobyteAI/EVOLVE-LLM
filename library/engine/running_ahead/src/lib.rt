@@ -15,6 +15,7 @@ use own_seat::source_for;
 use packing::{Limits, pack, pack_four, unpack, unpack_four};
 use portioned::portion;
 use scoring::Score;
+use shared_memory::Memory;
 
 #[derive(Drop)]
 pub struct Ride {
@@ -103,8 +104,9 @@ pub trait Thinker<level l> where l >= 1, logic l {
     fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool
         ensures { result ≡ (meaning self.now).holds_back (meaning self.now).first h.now on.now };
 
-    fn shares(&self) -> bool
-        ensures { result ≡ (meaning self.now).shares };
+    fn memory(&self) -> Memory
+        ensures { result ≡ (meaning self.now).memory }
+        ensures handy { specs.Handy result };
 
     fn gives(&self, h: &Flights, second: bool) -> Vec<usize>
         ensures { result ≡ (meaning self.now).gives (meaning self.now).first h.now second };
@@ -1574,8 +1576,8 @@ where
     }
 
     #[total]
-    fn shares(&self) -> bool {
-        false
+    fn memory(&self) -> Memory {
+        Memory { shares: false, whole: 0, step: 1 }
     }
 
     #[total]
@@ -1828,6 +1830,110 @@ fn walk(seats: usize, most: usize, used: Vec<bool>, rows: &[Vec<usize>], told: &
         told = later(told);
     }
     (loads, kept)
+}
+
+#[total]
+fn standing(owners: &[Berth]) -> Vec<usize>
+    ensures { result ≡ specs.standing owners.now }
+{
+    let mut out = Vec::new();
+    let mut rest = owners;
+    while !rest.is_empty() {
+        out.push(if rest[0].leaving { 0 } else { rest[0].size });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn rounded(step: u32, size: usize) -> usize
+    requires { size < 17179869184 }
+    ensures { result ≡ specs.rounded step size }
+{
+    if size == 0 || step == 0 { return size; }
+    let wide = step as usize;
+    let last = size - 1 + wide;
+    last - last % wide
+}
+
+#[total]
+fn within(memory: &Memory, held: &[usize]) -> bool
+    requires { specs.Handy memory.now }
+    ensures { result ≡ specs.leb (specs.sum memory.now.step held.now) memory.now.whole }
+{
+    let mut left = memory.whole;
+    let mut rest = held;
+    while !rest.is_empty() {
+        if rest[0] > left { return false; }
+        let size = rounded(memory.step, rest[0]);
+        if size > left { return false; }
+        left -= size;
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn put_size(held: &mut Vec<usize>, slot: usize, size: usize)
+    ensures { held.new ≡ specs.set held.old slot size }
+{
+    if slot < held.len() { held[slot] = size; }
+}
+
+#[total]
+fn load_size(load: &Load) -> usize
+    requires { specs.Slim_load load.now }
+    ensures { result ≡ specs.load_size load.now }
+{
+    load.keep + load.rest.len() + load.ride.draw
+}
+
+#[total]
+fn is_first(ride: &Ride) -> bool
+    ensures { result ≡ specs.is_first ride.now }
+{
+    ride.wanted && ride.before.is_empty()
+}
+
+#[total]
+fn cut_short(memory: &Memory, owners: &[Berth], loads: Vec<Load>, left: Vec<Question>) -> (Vec<Load>, Vec<Question>)
+    requires { specs.Handy memory.now }
+    requires { specs.All_slim loads }
+    ensures {
+        let x = specs.fit_on specs.true memory.now (specs.standing owners.now) loads in
+        result ≡ (x.0, specs.firsts_of x.1 ++ left)
+    }
+{
+    let mut held = standing(owners);
+    let mut goes = Vec::new();
+    let mut back = Vec::new();
+    let mut first = true;
+    let mut full = false;
+    for load in loads {
+        if !full {
+            put_size(&mut held, load.ride.slot, load_size(&load));
+            full = !first && !within(memory, &held);
+        }
+        first = false;
+        if !full {
+            goes.push(load);
+        } else if is_first(&load.ride) {
+            back.push(load.ride.question);
+        }
+    }
+    let mut left = left;
+    back.append(&mut left);
+    (goes, back)
+}
+
+#[total]
+fn fitted(memory: &Memory, owners: &[Berth], loads: Vec<Load>, left: Vec<Question>) -> (Vec<Load>, Vec<Question>)
+    requires { specs.Handy memory.now }
+    requires { specs.All_slim loads }
+    ensures { result ≡ specs.fitted memory.now owners.now (loads, left) }
+{
+    if !memory.shares { return (loads, left); }
+    cut_short(memory, owners, loads, left)
 }
 
 #[total]
@@ -2268,7 +2374,8 @@ where
     let choices = choices_for(later, second, h);
     if choices.is_empty() { return Vec::new(); }
     let Thought { goes, rows, told, led, led_for } = considered(limits.vocabulary, h, mind, second, choices);
-    let (loads, left) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, goes);
+    let (whole, over) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, goes);
+    let (loads, left) = fitted(&mind.memory(), &h.owners, whole, over);
     h.waiting = left;
     h.led = led;
     h.led_for = led_for;
@@ -2332,7 +2439,7 @@ where
     }
 {
     let gone = mind.gives(h, second);
-    if mind.shares() { leave(&h.seats, &mut h.owners, &gone); }
+    if mind.memory().shares { leave(&h.seats, &mut h.owners, &gone); }
     vacate(&mut h.seats, &gone);
     launch(limits, h, mind, most, later, second)
 }
@@ -3192,8 +3299,8 @@ where
     }
 
     #[total]
-    fn shares(&self) -> bool {
-        false
+    fn memory(&self) -> Memory {
+        Memory { shares: false, whole: 0, step: 1 }
     }
 
     #[total]
