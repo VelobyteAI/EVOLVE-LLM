@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/models" "$work/image"
+cp "$root/measure" "$work/"
+echo '{"model": "made-up"}' > "$work/models/one.json"
+cat > "$work/serve" <<'PY'
+#!/usr/bin/env python3
+import json
+import signal
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Answers(BaseHTTPRequestHandler):
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        status = int(asked["messages"][0]["content"])
+        part = json.dumps({"choices": [{"delta": {"content": "so"}}]}) if status == 200 else ""
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(f"data: {part}\n\n".encode() if part else b'{"error": {}}')
+
+    def log_message(self, *_):
+        pass
+
+
+server = ThreadingHTTPServer(("127.0.0.1", json.load(open(sys.argv[2]))["port"]), Answers)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print("ready", flush=True)
+server.serve_forever()
+PY
+chmod +x "$work/serve"
+port=$(python3 -c 'import socket; s = socket.create_server(("127.0.0.1", 0)); print(s.getsockname()[1])')
+echo "{\"model\": \"one\", \"port\": $port}" > "$work/config.json"
+
+given() {
+    local status
+    for status in $1; do echo "{\"at\": 0, \"content\": \"$status\", \"max_tokens\": 1}"; done > "$work/load.jsonl"
+    code=0
+    "$work/measure" "${@:2}" "$work/image" "$work/config.json" "$work/load.jsonl" > "$work/said" 2>&1 || code=$?
+}
+holds() {
+    if ((code == $2)) && grep -qF -- "$3" "$work/said"; then echo "ok   $1"; return; fi
+    echo "FAIL $1: exit $code"
+    cat "$work/said"
+    exit 1
+}
+given '200 200'
+holds 'measures when everybody is answered' 0 '"slowest_gap"'
+if grep -q refused "$work/said"; then echo 'FAIL it speaks of refusals without being asked'; exit 1; fi
+given '200 429'
+holds 'a refusal fails without the switch' 1 'a request failed: statuses [200, 429]'
+given '200 429 200 429 200' --refusals
+holds 'the switch counts the refused' 0 '"refused": "2 of 5", "times": "over the answered only"'
+given '200 200' --refusals
+holds 'the switch says so if nobody was refused' 0 '"refused": "0 of 2"'
+given '200 429 500' --refusals
+holds 'any other status fails with the switch, too' 1 'a request failed: statuses [200, 429, 500]'
+given '429 429' --refusals
+holds 'nothing is measured if everybody was refused' 1 'all 2 of 2 requests were refused'
