@@ -24,7 +24,8 @@ class Schemas:
 
 
 engine.put("schemas", MENU=MENU, UNUSABLE=object(), Schemas=Schemas)
-engine.Engine.choose = lambda self, bits, firsts: chosen.append(firsts)
+choose = engine.Engine.choose
+engine.Engine.choose = lambda self, bits, firsts: (chosen.append(firsts), choose(self, bits, firsts))
 forward = engine.open({"file": f"{here}/../vllm/model.py", "blocks": 200, "schemas": True}, [4, 64, 1000], 64)[0]
 words, prompt = [5, 2, *b"{}", 6, 11, *b'{"from": 3}'], [1, 2, 3]
 
