@@ -73,7 +73,7 @@ It takes under a minute and prints JSON. Under `parameters` stand each place of 
 ```
 "ranking.order": {"kind": "str", "choices": ["shortest_prefill", "begun_first", ...], "default": "shortest_prefill", ...}
 "second_chance.gain": {"kind": "int", "min": 0, "max": 65535, "default": 100, "values": [0, 50, 100, ...], "when": ...}
-"ranking.order=quad_age_order.cw": {"kind": "int", ...}
+"ranking.order=min_srpt_cache_order.hw": {"kind": "int", ...}
 ```
 
 **Names** are the part and its own parameter, as its package writes it. What comes only with a choice has the place and the choice in front. If a part stands twice in the log, its place stands in front, with a slash. In a row of passes a place has the name of the pass that stands there: `passes.and_then[lead_piece]`.
@@ -102,8 +102,8 @@ The problem is found from the log: its name before `-log`, or the file `problem`
 [`framework/tools/candidate`](../tools/candidate) takes names from `domains` with their values and answers with one line of JSON:
 
 ```bash
-echo '{"ranking.order": "quad_age_order", "second_chance.gain": 200}' | framework/tools/candidate - OUT
-echo '{"ranking.order": "quad_age_order", "second_chance.gain": 200}' | BUILD=here ROOM=20000 framework/tools/candidate - OUT
+echo '{"ranking.order": "min_srpt_cache_order", "second_chance.gain": 200}' | framework/tools/candidate - OUT
+echo '{"ranking.order": "min_srpt_cache_order", "second_chance.gain": 200}' | BUILD=here ROOM=20000 framework/tools/candidate - OUT
 ```
 
 What isn't named keeps its `default`. The first call only checks: it writes the log and asks EVOLVE whether it stands. The second also builds the worker, proves it and plays the guard. `OUT` keeps every candidate, so use the same one again.
@@ -160,7 +160,7 @@ An engine can be proved and still leave a reply standing for a very long time, a
 
 ```bash
 framework/first/guard/play framework/first/conversing-log
-framework/first/guard/play OUT/srpt_cache_order
+framework/first/guard/play OUT/min_srpt_cache_order
 ```
 
 A line that begins with `Fine.` found nothing. Lines that begin with `Stop.`, or with none of these words, tell of a reply that stood still, broke off or was not finished within the game: leave that part out. Of the lines with `Remark.`, look only at what is said of the new log and not of the present one. If prompts were read again and again, or no guess got through any more, leave the part out as well. A new guesser may stay in the last case: the text of the game may not suit it. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
@@ -186,7 +186,7 @@ The log has one value for each number of your part. If others matter, change the
 ## Go on with one
 
 ```bash
-SELECTION=OUT/srpt_cache_order PROBLEM=conversing framework/first/build
+SELECTION=OUT/min_srpt_cache_order PROBLEM=conversing framework/first/build
 ```
 
 This builds the engine and proves its worker. `PROBLEM` has to be the one that the log was made for. `RUN_RESULTS_DIR` is a new empty directory for each engine. [Build and run](README.md#build-and-run) says what else has to be set, and [the first steps](../../START.md) how to serve it. Then `measure` it and the present engine with the same questions. Only that shows whether it is faster for you.
@@ -194,5 +194,5 @@ This builds the engine and proves its worker. `PROBLEM` has to be the one that t
 To change a second part, start from the log that you liked:
 
 ```bash
-SELECTION=OUT/srpt_cache_order framework/tools/instead fixed_count NEXT
+SELECTION=OUT/min_srpt_cache_order framework/tools/instead fixed_count NEXT
 ```
