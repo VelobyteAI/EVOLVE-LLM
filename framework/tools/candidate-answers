@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+PYTHONPATH=$root/framework python3 -B - <<'END'
+import sys
+import tempfile
+from pathlib import Path
+
+from varying.answers import LARGEST, Answer
+from varying.candidate import Candidate
+from varying.forms import read_forms
+from varying.handed import OpenEngine
+
+wrong = []
+
+
+def holds(what, asks):
+    try:
+        right = asks()
+    except Exception as failed:
+        right, what = False, f"{what}: it stops with {failed!r}"
+    print(("ok   " if right else "::error file=framework/varying::") + what)
+    right or wrong.append(what)
+
+
+def offered(line):
+    offer, _ = Answer(read_forms(f"(place 1 (made_up.Fits here) (fit (here size) {line}))"), {"made_up.Sort": "given"}).about("here")
+    return offer.values, offer.finished, offer.bounds
+
+
+holds("a number of any size is offered as one", lambda: offered("(any size Nat)") == ([], [], (0, LARGEST)))
+holds("where the sort isn't said, nothing is offered", lambda: offered("(any size)") == ([], [], None))
+holds("where only the bounds are said, they are offered", lambda: offered("(any size) (needs (le size 9))") == ([], [], (0, 9)))
+
+STATE, OTHER, BIND = "(state (made_up.Fact {n}))", "(rewrite (yield 1) made_up.same 0 forth)", "(bind engine (fixed_count.fixed_count {n} 1))"
+PLACES = {"n": {"kind": "int", "min": 0, "max": 9, "default": 4}}
+with tempfile.TemporaryDirectory() as work:
+    problem, log = Path(work) / "problem", Path(work) / "log"
+    problem.write_text("(problem (inputs (guesses Nat) (fresh Nat)) (yield engine drafting.Count))")
+    log.write_text("(log (state (made_up.Fact guesses)) (bind engine (fixed_count.fixed_count guesses fresh)))")
+    worker = OpenEngine(problem, log)
+
+    def taken(*steps, **given):
+        domains = {"parameters": PLACES, "ties": [], "template": [{"step": step} for step in steps]}
+        return Candidate(domains, given).numbers_for(worker)
+
+    def numbers(guesses):
+        return {"fixed_count.guesses": guesses, "fixed_count.fresh": 1}
+
+    holds("a worker is taken for a log of one bind", lambda: taken(BIND) == numbers(4))
+    holds("statements beside the bind change nothing", lambda: taken(STATE, STATE, BIND) == numbers(4) and taken(STATE, BIND, n=7) == numbers(7))
+    holds("a step that changes the engine is not passed over", lambda: taken(STATE, OTHER, BIND) is None and taken(STATE, BIND, OTHER) is None)
+    holds("another engine is not taken", lambda: taken(STATE, BIND.replace("fixed_count.fixed_count", "made_up.other")) is None)
+    holds("a log without a bind is not taken", lambda: taken(STATE) is None)
+sys.exit(bool(wrong))
+END
