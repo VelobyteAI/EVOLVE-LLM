@@ -107,7 +107,7 @@ A store pays only if copying a text takes less time than computing it again. Mea
 * The prepared pass has the same rows and room for one token and `early_room` guesses in each. It fits a message with these rows or fewer, no more guesses, and nothing else new. Set the engine's guesser to no more than that.
 * If the message brings something else, the prepared pass runs with nothing in it and is thrown away. That costs one pass.
 * A process of its own watches the clock and lets the card go after a second, whatever the host does. A pass that was let go like that is not used.
-* The driver loads every card program at the start (`CUDA_MODULE_LOADING=EAGER`). Otherwise the first use of one while the card waits would hold up the host until the clock lets go.
+* The driver loads every card program at the start (`CUDA_MODULE_LOADING=EAGER`). Otherwise the first use of one while the card waits would hold up the host until the clock lets go: the driver loads a program only when it is first used, and waits for the card to stand still. Remember that when you add a step to `launch`: whatever makes the host wait for the card, a value read back for example, stops everything there.
 * It works with one card, and not together with `speculative_config`, `share` or `places`: the callable then refuses to open.
 
 At its end the callable prints how many prepared passes were used, how many were not, and how many the clock let go. [early_test.py](early_test.py) needs a card and a configuration, at `float32` as [test](test) does.
