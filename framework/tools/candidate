@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-usage='candidate CHOICES OUT     PROBLEM=conversing SELECTION=LOG ALLOW="PLACE=CHOICE ..." DOMAINS=FILE BUILD=no|here GUARD=yes|no ROOM=2000 STANDING=WORKER|FOLDER_OF_WORKERS'
-one_home=4400 most_homes=4
+usage='candidate CHOICES OUT     PROBLEM=conversing SELECTION=LOG ALLOW="PLACE=CHOICE ..." DOMAINS=FILE BUILD=no|here GUARD=yes|no ROOM=2000 KEEP_FREE=0 HOMES=OUT/.homes PROOFS=FILE STANDING=WORKER|FOLDER_OF_WORKERS'
+one_home=3500 grows=300 most_homes=4 mark=.made_by_candidate
 [ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
 began=$EPOCHREALTIME
 root=$(cd "$(dirname "$0")/../.." && pwd)
-problem=${PROBLEM:-conversing} build=${BUILD:-no} guard=${GUARD:-yes} room=${ROOM:-2000}
+problem=${PROBLEM:-conversing} build=${BUILD:-no} guard=${GUARD:-yes} room=${ROOM:-2000} keep_free=${KEEP_FREE:-0}
 case "$build" in no|here) ;; *) echo "BUILD=$build is not known here: no or here" >&2; exit 1 ;; esac
 [ -f "$root/framework/first/$problem" ] || { echo "there is no problem $problem in framework/first" >&2; exit 1; }
 log=$(realpath "${SELECTION:-$root/framework/first/$problem-log}")
@@ -89,45 +89,57 @@ if [ "$build" = no ]; then
     exit
 fi
 
-base=$EVOLVE_HOME crates=work/bazel-out/k8-fastbuild/bin
+base=$EVOLVE_HOME proofs=${PROOFS:+$(realpath "$PROOFS")}
 quietly() { "$@" > "$work/said" 2>&1 < /dev/null || { cat "$work/said" >&2; exit 1; }; }
+evolve_in() { EVOLVE_HOME=$1 quietly "$root/evolve/evolve" "${@:2}"; }
 packages_of() { cat "$@" | grep -oE '[a-z0-9_]+\.[A-Za-z_]' | cut -d. -f1 | sort -u | while read -r one; do [ ! -d "$root/library/engine/$one" ] || echo "$one"; done; }
-take_lane() {
-    local n
-    mkdir -p "$out/.lanes"
+megabytes() { du -sm "$1" | cut -f1; }
+remove_home() {
+    if [ ! -e "$home" ]; then return; fi
+    [ -f "$home/$mark" ] || { echo "$home is there and candidate did not make it" >&2; exit 1; }
+    rm -rf "${home:?}"
+}
+take_home() {
+    local n homes
+    mkdir -p "${HOMES:-$out/.homes}"
+    homes=$(realpath "${HOMES:-$out/.homes}")
     while :; do
         for ((n = 1; n <= side_by_side; n++)); do
-            exec 7> "$out/.lanes/$n.lock"
-            if flock -n 7; then lane=$out/.lanes/$n; return; fi
+            exec 7> "$homes/$n.lock"
+            if flock -n 7; then home=$homes/$n; return; fi
         done
         sleep 1
     done
 }
-fill_lane() {
-    local one crate
-    mkdir -p "$lane/stamps" "$lane/$crates" "$lane/host"
-    for one in $(packages_of "$@"); do echo "(ask closure $one)"; done > "$work/asks"
-    timeout -k 5 300 "$root/evolve/evolve" session -p "$root/framework/first/$problem" < "$work/asks" > "$work/said" 2>&1 || { cat "$work/said" >&2; exit 1; }
-    tr -s '\n ' ' ' < "$work/said" | grep -oE '\(closure [^()]*\)' > "$work/closures" || true
-    [ "$(wc -l < "$work/closures")" -eq "$(wc -l < "$work/asks")" ] || { echo "EVOLVE did not say what every package rests on" >&2; cat "$work/said" >&2; exit 1; }
-    { tr -d '()' < "$work/closures" | tr ' ' '\n' | grep -vx closure | sort -u | sed 'p; s/$/_bound/'
-      printf '%s\n' cli evolve chosen board shell engine
-      [ ! -f "$base/configured/order" ] || cut -d' ' -f2 "$base/configured/order"; } | sort -u > "$work/under"
-    (
-        flock 9
-        for one in bin disclosed linked adopted configured configured.key; do
-            if [ -e "$base/$one" ] && [ ! -e "$lane/$one" ]; then cp -a --reflink=auto "$base/$one" "$lane/$one.part" && mv "$lane/$one.part" "$lane/$one"; fi
-        done
-        [ ! -f "$base/stamps/engine.linked" ] || [ -f "$lane/stamps/engine.linked" ] || cp "$base/stamps/engine.linked" "$lane/stamps/engine.linked"
-        for crate in "$base"/host/*/; do [ ! -d "$crate" ] || [ -d "$lane/host/$(basename "$crate")" ] || cp -a --reflink=auto "$crate" "$lane/host/"; done
-        while read -r one; do
-            [ -f "$base/stamps/$one" ] && [ -d "$base/$crates/$one" ] || continue
-            ! cmp -s "$base/stamps/$one" "$lane/stamps/$one" || continue
-            rm -rf "${lane:?}/$crates/$one" "$lane/stamps/$one"
-            cp -a --reflink=auto "$base/$crates/$one" "$lane/$crates/$one"
-            cp "$base/stamps/$one" "$lane/stamps/$one"
-        done < "$work/under"
-    ) 9> "$base/lock"
+lay_down() {
+    remove_home
+    mkdir "$home"
+    touch "$home/$mark"
+    [ -z "$proofs" ] || evolve_in "$home" kept "$proofs"
+}
+fill_home() {
+    local free one missing=()
+    [ -n "$home" ] || take_home
+    free=$(df -m --output=avail "$(dirname "$home")" | tail -n 1)
+    if [ "$free" -lt "$keep_free" ]; then
+        remove_home
+        echo "nothing is built: $free MB are free where the homes lie, and $keep_free have to stay so (KEEP_FREE)" >&2
+        exit 1
+    fi
+    if [ ! -e "$home" ]; then
+        lay_down
+    elif [ "$(($(megabytes "$home") + grows))" -gt "$((room / side_by_side))" ]; then
+        echo "$home would grow beyond $((room / side_by_side)) MB and is laid down anew" >&2
+        lay_down
+    fi
+    for one in $(packages_of "$@"); do
+        if [ ! -f "$home/stamps/$one" ] && [ -f "$base/stamps/$one" ]; then missing+=("$one"); fi
+    done
+    if [ "${#missing[@]}" -gt 0 ]; then
+        evolve_in "$base" keep "$work/proofs" "${missing[@]}"
+        evolve_in "$home" kept "$work/proofs"
+        rm "$work/proofs"
+    fi
 }
 play() { quietly_to "$2" "$root/framework/first/guard/play" "$1"; }
 guarded() {
@@ -142,23 +154,21 @@ guarded() {
 
 exec 8> "$out/.$name.lock"
 flock 8
-place=$out/$name lane=
+place=$out/$name home=
 if [ -d "$place" ]; then kept=true; else
     kept=false
     stands
-    take_lane
-    fill_lane "$work/log" "$root/framework/first/$problem"
-    EVOLVE_HOME=$lane quietly "$root/evolve/evolve" --unlinked realize -p "$root/framework/first/$problem" -l "$work/log" selected_engine "$work/engine"
+    fill_home "$work/log" "$root/framework/first/$problem"
+    evolve_in "$home" --unlinked realize -p "$root/framework/first/$problem" -l "$work/log" selected_engine "$work/engine"
     mkdir "$work/made"
-    EVOLVE_HOME=$lane PROBLEM=$problem RUN_RESULTS_DIR=$work/made quietly "$root/framework/first/prove" "$work/engine"
+    EVOLVE_HOME=$home PROBLEM=$problem RUN_RESULTS_DIR=$work/made quietly "$root/framework/first/prove" "$work/engine"
     cp "$work/log" "$work/choices" "$work/made/"
     mv -T "$work/made" "$place"
 fi
 cmp -s "$work/log" "$place/log" || { echo "$place was made from another log than $name stands for" >&2; exit 1; }
 if [ "$guard" != no ] && [ ! -f "$place/guard" ]; then
-    if [ -z "$lane" ]; then take_lane; fi
-    fill_lane "$work/log" "$log" "$root/framework/first/guard/problem"
-    EVOLVE_HOME=$lane guarded "$work/log"
+    fill_home "$work/log" "$log" "$root/framework/first/guard/problem"
+    EVOLVE_HOME=$home guarded "$work/log"
     mv "$work/guard" "$place/guard"
 fi
 if [ "$guard" = no ]; then answer "$place" "$kept" "$unplayed"; else answer "$place" "$kept" "$(cat "$place/guard")"; fi
