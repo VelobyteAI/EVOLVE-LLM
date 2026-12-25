@@ -15,6 +15,7 @@ from .selection import Selection
 from .session import Session
 
 FIRST = ROOT / "framework/first"
+PROBLEM = FIRST / "conversing"
 LIMITS = int(re.search(r"^limits_size = (\d+)$", (FIRST / "worker/specs/Start.antt").read_text(), re.M)[1])
 
 SORTS = """from Rattle.component.specs use Component, Either
@@ -23,6 +24,10 @@ from Rattle.conversing.types use Menu
 from Rattle.ordinary.types use plain-Book as Book
 from Rattle.serving.specs use Client, Dialect, Handle
 """
+
+
+class CannotOpen(SystemExit):
+    pass
 
 
 @dataclass
@@ -84,28 +89,28 @@ class Ranges:
         if not premises:
             return Range(0, LARGEST_NUMBER), False
         if len(premises) > 1 or len(premises[0]) != 2:
-            raise SystemExit(f"{name} is bound to more than a range of its own: {' '.join(map(write, premises))}")
+            raise CannotOpen(f"{name} is bound to more than a range of its own: {' '.join(map(write, premises))}")
         condition = self.whole(premises[0][0], part.partition(".")[0])
         if condition not in self.found:
-            raise SystemExit(f"{name} has no range: no line in the library says for which numbers ({condition} {number}) holds")
+            raise CannotOpen(f"{name} has no range: no line in the library says for which numbers ({condition} {number}) holds")
         return self.found[condition], True
 
 
 class Opened:
     def __init__(self, steps, library):
         if any(step[0] in ("name", "rewrite") for step in steps) or [step[0] for step in steps].count("bind") != 1:
-            raise SystemExit("only a log that writes one engine out in a single step can be opened")
+            raise CannotOpen("only a log that writes one engine out in a single step can be opened")
         self.steps = [step for step in steps if step[0] != "bind" and not any(map(is_number, subterms(step)))]
         self.engine = next(step for step in steps if step[0] == "bind")[2]
         ranges, selection = Ranges(library), Selection([("bind", "engine", self.engine)], library)
         self.numbers = [self.number(hole, ranges) for hole in selection.holes if hole.is_number]
         words = [number.word for number in self.numbers]
         if not words or len(set(words)) != len(words):
-            raise SystemExit(f"these numbers can't be told apart by name: {' '.join(sorted(words))}")
+            raise CannotOpen(f"these numbers can't be told apart by name: {' '.join(sorted(words))}")
         self.term = self.with_each([number.word for number in self.numbers])
         built_in = [term for term in subterms(self.term) if is_number(term)]
         if built_in:
-            raise SystemExit(f"some numbers of the engine have no name: {' '.join(built_in)}")
+            raise CannotOpen(f"some numbers of the engine have no name: {' '.join(built_in)}")
 
     def number(self, hole, ranges):
         around = self.engine
@@ -126,12 +131,21 @@ class Opened:
         return re.sub(r"(?<=[ (])\d+(?=[ )])", lambda _: str(next(count)), write(self.engine))
 
 
+def names_opened(session):
+    if session.problem != PROBLEM:
+        return set()
+    try:
+        return {number.name for number in Opened(session.steps, session.library).numbers}
+    except CannotOpen:
+        return set()
+
+
 class Written:
     def __init__(self, opened, as_logged):
         self.opened, self.numbers, self.as_logged = opened, opened.numbers, as_logged
 
     def problem(self):
-        asked = {entry[0]: entry[1:] for entry in read_forms((FIRST / "conversing").read_text())[0][1:]}
+        asked = {entry[0]: entry[1:] for entry in read_forms(PROBLEM.read_text())[0][1:]}
         (engine, sort), term = asked["params"][0], self.opened.term
         put_in = lambda facts: tuple(tuple(term if word == engine else word for word in fact) for fact in facts)
         ranges = [bound for number in self.numbers if number.asked for bound in self.bounds(number)]
@@ -302,7 +316,7 @@ def main():
     as_logged = [step[2] for step in read_forms(log.read_text())[0][1:] if step[0] == "bind"]
     with tempfile.TemporaryDirectory() as work:
         library = Library()
-        session = Session(Evolve(Path(work), int(os.environ.get("CLOCK", 300))), library, log, FIRST / "conversing", int(os.environ.get("DEPTH", 40)))
+        session = Session(Evolve(Path(work), int(os.environ.get("CLOCK", 300))), library, log, PROBLEM, int(os.environ.get("DEPTH", 40)))
         opened = Opened(session.steps, library)
     Written(opened, as_logged[0]).write_to(out)
     shutil.copyfile(log, out / "made_from")
