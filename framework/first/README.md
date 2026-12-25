@@ -114,6 +114,17 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 
 [`answering`](answering) asks for `Always_answers` of [`kinds`](../../library/engine/kinds): a list of what the engine may treat differently from `conversing`, one entry for each kind of request. Another kind is another entry. Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`.
 
+Such an entry also says when a request has to be treated as before. An entry marked `optional` may be left out by a selection, so one problem can have several.
+
+**In what it differs from the default, `conversing`:**
+
+| Request | Default | Here |
+| --- | --- | --- |
+| One of the five kinds below | Error 400 | Answered |
+| A value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` that isn't served | Error 400 that names the field | Error 400 that says why, too |
+| `response_format` with a schema that can't be applied, where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
+| Any other | | The same as by default |
+
 **The first entry is five kinds that `conversing` refuses.** What `conversing` accepts gets the same reply here:
 
 * `stop` with 2 to 32 texts, each of 1 to 64 bytes
