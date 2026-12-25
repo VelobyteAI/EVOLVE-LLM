@@ -1,7 +1,18 @@
 from .judge import NOT_KNOWN
 
-ONE_IS_ENOUGH = ("goes_first", "goes_out")
-WANTED = ("begun_before_new",)
+ONE_IS_ENOUGH = {
+    "goes_first": "nobody has shown whom it puts first",
+    "goes_out": "nobody has shown which text it gives up first",
+}
+WANTED = {
+    "begun_before_new": "a running reply can stand still in an engine that doesn't keep a sequence for its question",
+}
+
+
+def meanings(unordered):
+    sentences = ONE_IS_ENOUGH | WANTED
+    names = dict.fromkeys(name for found in unordered.values() for lacking in found.values() for name in lacking)
+    return {name: sentences[name.partition(".")[0]] for name in names if name not in NOT_KNOWN}
 
 
 class Direction:
