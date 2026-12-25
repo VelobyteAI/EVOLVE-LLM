@@ -38,6 +38,17 @@ class CannotOpen(SystemExit):
     pass
 
 
+def whole(name, package):
+    return name if "." in name else f"{package}.{name}"
+
+
+def rules(library):
+    for path in sorted((ROOT / "library/engine").glob("*/package.evolve")):
+        for entry in library.entries(path.parent.name):
+            if entry[0] == "know":
+                yield path.parent.name, [name for name, _ in entry[2]], entry[2], entry[3], entry[4]
+
+
 @dataclass
 class Range:
     least: int
@@ -61,16 +72,15 @@ class Number:
 class Ranges:
     def __init__(self, library):
         self.library, self.found = library, {}
-        for path in sorted((ROOT / "library/engine").glob("*/package.evolve")):
-            for entry in library.entries(path.parent.name):
-                if entry[0] == "know" and len(entry[2]) == 1 and entry[2][0][1] == "Nat":
-                    self.read(path.parent.name, entry[2][0][0], entry[3], entry[4])
+        for package, names, taken, premises, facts in rules(library):
+            if len(taken) == 1 and taken[0][1] == "Nat":
+                self.read(package, names[0], premises, facts)
 
     def read(self, package, number, premises, facts):
         found = self.between(number, premises)
         for fact in facts if found else ():
             if len(fact) == 2 and fact[1] == number:
-                condition = self.whole(fact[0], package)
+                condition = whole(fact[0], package)
                 if condition not in self.found or self.found[condition].size < found.size:
                     self.found[condition] = found
 
@@ -89,19 +99,37 @@ class Ranges:
                 return None
         return None if most is None else Range(least, most)
 
-    def whole(self, condition, package):
-        return condition if "." in condition else f"{package}.{condition}"
-
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
         if not premises:
             return Range(0, LARGEST_NUMBER), None
         if len(premises) > 1 or len(premises[0]) != 2:
             raise CannotOpen(f"{name} is bound to more than a range of its own: {' '.join(map(write, premises))}")
-        condition = self.whole(premises[0][0], part.partition(".")[0])
+        condition = whole(premises[0][0], part.partition(".")[0])
         if condition not in self.found:
             raise CannotOpen(f"{name} has no range: no line in the library says for which numbers ({condition} {number}) holds")
         return self.found[condition], condition
+
+
+class Asks:
+    def __init__(self, library):
+        self.found = {}
+        for package, names, _, premises, facts in rules(library):
+            asked = [premise for premise in premises if len(premise) == 2 and premise[1] in names]
+            for term in subterms(facts) if asked else ():
+                if not isinstance(term, str) and len(term) > 1 and isinstance(term[0], str) and set(term[1:]) <= set(names):
+                    self.found.setdefault(whole(term[0], package), []).extend(
+                        (at, whole(condition, package)) for condition, name in asked
+                        for at, given in enumerate(term) if at and given == name)
+
+    def of(self, term, words):
+        if isinstance(term, str):
+            return
+        for part in term[1:]:
+            yield from self.of(part, words)
+        for at, condition in self.found.get(term[0], ()):
+            if at < len(term) and not isinstance(term[at], str) and words & set(subterms(term[at])):
+                yield "state", (condition, term[at])
 
 
 class Opened:
@@ -115,12 +143,17 @@ class Opened:
         if not words or len(set(words)) != len(words):
             raise CannotOpen(f"these numbers can't be told apart by name: {' '.join(sorted(words))}")
         self.term = self.with_each([number.word for number in self.numbers])
-        kept = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
-                if step[0] in ("bind", "pick") or not any(map(is_number, subterms(step)))]
-        self.steps = [("state", (number.condition, number.word)) for number in self.numbers if number.condition] + kept
+        self.conditions = [("state", (number.condition, number.word)) for number in self.numbers if number.condition]
+        self.kept = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
+                     if step[0] in ("bind", "pick") or not any(map(is_number, subterms(step)))]
+        self.parts = list(dict.fromkeys(Asks(library).of(self.term, set(words))))
         built_in = [term for term in subterms(self.term) if is_number(term)]
         if built_in:
             raise CannotOpen(f"some numbers of the engine have no name: {' '.join(built_in)}")
+
+    def steps(self, evolve, problem):
+        said = evolve.verdicts(problem, [*self.conditions, *self.parts])[len(self.conditions):]
+        return [*self.conditions, *(part for part, holds in zip(self.parts, said) if holds), *self.kept]
 
     def number(self, hole, ranges):
         around = self.engine
@@ -310,11 +343,11 @@ abbrev pub handed : List ℕ → Numbers
 handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
 """
 
-    def write_to(self, out):
+    def write_to(self, out, steps):
         for name, text in {
             "problem": write(self.problem()) + "\n",
             "made_for": f"{self.asked.name}\n",
-            "log": write(("log", *self.opened.steps)) + "\n",
+            "log": write(("log", *steps)) + "\n",
             "numbers.json": json.dumps({"numbers": [number.name for number in self.numbers],
                                         "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers}}, indent=1) + "\n",
             "today.json": json.dumps({number.name: int(number.today) for number in self.numbers}, indent=1) + "\n",
@@ -357,8 +390,9 @@ def main():
         if not evolve.standing(asked.path, [("log", *steps)]):
             raise CannotOpen(f"EVOLVE does not accept {log.name} for {asked.name}: is it made for another problem?")
         written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
-    opened = Opened(written, Library())
-    Written(asked, opened, next(step[2] for step in steps if step[0] == "bind")).write_to(out)
+        opened = Opened(written, Library())
+        made = Written(asked, opened, next(step[2] for step in steps if step[0] == "bind"))
+        made.write_to(out, opened.steps(evolve, evolve.keep("problem", write(made.problem()))))
     shutil.copyfile(log, out / "made_from")
 
 
