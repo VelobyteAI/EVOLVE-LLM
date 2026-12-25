@@ -24,7 +24,7 @@ class Engine:
         ours, theirs = (self.host, self.cells) if back else (self.cells, self.host)
         theirs.update({(new, n): ours.get((old, n)) for old, new in zip(sources, targets) for n in range(SIZE)})
 
-    def launch(self, output, updates, changes, wants, vocabulary, plain, turn, held, masks):
+    def launch(self, output, updates, changes, wants, vocabulary, plain, turn, held, masks, most=None):
         self.launches += 1
         troubled = self.trouble and self.launches > 9 and self.launches % self.trouble == 0
         halfway = troubled and self.launches // self.trouble % 2
@@ -60,7 +60,7 @@ class Engine:
     def look(self, turn):
         call = self.calls[turn]
         call[0] -= 1
-        return call[1] if call[0] < 0 else None
+        return (call[1], {}) if call[0] < 0 else None
 
 
 def put(name, **values):
