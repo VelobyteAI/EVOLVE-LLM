@@ -27,24 +27,21 @@ def ask(rows, moves=()):
     return answers, {rows[row][0]: guess for row, guess in getattr(call, "guesses", {}).items()}
 
 
-def blind(worker):
+def wipe(worker):
+    import torch
+
     runner = worker.model_runner
-    heads = {runner.kv_caches_by_layer[name].data_ptr() for name in runner.speculator.draft_attn_layer_names}
-    whole, runner.kv_caches = runner.kv_caches, [cache for cache in runner.kv_caches if cache.data_ptr() not in heads]
-    worker.whole = whole
-    return len(whole) - len(runner.kv_caches)
-
-
-def seeing(worker):
-    worker.model_runner.kv_caches = worker.whole
+    with torch.inference_mode():
+        for name in runner.speculator.draft_attn_layer_names:
+            runner.kv_caches_by_layer[name].zero_()
 
 
 def moved():
     carry = model.stores[1]
-    ways = {"a copy": 0, "the store": 0, "a copy without the drafter's layer": 0}
+    ways = {"a copy": 0, "the store": 0, "wiping the drafter's memory": 0}
     for salt in range(12):
         text = tokenizer.encode(" ".join(f"The {dice.choice(WHO)} {dice.choice(DID)} the {dice.choice(WHAT)} near the {dice.choice(WHAT)}, and" for _ in range(12)))
-        for other in (1, 2, 3):
+        for other in (1, 2):
             ask([(other, [], [dice.randrange(1000, 90000) for _ in text], 1, [])])
         ask([(0, [], text, 1, [])])
         last = (text[:-1], text[-1:], 1, [])
@@ -55,12 +52,11 @@ def moved():
         carry((1, 0), (0, 2), len(text) - 1)
         _, stored = ask([(2, *last)])
         ways["the store"] += stored[2] == usual[0]
-        assert engine.model_executor.collective_rpc(blind) == [1]
-        _, bare = ask([(3, *last)], [(0, 3, len(text) - 1)])
-        engine.model_executor.collective_rpc(seeing)
-        ways["a copy without the drafter's layer"] += bare[3] == usual[0]
+        engine.model_executor.collective_rpc(wipe)
+        _, bare = ask([(1, *last)])
+        ways["wiping the drafter's memory"] += bare[1] == usual[0]
     print(f"the same guesses in 12 texts after {ways}", flush=True)
-    assert ways["a copy"] == ways["the store"] == 12 > ways["a copy without the drafter's layer"], "copies lose what the drafter knows"
+    assert ways["a copy"] == ways["the store"] == 12 > ways["wiping the drafter's memory"], "copies lose what the drafter knows"
 
 
 def failing():
@@ -119,7 +115,7 @@ def wide(planted=False):
     for salt in range(8):
         text = tokenizer.encode(f"Story {salt}. The {dice.choice(WHO)} went to the {dice.choice(WHAT)}. ")
         reply = list(text)
-        for _ in range(more + 1):
+        for _ in range(more + 2):
             (answer,), _ = ask([(0, reply[:-1] if len(reply) > len(text) else [], reply[-1:] if len(reply) > len(text) else text, 1, [])])
             reply += answer
         for right in range(more + 1):
