@@ -2,12 +2,13 @@ import atexit
 import os
 import sys
 import time
-import traceback
+from collections import deque
 from contextlib import suppress
 from itertools import accumulate, cycle
 from operator import eq
 
 from blocks import Blocks
+from errors import tell
 from vllm.engine.arg_utils import EngineArgs
 from vllm.sampling_params import SamplingParams
 from vllm.utils.torch_utils import async_tensor_h2d
@@ -17,7 +18,7 @@ from vllm.v1.engine.core import EngineCore
 from vllm.v1.executor.abstract import Executor
 from vllm.v1.kv_cache_interface import is_full_attention_spec
 
-
+STRIKES = 3
 MENU = dict.fromkeys(("temperature", "top_p", "top_k", "min_p", "seed"), {"form": "number", "state": "same"})
 
 
@@ -133,15 +134,11 @@ def draft(runner, state, index, places, reads, ends, wants, most):
     return torch.cat([rejected[:, None], guesses[:, :most]], 1).to("cpu", non_blocking=True)
 
 
-def drafted(worker, state, output, index, places, reads, ends, wants, most):
-    names, missing = state.input_batch.req_ids, getattr(worker, "missing", set())
-    worker.missing = missing - {new.req_id for new in output.scheduled_new_reqs if not new.num_computed_tokens}
+def drafted(worker, *rest):
     try:
-        return draft(worker.model_runner, state, index, places, reads, ends, wants, most)
-    except Exception:
-        traceback.print_exc()
-        print("the drafter fails, so these texts get no guesses until they are computed anew", file=sys.stderr, flush=True)
-        worker.missing |= set(names)
+        return draft(worker.model_runner, *rest)
+    except Exception as error:
+        tell(error)
 
 
 def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held, masks, early=False, most=None):
@@ -233,7 +230,7 @@ def choose(worker, bits, firsts):
         last = torch.where(picked < 0, before, index[picked.clamp(min=0)]) if early else index if len(index) == len(ends) else index[async_tensor_h2d([end - 1 for end in ends], device=index.device)]
         states.last_sampled_tokens[batch.idx_mapping, 0] = last
         copy, done = torch.where(finite, index, -1).to("cpu", non_blocking=True), torch.cuda.Event()
-        drafts = None if most is None else drafted(worker, state, output, index, places, reads, ends, wants, most)
+        drafts = None if most is None else drafted(worker, state, index, places, reads, ends, wants, most)
         done.record()
     spans = {name: slice(end - n, end) for name, n, end in zip(batch.req_ids, reads, ends)}
     worker.launched[turn] = done, copy, spans, wants, drafts
@@ -244,8 +241,7 @@ def look(worker, turn):
     if done.query():
         chosen = copy.tolist()
         answers = {name: chosen[span] for name, span in spans.items()}
-        guesses = dict(zip(spans, drafts.tolist())) if drafts is not None else {}
-        return answers, {name: guess for name, guess in guesses.items() if wants[name] and -1 not in answers[name] and name not in worker.missing}
+        return answers, None if drafts is None else {name: guess for name, guess in zip(spans, drafts.tolist()) if wants[name] and -1 not in answers[name]}
 
 
 def suits(settings, model):
@@ -317,7 +313,7 @@ def open(config, limits, budget):
     least = each if shared else count * each
     if cache.num_blocks <= least:
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {least + 1} are needed")
-    ahead = spec_limit if learned else 0
+    ahead, strikes, poor, origins = spec_limit if learned else 0, 0, set(), deque()
     card, renewed = Blocks(range(1, cache.num_blocks), size), []
     if not shared:
         card.arrange([(sequence, sequence, 0, length) for sequence in range(count)])
@@ -337,10 +333,29 @@ def open(config, limits, budget):
         from schemas import MENU as FIELDS, UNUSABLE, Schemas
 
         global SETTINGS
-        schemas, SETTINGS = Schemas(settings, vocabulary, config), 32000
+        schemas, SETTINGS = Schemas(settings, vocabulary, config, count), 32000
         MENU.update(FIELDS)
 
+    def judge(call, guesses, names):
+        nonlocal strikes
+        ended = None
+        while ended is not call:
+            ended, moved = origins.popleft()
+            gone = {place for place, source in moved.items() if source in poor}
+            poor.difference_update(moved)
+            poor.update(gone)
+        if guesses is None:
+            poor.update((0, int(name)) for name in names)
+            strikes += 1
+            print("the drafter failed, so these texts get no guesses until they are computed anew", file=sys.stderr, flush=True)
+            strikes == STRIKES and print(f"the drafter failed {STRIKES} times in a row and is not called any more", file=sys.stderr, flush=True)
+        elif strikes < STRIKES:
+            strikes = 0
+            return {name: guess for name, guess in guesses.items() if (0, int(name)) not in poor}
+        return {}
+
     def carry(source, target, length):
+        learned and strikes < STRIKES and origins.append((None, {target: source if length else None}))
         if target[0] and source[0]:
             host.share(source, target, length)
         elif target[0]:
@@ -360,7 +375,7 @@ def open(config, limits, budget):
                               sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=None,
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
 
-    prepared, tally, strikes = [], [0, 0], []
+    prepared, tally, stalls = [], [0, 0], []
     compiled = settings.compilation_config
     captured = max(compiled.prefill_cudagraph_capture_token_sizes or [0]) or compiled.max_prefill_cudagraph_capture_tokens or compiled.max_cudagraph_capture_size or 0
     if early and not (compiled.cudagraph_mode and compiled.cudagraph_mode.name == "FULL" and captured):
@@ -370,16 +385,20 @@ def open(config, limits, budget):
         atexit.register(lambda: engine.model_executor.collective_rpc(shut))
         atexit.register(lambda: print(f"early passes: {tally[1]} used, {tally[0]} for nothing, {engine.model_executor.collective_rpc(freed)[0]} let go by the clock", flush=True))
 
-    def reader(turn, parts, shaped=None, verdicts={}, ends=()):
+    def reader(turn, parts, shaped=None, verdicts={}, ends=(), mine=None):
         def read():
-            if delayed and delayed[-1] is shaped:
+            if delayed and delayed[-1][0] is shaped:
                 decide()
             answers, guesses = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), (None, None))
             if answers:
-                used = [(name, answers[name][:fed][-max(1, want) :], want) for name, fed, want in parts]
-                lasts.update((int(name), part[-1]) for name, part, want in used if want and -1 not in part)
-                read.guesses = {row: (ends[row] - gone + 1, tokens) for row, (name, *_) in enumerate(parts) if name in guesses for gone, *tokens in [guesses[name]]}
-                return [verdicts.get(name, None if -1 in part else part[:want]) for name, part, want in used]
+                used = {name: answers[name][:fed][-max(1, want) :] for name, fed, want in parts}
+                own = {name: None if -1 in used[name] else used[name][:want] for name, _, want in parts}
+                told = {name: verdicts.get(name, answer) for name, answer in own.items()}
+                told.update((name, verdict.judge(own[name])) for name, verdict in told.items() if hasattr(verdict, "judge"))
+                lasts.update((int(name), told[name][-1] if told[name] else None) for name, answer in own.items() if answer)
+                guesses = judge(mine, guesses, list(own)) if mine else {}
+                read.guesses = {row: (ends[row] - gone + 1, tokens) for row, name in enumerate(own) if name in guesses for gone, *tokens in [guesses[name]]}
+                return list(told.values())
 
         return read
 
@@ -393,10 +412,10 @@ def open(config, limits, budget):
         guessing = sum(want > 1 for *_, want, _ in rows)
         if mode or moves or 10 * guessing <= len(rows) or not all(history and want for _, history, _, want, _ in rows):
             return
-        if len(strikes) > 2 or len(rows) * (1 + early) > min(budget, captured) or max(ends.values()) + 1 + early > length:
+        if len(stalls) > 2 or len(rows) * (1 + early) > min(budget, captured) or max(ends.values()) + 1 + early > length:
             return
         if not all(engine.model_executor.collective_rpc(watched)):
-            strikes.extend((0, 0, 0))
+            stalls.extend((0, 0, 0))
             print("the clock that lets the card go is dead, so no pass is launched early any more", flush=True)
             return
         begun = time.monotonic()
@@ -413,37 +432,38 @@ def open(config, limits, budget):
         output.total_num_scheduled_tokens, output.num_common_prefix_blocks = len(ids) * (1 + early), [0]
         try:
             engine.model_executor.collective_rpc(launch, args=(output, updates, {}, dict.fromkeys(ids, 1 + early), vocabulary, False, turn, False, (None, {}), True))
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
             engine.model_executor.collective_rpc(release, args=(None,))
             resident.clear()
-            strikes.append(turn)
+            stalls.append(turn)
             return
         prepared.append((ends, turn))
         if time.monotonic() - begun > 0.5:
-            strikes.append(turn)
-            print(f"launching a pass early held up the host, for the {len(strikes)}. time of 3", flush=True)
+            stalls.append(turn)
+            print(f"launching a pass early held up the host, for the {len(stalls)}. time of 3", flush=True)
 
     def shapes(rows):
         verdicts, shaped = {}, []
         for sequence, history, tokens, want, words in rows if schemas else ():
-            begun = schemas.begin(dict(spelled(words))) if words else None
+            begun = schemas.begin(sequence, dict(spelled(words)), history, tokens) if words else None
             if want and begun in (False, UNUSABLE):
                 verdicts[str(sequence)] = None if begun is UNUSABLE else False
             elif want and begun:
-                start = min(begun[2], len(history))
+                start = min(begun[1].begins, len(history))
                 shaped.append((sequence, begun, start, history[start:] + tokens, want))
         return verdicts, shaped
 
-    def masked(shaped):
+    def masked(shaped, verdicts, others):
         known = [(s, begun, start, tokens[:-1] + [lasts[s]] if tokens[-1] == -1 else tokens, want) for s, begun, start, tokens, want in shaped
                  if tokens[-1] != -1 or lasts.get(s) is not None]
-        bits, firsts = schemas.mask(known) if known else (None, {})
+        bits, firsts, late = schemas.mask(known, others) if known else (None, {}, {})
+        verdicts.update({str(s): False for s, *_ in shaped if s not in firsts}, **{str(s): verdict for s, verdict in late.items()})
         return bits, {str(sequence): first for sequence, first in firsts.items()}
 
     def decide():
         while delayed:
-            engine.model_executor.collective_rpc(choose, args=masked(delayed.pop()))
+            engine.model_executor.collective_rpc(choose, args=masked(*delayed.pop()))
 
     def forward(mode, moves, rows):
         if prepared:
@@ -459,7 +479,7 @@ def open(config, limits, budget):
         renewed.clear()
         decide()
         verdicts, shaped = shapes(rows)
-        open_end = any(tokens[-1] == -1 for *_, tokens, _ in shaped)
+        open_end, others = any(tokens[-1] == -1 for *_, tokens, _ in shaped), len(shaped) + len(verdicts) < len(rows)
         copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
         held = bool(leaving) and (any(target in leaving for _, target in pairs) or any(
             offset < leaving.get(block, 0) for name, past, new, *_ in rows for block, offset in card.spots(name, len(past), len(past) + len(new))))
@@ -498,14 +518,18 @@ def open(config, limits, budget):
         finished |= named - set(map(str, needs))
         named.update(map(str, needs))
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped), False, ahead if learned else None))
+        drafts, mine = learned and strikes < STRIKES, object()
+        if drafts:
+            origins.append((None, {(0, target): (0, source) for source, target, _ in moves}))
+            origins.append((mine, {(0, sequence): None for sequence, history, *_ in rows if not history}))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped, verdicts, others), False, ahead if drafts else None))
         held and leaving.clear()
-        open_end and delayed.append(shaped)
+        open_end and delayed.append((shaped, verdicts, others))
         resident.update(needs)
         named.intersection_update(map(str, needs))
         if early:
             prepare(mode, moves, rows)
-        return reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows], shaped, verdicts, [len(history) + len(tokens) for _, history, tokens, *_ in rows])
+        return reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows], shaped, verdicts, [len(history) + len(tokens) for _, history, tokens, *_ in rows], mine if drafts else None)
 
     alone = [(0, [], [0] * min(length, budget), 1, [0, 3, *b"0.5", 1, 3, *b"0.5"])]
     pair = [(sequence, [], [0] * min(length, budget // 2, captured // 2 + 1, (cache.num_blocks - 1) // 2 * size), 1, []) for sequence in range(2)]

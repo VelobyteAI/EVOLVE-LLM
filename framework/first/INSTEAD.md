@@ -20,9 +20,9 @@ You can start from any other log as well. These two start from [selections](sele
 
 | Question | Command | Takes |
 | --- | --- | --- |
-| What else could guess the next tokens? | `SELECTION=framework/first/selections/running_ahead/log framework/tools/instead sure_match OUT` | seconds |
-| What whole engine instead? | `SELECTION=framework/first/selections/running_ahead/log framework/tools/instead running_ahead OUT` | about three minutes |
-| Several cards: what else could run on each card? | `PROBLEM=spreading SELECTION=framework/first/selections/spread_ahead/log framework/tools/instead running_ahead OUT` | about three minutes |
+| What else could guess the next tokens? | `SELECTION=framework/first/selections/running_ahead framework/tools/instead sure_match OUT` | seconds |
+| What whole engine instead? | `SELECTION=framework/first/selections/running_ahead framework/tools/instead running_ahead OUT` | about three minutes |
+| Several cards: what else could run on each card? | `SELECTION=framework/first/selections/spread_ahead framework/tools/instead running_ahead OUT` | about three minutes |
 
 The first use after a change of EVOLVE takes longer, because EVOLVE is built first.
 
@@ -47,7 +47,7 @@ If a part stands in several places, the first is taken and you are told. `least_
 Some engines decide by [a row of small steps](../../library/engine/passes), one pass after the other. `neighbours` lists every row that is one step away from the one in a log:
 
 ```bash
-framework/tools/neighbours framework/first/selections/in_steps/log OUT
+framework/tools/neighbours framework/first/selections/in_steps OUT
 ```
 
 It puts each kind of pass that the library has into each place, leaves each pass out, and lets each two that touch change places. `OUT` has to be empty. There you find one log for each row, named after what was done, such as `137-repeats_wait-left-out`. To exchange a pass for another kind, or to change the order or guesser inside it, ask `instead`.
@@ -168,7 +168,7 @@ framework/first/guard/play framework/first/conversing-log
 framework/first/guard/play OUT/min_srpt_cache_order
 ```
 
-A line that begins with `Fine.` found nothing. Lines that begin with `Stop.`, or with none of these words, tell of a reply that stood still, broke off or was not finished within the game: leave that part out. Of the lines with `Remark.`, look only at what is said of the new log and not of the present one. If prompts were read again and again, or no guess got through any more, leave the part out as well. A new guesser may stay in the last case: the text of the game may not suit it. A line with `Number.` judges nothing. It says how long short questions wait beside long replies, so compare it with the present log's. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
+A line that begins with `Fine.` found nothing. Lines that begin with `Stop.`, or with none of these words, tell of a reply that stood still, broke off or was not finished within the game: leave that part out. Of the lines with `Remark.`, look only at what is said of the new log and not of the present one. If prompts were read again and again, or no guess got through any more, leave the part out as well. A new guesser may stay in the last case: the text of the game may not suit it. A line with `Number.` judges nothing. It says how long short questions wait beside long replies, or what the engine did with a store, so compare it with the present log's. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
 
 If it finds nothing, that is a good sign and no more. The game is small.
 
