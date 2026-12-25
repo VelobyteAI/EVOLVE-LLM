@@ -1,6 +1,7 @@
 import atexit
 import os
 import sys
+from collections import deque
 from contextlib import suppress
 from itertools import accumulate, cycle
 from operator import eq
@@ -16,7 +17,7 @@ from vllm.v1.engine.core import EngineCore
 from vllm.v1.executor.abstract import Executor
 from vllm.v1.kv_cache_interface import is_full_attention_spec
 
-
+STRIKES = 3
 MENU = dict.fromkeys(("temperature", "top_p", "top_k", "min_p", "seed"), {"form": "number", "state": "same"})
 
 
@@ -97,15 +98,11 @@ def draft(runner, state, index, places, reads, ends, wants, most):
     return torch.cat([rejected[:, None], guesses[:, :most]], 1).to("cpu", non_blocking=True)
 
 
-def drafted(worker, state, output, index, places, reads, ends, wants, most):
-    names, missing = state.input_batch.req_ids, getattr(worker, "missing", set())
-    worker.missing = missing - {new.req_id for new in output.scheduled_new_reqs if not new.num_computed_tokens}
+def drafted(worker, *rest):
     try:
-        return draft(worker.model_runner, state, index, places, reads, ends, wants, most)
+        return draft(worker.model_runner, *rest)
     except Exception as error:
         tell(error)
-        print("the drafter fails, so these texts get no guesses until they are computed anew", file=sys.stderr, flush=True)
-        worker.missing |= set(names)
 
 
 def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held, masks, most=None):
@@ -182,7 +179,7 @@ def choose(worker, bits, firsts):
         last = index if len(index) == len(ends) else index[async_tensor_h2d([end - 1 for end in ends], device=index.device)]
         states.last_sampled_tokens[batch.idx_mapping, 0] = last
         copy, done = torch.where(finite, index, -1).to("cpu", non_blocking=True), torch.cuda.Event()
-        drafts = None if most is None else drafted(worker, state, output, index, places, reads, ends, wants, most)
+        drafts = None if most is None else drafted(worker, state, index, places, reads, ends, wants, most)
         done.record()
     spans = {name: slice(end - n, end) for name, n, end in zip(batch.req_ids, reads, ends)}
     worker.launched[turn] = (done, copy, spans, wants, drafts)
@@ -193,8 +190,7 @@ def look(worker, turn):
     if done.query():
         chosen = copy.tolist()
         answers = {name: None if -1 in chosen[span] else chosen[span][: wants[name]] for name, span in spans.items()}
-        guesses = dict(zip(spans, drafts.tolist())) if drafts is not None else {}
-        return answers, {name: guess for name, guess in guesses.items() if answers[name] and name not in worker.missing}
+        return answers, None if drafts is None else {name: guess for name, guess in zip(spans, drafts.tolist()) if answers[name]}
 
 
 def suits(settings, model):
@@ -258,7 +254,7 @@ def open(config, limits, budget):
     least = each if shared else count * each
     if cache.num_blocks <= least:
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {least + 1} are needed")
-    ahead = spec_limit if learned else 0
+    ahead, strikes, poor, origins = spec_limit if learned else 0, 0, set(), deque()
     card, renewed = Blocks(range(1, cache.num_blocks), size), []
     if not shared:
         card.arrange([(sequence, sequence, 0, length) for sequence in range(count)])
@@ -281,7 +277,26 @@ def open(config, limits, budget):
         schemas, SETTINGS = Schemas(settings, vocabulary, config, count), 32000
         MENU.update(FIELDS)
 
+    def judge(call, guesses, names):
+        nonlocal strikes
+        ended = None
+        while ended is not call:
+            ended, moved = origins.popleft()
+            gone = {place for place, source in moved.items() if source in poor}
+            poor.difference_update(moved)
+            poor.update(gone)
+        if guesses is None:
+            poor.update((0, int(name)) for name in names)
+            strikes += 1
+            print("the drafter failed, so these texts get no guesses until they are computed anew", file=sys.stderr, flush=True)
+            strikes == STRIKES and print(f"the drafter failed {STRIKES} times in a row and is not called any more", file=sys.stderr, flush=True)
+        elif strikes < STRIKES:
+            strikes = 0
+            return {name: guess for name, guess in guesses.items() if (0, int(name)) not in poor}
+        return {}
+
     def carry(source, target, length):
+        learned and strikes < STRIKES and origins.append((None, {target: source if length else None}))
         if target[0] and source[0]:
             host.share(source, target, length)
         elif target[0]:
@@ -367,7 +382,11 @@ def open(config, limits, budget):
         finished |= named - set(map(str, needs))
         named.update(map(str, needs))
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped, verdicts, others), ahead if learned else None))
+        drafts, mine = learned and strikes < STRIKES, object()
+        if drafts:
+            origins.append((None, {(0, target): (0, source) for source, target, _ in moves}))
+            origins.append((mine, {(0, sequence): None for sequence, history, *_ in rows if not history}))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped, verdicts, others), ahead if drafts else None))
         held and leaving.clear()
         open_end and delayed.append((shaped, verdicts, others))
         resident.update(needs)
@@ -382,6 +401,7 @@ def open(config, limits, budget):
                 told = {name: verdicts.get(name, answers[name]) for name in names}
                 told.update((name, verdict.judge(answers[name])) for name, verdict in told.items() if hasattr(verdict, "judge"))
                 lasts.update((int(name), told[name][-1] if told[name] else None) for name, answer in answers.items() if answer)
+                guesses = judge(mine, guesses, names) if drafts else {}
                 read.guesses = {row: (ends[row] - gone + 1, tokens) for row, name in enumerate(names) if name in guesses for gone, *tokens in [guesses[name]]}
                 return [told[name] for name in names]
 

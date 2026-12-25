@@ -67,11 +67,11 @@ def draft(*_):
     raise ValueError("the text is MINE")
 rest["draft"] = draft
 worker = Made(model_runner=None)
-assert rest["drafted"](worker, Made(input_batch=Made(req_ids=["1"])), Made(scheduled_new_reqs=[]), *[None] * 6) is None and worker.missing == {{"1"}}
+assert rest["drafted"](worker, *[None] * 7) is None
 """
 for shown in ("0", "1"):
     done = subprocess.run([sys.executable, "-c", DRAFTER], capture_output=True, text=True, env={**os.environ, "CALLABLE_MESSAGES": shown})
-    assert done.returncode == 0 and "the drafter fails" in done.stderr and "in draft" in done.stderr and ("MINE" in done.stderr) == (shown == "1"), done.stderr
+    assert done.returncode == 0 and "in draft" in done.stderr and ("MINE" in done.stderr) == (shown == "1"), done.stderr
 ENDS = """
 import atexit, json, os, signal, sys, threading
 
