@@ -18,6 +18,7 @@ from native.List use drop, length, length-append, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc
 from std.Logic use inl, inr
+from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
 
 pub parted : (n : ℕ) (qs : List Question) → take n qs ++ drop n qs ≡ qs
@@ -94,48 +95,53 @@ pub left_off : (a : List Question) (b : List Track) (n : ℕ) (q : Question) (qs
     (b ++ kept [ q ]) ++ kept (drop (n - length a) qs) ≡ b ++ kept (drop (n - length a) (q ∷ qs))
 left_off a b n q qs full = let none_left : n - length a ≡ 0 = omega only full in rw none_left (append_assoc b (kept [ q ]) (kept qs))
 
-abbrev pub mind_after : (part : Score Claim) → List Question → part.State
-mind_after part [] = part.first
-mind_after part (q ∷ qs) = (part.step part.first (claims (q ∷ qs))).0
+abbrev pub mind_after : (part : Score Claim) → Option (List Claim) → part.State
+mind_after part none = part.first
+mind_after part (some seen) = (part.step part.first seen).0
 
-abbrev pub remembered : Score Claim → List Question → Score Claim
-remembered part qs = score_at part (mind_after part qs)
+abbrev pub remembered : Score Claim → Option (List Claim) → Score Claim
+remembered part asked = score_at part (mind_after part asked)
 
-abbrev pub if_still : List Track → List Question → List Question
-if_still [] qs = qs
-if_still (_ ∷ _) _ = []
+abbrev pub asked_start : List Bytes → List Question → Option (List Claim)
+asked_start slots [] = none
+asked_start slots (q ∷ qs) = some (claims slots (q ∷ qs))
 
-abbrev pub asked_letter : Limits → Bytes → Hands → List Question
-asked_letter limits [] h = []
-asked_letter limits (_ ∷ []) h = []
-asked_letter limits (i ∷ (n ∷ raw)) h = cond (not h.gone && sensible limits raw n) (if_still h.flight (queued h (asked_as i n raw)).waiting) []
+abbrev pub if_still : List Track → Option (List Claim) → Option (List Claim)
+if_still [] asked = asked
+if_still (_ ∷ _) _ = none
 
-abbrev pub asked_landing : List Track → List Verdict → Hands → List Question
-asked_landing [] vs h = []
-asked_landing (x ∷ xs) vs h = (fallen (x ∷ xs) vs h).waiting
+abbrev pub asked_letter : Limits → Bytes → Hands → Option (List Claim)
+asked_letter limits [] h = none
+asked_letter limits (_ ∷ []) h = none
+asked_letter limits (i ∷ (n ∷ raw)) h =
+    let grown = queued h (asked_as i n raw) in cond (not h.gone && sensible limits raw n) (if_still h.flight (asked_start grown.slots grown.waiting)) none
+
+abbrev pub asked_landing : List Track → List Verdict → Hands → Option (List Claim)
+asked_landing [] vs h = none
+asked_landing (x ∷ xs) vs h = let z = fallen (x ∷ xs) vs h in asked_start z.slots z.waiting
 
 abbrev pub verdicts : Limits → Bytes → Hands → List Verdict
 verdicts limits w h = trims (air_of h.flight) (voices limits w (air_of h.flight))
 
-abbrev pub asked_by : Limits → Hands → Event Port → List Question
+abbrev pub asked_by : Limits → Hands → Event Port → Option (List Claim)
 asked_by limits h (heard (inr _) w) = asked_letter limits (unpack w) h
 asked_by limits h (heard (inl zero) w) = asked_landing h.flight (verdicts limits w h) h
-asked_by limits h _ = []
+asked_by limits h _ = none
 
 mod _ (limits : Limits) (room : Room) (part : Score Claim) where
   abbrev Both : Type 0
   Both = Held (Minded part) × Acts
 
-  abbrev pub with_mind : List Question → Held (List ℕ) × Acts → Both
-  with_mind qs z = (((z.0.0, mind_after part qs), z.0.1), z.1)
+  abbrev pub with_mind : Option (List Claim) → Held (List ℕ) × Acts → Both
+  with_mind asked z = (((z.0.0, mind_after part asked), z.0.1), z.1)
 
   started_so : (qs : List Question) (held : List ℕ) (h : Hands) →
-      started limits (Minded part) (begins_by part room) qs ((held, part.first), h) ≡ with_mind qs (started limits (List ℕ) (begins_at part room) qs (held, h))
+      started limits (Minded part) (begins_by part room) qs ((held, part.first), h) ≡ with_mind (asked_start h.slots qs) (started limits (List ℕ) (begins_at part room) qs (held, h))
   started_so [] held h = refl
   started_so (q ∷ qs) held h = refl
 
   unless_so : (fl : List Track) (held : List ℕ) (h : Hands) →
-      unless_flying limits (Minded part) (begins_by part room) fl ((held, part.first), h) ≡ with_mind (if_still fl h.waiting) (unless_flying limits (List ℕ) (begins_at part room) fl (held, h))
+      unless_flying limits (Minded part) (begins_by part room) fl ((held, part.first), h) ≡ with_mind (if_still fl (asked_start h.slots h.waiting)) (unless_flying limits (List ℕ) (begins_at part room) fl (held, h))
   unless_so [] held h = started_so h.waiting held h
   unless_so (_ ∷ _) held h = refl
 
@@ -148,7 +154,7 @@ mod _ (limits : Limits) (room : Room) (part : Score Claim) where
       grown : Hands
       grown = queued h (asked_as i n raw)
       go : (b : Bool) → ◌≡◌ {A = Both} (cond b (unless_flying limits (Minded part) (begins_by part room) h.flight ((held, part.first), grown)) (((held, part.first), h), []))
-          (with_mind (cond b (if_still h.flight grown.waiting) []) (cond b (unless_flying limits (List ℕ) (begins_at part room) h.flight (held, grown)) ((held, h), [])))
+          (with_mind (cond b (if_still h.flight (asked_start grown.slots grown.waiting)) none) (cond b (unless_flying limits (List ℕ) (begins_at part room) h.flight (held, grown)) ((held, h), [])))
       go true = unless_so h.flight held grown
       go false = refl
 
