@@ -109,6 +109,11 @@ def derive(own, marks, stops, encode, render):
     return form
 
 
+def says(family):
+    template = dict(family["template"], first=[], roles={role: dict(part, next=[]) for role, part in family["template"]["roles"].items()})
+    return family["vocab_size"], family["inputs"], template
+
+
 def main(assets, name, thinks=None):
     assets, root = Path(assets).absolute(), Path(__file__).resolve().parent
     own, tokenizer = AutoTokenizer.from_pretrained(assets), Tokenizer.from_file(str(assets / "tokenizer.json"))
@@ -132,21 +137,32 @@ def main(assets, name, thinks=None):
         raise ValueError("generation_config.json doesn't stop the model at the end of its turn")
     refused = [f"{role} first" for role in ROLES if role not in form["first"]]
     refused += [f"{then} after {role}" for role, part in form["roles"].items() for then in ROLES if then not in part["next"]]
-    files = [file for file in ("config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "chat_template.jinja") if (assets / file).exists()]
-    profile = dict(model=assets.parts[-3].removeprefix("models--").replace("--", "/", 1), revision=assets.name, table_sha256="",
+    files = [file for file in ("generation_config.json", "tokenizer.json", "tokenizer_config.json", "chat_template.jinja") if (assets / file).exists()]
+    config = json.loads((assets / "config.json").read_bytes())
+    profile = dict(vocab_size=config.get("text_config", config)["vocab_size"], table_sha256="",
                    derived=dict(compared=COUNT, refused=refused, note=NOTE),
                    inputs={file: hashlib.sha256((assets / file).read_bytes()).hexdigest() for file in files}, template=form)
-    target = root / "models" / f"{name}.json"
+    target, families = root / "models" / f"{name}.json", root / "models/families"
+    kin = next((path for path in sorted(families.glob("*.json")) if says(json.loads(path.read_bytes())) == says(profile)), None)
+    family = kin or families / f"{name}.json"
+    size = dict(family=family.stem, model=assets.parts[-3].removeprefix("models--").replace("--", "/", 1), revision=assets.name,
+                config_sha256=hashlib.sha256((assets / "config.json").read_bytes()).hexdigest())
     with target.open("x") as out:
-        json.dump(profile, out)
+        out.write(json.dumps(size, indent=2) + "\n")
+    if not kin:
+        family.write_text(json.dumps(profile))
     table = subprocess.run([os.environ.get("ASSET_PYTHON", "python3.14"), "-I", "-S", root / "framework/tools/profile.py", "/dev/stdin"],
                            input=json.dumps(dict(model=name, assets=str(assets))), capture_output=True, text=True)
-    if table.returncode:
+    found = json.loads(table.stdout) if table.returncode == 0 else {}
+    if table.returncode or kin and found["table_sha256"] != json.loads(kin.read_bytes())["table_sha256"]:
         target.unlink()
-        raise ValueError(table.stderr.strip().splitlines()[-1])
-    profile["table_sha256"] = table.stdout.strip()
-    target.write_text(json.dumps(profile, indent=2, ensure_ascii=False) + "\n")
-    print(f"{target}: {COUNT} random conversations gave the same tokens as the model's own template. That is no proof. Refused: {', '.join(refused) or 'none'}")
+        if not kin:
+            family.unlink()
+        raise ValueError(table.stderr.strip().splitlines()[-1] if table.returncode else f"the token table is not the one of {kin}")
+    if not kin:
+        profile |= found
+        family.write_text(json.dumps(profile, indent=2, ensure_ascii=False) + "\n")
+    print(f"{target}, {'of the known' if kin else 'the first of a new'} family {family.stem}: {COUNT} random conversations gave the same tokens as the model's own template. That is no proof. Refused: {', '.join(refused) or 'none'}")
 
 
 if __name__ == "__main__":
