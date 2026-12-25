@@ -23,15 +23,12 @@ play_orders() {
     sed -nE 's/.*Number\. classes //p' /tmp/l/out | awk '{ k = $1 " " $2; n[k]++; for (i = 3; i <= 10; i++) t[k, i] += $i } END { for (k in n) { printf "%s", k; for (i = 3; i <= 10; i++) printf " %.1f", t[k, i] / n[k]; print "" } }' | sort
   done
 }
-a="shortest_prefill.shortest_prefill first_come.first_come"
-play_orders "(now_and_then.now_and_then 2 $a)" "(now_and_then.now_and_then 4 $a)" "(now_and_then.now_and_then 8 $a)"
-echo "$((SECONDS-s)) s"
-export EVOLVE_HOME=/tmp/home2
-cp trial/counted/Seating.antt library/engine/ranked/specs/; cp trial/counted/lib.rt library/engine/ranked/src/
-framework/first/build admit ranked ranking > /tmp/l/ranked 2>&1; tail -1 /tmp/l/ranked
-admit
-echo "#### every ask counted"
-play_orders response_ratio.response_ratio "(stall_guard_order.stall_guard_order 16 128)" "(begun_first.begun_first take_turns.take_turns)"
+log() {
+  sed "s/shortest_prefill\.shortest_prefill/$1/" framework/first/selections/never_ahead/log > $2
+  case "$1" in *"order 256 "*) sed -i "s/^(log\$/(log\n  (state (min_deadline_order.SlackWarn 256))/" $2 ;; esac
+  grep -cF "$1" $2
+}
+play_orders shortest_prefill.shortest_prefill "(min_deadline_order.min_deadline_order 256 0 0)" "(now_and_then.now_and_then 8 shortest_prefill.shortest_prefill first_come.first_come)" first_come.first_come
 echo "$((SECONDS-s)) s"
 echo "#### stop"
 exit 0
