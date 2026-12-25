@@ -14,7 +14,7 @@ The front is the one of `answering`, whatever that is today. This folder names o
 * [what it costs](../coming_back/README.md#what-it-costs), and how to reckon the memory
 * which texts are saved and which go first
 
-**A long text can come back in many calls.** If no older reply is running, this back reads a prompt in pieces of 256 tokens, and it asks the store for each piece. Every such call copies the text again from its start. So with few people at once a long text may even come back later than it could be read anew. Beside older replies the pieces are larger. No gain has been shown yet.
+**A long text can come back in many calls.** If no older reply is running, this back reads a prompt in pieces of 256 tokens, and it asks the store for each piece. Every such call copies the text again from its start. So with few people at once a long text may even come back later than it could be read anew. That is reckoned and not measured. Beside older replies the pieces are larger. No gain has been shown yet.
 
 **Leave `"draw": 0` in the callable's `config`,** as the configurations for vLLM have it. The keeper doesn't know tokens that the callable draws by itself, and may then take a text for too short to save.
 
