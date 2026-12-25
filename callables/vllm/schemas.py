@@ -1,0 +1,110 @@
+import json
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from os.path import commonprefix
+
+import numpy as np
+import torch
+import xgrammar
+from pydantic import TypeAdapter
+from vllm.entrypoints.generate.base.protocol import AnyResponseFormat, structured_outputs_from_response_format
+from vllm.sampling_params import SamplingParams
+from vllm.tokenizers import cached_tokenizer_from_config
+from vllm.v1.structured_output.backend_xgrammar import XgrammarBackend, validate_xgrammar_grammar
+from vllm.v1.structured_output.request import get_structured_output_key
+
+MENU = {"response_format": {"form": "anything", "state": "same"}, "reply_begins": {"form": [], "state": "same"}}
+MOST = 256
+UNUSABLE = object()
+
+
+class Reply:
+    def __init__(self, value, matcher):
+        self.value, self.matcher, self.tokens = value, matcher, []
+
+    def follow(self, tokens):
+        same = len(commonprefix([self.tokens, tokens]))
+        if same < len(self.tokens):
+            self.matcher.rollback(len(self.tokens) - same)
+            del self.tokens[same:]
+        for token in tokens[same:]:
+            if self.matcher.is_terminated() or not self.matcher.accept_token(token):
+                return False
+            self.tokens.append(token)
+        return not self.matcher.is_terminated()
+
+
+class Schemas:
+    def __init__(self, settings, vocabulary, config):
+        model = settings.model_config
+        tokenizer = cached_tokenizer_from_config(model)
+        ends = model.try_get_generation_config().get("eos_token_id", tokenizer.eos_token_id)
+        self.ends = [ends] if isinstance(ends, int) else list(ends)
+        self.after, self.patience = config.get("thinking_ends"), config.get("schema_seconds", 60)
+        if self.after is None and self.thinks(tokenizer):
+            raise ValueError("this model's template leaves its thinking open: name the token that ends it as thinking_ends, or leave out schemas")
+        self.backend = XgrammarBackend(settings, tokenizer=tokenizer, vocab_size=vocabulary)
+        self.pool, self.known, self.replies = ThreadPoolExecutor(config.get("schema_threads", 4)), {}, {}
+        self.width = -(-vocabulary // 32)
+
+    @staticmethod
+    def thinks(tokenizer):
+        told = tokenizer.apply_chat_template([{"role": "user", "content": "."}], tokenize=False, add_generation_prompt=True)
+        return "<think>" in told and "</think>" not in told.rpartition("<think>")[2]
+
+    def compile(self, value):
+        wanted = structured_outputs_from_response_format(None, TypeAdapter(AnyResponseFormat).validate_python(json.loads(value)))
+        if wanted is None:
+            return None
+        params = SamplingParams(structured_outputs=wanted)
+        validate_xgrammar_grammar(params)
+        return self.backend.compile_grammar(*get_structured_output_key(params.structured_outputs), stop_token_ids=set(self.ends)).ctx
+
+    def find(self, value):
+        if value not in self.known:
+            while len(self.known) >= MOST:
+                del self.known[next(iter(self.known))]
+            self.known[value] = self.pool.submit(self.compile, value), time.monotonic()
+        compiled, since = self.known[value] = self.known.pop(value)
+        if compiled.done():
+            return compiled.result()
+        if time.monotonic() - since > self.patience:
+            raise TimeoutError("a schema takes too long to compile")
+        return False
+
+    def reply(self, sequence, value, grammar):
+        held = self.replies.get(sequence)
+        if held is None or held.value != value:
+            held = self.replies[sequence] = Reply(value, xgrammar.GrammarMatcher(grammar, override_stop_tokens=self.ends))
+        return held
+
+    def begin(self, given):
+        value, begins = given.get("response_format"), given.get("reply_begins")
+        if value is None:
+            return None
+        try:
+            grammar = self.find(value)
+            if grammar and begins is None:
+                raise ValueError("a schema without reply_begins")
+            return grammar and (value, grammar, json.loads(begins)["from"])
+        except Exception:
+            traceback.print_exc()
+            return UNUSABLE
+
+    def mask(self, rows):
+        firsts, count = {}, sum(want for *_, want in rows)
+        bits = torch.from_numpy(np.full((max(1, count), self.width), -1, np.int32))
+        place = 0
+        for sequence, (value, grammar, begins), start, tokens, want in rows:
+            reply = self.reply(sequence, value, grammar)
+            skip = max(0, begins - start)
+            if self.after is not None:
+                end = tokens.index(self.after, skip) if self.after in tokens[skip:] else len(tokens)
+                skip = end + 1
+            firsts[sequence] = place
+            for last in range(len(tokens) - want + 1, len(tokens) + 1):
+                if last >= skip and reply.follow(tokens[skip:last]):
+                    reply.matcher.fill_next_token_bitmask(bits, place)
+                place += 1
+        return bits, firsts

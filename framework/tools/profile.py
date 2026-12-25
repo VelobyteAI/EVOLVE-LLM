@@ -202,7 +202,10 @@ def build(run, profile, files):
     if offsets[:6] != [36, 1060, 2229284, 2375368, 2587080, 2780872]:
         raise ValueError("unexpected Unicode layout")
     sizes = [len(tokens) if profile.get("literal_markers") else ordinary, len(tokens), vocab, offsets[5] + len(merges), *offsets[6:9], nfc]
-    facts = stated(profile, sizes, [tokens.index(t) if t in tokens else vocab for t in (b"<think>", b"</think>")], skip, eos)
+    channels = [tokens.index(t) if t in tokens else vocab for t in (b"<think>", b"</think>")]
+    if concealed(template, channels) and any(begin <= t < end for t in channels for begin, end in skip):
+        raise ValueError("the template opens the model's thoughts, and its tokenizer marks <think> or </think> as special: those are left out of the text, so nobody could be shown where the thoughts end")
+    facts = stated(profile, sizes, channels, skip, eos)
     return facts, words(offsets) + b"".join(pieces), forms(profile, files, tokens[sizes[0]:])
 
 
@@ -240,6 +243,7 @@ def main(path, out=None):
                                                  "trusted" if part.get("trusted", True) else "untrusted")]
     outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(), "model.bin": facts,
                "forms.json": json.dumps(written).encode()}
+    outputs["whole.json"] = json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in outputs.items() if name != "callable.conf"}).encode()
     for name, data in outputs.items():
         with (out / name).open("xb") as f:
             f.write(data)
