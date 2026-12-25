@@ -1,0 +1,96 @@
+from Rattle.books.specs use One_text, plain_books, plain_books_fair, plain_books_true, size_of
+from Rattle.books.specs.Plain use holding, pick, plain_fits, put, sum, zeros
+from Rattle.books.specs.Plain use reads as reads_query, spare as spare_query, unread as unread_query
+from Rattle.calls.specs.Wire use Query
+from Rattle.kept_books.specs.Keeping use Keeps, Kept, wishes
+from Rattle.kept_books.types use Wish
+from Rattle.law.specs.Work use ordered
+from Rattle.pooled.specs.Forgetting use All_sized
+from Rattle.pooled.specs.Hands use dropped
+from Rattle.shared_memory.types use Memory
+from Rattle.site.specs.Tickets use Among
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.Bool use eqb, leb
+from native.List use length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+abbrev pub Handy : Memory → Type 0
+Handy memory = memory.whole < 17179869184
+
+abbrev pub all_put : List ℕ → List Wish → List ℕ
+all_put held [] = held
+all_put held (w ∷ ws) = all_put (set held w.slot w.size) ws
+
+abbrev pub reads : ℕ → List Wish → Bool
+reads j [] = false
+reads j (w ∷ ws) = (not (eqb w.keep 0) && eqb w.source j) || reads j ws
+
+abbrev pub unread : List ℕ → List Wish → Bool
+unread [] ws = true
+unread (j ∷ js) ws = not (reads j ws) && unread js ws
+
+abbrev pub spare : List ℕ → List Wish → List ℕ
+spare [] ws = []
+spare (j ∷ js) ws = cond (reads j ws) (spare js ws) (j ∷ spare js ws)
+
+abbrev pub fits : ℕ → ℕ → List ℕ → List ℕ → List Wish → Bool
+fits step whole held gone ws = unread gone ws && leb (sum step (all_put (dropped held gone) ws)) whole
+
+abbrev pub summed_from : ℕ → Memory → List ℕ → Kept
+summed_from names memory held = record {
+    State = List ℕ;
+    first = held;
+    tracks = λ held d. (length held ≡ names) × All_sized d held;
+    holds = holding 0;
+    fits = fits memory.step memory.whole;
+    gives = λ held may ws. pick (λ gone. fits memory.step memory.whole held gone ws) [] (spare may ws);
+    sends = λ held gone ws. all_put (dropped held gone) ws }
+
+abbrev pub summed : ℕ → Memory → Kept
+summed names memory = summed_from names memory (zeros names)
+
+pub put_same : (es : List Query) (held : List ℕ) → all_put held (wishes es) ≡ put held es
+put_same [] held = refl
+put_same (e ∷ es) held = put_same es (set held e.entry.slot (size_of e))
+
+reads_same : (j : ℕ) (es : List Query) → reads j (wishes es) ≡ reads_query j es
+reads_same j [] = refl
+reads_same j (e ∷ es) = ap ((not (eqb e.entry.keep 0) && eqb e.entry.source j) ||◌) (reads_same j es)
+
+unread_same : (gone : List ℕ) (es : List Query) → unread gone (wishes es) ≡ unread_query gone es
+unread_same [] es = refl
+unread_same (j ∷ js) es = ap (λ b. not b && unread js (wishes es)) (reads_same j es) ∙ ap (not (reads_query j es) &&◌) (unread_same js es)
+
+spare_same : (may : List ℕ) (es : List Query) → spare may (wishes es) ≡ spare_query may es
+spare_same [] es = refl
+spare_same (j ∷ js) es = ap (λ b. cond b (spare js (wishes es)) (j ∷ spare js (wishes es))) (reads_same j es) ∙ ap (λ l. cond (reads_query j es) l (j ∷ l)) (spare_same js es)
+
+pub fits_same : (memory : Memory) (held gone : List ℕ) (es : List Query) → fits memory.step memory.whole held gone (wishes es) ≡ plain_fits memory held gone es
+fits_same memory held gone es =
+    ap (λ b. b && leb (sum memory.step (all_put (dropped held gone) (wishes es))) memory.whole) (unread_same gone es) ∙
+    ap (λ l. unread_query gone es && leb (sum memory.step l) memory.whole) (put_same es (dropped held gone))
+
+pick_same : (f g : List ℕ → Bool) → ((gone : List ℕ) → f gone ≡ g gone) → (gone js : List ℕ) → pick f gone js ≡ pick g gone js
+pick_same f g same gone [] = refl
+pick_same f g same gone (j ∷ js) = ap (λ b. cond b gone (pick f (j ∷ gone) js)) (same gone) ∙ ap (cond (g gone) gone) (pick_same f g same (j ∷ gone) js)
+
+pub gives_same : (names : ℕ) (memory : Memory) (held may : List ℕ) (es : List Query) → (summed names memory).gives held may (wishes es) ≡ (plain_books names memory).gives held may es
+gives_same names memory held may es =
+    pick_same (λ gone. fits memory.step memory.whole held gone (wishes es)) (λ gone. plain_fits memory held gone es) (λ gone. fits_same memory held gone es) [] (spare may (wishes es)) ∙
+    ap (pick (λ gone. plain_fits memory held gone es) []) (spare_same may es)
+
+pub summed_keeps : (names full : ℕ) (memory : Memory) → One_text full memory → Keeps names full memory (summed names memory)
+summed_keeps names full memory one =
+    let p = plain_books_fair names full memory one in
+    (record {
+      only_these = λ held may es j at. p.only_these held may es j (subst (Among j) (gives_same names memory held may es) at);
+      tries_all = λ held may gone es into ok.
+        fits_same memory held ((summed names memory).gives held may (wishes es)) es ∙ ap (λ g. plain_fits memory held g es) (gives_same names memory held may es) ∙
+        p.tries_all held may gone es into (sym (fits_same memory held gone es) ∙ ok);
+      alone = λ held gone e last stays others. fits_same memory held gone (e ∷ []) ∙ p.alone held gone e last stays others },
+     λ offer same. let q = plain_books_true names full memory offer same in record {
+      begins = q.begins; lands = q.lands; there = q.there;
+      keeps = λ held d gone es os now m ok. let r = q.keeps held d gone es os now m (sym (fits_same memory held gone es) ∙ ok) in
+        (r.0, subst (λ l. (plain_books names memory).tracks l (ordered d os)) (sym (put_same es (dropped held gone))) r.1) })
