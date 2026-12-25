@@ -13,7 +13,7 @@ import time
 from array import array
 from contextlib import contextmanager, suppress
 
-from errors import tell
+from errors import SHOWN, tell
 
 FAILED = 0xFFFFFFFF
 AGAIN = 0xFFFFFFFE
@@ -501,16 +501,6 @@ def host(model, path, follows):
                             sys.exit(1)
 
 
-def main(path, place=None, follows=None):
-    ctypes.CDLL(None).prctl(TIMER_SLACK, 1)
-    if follows not in (None, "stdin"):
-        raise SystemExit("usage: serve.py FILE [SOCKET [stdin]]")
-    if place:
-        host(Model(path, os.getpid()), place, follows)
-    else:
-        child(Model(path, os.getppid()))
-
-
 def end(code):
     atexit._run_exitfuncs()
     for stream in (sys.stdout, sys.stderr):
@@ -520,13 +510,29 @@ def end(code):
     os._exit(code)
 
 
-if __name__ == "__main__":
+def main(path, place=None, follows=None):
+    model = Model(path, os.getpid() if place else os.getppid())
+
+    def say(error):
+        error and tell(error, plain=not model.asked)
+
+    sys.unraisablehook = lambda left: say(left.exc_value)
+    threading.excepthook = lambda left: isinstance(left.exc_value, SystemExit) or say(left.exc_value)
     try:
-        main(*sys.argv[1:])
+        ctypes.CDLL(None).prctl(TIMER_SLACK, 1)
+        if follows not in (None, "stdin"):
+            raise SystemExit("usage: serve.py FILE [SOCKET [stdin]]")
+        host(model, place, follows) if place else child(model)
     except SystemExit as left:
-        isinstance(left.code, str) and print(left.code, file=sys.stderr)
-        end(left.code if isinstance(left.code, int) else int(left.code is not None))
+        if left.code is None or isinstance(left.code, int):
+            end(left.code or 0)
+        print("the callable ends the process" if model.asked and not SHOWN else left.code, file=sys.stderr)
+        end(1)
     except BaseException as error:
-        tell(error, plain=True)
+        say(error)
         end(1)
     end(0)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
