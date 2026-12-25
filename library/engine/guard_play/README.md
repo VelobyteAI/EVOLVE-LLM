@@ -80,7 +80,7 @@ Six groups of eight questions, one group after the other. The eight arrive in th
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. Three clients send the same long prompt almost at once, and the memory holds two whole replies. A second load beside it has three different prompts of one length.
 
-* **The fault:** [`room_kept`](../room_kept) took a question for begun if its text was stored already, and let it in without checking for room. The third client's reply began and then stood still until the first one was done. [`whole_replies`](../whole_replies) lets it wait before it begins.
+* **The fault:** [`room_kept`](../room_kept) took a question for begun if its text was stored already, and let it in without checking for room. The third client's reply began and then stood still until the first one was done. [`whole_replies`](../whole_replies) lets it wait before it begins. No percentage helps: `room_kept` was stopped here in every draw with 25, 50, 75, 90 and 100.
 * **The bound:** 20 calls in a row, as in the first load.
 * **What the second load is for:** if the first one is flagged and it isn't, the fault lies in the prompts being the same.
 
@@ -117,6 +117,25 @@ One question every four rounds. Every third may write 200 to 300 tokens, the oth
 * **Don't go by the first number of the output here.** An order that puts long replies first keeps the sequences busy to the end and takes fewer rounds, so rounds make `longest_output` look best. This load isn't part of that number.
 * **It says nothing about standing replies.** The loads above do that. If the game was over before all replies were, the line says so, and the number is too small.
 
+### Chats that come back
+
+24 chats on 16 sequences, three turns each. Every turn goes on from the reply before it. This is the only load whose callable offers a store: 64 places for whole texts. So it is the only one that shows what a [keeper](../storing) does.
+
+The made-up callable follows the notes as [the page on callables](../../../framework/vendor/CALLABLE.md#settings-stores-and-reports) says: it saves first, then looks for the longest text that agrees, and keeps an entry's text when the entry is done. It never gives back a wrong text by itself. A call with notes overlaps no other, and copying 2048 tokens takes a round.
+
+Two things are remarks. Neither makes a reply wrong, since the callable computes whatever it doesn't find:
+
+* **The engine looks for a text where none was ever saved.** Its picture of the store is wrong.
+* **A call saves a text to a place in which it looks for another.** All saves come before the entries, so the other text is gone by then.
+
+[`guard_faulty`](../guard_faulty) has a keeper with each of the two faults, and the guard plays both.
+
+The rest are numbers and no judgement. Compare them with the same engine before a change:
+
+* **How many texts were saved.** An engine without a keeper saved nothing.
+* **How many tokens were computed though the store had them.**
+* **The longest pause within a reply, in rounds.** The other loads count calls, so a call that takes long because it saves much doesn't show there. No bound is set.
+
 ### Two more loads, only side by side
 
 `beside` plays two loads more. No fault is known that a bound in them would show, so `played` doesn't speak of them.
@@ -126,7 +145,7 @@ One question every four rounds. Every third may write 200 to 300 tokens, the oth
 
 ## The output
 
-The first line is one number, lower is better. It adds up the rounds of all loads but the one with short replies beside long ones, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then come the lines about the loads.
+The first line is one number, lower is better. It adds up the rounds of all loads but two, the one with short replies beside long ones and the one with chats that come back, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then come the lines about the loads.
 
 **The first word of a line says how to take it**, for a person as well as for a program:
 
@@ -138,12 +157,13 @@ The first line is one number, lower is better. It adds up the rounds of all load
   * how many tokens were read again in the load with long prompts beside short ones
   * with shared memory also how many entries went with a message there on average. If that's far lower than with another engine, memory lies idle while questions wait.
   * the two numbers of the loads for shared memory above
+  * what the engine did with the store, in the load of chats that come back
 
 The last line begins with `Over.` and says how many loads were played. If it is missing, or fewer loads were spoken of, the answer is worth nothing. A line that begins with anything else counts as a stop. [`judged`](../../../framework/first/guard/judged) reads the lines that way, so ask it and don't look for sentences.
 
 The number only serves to compare two backs on the same input. It says nothing about seconds.
 
-A program of your own can play a back, too: `played_by` takes seven of them, made anew, and gives the same answer. [`framework/first/guard/open`](../../../framework/first/guard/open) uses it for a back whose numbers are handed over at the start.
+A program of your own can play a back, too: `played_by` takes eight of them, made anew, the last one for a callable with a store, and gives the same answer. [`framework/first/guard/open`](../../../framework/first/guard/open) uses it for a back whose numbers are handed over at the start.
 
 ## Two backs side by side
 
@@ -170,7 +190,7 @@ The last line sorts those entries:
 | only in the first, only in the second | Somebody else goes, or the same question begins at another token. Look at the parts that order the questions and hold them back. This is the kind that makes a reply wait. |
 | nothing in any of them | The entries are the same, in another order. |
 
-At the end it plays the load with [short replies beside long ones](#short-replies-beside-long-ones) once more with each back alone, and gives both numbers.
+At the end it plays the load with [short replies beside long ones](#short-replies-beside-long-ones) once more with each back alone, and gives both numbers. It does the same with [chats that come back](#chats-that-come-back).
 
 **What it can't tell you is why.** It sees calls and not what a back knew when it chose. After the first difference the two are in different states, so it stops comparing. A back that differs isn't wrong for that. Play it alone as well, to see whether a reply stands still.
 
@@ -183,6 +203,7 @@ At the end it plays the load with [short replies beside long ones](#short-replie
 
 * **Speed.** The rounds follow a simple rule and not a card. A call for many questions takes as long as one for few that reads the same number of tokens.
 * **The front, the connector and threads.** Only the back is played.
+* **More than one store,** and a store together with failures or with sequences that share memory.
 * **More than one callable,** and settings such as a temperature.
 * **A callable that puts a whole call off,** and one that dies.
 * **Faults that these loads don't provoke.** That nothing is flagged means only that.

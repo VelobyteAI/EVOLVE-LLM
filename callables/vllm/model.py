@@ -1,5 +1,7 @@
 import atexit
+import os
 import sys
+import traceback
 from contextlib import suppress
 from itertools import accumulate, cycle
 from operator import eq
@@ -67,7 +69,46 @@ def transfer(worker, back, sources, targets):
         torch.cuda.current_stream().wait_stream(stream)
 
 
-def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held, masks):
+def drafting(worker):
+    from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
+
+    return isinstance(worker.model_runner.speculator, DraftModelSpeculator)
+
+
+def draft(runner, state, index, places, reads, ends, wants, most):
+    import torch
+    from vllm.v1.worker.gpu.spec_decode.utils import get_drafter_hidden_states
+
+    batch, states, device = state.input_batch, runner.req_states, index.device
+    sizes, asked = (async_tensor_h2d(values, device=device) for values in (reads, [min(1, wants[name]) for name in batch.req_ids]))
+    starts, width = async_tensor_h2d(ends, device=device) - sizes, max(reads)
+    steps = torch.arange(width, device=device)
+    spots = (starts[:, None] + steps).clamp(max=len(index) - 1)
+    fed, chosen = batch.input_ids[places][spots], index[spots]
+    right = ((fed[:, 1:] == chosen[:, :-1]) & (steps[1:] < sizes[:, None])).long().cumprod(1).sum(1)
+    sampled, rejected = ((right + 1) * asked).int(), ((sizes - 1 - right) * asked).int()
+    last = states.last_sampled_tokens.clone()
+    last[batch.idx_mapping, 0] = index[starts + right]
+    runner.speculator.prepare_propose(batch, sampled, rejected, runner.sampler)
+    values = runner.sampler.sampling_states
+    guesses = runner.speculator.propose(batch, state.attn_metadata, state.slot_mappings_by_layer, get_drafter_hidden_states(runner.model, state.hidden_states),
+                                        state.aux_hidden_states, sampled, rejected, last, states.next_prefill_tokens, values.temperature.gpu, values.seeds.gpu,
+                                        num_speculative_tokens=most, dp_sync_state=state.dp_sync_state)
+    return torch.cat([rejected[:, None], guesses[:, :most]], 1).to("cpu", non_blocking=True)
+
+
+def drafted(worker, state, output, index, places, reads, ends, wants, most):
+    names, missing = state.input_batch.req_ids, getattr(worker, "missing", set())
+    worker.missing = missing - {new.req_id for new in output.scheduled_new_reqs if not new.num_computed_tokens}
+    try:
+        return draft(worker.model_runner, state, index, places, reads, ends, wants, most)
+    except Exception:
+        traceback.print_exc()
+        print("the drafter fails, so these texts get no guesses until they are computed anew", file=sys.stderr, flush=True)
+        worker.missing |= set(names)
+
+
+def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held, masks, most=None):
     import torch
 
     worker.launched = {other: call for other, call in getattr(worker, "launched", {}).items() if other != turn}
@@ -98,7 +139,7 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, hel
             runner.sampler.apply_staged_writes()
         runner.execute_model(output, is_profile=plain)
         state, runner.execute_model_state = runner.execute_model_state, None
-    worker.passed = state, output, wants, vocabulary, turn
+    worker.passed = state, output, wants, vocabulary, turn, most
     if masks is not None:
         choose(worker, *masks)
 
@@ -108,7 +149,7 @@ def choose(worker, bits, firsts):
     import torch
     import xgrammar
 
-    runner, (state, output, wants, vocabulary, turn) = worker.model_runner, worker.passed
+    runner, (state, output, wants, vocabulary, turn, most) = worker.model_runner, worker.passed
     worker.passed, states = None, runner.req_states
     with torch.inference_mode():
         batch = state.input_batch
@@ -141,16 +182,53 @@ def choose(worker, bits, firsts):
         last = index if len(index) == len(ends) else index[async_tensor_h2d([end - 1 for end in ends], device=index.device)]
         states.last_sampled_tokens[batch.idx_mapping, 0] = last
         copy, done = torch.where(finite, index, -1).to("cpu", non_blocking=True), torch.cuda.Event()
+        drafts = None if most is None else drafted(worker, state, output, index, places, reads, ends, wants, most)
         done.record()
     spans = {name: slice(end - n, end) for name, n, end in zip(batch.req_ids, reads, ends)}
-    worker.launched[turn] = (done, copy, spans, wants)
+    worker.launched[turn] = (done, copy, spans, wants, drafts)
 
 
 def look(worker, turn):
-    done, copy, spans, wants = worker.launched[turn]
+    done, copy, spans, wants, drafts = worker.launched[turn]
     if done.query():
         chosen = copy.tolist()
-        return {name: None if -1 in chosen[span] else chosen[span][: wants[name]] for name, span in spans.items()}
+        answers = {name: None if -1 in chosen[span] else chosen[span][: wants[name]] for name, span in spans.items()}
+        guesses = dict(zip(spans, drafts.tolist())) if drafts is not None else {}
+        return answers, {name: guess for name, guess in guesses.items() if answers[name] and name not in worker.missing}
+
+
+def suits(settings, model):
+    from transformers import PretrainedConfig
+
+    head = settings.speculative_config
+    if head.method != "eagle3":
+        raise ValueError(f"the drafter is of the kind {head.method}, and only eagle3 is tried")
+    own, target = (config.hf_config.get_text_config() for config in (head.draft_model_config, settings.model_config))
+    for field in ("hidden_size", "vocab_size"):
+        if getattr(own, field) != getattr(target, field):
+            raise ValueError(f"the drafter {head.model} does not fit the model: its {field} is {getattr(own, field)} and the model's is {getattr(target, field)}")
+    made, _ = PretrainedConfig.get_config_dict(head.model, revision=head.revision)
+    made = made.get("speculators_config", {}).get("verifier", {}).get("name_or_path")
+    if made and not any(os.path.isdir(name) for name in (made, model)) and made != model:
+        raise ValueError(f"the drafter {head.model} was made for {made}, and the model is {model}")
+    print(f"the drafter {head.model} was made for {made or 'a model it does not name'}, and the model is {model}", file=sys.stderr, flush=True)
+
+
+def whole(settings):
+    from safetensors import safe_open
+    from transformers.utils import cached_file
+
+    head = settings.speculative_config
+    path = cached_file(head.model, "model.safetensors", revision=head.revision, _raise_exceptions_for_missing_entries=False)
+    if path is None:
+        return print(f"the drafter {head.model} is not one file model.safetensors, so nobody checks that it is whole", file=sys.stderr, flush=True)
+    with safe_open(path, "pt") as file:
+        names = list(file.keys())
+    layers = head.draft_model_config.hf_config.get_text_config().num_hidden_layers
+    parts = {"fc.weight": 1, **{f"{part}_proj.weight": layers for part in ("q", "k", "v", "o", "gate", "up", "down")}}
+    missing = [part for part, count in parts.items() if sum(name.endswith(part) for name in names) < count]
+    if missing:
+        raise ValueError(f"the drafter {head.model} is not whole: {', '.join(missing)} are missing in its file")
 
 
 def open(config, limits, budget):
@@ -162,8 +240,15 @@ def open(config, limits, budget):
     settings = EngineArgs(**config.get("engine", {}) | ours).create_engine_config()
     if not getattr(settings, "use_v2_model_runner", True) or settings.parallel_config.world_size_across_dp != settings.parallel_config.tensor_parallel_size:
         raise ValueError("this callable needs model runner V2 and tensor parallelism only")
+    learned = settings.speculative_config is not None and all(settings.speculative_config.draft_model_config is not other for other in (None, settings.model_config))
+    if learned and shared:
+        raise ValueError("a learned drafter does not work with share yet")
+    learned and suits(settings, config["model"])
     engine = EngineCore(settings, Executor.get_class(settings), log_stats=False)
     atexit.register(engine.shutdown)
+    if learned and not all(engine.model_executor.collective_rpc(drafting)):
+        raise ValueError("vLLM runs no drafter, though one is configured")
+    learned and whole(settings)
     cache = engine.scheduler.kv_cache_config
     specs = [group.kv_cache_spec for group in cache.kv_cache_groups]
     if len(specs) != 1 or not is_full_attention_spec(specs[0]):
@@ -173,6 +258,7 @@ def open(config, limits, budget):
     least = each if shared else count * each
     if cache.num_blocks <= least:
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {least + 1} are needed")
+    ahead = spec_limit if learned else 0
     card, renewed = Blocks(range(1, cache.num_blocks), size), []
     if not shared:
         card.arrange([(sequence, sequence, 0, length) for sequence in range(count)])
@@ -211,7 +297,7 @@ def open(config, limits, budget):
 
     def request(sequence, history, tokens, settings):
         whole = history + tokens
-        return NewRequestData(req_id=str(sequence), block_ids=(blocks(sequence, len(whole)),), mm_features=[],
+        return NewRequestData(req_id=str(sequence), block_ids=(blocks(sequence, min(length, len(whole) + ahead)),), mm_features=[],
                               sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=None,
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
 
@@ -249,7 +335,7 @@ def open(config, limits, budget):
         finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if resident.pop(s, None)}, [], [], [], {}, {}
         for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
-            own, (told, under) = blocks(sequence, end), resident.pop(sequence, ([], []))
+            own, (told, under) = blocks(sequence, min(length, end + ahead)), resident.pop(sequence, ([], []))
             if told and start and all(map(eq, told, own)) and (not shared or len(told) <= len(own)):
                 cached.append((name, (own[len(told) :],) if len(own) > len(told) else None, start, 0))
                 updates.append((name, start, tokens))
@@ -280,19 +366,20 @@ def open(config, limits, budget):
         finished |= named - set(map(str, needs))
         named.update(map(str, needs))
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped)))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped), ahead if learned else None))
         held and leaving.clear()
         open_end and delayed.append(shaped)
         resident.update(needs)
         named.intersection_update(map(str, needs))
-        names = list(output.num_scheduled_tokens)
+        names, ends = list(output.num_scheduled_tokens), [len(history) + len(tokens) for _, history, tokens, *_ in rows]
 
         def read():
             if delayed and delayed[-1] is shaped:
                 decide()
-            answers = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), None)
+            answers, guesses = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), (None, None))
             if answers:
                 lasts.update((int(name), answer[-1]) for name, answer in answers.items() if answer)
+                read.guesses = {row: (ends[row] - gone + 1, tokens) for row, name in enumerate(names) if name in guesses for gone, *tokens in [guesses[name]]}
                 return [verdicts.get(name, answers[name]) for name in names]
 
         return read

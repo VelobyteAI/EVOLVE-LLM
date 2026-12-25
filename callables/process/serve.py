@@ -20,7 +20,7 @@ LATER = 0x80000000
 OPEN = -1
 PAUSE = 0.00002
 TIMER_SLACK = 29
-NOTES = {1: 5, 2: 4, 3: 4, 4: 1}
+REPORT, NOTES = 4094, {1: 5, 2: 4, 3: 4, 4: 1}
 OURS = {"command", "budget", "draw", "menu", "pass_seconds"}
 
 
@@ -105,7 +105,7 @@ class Entry:
         self.sequence, self.source, self.base, self.keep = sequence, source, base, keep
         self.tokens, self.draw, self.want = tokens, draw, want
         self.skip, self.answer, self.finds, self.text = len(tokens) + draw - want, [], [], None
-        self.early, self.left = False, EMPTY
+        self.early, self.left, self.guess = False, EMPTY, None
 
     def ready(self):
         last = self.source == self.sequence and self.keep == len(self.base.tokens)
@@ -180,6 +180,15 @@ class Entry:
 
     def words(self):
         return self.answer if len(self.answer) == self.want else [AGAIN if self.early else FAILED] * self.want
+
+
+def guessed(entries, given):
+    report = []
+    for query, entry in enumerate(entries, given):
+        start, tokens = entry.guess or (0, [])
+        if tokens and entry.answer and len(entry.answer) == entry.want and len(report) + 4 + len(tokens) <= REPORT:
+            report += [5, query, start, len(tokens), *tokens]
+    return report
 
 
 def asked(words):
@@ -261,7 +270,7 @@ class Sequences:
                 entry.text.chosen[: len(chosen)] = chosen
         launched = self.launch(mode, [] if self.hold else moves, pending, fits)
         self.finish()
-        self.unread = mode, entries, keeps, *launched
+        self.unread = mode, entries, len(given), keeps, *launched
         results = launched[-1]
         self.finish(last=bool(notes) or not callable(results))
 
@@ -322,7 +331,8 @@ class Sequences:
         return now, rest, results
 
     def look(self):
-        mode, entries, keeps, now, rest, results = self.unread
+        mode, entries, given, keeps, now, rest, results = self.unread
+        call = results
         try:
             results = results() if callable(results) else results
         except Exception:
@@ -332,20 +342,22 @@ class Sequences:
             return False
         self.pulse()
         raised = results is False
-        for entry, chosen in zip(now, results or [None] * len(now), strict=True):
+        guesses = getattr(call, "guesses", {})
+        for row, (entry, chosen) in enumerate(zip(now, results or [None] * len(now), strict=True)):
             entry.take(chosen)
+            entry.guess = guesses.get(row)
         for entry in rest if raised else []:
             entry.lose()
         pending = [entry for entry in rest + now if entry.tokens]
-        self.unread = (mode, entries, keeps, *self.launch(mode, [], pending)) if pending else None
+        self.unread = (mode, entries, given, keeps, *self.launch(mode, [], pending)) if pending else None
         if not pending:
             for sequence, spot in keeps:
                 self.store((0, sequence), self.texts[sequence].known(), spot)
-            self.tell(raised, [] if raised else [word for entry in entries for word in entry.words()])
+            self.tell(raised, [] if raised else [word for entry in entries for word in entry.words()] + guessed(entries, given))
         return True
 
     def finish(self, last=True):
-        while self.unread and (last or self.unread[4] or any(entry.tokens or entry.draw for entry in self.unread[3])):
+        while self.unread and (last or self.unread[5] or any(entry.tokens or entry.draw for entry in self.unread[4])):
             self.look() or time.sleep(PAUSE)
 
     def leave(self):
