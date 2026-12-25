@@ -165,7 +165,7 @@ class Entry:
             self.draw -= 1
 
     def lose(self):
-        self.text.lost, self.tokens, self.answer = True, [], []
+        self.text.lost, self.text.waited, self.tokens, self.answer = True, None, [], []
 
     def wait(self):
         if OPEN in self.text.tokens[self.end - 1 :]:
