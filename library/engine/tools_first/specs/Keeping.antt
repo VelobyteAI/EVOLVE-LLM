@@ -1,0 +1,207 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.contract.types use Ground
+from Rattle.conversing.specs.Hearing use Heard, allowance, bounded, framed, hear, refused, sized, told_by, too_long
+from Rattle.conversing.specs.Hearing.Heard use tells, waits, wants
+from Rattle.conversing.specs.Meaning use at_post, gets
+from Rattle.conversing.specs.Readers use Reader, Reads, chat_reader, complete
+from Rattle.conversing.specs.Wishes use Sensible, ignored, others, wishes
+from Rattle.conversing.types use Menu, wishing-Wishes as Wishes
+from Rattle.conversing.types.wishing-Wishes use Denied, Granted, Unlisted
+from Rattle.field_parts.specs.Finding use found
+from Rattle.field_parts.types use Found
+from Rattle.hosting.specs.Granting use Fits, Granted as Granted_so, Judged, grants, judges
+from Rattle.hosting.specs.Hosting use Reads_within, Suited
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Open use pending, still_open
+from Rattle.in_turn.specs.Joining use Blames, in_turn, joined
+from Rattle.json.types use Request as Input
+from Rattle.law.specs.Chat use Request
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use begun, fields
+from Rattle.ordinary.specs.Read use malformed, missing
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.talk.specs.Dialect use vocabulary
+from Rattle.talk.specs.Speech use fine, typed
+from Rattle.talk.types use dialect-Dialect as Dialect
+from Rattle.tokens.specs.Range use Valid
+from Rattle.tools_first.specs.Framing use Open, at_pending
+from Rattle.tools_first.specs.Hearing use answer_to, asked, choice_in, fair, finished, from_body, from_split, or_inner, or_noted, or_tell, ordered, plainly, said_in, settings_in, several_in, take, taken, talked, told_of, tools_first, tools_in, unwritable, written
+from Rattle.tools_first.specs.Taking use mine
+from Rattle.tools_first.types use Marks
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, []
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+from Rattle.core.specs.Sequences.Search use starts_with
+
+in_front : (a b : Heard) (blamed : Bool) → joined a b blamed ≡ waits → a ≡ waits
+in_front waits _ _ _ = refl
+in_front (wants _ _) _ _ wrong = absurd (cc only wrong)
+in_front (tells _) waits _ wrong = absurd (cc only wrong)
+in_front (tells _) (tells _) _ wrong = absurd (cc only wrong)
+in_front (tells _) (wants _ _) _ wrong = absurd (cc only wrong)
+
+pub in_turn_open_so : (book : Book) (first second : Reader) (judge : Blames) → Open book first → Open book (in_turn first second judge)
+in_turn_open_so book first second judge open client raw off is =
+    open client raw off (in_front (first.hear client raw) (second.hear client raw) (judge.blames client raw) is)
+
+pub chat_open : (dialect : Dialect) (book : Book) (menu : Menu) → Sensible menu → Open book (chat_reader dialect book menu)
+chat_open dialect book menu sensible client raw off is = go (pending book.request raw) refl
+  where
+    never : (h : Heard) → Judged dialect book menu sensible h → h ≡ waits → ⊥
+    never waits no_way _ = no_way
+    never (tells _) _ wrong = cc only wrong
+    never (wants _ _) _ wrong = cc only wrong
+
+    not_read : (b : Bool) → told_by (cond b malformed missing) ≡ waits → ⊥
+    not_read true wrong = cc wrong
+    not_read false wrong = cc wrong
+
+    read_now : (f : Option Bytes) → framed dialect book menu client raw f ≡ waits → ⊥
+    read_now none = not_read (starts_with eqb raw (bytes "POST /v1/chat/completions HTTP/1.1\r\n"))
+    read_now (some body) = never (framed dialect book menu client raw (some body)) (judges dialect book menu sensible client raw body)
+
+    go : (b : Bool) → pending book.request raw ≡ b → pending book.request raw ≡ true
+    go true shut = shut
+    go false shut = absurd (read_now (frame book.request raw) (sym (at_post dialect book menu client raw off false shut) ∙ is))
+
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) (marks : Marks) (sensible : Sensible menu) where
+  abbrev Well : Heard → Type 0
+  Well = Judged dialect book menu sensible
+
+  tell_well : {A : Type 0} (r : Result A Bytes) (next : A → Heard) → ((a : A) → r ≡ Ok a → Well (next a)) → Well (or_tell r next)
+  tell_well (Err _) _ _ = tt
+  tell_well (Ok a) _ each = each a refl
+
+  size_well : (settings : Bytes) → Fits menu settings → (r : Input) (ids : Bytes) (budget : ℕ) → Well (sized dialect settings r.stream r.stop ids budget)
+  size_well settings fits r ids budget = go (leb 1 budget && leb (length ids + budget) dialect.context) (fine dialect q) refl
+    where
+      abbrev q : Request
+      q = record { prompt = ids; budget = budget; stream = r.stream; stop = r.stop; choice = [] }
+
+      go : (a b : Bool) → fine dialect q ≡ b → Well (cond a (cond b (wants settings q) (tells (refused (bytes "\"messages\"")))) (tells (too_long dialect.context (length ids) budget)))
+      go false _ _ = tt
+      go true false _ = tt
+      go true true ok = (ok, fits)
+
+  finish_well : (settings : Bytes) → Fits menu settings → (limited : Bool) (r : Input) (text : Option Bytes) → Well (finished dialect marks settings limited r text)
+  finish_well _ _ _ _ none = tt
+  finish_well settings fits limited r (some ids) = go (typed (vocabulary dialect) ids)
+    where
+      go : (b : Bool) → Well (cond b (sized dialect settings r.stream r.stop ids (allowance dialect.context limited r.budget (length ids))) (tells unwritable))
+      go true = size_well settings fits r ids (allowance dialect.context limited r.budget (length ids))
+      go false = tt
+
+  ask_well : (settings : Bytes) → Fits menu settings → (limited : Bool) (rest : List Piece) → Well (asked dialect book menu marks settings limited rest)
+  ask_well settings fits limited rest =
+      tell_well _ _ (λ _ _. tell_well _ _ (λ _ _. tell_well _ _ (λ offers _. tell_well _ _ (λ _ _. tell_well _ _ (λ r _. tell_well _ _ (λ talk _.
+        finish_well settings fits limited r (written dialect marks (cond offers talk.1 []) talk.0)))))))
+
+  grant_well : (missed : Option Bytes) (w : Wishes) → Granted_so menu w → (settings : Bytes) → settings_in missed w ≡ Ok settings → Fits menu settings
+  grant_well (some _) _ _ _ wrong = absurd (cc only wrong)
+  grant_well none (Denied _) _ _ wrong = absurd (cc only wrong)
+  grant_well none Unlisted _ _ wrong = absurd (cc only wrong)
+  grant_well none (Granted s) fits settings is = let same : s ≡ settings = cc only is in subst (Fits menu) same fits
+
+  take_well : (client : ℕ) (all : List Piece) → Well (take dialect book menu marks client all)
+  take_well client all =
+      tell_well _ _ (λ settings is. tell_well _ _ (λ _ _. ask_well settings
+        (grant_well (ignored menu.settings (others menu.settings all)) (wishes menu client 0 menu.settings all [])
+          (grants menu sensible client 0 menu.settings all [] (let few = sensible.few in omega only few) (omega, tt)) settings is)
+        (bounded all) (others menu.settings all)))
+
+  complete_so : (h : Heard) → Well h → complete h ≡ true
+  complete_so waits wrong = absurd wrong
+  complete_so (tells _) _ = refl
+  complete_so (wants _ _) _ = refl
+
+  abbrev All_well : Option Heard → Type 0
+  All_well none = Unit {0}
+  All_well (some h) = Well h
+
+  split_well : (client : ℕ) (all : Option (List Piece)) → All_well (from_split dialect book menu marks client all)
+  split_well _ none = tt
+  split_well client (some all) = go (mine (others menu.settings all))
+    where
+      go : (b : Bool) → All_well (cond b (some (take dialect book menu marks client all)) none)
+      go true = take_well client all
+      go false = tt
+
+  taken_well : (client : ℕ) (raw : Bytes) → All_well (taken dialect book menu marks client raw)
+  taken_well client raw = go (gets raw) (pending book.request raw) (frame book.request raw)
+    where
+      go : (a b : Bool) (f : Option Bytes) → All_well (cond a none (cond b none (from_body dialect book menu marks client f)))
+      go true _ _ = tt
+      go false true _ = tt
+      go false false none = tt
+      go false false (some body) = split_well client (pieces true body)
+
+  abbrev is_some : Option Heard → Bool
+  is_some none = false
+  is_some (some _) = true
+
+  same_split : (i j : ℕ) (all : Option (List Piece)) → is_some (from_split dialect book menu marks i all) ≡ is_some (from_split dialect book menu marks j all)
+  same_split _ _ none = refl
+  same_split i j (some all) = go (mine (others menu.settings all))
+    where
+      go : (b : Bool) → is_some (cond b (some (take dialect book menu marks i all)) none) ≡ is_some (cond b (some (take dialect book menu marks j all)) none)
+      go true = refl
+      go false = refl
+
+  same_taken : (i j : ℕ) (raw : Bytes) → is_some (taken dialect book menu marks i raw) ≡ is_some (taken dialect book menu marks j raw)
+  same_taken i j raw = go (gets raw) (pending book.request raw) (frame book.request raw)
+    where
+      go : (a b : Bool) (f : Option Bytes) →
+          is_some (cond a none (cond b none (from_body dialect book menu marks i f))) ≡ is_some (cond a none (cond b none (from_body dialect book menu marks j f)))
+      go true _ _ = refl
+      go false true _ = refl
+      go false false none = refl
+      go false false (some body) = same_split i j (pieces true body)
+
+  as_one : (a b : Option Heard) (x y : Heard) → is_some a ≡ is_some b → All_well a → All_well b → complete x ≡ complete y → complete (or_inner a x) ≡ complete (or_inner b y)
+  as_one none none _ _ _ _ _ same = same
+  as_one none (some _) _ _ wrong _ _ _ = absurd (cc only wrong)
+  as_one (some _) none _ _ wrong _ _ _ = absurd (cc only wrong)
+  as_one (some h) (some k) _ _ _ one two _ = complete_so h one ∙ sym (complete_so k two)
+
+  mod _ (longest : ℕ) (within : menu.longest ≤ longest) (inner : Reader) (reads : Reads dialect longest inner) where
+    abbrev R : Reader
+    R = tools_first dialect book menu marks inner
+
+    Good : Bytes → Request → Type 0
+    Good settings q = (fine dialect q ≡ true) × (length settings ≤ longest) × Valid 4294967296 settings
+
+    well_so : (client : ℕ) (raw settings : Bytes) (q : Request) → R.hear client raw ≡ wants settings q → Good settings q
+    well_so client raw settings q = go (taken dialect book menu marks client raw) (taken_well client raw)
+      where
+        go : (t : Option Heard) → All_well t → or_inner t (inner.hear client raw) ≡ wants settings q → Good settings q
+        go none _ is = reads.well client raw settings q is
+        go (some h) fine_h is = let w = subst Well is fine_h in (w.0, omega only (w.1.0, within), w.1.1)
+
+    noted_so : (client : ℕ) (raw : Bytes) → length (R.notes client raw) ≤ longest
+    noted_so client raw = go (taken dialect book menu marks client raw)
+      where
+        go : (t : Option Heard) → length (or_noted t (inner.notes client raw)) ≤ longest
+        go none = reads.noted client raw
+        go (some _) = omega
+
+    nothing_sent : taken dialect book menu marks 0 [] ≡ none
+    nothing_sent = at_pending dialect book menu marks 0 [] (still_open book.request [] (inl ((λ i at. absurd (omega only (at.0, at.1))), omega)))
+
+    pub tools_read : Reads dialect longest R
+    tools_read = record {
+        unread = ap (λ t. complete (or_inner t (inner.hear 0 []))) nothing_sent ∙ reads.unread;
+        same = λ i j raw. as_one (taken dialect book menu marks i raw) (taken dialect book menu marks j raw) (inner.hear i raw) (inner.hear j raw)
+          (same_taken i j raw) (taken_well i raw) (taken_well j raw) (reads.same i j raw);
+        well = well_so;
+        noted = noted_so }
+
+pub tools_within : (dialect : Dialect) (g : Ground) (book : Book) (menu : Menu) (marks : Marks) (inner : Reader) → Suited dialect book menu g → Reads_within dialect g inner →
+    Reads_within dialect g (tools_first dialect book menu marks inner)
+tools_within dialect g book menu marks inner suited = tools_read dialect book menu marks suited.sensible g.settings suited.settings inner

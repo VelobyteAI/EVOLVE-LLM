@@ -1,0 +1,571 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use asking_parts::{showing_open, stopping_open, unthinking_open};
+use conversing::{Book, Meant, Menu, Reader, Wanted, Wishes, bounded, ignored, others, refused, sized, wishes};
+use field_parts::{Answer, Fault as Unserved, Found, Part, both_open, found};
+use http::{Body, body};
+use json::Request;
+use json_value::Refusal;
+use ordinary::{Order, Piece, Reading, fields, malformed, nothing, pieces, quotes, stranger};
+use reply::json_response;
+use talk::Dialect;
+use tokens::Tables;
+use tooled::{Message, Rendering};
+use tooled_json::{Chat, Fault, Which, read};
+use tooled_qwen::{Marks as Signs, Qwen};
+
+#[derive(Clone, Copy)]
+pub struct Marks {
+    pub start: u32,
+    pub stop: u32,
+    pub call: u32,
+    pub called: u32,
+    pub reply: u32,
+    pub replied: u32,
+    pub think: u32,
+    pub thought: u32,
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn something(name: &[u8], all: &[Piece]) -> bool
+    ensures { result ≡ specs.something name.now all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name && !nothing(&rest[0].value) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn free(v: &[u8]) -> bool
+    ensures { result ≡ specs.free v.now }
+{
+    nothing(v) || (v == b"\"auto\"" || v == b"\"none\"")
+}
+
+#[total]
+fn forces(all: &[Piece]) -> bool
+    ensures { result ≡ specs.forces all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == b"\"tool_choice\"" && !free(&rest[0].value) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn two_or_more(all: Option<Vec<Piece>>) -> bool
+    ensures { result ≡ specs.two_or_more all }
+{
+    match all {
+        None => false,
+        Some(all) => all.len() > 1,
+    }
+}
+
+#[total]
+fn in_parts(v: &[u8]) -> bool
+    ensures { result ≡ specs.in_parts v.now }
+{
+    !quotes(v) && two_or_more(pieces(false, v))
+}
+
+#[total]
+fn field_of_tools(name: &[u8], value: &[u8]) -> bool
+    ensures { result ≡ specs.field_of_tools (record { name = name.now; value = value.now }) }
+{
+    (name == b"\"role\"" && value == b"\"tool\"") || ((name == b"\"tool_calls\"" && !nothing(value)) || (name == b"\"content\"" && in_parts(value)))
+}
+
+#[total]
+fn any_of_tools(all: &[Piece]) -> bool
+    ensures { result ≡ specs.any_of_tools all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if field_of_tools(&rest[0].name, &rest[0].value) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn of_tools(v: &[u8]) -> bool
+    ensures { result ≡ specs.of_tools (specs.pieces true v.now) }
+{
+    match pieces(true, v) {
+        None => false,
+        Some(all) => any_of_tools(&all),
+    }
+}
+
+#[total]
+fn any_message(all: &[Piece]) -> bool
+    ensures { result ≡ specs.any_message all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if of_tools(&rest[0].value) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn among(v: &[u8]) -> bool
+    ensures { result ≡ specs.among (specs.pieces false v.now) }
+{
+    match pieces(false, v) {
+        None => false,
+        Some(all) => any_message(&all),
+    }
+}
+
+#[total]
+fn talks(all: &[Piece]) -> bool
+    ensures { result ≡ specs.talks all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == b"\"messages\"" && among(&rest[0].value) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn mine(all: &[Piece]) -> bool
+    ensures { result ≡ specs.mine all.now }
+{
+    something(b"\"tools\"", all) || (forces(all) || talks(all))
+}
+
+#[total]
+fn wire_of(reading: Reading) -> Vec<u8>
+    ensures { result ≡ specs.wire_of reading }
+{
+    match reading {
+        Reading::Tells(wire) => wire,
+        _ => Vec::new(),
+    }
+}
+
+#[total]
+fn explained(name: &[u8], why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.explained name.now why.now }
+{
+    let mut out = copied(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn fair(fault: Option<Unserved>) -> Result<(), Vec<u8>>
+    ensures { result ≡ specs.fair fault }
+{
+    match fault {
+        None => Ok(()),
+        Some(f) => Err(explained(&f.name, &f.reason)),
+    }
+}
+
+#[total]
+fn settings_in(missed: Option<Vec<u8>>, wished: Wishes) -> Result<Vec<u32>, Vec<u8>>
+    ensures { result ≡ specs.settings_in missed wished }
+{
+    if let Some(name) = missed { return Err(refused(&name)); }
+    match wished {
+        Wishes::Denied(name) => Err(refused(&name)),
+        Wishes::Unlisted => Err(wire_of(stranger())),
+        Wishes::Granted(settings) => Ok(settings),
+    }
+}
+
+#[total]
+fn said_in(given: Found) -> Result<Vec<u8>, Vec<u8>>
+    ensures { result ≡ specs.said_in given }
+{
+    match given {
+        Found::Missing => Err(refused(b"\"messages\"")),
+        Found::Twice => Err(refused(b"\"messages\"")),
+        Found::One(v) => Ok(v),
+    }
+}
+
+#[total]
+fn tools_in(given: Found) -> Result<Vec<u8>, Vec<u8>>
+    ensures { result ≡ specs.tools_in given }
+{
+    match given {
+        Found::Missing => Ok(copied(b"null")),
+        Found::Twice => Err(refused(b"\"tools\"")),
+        Found::One(v) => Ok(if nothing(&v) { copied(b"null") } else { v }),
+    }
+}
+
+#[total]
+fn choice_in(given: Found) -> Result<bool, Vec<u8>>
+    ensures { result ≡ specs.choice_in given }
+{
+    match given {
+        Found::Missing => Ok(true),
+        Found::Twice => Err(refused(b"\"tool_choice\"")),
+        Found::One(v) => {
+            if nothing(&v) || v.as_slice() == b"\"auto\"" { return Ok(true); }
+            if v.as_slice() == b"\"none\"" { return Ok(false); }
+            Err(explained(b"\"tool_choice\"", b"This server can't make the model call a tool. Use auto or none."))
+        }
+    }
+}
+
+#[total]
+fn several_in(offers: bool, given: Found) -> Result<(), Vec<u8>>
+    ensures { result ≡ specs.several_in offers given }
+{
+    if !offers { return Ok(()); }
+    match given {
+        Found::Missing => Ok(()),
+        Found::Twice => Err(refused(b"\"parallel_tool_calls\"")),
+        Found::One(v) => {
+            if v.as_slice() == b"null" || v.as_slice() == b"true" { return Ok(()); }
+            if v.as_slice() == b"false" { return Err(explained(b"\"parallel_tool_calls\"", b"This server can't keep the model from calling several tools at once.")); }
+            Err(refused(b"\"parallel_tool_calls\""))
+        }
+    }
+}
+
+#[total]
+fn broken_json(why: Refusal) -> &'static [u8]
+    ensures { result.now ≡ specs.broken_json why }
+{
+    match why {
+        Refusal::Malformed => b"This isn't valid JSON.",
+        Refusal::Number => b"A number here has more digits or another form than this server keeps.",
+        Refusal::Repeated => b"An object here has the same name twice.",
+        Refusal::Deep => b"This is nested too deeply.",
+        Refusal::Crowded => b"An object here has too many members.",
+    }
+}
+
+#[total]
+fn place_of(which: Which) -> &'static [u8]
+    ensures { result.now ≡ specs.place_of which }
+{
+    match which {
+        Which::Messages => b"\"messages\"",
+        Which::Tools => b"\"tools\"",
+    }
+}
+
+#[total]
+fn faulty(fault: Fault) -> Vec<u8>
+    ensures { result ≡ specs.faulty fault }
+{
+    match fault {
+        Fault::Json(which, why) => explained(place_of(which), broken_json(why)),
+        Fault::Messages => explained(b"\"messages\"", b"Messages must be a list of objects, each with the fields of its role. One here isn't, or has a field that this server doesn't support."),
+        Fault::Role => explained(b"\"messages\"", b"A message's role must be system, developer, user, assistant or tool."),
+        Fault::Content => explained(b"\"messages\"", b"A message's content must be a text or a list of text parts. Only an assistant's may be missing."),
+        Fault::Calls => explained(b"\"messages\"", b"A tool call must have the type function, a name, and as arguments a text with a JSON object."),
+        Fault::Arguments => explained(b"\"messages\"", b"The arguments of a tool call are nested too deeply, have too many members, or have the same name twice."),
+        Fault::Tools => explained(b"\"tools\"", b"Each tool must have the type function and a function with a name."),
+    }
+}
+
+#[total]
+fn unwritable() -> Vec<u8>
+    ensures { result ≡ specs.unwritable }
+{
+    explained(b"\"messages\"", b"This conversation can't be written for this model. A text may contain one of the model's own markers, a function's name may have other characters than letters, digits, _ and -, or the messages may be in an order that the model doesn't know.")
+}
+
+#[total]
+fn own_field(name: &[u8]) -> bool
+    ensures { result ≡ specs.any name.now specs.own_fields }
+{
+    name == b"\"tools\"" || (name == b"\"tool_choice\"" || (name == b"\"parallel_tool_calls\"" || (name == b"\"stop\"" || (name == b"\"include_reasoning\"" || name == b"\"chat_template_kwargs\""))))
+}
+
+#[total]
+fn plainly(all: &[Piece]) -> Vec<Piece>
+    ensures { result ≡ specs.plainly all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        let one = &rest[0];
+        if !own_field(&one.name) {
+            if one.name.as_slice() == b"\"messages\"" {
+                out.push(Piece { name: copied(&one.name), value: copied(b"[{\"role\":\"user\",\"content\":\"a\"}]") });
+            } else {
+                out.push(Piece { name: copied(&one.name), value: copied(&one.value) });
+            }
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn ordered(dialect: &Dialect, order: Order) -> Result<Request, Vec<u8>>
+    requires { specs.Ready dialect.now }
+    ensures { result ≡ specs.ordered dialect.now order }
+{
+    match order {
+        Order::Bad => Err(wire_of(malformed())),
+        Order::Refused(name) => Err(refused(&name)),
+        Order::Stranger => Err(wire_of(stranger())),
+        Order::Plain(body) => match json::parse(dialect.terms(), &body) {
+            None => Err(wire_of(malformed())),
+            Some(request) => Ok(request),
+        },
+    }
+}
+
+#[total]
+fn known(vocabulary: u32, ids: &[u32]) -> bool
+    ensures { result ≡ specs.typed vocabulary ids.now }
+{
+    let mut rest = ids;
+    while !rest.is_empty() {
+        if rest[0] >= vocabulary { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn written(dialect: &Dialect, marks: Marks, tools: &[Vec<u8>], messages: &[Message]) -> Option<Vec<u32>>
+    requires { specs.Ready dialect.now }
+    ensures { (values : List specs.Value) → specs.Tools tools.now values → result ≡ specs.written dialect.now marks values messages.now }
+    ensures some_ids { elim result [ Some ids ↦ 0 < length ids | None ↦ ⊤ ] }
+{
+    let mut closing = Vec::new();
+    closing.extend_from_copies(&dialect.template().closing);
+    let mut how = Qwen {
+        marks: Signs { start: marks.start, stop: marks.stop, call: marks.call, called: marks.called, reply: marks.reply, replied: marks.replied, think: marks.think, thought: marks.thought },
+        closing,
+    };
+    how.prompt(dialect.tables(), tools, messages)
+}
+
+#[total]
+fn finished(dialect: &Dialect, settings: Vec<u32>, limited: bool, request: Request, text: Option<Vec<u32>>) -> Result<Wanted, Vec<u8>>
+    requires { elim text [ Some ids ↦ 0 < length ids | None ↦ ⊤ ] }
+    ensures { specs.Judges (specs.finished dialect.now settings limited request text) result }
+{
+    let Some(ids) = text else { return Err(unwritable()); };
+    if !known(dialect.vocabulary(), &ids) { return Err(unwritable()); }
+    let Request { messages: _messages, budget, stream, stop } = request;
+    sized(dialect, settings, limited, budget, stream, stop, ids)
+}
+
+#[total]
+fn talked(dialect: &Dialect, marks: Marks, settings: Vec<u32>, limited: bool, request: Request, said: &[u8], offered: &[u8], offers: bool) -> Result<Wanted, Vec<u8>>
+    requires { specs.Ready dialect.now }
+    ensures { specs.Judges (specs.talked dialect.now marks settings limited request said.now offered.now offers) result }
+{
+    match read(said, offered, 64, 256) {
+        Err(fault) => Err(faulty(fault)),
+        Ok(chat) => {
+            let Chat { messages, tools } = chat;
+            let none = Vec::new();
+            let text = if offers { written(dialect, marks, &tools, &messages) } else { written(dialect, marks, &none, &messages) };
+            finished(dialect, settings, limited, request, text)
+        }
+    }
+}
+
+#[total]
+fn ready(dialect: &Dialect, book: &Book, marks: Marks, settings: Vec<u32>, limited: bool, rest: &[Piece], said: &[u8], offered: &[u8], offers: bool) -> Result<Wanted, Vec<u8>>
+    requires { specs.Ready dialect.now }
+    ensures {
+        specs.Judges (specs.or_tell (specs.ordered dialect.now (specs.fields book.now false (specs.begun book.now) (specs.plainly rest.now)))
+            (λ r. specs.talked dialect.now marks settings limited r said.now offered.now offers)) result
+    }
+{
+    match ordered(dialect, fields(book, plainly(rest))) {
+        Err(wire) => Err(wire),
+        Ok(request) => talked(dialect, marks, settings, limited, request, said, offered, offers),
+    }
+}
+
+#[total]
+fn asked(dialect: &Dialect, book: &Book, menu: &Menu, marks: Marks, settings: Vec<u32>, limited: bool, rest: &[Piece]) -> Result<Wanted, Vec<u8>>
+    requires { specs.Ready dialect.now }
+    ensures { specs.Judges (specs.asked dialect.now book.now menu.now marks settings limited rest.now) result }
+{
+    let said = match said_in(found(b"\"messages\"", rest)) {
+        Err(wire) => return Err(wire),
+        Ok(said) => said,
+    };
+    let offered = match tools_in(found(b"\"tools\"", rest)) {
+        Err(wire) => return Err(wire),
+        Ok(offered) => offered,
+    };
+    let offers = match choice_in(found(b"\"tool_choice\"", rest)) {
+        Err(wire) => return Err(wire),
+        Ok(offers) => offers,
+    };
+    match several_in(offers && something(b"\"tools\"", rest), found(b"\"parallel_tool_calls\"", rest)) {
+        Err(wire) => Err(wire),
+        Ok(()) => ready(dialect, book, marks, settings, limited, rest, &said, &offered, offers),
+    }
+}
+
+#[total]
+pub fn asking_open<level l>() -> impl Part<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Part.meaning result ≡ specs.asking }
+{
+    both_open(stopping_open(), both_open(showing_open(), unthinking_open()))
+}
+
+#[total]
+fn fault_in<level l, Q: Part<l>>(t: &Tables, part: &mut Q, rest: &[Piece]) -> Option<Unserved>
+where
+    l >= 1,
+    logic l
+    requires { Q-Part.meaning part.old ≡ specs.asking }
+    ensures { result ≡ (specs.asks specs.asking t.now.table rest.now).fault }
+{
+    let Answer { share: _share, fault } = part.reads(t, rest);
+    fault
+}
+
+#[total]
+fn take<level l>(dialect: &Dialect, book: &Book, menu: &Menu, marks: Marks, id: u64, all: Vec<Piece>, rest: &[Piece]) -> Result<Wanted, Vec<u8>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) × (rest.now ≡ specs.others menu.now.settings all) }
+    ensures { specs.Judges (specs.take dialect.now book.now menu.now marks id all) result }
+{
+    let wished = wishes(menu, id, &all);
+    let settings = match settings_in(ignored(&menu.settings, rest), wished) {
+        Err(wire) => return Err(wire),
+        Ok(settings) => settings,
+    };
+    let mut part = asking_open::<l>();
+    match fair(fault_in(dialect.tables(), &mut part, rest)) {
+        Err(wire) => Err(wire),
+        Ok(()) => asked(dialect, book, menu, marks, settings, bounded(&all), rest),
+    }
+}
+
+#[total]
+fn left_over(menu: &Menu, all: &[Piece]) -> Vec<Piece>
+    ensures { result ≡ specs.others menu.now.settings all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        let one = &rest[0];
+        if !declares(menu, &one.name) { out.push(Piece { name: copied(&one.name), value: copied(&one.value) }); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn declares(menu: &Menu, name: &[u8]) -> bool
+    ensures { result ≡ specs.declares menu.now.settings name.now }
+{
+    let mut rest = menu.settings.as_slice();
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn split<level l>(dialect: &Dialect, book: &Book, menu: &Menu, marks: Marks, id: u64, text: &[u8]) -> Option<Result<Wanted, Vec<u8>>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) }
+    ensures { specs.Takes (specs.from_split dialect.now book.now menu.now marks id (specs.pieces true text.now)) result }
+{
+    let Some(all) = pieces(true, text) else { return None; };
+    let rest = left_over(menu, &all);
+    if !mine(&rest) { return None; }
+    Some(take::<l>(dialect, book, menu, marks, id, all, &rest))
+}
+
+#[total]
+fn taken<level l>(dialect: &Dialect, book: &Book, menu: &Menu, marks: Marks, id: u64, raw: &[u8]) -> Option<Result<Wanted, Vec<u8>>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) }
+    ensures { specs.Takes (specs.taken dialect.now book.now menu.now marks id raw.now) result }
+{
+    if raw.starts_with(b"GET ") { return None; }
+    match body(book.request, raw) {
+        Ok(Body::Whole(text)) => split::<l>(dialect, book, menu, marks, id, text),
+        Ok(Body::Wait(_need)) => None,
+        Err(()) => None,
+    }
+}
+
+#[derive_where(Drop)]
+#[keyed_by(Reader)]
+struct ToolsFirst<level l, R: Reader<l> + Drop<l>>
+where
+    l >= 1,
+    logic l,
+{
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+    marks: Marks,
+    inner: R,
+    ghost ready: { specs.Ready dialect × specs.Sensible menu × specs.Open book (R-Reader.meaning inner) },
+}
+
+impl<level l, R: Reader<l> + Drop<l>> Reader<l> for ToolsFirst<l, R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.tools_first it.dialect it.book it.menu it.marks (R-Reader.meaning it.inner) };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        match taken::<l>(&self.dialect, &self.book, &self.menu, self.marks, id, raw) {
+            None => self.inner.read(id, raw),
+            Some(Ok(wanted)) => Meant::Wants(wanted),
+            Some(Err(wire)) => Meant::Tells(wire),
+        }
+    }
+}
+
+#[total]
+pub fn tools_first_open<level l, R: Reader<l> + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, marks: Marks, inner: R) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect × specs.Sensible menu × specs.Open book (R-Reader.meaning inner) }
+    ensures { result-Reader.meaning result ≡ specs.tools_first dialect book menu marks (R-Reader.meaning inner) }
+{
+    ToolsFirst { dialect, book, menu, marks, inner }
+}
