@@ -69,6 +69,7 @@ def transfer(worker, back, sources, targets):
 def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held, masks):
     import torch
 
+    worker.launched = {other: call for other, call in getattr(worker, "launched", {}).items() if other != turn}
     if held:
         torch.cuda.current_stream().wait_stream(worker.shelf[1])
 
@@ -139,7 +140,7 @@ def choose(worker, bits, firsts):
         copy, done = torch.where(finite, index, -1).to("cpu", non_blocking=True), torch.cuda.Event()
         done.record()
     spans = {name: slice(end - n, end) for name, n, end in zip(batch.req_ids, reads, ends)}
-    worker.launched = {**getattr(worker, "launched", {}), turn: (done, copy, spans, wants)}
+    worker.launched[turn] = (done, copy, spans, wants)
 
 
 def look(worker, turn):

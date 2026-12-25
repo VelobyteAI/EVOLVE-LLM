@@ -76,9 +76,44 @@ def play(ahead, warm, guesses=0):
     return replies
 
 
+def trouble(reply, broken):
+    told, real, choices = [], model.module.choose, []
+
+    def choose(*args):
+        choices.append(args)
+        if len(choices) == broken:
+            raise MemoryError("planted: a choice that was put off fails")
+        return real(*args)
+
+    lines = serve.Sequences(model.forward, (SEQUENCES, LENGTH, VOCABULARY), 2048, lambda raised, answers: told.append((raised, list(answers))), *model.stores)
+    prompt = tokenizer.apply_chat_template([{"role": "user", "content": "Invent person number 1. Say who it is."}], add_generation_prompt=True, enable_thinking=False, tokenize=True, return_dict=False)
+    settings = words(prompt, False)
+
+    def send(keep, tokens):
+        lines.step(0, array("I", [1, 1, keep, len(tokens), 0, 1, *tokens, serve.FAILED, len(settings), *settings]))
+
+    send(0, prompt)
+    send(len(prompt), reply[:1])
+    lines.finish()
+    model.module.choose = choose
+    for step in range(1, 8):
+        send(len(prompt) + step, [serve.LATER + len(prompt) + step])
+    lines.finish()
+    model.module.choose = real
+    lines.leave()
+    answers = [(raised, *got) for raised, got in told[2:]]
+    assert any(raised for raised, *_ in answers), "the planted fault did not happen"
+    for step, (raised, *got) in enumerate(answers, 2):
+        assert raised or got in ([reply[step]], [serve.FAILED]), f"after a failed choice, call {step} answers {got} and not {reply[step]}, without an error"
+
+
 for warm in (False, True):
     usual = play(0, warm)
+    cold = cold if warm else usual
     for ahead in (1, 2, 5):
         assert play(ahead, warm) == usual, "going ahead changes a reply"
     assert play(0, warm, 3) == usual, "guesses change a reply"
+for broken in range(2, 7):
+    trouble(cold[1], broken)
+print("ok   a choice that was put off and fails gives an error and no old answer")
 print("ok   replies under a schema are the same one at a time, ahead and with guesses")
