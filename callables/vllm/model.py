@@ -189,7 +189,7 @@ def open(config, limits, budget):
         from schemas import MENU as FIELDS, UNUSABLE, Schemas
 
         global SETTINGS
-        schemas, SETTINGS = Schemas(settings, vocabulary, config), 32000
+        schemas, SETTINGS = Schemas(settings, vocabulary, config, count), 32000
         MENU.update(FIELDS)
 
     def carry(source, target, length):

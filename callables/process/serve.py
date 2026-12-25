@@ -114,7 +114,7 @@ class Entry:
 
     def start(self, count, length, vocabulary):
         base = self.base = EMPTY if self.base.lost else self.base
-        self.tokens = [base.choice(token) if token >= LATER else token for token in self.tokens]
+        self.tokens = [base.choice(token) if LATER <= token < AGAIN else token for token in self.tokens]
         fed = len(self.tokens) + self.draw
         self.early = AGAIN in self.tokens
         if self.early and self.source == self.sequence:
