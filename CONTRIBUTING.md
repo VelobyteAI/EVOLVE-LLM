@@ -26,10 +26,10 @@ git submodule update --init evolve
 export RATTLE_SDK=/path/to/toolchain EVOLVE_HOME=/path/to/keep/proofs RUN_RESULTS_DIR=$(mktemp -d)
 framework/first/build format NAME
 framework/first/build admit NAME
-framework/first/build ask -p "$PWD/framework/first/conversing" parts 5
+framework/tools/places conversing
 ```
 
-`format` prints the form that `package.evolve` has to have. `admit` proves the package. `parts` lists each place of an engine with everything that fits it, the new part among them if an engine can use it already. To run an engine with it, [write out its log](framework/first/README.md#choose-an-engine) to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
+`format` prints the form that `package.evolve` has to have. `admit` proves the package. `places` lists each place in the back of an engine with everything that fits it, the new part among them if an engine can use it already. To run an engine with it, [write out its log](framework/first/README.md#choose-an-engine) to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
 
 ```bash
 callables/build build/callables
@@ -39,9 +39,11 @@ SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/buil
 
 The replies have to have the same digest as those of the present selection.
 
-With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and builds a worker for every problem in [`framework/first/admits`](framework/first/admits), each with the engine in its `NAME-log`. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. Its last line names the commit of `main`. It merges nothing into `main`.
+With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and writes the engine for every problem in [`framework/first/admits`](framework/first/admits), as its `NAME-log` selects it. It builds the worker for each engine that rests on a package that changed, and all of them if anything outside the packages did, except pages. Its last line says which workers were built and why, and which were left out. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. The last line then names the commit of `main`, too. It merges nothing into `main`.
 
-So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection.
+**Does an engine find your part?** `try` says whether it's proved, not where it fits. Without a toolchain of your own, call the branch `try/parts/NAME`, and the log also lists what fits at every place of the back, for each problem.
+
+So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection. After that it serves two models with the worker, derives their profiles again and stops it amid long replies. To leave these three out, for example for one of many engines to compare, call the branch `build/short/NAME`.
 
 After a merge, [Graphide](.github/workflows/graphide.yml) proves the packages of `main` again on its own machines and signs the result for the shared library on evocompiler.com. Merges that follow each other quickly share one run. It holds up nothing.
 
@@ -104,5 +106,7 @@ NAME_is ground = refl
 EVOLVE merges a pull request by itself if it only adds new packages to `library/engine` and every one of them is proved. An exact copy of a package under another name is left for a person. Whether an engine can use the package yet is a remark in the comment and no condition, so shared machinery and small contracts merge as well. Speed and usefulness aren't judged: the library is there to offer options. [EVOLVE says](evolve/docs/admission.md#use-it-in-another-repository) how it decides. For an author without write access, someone who has it must start the workflow.
 
 Everything else requires human review: an edit to an existing package, the contract, the submodule, `evolve.host`, the workflow, the build tools, the callables and any other file. A merge adds to the library and selects nothing. It conveys no deployment permission. The framework, caller law, existing library meanings, pins, foreign assumptions, review policy, build logic and verification environment are protected. Do not evaluate untrusted submissions with the research compiler on a shared host.
+
+**Before a person merges a change to a merged package, a log, the guard or the EVOLVE version, it needs a green `try`** on the same files that `main` will have afterwards, and the pull request names the run. `try` proves what rests on the change and [plays every ready engine it touches](framework/first/INSTEAD.md). Nothing enforces this. A pull request that EVOLVE merges by itself only adds packages, and no ready engine rests on those yet.
 
 Future additive admission must use the applicable EVOLVE policy and trusted rechecks for the exact change, with a single 600-second budget across the entire verification path. A timeout, an incomplete check, an unverified dependency or a failed proof cannot authorize a merge. Any later publication also needs the applicable protected review and attestation. A merge, a proof, a measurement or a registry update never changes running traffic.

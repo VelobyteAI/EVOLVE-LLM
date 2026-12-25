@@ -43,6 +43,14 @@ jobs:
           fi
           printf 'edited=%s\nminutes=%s\ncommit=%s\n' "${edited[*]}" "$minutes" "$(git rev-parse --short "$home")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: proofs
+        with:
+          path: ${{ runner.temp }}/kept-proofs
+          key: evolve-proofs-${{ github.sha }}
+          restore-keys: evolve-proofs-
+      - name: Look again if the kept proofs were replaced while they were being fetched
+        if: steps.proofs.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/kept-proofs
           key: evolve-proofs-${{ github.sha }}
@@ -107,17 +115,46 @@ jobs:
           else
             proved="no package changed against $HOME_BRANCH, so none was proved"
           fi
-          for problem in "${problems[@]}"; do framework/first/build ask -p "$PWD/framework/first/$problem" parts 4; done
+          if [[ "$GITHUB_REF_NAME" == try/parts/* ]]; then
+            for problem in "${problems[@]}"; do framework/tools/places "$problem"; done
+          fi
+          git diff --name-only --no-renames "origin/$HOME_BRANCH...HEAD" > "$RUNNER_TEMP/files"
+          printf '%s\n' "${names[@]}" "${resting[@]}" | sed '/^$/d' > "$RUNNER_TEMP/packages"
+          framework/tools/touched-answers
+          built=() left=()
+          mkdir -p "$RUNNER_TEMP/workers"
           for problem in "${problems[@]}"; do
             framework/first/build realize -p "$PWD/framework/first/$problem" -l "$PWD/framework/first/$problem-log" selected_engine "$RUNNER_TEMP/engine-$problem"
+            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$problem" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
+            if [ -z "$why" ]; then left+=("$problem"); continue; fi
             PROBLEM=$problem RUN_RESULTS_DIR="$RUNNER_TEMP/workers/$problem" framework/first/prove "$RUNNER_TEMP/engine-$problem"
+            built+=("$problem ($why)")
           done
-          echo "$proved; the workers for ${problems[*]} were built" | tee -a "$GITHUB_STEP_SUMMARY"
+          for log in framework/first/conversing-log framework/first/opened/watched/*; do
+            name=opened-$(basename "$log" -log) made="$RUNNER_TEMP/workers/opened-$(basename "$log" -log)/opened"
+            PYTHONPATH=framework python3 -B -m varying.opened "$log" "$made"
+            framework/first/build realize -p "$made/problem" -l "$made/log" selected_engine "$RUNNER_TEMP/engine-$name"
+            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$name" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
+            if [ -z "$why" ]; then left+=("$name"); rm -r "${made%/opened}"; continue; fi
+            OPENED=$made PROBLEM=opened RUN_RESULTS_DIR="${made%/opened}" framework/first/prove "$RUNNER_TEMP/engine-$name"
+            framework/first/opened/refusals "${made%/opened}"
+            built+=("$name ($why)")
+          done
+          workers='no worker was built'
+          if ((${#built[@]})); then workers=$(printf ', %s' "${built[@]}"); workers="workers built: ${workers:2}"; fi
+          if ((${#left[@]})); then workers+="; left out, since their engines rest on nothing that changed: ${left[*]}"; fi
+          echo "$proved; $workers" | tee "$RUNNER_TEMP/workers/which" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: workers
           path: ${{ runner.temp }}/workers
           retention-days: 7
+      - name: Play the logs that this change concerns
+        timeout-minutes: 15
+        run: |
+          export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve"
+          framework/first/guard/all-answers
+          framework/first/guard/all "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages"
       - name: Ask what else could stand in the present selection
         timeout-minutes: 5
         run: RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve" framework/tools/instead-answers
