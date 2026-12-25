@@ -1,5 +1,7 @@
 # whole_calls
 
+**A reply with an open call never ends as finished by itself, whatever ended it.**
+
 Makes sure that a tool call which isn't complete never looks finished to the client. It stands between [`qwen_calls`](../qwen_calls), which finds the calls in the model's text, and [`fields`](../fields), which writes HTTP.
 
 If a call is still open when the reply ends, `finish_reason` is `length`, never `tool_calls`. This holds for any call in the reply, not only the last, and whether the model or a stop text ended it.
@@ -11,7 +13,7 @@ If a call is still open when the reply ends, `finish_reason` is `length`, never 
 
 ## What counts as closed
 
-A call is closed when its arguments are: every quote and bracket opened in them has been closed again. The mark `</tool_call>` isn't needed for that, and it isn't enough:
+A call is closed when its arguments are: every quote and bracket opened in them has been closed again. They always open one, since `qwen_calls` takes only an object for arguments; a bare word is text and no call. The mark `</tool_call>` isn't needed for that, and it isn't enough:
 
 * **Arguments closed, mark missing:** the call goes out as finished.
 * **Mark there, but the arguments never close,** for example because a quote is missing: `qwen_calls` takes the mark as part of the arguments, so the call is still open at the end and `finish_reason` is `length`.
