@@ -88,6 +88,28 @@ jobs:
             jq --slurpfile today "$RUNNER_TEMP/worker/opened/today.json" '.numbers = $today[0]' "$config" > "${config%.json}-opened.json"
           done
           printf 'SERVE_CONFIG=%s\nOTHER_CONFIG=%s\n' "${SERVE_CONFIG%.json}-opened.json" "${OTHER_CONFIG%.json}-opened.json" >> "$GITHUB_ENV"
+      - name: Serve a real small model with memory for two texts
+        run: |
+          sed -i 's/(min(limits\[0\] \* limits\[1\], FAILED), 1)/(2 * limits[1], 1)/' callables/process/serve.py
+          grep -c '(2 \* limits\[1\], 1)' callables/process/serve.py
+          callables/build "$PWD/build/callables"
+          uv venv --quiet --python 3.12 "$RUNNER_TEMP/torch"
+          uv pip install --quiet --python "$RUNNER_TEMP/torch/bin/python" --index-url https://download.pytorch.org/whl/cpu torch
+          uv pip install --quiet --python "$RUNNER_TEMP/torch/bin/python" transformers==5.22.2
+          place=$(jq -r .assets "$SERVE_CONFIG"); place=${place/#\~/$HOME}
+          profile=models/$(jq -r .model "$SERVE_CONFIG").json
+          for name in config.json generation_config.json model.safetensors; do
+            [ -f "$place/$name" ] || curl -fsSL --retry 8 --retry-all-errors -o "$place/$name" "https://huggingface.co/$(jq -r .model "$profile")/resolve/$(jq -r .revision "$profile")/$name"
+          done
+          jq --arg root "$PWD" '.context = 512 | .capacity = 16 | .max_tokens = 200' "$SERVE_CONFIG" > configs/trial.json
+          export PATH="$RUNNER_TEMP/torch/bin:$PATH" ASSET_PYTHON=$(uv python find 3.14) NORMALIZATION_TABLES="$RUNNER_TEMP/unicode-normalization-alignments-0.1.12/src/tables.rs"
+          ./prepare "$RUNNER_TEMP/worker/offline.verdict" configs/trial.json "$RUNNER_TEMP/real"
+          ls "$RUNNER_TEMP/real"
+          ./serve "$RUNNER_TEMP/real" configs/trial.json > "$RUNNER_TEMP/ready" 2> "$RUNNER_TEMP/said" &
+          for _ in $(seq 180); do grep -q ^ready "$RUNNER_TEMP/ready" && break; sleep 1; done
+          cat "$RUNNER_TEMP/ready"; head -20 "$RUNNER_TEMP/said"
+          python trial/talk.py "$(jq .port configs/trial.json)" 512 || { tail -30 "$RUNNER_TEMP/said"; exit 1; }
+          tail -5 "$RUNNER_TEMP/said"; cat build/callables/report* report* 2>/dev/null | head -20 || true
       - name: Start the worker with one menu of settings after the other
         run: framework/menu/test "$RUNNER_TEMP/worker" "$SERVE_CONFIG"
       - name: Serve two models with the one worker
