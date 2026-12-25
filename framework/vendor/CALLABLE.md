@@ -113,11 +113,32 @@ The settings of an entry are words: for each one given, its place in the menu fr
 * A callable that takes `temperature` should also take `top_p`, `top_k`, `min_p` and `seed`.
 * A callable that keeps separate caches for separate clients calls that setting exactly `cache_salt`, with the form `"text"` and the state `"apart"`. A worker starts with an `"apart"` setting only if its engine promises to keep such texts apart. None does yet. Do not make the name configurable: an engine finds the setting by it.
 
+### Schemas
+
+A callable that can hold a reply to a schema has these two settings in its menu, both with the state `"same"`.
+
+| Setting | Form | Value |
+| --- | --- | --- |
+| `response_format` | `"anything"` | What the client wrote. `{"type": "text"}` binds nothing. |
+| `reply_begins` | `[]`, so no client can give it | `{"from": 812}`: the number of tokens before the reply. The worker adds it, since nothing else in an entry says where the prompt ends. |
+
+* **Not ready yet:** if the schema is still being prepared, write `CALLABLE_AGAIN` in all `want` words of the entry. Only that entry waits, the others in the batch get their answers. Any other entry never gets this word. The engine asks again later and sends the whole text with `keep` zero. Reuse what the sequence still holds of it, or a long prompt is computed twice.
+* An entry that names an answer which was not ready is not ready either.
+* Start preparing when you first see a schema, also in an entry with `want` zero.
+* No schema may stay unready for ever. After a time of your choice, answer `CALLABLE_FAILED`. Do the same for a schema that you cannot use.
+* A schema binds only the choice, not what is computed. So an entry whose last token is still to come can be computed at once, and its choice made when that token is known. If a mask is made on the host, an entry that names an answer still to come gets its choice only after that answer has been read.
+* With several answers in an entry, each is chosen under the schema after the tokens before it. After a token that breaks the schema any answer will do.
+* Entries are repeated, cut and moved. So take the state of the schema from the tokens of the reply.
+* When the reply is complete, only an end token may follow.
+* If the model writes its thinking first, the schema must not bind that. The token that ends the thinking belongs to your configuration. Without it, offer no `response_format` for a model whose prompt leaves the thinking open.
+
 ## What the answers depend on
 
 An answer must depend on the history alone. It may not depend on which other entries share the batch, on the mode, or on how the history arrived. The worker's guarantees about which text it returns rest on this.
 
 Floating-point arithmetic often falls short of it, because the shape of a computation changes how sums are rounded. Then the guarantees hold only up to that difference: a request can get another reply than the same request would get alone. Everything else the worker guarantees is unaffected.
+
+**This includes guessing.** An engine that guesses the next tokens has several of them checked in one call, and that shape rounds differently from one token at a time. Every token is still the model's own answer in the call that computed it. But in `bfloat16`, where two tokens are almost level, the reply can take another turn there than without guesses. Long replies often do. Where the guesses come from makes no difference: with a real model on a card, guesses from the text and guesses of a trained head changed the replies at the same places, and in `float32` the head's changed none.
 
 Measure the difference before you serve. `check --allow COUNT` from [the checker](../../callables/check/README.md) accepts up to `COUNT` differing answers in each comparison and prints how many there were. Without `--allow` it accepts none. For Qwen3-0.6B on a CPU, `float32` had no differing answers and `bfloat16` had [about one in a hundred](../../callables/torch/README.md#floating-point).
 

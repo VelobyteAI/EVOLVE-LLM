@@ -52,9 +52,13 @@ vLLM usually keeps the cache of each layer in one piece and copies blocks layer 
 
 It builds vLLM's `EngineCore`, which loads the model, sizes the cache and compiles, and then never uses its scheduler. Without `share`, each sequence owns a fixed set of cache blocks, so a kept history stays resident without vLLM's prefix cache, and a fork uses vLLM's own block copies. Sequences that go on or roll back stay in vLLM's worker state and update incrementally via `CachedRequestData`: their new tokens are written straight into the pinned memory that vLLM's kernels read, and their lengths with one staged write; fresh starts and fork targets recreate their `NewRequestData`.
 
+A row may be written directly only if every call that reads that place has been answered. That holds for tokens that go on from an answered text. A new text goes through vLLM's own staged writes, because a call that is still out may read the row it replaces.
+
+The total length of a text is not written to vLLM's `total_len`, since nothing in this callable reads it there. A logits processor of your own, given in `engine`, would see an old value, so do not use one that depends on it.
+
 A function sent to the workers runs the forward pass and takes the hidden states before vLLM samples. When every scheduled token in the batch needs a logit (true for decode and drafted verification batches), it slices `state.hidden_states[: total_num_scheduled_tokens]` directly without building index tensors or copying hidden states; otherwise it reuses GPU `batch.logits_indices` when `scheduled_spec_decode_tokens` covers each row's extra answers or selects the wanted positions from the same hidden states. Non-finite checks and argmax indices are transferred in a single fused device-to-host pass.
 
-`forward` returns once the pass is launched, so [two calls overlap](../process/README.md#work-in-flight). The choices are written to vLLM's `last_sampled_tokens` on the device, and a row with the tokens `[-1]` has its length set above `prefill_len`, so that vLLM takes its input from there. A choice that is not finite reaches the host as -1 and fails its entry. vLLM's host buffers for staged writes have two slots, so each call applies its writes once. If vLLM raises in the middle of a pass, writes that were staged and not applied are dropped before the next one, and every sequence is given to vLLM anew. The call is then [asked again in parts](../process/README.md#failure).
+`forward` returns once the pass is launched, so [two calls overlap](../process/README.md#work-in-flight). The choices are written to vLLM's `last_sampled_tokens` on the device, and a row with the tokens `[-1]` has its length set above `prefill_len`, so that vLLM takes its input from there. A choice that is not finite reaches the host as -1 and fails its entry. A call first empties the place where its answers will be kept, so a call that fails halfway never hands out those of an earlier one. vLLM's host buffers for staged writes have two slots, so each call applies its writes once. If vLLM raises in the middle of a pass, writes that were staged and not applied are dropped before the next one, and every sequence is given to vLLM anew. The call is then [asked again in parts](../process/README.md#failure).
 
 [test](test) needs a card. Its own limits fit Qwen3-0.6B. Give it no fewer sequences and no shorter ones: with fewer it can miss a fault. Use `float32` with `TRITON_F32_DEFAULT=ieee`, since Triton otherwise multiplies less exactly. It keeps the device behind the host and requires equal answers, and wrong ones from a copy of `model.py` that applies twice. In many of its calls one sequence is source and target of copies, so one that carries out copies in turn must give wrong answers too. It also makes calls of several rows raise, before and after their writes were staged, and requires that every entry is still answered as if nothing had happened. After an error whole texts are fed again, which changes the arithmetic of shorter formats, so this part fails with `bfloat16`. A copy that does not drop the staged writes must give wrong answers. Run it after every change of vLLM's version.
 
@@ -84,9 +88,23 @@ vLLM compiles the kernels of its sampler at the first start on a machine, with o
 | `share` | `true` if the sequences share the cache. Otherwise each has a fixed range for a text of full length. |
 | `rows` | The most sequences in one pass, by default all. vLLM's `max_num_seqs`. |
 
+**Take `share` only with an engine that sends one call at a time,** such as [`sharing`](../../framework/first/README.md). With calls in flight a reply can get a wrong token. The default engine keeps calls in flight, and it would start.
+
 With `share`, a sequence takes only the blocks that its text needs, so many more sequences can be open than would fit at full length. That needs an engine that keeps the sum of its texts below the memory. Other engines start only if all sequences fit at full length. The callable tells its number of blocks, less the one that vLLM keeps for itself, and the size of a block.
 
 Sequences with a common beginning share its full blocks, and a last block that is only partly filled is copied before one of them writes to it. vLLM holds state of full length for each row, so set `rows` if there are many sequences. A call with more rows takes several passes. A sequence that has not been used for long loses its row and keeps its blocks.
+
+## Schemas
+
+| In the configuration | Meaning |
+| --- | --- |
+| `schemas` | `true` if replies can be held to a `response_format` |
+| `thinking_ends` | The token that ends the model's thinking. The schema starts behind it. Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
+| `schema_seconds` | How long a schema may take to compile before its requests fail, 60 by default |
+
+vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. So think twice before you offer this to strangers. An entry has room for 32,000 words of settings, and a schema takes one word a byte.
+
+The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
 
 ## Texts in host memory
 

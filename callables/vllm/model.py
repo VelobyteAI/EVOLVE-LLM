@@ -20,15 +20,23 @@ from vllm.v1.kv_cache_interface import is_full_attention_spec
 MENU = dict.fromkeys(("temperature", "top_p", "top_k", "min_p", "seed"), {"form": "number", "state": "same"})
 
 
+SETTINGS = 256
+
+
+def spelled(words):
+    names, at = list(MENU), 0
+    while at < len(words):
+        place, size = words[at : at + 2]
+        yield names[place], bytes(words[at + 2 : at + 2 + size])
+        at += 2 + size
+
+
 def sampling(words, vocabulary):
-    given, names = {}, list(MENU)
-    while words:
-        place, size = words[:2]
+    given = {}
+    for name, text in spelled(words):
         with suppress(ValueError):
-            value = float(bytes(words[2 : 2 + size]))
-            if value == value:
-                given[names[place]] = value
-        words = words[2 + size :]
+            if MENU[name]["form"] == "number" and float(text) == float(text):
+                given[name] = float(text)
 
     def within(name, usual, low, high):
         return min(max(given.get(name, usual), low), high)
@@ -96,7 +104,7 @@ def transfer(worker, back, sources, targets):
         torch.cuda.current_stream().wait_stream(stream)
 
 
-def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held, early=False):
+def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held, masks, early=False):
     import torch
 
     worker.launched = {other: call for other, call in getattr(worker, "launched", {}).items() if other != turn}
@@ -134,6 +142,19 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, hel
             runner.sampler.apply_staged_writes()
         runner.execute_model(output, is_profile=plain)
         state, runner.execute_model_state = runner.execute_model_state, None
+    worker.passed = state, output, wants, vocabulary, turn, (updates, starts) if early else None
+    if masks is not None:
+        choose(worker, *masks)
+
+
+def choose(worker, bits, firsts):
+    import numpy as np
+    import torch
+    import xgrammar
+
+    runner, (state, output, wants, vocabulary, turn, early) = worker.model_runner, worker.passed
+    worker.passed, states = None, runner.req_states
+    with torch.inference_mode():
         batch = state.input_batch
         reads = [max(1, wants[name]) for name in batch.req_ids]
         ends = list(accumulate(reads))
@@ -144,11 +165,17 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, hel
                 places = torch.cat([torch.arange(end - n, end) for end, n in zip(batch.query_start_loc_np[1:].tolist(), reads)]).to(places.device)
         rows = batch.idx_mapping.repeat_interleave(async_tensor_h2d(reads, device=batch.idx_mapping.device), output_size=ends[-1])
         warm = runner.sampler.sampling_states.temperature
-        parts = []
+        shaped = {end - wants[n] + i: firsts[n] + i for n, end in zip(batch.req_ids, ends) if n in firsts for i in range(wants[n])}
+        parts, start = [], 0
         for part, row, spot in zip(*(whole.split(1024) for whole in (state.hidden_states[places], rows, batch.positions[places]))):
             logits = runner.model.compute_logits(part)
             if logits.shape[-1] != vocabulary:
                 raise ValueError(f"the model has {logits.shape[-1]} tokens and the worker expects {vocabulary}")
+            if own := {at - start: bit for at, bit in shaped.items() if start <= at < start + len(part)}:
+                mask = np.full((len(part), bits.shape[1]), -1, np.int32)
+                mask[list(own)] = bits.numpy()[list(own.values())]
+                xgrammar.apply_token_bitmask_inplace(logits, async_tensor_h2d(mask, device=logits.device), indices=list(own))
+            start += len(part)
             value, index = logits.max(-1)
             if warm.np[batch.idx_mapping_np].any():
                 drawn, _ = runner.sampler.sample(logits, row, batch.idx_mapping, batch.idx_mapping_np, spot, None, None, None)
@@ -158,6 +185,7 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, hel
         if early:
             picks = next(worker.gate.picks)
             picks.np[:] = -1
+            updates, starts = early
             order = {name: row for row, (name, *_) in enumerate(updates)}
             worker.prepared = starts, picks.np, {name: (order[name], (at, end - n)) for at, (name, n, end) in enumerate(zip(batch.req_ids, reads, ends))}
         if early:
@@ -219,7 +247,13 @@ def open(config, limits, budget):
     if places and not room:
         raise ValueError("places needs store_bytes, the host memory that all stored texts share")
     host = Blocks(range(engine.model_executor.collective_rpc(shelve, args=(room,))[0] if places else 0), size)
-    leaving, arrived = {}, set()
+    leaving, arrived, lasts, delayed, schemas = {}, set(), {}, [], None
+    if config.get("schemas"):
+        from schemas import MENU as FIELDS, UNUSABLE, Schemas
+
+        global SETTINGS
+        schemas, SETTINGS = Schemas(settings, vocabulary, config), 32000
+        MENU.update(FIELDS)
 
     def carry(source, target, length):
         if target[0] and source[0]:
@@ -251,12 +285,15 @@ def open(config, limits, budget):
         atexit.register(lambda: engine.model_executor.collective_rpc(shut))
         atexit.register(lambda: print(f"early passes: {tally[1]} used, {tally[0]} for nothing, {engine.model_executor.collective_rpc(freed)[0]} let go by the clock", flush=True))
 
-    def reader(turn, parts):
+    def reader(turn, parts, shaped=None, verdicts={}):
         def read():
+            if delayed and delayed[-1] is shaped:
+                decide()
             answers = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), None)
             if answers:
-                used = [(answers[name][:fed][-max(1, want) :], want) for name, fed, want in parts]
-                return [None if -1 in part else part[:want] for part, want in used]
+                used = [(name, answers[name][:fed][-max(1, want) :], want) for name, fed, want in parts]
+                lasts.update((int(name), part[-1]) for name, part, want in used if want and -1 not in part)
+                return [verdicts.get(name, None if -1 in part else part[:want]) for name, part, want in used]
 
         return read
 
@@ -289,7 +326,7 @@ def open(config, limits, budget):
         output.num_scheduled_tokens = dict.fromkeys(ids, 1 + early)
         output.total_num_scheduled_tokens, output.num_common_prefix_blocks = len(ids) * (1 + early), [0]
         try:
-            engine.model_executor.collective_rpc(launch, args=(output, updates, {}, dict.fromkeys(ids, 1 + early), vocabulary, False, turn, False, True))
+            engine.model_executor.collective_rpc(launch, args=(output, updates, {}, dict.fromkeys(ids, 1 + early), vocabulary, False, turn, False, (None, {}), True))
         except Exception:
             traceback.print_exc()
             engine.model_executor.collective_rpc(release, args=(None,))
@@ -301,6 +338,27 @@ def open(config, limits, budget):
             strikes.append(turn)
             print(f"launching a pass early held up the host, for the {len(strikes)}. time of 3", flush=True)
 
+    def shapes(rows):
+        verdicts, shaped = {}, []
+        for sequence, history, tokens, want, words in rows if schemas else ():
+            begun = schemas.begin(dict(spelled(words))) if words else None
+            if want and begun in (False, UNUSABLE):
+                verdicts[str(sequence)] = None if begun is UNUSABLE else False
+            elif want and begun:
+                start = min(begun[2], len(history))
+                shaped.append((sequence, begun, start, history[start:] + tokens, want))
+        return verdicts, shaped
+
+    def masked(shaped):
+        known = [(s, begun, start, tokens[:-1] + [lasts[s]] if tokens[-1] == -1 else tokens, want) for s, begun, start, tokens, want in shaped
+                 if tokens[-1] != -1 or lasts.get(s) is not None]
+        bits, firsts = schemas.mask(known) if known else (None, {})
+        return bits, {str(sequence): first for sequence, first in firsts.items()}
+
+    def decide():
+        while delayed:
+            engine.model_executor.collective_rpc(choose, args=masked(delayed.pop()))
+
     def forward(mode, moves, rows):
         if prepared:
             ends, turn = prepared.pop()
@@ -311,13 +369,15 @@ def open(config, limits, budget):
                 call = reader(turn, [(str(sequence), len(tokens), want) for sequence, _, tokens, want, _ in rows])
                 prepare(mode, moves, rows)
                 return call
-        copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
         pairs = [pair for source, target, keep in moves for pair in zip(blocks(source, keep), blocks(target, keep))] + renewed
+        renewed.clear()
+        decide()
+        verdicts, shaped = shapes(rows)
+        open_end = any(tokens[-1] == -1 for *_, tokens, _ in shaped)
+        copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
         held = bool(leaving) and (any(target in leaving for _, target in pairs) or any(
             offset < leaving.get(block, 0) for name, past, new, *_ in rows for block, offset in card.spots(name, len(past), len(past) + len(new))))
-        held and leaving.clear()
         arrived.clear()
-        renewed.clear()
         finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if resident.pop(s, None)}, [], [], [], {}, {}
         for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
@@ -350,11 +410,13 @@ def open(config, limits, budget):
         output.kv_cache_block_copies = [KVCacheBlockCopy(*pair) for pair in pairs]
         needs = {**resident, **needs}
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped)))
+        held and leaving.clear()
+        open_end and delayed.append(shaped)
         resident.update(needs)
         if early:
             prepare(mode, moves, rows)
-        return reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows])
+        return reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows], shaped, verdicts)
 
     alone = [(0, [], [0] * min(length, budget), 1, [0, 3, *b"0.5", 1, 3, *b"0.5"])]
     pair = [(sequence, [], [0] * min(length, budget // 2, captured // 2 + 1, (cache.num_blocks - 1) // 2 * size), 1, []) for sequence in range(2)]
@@ -365,5 +427,15 @@ def open(config, limits, budget):
             pass
         if None in answers:
             raise ValueError("the model has no finite answer")
+    begins, shape = b'{"from": 8}', b'{"type": "json_object"}'
+    words = [len(MENU) - 2, len(shape), *shape, len(MENU) - 1, len(begins), *begins]
+    answers = [False] if schemas else []
+    while answers == [False]:
+        shared and hold([(0, 0, 0, 8)])
+        call = forward(0, [], [(0, [], [0] * 8, 1, words)])
+        while (answers := call()) is None:
+            pass
+    if None in answers:
+        raise ValueError("no answer under a schema")
     shared and hold([(sequence, sequence, 0, 0) for sequence in range(2)])
     return forward, 2 if compiled.cudagraph_mode else 1, [(config["store"], places, 0)] if places else [], carry, *([((cache.num_blocks - 1) * size, size, most, hold)] if shared else [])
