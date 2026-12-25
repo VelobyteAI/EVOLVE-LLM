@@ -41,7 +41,8 @@ class Worker:
         (place / "good").write_text(json.dumps(GOOD))
         self.events, self.errors, self.read = place / "events", out / f"{name}.err", 0
         self.events.touch()
-        config = {"command": ["python3", str(repo / "callables/process/serve.py"), str(here / "model.py")], "good": str(place / "good"), "events": str(self.events), **more}
+        # "draw": 0 as in the configurations for vLLM: tokens that the callable draws by itself are unknown to the keeper
+        config = {"command": ["python3", str(repo / "callables/process/serve.py"), str(here / "model.py")], "good": str(place / "good"), "events": str(self.events), "draw": 0, **more}
         (place / "callable.conf").unlink(missing_ok=True)
         (place / "callable.conf").write_text("\n".join([str(library), json.dumps(config), "trusted"]))
         own = {**conf, "port": port, "capacity": SEATS, "context": 4096, "max_tokens": 1024}
@@ -135,7 +136,8 @@ def one_by_one(server, tell=tell):
         for chat in chats:
             answer = server.ask({"messages": chat.messages, **chat.more})
             seen = server.noted()
-            row = {"chat": chat.n, "kind": chat.kind, "turn": turn, "answer": answer, "wrong": sum("wrong" in e for e in seen), "loaded": max((e["length"] for e in seen if "load" in e), default=0)}
+            row = {"chat": chat.n, "kind": chat.kind, "turn": turn, "answer": answer, "wrong": sum("wrong" in e for e in seen), "loaded": max((e["length"] for e in seen if "load" in e), default=0),
+                   "loads": sum("load" in e for e in seen), "copied": sum(e["length"] for e in seen if "load" in e)}
             rows.append(row)
             if "status" in answer:
                 tell(False, f"{server.name}: chat {chat.n} ({chat.kind}), turn {turn} was refused", answer)
@@ -217,6 +219,8 @@ for row in alone["store"]:
 for name, rows in sorted(table.items()):
     print(f"  {name}: of {sum(r['prompt'] for r in rows)} tokens of prompts {sum(r['found'] for r in rows)} were found")
 print(f"  {sum(r.get('unsaved', False) for r in alone['store'])} times the last text was not saved, since it added fewer than {GAIN} tokens to an older one that was found instead")
+back = [r for r in alone["store"] if r["loaded"] > SHORT]
+print(f"  {len(back)} times a text came back: {sum(r['loads'] for r in back)} loads copied {sum(r['copied'] for r in back)} tokens for {sum(r['loaded'] for r in back)} that were found")
 print(f"  eight at once: {crowd['store'][1]} texts loaded, {len(crowd['store'][0])} replies compared")
 print(f"{len(wrong)} THINGS ARE NOT RIGHT" if wrong else "ALL RIGHT")
 sys.exit(bool(wrong))
