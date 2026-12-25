@@ -1,5 +1,6 @@
 import atexit
 import os
+import time
 from contextlib import suppress
 from itertools import accumulate, cycle
 from operator import eq
@@ -41,22 +42,32 @@ def gated(worker, rows):
     worker.gate = Gate(rows)
 
 
+def watched(worker):
+    return worker.gate.watched()
+
+
 def freed(worker):
     return worker.gate.freed()
+
+
+def shut(worker):
+    worker.gate.close()
 
 
 def release(worker, fills):
     gate, states = worker.gate, worker.model_runner.req_states
     good = fills is not None and gate.fresh()
-    if good:
-        starts, picks, places = worker.prepared
-        for name, start, tokens in fills:
-            place, (row, first) = states.req_id_to_index[name], places[name]
-            states.all_token_ids._uva_buf.np[place, start : start + len(tokens)] = tokens
-            starts[row] = start
-            picks[first[0]] = first[1] + len(tokens) - 1
-        good = gate.fresh()
-    gate.go()
+    try:
+        if good:
+            starts, picks, places = worker.prepared
+            for name, start, tokens in fills:
+                place, (row, first) = states.req_id_to_index[name], places[name]
+                states.all_token_ids._uva_buf.np[place, start : start + len(tokens)] = tokens
+                starts[row] = start
+                picks[first[0]] = first[1] + len(tokens) - 1
+            good = gate.fresh()
+    finally:
+        gate.go()
     return good
 
 
@@ -87,6 +98,7 @@ def transfer(worker, back, sources, targets):
 def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held, early=False):
     import torch
 
+    worker.launched = {other: call for other, call in getattr(worker, "launched", {}).items() if other != turn}
     if held:
         torch.cuda.current_stream().wait_stream(worker.shelf[1])
 
@@ -144,15 +156,17 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, hel
         finite, index = torch.cat([value.isfinite() for value, _ in parts]), torch.cat([index for _, index in parts])
         if early:
             picks = next(worker.gate.picks)
-            picks.np[: len(ends)] = [end - 1 for end in ends]
+            picks.np[:] = -1
             order = {name: row for row, (name, *_) in enumerate(updates)}
             worker.prepared = starts, picks.np, {name: (order[name], (at, end - n)) for at, (name, n, end) in enumerate(zip(batch.req_ids, reads, ends))}
-        last = index[picks.uva(len(ends))] if early else index if len(index) == len(ends) else index[async_tensor_h2d([end - 1 for end in ends], device=index.device)]
+        if early:
+            picked, before = picks.uva(len(ends)), states.last_sampled_tokens[batch.idx_mapping, 0]
+        last = torch.where(picked < 0, before, index[picked.clamp(min=0)]) if early else index if len(index) == len(ends) else index[async_tensor_h2d([end - 1 for end in ends], device=index.device)]
         states.last_sampled_tokens[batch.idx_mapping, 0] = last
         copy, done = torch.where(finite, index, -1).to("cpu", non_blocking=True), torch.cuda.Event()
         done.record()
     spans = {name: slice(end - n, end) for name, n, end in zip(batch.req_ids, reads, ends)}
-    worker.launched = {**getattr(worker, "launched", {}), turn: (done, copy, spans)}
+    worker.launched[turn] = done, copy, spans
 
 
 def look(worker, turn):
@@ -226,10 +240,14 @@ def open(config, limits, budget):
                               sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=None,
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
 
-    prepared, tally = [], [0, 0]
+    prepared, tally, strikes = [], [0, 0], []
+    compiled = settings.compilation_config
+    captured = max(compiled.prefill_cudagraph_capture_token_sizes or [0]) or compiled.max_prefill_cudagraph_capture_tokens or compiled.max_cudagraph_capture_size or 0
+    if early and not (compiled.cudagraph_mode and compiled.cudagraph_mode.name == "FULL" and captured):
+        raise ValueError("early_room needs cudagraph_mode FULL and max_prefill_cudagraph_capture_tokens")
     if early:
         engine.model_executor.collective_rpc(gated, args=(count,))
-        atexit.register(lambda: engine.model_executor.collective_rpc(release, args=(None,)))
+        atexit.register(lambda: engine.model_executor.collective_rpc(shut))
         atexit.register(lambda: print(f"early passes: {tally[1]} used, {tally[0]} for nothing, {engine.model_executor.collective_rpc(freed)[0]} let go by the clock", flush=True))
 
     def reader(turn, parts):
@@ -251,8 +269,13 @@ def open(config, limits, budget):
         guessing = sum(want > 1 for *_, want, _ in rows)
         if mode or moves or 10 * guessing <= len(rows) or not all(history and want for _, history, _, want, _ in rows):
             return
-        if len(rows) * (1 + early) > budget or max(ends.values()) + 1 + early > length:
+        if len(strikes) > 2 or len(rows) * (1 + early) > min(budget, captured) or max(ends.values()) + 1 + early > length:
             return
+        if not all(engine.model_executor.collective_rpc(watched)):
+            strikes.extend((0, 0, 0))
+            print("the clock that lets the card go is dead, so no pass is launched early any more", flush=True)
+            return
+        begun = time.monotonic()
         output, updates, turn, cached = SchedulerOutput.make_empty(), [], next(turns), []
         for sequence, end in ends.items():
             told, under = resident[sequence]
@@ -266,6 +289,9 @@ def open(config, limits, budget):
         output.total_num_scheduled_tokens, output.num_common_prefix_blocks = len(ids) * (1 + early), [0]
         prepared.append((ends, turn))
         engine.model_executor.collective_rpc(launch, args=(output, updates, {}, dict.fromkeys(ids, 1 + early), vocabulary, False, turn, False, True))
+        if time.monotonic() - begun > 0.5:
+            strikes.append(turn)
+            print(f"launching a pass early held up the host, for the {len(strikes)}. time of 3", flush=True)
 
     def forward(mode, moves, rows):
         if prepared:
@@ -320,8 +346,6 @@ def open(config, limits, budget):
             prepare(mode, moves, rows)
         return reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows])
 
-    compiled = settings.compilation_config
-    captured = compiled.max_prefill_cudagraph_capture_tokens or compiled.max_cudagraph_capture_size or 0
     alone = [(0, [], [0] * min(length, budget), 1, [0, 3, *b"0.5", 1, 3, *b"0.5"])]
     pair = [(sequence, [], [0] * min(length, budget // 2, captured // 2 + 1, (cache.num_blocks - 1) // 2 * size), 1, []) for sequence in range(2)]
     for rows in (alone, pair)[:most]:

@@ -14,17 +14,19 @@ from vllm.v1.worker.gpu.buffer_utils import UvaBuffer
 
 LIMIT = 1.0
 CALLS = 4
-OPEN, ARMED, FREED, SINCE = 0, 1, 2, 2
+OPEN, ARMED, FREED, SINCE, BEAT = 0, 1, 2, 2, 3
 WATCH = f"""
 import mmap, os, sys, time
-room, parent = mmap.mmap(int(sys.argv[1]), 4096), os.getppid()
+room, parent = mmap.mmap(int(sys.argv[1]), 4096), int(sys.argv[2])
 words, times = memoryview(room).cast("I"), memoryview(room).cast("Q")
 while os.getppid() == parent:
+    times[{BEAT}] = time.monotonic_ns()
     time.sleep({LIMIT / 20})
     armed, since = words[{ARMED}], times[{SINCE}]
     if armed != words[{OPEN}] and time.monotonic_ns() - since > 1e9 * {LIMIT} and armed == words[{ARMED}]:
         words[{FREED}] += 1
         words[{OPEN}] = armed
+words[{OPEN}] = words[{ARMED}]
 """
 
 
@@ -50,9 +52,18 @@ class Gate:
         place = ctypes.addressof(ctypes.c_char.from_buffer(self.room))
         agreed(driver.cuMemHostRegister(place, 4096, driver.CU_MEMHOSTREGISTER_DEVICEMAP))
         self.address, self.count = agreed(driver.cuMemHostGetDevicePointer(place, 0)), 0
-        self.watch = subprocess.Popen([sys.executable, "-I", "-c", WATCH, str(file)], pass_fds=[file])
+        command = [sys.executable, "-I", "-c", WATCH, str(file), str(os.getpid())]
+        self.watch = subprocess.Popen(command, pass_fds=[file], start_new_session=True)
         os.close(file)
         self.picks = cycle([UvaBuffer(rows, torch.int64) for _ in range(CALLS)])
+        begun = time.monotonic()
+        while not self.watched():
+            if time.monotonic() - begun > 30:
+                raise RuntimeError("the clock that lets the card go does not start")
+            time.sleep(0.01)
+
+    def watched(self):
+        return time.monotonic_ns() - self.times[BEAT] < 5e8 * LIMIT
 
     def arm(self):
         self.count = (self.count + 1) % 2**32
@@ -68,3 +79,8 @@ class Gate:
 
     def go(self):
         self.words[OPEN] = self.count
+
+    def close(self):
+        self.go()
+        self.watch.kill()
+        self.watch.wait()

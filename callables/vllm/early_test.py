@@ -1,3 +1,4 @@
+import gc
 import json
 import random
 import sys
@@ -50,9 +51,25 @@ class Text:
 
 texts = [Text(n) for n in range(12)]
 print("the replies to compare with are there", flush=True)
-rows, checked, kinds = {}, 0, dict.fromkeys(("usual", "a new text", "a reply less", "too many guesses", "a pause", "ahead"), 0)
-for turn in range(700):
-    kind = dice.choices(list(kinds), (80, 4, 4, 2, 0.4, 4))[0]
+REAL = {name: getattr(model.module, name) for name in ("launch", "release")}
+rows, checked, kinds = {}, 0, dict.fromkeys(("usual", "a new text", "a reply less", "too many guesses", "a pause", "ahead", "ahead beside guesses", "a failed launch", "a failed release", "a dead clock"), 0)
+lost = False
+
+
+def failing(name, early):
+    real = getattr(model.module, name)
+
+    def fails(worker, *rest):
+        if name == "launch" and rest[-1] is early:
+            return real(worker, *rest)
+        setattr(model.module, name, real)
+        raise MemoryError(f"planted: {name} fails")
+
+    setattr(model.module, name, fails)
+
+
+for turn in range(1000):
+    kind = "a dead clock" if turn == 950 else dice.choices(list(kinds), (80, 4, 4, 2, 0.4, 4, 12, 1, 1, 0))[0]
     if len(rows) < 3:
         kind = "a new text"
     kinds[kind] += 1
@@ -60,6 +77,13 @@ for turn in range(700):
         del rows[dice.choice(list(rows))]
     if kind == "a pause":
         time.sleep(1.5)
+    if kind == "a dead clock":
+        from gate import Gate
+
+        for gate in gc.get_objects():
+            if isinstance(gate, Gate):
+                gate.watch.kill()
+        time.sleep(1)
     entries, own = [], []
     if kind == "a new text" and len(rows) < ROWS:
         name, text = dice.choice([n for n in range(ROWS) if n not in rows]), dice.choice(texts)
@@ -71,17 +95,33 @@ for turn in range(700):
         guesses = text.whole[end + 1 : end + 1 + right]
         if right < count:
             guesses += [(text.whole[end + 1 + right] + 1) % 90000, *(dice.randrange(1000, 90000) for _ in range(count - right - 1))]
-        entries.append((name, end, [text.whole[end], *guesses], count + 1, text.settings))
+        whole = text.whole[: end + 1] if lost else [text.whole[end]]
+        entries.append((name, 0 if lost else end, [*whole, *guesses], count + 1, text.settings))
         own.append((name, text, end + 1, right))
-    call(entries)
-    if kind == "ahead":
-        more = [(name, start, [serve.LATER + start], 1, text.settings) for name, text, start, _ in own if start < LENGTH - 8]
-        call(more)
+    lost = False
+    if kind.startswith("a failed"):
+        failing(*{"a failed launch": ("launch", True), "a failed release": ("release", None)}[kind])
+        call(entries)
+        lines.finish()
+        lost, planted = told[-1][0], getattr(model.module, kind.split()[-1]).__name__ == "fails"
+        if planted:
+            setattr(model.module, *([(kind.split()[-1], REAL[kind.split()[-1]])][0]))
+        if lost:
+            told.pop()
+            continue
+    else:
+        call(entries)
+    more = []
+    if kind.startswith("ahead"):
+        counts = {name: want for name, _, _, want, _ in entries}
+        more = [(name, start, [serve.LATER + start], 1, text.settings) for name, text, start, _ in own if start < LENGTH - 8 and counts[name] == 1]
+        if more:
+            call(more)
     for (name, text, start, right), got in zip(own, answers(entries)):
         assert got[: right + 1] == text.whole[start : start + right + 1], f"turn {turn}, {kind}, sequence {name}: {got[: right + 1]} and not {text.whole[start : start + right + 1]}"
         checked += right + 1
         rows[name] = text, start + right
-    if kind == "ahead":
+    if more:
         for (name, start, *_), (got,) in zip(more, answers(more)):
             text = rows[name][0]
             assert got == text.whole[start + 1], f"turn {turn}, ahead, sequence {name}"
