@@ -24,7 +24,10 @@ from Rattle.ordinary.specs.Read use malformed, missing, stranger
 from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book, plain-Order as Order
 from Rattle.ordinary.types.plain-Order use Bad, Plain, Refused, Stranger
 from Rattle.response.specs.Render use json
+from Rattle.strict_json.specs.Checking use shape
+from Rattle.strict_json.types use checking-Shape as Shape
 from Rattle.strings.specs.Decode use Bytes
+from Rattle.talk.specs.Dialect use vocabulary
 from Rattle.talk.specs.Speech use fine
 from Rattle.talk.types use dialect-Dialect as Dialect
 from Rattle.tokens.types use tables-Table as Table
@@ -66,6 +69,18 @@ too_long context prompt budget = json (bytes "HTTP/1.1 400 Bad Request\r\n")
     ((((((bytes "{\"error\":{\"message\":\"This model's maximum context length is " ++ decimal context) ++ bytes " tokens. The prompt takes ") ++ decimal prompt) ++ bytes " and the reply needs ") ++ decimal (cond (eqb budget 0) 1 budget)) ++
       bytes ".\",\"type\":\"invalid_request_error\",\"param\":\"prompt\",\"code\":\"context_length_exceeded\"}}")
 
+abbrev pub format_name : Bytes
+format_name = bytes "\"response_format\""
+
+abbrev pub endless_name : Bytes
+endless_name = bytes "\"ignore_eos\""
+
+abbrev pub behind_thoughts : Bytes
+behind_thoughts = explained format_name (bytes "This model may think before it answers, and in a completion no schema could then be kept to. Use /v1/chat/completions.")
+
+abbrev pub without_end : Bytes
+without_end = explained endless_name (bytes "A reply that keeps to a schema has to end where the model ends it. Leave out ignore_eos or response_format.")
+
 abbrev pub foreign : List Bytes
 foreign = bytes "\"messages\"" ∷ (bytes "\"max_completion_tokens\"" ∷ (bytes "\"logprobs\"" ∷ (bytes "\"top_logprobs\"" ∷ (bytes "\"tool_choice\"" ∷ (bytes "\"parallel_tool_calls\"" ∷ [])))))
 
@@ -74,7 +89,7 @@ foreign_in [] = none
 foreign_in (p ∷ ps) = cond (any p.name foreign && cond (equal p.value (bytes "null")) false true) (some p.name) (foreign_in ps)
 
 abbrev pub without : Bytes → Bytes → Bool
-without name value = equal name prompt_name || (any name foreign || (equal name (bytes "\"best_of\"") && equal value (bytes "1")))
+without name value = equal name prompt_name || (any name foreign || ((equal name (bytes "\"best_of\"") && equal value (bytes "1")) || (equal name endless_name && equal value (bytes "true"))))
 
 abbrev pub stand_in : Piece
 stand_in = record { name = bytes "\"messages\""; value = bytes "[{\"role\":\"user\",\"content\":\"a\"}]" }
@@ -82,6 +97,29 @@ stand_in = record { name = bytes "\"messages\""; value = bytes "[{\"role\":\"use
 abbrev pub plainly : List Piece → List Piece
 plainly [] = stand_in ∷ []
 plainly (p ∷ ps) = cond (without p.name p.value) (plainly ps) (p ∷ plainly ps)
+
+abbrev pub is_free : Shape → Bool
+is_free Shape.Free = true
+is_free Shape.Formed = false
+is_free (Shape.Wrong _) = false
+
+abbrev pub formatted : List Piece → Bool
+formatted [] = false
+formatted (p ∷ ps) = (equal p.name format_name && cond (equal p.value (bytes "null") || is_free (shape p.value)) false true) || formatted ps
+
+abbrev pub endless : List Piece → Bool
+endless [] = false
+endless (p ∷ ps) = (equal p.name endless_name && equal p.value (bytes "true")) || endless ps
+
+abbrev pub may_think : Dialect → Bool
+may_think dialect = ltb dialect.template.conceal (vocabulary dialect) || ltb dialect.template.reveal (vocabulary dialect)
+
+abbrev pub barred : Dialect → List Piece → Option Bytes
+barred dialect all = cond (formatted all) (cond (may_think dialect) (some behind_thoughts) (cond (endless all) (some without_end) none)) none
+
+abbrev pub fair : Option Bytes → Result (Unit {0}) Bytes
+fair none = Ok tt
+fair (some why) = Err why
 
 abbrev pub or_tell : {A : Type 0} → Result A Bytes → (A → Heard) → Heard
 or_tell (Err wire) _ = tells wire
@@ -144,9 +182,12 @@ mod _ (dialect : Dialect) (book : Book) where
           or_tell (ordered dialect (fields book false (begun book) (plainly rest))) (λ r. finished dialect settings limited r (tokens_of dialect.tables.table text))))
 
 mod _ (dialect : Dialect) (book : Book) (menu : Menu) where
-  abbrev pub taken : ℕ → List Piece → Heard
-  taken client all = or_tell (settings_in (ignored menu.settings (others menu.settings all)) (wishes menu client 0 menu.settings all []))
+  abbrev pub wished : ℕ → List Piece → Heard
+  wished client all = or_tell (settings_in (ignored menu.settings (others menu.settings all)) (wishes menu client 0 menu.settings all []))
       (λ settings. asked dialect book settings (bounded all) (others menu.settings all))
+
+  abbrev pub taken : ℕ → List Piece → Heard
+  taken client all = or_tell (fair (barred dialect all)) (λ _. wished client all)
 
   abbrev pub opened : ℕ → Option (List Piece) → Heard
   opened _ none = tells (wire_of malformed)

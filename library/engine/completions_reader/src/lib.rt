@@ -8,6 +8,7 @@ use json::{Request, text as whole_text};
 use marked_text::tokens_in;
 use ordinary::{Order, Piece, Reading, fields, malformed, pieces, stranger};
 use reply::{json_response, push_u64};
+use strict_json::{Shape, shape};
 use talk::Dialect;
 
 #[total]
@@ -53,13 +54,13 @@ fn unknown_path() -> Vec<u8>
 }
 
 #[total]
-fn explained(why: &[u8]) -> Vec<u8>
-    ensures { result ≡ specs.explained specs.prompt_name why.now }
+fn explained(name: &[u8], why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.explained name.now why.now }
 {
     let mut out = copied(b"{\"error\":{\"message\":\"");
     out.extend_from_bytes(why);
     out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
-    out.extend_from_bytes(b"\"prompt\"");
+    out.extend_from_bytes(name);
     out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
     json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
 }
@@ -68,7 +69,7 @@ fn explained(why: &[u8]) -> Vec<u8>
 fn unwritable() -> Vec<u8>
     ensures { result ≡ specs.unwritable }
 {
-    explained(b"This server can't turn the prompt into tokens.")
+    explained(b"\"prompt\"", b"This server can't turn the prompt into tokens.")
 }
 
 #[total]
@@ -118,7 +119,7 @@ fn at_home(strange: Option<Vec<u8>>) -> Result<(), Vec<u8>>
 fn without(name: &[u8], value: &[u8]) -> bool
     ensures { result ≡ specs.without name.now value.now }
 {
-    name == b"\"prompt\"" || (foreign(name) || (name == b"\"best_of\"" && value == b"1"))
+    name == b"\"prompt\"" || (foreign(name) || ((name == b"\"best_of\"" && value == b"1") || (name == b"\"ignore_eos\"" && value == b"true")))
 }
 
 #[total]
@@ -188,7 +189,7 @@ fn text_of(text: Option<String>) -> Result<String, Vec<u8>>
     ensures { result ≡ specs.text_of text }
 {
     match text {
-        None => Err(explained(b"The prompt must be one text.")),
+        None => Err(explained(b"\"prompt\"", b"The prompt must be one text.")),
         Some(text) => Ok(text),
     }
 }
@@ -297,10 +298,70 @@ fn asked(dialect: &Dialect, book: &Book, settings: Vec<u32>, limited: bool, rest
 }
 
 #[total]
+fn free(v: &[u8]) -> bool
+    ensures { result ≡ specs.is_free (specs.shape v.now) }
+{
+    match shape(copied(v)) {
+        Shape::Free => true,
+        Shape::Formed => false,
+        Shape::Wrong(_fault) => false,
+    }
+}
+
+#[total]
+fn formatted(all: &[Piece]) -> bool
+    ensures { result ≡ specs.formatted all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == b"\"response_format\"" && !(rest[0].value.as_slice() == b"null" || free(&rest[0].value)) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+pub fn endless(all: &[Piece]) -> bool
+    ensures { result ≡ specs.endless all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == b"\"ignore_eos\"" && rest[0].value.as_slice() == b"true" { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn may_think(dialect: &Dialect) -> bool
+    ensures { result ≡ specs.may_think dialect.now }
+{
+    dialect.template().conceal < dialect.vocabulary() || dialect.template().reveal < dialect.vocabulary()
+}
+
+#[total]
+fn fair(dialect: &Dialect, all: &[Piece]) -> Result<(), Vec<u8>>
+    ensures { result ≡ specs.fair (specs.barred dialect.now all.now) }
+{
+    if !formatted(all) { return Ok(()); }
+    if may_think(dialect) {
+        return Err(explained(b"\"response_format\"", b"This model may think before it answers, and in a completion no schema could then be kept to. Use /v1/chat/completions."));
+    }
+    if endless(all) {
+        return Err(explained(b"\"ignore_eos\"", b"A reply that keeps to a schema has to end where the model ends it. Leave out ignore_eos or response_format."));
+    }
+    Ok(())
+}
+
+#[total]
 fn taken(dialect: &Dialect, book: &Book, menu: &Menu, id: u64, all: Vec<Piece>) -> Result<Wanted, Vec<u8>>
     requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) }
     ensures { specs.Judges (specs.taken dialect.now book.now menu.now id all) result }
 {
+    match fair(dialect, &all) {
+        Err(wire) => return Err(wire),
+        Ok(()) => (),
+    }
     let rest = left_over(menu, &all);
     match settings_in(ignored(&menu.settings, &rest), wishes(menu, id, &all)) {
         Err(wire) => Err(wire),
