@@ -47,6 +47,7 @@ class Job:
                     self.slowest = max(self.slowest or 0, time.thread_time() - between, (between - begun) / max(1, len(reply.tokens) - known))
         except Exception as error:
             self.error = type(error).__name__
+            reply.matcher, reply.tokens = None, []
         self.took = time.thread_time() - start
 
 
