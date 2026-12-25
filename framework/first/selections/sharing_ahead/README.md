@@ -34,4 +34,4 @@ Compare it without the [meter](../../../../callables/meter/README.md), behind wh
 
 In [the guard's](../../guard) play no reply stands still for long, also with many questions at once and room for two whole replies. Questions with long prompts may wait long for their first token, as with [`sharing-log`](../../sharing-log).
 
-A real small model has been served on a processor, with memory for one or two texts of full length, and every reply was the same as alone. That was with the shortest question first and not yet with this order, and that callable takes one call at a time. Going ahead on shared memory hasn't been tried with a real model yet, and no times have been taken.
+It has served a small real model on a card, in `float32`, with the memory nearly full, and every reply was the same as alone. No gain has been shown yet.
