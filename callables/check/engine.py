@@ -71,6 +71,8 @@ def put(name, **values):
 
 
 def open(config, limits, budget):
+    global SIZE
+    SIZE = config.get("size", SIZE)
     settings = Made(parallel_config=Made(world_size=1, world_size_across_dp=1, tensor_parallel_size=1), num_speculative_tokens=0, speculative_config=None, vocabulary=limits[2], late=config.get("late", 3), blocks=config["blocks"], trouble=config.get("trouble", 0),
                     compilation_config=Made(cudagraph_mode=None, max_prefill_cudagraph_capture_tokens=0, max_cudagraph_capture_size=0, prefill_cudagraph_capture_token_sizes=None))
     put("vllm.engine.arg_utils", EngineArgs=lambda **given: Made(create_engine_config=lambda: Made(**vars(settings), most=given["max_num_seqs"])))
