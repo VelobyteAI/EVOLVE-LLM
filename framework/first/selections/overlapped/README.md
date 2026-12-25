@@ -4,7 +4,7 @@
 
 ## What it does differently
 
-It sends the next call while the last one is still being computed, so the model doesn't wait for the engine. So does the default, which also guesses tokens from the text and cuts long prompts. This engine guesses nothing. [`overlapped`](../../../../library/engine/overlapped/README.md) says how it works.
+It sends the next call while the last one is still being computed, so the model doesn't wait for the engine. So does the default, which also guesses tokens from the text and cuts long prompts. This engine guesses nothing. Among the replies that have begun and new questions, those that have begun go first ([`begun_first`](../../../../library/engine/begun_first)): this engine keeps no sequence for a question, and without that order a reply could stand still for a long time while others asked the same. [`overlapped`](../../../../library/engine/overlapped/README.md) says how it works.
 
 The callable has to take names for tokens to come (`later`), and to overlap calls itself. With any other this engine sends one call at a time.
 
