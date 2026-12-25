@@ -1,6 +1,7 @@
 from .forms import arguments, part_of, read_forms, swap, write
 
 NOT_KNOWN = ["not known"]
+OWN_TEXT, OWN_WORDS = "own_guesses.Own_text", "own_words.Own_words"
 
 
 class Judge:
@@ -29,7 +30,19 @@ class Judge:
                 missing[term, at] = NOT_KNOWN
             elif not yes and missing[term, at] is not NOT_KNOWN:
                 missing[term, at].append(read_forms(atom)[0][0])
+        self.ask_for_own_words(labels, missing)
         return {whole: self.lacks(whole, sort, lines, missing) for whole, sort in terms}
+
+    def ask_for_own_words(self, labels, missing):
+        lacking = [at for at, names in missing.items() if OWN_TEXT in names]
+        terms = list(dict.fromkeys(term for term, _ in lacking))
+        said = self.evolve.verdicts(labels, [("state", (OWN_WORDS, term)) for term in terms], "unproved", "refuted")
+        shown = dict(zip(terms, said))
+        for term, at in lacking:
+            if shown[term] is None:
+                missing[term, at] = NOT_KNOWN
+            elif not shown[term]:
+                missing[term, at].append(OWN_WORDS)
 
     def asks_about(self, at):
         return read_forms(self.asked[at][0])[0]
