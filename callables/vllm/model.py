@@ -1,12 +1,12 @@
 import atexit
 import os
 import sys
-import traceback
 from contextlib import suppress
 from itertools import accumulate, cycle
 from operator import eq
 
 from blocks import Blocks
+from errors import tell
 from vllm.engine.arg_utils import EngineArgs
 from vllm.sampling_params import SamplingParams
 from vllm.utils.torch_utils import async_tensor_h2d
@@ -102,8 +102,8 @@ def drafted(worker, state, output, index, places, reads, ends, wants, most):
     worker.missing = missing - {new.req_id for new in output.scheduled_new_reqs if not new.num_computed_tokens}
     try:
         return draft(worker.model_runner, state, index, places, reads, ends, wants, most)
-    except Exception:
-        traceback.print_exc()
+    except Exception as error:
+        tell(error)
         print("the drafter fails, so these texts get no guesses until they are computed anew", file=sys.stderr, flush=True)
         worker.missing |= set(names)
 

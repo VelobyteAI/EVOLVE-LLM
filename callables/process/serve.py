@@ -10,9 +10,10 @@ import stat
 import sys
 import threading
 import time
-import traceback
 from array import array
 from contextlib import contextmanager, suppress
+
+from errors import SHOWN, tell
 
 FAILED = 0xFFFFFFFF
 AGAIN = 0xFFFFFFFE
@@ -281,8 +282,8 @@ class Sequences:
         try:
             self.hold(texts)
             return True
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
             return False
 
     def read(self, notes, entries):
@@ -306,8 +307,8 @@ class Sequences:
             if self.carry(source, target, length) is not False:
                 return True
             self.full += 1
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
         self.shelf.pop(target, None)
         return False
 
@@ -323,8 +324,8 @@ class Sequences:
         rows = [(e.sequence, e.text.tokens, e.tokens[:n], max(0, n - e.skip), e.settings) for e, n in zip(now, sizes)]
         try:
             results = fits and (self.forward(mode, moves, rows) if rows else [])
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
             results = False
         for entry, (_, _, tokens, wanted, _) in zip(now, rows):
             entry.feed(tokens, wanted)
@@ -335,8 +336,8 @@ class Sequences:
         call = results
         try:
             results = results() if callable(results) else results
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
             results = False
         if results is None:
             return False
@@ -446,8 +447,8 @@ def child(model):
         session(line, model)
     except Gone:
         pass
-    except Exception:
-        traceback.print_exc()
+    except Exception as error:
+        tell(error, plain=not model.asked)
         line.reply(1)
 
 
@@ -493,20 +494,11 @@ def host(model, path, follows):
                     except Gone:
                         pass
                     except Exception as error:
-                        traceback.print_exc()
-                        relay.sendall(str(error).encode())
+                        plain = isinstance(error, (Broken, Refused))
+                        tell(error, plain)
+                        relay.sendall((str(error) if plain else type(error).__name__).encode())
                         if isinstance(error, Broken):
                             sys.exit(1)
-
-
-def main(path, place=None, follows=None):
-    ctypes.CDLL(None).prctl(TIMER_SLACK, 1)
-    if follows not in (None, "stdin"):
-        raise SystemExit("usage: serve.py FILE [SOCKET [stdin]]")
-    if place:
-        host(Model(path, os.getpid()), place, follows)
-    else:
-        child(Model(path, os.getppid()))
 
 
 def end(code):
@@ -518,13 +510,29 @@ def end(code):
     os._exit(code)
 
 
-if __name__ == "__main__":
+def main(path, place=None, follows=None):
+    model = Model(path, os.getpid() if place else os.getppid())
+
+    def say(error):
+        error and tell(error, plain=not model.asked)
+
+    sys.unraisablehook = lambda left: say(left.exc_value)
+    threading.excepthook = lambda left: isinstance(left.exc_value, SystemExit) or say(left.exc_value)
     try:
-        main(*sys.argv[1:])
+        ctypes.CDLL(None).prctl(TIMER_SLACK, 1)
+        if follows not in (None, "stdin"):
+            raise SystemExit("usage: serve.py FILE [SOCKET [stdin]]")
+        host(model, place, follows) if place else child(model)
     except SystemExit as left:
-        isinstance(left.code, str) and print(left.code, file=sys.stderr)
-        end(left.code if isinstance(left.code, int) else int(left.code is not None))
-    except BaseException:
-        traceback.print_exc()
+        if left.code is None or isinstance(left.code, int):
+            end(left.code or 0)
+        print("the callable ends the process" if model.asked and not SHOWN else left.code, file=sys.stderr)
+        end(1)
+    except BaseException as error:
+        say(error)
         end(1)
     end(0)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

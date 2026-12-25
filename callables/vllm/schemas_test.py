@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from transformers import AutoTokenizer
 
-sys.path.insert(0, dirname(__file__))
+sys.path[:0] = [dirname(__file__), f"{dirname(__file__) or '.'}/../process"]
 import schemas
 from zod import PAIRS
 
@@ -124,6 +124,13 @@ for prompt in ([1, 2], [1, OPENS, 7, CLOSES, 5, TURN, 3]):
 assert made.begin(0, {"response_format": b'{"type": "text"}', "reply_begins": b'{"from": 1}'}, [0], []) in (False, None)
 for bad in (b"{", b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "("}}}', b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "array", "contains": {"type": "null"}, "uniqueItems": true}}}'):
     assert ready(made, bad, 1) is schemas.UNUSABLE, bad
+errors = io.StringIO()
+with contextlib.redirect_stderr(errors):
+    for bad in ({"type": "string", "pattern": "MINE("}, {"$ref": "#/$defs/MINE"}, {"type": "MINE"}, {"type": "string", "format": "MINE"}):
+        assert ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "MINE", "schema": bad}}).encode(), 1) is schemas.UNUSABLE, bad
+    assert ready(made, b'{"MINE', 1) is schemas.UNUSABLE
+lines = [line for line in errors.getvalue().splitlines() if line.startswith("a schema is refused: ")]
+assert len(lines) == 5 and "MINE" not in errors.getvalue(), errors.getvalue()
 def follows(schema, text):
     begun = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": schema}}).encode(), 0)
     assert begun is not schemas.UNUSABLE, schema

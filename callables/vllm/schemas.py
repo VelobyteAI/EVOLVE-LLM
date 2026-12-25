@@ -1,7 +1,6 @@
 import json
 import sys
 import time
-import traceback
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from hashlib import sha256
@@ -9,6 +8,7 @@ from hashlib import sha256
 import numpy as np
 import torch
 import xgrammar
+from errors import SHOWN
 from filling import FAILED, LATE, Fillings
 from patterns import settled
 from pydantic import TypeAdapter
@@ -139,8 +139,8 @@ class Schemas:
             if grammar and begins is None:
                 raise ValueError("a schema without reply_begins")
             return grammar and (grammar, self.request(sequence, value, json.loads(begins)["from"], history, tokens))
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            print(f"a schema is refused: {type(error).__name__}{f': {error}' if SHOWN else ''}", file=sys.stderr, flush=True)
             return UNUSABLE
 
     def blank(self, count):
