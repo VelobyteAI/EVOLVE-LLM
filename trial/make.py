@@ -25,3 +25,7 @@ for way in ways:
         out.append(step)
     (root / f"trial/log-{way}").write_text("(log\n" + "\n".join("  " + write(s) for s in out) + ")\n")
     print(way, len(out), "steps")
+folder = root / "trial/gated"
+folder.mkdir(exist_ok=True)
+(folder / "log").write_text((root / "trial/log-every").read_text())
+(folder / "problem").write_text("answering\n")
