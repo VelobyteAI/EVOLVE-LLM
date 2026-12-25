@@ -11,7 +11,7 @@ Do steps 1 and 2 of [START.md](../../../START.md) first. They build the default 
 ```bash
 export NAME=smooth SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json
 mkdir "$WORK/$NAME"
-PROBLEM=$(cat "framework/first/selections/$NAME/problem") SELECTION=framework/first/selections/$NAME/log RUN_RESULTS_DIR=$WORK/$NAME framework/first/build
+SELECTION=framework/first/selections/$NAME RUN_RESULTS_DIR=$WORK/$NAME framework/first/build
 cat workloads/*.jsonl > "$WORK/load.jsonl"
 for engine in image "$NAME"; do ./measure "$WORK/$engine" "$SERVE_CONFIG" "$WORK/load.jsonl"; done
 ```
@@ -67,6 +67,6 @@ A new folder is all it takes. It holds:
   (storing.storing ...))
 ```
 
-`SELECTION` takes the path of the `back` like that of a `log`, and the problem is then the one named beside it. The whole log that was built lies with the worker as `made_from`. A [standing worker](../INSTEAD.md) made from it is no longer taken once the problem's log has changed.
+`SELECTION` takes the folder, whichever of the two it holds, and the problem is then the one named in it. The whole log that was built lies with the worker as `made_from`. A [standing worker](../INSTEAD.md) made from it is no longer taken once the problem's log has changed.
 
 Every build proves the engine anew, so what runs is always proved. `try` builds every `back` that a change concerns. Nothing checks yet that every `log` here still builds, for example after a new version of EVOLVE.
