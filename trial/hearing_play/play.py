@@ -7,6 +7,7 @@ def talks(seed, count, longest, spread):
     r = random.Random(seed); made = []
     for i in range(count):
         p = [i] + [r.randrange(3000) for _ in range(r.randrange(8, longest))]; q = [r.randrange(3000) for _ in range(r.randrange(20, 300))]
+        if i % 2: q = (q[:10] * 30)[:len(q)]
         made.append((p, q, r.randrange(spread + 1), r.choice([0, 40])))
     return made
 def run(kind, seats, mode, ts):
@@ -21,6 +22,6 @@ for kind, name in enumerate(["learned alone", "text guesses behind"]):
         for seed, (seats, longest, spread) in enumerate([(4, 40, 0), (8, 900, 30), (16, 60, 0), (32, 1500, 60)]):
             w, n, c, g, r = run(kind, seats, mode, talks(seed, 3 * seats, longest, spread)); whole += w; count += n; calls += c; guessed += g; right += r
         base = base or calls; print(name, "|", word, "| replies whole", whole, "of", count, "| calls", calls, "| guessed", guessed, "right", right, file=out, flush=True)
-        fewer = calls < .5 * base; fine = whole == count and (fewer if mode == 1 else True) and not (mode in (2, 3, 4, 5, 6) and kind == 0 and right > .01 * max(1, guessed) + 5)
+        fewer = calls < .5 * base; fine = whole == count and (guessed > 0 if (kind, mode) == (1, 0) else True) and (guessed == 0 if (kind, mode) == (0, 0) else True) and (fewer if mode == 1 else True) and not (mode in (2, 3, 4, 5, 6) and kind == 0 and right > .01 * max(1, guessed) + 5)
         print(f"{name}, {word}: " + ("every reply is the model's own" if whole == count else "A REPLY IS WRONG OR LACKS SOMETHING") + (", in less than half the calls" if fewer else "") + ("" if fine else ", NOT as expected"), flush=True); bad += not fine
 print("all as expected" if not bad else "something isn't as expected"); sys.exit(bad > 0)
