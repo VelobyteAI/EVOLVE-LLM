@@ -128,6 +128,8 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 
 Its numbers can't be handed over at the start: `opened.py` writes the promise of `conversing` and no other.
 
+**It hasn't served a real model yet.** So far it has been compared with the worker of `conversing` on a made-up model.
+
 ## When the worker stops
 
 | Exit | Why |
