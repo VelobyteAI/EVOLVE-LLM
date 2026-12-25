@@ -1,4 +1,4 @@
-import time, zlib
+import os, time, zlib
 from array import array
 
 READ = [(0, 23.5), (128, 28.5), (512, 41.1), (1024, 78.6), (2048, 154.3), (8192, 608.4)]
@@ -15,6 +15,7 @@ def reading(tokens):
 
 def open(config, limits, budget):
     good = range(1000, 4000)
+    loads = os.open(config["loads"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     due = [0.0]
 
     def forward(mode, moves, rows):
@@ -32,5 +33,7 @@ def open(config, limits, budget):
         text = (shelf[source] if source[0] else state[source[1]])[:length]
         shelf.update({target: text}) if target[0] else state.update({target[1]: text})
         owed[0] += length
+        if not target[0]:
+            os.write(loads, f"{time.time()} {length}\n".encode())
 
     return forward, 1, [(config["store"], config.get("places", 0), 0)], carry
