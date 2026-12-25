@@ -13,7 +13,8 @@ class Session:
         self.read_ports(written)
         self.steps = self.written_steps(written) if written != steps else steps
         self.remember_ports(self.steps)
-        self.back = self.back_alone(next(step for step in self.steps if step[0] == "bind")[-1])
+        self.back = None
+        self.state_the_back()
 
     def selection(self):
         return Selection(self.steps, self.library)
@@ -58,14 +59,19 @@ class Session:
                 if step[0] == "name" or step[0] == "state" and any(name in subterms(step) for name in made)]
         self.begun = self.evolve.keep("begun", write(("log", *kept))) if made else None
 
-    def back_alone(self, engine):
+    def state_the_back(self):
+        bind = next(step for step in self.steps if step[0] == "bind")
+        engine = bind[-1]
         halves = Halves(self.library, self.problem)
         at = halves.back_at(engine)
         for number, (claim, sort) in enumerate(halves.asked_of_back(engine)):
             problem = self.evolve.keep(f"back{number}.half", write(halves.problem_of_back(claim, sort)))
             if self.evolve.logs_for(problem, self.depth, (BACK, engine[at]), self.begun):
-                return problem, at
-        return None
+                self.back = problem, at
+                stated = "state", swap(claim, BACK, engine[at])
+                before = self.steps.index(bind)
+                self.steps = [*self.steps[:before], *(() if stated in self.steps else (stated,)), *self.steps[before:]]
+                return
 
     def problem_of(self, step):
         return self.ports[step[1]][1] if step[0] == "name" else self.problem
