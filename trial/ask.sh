@@ -1,10 +1,9 @@
-export RATTLE_SDK EVOLVE_HOME
-unset SELECTION PROBLEM SERVE_CONFIG
-if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs" | tail -1; fi
-evolve/evolve build > /dev/null
 echo "#### start"
-for p in $(cat trial/which); do
-  evolve/evolve format $p > /tmp/entry && if ! cmp -s /tmp/entry library/engine/$p/package.evolve; then echo "== entry $p"; cat /tmp/entry; cp /tmp/entry library/engine/$p/package.evolve; echo "== end"; fi
-  s=$SECONDS; echo "== $p"; evolve/evolve admit $p 2>&1 | tail -c 60000; echo "exit ${PIPESTATUS[0]} $((SECONDS-s)) s"
-done
+p=models/qwen3.json; f=models/families/qwen3.json
+mkdir -p $RUNNER_TEMP/m
+for n in tokenizer.json tokenizer_config.json; do curl -fsSL --retry 5 -o $RUNNER_TEMP/m/$n "https://huggingface.co/$(jq -r .model $p)/resolve/$(jq -r .revision $p)/$n"; done
+command -v uv > /dev/null || { python3 -m venv $RUNNER_TEMP/uv && $RUNNER_TEMP/uv/bin/pip install --quiet uv; export PATH=$RUNNER_TEMP/uv/bin:$PATH; }
+uv venv --quiet --python 3.12 $RUNNER_TEMP/py
+uv pip install --quiet --python $RUNNER_TEMP/py/bin/python --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cpu xgrammar==0.2.8 "transformers>=5,<6" jinja2
+$RUNNER_TEMP/py/bin/python trial/rule.py $RUNNER_TEMP/m 2>&1 | tail -40
 echo "#### stop"
