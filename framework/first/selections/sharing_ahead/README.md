@@ -8,7 +8,9 @@ The default keeps room for a text of full length in every sequence. Here all tex
 
 A new question comes in only once its text and its whole reply fit, together with all who have begun and all who came before it. [`gives_way`](../../../../library/engine/gives_way) decides that, and whose text is given back.
 
-Questions are read in the order in which they came, with [`first_come`](../../../../library/engine/first_come). The default reads the shortest first. Many questions are open at once here, so the longest wait and the end of the whole load count most: in order of arrival the longest wait for a first token is much shorter, and the last reply is done a little sooner. The price is that the first token comes later on average where a few long prompts stand among many short ones. If that average matters more to you, write `shortest_prefill.shortest_prefill` for `first_come.first_come` in the log. With a tight memory the two come out alike, because only questions that may come in are put in order at all.
+Questions are read in the order in which they came, with [`first_come`](../../../../library/engine/first_come). The default reads the shortest first. Many questions are open at once here, so the longest wait and the end of the whole load count most: in order of arrival the longest wait for a first token is much shorter, and the last reply is done a little sooner. The price is that the first token comes later on average where a few long prompts stand among many short ones. If that average matters more to you, write `shortest_prefill.shortest_prefill` for `first_come.first_come` in the log.
+
+The order counts when memory is plentiful. With little memory it hardly does, and that is meant so: `gives_way` then decides by arrival who comes in, so that whoever has begun needn't stop.
 
 It is built for the problem [`sharing`](../../README.md#an-engine-whose-texts-share-memory). The callable has to tell its memory, and to overlap calls itself.
 
