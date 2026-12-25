@@ -250,13 +250,15 @@ def open(config, limits, budget):
         for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
             own, (told, under) = blocks(sequence, end), resident.pop(sequence, ([], []))
-            if told and start and all(map(eq, told, own)):
+            if told and start and all(map(eq, told, own)) and (not shared or len(told) <= len(own)):
                 cached.append((name, (own[len(told) :],) if len(own) > len(told) else None, start, 0))
                 updates.append((name, start, tokens))
                 if under != settings:
                     changes[name] = sampling(settings, vocabulary)
                 own = max(told, own, key=len)
             else:
+                if tokens == [-1]:
+                    raise RuntimeError("the text before a token still to come is not there any more")
                 told and finished.add(name)
                 new_reqs.append(request(sequence, history, tokens, settings))
             needs[sequence] = own, settings
