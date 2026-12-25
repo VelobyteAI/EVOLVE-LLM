@@ -10,8 +10,9 @@ Arguments with the same name twice, as in `{"x":1,"x":2}`, go into the prompt as
 
 [`meaning`](specs/Meaning.antt) says what a request means, as a plain function of the two JSON values, and [`Reading`](specs/Reading.antt) has its rules. The program is proved to follow it.
 
+**Text parts** of a message are joined with a line break, as in vLLM. [`ordinary`](../ordinary) joins them with nothing between.
+
 ## Where the prompt can differ from vLLM's
 
-* **Text parts** of a message are joined with nothing between, as in [`ordinary`](../ordinary). vLLM puts a line break. The two packages each have this rule, so a change has to be made in both.
 * **Arguments** stay as the client wrote them. vLLM reads them and prints them again.
 * **A tool** keeps its fields in the client's order, and only the fields the client sent. vLLM puts them in an order of its own and adds missing ones as null.
