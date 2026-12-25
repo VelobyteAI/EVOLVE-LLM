@@ -27,6 +27,8 @@ To add your own, export the three functions from a shared library, or write a Py
 
 [qwen3-cpu.json](../configs/qwen3-cpu.json) uses the torch callable on a CPU, which is what the checks here have run.
 
+To try several workers without loading the model each time, [let it stay](process/README.md#a-model-that-stays).
+
 Before you use one on a node:
 
 1. Download the model at the `revision` in its [profile](../models). The files listed there must match its hashes. Point `assets` at them if they are not in the default Hugging Face cache.
