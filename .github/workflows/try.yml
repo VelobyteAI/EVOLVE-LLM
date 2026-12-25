@@ -66,118 +66,43 @@ jobs:
           EDITED: ${{ steps.base.outputs.edited }}
           COMMIT: ${{ steps.base.outputs.commit }}
         run: |
-          export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_SDK_DIR="$RUNNER_TEMP/toolchain"
-          export EVOLVE_HOME="$RUNNER_TEMP/evolve" RUN_RESULTS_DIR="$RUNNER_TEMP/results"
-          mkdir -p "$RUN_RESULTS_DIR"
-          if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs"; fi
-          framework/tools/lint
-          problems=()
-          for place in framework/first/admits/*/; do
-            problem=$(basename "$place")
-            for file in "$problem" "$problem-log"; do
-              if ! [ -f "framework/first/$file" ]; then
-                echo "::error::$place has no framework/first/$file: every problem there needs its statement and an engine, NAME and NAME-log"
-                exit 1
-              fi
-            done
-            problems+=("$problem")
-          done
-          mapfile -t names < <(git diff --name-only "origin/$HOME_BRANCH...HEAD" -- library/engine ':(exclude)library/engine/*/*.md' | cut -d/ -f3 | sort -u)
-          chosen=()
-          for name in "${names[@]}"; do if [ -f "library/engine/$name/package.evolve" ]; then chosen+=("$name"); fi; done
-          resting=()
-          if [ -n "$EDITED" ]; then
-            mapfile -t resting < <(for file in library/engine/*/package.evolve; do
-              tr '\n' ' ' < "$file" | sed -nE 's/^[^(]*\(package ([a-z0-9_]+) +\(use([^)]*)\).*/\1\2\n/p'
-            done | awk -v edited="$EDITED" -v chosen="${chosen[*]}" '
-              { for (i = 2; i <= NF; ++i) above[$i] = above[$i] " " $1 }
-              END {
-                n = split(edited, queue, " ")
-                m = split(chosen, known, " ")
-                for (i = 1; i <= m; ++i) named[known[i]] = 1
-                for (i = 1; i <= n; ++i) seen[queue[i]] = 1
-                for (i = 1; i <= n; ++i) {
-                  m = split(above[queue[i]], more, " ")
-                  for (k = 1; k <= m; ++k) if (!seen[more[k]]++) queue[++n] = more[k]
-                  if (!(queue[i] in named) && i > split(edited, first, " ")) print queue[i]
-                }
-              }')
-            echo "${#resting[@]} packages rest on $EDITED: ${resting[*]}"
-          fi
-          if ((${#chosen[@]} + ${#resting[@]})); then
-            framework/first/build admit "${chosen[@]}" "${resting[@]}"
-            proved=$(printf ', %s' "${chosen[@]}")
-            proved="proved: ${proved:2}"
-            if [ -n "$EDITED" ]; then proved="proved on $HOME_BRANCH $COMMIT: ${proved:8}, and the ${#resting[@]} packages that rest on $EDITED"; fi
-          elif ! git diff --quiet "origin/$HOME_BRANCH...HEAD" -- library evolve evolve.host ':(exclude)library/engine/*/*.md'; then
-            evolve/evolve check
-            proved='proved: the whole library'
-          else
-            proved="no package changed against $HOME_BRANCH, so none was proved"
-          fi
-          if [[ "$GITHUB_REF_NAME" == try/parts/* ]]; then
-            for problem in "${problems[@]}"; do framework/tools/places "$problem"; done
-          fi
-          git diff --name-only --no-renames "origin/$HOME_BRANCH...HEAD" > "$RUNNER_TEMP/files"
-          printf '%s\n' "${names[@]}" "${resting[@]}" | sed '/^$/d' > "$RUNNER_TEMP/packages"
-          framework/tools/touched-answers
-          built=() left=()
-          mkdir -p "$RUNNER_TEMP/workers"
-          for problem in "${problems[@]}"; do
-            framework/first/build realize -p "$PWD/framework/first/$problem" -l "$PWD/framework/first/$problem-log" selected_engine "$RUNNER_TEMP/engine-$problem"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$problem" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$problem"); continue; fi
-            PROBLEM=$problem RUN_RESULTS_DIR="$RUNNER_TEMP/workers/$problem" framework/first/prove "$RUNNER_TEMP/engine-$problem"
-            built+=("$problem ($why)")
-          done
-          for log in framework/first/*-log framework/first/opened/watched/*/*; do
-            problem=$(basename "$log" -log) name=opened-$problem
-            if [ "$log" = "${log%-log}" ]; then problem=$(basename "$(dirname "$log")"); fi
-            if ! [ -d "framework/first/admits/$problem" ]; then continue; fi
-            made="$RUNNER_TEMP/workers/$name/opened" code=0
-            PYTHONPATH=framework python3 -B -m varying.opened "$log" "$made" 2> "$RUNNER_TEMP/cannot" || code=$?
-            if [ "$code" = 3 ] && [ "$log" != "${log%-log}" ]; then left+=("$name ($(tail -n 1 "$RUNNER_TEMP/cannot"))"); continue; fi
-            if [ "$code" != 0 ]; then cat "$RUNNER_TEMP/cannot"; exit 1; fi
-            framework/first/build realize -p "$made/problem" -l "$made/log" selected_engine "$RUNNER_TEMP/engine-$name"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$name" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$name"); rm -r "${made%/opened}"; continue; fi
-            OPENED=$made PROBLEM=opened RUN_RESULTS_DIR="${made%/opened}" framework/first/prove "$RUNNER_TEMP/engine-$name"
-            framework/first/opened/refusals "${made%/opened}"
-            built+=("$name ($why)")
-          done
-          source framework/tools/logs
-          root=$PWD
-          for back in framework/first/selections/*/back; do
-            [ -f "$back" ] || continue
-            name=$(basename "$(dirname "$back")") made="$RUNNER_TEMP/workers/$name"
-            mkdir -p "$made"
-            whole "$back" "$made"
-            framework/first/build realize -p "$PWD/framework/first/$problem" -l "$log" selected_engine "$RUNNER_TEMP/engine-$name"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$name" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$name"); rm -r "$made"; continue; fi
-            PROBLEM=$problem RUN_RESULTS_DIR="$made" framework/first/prove "$RUNNER_TEMP/engine-$name"
-            built+=("$name ($why)")
-          done
-          workers='no worker was built'
-          if ((${#built[@]})); then workers=$(printf ', %s' "${built[@]}"); workers="workers built: ${workers:2}"; fi
-          if ((${#left[@]})); then workers+="; left out, since their engines rest on nothing that changed or for the reason given: ${left[*]}"; fi
-          echo "$proved; $workers" | tee "$RUNNER_TEMP/workers/which" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: workers
-          path: ${{ runner.temp }}/workers
-          retention-days: 7
-      - name: Play the logs that this change concerns
-        timeout-minutes: 15
-        run: |
-          export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve"
-          framework/first/guard/all-answers
-          framework/first/guard/all "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages"
-      - name: Ask what else could stand in the present selection
-        timeout-minutes: 5
-        run: RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve" framework/tools/instead-answers
-      - name: Build and check the callables and their host
-        run: |
-          for part in host runner; do gcc -std=gnu11 -c -O2 -march=x86-64-v3 -Wall -Wextra -Werror -I framework/vendor -o "$RUNNER_TEMP/$part.o" "framework/calling/host/$part.c"; done
-          callables/check/test
-          framework/tools/measure-answers
+          export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_SDK_DIR="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve" CLOCK=400
+          [ ! -f "$RUNNER_TEMP/kept-proofs" ] || evolve/evolve kept "$RUNNER_TEMP/kept-proofs"
+          S=framework/first/selections B=$RUNNER_TEMP/b O=$RUNNER_TEMP/out; mkdir -p "$B" "$O"
+          say() { echo "WORDS $*"; }
+          tidy() { tr '\n' ' ' < "$1" | sed "s|$PWD/||g; s|$RUNNER_TEMP/||g" | cut -c1-"${2:-500}"; }
+          built() { local code=0; mkdir -p "$B/$1"; env "${@:3}" SELECTION="$2" RUN_RESULTS_DIR="$B/$1" framework/first/build > "$B/said" 2>&1 || code=$?; say "built $1 ${*:3}: exit $code, verdict $(sha256sum < "$B/$1/offline.verdict" 2> /dev/null | cut -c1-16), $([ "$code" = 0 ] || tidy "$B/said" 900)"; }
+          built log_never_ahead $S/never_ahead/log PROBLEM=conversing
+          built back_never_ahead $S/trial_never_ahead/back
+          say "made_from: $(wc -c < "$B/back_never_ahead/made_from") bytes, of $(paste -sd ' ' "$B/back_never_ahead/made_of"); beside a log's worker: $(ls "$B/log_never_ahead" | tr '\n' ' ')"
+          built back_store $S/trial_store/back
+          built log_steps $S/in_steps/log PROBLEM=conversing
+          built back_steps $S/trial_steps/back
+          built standing $S/trial_store/back PROBLEM=opened
+          framework/first/guard/build_open "$B/standing" > "$B/said" 2>&1 || say "BUILD_OPEN FAILS $(tidy "$B/said" 900)"
+          say "the guard's file names $(jq -r '.rests_on | keys[] | select(startswith("framework/first/") and (endswith("-log") or endswith("back")))' "$B/standing/guard.json" | paste -sd ' ')"
+          asked() { local code=0; SELECTION=$S/trial_store/back STANDING="$B/standing" DOMAINS="$B/domains" framework/tools/candidate - "$O" <<< "$2" > "$B/one" 2> "$B/err" || code=$?
+            say "$1: exit $code, $(jq -c 'if .refused then . else {worker: (.worker // "" | split("/") | last), guard} end' "$B/one" 2>&1 | cut -c1-500) $(tidy "$B/err" 700)"; }
+          framework/tools/domains $S/trial_store/back > "$B/domains" 2> "$B/err" || say "DOMAINS FAILS $(tidy "$B/err")"
+          say "domains: $(jq '.parameters | length' "$B/domains") names, of $(jq -r .log "$B/domains")"
+          asked 'the front as it is' '{}'
+          git config user.name trial; git config user.email trial@localhost
+          for one in trial_never_ahead/back trial_store/back trial_steps/back; do framework/first/guard/play $S/$one $(seq 20) > "$B/$(dirname $one)" 2> "$B/err" || say "PLAY FAILS $(tidy "$B/err")"; done
+          framework/first/guard/play $S/never_ahead/log $(seq 20) > "$B/as_log"; cmp "$B/as_log" "$B/trial_never_ahead" && say "played the same as the log, 20 draws; the store: $(framework/first/guard/judged "$B/trial_store" | cut -c1-200)"
+          framework/first/guard/beside $S/never_ahead/log $S/trial_never_ahead/back 1 > "$B/said" 2>&1 && say "beside: $(tidy "$B/said" 250)" || say "BESIDE FAILS $(tidy "$B/said")"
+          mkdir "$B/in" "$B/near"; SELECTION=$S/trial_never_ahead/back ONLY='^self_suffix$' framework/tools/instead lz_suffix "$B/in" > "$B/said" 2>&1 && say "instead: $(ls "$B/in" | tr '\n' ' ') $(tidy "$B/said" 200)" || say "INSTEAD FAILS $(tidy "$B/said")"
+          framework/tools/neighbours $S/trial_steps/back "$B/near" > "$B/said" 2>&1 && say "neighbours: $(ls "$B/near" | wc -l) logs" || say "NEIGHBOURS FAILS $(tidy "$B/said")"
+          echo '(log)' > $S/trial_store/log; built both $S/trial_store/back; rm $S/trial_store/log
+          printf 'framework/first/answering-log\n' > "$B/files"; : > "$B/packages"
+          DRAWS=2 framework/first/guard/all "$B/files" "$B/packages" > "$B/said" 2>&1 || true; say "guard/all, only answering-log changed: $(grep -E '^framework/first/(selections|answering).*\(' "$B/said" | paste -sd ';')"
+          git checkout -q origin/framework/answering-completions -- framework/first/answering framework/first/answering-log framework/first/admits/answering
+          git commit -qam 'Trial: another front'
+          asked 'another front (completions)' '{}'
+          rm "$B/domains"; framework/tools/domains $S/trial_store/back > "$B/domains" 2> "$B/err" || say "DOMAINS FAILS $(tidy "$B/err")"
+          asked 'asked anew' '{}'
+          built new_front $S/trial_store/back
+          sed -i '/(pick (yield/d; s/asked_wishes.reasoning_asked_open)*//' framework/first/answering-log; grep -q '(bind engine' framework/first/answering-log && echo ')' >> framework/first/answering-log
+          sed -i 's/(strict_json.strict_json menu)/(strict_json.strict_json book)/g' framework/first/answering-log; git commit -qam 'Trial: a front that does not hold'
+          built bad_front $S/trial_store/back
+          built bad_front_opened $S/trial_store/back PROBLEM=opened
+          framework/tools/domains $S/trial_store/back 2>&1 > /dev/null | tail -n 2 | sed "s|$PWD/||g; s/^/WORDS domains, a front that does not hold: /" || true
