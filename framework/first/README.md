@@ -188,7 +188,7 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 | File | Written by | Says |
 | --- | --- | --- |
 | `needs.json` | [`prove`](prove), beside each worker | What the worker needs of its model, from the `needs.json` of its problem in [`admits`](admits), and the worker's SHA-256 |
-| `forms.json` | [`profile.py`](../tools/profile.py), beside `model.bin` | `"tools": "qwen3"` if the model's profile says so and its chat template is, by its SHA-256, the one that was compared. `"tools": "none"` if the model lacks one of the markers: then the worker refuses requests with tools by itself, and serves all others. |
+| `forms.json` | [`profile.py`](../tools/profile.py), beside `model.bin` | `"tools": "qwen3"` if the model's profile says so, its chat template is, by its SHA-256, the one that was compared, and the prompt ends as it did then, with an empty think block. `"tools": "none"` if the model lacks one of the markers: then the worker refuses requests with tools by itself, and serves all others. |
 
 If they don't fit, `serve` ends with exit 3 before the worker starts. Nothing of this is proved, and **a worker that is started without `serve` isn't checked**. If `needs.json` is missing, `serve` says so and goes on. `prepare` copies it, so keep it beside the worker.
 
