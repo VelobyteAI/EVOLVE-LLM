@@ -45,9 +45,11 @@ class Engine:
 
 
 def engine_of(path, given=None):
-    folder = path.parent
-    if path.name in ("log", BACK) and all((folder / name).exists() for name in ("log", BACK)):
+    folder = path if path.is_dir() else path.parent
+    if (path == folder or path.name in ("log", BACK)) and all((folder / name).exists() for name in ("log", BACK)):
         raise SystemExit(f"{folder} holds a log and a back: a log says the whole engine, a back takes its front from the problem's own log, so one of them has to go")
+    if path == folder:
+        path = folder / (BACK if (folder / BACK).exists() else "log")
     problem = problem_for(path, given)
     if path.name != BACK:
         return Engine(problem, path.read_text(), words=str(path))
