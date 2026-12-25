@@ -85,6 +85,20 @@ passes process "$(served ', "places": 5, "budget": 9')" 5 64 1000
 passes process "$(served ', "late": 3')" 9 64 1000
 passes process "$(served ', "places": 5, "late": 3')" 5 64 1000
 fails stores process "$(served ', "places": 5, "lost": 1')" 5 64 1000
+for blocks in 80 20; do
+    passes process "$(served ", \"places\": 5, \"blocks\": $blocks")" 5 64 1000
+    if ! grep -q '^stores: [1-9][0-9]* copies made, [0-9]* not made' "$work/errors" || [[ $blocks == 20 ]] && grep -q ', 0 not made' "$work/errors"; then
+        echo "FAIL the callable miscounts its copies with $blocks blocks"
+        cat "$work/errors"
+        exit 1
+    fi
+    echo "ok   $(grep -h '^stores: ' "$work/errors")"
+done
+mkdir "$work/leaky"
+cp "$here/../process/serve.py" "$work/leaky/"
+sed 's/^            if not self.users\[block\]:$/            if self.users[block] < 2:/' "$here/../process/blocks.py" > "$work/leaky/blocks.py"
+! cmp -s "$here/../process/blocks.py" "$work/leaky/blocks.py"
+fails stores process "$(served ', "places": 5, "blocks": 30' | sed "s|[^\"]*serve.py|$work/leaky/serve.py|")" 5 64 1000
 passes meter "$work/counts $work/process.so $(served ', "places": 5')" 5 64 1000
 fails stores meter "$work/counts $work/process.so $(served ', "places": 5, "lost": 1')" 5 64 1000
 fails answered process "$(served ', "death": 20')" 9 64 1000
@@ -209,6 +223,23 @@ for part in host runner check; do
 done
 "${CC:-cc}" -o "$work/hosted" "$work"/{host,runner,check}.o -ldl
 "$work/hosted" "$work/toy.so" '' "$work/ngram.so" 3 "$work/process.so" "$(served ', "places": 5')"
+shares() {
+    "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -DWHOLE="$1" -DWORDS="$2" -I "$here/../../framework/vendor" -shared -fPIC -o "$work/shares.so" "$here/toy.c"
+}
+shares 4096 2
+WHOLE=4096 STEP=16 "$work/hosted" "$work/shares.so" '' 2> "$work/errors" || { cat "$work/errors"; exit 1; }
+grep -q 'memory for 4096 tokens in steps of 16' "$work/errors" || { echo 'FAIL the host says how much memory is shared'; exit 1; }
+for told in '0 2' '4096 1'; do
+    shares $told
+    if "$work/hosted" "$work/shares.so" '' > "$work/report" 2> "$work/errors" || ! grep -q 'did not tell how much memory' "$work/errors"; then
+        echo "FAIL a callable is opened that tells its memory as '$told'"
+        exit 1
+    fi
+done
+shares 0 0
+WHOLE=0 STEP=0 "$work/hosted" "$work/shares.so" '' 2> "$work/errors" || { cat "$work/errors"; exit 1; }
+! grep -q 'memory for' "$work/errors" || { echo 'FAIL the host speaks of memory that nobody shares'; exit 1; }
+echo 'ok   the host hands on how much memory is shared'
 proved() { sed -n "s/^$1 = \([0-9]*\)$/\1/p" "$here/../../library/engine/site/specs/$2.antt"; }
 words=$(proved most_words Place) names=$(proved widest Names)
 export LONGEST=$((3 + words + 6 * names + 1 + words))
