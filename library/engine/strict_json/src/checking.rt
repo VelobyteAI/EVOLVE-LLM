@@ -1,0 +1,256 @@
+use ordinary::{Piece, pieces, quotes};
+
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Rules,
+    Names,
+    Data,
+}
+
+#[derive(Drop)]
+pub struct Item {
+    pub kind: Kind,
+    pub value: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub enum Fault {
+    Broken,
+    Deep,
+    Shapeless,
+    Lacks(Vec<u8>),
+}
+
+#[derive(Drop)]
+pub enum Swept {
+    Bad(Fault),
+    Next(Vec<Item>),
+}
+
+#[derive(Drop)]
+pub enum Shape {
+    Free,
+    Formed,
+    Wrong(Fault),
+}
+
+#[total]
+fn starts(b: u8, v: &[u8]) -> bool
+    ensures { result ≡ specs.starts b v.now }
+{
+    !v.is_empty() && v[0] == b
+}
+
+#[total]
+fn figure(b: u8) -> bool
+    ensures { result ≡ specs.figure b }
+{
+    (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46 || b == 69 || b == 101
+}
+
+#[total]
+fn numeric(v: &[u8]) -> bool
+    ensures { result ≡ specs.numeric v.now }
+{
+    let mut rest = v;
+    while !rest.is_empty() {
+        if !figure(rest[0]) { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn scalar(v: &[u8]) -> bool
+    ensures { result ≡ specs.scalar v.now }
+{
+    quotes(v) || v == b"true" || v == b"false" || v == b"null" || (numeric(v) && v.len() >= 1)
+}
+
+#[total]
+fn lacking(kind: Kind, name: &[u8]) -> bool
+    ensures { result ≡ specs.lacking kind name.now }
+{
+    match kind {
+        Kind::Rules => name == b"\"multipleOf\"" || name == b"\"uniqueItems\"" || name == b"\"contains\"" || name == b"\"minContains\"" || name == b"\"maxContains\"",
+        Kind::Names => false,
+        Kind::Data => false,
+    }
+}
+
+#[total]
+fn holds_names(name: &[u8]) -> bool
+    ensures { result ≡ specs.holds_names name.now }
+{
+    name == b"\"properties\"" || name == b"\"patternProperties\"" || name == b"\"$defs\"" || name == b"\"definitions\"" || name == b"\"dependentSchemas\""
+}
+
+#[total]
+fn holds_data(name: &[u8]) -> bool
+    ensures { result ≡ specs.holds_data name.now }
+{
+    name == b"\"enum\"" || name == b"\"const\"" || name == b"\"default\"" || name == b"\"examples\""
+}
+
+#[total]
+fn below(kind: Kind, name: &[u8]) -> Kind
+    ensures { result ≡ specs.below kind name.now }
+{
+    match kind {
+        Kind::Rules => if holds_names(name) { Kind::Names } else if holds_data(name) { Kind::Data } else { Kind::Rules },
+        Kind::Names => Kind::Rules,
+        Kind::Data => Kind::Data,
+    }
+}
+
+#[total]
+fn fields(kind: Kind, all: Vec<Piece>) -> Swept
+    ensures { result ≡ specs.fields kind [] all }
+{
+    let mut out = Vec::new();
+    for piece in all {
+        let Piece { name, value } = piece;
+        if !quotes(&name) { return Swept::Bad(Fault::Broken); }
+        if lacking(kind, &name) { return Swept::Bad(Fault::Lacks(name)); }
+        out.push(Item { kind: below(kind, &name), value });
+    }
+    Swept::Next(out)
+}
+
+#[total]
+fn items(kind: Kind, all: Vec<Piece>) -> Swept
+    ensures { result ≡ specs.items kind [] all }
+{
+    let mut out = Vec::new();
+    for piece in all {
+        out.push(Item { kind, value: piece.value });
+    }
+    Swept::Next(out)
+}
+
+#[total]
+fn open_one(kind: Kind, v: &[u8]) -> Swept
+    ensures { result ≡ specs.open_one kind v.now }
+{
+    if starts(b'{', v) {
+        return match pieces(true, v) {
+            None => Swept::Bad(Fault::Broken),
+            Some(all) => fields(kind, all),
+        };
+    }
+    if starts(b'[', v) {
+        return match pieces(false, v) {
+            None => Swept::Bad(Fault::Broken),
+            Some(all) => items(kind, all),
+        };
+    }
+    if scalar(v) { Swept::Next(Vec::new()) } else { Swept::Bad(Fault::Broken) }
+}
+
+#[total]
+fn sweep(level: Vec<Item>) -> Swept
+    ensures { result ≡ specs.sweep [] level }
+{
+    let mut out = Vec::new();
+    for item in level {
+        match open_one(item.kind, &item.value) {
+            Swept::Bad(fault) => return Swept::Bad(fault),
+            Swept::Next(mut more) => out.append(&mut more),
+        }
+    }
+    Swept::Next(out)
+}
+
+#[total]
+fn fault(kind: Kind, value: Vec<u8>) -> Option<Fault>
+    ensures { result ≡ specs.fault kind value }
+{
+    let mut level = Vec::new();
+    level.push(Item { kind, value });
+    let mut left = 64usize;
+    while left > 0 {
+        if level.is_empty() { return None; }
+        match sweep(level) {
+            Swept::Bad(fault) => return Some(fault),
+            Swept::Next(more) => level = more,
+        }
+        left -= 1;
+    }
+    Some(Fault::Deep)
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn next<'a>(name: &[u8], all: &'a [Piece]) -> Option<(&'a [u8], &'a [Piece])>
+    ensures { elim result [ | Some r ↦ specs.given name.now all.now ≡ r.0.now ∷ specs.given name.now r.1.now | None ↦ specs.given name.now all.now ≡ [] ] }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return Some((&rest[0].value, &rest[1..])); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn sole(name: &[u8], all: &[Piece]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.sole name.now all.now }
+{
+    let (value, rest) = next(name, all)?;
+    if next(name, rest).is_some() { return None; }
+    Some(copied(value))
+}
+
+#[total]
+fn schema_in(found: Option<Vec<u8>>) -> Shape
+    ensures { result ≡ specs.schema_in found }
+{
+    let Some(schema) = found else { return Shape::Wrong(Fault::Shapeless); };
+    if !starts(b'{', &schema) { return Shape::Wrong(Fault::Shapeless); }
+    match fault(Kind::Rules, schema) {
+        None => Shape::Formed,
+        Some(fault) => Shape::Wrong(fault),
+    }
+}
+
+#[total]
+fn schema_of(found: Option<Vec<u8>>) -> Shape
+    ensures { result ≡ specs.schema_of found }
+{
+    let Some(outer) = found else { return Shape::Wrong(Fault::Shapeless); };
+    match pieces(true, &outer) {
+        None => Shape::Wrong(Fault::Shapeless),
+        Some(all) => schema_in(sole(b"\"schema\"", &all)),
+    }
+}
+
+#[total]
+fn shape_as(all: &[Piece], found: Option<Vec<u8>>) -> Shape
+    ensures { result ≡ specs.shape_as all.now found }
+{
+    let Some(kind) = found else { return Shape::Wrong(Fault::Shapeless); };
+    if kind.as_slice() == b"\"text\"" { return Shape::Free; }
+    if kind.as_slice() == b"\"json_object\"" { return Shape::Formed; }
+    if kind.as_slice() == b"\"json_schema\"" { return schema_of(sole(b"\"json_schema\"", all)); }
+    Shape::Wrong(Fault::Shapeless)
+}
+
+#[total]
+pub fn shape(v: Vec<u8>) -> Shape
+    ensures { result ≡ specs.shape v }
+{
+    let all = pieces(true, &v);
+    if let Some(fault) = fault(Kind::Data, v) { return Shape::Wrong(fault); }
+    match all {
+        None => Shape::Wrong(Fault::Shapeless),
+        Some(all) => shape_as(&all, sole(b"\"type\"", &all)),
+    }
+}
