@@ -4,6 +4,7 @@
 
 * **Nothing after a failed call.** If a reply's own entry fails, there is no promise until its next token. When a whole call fails, that's everybody in it.
 * **Nothing about time.** It counts calls. A call with long prompts takes longer than one with single tokens, and if the server stands still as a whole, there is nothing to count.
+* **Nothing about when the client can read it.** It speaks of tokens that the back hands on. The front can hold letters back: while a stop text might be coming, while a character isn't whole, or while the model is thinking. So a token from every second call isn't a letter from every second call. No bound is proved for how many calls or tokens that can last. Only for stop texts there's a rule how many bytes are held back: [`stop_texts`](../stop_texts) compares two.
 * **Nothing for a question that hasn't begun.** The count starts with a reply's first token.
 * **Calls have to come back in the order in which they were sent, and that is taken from the callable on trust.** No proof says so, and [the page for callables](../../../framework/vendor/CALLABLE.md) doesn't ask for it. With a callable that hands calls back in another order, the statement is silent.
 
