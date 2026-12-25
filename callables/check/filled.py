@@ -249,7 +249,29 @@ del busy["once"]
 until(made, row(0, "once", [1, 2]))
 waits.clear()
 ask(made, *(row(20 + n, "once", [n]) for n in range(200)), others=True)
-assert not waits, "a schema that was very slow once is trusted again"
+assert not waits, "a schema that was very slow once is trusted at once"
+passes(made)
+soon(lambda: not made.passed and not made.trials and not made.running)
+filling.SLOW, usual = LONG, filling.SLOW
+made.known["once"] = filling.AGAIN, 0
+text = [1, 2]
+
+
+def fill(count, work=0):
+    busy["once"] = work
+    for _ in range(count):
+        text.append(3)
+        assert right(row(0, "once", text), until(made, row(0, "once", text))[0])
+
+
+fill(filling.AGAIN - 1)
+assert not made.quick("once"), "a schema that was very slow is trusted too soon"
+fill(1, 3 * filling.CALL)
+fill(filling.AGAIN - 1)
+assert not made.quick("once"), "fillings that were not quick count for a schema that was very slow"
+fill(1)
+assert made.quick("once"), "a schema that was very slow once is on trial for good"
+filling.SLOW = usual
 
 made = pool()
 passes(made, "a")
