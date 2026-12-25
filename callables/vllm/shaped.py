@@ -49,10 +49,10 @@ def play(ahead, warm, guesses=0):
     while not all(done):
         rows = [(n, keeps[n], texts[n][keeps[n] :] + [end] * guesses, 1 + guesses) for n in range(SEQUENCES) if not done[n]]
         send(rows)
-        later = [(n, len(texts[n]), [serve.LATER + len(texts[n])], 1) for n, *_ in rows] if ahead else []
-        if later:
+        calls = [[(n, len(texts[n]) + step, [serve.LATER + len(texts[n]) + step], 1) for n, *_ in rows] for step in range(ahead)]
+        for later in calls:
             send(later)
-        first, second = dict(read(rows)), dict(read(later))
+        first, *others = [dict(read(entries)) for entries in (rows, *calls)]
         for n, *_ in rows:
             asked += 1
             assert serve.FAILED not in first[n], "an entry fails"
@@ -61,7 +61,7 @@ def play(ahead, warm, guesses=0):
                 waits, keeps[n] = waits + 1, 0
                 continue
             keeps[n] = len(texts[n])
-            for answer in [first[n][0], *second.get(n, [])]:
+            for answer in [first[n][0], *(answers[n][0] for answers in others)]:
                 if not done[n]:
                     texts[n].append(answer)
                     done[n] = answer == end or len(texts[n]) - len(prompts[n]) >= 90
@@ -72,12 +72,13 @@ def play(ahead, warm, guesses=0):
     for n in range(1, SEQUENCES, 2):
         person = json.loads(tokenizer.decode(replies[n][:-1]))
         assert set(person) == {"name", "age", "city"} and 0 <= person["age"] <= 99 and person["city"] in ("Rome", "Oslo", "Lima"), person
-    print(f"ok   {'ahead' if ahead else 'one at a time'}, {'warm' if warm else 'cold'}, {guesses} guesses: {waits} of {asked} entries had to wait, one reply: {tokenizer.decode(replies[1][:-1])!r}", flush=True)
+    print(f"ok   {f'{ahead} ahead' if ahead else 'one at a time'}, {'warm' if warm else 'cold'}, {guesses} guesses: {waits} of {asked} entries had to wait, one reply: {tokenizer.decode(replies[1][:-1])!r}", flush=True)
     return replies
 
 
 for warm in (False, True):
-    usual = play(False, warm)
-    assert play(True, warm) == usual, "going ahead changes a reply"
-    assert play(False, warm, 3) == usual, "guesses change a reply"
+    usual = play(0, warm)
+    for ahead in (1, 2, 5):
+        assert play(ahead, warm) == usual, "going ahead changes a reply"
+    assert play(0, warm, 3) == usual, "guesses change a reply"
 print("ok   replies under a schema are the same one at a time, ahead and with guesses")

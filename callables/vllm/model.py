@@ -279,7 +279,7 @@ def open(config, limits, budget):
         names = list(output.num_scheduled_tokens)
 
         def read():
-            if open_end:
+            if delayed and delayed[-1] is shaped:
                 decide()
             answers = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), None)
             if answers:
