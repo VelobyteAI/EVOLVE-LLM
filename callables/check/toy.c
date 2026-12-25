@@ -109,11 +109,15 @@ uint32_t callable_extras(uint32_t *words, size_t room) {
 }
 
 #ifdef WHOLE
+#ifndef WORDS
+#define WORDS 2
+#endif
+
 uint32_t callable_memory(uint32_t *words, size_t room) {
     if (room < 2) return 0;
     words[0] = WHOLE;
     words[1] = 16;
-    return 2;
+    return WORDS;
 }
 #endif
 
