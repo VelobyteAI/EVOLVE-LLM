@@ -1,9 +1,7 @@
 #![targets("x86_64-linux")]
 
 use component::{Act, Component, Either, Event};
-use conf_lz_guesser::conf_lz_guesser_open;
 use contract::{Ground, Port as Place};
-use drafting::Guesser;
 use enough_ahead::enough_ahead_open;
 use evenly_cut::evenly_cut_open;
 use fixed_chunk::fixed_chunk_open;
@@ -19,7 +17,6 @@ use self_suffix::self_suffix_open;
 use serving::Handle;
 use shared_budget::shared_budget_open;
 use shortest_prefill::shortest_prefill_open;
-use worthwhile::worthwhile_open;
 
 type Port = Either<Handle, Channel>;
 
@@ -42,6 +39,15 @@ struct Desk {
     held: Vec<Vec<u32>>,
     due: Vec<Vec<u8>>,
     log: Vec<Vec<u8>>,
+    lost: Vec<bool>,
+    every: usize,
+    kind: usize,
+    hurt: Vec<Vec<usize>>,
+}
+
+fn fails(desk: &Desk, call: usize, entry: usize) -> bool {
+    if desk.every == 0 || call == 0 || call % desk.every != 0 { return false; }
+    desk.kind > 0 || entry == call / desk.every % 7
 }
 
 fn word(words: &[u32], i: usize) -> usize {
@@ -59,7 +65,7 @@ fn part(words: &[u32], from: usize, count: usize) -> Vec<u32> {
 
 fn talks_in(words: &[u32]) -> Vec<Talk> {
     let mut out = Vec::new();
-    let mut at = 4usize;
+    let mut at = 5usize;
     while at < words.len() {
         let prompt = word(words, at);
         let reply = word(words, at.saturating_add(1));
@@ -104,6 +110,10 @@ fn answer(talks: &[Talk], text: &[u32], want: usize, out: &mut Vec<u32>) {
     }
 }
 
+fn whose_entry(talks: &[Talk], text: &[u32], want: usize) -> usize {
+    whose(talks, text, text.len().saturating_sub(want).saturating_add(1))
+}
+
 fn put(held: &mut Vec<Vec<u32>>, slot: usize, text: Vec<u32>) {
     if slot < held.len() { held[slot] = text; }
 }
@@ -120,8 +130,12 @@ fn asked(desk: &mut Desk, talks: &[Talk], message: Vec<u8>) {
     out.push(words[0]);
     out.push(0);
     let mut made: Vec<(usize, Vec<u32>)> = Vec::new();
+    let mut gone: Vec<(usize, bool)> = Vec::new();
     let mut at = 3usize;
-    while at < words.len() && words.len() - at >= 6 {
+    let call = desk.log.len();
+    let mut entry = 0usize;
+    let mut hurt: Vec<usize> = Vec::new();
+    while at < words.len() && words.len() - at >= 6 && words[at] != 4294967295 {
         let slot = word(&words, at);
         let source = word(&words, at.saturating_add(1));
         let keep = word(&words, at.saturating_add(2));
@@ -138,12 +152,29 @@ fn asked(desk: &mut Desk, talks: &[Talk], message: Vec<u8>) {
                 text.push(new);
             }
         }
-        answer(talks, &text, want, &mut out);
+        let mut leans = keep > 0;
+        for i in 0..count { if word(&words, at.saturating_add(6).saturating_add(i)) as u32 >= LATER { leans = true; } }
+        let lost = fails(desk, call, entry) || leans && source < desk.lost.len() && desk.lost[source];
+        if lost {
+            hurt.push(whose_entry(talks, &text, want));
+            for _ in 0..want { out.push(4294967295); }
+        } else {
+            answer(talks, &text, want, &mut out);
+        }
+        entry = entry.saturating_add(1);
         made.push((slot, text));
+        gone.push((slot, lost));
         at = at.saturating_add(6).saturating_add(count);
     }
     for (slot, text) in made { put(&mut desk.held, slot, text); }
+    for (slot, lost) in gone { if slot < desk.lost.len() { desk.lost[slot] = lost; } }
+    if desk.kind == 2 && desk.every > 0 && call > 0 && call % desk.every == 0 {
+        let mut short = Vec::new();
+        short.push(words[0]);
+        out = short;
+    }
     desk.log.push(message);
+    desk.hurt.push(hurt);
     desk.due.push(pack_four(&out));
 }
 
@@ -177,13 +208,19 @@ fn leaving(talks: &mut Vec<Talk>, which: usize) -> bool {
     leaves
 }
 
-fn letter(talks: &mut Vec<Talk>, which: usize) -> Vec<u8> {
+fn letter(talks: &mut Vec<Talk>, which: usize, notes: usize) -> Vec<u8> {
     let mut words: Vec<u64> = Vec::new();
     words.push(which as u64);
     if which < talks.len() {
         talks[which].asked = true;
         let size = talks[which].prompt;
         words.push(talks[which].text.len().saturating_sub(size).saturating_add(talks[which].more) as u64);
+        if notes > 0 {
+            words.push(4294967295);
+            words.push(notes as u64);
+            for i in 0..notes { words.push((i % 7) as u64); }
+            words.push(0);
+        }
         for i in 0..size {
             if i < talks[which].text.len() { words.push(talks[which].text[i] as u64); }
         }
@@ -202,7 +239,7 @@ fn all_over(talks: &[Talk]) -> bool {
     true
 }
 
-fn play<level l, C: Component<l, Port> + Drop<l>>(back: C, given: Vec<Talk>, seats: usize) -> Desk
+fn play<level l, C: Component<l, Port> + Drop<l>>(back: C, given: Vec<Talk>, seats: usize, every: usize, kind: usize, notes: usize) -> (Desk, Vec<Still>)
 where
     l >= 1,
     logic l
@@ -210,8 +247,12 @@ where
     let mut back = back;
     let mut talks = given;
     let mut held = Vec::new();
-    for _ in 0..seats { held.push(Vec::new()); }
-    let mut desk = Desk { held, due: Vec::new(), log: Vec::new() };
+    let mut lost = Vec::new();
+    for _ in 0..seats { held.push(Vec::new()); lost.push(false); }
+    let mut quiet: Vec<Still> = Vec::new();
+    for _ in 0..talks.len() { quiet.push(Still { begun: false, got: 0, calls: 0, after: false, worst: 0, worst_after: 0 }); }
+    let mut landed = 0usize;
+    let mut desk = Desk { held, due: Vec::new(), log: Vec::new(), lost, every, kind, hurt: Vec::new() };
     for now in 0..100000usize {
         let there = talks.len();
         for which in 0..there {
@@ -222,10 +263,10 @@ where
                 take(acts, &mut desk, &mut talks);
             }
         }
-        if all_over(&talks) { return desk; }
+        if all_over(&talks) { return (desk, quiet); }
         for which in 0..there {
             if comes(&talks, which, now) {
-                let message = letter(&mut talks, which);
+                let message = letter(&mut talks, which, notes);
                 let acts = back.step(Event::Heard(Either::Right(()), message));
                 take(acts, &mut desk, &mut talks);
             }
@@ -234,34 +275,53 @@ where
             let message = desk.due.remove(0);
             let acts = back.step(Event::Heard(Either::Left(0), message));
             take(acts, &mut desk, &mut talks);
+            let hurt = if landed < desk.hurt.len() { desk.hurt[landed].to_vec() } else { Vec::new() };
+            for i in 0..quiet.len() { if i < talks.len() { counted(&mut quiet[i], &talks[i], i, &hurt); } }
+            landed = landed.saturating_add(1);
         }
     }
-    desk
+    (desk, quiet)
 }
 
-fn ground(seats: usize) -> Ground {
+#[derive(Drop)]
+struct Still {
+    begun: bool,
+    got: usize,
+    calls: usize,
+    after: bool,
+    worst: usize,
+    worst_after: usize,
+}
+
+fn counted(one: &mut Still, talk: &Talk, which: usize, hurt: &[usize]) {
+    if talk.over { return; }
+    if talk.got > one.got {
+        one.got = talk.got;
+        one.begun = true;
+        one.after = false;
+        one.calls = 0;
+        return;
+    }
+    if !one.begun { return; }
+    for i in 0..hurt.len() { if hurt[i] == which { one.after = true; } }
+    one.calls = one.calls.saturating_add(1);
+    if one.after {
+        if one.calls > one.worst_after { one.worst_after = one.calls; }
+    } else if one.calls > one.worst { one.worst = one.calls; }
+}
+
+fn ground(seats: usize, notes: usize) -> Ground {
     let first = Place { trusted: true, seats, draws: 0, modes: 1, later: true, stores: Vec::new() };
-    Ground { limits: Limits { vocabulary: 151936, context: 4096 }, settings: 0, clients: 128, first, rest: Vec::new() }
+    Ground { limits: Limits { vocabulary: 151936, context: 4096 }, settings: notes, clients: 1024, first, rest: Vec::new() }
 }
 
-fn with<level l, G: Guesser<l> + Drop<l>>(guesser: G, count: u64, talks: Vec<Talk>, seats: usize) -> Desk
-where
-    l >= 1,
-    logic l
-{
-    let ground = ground(seats);
+fn chosen(budget: usize, talks: Vec<Talk>, seats: usize, every: usize, kind: usize, notes: usize) -> (Desk, Vec<Still>) {
+    let ground = ground(seats, notes);
+    if budget == 0 { return play(live_back_open(ground), talks, seats, every, kind, notes); }
     let places = places_open(&ground);
     let adviser = ranking_open(places, shortest_prefill_open(), least_recent_open(), 4294967295, 64);
-    play(running_ahead_open(ground, adviser, fixed_chunk_open(256), shared_budget_open(512), enough_ahead_open(90), guesser, fixed_count_open(count, 1), 4294967295), talks, seats)
-}
-
-fn chosen(which: usize, talks: Vec<Talk>, seats: usize) -> Desk {
-    if which == 0 { return play(live_back_open(ground(seats)), talks, seats); }
-    if which == 1 { return with(evenly_cut_open(112, 3, second_chance_open(450, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), 16, talks, seats); }
-    if which == 2 { return with(evenly_cut_open(112, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)))), 16, talks, seats); }
-    if which == 3 { return with(evenly_cut_open(112, 3, worthwhile_open(150, 16, 64, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096)))), 16, talks, seats); }
-    if which == 4 { return with(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, conf_lz_guesser_open(4, 8, 4, 128, 2, 4096))), 16, talks, seats); }
-    with(evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096))), 0, talks, seats)
+    let guesser = evenly_cut_open(112, 3, second_chance_open(100, 16, 64, 2, self_suffix_open(4, 8, 2, 4096)));
+    play(running_ahead_open(ground, adviser, fixed_chunk_open(256), shared_budget_open(2048), enough_ahead_open(90), guesser, fixed_count_open(16, 1), 4294967295), talks, seats, every, kind, notes)
 }
 
 fn tell(out: &mut Vec<u8>, value: usize) {
@@ -274,11 +334,16 @@ fn tell(out: &mut Vec<u8>, value: usize) {
 fn main() -> u8 {
     let Some(input) = cli::read_input() else { return cli::CALL_FAILED; };
     let words = unpack_four(&input);
-    let desk = chosen(word(&words, 0), talks_in(&words), word(&words, 1));
+    let (desk, quiet) = chosen(word(&words, 0), talks_in(&words), word(&words, 1), word(&words, 2), word(&words, 3), word(&words, 4));
     let mut out = Vec::new();
-    for i in 0..desk.log.len() {
-        tell(&mut out, desk.log[i].len());
-        out.extend_from_slice(&desk.log[i]);
+    let mut most = 0usize;
+    for i in 0..desk.log.len() { if desk.log[i].len() / 4 > most { most = desk.log[i].len() / 4; } }
+    tell(&mut out, desk.log.len());
+    tell(&mut out, most);
+    for i in 0..quiet.len() {
+        tell(&mut out, quiet[i].got);
+        tell(&mut out, quiet[i].worst);
+        tell(&mut out, quiet[i].worst_after);
     }
     if cli::write_output(&out) != 0 { return cli::CALL_FAILED; }
     0
