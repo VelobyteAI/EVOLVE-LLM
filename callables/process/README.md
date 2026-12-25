@@ -18,6 +18,8 @@ Relative paths start at the worker's working directory.
 
 `forward` may also return a function, once the computation is launched. `serve.py` calls it until it gives something other than `None`: the lists. It must not wait. Such a file is given one more call before it has given its lists. A row of that call may have the tokens `[-1]`, which stands for the last choice of its own sequence in the call before, not yet told. A file that returns lists never sees `-1` and never has two calls at once.
 
+If the file has a trained guesser, that function can have an attribute `guesses`, set by the time it gives the lists: a dictionary from the row's place in `rows` to `(from, tokens)`. `from` is the length of the text with the model's own next token, and `tokens` are the guesses behind it. `serve.py` puts them last in the report as `5, query, from, n` and the n tokens. `query` is the entry's place in the batch from 0, and texts given back count along. An entry that failed, has to be asked again or wants no answer has no line, and one computed in several passes tells the guesses of its last. A guess may depend only on its own entry's text and settings: nobody checks that, and the time a reply takes could otherwise tell of other texts.
+
 A file that can keep computed state outside the sequences returns two more values: a list of its [stores](../../framework/vendor/CALLABLE.md#settings-stores-and-reports) as `(name, places, lasting)`, and a function `carry(source, target, length)`. It copies the first `length` tokens' state from one place to another. A place is a pair of a store and a number in it, and store 0 is the sequences. [torch](../torch/README.md) is an example. Two callables that give a store the same name promise to share it, so name a store of this process alone `config["store"]`. `serve.py` puts a number there that no other process has and that stays the same when the child is started again.
 
 `serve.py` does the rest. It remembers which text is where, carries out `save`, `find` and `keep`, compares tokens, takes the longest text that agrees if that is more than the entry keeps, and computes the remainder. A `length` of zero empties the place. If `carry` raises, that place counts as empty and nothing is lost but time. The same holds if it returns `False`, which says that there is no room for the copy. When a worker leaves it prints how many copies it made and how many had no room. A copy may start from a text in a store or in a sequence. [blocks.py](blocks.py) keeps the books for a file whose stored texts share one pool of blocks: which block belongs to which places, and which are free. An entry whose sequence another entry of the batch starts from does not use a store. `tell` is ignored.
@@ -71,6 +73,8 @@ If `forward` returns a function, two calls overlap: `serve.py` launches the next
 Stores and overlap do not go together yet. A batch with `save`, `find` or `keep` waits for the call before it and is finished before the next is taken. A batch that needs several calls, because of `draw` or `budget`, also waits for the one before it, but its own last call may overlap with the next batch.
 
 ## Failure
+
+**What has to be done at the end belongs in `atexit`.** The process runs those functions, writes out what was printed, and leaves. It waits for no thread of your file.
 
 If the child ends or closes its line, `process.so` starts it again. The engine only sees a call that takes long.
 
