@@ -1,5 +1,5 @@
 from .answers import Answer
-from .forms import read_forms, subterms, swap, write
+from .forms import read_forms, swap, write
 from .selection import Selection
 
 
@@ -11,7 +11,7 @@ class Session:
         written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
         self.read_ports(written)
         self.steps = self.written_steps(written) if written != steps else steps
-        self.remember_ports(self.steps)
+        self.remember(self.steps)
 
     def selection(self):
         return Selection(self.steps, self.library)
@@ -38,21 +38,19 @@ class Session:
 
     def written_steps(self, steps):
         made = [form for step in steps if step[0] == "name" for form in self.made_steps(step)]
-        self.remember_ports(made)
+        self.remember([*made, *(step for step in steps if step[0] == "state")])
         engine = next(step for step in steps if step[0] == "bind")
         found = self.evolve.a_log_for(self.problem, self.depth, engine[1:], self.begun)
-        return list(dict.fromkeys([*made, *found]))
+        return list(dict.fromkeys([*made, *found, *(step for step in steps if step[0] == "pick")]))
 
     def made_steps(self, step):
         fact, port = self.ports[step[1]]
         found = self.evolve.a_log_for(port, self.depth, ("port_back", swap(step[-1], "own", "ground")))
         return read_forms(self.evolve.helper("makes", step[1], fact, text="\n".join(map(write, found))))
 
-    def remember_ports(self, steps):
-        made = {step[1] for step in steps if step[0] == "name"}
-        kept = [step for step in steps
-                if step[0] == "name" or step[0] == "state" and any(name in subterms(step) for name in made)]
-        self.begun = self.evolve.keep("begun", write(("log", *kept))) if made else None
+    def remember(self, steps):
+        kept = [step for step in steps if step[0] in ("name", "state")]
+        self.begun = self.evolve.keep("begun", write(("log", *dict.fromkeys(kept)))) if kept else None
 
     def problem_of(self, step):
         return self.ports[step[1]][1] if step[0] == "name" else self.problem
@@ -61,7 +59,7 @@ class Session:
         return swap(term, "own", "ground") if step[0] == "name" else term
 
     def answers_for(self, selection):
-        for at, holes in by_step(selection.holes).items():
+        for at, holes in by_step(hole for hole in selection.holes if not hole.in_front).items():
             step = self.steps[at]
             opened = [selection.with_open(hole) for hole in holes]
             engines = [("port_back" if step[0] == "name" else step[1], self.in_problem(step, body[-1])) for body in opened]
