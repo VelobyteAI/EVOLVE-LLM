@@ -192,8 +192,10 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 
 **The fourth entry is `/v1/completions`:** a prompt that goes to the model as it stands, without the chat template. [`completions_kind`](../../library/engine/completions_kind) says what is promised. This entry can't be left out.
 
-* **Served:** `prompt` as one text, `max_tokens` (16 if it isn't given, as in vLLM), `stream`, `stream_options`, one `stop` text, `ignore_eos` and the callable's settings.
-* **Refused, with the field's name:** a list or token IDs as prompt, `echo`, `suffix`, `logprobs`, `best_of` and `n` above 1, `messages` and tools.
+* **Served:** `prompt` as one text or as token ids, `max_tokens` (16 if it isn't given, as in vLLM), `stream`, `stream_options`, up to 32 `stop` texts, `ignore_eos` and the callable's settings.
+* **Token ids** are one list, `[1, 2, 3]`, or a list with one such list in it, as lm-eval sends them. They go to the model as they stand, without a start token, as in vLLM. An id outside the model's vocabulary is refused. [`completions_ids`](../../library/engine/completions_ids) says the rest.
+* **Several stop texts** end the reply as in chat: at the one that is complete first. [`completions_stops`](../../library/engine/completions_stops) says how. With a model that thinks, the thoughts are plain text here, so a stop text counts in them too.
+* **Refused, with the field's name:** several prompts at once, `echo`, `suffix`, `logprobs`, `best_of` and `n` above 1, `messages` and tools.
 * **Markers are read as tokens.** The model's own markers in a prompt, such as `<|im_start|>`, count as in vLLM. So on this path a client can write any turn, also one of the system. In chat they are refused as before.
 * **Thoughts are part of the text,** tags included, as in vLLM. Only special tokens such as `<|im_end|>` are left out. In chat they are left out unless a client asks for them, as the fifth entry says.
 * **A schema or `json_object` is refused for a model with thinking tags,** so for Qwen3 too, and together with `ignore_eos`. In chat it's served. The callable applies a schema only once the thoughts have ended, and in a completion that may never happen. If the model has no such tags, don't set `thinking_ends` in the callable: the worker can't see that setting, and a completion might then go out without its schema.
@@ -225,7 +227,7 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 
 **`/v1/completions` has served the same small model.** vLLM's own benchmark was the client, many requests at once and with `ignore_eos`: every one was answered, none was refused, and both sides counted the same tokens. In float32, always with the most likely token, the replies were those of vLLM's own server: the same text, the same `finish_reason` and the same counts, whole and streamed, also for prompts with a turn written out by hand. Not tried there: a larger model, a `temperature` above 0, a model with a start token, and a schema.
 
-**Thinking and the text parts have only been tried with a made-up model** so far, not with a real one or a client.
+**Thinking, the text parts, and token ids and several stop texts on `/v1/completions` have only been tried with a made-up model** so far, not with a real one or a client.
 
 ## When the worker stops
 
