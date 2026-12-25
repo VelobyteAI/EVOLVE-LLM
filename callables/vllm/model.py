@@ -304,7 +304,7 @@ def open(config, limits, budget):
     def shapes(rows):
         verdicts, shaped = {}, []
         for sequence, history, tokens, want, words in rows if schemas else ():
-            begun = schemas.begin(dict(spelled(words))) if words else None
+            begun = schemas.begin(dict(spelled(words)), history, tokens) if words else None
             if want and begun in (False, UNUSABLE):
                 verdicts[str(sequence)] = None if begun is UNUSABLE else False
             elif want and begun:
