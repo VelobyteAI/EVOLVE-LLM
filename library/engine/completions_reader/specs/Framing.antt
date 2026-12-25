@@ -1,0 +1,84 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.by_path.specs.Choosing use led, long_enough, stays
+from Rattle.completions_reader.specs.Hearing use as_chat, completions_line, completions_reader, framed, hear, posted, unknown_path
+from Rattle.conversing.specs.Hearing use Heard
+from Rattle.conversing.specs.Hearing.Heard use tells, waits
+from Rattle.conversing.specs.Meaning use Means, Still_waits, wire_of
+from Rattle.conversing.types use Menu, hearing-Meant as Meant
+from Rattle.http.specs.Frame use Framed, Partial, Refused
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Framing use framed as framed_so, refused as refused_so
+from Rattle.http.specs.Open use not_open, pending, refused_shut, still_open
+from Rattle.http.specs.Waiting use Waits
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Read use malformed
+from Rattle.ordinary.types use plain-Book as Book
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.talk.types use dialect-Dialect as Dialect
+from native.Bool use ltb
+from native.List use drop, length, lengths
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌, ◌++◌, append-nil, append_assoc
+from std.Option use some
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+drop_more : (n : ℕ) (raw more : Bytes) → n ≤ length raw → drop n (raw ++ more) ≡ drop n raw ++ more
+drop_more zero raw more _ = refl
+drop_more (suc n) [] more wrong = absurd (omega only wrong)
+drop_more (suc n) (x ∷ raw) more fits = drop_more n raw more (omega only fits)
+
+enough : (raw : Bytes) → led completions_line raw ≡ true → 31 ≤ length raw
+enough raw on = long_enough completions_line raw on
+
+chat_more : (raw more : Bytes) → 31 ≤ length raw → as_chat (raw ++ more) ≡ as_chat raw ++ more
+chat_more raw more fits = ap (bytes "POST /v1/chat/completions HTTP/1.1\r\n" ++◌) (drop_more 31 raw more fits) ∙ sym (append_assoc (bytes "POST /v1/chat/completions HTTP/1.1\r\n") (drop 31 raw) more)
+
+chat_length : (raw : Bytes) → 31 ≤ length raw → length (as_chat raw) ≡ length raw + 5
+chat_length raw fits = grind only (lengths, fits)
+
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) (client : ℕ) (raw : Bytes) where
+  abbrev H : Bytes → Heard
+  H = hear dialect book menu client
+
+  abbrev Good : Meant → Type 0
+  Good = Means (completions_reader dialect book menu) client raw
+
+  led_so : (now : Bytes) → led completions_line now ≡ true → H now ≡ posted dialect book menu client (as_chat now)
+  led_so now on = ap (λ b. cond b (posted dialect book menu client (as_chat now)) (cond (ltb (length now) 31) waits (tells unknown_path))) on
+
+  at_open : (now : Bytes) → led completions_line now ≡ true → Partial book.request (as_chat now) → H now ≡ waits
+  at_open now on part = led_so now on ∙ ap (λ b. cond b waits (framed dialect book menu client (frame book.request (as_chat now)))) (still_open book.request (as_chat now) part)
+
+  shut : led completions_line raw ≡ true → pending book.request (as_chat raw) ≡ false → H raw ≡ framed dialect book menu client (frame book.request (as_chat raw))
+  shut on closed = led_so raw on ∙ ap (λ b. cond b waits (framed dialect book menu client (frame book.request (as_chat raw)))) closed
+
+  pub at_body : led completions_line raw ≡ true → (body : Bytes) → Framed book.request (as_chat raw) body → H raw ≡ framed dialect book menu client (some body)
+  at_body on body ok = shut on (not_open book.request (as_chat raw) body ok) ∙ ap (framed dialect book menu client) (framed_so book.request (as_chat raw) body ok)
+
+  pub at_bad : led completions_line raw ≡ true → Refused book.request (as_chat raw) → Good (Meant.Tells (wire_of malformed))
+  at_bad on bad = shut on (refused_shut book.request (as_chat raw) bad) ∙ ap (framed dialect book menu client) (refused_so book.request (as_chat raw) bad)
+
+  pub at_wait : led completions_line raw ≡ true → (need : ℕ) → Partial book.request (as_chat raw) → Waits book.request (as_chat raw) need → Good (Meant.Waits (need - 5))
+  at_wait on need part later = (at_open raw on part, λ more short.
+      let fits = enough raw on in
+      let same = chat_more raw more fits in
+      let size = chat_length raw fits in
+      let whole : length (as_chat raw ++ more) < need = grind only (lengths, short, size) in
+      at_open (raw ++ more) (stays completions_line raw more fits ∙ on) (subst (Partial book.request) (sym same) (later more whole)))
+
+  apart : (now : Bytes) → led completions_line now ≡ false → (b : Bool) → ltb (length now) 31 ≡ b → H now ≡ cond b waits (tells unknown_path)
+  apart now off _ is = ap (λ a. cond a (posted dialect book menu client (as_chat now)) (cond (ltb (length now) 31) waits (tells unknown_path))) off ∙ ap (λ b. cond b waits (tells unknown_path)) is
+
+  alone : (more : Bytes) → length (raw ++ more) < length raw + 1 → more ≡ []
+  alone [] _ = refl
+  alone (x ∷ more) wrong = absurd (grind only (lengths, wrong))
+
+  pub at_start : led completions_line raw ≡ false → length raw < 31 → Good (Meant.Waits (length raw + 1))
+  at_start off few = (now, λ more short. subst (λ (r : Bytes). H r ≡ waits) (sym (ap (raw ++◌) (alone more short) ∙ append-nil raw)) now)
+    where
+      now : H raw ≡ waits
+      now = apart raw off true (grind only few)
+
+  pub at_other : led completions_line raw ≡ false → 31 ≤ length raw → Good (Meant.Tells unknown_path)
+  at_other off many = apart raw off false (grind only many)
