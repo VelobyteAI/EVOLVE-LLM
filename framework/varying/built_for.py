@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .evolve import ROOT
 from .forms import read_forms, swap, write
-from .halves import BACK, Halves
+from .halves import BACK, FRONT, Halves
 from .library import Library
 
 FIRST = ROOT / "framework/first"
@@ -46,33 +46,67 @@ class Engine:
 
 def engine_of(path, given=None):
     folder = path if path.is_dir() else path.parent
-    if (path == folder or path.name in ("log", BACK)) and all((folder / name).exists() for name in ("log", BACK)):
-        raise SystemExit(f"{folder} holds a log and a back: a log says the whole engine, a back takes its front from the problem's own log, so one of them has to go")
+    said = [name for name in (FRONT, BACK) if (folder / name).exists()]
+    if (path == folder or path.name in ("log", FRONT, BACK)) and said and (folder / "log").exists():
+        raise SystemExit(f"{folder} holds a log and a {said[0]}: a log says the whole engine, a {said[0]} takes the rest from the problem's own log, so one of them has to go")
     if path == folder:
-        path = folder / (BACK if (folder / BACK).exists() else "log")
+        path = folder / (said[0] if said else "log")
     problem = problem_for(path, given)
-    if path.name != BACK:
+    if path.name not in (FRONT, BACK):
         return Engine(problem, path.read_text(), words=str(path))
-    front = problem.with_name(f"{problem.name}-log")
-    if not front.is_file():
-        raise SystemExit(f"{path} takes its front from {front}, and that file is missing")
-    return Engine(problem, joined(front, path, problem), [front, path], f"{path} with the front of {front}")
+    own = problem.with_name(f"{problem.name}-log")
+    if not own.is_file():
+        raise SystemExit(f"{path} takes the rest from {own}, and that file is missing")
+    steps = read_forms(own.read_text())[0][1:]
+    for name in said:
+        steps = joined(steps, folder / name, own, problem)
+    text = "(log\n" + "\n".join(f"  {write(step)}" for step in steps) + ")\n"
+    return Engine(problem, text, [own, *(folder / name for name in said)], f"{' and '.join(str(folder / name) for name in said)} with the rest of {own}")
 
 
-def joined(front, path, problem):
+def joined(own, path, log, problem):
+    kind = path.name
     forms = read_forms(path.read_text())
-    if len(forms) != 1 or len(forms[0]) < 2 or forms[0][0] != BACK or any(step[0] not in ("name", "state") for step in forms[0][1:-1]):
-        raise SystemExit(f"{path} has to be one (back STEPS PART), where the steps are name or state and the part is the back itself")
-    *steps, back = forms[0][1:]
-    own = read_forms(front.read_text())[0][1:]
+    if len(forms) != 1 or len(forms[0]) < 2 or forms[0][0] != kind or any(step[0] not in ("name", "state") for step in forms[0][1:-1]):
+        raise SystemExit(f"{path} has to be one ({kind} STEPS PART), where the steps are name or state and the part is the {kind} itself")
+    *steps, part = forms[0][1:]
     here = next(at for at, step in enumerate(own) if step[0] == "bind")
     *bind, engine = own[here]
-    place = Halves(Library(), problem).back_at(engine)
+    halves = Halves(Library(), problem)
+    place = halves.front_at(engine) if kind == FRONT else halves.back_at(engine)
     if place is None:
-        raise SystemExit(f"{front} does not join a front and a back")
-    before = dict.fromkeys([*own[:here], *(swap(step, BACK, back) for step in steps)])
-    made = [*before, (*bind, (*engine[:place], back, *engine[place + 1:])), *own[here + 1:]]
-    return "(log\n" + "\n".join(f"  {write(step)}" for step in made) + ")\n"
+        raise SystemExit(f"{log} does not join a front and a back")
+    today, after = engine[place], own[here + 1:]
+    if kind == FRONT:
+        found = list(ways_to(part, FRONT))
+        if len(found) != 1:
+            raise SystemExit(f"{path} has to name the problem's own front once, by the word {FRONT}, and names it {len(found)} times")
+        before = way(engine, place)
+        after = [moved(step, before, before + found[0]) for step in after]
+        part, said = swap(part, FRONT, today), [swap(step, FRONT, today) for step in steps]
+    else:
+        said = [swap(step, BACK, part) for step in steps]
+    return [*dict.fromkeys([*own[:here], *said]), (*bind, (*engine[:place], part, *engine[place + 1:])), *after]
+
+
+def way(term, at):
+    return "0" * (len(term) - 1 - at) + "1"
+
+
+def ways_to(term, word):
+    if term == word:
+        yield ""
+    elif not isinstance(term, str):
+        for at, part in enumerate(term[1:], 1):
+            yield from (way(term, at) + rest for rest in ways_to(part, word))
+
+
+def moved(step, before, now):
+    if isinstance(step, str):
+        return step
+    if len(step) == 2 and step[0] == "yield" and step[1].startswith(before):
+        return "yield", now + step[1][len(before):]
+    return tuple(moved(part, before, now) for part in step)
 
 
 def main():
