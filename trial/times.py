@@ -84,9 +84,11 @@ def beside(name, raw, count):
         at, seen, sent = [], 0, not helper
         while s.recv(65536):
             at.append(time.perf_counter())
-            if not sent and len(at) == 100:
+            if not sent and len(at) == 20:
                 go.set()
                 sent = True
+    if not sent:
+        sys.exit(f"RESULT BAD the reply came in only {len(at)} pieces")
     gaps = sorted((b - a) * 1000 for a, b in zip(at, at[1:]))
     said = told.get() if helper else None
     if helper:
