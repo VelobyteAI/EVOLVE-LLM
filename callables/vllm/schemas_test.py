@@ -72,6 +72,10 @@ for prompt in ([1, OPENS, 7, CLOSES, 7], [1, OPENS, CLOSES], [OPENS, 7, CLOSES, 
     assert len(first) < 1000 and OPENS not in first, "a prompt that closes the thinking leaves the reply free"
     assert begun == thinking.begin({"response_format": VALUE, "reply_begins": json.dumps({"from": len(prompt)}).encode()}, prompt[:1], prompt[1:]), "the place where a call is cut counts"
     write(thinking, 7, len(prompt), prompt)
+long = [1, 2, OPENS, 7, CLOSES, 5]
+for end in range(1, len(long)):
+    assert thinking.begin({"response_format": VALUE, "reply_begins": json.dumps({"from": len(long)}).encode()}, long[: end - 1], long[end - 1 : end]) is not schemas.UNUSABLE, "a piece of a prompt makes its schema fail"
+assert thinking.begin({"response_format": VALUE, "reply_begins": json.dumps({"from": len(long)}).encode()}, long[:4], long[4:])[3] is False, "the last piece of a prompt does not decide"
 for prompt in ([1, 2], [1, OPENS, 7, CLOSES, 5, TURN, 3]):
     begun = ready(thinking, VALUE, len(prompt), prompt)
     bits, firsts = thinking.mask([(8, begun, len(prompt), [], 1)])

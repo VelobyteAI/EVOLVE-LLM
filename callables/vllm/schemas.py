@@ -64,6 +64,8 @@ class Schemas:
     def thinking(self, history, tokens, begins):
         if self.after is None:
             return False
+        if begins > len(history) + len(tokens):
+            return None
         for place in range(begins - 1, -1, -1):
             token = history[place] if place < len(history) else tokens[place - len(history)]
             if token in (self.after, self.opens):
