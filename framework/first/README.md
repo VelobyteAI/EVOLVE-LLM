@@ -95,7 +95,7 @@ When it serves, `serve` prints the numbers in use before the line `ready`, as `n
 
 `numbers.json` has the names in the order of the start frame, and the worker's SHA-256. `serve` refuses one that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does.
 
-[`handed`](handed) is the first engine with open numbers, that of `conversing-log`, with everything written by hand. The one made from the log is proved to be as strong. `handed` stays until the guard and `candidate` read the made one.
+[`handed`](handed) is the first engine with open numbers, that of `conversing-log`, with everything written by hand. The one made from the log is proved to be as strong. The guard and `candidate` take workers of both kinds.
 
 ## Requests that are refused for their form
 
