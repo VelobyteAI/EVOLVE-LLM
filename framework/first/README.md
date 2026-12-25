@@ -155,6 +155,8 @@ Such an entry also says when a request has to be treated as before. An entry mar
 | --- | --- | --- |
 | One of the five kinds below | Error 400 | Answered |
 | `tools`, a tool message or an assistant message with tool calls, for a model that writes calls as Qwen3 does | Error 400 | Answered, with the calls in fields of their own |
+| `tool_choice` with `required` or a named function, or `parallel_tool_calls: false`, with `tools` | Error 400 | Answered, if the callable can hold a reply to a rule |
+| A tool's `parameters`, with or without `strict: true` | Error 400, as for all `tools` | The model reads them, but nothing enforces them: a call's arguments may be any JSON object |
 | Tools together with a `response_format` other than text | Error 400 | Error 400 that says why |
 | `tool_choice` with `required` or a named function, without `tools` | Ignored | Error 400 that says why |
 | A value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` that isn't served | Error 400 that names the field | Error 400 that says why, too |
@@ -206,6 +208,7 @@ If they don't fit, `serve` ends with exit 3 before the worker starts. Nothing of
 **The fifth entry makes the model call a tool, or keeps it to one call.** It serves `tool_choice` with `required` or a named function, and `parallel_tool_calls: false`, all together with `tools`. [`tools_forced`](../../library/engine/tools_forced) writes the request anew without these fields, so the prompt is the one of `auto`, and adds a rule for the reply in Qwen3's own form of a call. The entry is `optional`.
 
 * **It needs a callable that holds a reply to a rule,** one whose menu has `response_format` and `reply_begins` and that takes the type `structural_tag`. If the menu lacks one of the two, these requests get an error 400, as before.
+* **Don't set `thinking_ends` in the callable.** It would hold the reply to the rule only after that token. Qwen3's template has closed the thoughts before the reply begins, so the token may never come, and the rule would be dropped without an error.
 * **That the model then calls isn't proved.** The rule reaches the callable, and the rest is the callable's part.
 * **Arguments may be any JSON object.** The tool's `parameters` aren't enforced, and neither is `strict: true`, here or with `auto`.
 * **A call may still break off** at `max_tokens` or a stop text. Then `finish_reason` is `length`.
