@@ -329,6 +329,8 @@ def open(config, limits, budget):
                     changes[name] = sampling(settings, vocabulary)
                 own = max(told, own, key=len)
             else:
+                if tokens == [-1]:
+                    raise RuntimeError("the text before a token still to come is not there any more")
                 told and finished.add(name)
                 new_reqs.append(request(sequence, history, tokens, settings))
             needs[sequence] = own, settings

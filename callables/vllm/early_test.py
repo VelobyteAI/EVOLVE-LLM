@@ -12,7 +12,7 @@ import serve
 ROWS, LENGTH, VOCABULARY, ROOM = 8, 256, 151936, 4
 WARM = [0, 3, *b"0.8", 1, 3, *b"0.9", 4, 2, *b"42"]
 limits, budget, dice = [ROWS, LENGTH, VOCABULARY], 2048, random.Random(5)
-model = serve.Model(f"{dirname(abspath(__file__))}/model.py", 1)
+model = serve.Model(sys.argv[2] if sys.argv[2:] else f"{dirname(abspath(__file__))}/model.py", 1)
 model.open(limits, budget, {**json.load(open(sys.argv[1])), "early_room": ROOM})
 told = []
 lines = serve.Sequences(model.forward, limits, budget, lambda raised, words: told.append((raised, list(words))), *model.stores)
@@ -53,7 +53,7 @@ texts = [Text(n) for n in range(12)]
 print("the replies to compare with are there", flush=True)
 REAL = {name: getattr(model.module, name) for name in ("launch", "release")}
 rows, checked, kinds = {}, 0, dict.fromkeys(("usual", "a new text", "a reply less", "too many guesses", "a pause", "ahead", "ahead beside guesses", "a failed launch", "a failed release", "a failed early launch", "a dead clock"), 0)
-lost = False
+lost, unread = False, 0
 
 
 def failing(name, early):
@@ -70,7 +70,9 @@ def failing(name, early):
 
 for turn in range(1000):
     kind = "a dead clock" if turn == 950 else dice.choices(list(kinds), (80, 4, 4, 2, 0.4, 4, 12, 1, 1, 0, 0))[0]
-    kind = "a failed early launch" if turn in (300, 700) else kind
+    kind = "a failed early launch" if turn == 300 else kind
+    late = turn >= 600 and not unread and len(rows) > 2
+    kind = "ahead beside guesses" if late else kind
     if len(rows) < 3:
         kind = "a new text"
     kinds[kind] += 1
@@ -91,7 +93,7 @@ for turn in range(1000):
         entries.append((name, 0, text.prompt, 1, text.settings))
         own.append((name, text, len(text.prompt), 0))
     for name, (text, end) in rows.items():
-        count = 0 if kind == "ahead" else min(dice.choice((0, 0, 1, 2, 4, 4)) + 3 * (kind == "too many guesses"), LENGTH - end - 2)
+        count = int(not entries) if late else 0 if kind == "ahead" else min(dice.choice((0, 0, 1, 2, 4, 4)) + 3 * (kind == "too many guesses"), LENGTH - end - 2)
         right = dice.randrange(count + 1)
         guesses = text.whole[end + 1 : end + 1 + right]
         if right < count:
@@ -111,8 +113,11 @@ for turn in range(1000):
             told.pop()
             continue
     else:
+        late and failing("launch", False)
         call(entries)
     more = []
+    late = late and model.module.launch is REAL["launch"]
+    model.module.launch = REAL["launch"]
     if kind.startswith("ahead"):
         counts = {name: want for name, _, _, want, _ in entries}
         more = [(name, start, [serve.LATER + start], 1, text.settings) for name, text, start, _ in own if start < LENGTH - 8 and counts[name] == 1]
@@ -122,10 +127,17 @@ for turn in range(1000):
         assert got[: right + 1] == text.whole[start : start + right + 1], f"turn {turn}, {kind}, sequence {name}: {got[: right + 1]} and not {text.whole[start : start + right + 1]}"
         checked += right + 1
         rows[name] = text, start + right
-    if more:
+    if more and late:
+        lines.finish()
+        lost, _ = told.pop(0)
+        assert lost, "a call that goes on from a text that is gone should fail"
+        unread += 1
+    elif more:
         for (name, start, *_), (got,) in zip(more, answers(more)):
             text = rows[name][0]
             assert got == text.whole[start + 1], f"turn {turn}, ahead, sequence {name}"
             rows[name] = text, start + 1
     rows = {name: (text, end) for name, (text, end) in rows.items() if end < LENGTH - 8}
 print(f"ok   {checked} answers are the same, with", ", ".join(f"{count} times {kind}" for kind, count in kinds.items()))
+assert unread, "no call went ahead of a failed early launch"
+print(f"ok   {unread} calls that went ahead of a failed early launch failed too, and were asked again")
