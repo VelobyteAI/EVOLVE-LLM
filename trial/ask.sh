@@ -15,6 +15,7 @@ for n in config.json tokenizer.json tokenizer_config.json; do curl -fsSL --retry
 uv venv --quiet --python 3.12 $t/py
 uv pip install --quiet --python $t/py/bin/python vllm==0.34.0 jinja2 jsonschema 2>&1 | tail -5
 export HF_HUB_OFFLINE=1
+$t/py/bin/python trial/controls.py $t/m 2>&1 | grep "may come\|Error" 
 for more in "" anew; do echo "== $more"; $t/py/bin/python trial/json_only.py $t/workers/room0 $t/m $more 2>&1 | tail -c 9000 || bad=1; echo "at $((SECONDS-s)) s"; done
 echo "bad $bad"
 echo "#### stop"

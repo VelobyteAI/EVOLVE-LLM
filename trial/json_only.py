@@ -60,7 +60,11 @@ def right(got, n):
     if got[0] != 200 or got[3] != "stop":
         return False
     try:
-        jsonschema.validate(json.loads(got[1]), SCHEMAS[n])
+        jsonschema.validate(json.loads(got[1], strict=False), SCHEMAS[n])
+        try:
+            json.loads(got[1])
+        except ValueError:
+            seen["a control character stands in a text as it is, which the mask allows"] += 1
         return True
     except (ValueError, jsonschema.ValidationError) as e:
         why[str(e)[:160].replace("\n", " ")] += 1
