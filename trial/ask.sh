@@ -11,29 +11,35 @@ log() { # order file
   sed "s/live_back.live_back ground/$back/" framework/first/conversing-log > $2
   case "$1" in *"order 256 "*|*"order 512 "*) n=$(sed -E 's/.*order ([0-9]+) .*/\1/' <<< "$1"); sed -i "s/^(log\$/(log\n  (state (min_deadline_order.SlackWarn $n))/" $2 ;; esac
 }
-cp -a "$EVOLVE_HOME" /tmp/home2 2>/dev/null || mkdir -p /tmp/home2
-framework/first/build admit now_and_then owed_turn > /tmp/l/ranked 2>&1; grep -A8 "goal\|error\|refused" /tmp/l/ranked | cut -c1-500 | head -60; tail -1 /tmp/l/ranked
-admit
-play_orders() {
-  for order in "$@"; do
-    log "$order" /tmp/l/log
-    echo "== $order"
-    $g/play /tmp/l/log $(seq 10) > /tmp/l/out 2>&1 || { tail -c 1500 /tmp/l/out; continue; }
-    sed -nE 's/.*Number\. places //p' /tmp/l/out | awk '{ k = $1 " " $2; n[k]++; for (i = 3; i <= 10; i++) t[k, i] += $i; if (!(k in lo) || $4 < lo[k]) lo[k] = $4; if ($4 > hi[k]) hi[k] = $4 } END { for (k in n) { printf "%s", k; for (i = 3; i <= 10; i++) printf " %.0f", t[k, i] / n[k]; print "  came in", lo[k], "to", hi[k] } }' | sort
-    sed -nE 's/.*Number\. classes //p' /tmp/l/out | awk '{ k = $1 " " $2; n[k]++; for (i = 3; i <= 10; i++) t[k, i] += $i } END { for (k in n) { printf "%s", k; for (i = 3; i <= 10; i++) printf " %.1f", t[k, i] / n[k]; print "" } }' | sort
-  done
-}
-grep -c "verified owed_turn" /tmp/l/ranked || { echo "#### stop"; exit 0; }
+framework/first/build admit now_and_then > /tmp/l/ranked 2>&1; grep -c "verified now_and_then" /tmp/l/ranked || { grep -v "^kept" /tmp/l/ranked | cut -c1-900 | head -90; echo "#### stop"; exit 0; }
 a="shortest_prefill.shortest_prefill first_come.first_come"
-echo "#### the engine of the default"
-play_orders "(owed_turn.owed_turn 8 $a)" "(owed_turn.owed_turn 4 $a)" "(owed_turn.owed_turn 2 $a)"
-echo "#### never_ahead"
-log() {
-  sed "s/shortest_prefill\.shortest_prefill/$1/" framework/first/selections/never_ahead/log > $2
-  case "$1" in *"order 256 "*) sed -i "s/^(log\$/(log\n  (state (min_deadline_order.SlackWarn 256))/" $2 ;; esac
-  grep -cF "$1" $2
+ahead=framework/first/selections/never_ahead/log
+mixed() { # number engine file
+  n="(now_and_then.now_and_then $1 $a)"
+  if [ $2 = default ]; then log "$n" $3; else sed "s/shortest_prefill\.shortest_prefill/$n/" $ahead > $3; fi
+  case $1 in 2|4|8|16) ;; *) sed -i "s/^(log\$/(log\n  (state (now_and_then.Every $1))/" $3 ;; esac
 }
-play_orders "(owed_turn.owed_turn 8 $a)" "(owed_turn.owed_turn 4 $a)"
+echo "#### the guard, 200 draws"
+cp -r library/engine/guard_play /tmp/l/mine; rm -r library/engine/guard_play; cp -r trial/guard_play library/engine/guard_play; admit
+guard() {
+  echo "== $1"; $g/play $2 $(seq 200) > /tmp/l/g 2>&1 || tail -c 1500 /tmp/l/g
+  $g/judged /tmp/l/g | jq -r .guard | cut -c1-600
+  grep "Remark\." /tmp/l/g | sed -E 's/^draw [0-9]+: //' | sort | uniq -c
+  grep "Short replies beside" /tmp/l/g | sed -E 's/.*waited ([0-9]+) .*/\1/' | awk '{ s += $1 } END { print "short ones wait on average", s / NR }'
+  grep -c "Over\." /tmp/l/g
+}
+guard "default" framework/first/conversing-log
+mixed 8 default /tmp/l/log; guard "default, now_and_then 8" /tmp/l/log
+guard "never_ahead" $ahead
+mixed 8 never /tmp/l/log; guard "never_ahead, now_and_then 8" /tmp/l/log
+echo "$((SECONDS-s)) s"
+rm -r library/engine/guard_play; cp -r /tmp/l/mine library/engine/guard_play; admit
+for e in default never; do for n in 7 8 9; do
+  mixed $n $e /tmp/l/log; echo "== $e $n"
+  $g/play /tmp/l/log $(seq 5) > /tmp/l/out 2>&1 || { tail -c 1500 /tmp/l/out; continue; }
+  sed -nE 's/.*Number\. places //p' /tmp/l/out | awk '{ k = $1 " " $2; n[k]++; p[k] += $3; t[k] += $4; o[k] += $5 } END { for (k in n) print k, "passed", p[k] / n[k], "came in", t[k] / n[k], "older done", o[k] / n[k] }' | sort
+  sed -nE 's/.*Number\. classes //p' /tmp/l/out | awk '{ k = $1 " " $2; n[k]++; f[k] += $4; m[k] += $5 } END { for (k in n) print k, "first", f[k] / n[k], "longest", m[k] / n[k] }' | sort
+done; done
 echo "$((SECONDS-s)) s"
 echo "#### stop"
 exit 0
