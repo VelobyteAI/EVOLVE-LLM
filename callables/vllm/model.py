@@ -214,6 +214,23 @@ def suits(settings, model):
     print(f"the drafter {head.model} was made for {made or 'a model it does not name'}, and the model is {model}", file=sys.stderr, flush=True)
 
 
+def whole(settings):
+    from safetensors import safe_open
+    from transformers.utils import cached_file
+
+    head = settings.speculative_config
+    path = cached_file(head.model, "model.safetensors", revision=head.revision, _raise_exceptions_for_missing_entries=False)
+    if path is None:
+        return print(f"the drafter {head.model} is not one file model.safetensors, so nobody checks that it is whole", file=sys.stderr, flush=True)
+    with safe_open(path, "pt") as file:
+        names = list(file.keys())
+    layers = head.draft_model_config.hf_config.get_text_config().num_hidden_layers
+    parts = {"fc.weight": 1, **{f"{part}_proj.weight": layers for part in ("q", "k", "v", "o", "gate", "up", "down")}}
+    missing = [part for part, count in parts.items() if sum(name.endswith(part) for name in names) < count]
+    if missing:
+        raise ValueError(f"the drafter {head.model} is not whole: {', '.join(missing)} are missing in its file")
+
+
 def open(config, limits, budget):
     count, length, vocabulary = limits
     shared = config.get("share", False)
@@ -231,6 +248,7 @@ def open(config, limits, budget):
     atexit.register(engine.shutdown)
     if learned and not all(engine.model_executor.collective_rpc(drafting)):
         raise ValueError("vLLM runs no drafter, though one is configured")
+    learned and whole(settings)
     cache = engine.scheduler.kv_cache_config
     specs = [group.kv_cache_spec for group in cache.kv_cache_groups]
     if len(specs) != 1 or not is_full_attention_spec(specs[0]):

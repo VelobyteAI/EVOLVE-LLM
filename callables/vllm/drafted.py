@@ -17,6 +17,7 @@ model = serve.Model(f"{here}/model.py", 1)
 model.open([ROWS, LENGTH, VOCABULARY], 8192, config)
 engine = next(cell.cell_contents for cell in model.forward.__closure__ if hasattr(cell.cell_contents, "model_executor"))
 forward, dice, end = model.forward, random.Random(4), tokenizer.convert_tokens_to_ids("<|im_end|>")
+DID = "painted sold visited forgot measured described".split()
 WHO, WHAT = "baker sailor teacher painter farmer pilot".split(), "bridge garden library harbour clock forest".split()
 
 
@@ -42,7 +43,9 @@ def moved():
     carry = model.stores[1]
     ways = {"a copy": 0, "the store": 0, "a copy without the drafter's layer": 0}
     for salt in range(12):
-        text = tokenizer.encode(f"Story {salt}. The {dice.choice(WHO)} went to the {dice.choice(WHAT)} and saw the old {dice.choice(WHO)} there. " * 6)
+        text = tokenizer.encode(" ".join(f"The {dice.choice(WHO)} {dice.choice(DID)} the {dice.choice(WHAT)} near the {dice.choice(WHAT)}, and" for _ in range(12)))
+        for other in (1, 2, 3):
+            ask([(other, [], [dice.randrange(1000, 90000) for _ in text], 1, [])])
         ask([(0, [], text, 1, [])])
         last = (text[:-1], text[-1:], 1, [])
         _, usual = ask([(0, *last)])

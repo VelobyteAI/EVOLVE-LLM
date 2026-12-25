@@ -111,7 +111,7 @@ def trouble(reply, broken):
     lines.finish()
     model.module.choose = real
     lines.leave()
-    answers = [(raised, *got) for raised, got in told[2:]]
+    answers = [(raised, *got[:1]) for raised, got in told[2:]]
     assert any(raised for raised, *_ in answers), "the planted fault did not happen"
     for step, (raised, *got) in enumerate(answers, 2):
         assert raised or got in ([reply[step]], [serve.FAILED]), f"after a failed choice, call {step} answers {got} and not {reply[step]}, without an error"
