@@ -180,6 +180,7 @@ framework/first/guard/all
 | --- | --- |
 | A reply broke off without a failure of its own | ends with an error |
 | A reply stood still for a long time | ends with an error |
+| A message needed more room than the memory has that the sequences share, or gave a text back against the rule | ends with an error |
 | The fault of a back in `flagged` isn't seen, so the game's silence means nothing | ends with an error |
 | Replies weren't finished within the game | warns |
 | A log can't be played, and no `LOG.unplayable` beside it says why, as for [`drawing-log`](drawing-log.unplayable) | warns |

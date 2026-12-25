@@ -1,0 +1,129 @@
+use component::{Act, Component, Either, Event};
+use packing::{Channel, unpack_four};
+use serving::Handle;
+
+type Port = Either<Handle, Channel>;
+
+const NOTES: u32 = 4294967295;
+const STEP: usize = 16;
+
+#[derive(Drop)]
+pub struct Watched<C> {
+    pub back: C,
+    pub held: Vec<usize>,
+    pub whole: usize,
+    pub returned: usize,
+    pub over: bool,
+    pub wrong: bool,
+}
+
+#[total]
+pub fn watched<C: Drop>(back: C, seats: usize, whole: usize) -> Watched<C>
+    ensures { result.back ≡ back }
+{
+    let mut held = Vec::new();
+    for _ in 0..seats {
+        held.push(0usize);
+    }
+    Watched { back, held, whole, returned: 0, over: false, wrong: false }
+}
+
+#[total]
+fn takes(size: usize) -> usize {
+    (size.saturating_add(STEP - 1) / STEP).saturating_mul(STEP)
+}
+
+#[total]
+fn together(held: &[usize]) -> usize {
+    let mut out = 0usize;
+    for i in 0..held.len() {
+        out = out.saturating_add(takes(held[i]));
+    }
+    out
+}
+
+#[total]
+fn size_at(held: &[usize], at: usize) -> usize {
+    if at < held.len() { held[at] } else { 0 }
+}
+
+#[total]
+fn among(at: usize, seen: &[usize]) -> bool {
+    for i in 0..seen.len() {
+        if seen[i] == at { return true; }
+    }
+    false
+}
+
+#[derive(Drop)]
+struct Taken {
+    held: Vec<usize>,
+    returned: usize,
+    wrong: bool,
+}
+
+#[total]
+fn taken(before: &[usize], words: &[u32]) -> Taken {
+    let mut held = before.to_vec();
+    let mut returned = 0usize;
+    let mut wrong = false;
+    let mut real = false;
+    let mut seen: Vec<usize> = Vec::new();
+    let mut back: Vec<usize> = Vec::new();
+    let mut rest = words;
+    while rest.len() >= 6 && rest[0] != NOTES {
+        let room = rest.len() - 6;
+        let slot = rest[0] as usize;
+        let source = rest[1] as usize;
+        let keep = rest[2] as usize;
+        let told = rest[3] as usize;
+        let count = if told < room { told } else { room };
+        if slot >= held.len() {
+            wrong = true;
+        } else if count == 0 {
+            if real || keep != 0 || rest[4] != 0 || rest[5] != 0 || among(slot, &back) { wrong = true; }
+            held[slot] = 0;
+            back.push(slot);
+            returned = returned.saturating_add(1);
+        } else {
+            real = true;
+            let start = if among(source, &back) { 0 } else { size_at(before, source) };
+            if keep > start || among(slot, &seen) { wrong = true; }
+            held[slot] = keep.saturating_add(count).saturating_add(rest[4] as usize);
+            seen.push(slot);
+        }
+        rest = &rest[6 + count..];
+    }
+    Taken { held, returned, wrong: wrong || !real }
+}
+
+#[total]
+fn messages(acts: &[Act<Port>]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for i in 0..acts.len() {
+        if let Act::Say(Either::Left(_), message) = &acts[i] { out.push(message.to_vec()); }
+    }
+    out
+}
+
+impl<level l, C: Component<l, Port>> Component<l, Port> for Watched<C>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. C-Component.meaning it.back };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        let acts = self.back.step(event);
+        for message in messages(&acts) {
+            let words = unpack_four(&message);
+            let from = if words.len() < 3 { words.len() } else { 3 };
+            let now = taken(&self.held, &words[from..]);
+            self.held = now.held;
+            self.returned = self.returned.saturating_add(now.returned);
+            if now.wrong { self.wrong = true; }
+            if together(&self.held) > self.whole { self.over = true; }
+        }
+        acts
+    }
+}
