@@ -3,10 +3,52 @@ set -euo pipefail
 said=$(mktemp)
 trap 'rm -f "$said"' EXIT
 code=0
-"$@" 2> "$said" || code=$?
+anew=': (ended|replaced) \('
+below() {
+    local child
+    for child in $(pgrep -P "$1" || true); do
+        echo "$child"
+        below "$child"
+    done
+}
+under=
+look() {
+    local process all="$under $(below "$run")" left=
+    for process in $all; do
+        [[ " $left " == *" $process "* ]] || ! kill -0 "$process" 2> /dev/null || left+=" $process"
+    done
+    under=$left
+}
+gone() {
+    local process
+    if kill -STOP "$run" 2> /dev/null; then
+        look
+        kill -KILL "$run" 2> /dev/null || true
+    fi
+    for process in $under; do
+        kill -KILL -- "-$process" 2> /dev/null || kill -KILL "$process" 2> /dev/null || true
+        while kill -0 -- "-$process" 2> /dev/null || kill -0 "$process" 2> /dev/null; do sleep 0.1; done
+    done
+}
+if [[ ${ANEW:-} == stops ]]; then
+    "$@" 2> "$said" < /dev/null &
+    run=$!
+    trap 'gone; exit 130' INT TERM
+    while kill -0 "$run" 2> /dev/null; do
+        if grep -qE "$anew" "$said"; then
+            gone
+            break
+        fi
+        look
+        sleep 0.2
+    done
+    wait "$run" 2> /dev/null || code=$?
+else
+    "$@" 2> "$said" || code=$?
+fi
 cat "$said" >&2
-if ((code == 0)) && [[ ${ANEW:-} != planted ]] && grep -qE ': (ended|replaced) \(' "$said"; then
-    echo "FAIL lived     the callable was started anew $(grep -cE ': (ended|replaced) \(' "$said") times, and the test did not plant it: $(grep -m1 -E ': (ended|replaced) \(' "$said" | cut -c1-300)"
+if [[ $code == 0 || ${ANEW:-} == stops ]] && [[ ${ANEW:-} != planted ]] && grep -qE "$anew" "$said"; then
+    echo "FAIL lived     the callable was started anew $(grep -cE "$anew" "$said") times, and the test did not plant it: $(grep -m1 -E "$anew" "$said" | cut -c1-300)"
     exit 3
 fi
 exit "$code"
