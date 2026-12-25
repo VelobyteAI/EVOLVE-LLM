@@ -1,6 +1,10 @@
+import contextlib
 import os
+import socket
 import subprocess
 import sys
+import tempfile
+from array import array
 from os.path import abspath, dirname
 
 here = dirname(abspath(__file__))
@@ -68,4 +72,68 @@ assert rest["drafted"](worker, *[None] * 7) is None
 for shown in ("0", "1"):
     done = subprocess.run([sys.executable, "-c", DRAFTER], capture_output=True, text=True, env={**os.environ, "CALLABLE_MESSAGES": shown})
     assert done.returncode == 0 and "in draft" in done.stderr and ("MINE" in done.stderr) == (shown == "1"), done.stderr
+ENDS = """
+import atexit, json, os, signal, sys, threading
+
+TEXT = "the text is " + "mine".upper()
+
+class Panic(BaseException):
+    pass
+
+def fails(*_):
+    raise ValueError(TEXT)
+
+def open(config, limits, budget):
+    way = os.environ["WAY"]
+    if way == "early":
+        fails()
+    calls = []
+
+    def forward(mode, moves, rows):
+        calls.append(rows)
+        if len(calls) == 1:
+            if way == "atexit":
+                atexit.register(fails)
+            if way == "thread":
+                thread = threading.Thread(target=fails)
+                thread.start()
+                thread.join()
+            if way == "panic":
+                raise Panic(TEXT)
+            if way == "exit":
+                sys.exit(TEXT)
+            if way == "interrupted":
+                try:
+                    fails()
+                except ValueError:
+                    raise KeyboardInterrupt
+        return [[1] * want for *_, want, _ in rows]
+
+    return forward, 1
+"""
+
+
+def ends(way, shown):
+    with tempfile.TemporaryDirectory() as place:
+        with open(f"{place}/file.py", "w") as file:
+            file.write(ENDS)
+        ours, theirs = socket.socketpair()
+        done = subprocess.Popen([sys.executable, f"{here}/../process/serve.py", f"{place}/file.py"], stdin=theirs, stderr=subprocess.PIPE, text=True, env={**os.environ, "CALLABLE_MESSAGES": shown, "WAY": way})
+        theirs.close()
+        with ours, contextlib.suppress(OSError):
+            ours.sendall(array("I", [4, 64, 100, 2]).tobytes() + b"{}")
+            ours.recv(4096)
+            entry = [1, 1, 0, 3, 0, 1, 7, 8, 9]
+            ours.sendall(array("I", [0, len(entry), *entry]).tobytes())
+            ours.recv(4096)
+        return done.communicate(timeout=60)[1]
+
+
+for way, told in ("panic", "Panic, without its message"), ("interrupted", "ValueError, without its message"), ("exit", "the callable ends the process"), ("atexit", "ValueError, without its message"), ("thread", "ValueError, without its message"):
+    quiet = ends(way, "0")
+    assert "MINE" not in quiet and told in quiet, f"a client's word stands in the log after: {way}\n{quiet}"
+    assert "MINE" in ends(way, "1"), f"the message is lost for one who asks for it: {way}"
+assert "MINE" in ends("early", "0"), "a callable that does not open does not say why"
+lost = subprocess.run([sys.executable, f"{here}/../process/serve.py", "x.py", "/nowhere/socket"], stderr=subprocess.PIPE, text=True)
+assert lost.returncode == 1 and "No such file" in lost.stderr, lost.stderr
 print("ok   an error in a call says its kind and its place, but no word of a client")
