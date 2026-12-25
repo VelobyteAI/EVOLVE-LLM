@@ -1,0 +1,159 @@
+use crate::port::common;
+
+const MARK: u32 = 4294967295;
+const STORE: u32 = 1;
+
+#[derive(Drop)]
+pub enum Kind {
+    Save(u32),
+    Find,
+    Keep,
+}
+
+#[derive(Drop)]
+pub struct Note {
+    pub kind: Kind,
+    pub which: usize,
+    pub store: u32,
+    pub place: usize,
+}
+
+#[derive(Drop)]
+pub struct Shelf {
+    held: Vec<Vec<u32>>,
+    pub saved: usize,
+    pub copied: usize,
+    pub unsaved: usize,
+    pub over: usize,
+    pub missed: usize,
+}
+
+#[total]
+pub fn empty_shelf(places: usize) -> Shelf {
+    let mut held = Vec::new();
+    for _ in 0..places {
+        held.push(Vec::new());
+    }
+    Shelf { held, saved: 0, copied: 0, unsaved: 0, over: 0, missed: 0 }
+}
+
+#[total]
+fn past_settings(words: &[u32], entries: usize) -> &[u32] {
+    let mut rest = words;
+    for _ in 0..entries {
+        if rest.is_empty() { return rest; }
+        let size = rest[0] as usize;
+        if size >= rest.len() { return &rest[..0]; }
+        rest = &rest[1 + size..];
+    }
+    rest
+}
+
+#[total]
+fn behind(words: &[u32]) -> &[u32] {
+    let mut rest = words;
+    let mut entries = 0usize;
+    for _ in 0..words.len() {
+        if rest.is_empty() { return rest; }
+        if rest[0] == MARK { return past_settings(&rest[1..], entries); }
+        if rest.len() < 6 { return &rest[..0]; }
+        let room = rest.len() - 6;
+        let told = rest[3] as usize;
+        let count = if told < room { told } else { room };
+        rest = &rest[6 + count..];
+        entries = entries.saturating_add(1);
+    }
+    &rest[..0]
+}
+
+#[total]
+pub fn notes_of(shelf: &Shelf, words: &[u32]) -> Vec<Note> {
+    let mut out = Vec::new();
+    if shelf.held.is_empty() { return out; }
+    let mut rest = behind(words);
+    for _ in 0..words.len() {
+        if rest.is_empty() { return out; }
+        let kind = rest[0];
+        if kind == 4 {
+            rest = &rest[1..];
+        } else if kind == 1 {
+            if rest.len() < 5 { return out; }
+            out.push(Note { kind: Kind::Save(rest[1]), which: rest[2] as usize, store: rest[3], place: rest[4] as usize });
+            rest = &rest[5..];
+        } else {
+            if rest.len() < 4 { return out; }
+            if kind == 2 {
+                out.push(Note { kind: Kind::Find, which: rest[1] as usize, store: rest[2], place: rest[3] as usize });
+            } else if kind == 3 {
+                out.push(Note { kind: Kind::Keep, which: rest[1] as usize, store: rest[2], place: rest[3] as usize });
+            } else {
+                return out;
+            }
+            rest = &rest[4..];
+        }
+    }
+    out
+}
+
+#[total]
+pub fn in_place(shelf: &Shelf, store: u32, place: usize) -> Vec<u32> {
+    if store == STORE && place < shelf.held.len() { shelf.held[place].to_vec() } else { Vec::new() }
+}
+
+#[total]
+pub fn put_down(shelf: &mut Shelf, note: &Note, text: Vec<u32>) {
+    if text.is_empty() || note.store != STORE { return; }
+    if note.place < shelf.held.len() {
+        shelf.saved = shelf.saved.saturating_add(1);
+        shelf.copied = shelf.copied.saturating_add(text.len());
+        shelf.held[note.place] = text;
+    }
+}
+
+#[total]
+fn finds(note: &Note) -> bool {
+    match &note.kind {
+        Kind::Find => true,
+        _ => false,
+    }
+}
+
+#[total]
+pub fn looked_for(notes: &[Note], before: usize) -> bool {
+    if before >= notes.len() { return false; }
+    for i in 0..before {
+        if i < notes.len() && finds(&notes[i]) && notes[i].store == notes[before].store && notes[i].place == notes[before].place { return true; }
+    }
+    false
+}
+
+#[total]
+fn usable(text: &[u32], held: &[u32], want: usize) -> usize {
+    let most = text.len().saturating_sub(if want > 1 { want } else { 1 });
+    let share = common(text, held);
+    if share < most { share } else { most }
+}
+
+#[total]
+pub fn loaded(shelf: &mut Shelf, notes: &[Note], entry: usize, text: &[u32], want: usize) -> usize {
+    let mut best = 0usize;
+    for i in 0..notes.len() {
+        if finds(&notes[i]) && notes[i].which == entry {
+            let held = in_place(shelf, notes[i].store, notes[i].place);
+            if held.is_empty() { shelf.unsaved = shelf.unsaved.saturating_add(1); }
+            let share = usable(text, &held, want);
+            if share > best { best = share; }
+        }
+    }
+    best
+}
+
+#[total]
+pub fn miss(shelf: &mut Shelf, text: &[u32], want: usize, kept: usize) {
+    let mut best = 0usize;
+    for i in 0..shelf.held.len() {
+        let share = usable(text, &shelf.held[i], want);
+        if share > best { best = share; }
+    }
+    shelf.missed = shelf.missed.saturating_add(best.saturating_sub(kept));
+}

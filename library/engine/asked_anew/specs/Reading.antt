@@ -1,0 +1,124 @@
+from Rattle.contract.types use Ground
+from Rattle.conversing.specs.Hearing use Heard
+from Rattle.conversing.specs.Hearing.Heard use tells, waits, wants
+from Rattle.conversing.specs.Readers use Reader, complete
+from Rattle.conversing.types use Menu
+from Rattle.hosting.specs use Fine_wants, Reads_within
+from Rattle.json_kind.specs.Handing use Hands_on, format_in
+from Rattle.json_kind.specs.Placing use Asks, Bodies, either_body
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Chat use Request
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book
+from Rattle.serving.specs use Dialect
+from Rattle.today_first.specs.Serving use explained
+from Rattle.tools_forced.specs.Wishing use reads_as, without
+from Prim.Native.Nat use ℕ, ◌≤◌
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, []
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ◌∙◌
+from text.TextBytes use bytes
+
+pub record Change : Type 1 where
+  pub anew : Bytes → Option (List Piece)
+
+abbrev pub unreadable : Bytes
+unreadable = explained (bytes "\"messages\"") (bytes "This request can't be read by this server.")
+
+abbrev pub done : Heard → Heard
+done waits = tells unreadable
+done (tells wire) = tells wire
+done (wants settings q) = wants settings q
+
+abbrev pub instead : Heard → Option Heard → Heard
+instead waits _ = waits
+instead (tells wire) none = tells wire
+instead (tells _) (some h) = h
+instead (wants settings q) none = wants settings q
+instead (wants _ _) (some h) = h
+
+mod _ (book : Book) where
+  abbrev pub readable : Option (List Piece) → Option (List Piece)
+  readable none = none
+  readable (some left) = cond (reads_as book (without left) left) (some left) none
+
+  mod _ (change : Change) where
+    abbrev pub wished : Bytes → Option (List Piece)
+    wished raw = readable (change.anew raw)
+
+    abbrev pub anew_bodies : Bodies → Bodies
+    anew_bodies bodies raw body = (left : List Piece) × (wished raw ≡ some left) × bodies (without left) body
+
+    mod _ (inner : Reader) where
+      abbrev pub again : ℕ → Option (List Piece) → Option Heard
+      again _ none = none
+      again client (some left) = some (done (inner.hear client (without left)))
+
+      abbrev pub noted_anew : ℕ → Bytes → Option (List Piece) → Bytes
+      noted_anew client raw none = inner.notes client raw
+      noted_anew client raw (some left) = inner.notes client (without left)
+
+      abbrev pub asked_anew : Reader
+      asked_anew = record {
+          hear = λ client raw. instead (inner.hear client raw) (again client (wished raw));
+          notes = λ client raw. noted_anew client raw (wished raw) }
+
+done_complete : (h : Heard) → complete (done h) ≡ true
+done_complete waits = refl
+done_complete (tells _) = refl
+done_complete (wants _ _) = refl
+
+done_same : (h : Heard) (settings : Bytes) (q : Request) → done h ≡ wants settings q → h ≡ wants settings q
+done_same waits _ _ wrong = absurd (cc wrong)
+done_same (tells _) _ _ wrong = absurd (cc wrong)
+done_same (wants _ _) _ _ is = is
+
+mod _ (book : Book) (change : Change) (inner : Reader) where
+  abbrev new : Reader
+  new = asked_anew book change inner
+
+  as_complete : (client : ℕ) (raw : Bytes) → complete (new.hear client raw) ≡ complete (inner.hear client raw)
+  as_complete client raw = go (inner.hear client raw) (wished book change raw)
+    where
+      go : (h : Heard) (o : Option (List Piece)) → complete (instead h (again book change inner client o)) ≡ complete h
+      go waits _ = refl
+      go (tells _) none = refl
+      go (tells _) (some left) = done_complete (inner.hear client (without left))
+      go (wants _ _) none = refl
+      go (wants _ _) (some left) = done_complete (inner.hear client (without left))
+
+  behind : (client : ℕ) (raw settings : Bytes) (q : Request) → new.hear client raw ≡ wants settings q →
+      (inner.hear client raw ≡ wants settings q) ⊎ ((left : List Piece) × (wished book change raw ≡ some left) × (inner.hear client (without left) ≡ wants settings q))
+  behind client raw settings q = go (inner.hear client raw) refl (wished book change raw) refl
+    where
+      go : (h : Heard) → inner.hear client raw ≡ h → (o : Option (List Piece)) → wished book change raw ≡ o → instead h (again book change inner client o) ≡ wants settings q →
+          (inner.hear client raw ≡ wants settings q) ⊎ ((left : List Piece) × (wished book change raw ≡ some left) × (inner.hear client (without left) ≡ wants settings q))
+      go waits _ _ _ wrong = absurd (cc wrong)
+      go (tells _) _ none _ wrong = absurd (cc wrong)
+      go (tells _) _ (some left) is now = inr (left, is, done_same (inner.hear client (without left)) settings q now)
+      go (wants _ _) at none _ now = inl (at ∙ now)
+      go (wants _ _) _ (some left) is now = inr (left, is, done_same (inner.hear client (without left)) settings q now)
+
+  noted_so : (longest : ℕ) → ((client : ℕ) (raw : Bytes) → length (inner.notes client raw) ≤ longest) → (client : ℕ) (raw : Bytes) (o : Option (List Piece)) → length (noted_anew book change inner client raw o) ≤ longest
+  noted_so _ noted client raw none = noted client raw
+  noted_so _ noted client raw (some left) = noted client (without left)
+
+pub anew_within : (dialect : Dialect) (g : Ground) (book : Book) (change : Change) (inner : Reader) → Reads_within dialect g inner → Reads_within dialect g (asked_anew book change inner)
+anew_within dialect g book change inner reads = record {
+    unread = as_complete book change inner 0 [] ∙ reads.unread;
+    same = λ i j raw. as_complete book change inner i raw ∙ reads.same i j raw ∙ sym (as_complete book change inner j raw);
+    well = λ client raw settings q is. elim (behind book change inner client raw settings q is) [ | inl at ↦ reads.well client raw settings q at | inr r ↦ reads.well client (without r.0) settings q r.2 ];
+    noted = λ client raw. noted_so book change inner g.settings reads.noted client raw (wished book change raw) }
+
+pub anew_fine : (dialect : Dialect) (book : Book) (change : Change) (inner : Reader) → Fine_wants dialect inner → Fine_wants dialect (asked_anew book change inner)
+anew_fine dialect book change inner wants_fine = record {
+    well = λ client raw settings q is. elim (behind book change inner client raw settings q is) [ | inl at ↦ wants_fine.well client raw settings q at | inr r ↦ wants_fine.well client (without r.0) settings q r.2 ] }
+
+pub anew_hands_on : (book : Book) (change : Change) (bodies : Bodies) (menu : Menu) (inner : Reader) → Hands_on bodies menu inner → Hands_on (either_body bodies (anew_bodies book change bodies)) menu (asked_anew book change inner)
+anew_hands_on book change bodies menu inner hands client raw settings value q is there = go (behind book change inner client raw settings q is)
+  where
+    go : (inner.hear client raw ≡ wants settings q) ⊎ ((left : List Piece) × (wished book change raw ≡ some left) × (inner.hear client (without left) ≡ wants settings q)) → Asks (either_body bodies (anew_bodies book change bodies)) raw value
+    go (inl at) = let a = hands client raw settings value q at there in record { body = a.body; all = a.all; framed = inl a.framed; split = a.split; said = a.said; something = a.something }
+    go (inr (left, was, at)) = let a = hands client (without left) settings value q at there in record { body = a.body; all = a.all; framed = inr (left, was, a.framed); split = a.split; said = a.said; something = a.something }

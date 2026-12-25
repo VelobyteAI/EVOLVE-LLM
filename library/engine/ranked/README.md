@@ -37,3 +37,9 @@ A question that lacks at most one token never waits for that, since there is not
 * **`shortest_prefill`** if the work done counts more than the wait. Every time that `take_turns` gives up a sequence, its text is computed again. With many more questions than sequences that's most of the work.
 
 The replies are the same either way.
+
+## When the count of waiting starts again
+
+An order sees how often a question was passed over. `ranked` and [`ranking`](../ranking) set that count back to 0 as soon as they name a sequence for the question. In [`running_ahead`](../running_ahead#who-keeps-a-sequence) the engine has the last word, and it may not give that sequence, because it belongs to a reply that is in a call. Then the question goes on waiting, and its count starts again.
+
+This hits the question that is first in line, so an order that lets waiting count can let it wait for much longer than its number says. That holds for `stall_guard_order` and `min_deadline_order`, among others. [`owed_turn`](../owed_turn) and [`now_and_then`](../now_and_then) don't use the count.

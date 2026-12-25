@@ -1,4 +1,5 @@
 import atexit
+import ctypes
 import os
 
 from blocks import Blocks
@@ -7,7 +8,9 @@ MENU = {"seed": {"form": "number", "state": "same"}}
 
 
 def open(config, limits, budget):
+    passes = []
     state, shelf, last, late, fail, seen = {}, {}, {}, config.get("late", 0), config.get("fail"), []
+    again = [None] * config.get("again", 0)
     flying = []
 
     def run(moves, rows):
@@ -18,12 +21,20 @@ def open(config, limits, budget):
             text = state[name] = past + ([last[name]] if new == [-1] else new)
             chosen = [hash((*text[: end + 1], *(settings if not config.get("deaf") else ()))) % limits[2] for end in range(len(text) - want, len(text))]
             last[name] = chosen[0 if config.get("stale") else -1] if want else None
-            results.append(None if wrong or (fail and any(token % fail == 0 for token in chosen)) else chosen)
+            early = want and settings and again and not again.pop()
+            results.append(None if wrong or (fail and any(token % fail == 0 for token in chosen)) else False if early else chosen)
         return results
 
     def forward(mode, moves, rows):
         if any(len(history) >= config.get("death", limits[1]) for _, history, *_ in rows):
             os._exit(1)
+        passes.append(len(rows))
+        ahead, stuck = any(new == [-1] for _, _, new, *_ in rows), config.get("stuck", "")
+        if os.path.exists(stuck) and (ahead or not late):
+            os.unlink(stuck)
+            ctypes.PyDLL(None).pause()
+        if len(passes) == config.get("hang"):
+            ctypes.PyDLL(None).pause()
         seen.extend(new for _, _, new, *_ in rows if new == [-1])
         work, waits = [(name, list(history), *row) for name, history, *row in rows], [None] * late
         if not late:
