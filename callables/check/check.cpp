@@ -725,6 +725,22 @@ struct Flight : Dice {
         if (supply.form.wrong) stop(supply.form.first.c_str());
     }
 
+    template <class Call> bool guessed(const Call &call, const Words &report) const {
+        std::vector<bool> told(call.size());
+        for (size_t at = 0; at < report.size() && (at || report[0] == 5);) {
+            if (report.size() - at < 4 || report[at] != 5) return false;
+            size_t query = report[at + 1], from = report[at + 2], tokens = report[at + 3];
+            if (query >= call.size() || told[query] || !tokens || tokens > report.size() - at - 4) return false;
+            size_t end = call[query].keep + call[query].appended();
+            if (from > end + 1 || from + call[query].wanted() < end + 2) return false;
+            auto first = report.begin() + static_cast<ptrdiff_t>(at + 4), last = first + static_cast<ptrdiff_t>(tokens);
+            if (std::any_of(first, last, [&](auto w) { return w >= supply.vocabulary; })) return false;
+            told[query] = true;
+            at += 4 + tokens;
+        }
+        return true;
+    }
+
     void together(uint32_t *answers, size_t window) {
         uint32_t later = 0;
         if (!supply.begin || !supply.submit || !supply.collect) stop("the library has no functions for work in flight");
@@ -742,12 +758,14 @@ struct Flight : Dice {
                 continue;
             }
             uint32_t ticket = 0, count = 0;
-            Words got(4096);
+            Words got(1 << 14);
             auto state = supply.collect(&ticket, &count, got.data(), got.size());
             if (state == CALLABLE_ANSWER) {
                 if (ticket >= sent || seen[ticket]) stop("an answer to no open call");
-                if (count != starts[ticket + 1] - starts[ticket]) stop("a call with another number of answers");
-                std::copy_n(got.begin(), count, answers + starts[ticket]);
+                auto own = starts[ticket + 1] - starts[ticket];
+                if (count < own || count > got.size()) stop("a call with another number of answers");
+                std::copy_n(got.begin(), own, answers + starts[ticket]);
+                if (!guessed(calls[ticket], slice(got, own, count))) stop("guesses that nobody can use");
                 seen[ticket] = true;
                 ++done;
             } else if (state) {
