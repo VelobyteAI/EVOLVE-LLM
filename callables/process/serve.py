@@ -370,7 +370,10 @@ def session(line, model):
 
     if model.asked:
         pulse()
-    model.open(limits, budget, config)
+    try:
+        model.open(limits, budget, config)
+    finally:
+        pulse(0)
     sequences = Sequences(model.forward, limits, budget, line.reply, *model.stores, pulse=pulse)
     pulse()
     pulse(0)
