@@ -12,7 +12,53 @@ ASKED = [23, 23, 23, 23, 198]
 SIZE = 16
 
 
+def told(settings, name):
+    while settings:
+        place, size = settings[:2]
+        if list(MENU)[place] == name:
+            return bytes(settings[2 : 2 + size])
+        settings = settings[2 + size :]
+
+
+def masks(path, vocabulary):
+    """The vLLM callable's own schemas.py, without a card: which tokens may come under a schema."""
+    import sys
+    from types import SimpleNamespace as Made
+
+    import numpy as np
+    from transformers import AutoTokenizer
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "callables/vllm"))
+    import schemas
+
+    words = AutoTokenizer.from_pretrained(path)
+    schemas.cached_tokenizer_from_config = lambda model: words
+    model = Made(try_get_generation_config=lambda: {"eos_token_id": [151645, 151643]}, hf_config=Made(model_type="qwen3"))
+    made = schemas.Schemas(Made(model_config=model, structured_outputs_config=Made(disable_any_whitespace=False), speculative_config=None), vocabulary, {})
+    blank = np.array([n for n in range(151643) if not words.decode([n]).strip()])
+
+    def pick(name, history, tokens, settings, anew):
+        given = {"response_format": told(settings, "response_format"), "reply_begins": told(settings, "reply_begins")}
+        begun = made.begin(given)
+        if begun is False:
+            return False
+        if begun is schemas.UNUSABLE:
+            return None
+        if anew:
+            begun = (*begun[:2], len(history) + len(tokens))
+        start = min(begun[2], len(history))
+        bits, firsts = made.mask([(name, begun, start, (history + tokens)[start:], 1)])
+        free = np.unpackbits(bits[firsts[name]].numpy().view(np.uint8), bitorder="little")[:vocabulary].astype(bool)
+        some = free.copy()
+        some[blank] = False
+        choices = np.flatnonzero(some if some.any() else free)
+        return int(choices[zlib.crc32(array("I", history + tokens).tobytes()) % len(choices)])
+
+    return pick
+
+
 def open(config, limits, budget):
+    pick = masks(config["masked"], limits[2]) if config.get("masked") else None
     whole, off, scripts, log = config.get("whole", 0), config.get("damaged"), Path(config["scripts"]), Path(config["log"])
     card, cells, last, texts, known = Blocks(range(whole // SIZE), SIZE), {}, {}, {}, {}
     seen = dict.fromkeys(("calls", "rows", "given back", "resumed", "resumed inside a call", "resumed inside JSON"), 0)
@@ -84,12 +130,18 @@ def open(config, limits, budget):
             text = text_of(name, history, tokens)
             answers = [choice(text[:n]) for n in range(len(text) - want + 1, len(text) + 1)]
             start, _ = begins(text)
+            shaped = pick and want and told(settings, "response_format")
+            if shaped:
+                assert want == 1
+                anew = off == "anew" and not history and start is not None and len(text) > start
+                one = pick(name, text[: len(history)], text[len(history) :], settings, anew)
+                answers = one if one is None or one is False else [one]
             if not history and start is not None and len(text) > start:
                 said = text[start:]
                 seen["resumed"] += 1
                 seen["resumed inside a call"] += said.count(OPENS) > said.count(CLOSES)
                 seen["resumed inside JSON"] += b"json" in bytes(x for x in settings if x < 256)
-                if off:
+                if off and off != "anew":
                     answers = [1000 for _ in answers]
             last[name] = answers[-1] if answers else None
             out.append(answers)

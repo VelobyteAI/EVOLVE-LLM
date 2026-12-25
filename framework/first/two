@@ -56,9 +56,51 @@ if PYTHONPATH=$work/python "$root/prepare" "$work/none" "$2" "$work/refused" 2> 
 grep -qF "there is no file $work/none" "$work/said" && [[ ! -e $work/refused ]] || wrong 'prepare does not say that the worker is missing'
 echo 'ok   prepare says what is missing and leaves nothing behind'
 
-PYTHONPATH=$work/python "$root/prepare" "$worker" "$2" "$work/before" > "$work/said"
+PYTHONPATH=$work/python "$root/prepare" "$worker" "$2" "$work/good" > "$work/said"
+printf '%s\n\ntrusted' "$work/slow.so" > "$work/good/callable.conf"
+refuses() {
+    local what=$1 file=$2 words=$3 code=0
+    timeout -s INT 60 "$root/serve" "$work/bad" "$config" > "$work/ready" 2> "$work/said" || code=$?
+    [[ $code == 3 ]] && grep -q "^$file $words" "$work/said" && [[ ! -s $work/ready ]] || wrong "$what is not refused, exit $code"
+    cp "$work/good/"{model.bin,tokens.bin,forms.json,whole.json} "$work/bad/"
+    echo "ok   $what is refused"
+}
+config=$2 changed='is not whole, or not as it was prepared'
+cp -r "$work/good" "$work/bad"
+for file in model.bin tokens.bin; do
+    size=$(stat -c %s "$work/good/$file")
+    for cut in 40 100 330 400 $((size - 1)); do
+        head -c "$cut" "$work/good/$file" > "$work/bad/$file"
+        refuses "$file cut after $cut of $size bytes" "$file" "$changed"
+    done
+    printf 'x' >> "$work/bad/$file"
+    refuses "$file with a byte too many" "$file" "$changed"
+    byte=$(od -An -tu1 -j $((size / 2)) -N 1 "$work/good/$file")
+    printf "\\x$(printf %02x $((byte ^ 1)))" | dd of="$work/bad/$file" bs=1 seek=$((size / 2)) conv=notrunc status=none
+    refuses "$file with one byte changed" "$file" "$changed"
+    rm "$work/bad/$file"
+    refuses "a folder without $file" "$file" 'is missing'
+done
+head -c 100 "$work/good/whole.json" > "$work/bad/whole.json"
+refuses 'whole.json cut after 100 bytes' whole.json 'is not whole'
+
+rm "$work/bad/whole.json"
+PYTHONPATH=$work/python "$root/serve" "$work/bad" "$config" > "$work/ready" 2> "$work/said" &
+server=$!
+for _ in $(seq 100); do
+    if grep -q '^ready' "$work/ready" || ! kill -0 "$server" 2> /dev/null; then break; fi
+    sleep 0.1
+done
+grep -q '^ready' "$work/ready" && grep -q "^can't tell whether this folder is whole" "$work/said" || wrong 'a folder without whole.json does not start, or serve does not say what it lacks'
+kill -INT "$server"
+wait "$server" || wrong "the server of a folder without whole.json ends with $?"
+server=
+echo "ok   a folder without whole.json starts, and serve says that it can't tell"
+
+mkdir "$work/before"
+cp "$work/good/"* "$work/before/"
+rm "$work/before/whole.json"
 printf '\013' | dd of="$work/before/model.bin" conv=notrunc status=none
-printf '%s\n\ntrusted' "$work/slow.so" > "$work/before/callable.conf"
 code=0
 "$root/serve" "$work/before" "$2" > "$work/ready" 2> "$work/said" || code=$?
 [[ $code == 3 ]] && grep -q 'another version' "$work/said" || wrong "a model.bin from before is not refused, exit $code"
