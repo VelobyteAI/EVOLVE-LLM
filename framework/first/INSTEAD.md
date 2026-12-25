@@ -73,7 +73,7 @@ It takes under a minute and prints JSON. Under `parameters` stand each place of 
 ```
 "ranking.order": {"kind": "str", "choices": ["shortest_prefill", "begun_first", ...], "default": "shortest_prefill", ...}
 "second_chance.gain": {"kind": "int", "min": 0, "max": 65535, "default": 100, "values": [0, 50, 100, ...], "when": ...}
-"ranking.order=quad_age_order.cw": {"kind": "int", ...}
+"ranking.order=min_srpt_cache_order.hw": {"kind": "int", ...}
 ```
 
 **Names** are the part and its own parameter, as its package writes it. What comes only with a choice has the place and the choice in front. If a part stands twice in the log, its place stands in front, with a slash. In a row of passes a place has the name of the pass that stands there: `passes.and_then[lead_piece]`.
@@ -84,12 +84,13 @@ It takes under a minute and prints JSON. Under `parameters` stand each place of 
 | `min`, `max` | Every number between them is proved to fit, with the rest of the log as it is. Without them there are `choices`: only those numbers have a statement. |
 | `values` | Numbers that the library lists. Begin with them. |
 | `when` | The name counts only if one of these choices is taken at that place, and if that place counts itself. Leave it out otherwise. |
-| `build` | Whether another value needs another worker. `false` only where the worker takes the number at its start, as in [`handed-log`](handed-log). Then `input` is the problem's name for it, these numbers stand first and in the order in which the worker takes them, and `default` is the value in `conversing-log`. For such a log only these numbers are given: to change a part, ask about `conversing-log`. |
+| `build` | What another value costs. `false`: a worker that takes its numbers at the start can take this one, because [`handed-log`](handed-log) or another log here leaves it open. `true` at a part: that takes another worker. At a number without this key it isn't known. For a log that leaves numbers open itself, only these numbers are given, in the order in which the worker takes them. Then `input` is the problem's name for each, and `default` its value in `conversing-log`. |
 | `round` | These choices go around the part that stands there, which stays inside with its numbers. The others take its place. |
 | `terms` | How each choice is written in a log. A name in braces is another entry of this list, and `{here}` is the part that stays inside. |
-| `unshown` | The statements that a choice lacks to keep clients apart, as `instead` prints them. `not known` stands there if EVOLVE didn't answer, and for a choice that brings a part of that kind inside it, such as `guessed_by` with its guesser. Take it as lacking. A choice that isn't named there lacks nothing that is asked. |
+| `unshown` | The statements that a choice lacks to keep clients apart, as `instead` prints them. If [`Own_words`](../../library/engine/own_words) is among them, nobody has shown that its guesses are free of other clients' words. If only the others are, just their length or moment may tell of others. `not known` stands there if EVOLVE didn't answer, and for a choice that brings a part of that kind inside it, such as `guessed_by` with its guesser. Take it as lacking. A choice that isn't named there lacks nothing that is asked. |
+| `unordered` | For orders of questions and of stored texts: statements about whom the choice puts first that it lacks. All of [`goes_first`](../../library/engine/goes_first) or [`goes_out`](../../library/engine/goes_out) stand there if none is shown, so that nobody has said which way round it goes. [`Begun_before_new`](../../library/engine/begun_before_new) stands there by itself if only that is missing: then a running reply can stand still in an engine that doesn't keep a sequence for its question. The default keeps one. **None of this is a fault.** The statements of the first two are small examples, and some orders go against one on purpose, as `longest_output` does. |
 
-Under `ties` stand numbers that are proved only together, with the rows that are. Under `template` stands the log itself, step by step, with names in braces: leave out the steps whose `when` doesn't hold, and put the values in from the outside to the inside.
+Under `ties` stand numbers that are proved only together, with the rows that are. Under `meaning` a sentence says what it means that a statement named in `unordered` is missing. Under `template` stands the log itself, step by step, with names in braces: leave out the steps whose `when` doesn't hold, and put the values in from the outside to the inside.
 
 Each choice was tried in the log with the first numbers for it. Whether two changes fit together isn't said, so ask EVOLVE about the whole log before you build it. The number of places and choices grows with the library, so read the answer again after a change.
 
@@ -102,8 +103,8 @@ The problem is found from the log: its name before `-log`, or the file `problem`
 [`framework/tools/candidate`](../tools/candidate) takes names from `domains` with their values and answers with one line of JSON:
 
 ```bash
-echo '{"ranking.order": "quad_age_order", "second_chance.gain": 200}' | framework/tools/candidate - OUT
-echo '{"ranking.order": "quad_age_order", "second_chance.gain": 200}' | BUILD=here ROOM=20000 framework/tools/candidate - OUT
+echo '{"ranking.order": "min_srpt_cache_order", "second_chance.gain": 200}' | framework/tools/candidate - OUT
+echo '{"ranking.order": "min_srpt_cache_order", "second_chance.gain": 200}' | BUILD=here ROOM=20000 framework/tools/candidate - OUT
 ```
 
 What isn't named keeps its `default`. The first call only checks: it writes the log and asks EVOLVE whether it stands. The second also builds the worker, proves it and plays the guard. `OUT` keeps every candidate, so use the same one again.
@@ -162,12 +163,29 @@ An engine can be proved and still leave a reply standing for a very long time, a
 
 ```bash
 framework/first/guard/play framework/first/conversing-log
-framework/first/guard/play OUT/srpt_cache_order
+framework/first/guard/play OUT/min_srpt_cache_order
 ```
 
 A line that begins with `Fine.` found nothing. Lines that begin with `Stop.`, or with none of these words, tell of a reply that stood still, broke off or was not finished within the game: leave that part out. Of the lines with `Remark.`, look only at what is said of the new log and not of the present one. If prompts were read again and again, or no guess got through any more, leave the part out as well. A new guesser may stay in the last case: the text of the game may not suit it. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
 
 If it finds nothing, that is a good sign and no more. The game is small.
+
+**Every log at once:** [`guard/all`](guard/all) plays all logs here and in [`selections`](selections), and the backs in [`guard/flagged`](guard/flagged), each of which has a fault. Without a card it takes some minutes. `LOGS="LOG ..."` plays only these. Each is played with 200 draws, since a fault may show in only a few of them; `DRAWS=3` is quicker.
+
+```bash
+framework/first/guard/all
+```
+
+| What it finds | What it does |
+| --- | --- |
+| A reply broke off without a failure of its own | ends with an error |
+| A reply stood still for a long time | ends with an error |
+| The fault of a back in `flagged` isn't seen, so the game's silence means nothing | ends with an error |
+| Replies weren't finished within the game | warns |
+| A log can't be played, and no `LOG.unplayable` beside it says why, as for [`drawing-log`](drawing-log.unplayable) | warns |
+| A log with such a file can be played after all | warns |
+
+With two files, the names of the changed files and of the changed packages, it plays only the logs whose engines rest on something that changed. `try` runs it that way.
 
 **What did my change do?** [`guard/beside`](guard/beside) sets two logs side by side. Both engines hear the same letters and the same answers, and at the first call that isn't equal it says what each one sends:
 
@@ -188,7 +206,7 @@ The log has one value for each number of your part. If others matter, change the
 ## Go on with one
 
 ```bash
-SELECTION=OUT/srpt_cache_order PROBLEM=conversing framework/first/build
+SELECTION=OUT/min_srpt_cache_order PROBLEM=conversing framework/first/build
 ```
 
 This builds the engine and proves its worker. `PROBLEM` has to be the one that the log was made for. `RUN_RESULTS_DIR` is a new empty directory for each engine. [Build and run](README.md#build-and-run) says what else has to be set, and [the first steps](../../START.md) how to serve it. Then `measure` it and the present engine with the same questions. Only that shows whether it is faster for you.
@@ -196,5 +214,5 @@ This builds the engine and proves its worker. `PROBLEM` has to be the one that t
 To change a second part, start from the log that you liked:
 
 ```bash
-SELECTION=OUT/srpt_cache_order framework/tools/instead fixed_count NEXT
+SELECTION=OUT/min_srpt_cache_order framework/tools/instead fixed_count NEXT
 ```

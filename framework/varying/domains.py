@@ -1,6 +1,7 @@
 import subprocess
 
 from .choices import Choices, Number
+from .direction import Direction
 from .evolve import warn
 from .forms import short_name
 from .judge import NOT_KNOWN, Judge
@@ -15,7 +16,8 @@ class Domains:
         for hole, answer in session.answers_for(self.selection):
             self.read_answer(hole, answer)
         self.drop_what_does_not_stand()
-        self.unshown = self.judge()
+        self.unshown = self.judged_by("what keeps clients apart", self.judge)
+        self.unordered = self.judged_by("whom an order puts first", lambda: Direction(evolve, library))
 
     def read_answer(self, hole, answer):
         if hole.is_number:
@@ -37,14 +39,18 @@ class Domains:
         self.choices = {place: choices for place, choices in self.choices.items() if choices}
 
     def judge(self):
+        judge = Judge(self.evolve, self.library)
+        if not judge.asked:
+            raise SystemExit("EVOLVE names no statement")
+        return judge
+
+    def judged_by(self, question, made):
         try:
-            judge = Judge(self.evolve, self.library)
-            if not judge.asked:
-                raise SystemExit("EVOLVE does not say what keeps clients apart")
+            judge = made()
             return {place: found for at, holes in by_step(self.selection.holes).items()
                     for place, found in self.judge_step(judge, self.session.steps[at], holes).items()}
         except (SystemExit, subprocess.TimeoutExpired) as stopped:
-            warn(f"not known what keeps clients apart: {stopped}")
+            warn(f"not known {question}: {stopped}")
             return {place: {name: NOT_KNOWN for name in self.names_at(place)} for place in self.choices}
 
     def names_at(self, place):
