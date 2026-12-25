@@ -26,7 +26,7 @@ The program is `pooled_by_open`. It takes what every port tells, the `Memory` of
 
 ## What `never_stops` doesn't cover
 
-It starts from questions that all fit with their whole replies, and from new ones whose text isn't in a sequence yet. By reading, there are three ways around that:
+It starts from questions that all fit with their whole replies, and from new ones whose text isn't in a sequence yet. There are three ways around that. The guard has shown the first one, with a load that isn't in it yet. The other two were found by reading:
 
 * **The same prompt twice.** `room_kept` takes a question for begun if at most one token of its text is missing in a sequence. A second question with the same prompt looks like that if it is already waiting when the first one's has just been computed. It comes in without room for its reply being checked, and later somebody who has begun may have to stop.
 * **An oldest question that comes in whatever the part says.** Here it finds nobody begun behind it, because questions keep their order of arrival. In an engine with another order it can take the room that others count on.
