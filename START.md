@@ -109,6 +109,7 @@ Step 2 used to build the engine for `welcoming`. You can [still build it](#2-bui
 
 * **No more than there are requests at once.** Further places don't make those faster. A free one only keeps its last text, so that the chat's next turn needn't be computed again.
 * **No more than 64.** Beyond that nobody has measured yet how long our engine itself takes between two calls of the model.
+* **With too few, a long prompt can wait very long.** Of the requests that wait, the default engine takes those with the least left to read first. So if short ones keep coming while all places are taken, a long prompt may only come in once every reply that is older than it is done, and several long ones go in one after another. It isn't forgotten, but nothing says how long that takes. An engine with [`first_come`](library/engine/first_come) in place of `shortest_prefill` takes them as they arrive.
 * **Too many are refused:** [vLLM's callable](callables/vllm/README.md) doesn't start then, and says how much of its cache is missing.
 
 This has been measured with one large model on one card, and only with 16 and 40 places. There, 40 places wrote clearly more in the same time than 16, and replies in new conversations were finished sooner. The price: with many long prompts at once, the first token of a reply came somewhat later. Try it with your own model and requests.
