@@ -231,9 +231,10 @@ struct Call {
     uint32_t ticket, mode, wanted;
     std::vector<uint32_t> batch, answers{};
     std::vector<Entry> entries{};
+    std::vector<uint32_t> given{};
     std::unordered_map<uint32_t, size_t> places{};
     std::deque<Part> parts{};
-    size_t rest = 0;
+    size_t start = 0, rest = 0;
     int crashes = 0;
     bool sent = false, apart = false, done = false;
 
@@ -257,6 +258,7 @@ struct Call {
 
 Child child;
 uint32_t vocabulary, later;
+uint32_t memory[2];
 std::vector<uint32_t> extras, offer;
 std::vector<std::string> command;
 std::vector<char> opening;
@@ -279,16 +281,24 @@ bool offered(uint32_t *offers) {
     if (!child.move(false, head, sizeof head) || head[0] || head[1] < 2 || head[1] > most_offers) return false;
     offer.resize(head[1]);
     if (!child.move(false, offer.data(), head[1] * sizeof(uint32_t))) return false;
-    if (offer.size() > 4) extras.assign(offer.begin() + 3, offer.end());
+    bool shares = offer.size() > 4 && offer[2] & 2;
+    if (shares) std::copy_n(offer.begin() + 3, 2, memory);
+    ptrdiff_t more = shares ? 5 : 3;
+    if (offer.end() - offer.begin() > more + 1) extras.assign(offer.begin() + more, offer.end());
     offers[0] = offer[0];
     offers[1] = offer[1];
-    later = offer.size() > 2 ? offer[2] : 0;
+    later = offer.size() > 2 ? offer[2] & 1 : 0;
     return offers[0];
 }
 
 bool read(Call &call) {
     auto &batch = call.batch;
     size_t place = 0, total = 0;
+    for (; batch.size() - place >= header && batch[place] != UINT32_MAX && !batch[place + 3]; place += header) {
+        if (batch[place + 2] || batch[place + 4] || batch[place + 5]) return false;
+        call.given.push_back(batch[place]);
+    }
+    call.start = place;
     while (place < batch.size() && batch[place] != UINT32_MAX) {
         if (batch.size() - place < header) return false;
         auto at = &batch[place];
@@ -332,8 +342,9 @@ void write(std::vector<uint32_t> &out, const Entry &entry, size_t before, bool w
 
 void settings(std::vector<uint32_t> &out, const Call &call, Part part) {
     size_t at = call.rest + 1, from = at;
-    for (size_t i = 0; i < part.to && at < call.batch.size(); ++i) {
-        if (i == part.from) from = at;
+    size_t given = call.given.size();
+    for (size_t i = 0; i < given + part.to && at < call.batch.size(); ++i) {
+        if (i == given + part.from) from = at;
         at += 1 + size_t{call.batch[at]};
     }
     if (at > call.batch.size() || from == at) return;
@@ -346,6 +357,10 @@ void send(Call &call, size_t before) {
     out.reserve(call.batch.size() + 2);
     out.assign(2, call.mode);
     auto part = call.next();
+    if (!call.apart) {
+        out.insert(out.end(), call.batch.begin(), call.batch.begin() + static_cast<ptrdiff_t>(call.start));
+        for (auto sequence : call.given) held.erase(sequence);
+    }
     for (size_t i = part.from; i < part.to; ++i) write(out, call.entries[i], before, call.apart);
     for (size_t i = part.from; i < part.to; ++i) held[call.entries[i].sequence] = true;
     if (call.apart) settings(out, call, part);
@@ -355,10 +370,21 @@ void send(Call &call, size_t before) {
     call.sent = true;
 }
 
+void forget() {
+    std::vector<uint32_t> out{0, 0};
+    for (auto [sequence, there] : held)
+        if (there) out.insert(out.end(), {sequence, sequence, 0, 0, 0, 0});
+    held.clear();
+    if (!memory[0] || out.size() == 2) return;
+    out[1] = static_cast<uint32_t>(out.size() - 2);
+    channel_put(&flight, out.data(), out.size());
+    ++stale;
+}
+
 void probe() {
     const uint32_t one[] = {0, header + 1, 0, 0, 0, 1, 0, 1, 0};
     channel_put(&flight, one, std::size(one));
-    probing = true;
+    held[0] = probing = true;
 }
 
 void push() {
@@ -369,6 +395,7 @@ void push() {
 }
 
 void settle(const Call &call) {
+    for (auto sequence : call.given) texts.erase(sequence);
     std::vector<Text> made(call.entries.size());
     std::vector<uint32_t> fed;
     for (size_t i = 0; i < made.size(); ++i) {
@@ -425,11 +452,13 @@ void raised(Call &call) {
     auto part = call.take();
     auto size = part.to - part.from;
     if (size > 1 || (size && first)) call.divide(part.from, part.to, (size + 1) / 2);
-    held.clear();
     for (auto &other : calls) {
+        if (&other == &call || other.sent)
+            for (auto sequence : other.given) held[sequence] = true;
         stale += &other != &call && other.sent;
         other.sent = false;
     }
+    forget();
     if (!call.parts.empty()) return;
     call.answers.resize(call.wanted, CALLABLE_FAILED);
     call.done = !size;
@@ -497,6 +526,7 @@ Heard hear() {
         }
         if (words.size() < 3 || words[2] >= vocabulary) return Heard::broken;
         probing = false;
+        forget();
         starts = 0;
         calls[0].done = true;
         return Heard::reply;
@@ -605,6 +635,12 @@ extern "C" uint32_t callable_extras(uint32_t *words, size_t room) {
     if (extras.size() > room) return 0;
     std::copy(extras.begin(), extras.end(), words);
     return static_cast<uint32_t>(extras.size());
+}
+
+extern "C" uint32_t callable_memory(uint32_t *words, size_t room) {
+    if (!memory[0] || room < 2) return 0;
+    std::copy_n(memory, 2, words);
+    return 2;
 }
 
 extern "C" int callable_begin(uint32_t *names) {
