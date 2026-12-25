@@ -6,6 +6,7 @@ MENU = {"seed": {"form": "number", "state": "same"}}
 
 def open(config, limits, budget):
     state, shelf, last, late, fail, seen = {}, {}, {}, config.get("late", 0), config.get("fail"), []
+    flying = []
 
     def run(moves, rows):
         state.update([(target, state[source][:keep]) for source, target, keep in moves])
@@ -23,7 +24,20 @@ def open(config, limits, budget):
             os._exit(1)
         seen.extend(new for _, _, new, *_ in rows if new == [-1])
         work, waits = [(name, list(history), *row) for name, history, *row in rows], [None] * late
-        return (lambda: waits.pop() if waits else run(moves, work)) if late else run(moves, work)
+        if not late:
+            return run(moves, work)
+        if len(flying) > 1:
+            print("a third call at once", flush=True)
+            os._exit(1)
+        flying.append(work)
+
+        def read():
+            if waits:
+                return waits.pop()
+            flying.pop(0)
+            return run(moves, work)
+
+        return read
 
     def carry(source, target, length):
         text = (shelf[source] if source[0] else state[source[1]])[:length]
@@ -31,4 +45,4 @@ def open(config, limits, budget):
         shelf.update({target: text}) if target[0] else state.update({target[1]: text})
 
     atexit.register(lambda: print(len(seen), "open tokens", flush=True))
-    return forward, 1, [(os.getppid(), config.get("places", 0), 0)], carry
+    return forward, 1, [(config["store"], config.get("places", 0), 0)], carry

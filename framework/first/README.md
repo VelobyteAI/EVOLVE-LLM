@@ -130,6 +130,8 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 
 Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
+**It hasn't served a real model yet.** So far it has been compared with the worker of `conversing` on a made-up model.
+
 ## When the worker stops
 
 | Exit | Why |

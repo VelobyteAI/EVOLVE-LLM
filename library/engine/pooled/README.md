@@ -4,13 +4,21 @@ It's for a card whose memory is one pool, when many texts should run at once and
 
 It's the first back that meets the [statement for shared memory](../shared_memory/README.md), and shows that it can be met.
 
-* **Who runs:** the questions in order of arrival, as long as all their texts fit after the call. The first that doesn't fit waits, and so do all behind it. The oldest is counted with all that it may still say, and is in every call.
-* **Who gives way:** a question that has begun and no longer fits waits like the others. Its text stays while there's room. If the room is needed, the text is given back and computed again later.
+* **Who runs:** the questions in order of arrival, as long as all their texts fit after the call and [a part](../letting_in/package.evolve) lets them in. The first that doesn't come in waits, and so do all behind it. The oldest is counted with all that it may still say, and is in every call, whatever the part says.
+* **Who gives way:** a question that has begun and no longer comes in waits like the others. Its text stays while there's room. If the room is needed, the text is given back and computed again later.
 * **What stays:** the texts of finished questions, while there's room. A later question goes on from one if its text begins with all of it, for example the next turn of a chat.
+
+## Who may come in
+
+The part sees the questions in order, with what each takes now, what of it stands in a sequence already and what it may still say. It can only hold back, so the proof holds for every part. Which one to take is a choice:
+
+* **Everybody who fits now** (`pooled`): many run at once. When their texts grow and the memory is full, the younger ones stop until older ones are done. A reply can then stand still for a long time.
+* **Only those whose whole reply fits** (`pooled_by` with [`room_kept`](../room_kept/package.evolve) at 100): whoever has begun never stops for want of memory, which [`never_stops`](../never_stops/package.evolve) proves of the part. New questions wait longer instead, and few run at once if clients ask for far more tokens than they use.
+* **Something between:** `room_kept` with a smaller number.
 
 `Example` runs through it: three questions run where one would fit at full length, the youngest gives way and is computed again, and all three finish.
 
-The program is `pooled_open`. It takes what every port tells and the `Memory` of the first port, and is proved to do exactly what `pooled` defines. `pooled_does` says that every question gets its answer. It asks for a first port that shares, with room for one text of full length, and for no other port that's trusted.
+The program is `pooled_by_open`. It takes what every port tells, the `Memory` of the first port and the part, and is proved to do exactly what `pooled_by` defines. `pooled_open` is the same with a part that lets everybody in. `pooled_by_does` and `pooled_does` say that every question gets its answer. They ask for a first port that shares, with room for one text of full length, and for no other port that's trusted.
 
 `Case` applies this to the small case of the statement, with one port and with a second one that has told nothing.
 
