@@ -106,6 +106,8 @@ vLLM turns the value into a grammar, checks it, and compiles it with xgrammar be
 
 The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
 
+**A text with `minLength` or `maxLength` can hold no quote, no backslash and no line break,** not even escaped, because xgrammar's grammar for a length has no escapes. If a text needs them, leave the length out and check it in the client.
+
 ### Thoughts and schemas
 
 With `thinking_ends`, each request decides by its own prompt whether the reply still thinks. The last sign in the prompt's last turn counts:
