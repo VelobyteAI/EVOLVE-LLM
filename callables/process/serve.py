@@ -15,6 +15,7 @@ from array import array
 from contextlib import contextmanager, suppress
 
 FAILED = 0xFFFFFFFF
+AGAIN = 0xFFFFFFFE
 LATER = 0x80000000
 OPEN = -1
 PAUSE = 0.00002
@@ -85,13 +86,15 @@ class Line:
 
 class Text:
     def __init__(self, tokens, chosen):
-        self.tokens, self.chosen, self.unread, self.lost = tokens, chosen, 0, False
+        self.tokens, self.chosen, self.unread, self.lost, self.waited = tokens, chosen, 0, False, None
 
     def known(self):
         return [] if self.lost else self.tokens
 
     def choice(self, name):
-        return self.chosen[name - LATER] if name - LATER < len(self.chosen) else FAILED
+        if name - LATER < len(self.chosen):
+            return self.chosen[name - LATER]
+        return FAILED if self.waited is None else AGAIN
 
 
 EMPTY = Text([], [FAILED])
@@ -102,6 +105,7 @@ class Entry:
         self.sequence, self.source, self.base, self.keep = sequence, source, base, keep
         self.tokens, self.draw, self.want = tokens, draw, want
         self.skip, self.answer, self.finds, self.text = len(tokens) + draw - want, [], [], None
+        self.early, self.left = False, EMPTY
 
     def ready(self):
         last = self.source == self.sequence and self.keep == len(self.base.tokens)
@@ -112,12 +116,24 @@ class Entry:
         base = self.base = EMPTY if self.base.lost else self.base
         self.tokens = [base.choice(token) if token >= LATER else token for token in self.tokens]
         fed = len(self.tokens) + self.draw
+        self.early = AGAIN in self.tokens
+        if self.early and self.source == self.sequence:
+            self.left = base
         legal = self.tokens and self.sequence < count and self.keep <= len(base.tokens) and self.keep + fed <= length
         if legal and (self.draw < self.want <= fed or self.want == self.draw == 0) and max(self.tokens) < vocabulary:
             own = self.keep and self.source == self.sequence
             self.text = base if own else Text(base.tokens[: self.keep], base.chosen[: self.keep + 1])
 
+    def resume(self, old):
+        if not self.keep and old.waited == self.settings and not old.unread:
+            most = len(self.tokens) - max(1, self.want - self.draw)
+            self.keep = len(os.path.commonprefix([old.tokens, self.tokens[:most]]))
+            if self.keep:
+                self.source, self.base, self.tokens = self.sequence, old, self.tokens[self.keep :]
+                self.skip -= self.keep
+
     def cut(self):
+        self.text.waited = None
         del self.text.tokens[self.keep :], self.text.chosen[self.keep + 1 :]
 
     def feed(self, tokens, asked):
@@ -137,6 +153,8 @@ class Entry:
         self.text.unread -= 1
         if chosen is None or self.text.lost:
             return self.lose()
+        if chosen is False or self.text.waited is not None:
+            return self.wait()
         self.text.chosen[self.end + 1 - len(chosen) : self.end + 1] = chosen
         if self.text.tokens[self.end : self.end + 1] == [OPEN]:
             self.text.tokens[self.end] = chosen[-1]
@@ -148,12 +166,20 @@ class Entry:
     def lose(self):
         self.text.lost, self.tokens, self.answer = True, [], []
 
+    def wait(self):
+        if OPEN in self.text.tokens[self.end - 1 :]:
+            del self.text.tokens[self.text.tokens.index(OPEN, self.end - 1) :]
+        self.text.chosen = [AGAIN] * (len(self.text.tokens) + 1)
+        self.text.waited, self.early, self.tokens, self.draw = self.settings, True, [], 0
+
     def room(self):
-        length = self.text and len(self.text.tokens) + len(self.tokens) + self.draw
-        return self.sequence, self.source if self.keep else self.sequence, self.keep if length else 0, length or 0
+        if not self.text:
+            return self.sequence, self.sequence, len(self.left.tokens), len(self.left.tokens)
+        length = len(self.text.tokens) + len(self.tokens) + self.draw
+        return self.sequence, self.source if self.keep else self.sequence, self.keep, length
 
     def words(self):
-        return self.answer if len(self.answer) == self.want else [FAILED] * self.want
+        return self.answer if len(self.answer) == self.want else [AGAIN if self.early else FAILED] * self.want
 
 
 def asked(words):
@@ -210,10 +236,13 @@ class Sequences:
         for sequence in given:
             self.texts.pop(sequence, None)
         for entry in entries:
+            if all(other.source != entry.sequence or other is entry for other in entries):
+                entry.resume(self.texts.get(entry.sequence, EMPTY))
+        for entry in entries:
             entry.start(*self.limits)
         pending = [entry for entry in entries if entry.text]
         for entry in entries:
-            self.texts[entry.sequence] = entry.text or EMPTY
+            self.texts[entry.sequence] = entry.text or entry.left
         for entry in pending:
             entry.cut()
         moves = [(entry.source, entry.sequence, entry.keep) for entry in pending if entry.keep and entry.source != entry.sequence]
@@ -343,6 +372,7 @@ class Model:
             spec = importlib.util.spec_from_file_location("computation", self.path)
             self.module = importlib.util.module_from_spec(spec)
             with failing():
+                sys.path.append(os.path.dirname(os.path.abspath(self.path)))
                 spec.loader.exec_module(self.module)
                 self.forward, self.modes, *self.stores = self.module.open({**own, "store": self.name}, limits, budget)
             self.asked = asked
@@ -378,7 +408,7 @@ def session(line, model):
     pulse()
     pulse(0)
     menu = json.dumps(model.module.MENU).encode() if config.get("menu", True) and hasattr(model.module, "MENU") else b""
-    extras = [limits[0], 256 if menu else 0, len(menu), *menu, *(word for store in model.stores[:1] for word in sum(store, ()))]
+    extras = [limits[0], getattr(model.module, "SETTINGS", 256) if menu else 0, len(menu), *menu, *(word for store in model.stores[:1] for word in sum(store, ()))]
     whole, step = model.stores[2][:2] if model.stores[2:] else (min(limits[0] * limits[1], FAILED), 1)
     line.reply(0, [model.modes, config.get("draw", 16), 3, whole, step, *extras])
     try:
