@@ -3,7 +3,7 @@ from collections import Counter
 
 from .forms import short_name, write
 
-BUILT_IN = {"build": True}
+NEEDS_A_WORKER, NEEDS_NONE = {"build": True}, {"build": False}
 
 
 def document(log, parameters, ties, template):
@@ -25,7 +25,8 @@ def number_entry(number):
 
 
 class Json:
-    def __init__(self, domains, log):
+    def __init__(self, domains, log, left_open):
+        self.left_open = left_open
         self.domains, self.selection, self.log = domains, domains.selection, log
         own = [number for choices in domains.choices.values() for choice in choices for number in choice.numbers]
         self.known = {*domains.numbers, *domains.choices, *(number.name for number in own), "here"}
@@ -43,12 +44,15 @@ class Json:
 
     def entries(self, hole):
         if hole.name in self.domains.numbers:
-            yield hole.name, number_entry(self.domains.numbers[hole.name]) | BUILT_IN | self.when(hole.when)
+            yield hole.name, number_entry(self.domains.numbers[hole.name]) | self.cost(hole) | self.when(hole.when)
         if hole.name in self.domains.choices:
-            yield hole.name, self.place(hole) | BUILT_IN | self.when(hole.when)
+            yield hole.name, self.place(hole) | NEEDS_A_WORKER | self.when(hole.when)
             for choice in self.domains.choices[hole.name]:
                 for number in choice.numbers:
-                    yield number.name, number_entry(number) | BUILT_IN | {"when": {hole.name: [choice.name]}}
+                    yield number.name, number_entry(number) | {"when": {hole.name: [choice.name]}}
+
+    def cost(self, hole):
+        return NEEDS_NONE if hole.name in self.left_open else {}
 
     def place(self, hole):
         choices, today = self.domains.choices[hole.name], short_name(hole.today)

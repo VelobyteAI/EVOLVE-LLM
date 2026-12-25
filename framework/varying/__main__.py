@@ -29,6 +29,18 @@ def problem_for(log):
     return found[0].resolve()
 
 
+def left_open(session):
+    engine = next(step[-1] for step in session.steps if step[0] == "bind")
+    names = set()
+    for log in FIRST.glob("*-log"):
+        problem = FIRST / log.name.removesuffix("-log")
+        if problem.is_file():
+            open_engine = OpenEngine(problem, log)
+            if open_engine.inputs and open_engine.numbers_of(engine):
+                names.update(open_engine.names())
+    return names
+
+
 def main():
     only_handed, given = sys.argv[1:2] == ["--handed"], [word for word in sys.argv[1:] if word != "--handed"]
     if len(given) > 1:
@@ -50,7 +62,7 @@ def main():
                 print(handed_document(engine, today, shown))
             else:
                 session = Session(evolve, library, log, problem, depth)
-                print(Json(Domains(session, library, evolve), shown).text())
+                print(Json(Domains(session, library, evolve), shown, left_open(session)).text())
         except subprocess.TimeoutExpired:
             raise SystemExit("EVOLVE did not answer in time")
 
