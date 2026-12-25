@@ -1,0 +1,127 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use conversing::{Book, Meant, Reader, Wanted};
+use http::{Body, body};
+use ordinary::{Piece, pieces};
+use qwen_calls::Offered;
+use reply::json_response;
+use stop_texts::Wished;
+
+#[total]
+fn explained(name: &[u8], why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.explained name.now why.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn next<'a>(name: &[u8], all: &'a [Piece]) -> Option<(&'a [u8], &'a [Piece])>
+    ensures { elim result [ | Some r ↦ specs.given name.now all.now ≡ r.0.now ∷ specs.given name.now r.1.now | None ↦ specs.given name.now all.now ≡ [] ] }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return Some((&rest[0].value, &rest[1..])); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn only_text(all: &[Piece]) -> bool
+    ensures { result ≡ specs.only_text (specs.given specs.type_name all.now) }
+{
+    let Some((value, rest)) = next(b"\"type\"", all) else { return false; };
+    if next(b"\"type\"", rest).is_some() { return false; }
+    value == b"\"text\""
+}
+
+#[total]
+fn textual(v: &[u8]) -> bool
+    ensures { result ≡ specs.textual v.now }
+{
+    match pieces(true, v) {
+        None => false,
+        Some(all) => only_text(&all),
+    }
+}
+
+#[total]
+fn bound(all: &[Piece]) -> bool
+    ensures { result ≡ specs.bound (specs.given specs.format_name all.now) }
+{
+    let Some((value, rest)) = next(b"\"response_format\"", all) else { return false; };
+    if next(b"\"response_format\"", rest).is_some() { return true; }
+    if value == b"null" { return false; }
+    !textual(value)
+}
+
+#[total]
+fn in_text(text: &[u8]) -> bool
+    ensures { result ≡ specs.in_split (specs.pieces true text.now) }
+{
+    match pieces(true, text) {
+        None => false,
+        Some(all) => bound(&all),
+    }
+}
+
+#[total]
+fn asks_format(book: &Book, raw: &[u8]) -> bool
+    ensures { result ≡ specs.asks_format book.now raw.now }
+{
+    match body(book.request, raw) {
+        Ok(Body::Whole(text)) => in_text(text),
+        Ok(Body::Wait(_need)) => false,
+        Err(()) => false,
+    }
+}
+
+#[derive(Drop)]
+struct Alone<O, W, R> {
+    book: Book,
+    offered: O,
+    wished: W,
+    inner: R,
+}
+
+impl<level l, O: Offered<l>, W: Wished<l>, R: Reader<l>> Reader<l> for Alone<O, W, R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.tools_alone it.book (O-Offered.meaning it.offered) (W-Wished.meaning it.wished) (R-Reader.meaning it.inner) };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        match self.inner.read(id, raw) {
+            Meant::Waits(need) => Meant::Waits(need),
+            Meant::Tells(wire) => Meant::Tells(wire),
+            Meant::Wants(wanted) => {
+                if !self.offered.offers(id, raw) { return Meant::Wants(wanted); }
+                if !self.wished.wish(id, raw).is_empty() || !wanted.stop.is_empty() {
+                    return Meant::Tells(explained(b"\"stop\"", b"This server can't look for stop texts while tools are offered. Leave out one of the two."));
+                }
+                if asks_format(&self.book, raw) {
+                    return Meant::Tells(explained(b"\"response_format\"", b"This server can't hold a reply to a format while tools are offered: the model could never call one. Leave out one of the two."));
+                }
+                Meant::Wants(wanted)
+            }
+        }
+    }
+}
+
+#[total]
+pub fn tools_alone_open<level l, O: Offered<l> + Drop<l>, W: Wished<l> + Drop<l>, R: Reader<l> + Drop<l>>(book: Book, offered: O, wished: W, inner: R) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reader.meaning result ≡ specs.tools_alone book (O-Offered.meaning offered) (W-Wished.meaning wished) (R-Reader.meaning inner) }
+{
+    Alone { book, offered, wished, inner }
+}
