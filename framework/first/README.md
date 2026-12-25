@@ -11,10 +11,11 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it |
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
 | [`sharing`](sharing), [`sharing-log`](sharing-log) | The same for a callable whose sequences [share one memory](#an-engine-whose-texts-share-memory) |
-| [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers five more kinds of request](#an-engine-that-answers-five-more-kinds-of-request), and its selection. It stands beside the default, and you get it only by asking for it. |
+| [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers more kinds of request](#an-engine-that-answers-more-kinds-of-request), and its selection. It stands beside the default, and you get it only by asking for it. |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
+| [`promised`](promised) | Whether the engine of a log promises [a token from at least every second call](#how-often-a-running-reply-gets-a-token) |
 | [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | What every worker does, in `start.rt` and `Start.antt`: loading the files, opening the callable, saying what is wrong. Beside it, what the worker for most problems promises, and its `main`. |
 | [`workers`](workers) | For a problem that takes more than the others, its own half of the worker, laid over `worker` by `prove` |
@@ -69,10 +70,10 @@ Today's other engines keep room for a text of full length in every sequence. If 
 * **What it promises:** the same as `conversing`, [`Always_converses_sharing`](../../library/engine/converses_sharing). So every client gets the reply that the model gives, whoever has had to wait.
 * **What it needs:** one trusted callable that [tells its memory](../vendor/CALLABLE.md#shared-memory), with room for one text of full length. vLLM's does with [`share`](../../callables/vllm/README.md). If the memory is missing or too small, the worker ends with exit 11 and says so.
 * **What to set:** `capacity` to as many requests as shall run at once. It may be more than would fit at full length, that's the point.
-* **Who comes in:** a question comes in once its text and all that it may still say fit. So a reply that has begun never stops for want of memory, but a new question may wait for its first token. If clients leave `max_tokens` high and then stop early, few run at once. Setting `max_tokens` close to what replies need lets more in. The number in `sharing-log`, `100`, is the share of the reply that's kept free. With less, more run at once, and replies may pause.
-* **Why there is such a number:** without it, everybody comes in whose text fits now. All of them grow, and the younger ones have to stop until older ones are done. In [the guard](guard)'s play, with a memory of two and a half full texts, replies then stood still for a long time in half of the draws. With `100` and with `50` none did.
+* **Who comes in:** a question comes in once its text and all that it may still say fit. So a reply that has begun doesn't stop for want of memory, but a new question may wait for its first token. If clients leave `max_tokens` high and then stop early, few run at once. Setting `max_tokens` close to what replies need lets more in. [`whole_replies`](../../library/engine/whole_replies) in `sharing-log` decides this, and [`room_kept`](../../library/engine/room_kept) in its place takes a number below `100`: the share of the reply that's kept free. With less, more run at once, and replies may stand still for a long time.
+* **Why it is so careful:** without this part, everybody comes in whose text fits now. All of them grow, and the younger ones have to stop until older ones are done. In [the guard](guard)'s play, with a memory of two and a half full texts, replies then stood still for a long time in half of the draws. With `room_kept` at `100` it still happened when several clients sent the same long prompt at once. The part that `sharing-log` takes ends that.
 
-**When not to take it:** if all texts fit at full length, take `conversing`. This engine sends one call at a time, guesses no tokens, and doesn't start a question from another one's text. It's for more texts at once than would fit otherwise. With a real small model and a memory that was full to the last few tokens, all replies came out the same as one at a time. Whether that outweighs the rest for a given load has not been measured yet.
+**When not to take it:** if all texts fit at full length, take `conversing`. This engine sends one call at a time, guesses no tokens, and doesn't start a question from another one's text. It's for more texts at once than would fit otherwise. With a real small model and a memory that was nearly full, all replies came out the same as one at a time, on a processor and on a card with vLLM's callable. On that card it was compared once with the default, with the same memory for both and a load made to fill it: many questions at once, all different. It wrote more tokens a second, and the first token of a reply came sooner. With a load that leaves memory free, or with a larger model, nothing has been measured.
 
 ## Numbers handed over at the start
 
@@ -99,7 +100,9 @@ The run configuration gives every number by its full name:
 
 **What is promised:** what the problem's own crate in [`admits`](admits) says, unchanged, and one more: the engine that explains the worker's log is the one of the selection, with the numbers that the worker read in the places of its own ([`Runs`](opened/worker/specs/Lib.antt)).
 
-**Which problems can be opened:** those that take `dialect`, `ground`, `book` and `menu`, leave one engine open and nothing else, and have a folder in `admits`. A new problem of this kind needs nothing else. The problem of a log is the one it is named after, or its folder, or the one named in the file `problem` beside it, and otherwise `conversing`. `FOR` says another one. If a log can't be opened, or EVOLVE doesn't accept it for its problem, `opened.py` says why. Only numbers that the log writes out are opened, and those of `live_back`. In `spreading-log` that's the one of the rule that shares the requests out.
+**Which problems can be opened:** those that take `dialect`, `ground`, `book` and `menu`, leave one engine open and nothing else, and have a folder in `admits`. A new problem of this kind needs nothing else. The problem of a log is the one it is named after, or the one named in the file `problem` beside it, or the one its folder is named after. If nothing names one, it is refused with the name of the missing file. `FOR` says another one. If a log can't be opened, or EVOLVE doesn't accept it for its problem, `opened.py` says why. Only numbers that the log writes out are opened, and those of `live_back`. In `spreading-log` that's the one of the rule that shares the requests out.
+
+**The guard for open numbers doesn't take `spreading`.** [`build_open`](guard/build_open) refuses it. The usual [guard](guard) plays its log, with the numbers built in.
 
 **What is made from the selection,** by [`opened.py`](../varying/opened.py), lies in `opened` beside the worker, with a copy of the selection as `made_from`: the problem with the numbers as inputs, their ranges with the check and its words, and the reading of the start frame. Nothing is believed because it is made. The promise stands in the part written by hand. The ranges come from the library's statements, such as `any_gain`, and EVOLVE proves the engine for them, so one that is too wide fails. The log also states what each inner part is before the engine is bound, as far as EVOLVE proves it, because EVOLVE lets at most 6 statements rest on each other. If an engine is refused for that reason alone, [`build`](build) says so, for a log written by hand as well. And a crate of its own, `same`, has to be proved before a worker is linked. It says that the opened engine with the selection's numbers is the selected engine, and that with 1, 2, 3 and so on it is the selected one with its numbers replaced by these one after the other. So no two numbers can change places, not even two with the same value.
 
@@ -110,6 +113,20 @@ A number whose part names a condition without a range in the library is refused 
 When it serves, `serve` prints the numbers in use before the line `ready`, as `numbers {...}`.
 
 `numbers.json` has the names in the order of the start frame, and the worker's SHA-256. `serve` refuses one that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does.
+
+## How often a running reply gets a token
+
+Some engines promise that a running reply gets a token from at least every second call, as long as everybody fits. `serve` says before the line `ready` whether that holds for the configuration it was given:
+
+| Line | Meaning |
+| --- | --- |
+| `promised: ...` | The engine promises it, and everybody fits |
+| `not promised with so many sequences at this length: ...` | The engine promises it only where everybody fits, and here they may not. It serves all the same. Fewer sequences or a shorter `context` bring the promise back. |
+| no such line | Nothing of the kind was found for this engine. That doesn't say that replies stand still. |
+
+[`promised`](promised) asks EVOLVE for each selection whether [`Keeps_answering`](../../library/engine/pauses) follows for its back, and `prove` puts the answer beside the worker as `promises.json`. If the question can't be asked, `prove` ends with the reason. The worker checks at the start whether [everybody fits](../../library/engine/everybody_fits). It is a word and no refusal.
+
+It speaks of tokens and calls, not of time, and not of what a client can read: the front [may hold letters back](../../library/engine/pauses/README.md).
 
 ## Requests that are refused for their form
 
@@ -126,9 +143,24 @@ Some clients send these by themselves, whatever the program asked for. The error
 
 curl of today, Python's `openai` and `requests` and Node's `fetch` send none of them. `GET` requests are only refused for `HTTP/1.0`. [nginx with the right lines](../../PROXY.md#nginx) takes care of the first five.
 
-## An engine that answers five more kinds of request
+## An engine that answers more kinds of request
 
-[`answering`](answering) asks for [`Always_answers`](../../library/engine/today_first). Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`. What `conversing` accepts gets the same reply here. Of the requests that `conversing` refuses, it answers these:
+[`answering`](answering) asks for `Always_answers` of [`kinds`](../../library/engine/kinds): a list of what the engine may treat differently from `conversing`, one entry for each kind of request. Another kind is another entry. Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`.
+
+Such an entry also says when a request has to be treated as before. An entry marked `optional` may be left out by a selection, so one problem can have several.
+
+**In what it differs from the default, `conversing`:**
+
+| Request | Default | Here |
+| --- | --- | --- |
+| One of the five kinds below | Error 400 | Answered |
+| `tools`, a tool message or an assistant message with tool calls, for a model that writes calls as Qwen3 does | Error 400 | Answered, with the calls in fields of their own |
+| Tools together with a `response_format` other than text | Error 400 | Error 400 that says why |
+| A value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` that isn't served | Error 400 that names the field | Error 400 that says why, too |
+| `response_format` with a schema that can't be applied, where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
+| Any other | | The same as by default |
+
+**The first entry is five kinds that `conversing` refuses.** What `conversing` accepts gets the same reply here:
 
 * `stop` with 2 to 32 texts, each of 1 to 64 bytes
 * `stop` with one text of more than 66 bytes as written, quotes and escapes included, and at most 64 as read
@@ -138,13 +170,31 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 
 With several stop texts, the reply ends at the one that is complete first, and of two that end together at the one listed first, as in vLLM. The stop text isn't part of the reply.
 
-If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Tools are not served, and thinking can't be switched on. Every other refusal is the same as in `conversing`.
+If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Thinking can't be switched on. Every other refusal is the same as in `conversing`.
 
 The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
 
+**The second entry is a reply in JSON.** If the callable offers `response_format`, the schema is checked before the callable gets it. One that isn't valid JSON, has no known type or uses a keyword that can't be applied is refused with an error 400 that says so. For the others the callable is told where the reply begins. A request without the field, with `null`, or with `{"type": "text"}` is treated as if this entry weren't there: [`stays_ruled`](../../library/engine/json_kind/specs/Asking.antt) proves it for a request that doesn't ask.
+
+**The third entry is tools.** A reply with an open call never ends as finished by itself, whatever ended it. [`tools_kind`](../../library/engine/tools_kind) says what else is promised, and [`whole_calls`](../../library/engine/whole_calls) what a client gets for an open call and where vLLM does otherwise. The entry is `optional`, so a selection may leave it out.
+
+* **Served:** `tools`, `tool_choice` with `auto` or `none`, tool messages, assistant messages with tool calls, several stop texts, streaming.
+* **Refused with the reason:** `tool_choice` with `required` or a named function, `parallel_tool_calls: false`, and tools together with a schema or `json_object`.
+* **`finish_reason`** is `length` for a reply that breaks off inside a call, also if no tokens ran out.
+* **Text parts** of one message are joined with a line break in a request with tools, as in vLLM. In other requests they are joined with nothing between.
+
+**Only for models that write their calls as Qwen3 does.** The worker finds the [markers](../../library/engine/tool_marks) in the model's table, and they don't show how a model uses them: Qwen3-Coder has the same ones and writes its calls another way. So `serve` checks it, by two files:
+
+| File | Written by | Says |
+| --- | --- | --- |
+| `needs.json` | [`prove`](prove), beside each worker | What the worker needs of its model, from the `needs.json` of its problem in [`admits`](admits), and the worker's SHA-256 |
+| `forms.json` | [`profile.py`](../tools/profile.py), beside `model.bin` | `"tools": "qwen3"` if the model's profile says so, its chat template is, by its SHA-256, the one that was compared, and the prompt ends as it did then, with an empty think block. `"tools": "none"` if the model lacks one of the markers: then the worker refuses requests with tools by itself, and serves all others. |
+
+If they don't fit, `serve` ends with exit 3 before the worker starts. Nothing of this is proved, and **a worker that is started without `serve` isn't checked**. If `needs.json` is missing, `serve` says so and goes on. `prepare` copies it, so keep it beside the worker.
+
 Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
-**It hasn't served a real model yet.** So far it has been compared with the worker of `conversing` on a made-up model.
+**With all three entries it has served a small real model,** Qwen3-0.6B in float32, always with the most likely token, through `serve` and the [vLLM callable](../../callables/vllm) with `"schemas": true`. Replies with several stop texts were the plain reply cut at the right place. Every reply under a schema that came to its end kept to it, whole and streamed: objects, nested objects, arrays, fixed choices, patterns, shared definitions and `json_object`. Every call for a tool had an offered name and a JSON object as its arguments, also with two calls in one reply and in second turns with results. A reply broken off inside a call, by a stop text, by `max_tokens` or by the model's own end, was never marked `tool_calls`. The model's own end inside a call was put in by the script. Requests with tools, with stop texts and plain ones, served side by side, each got the reply they get alone, and so did requests with schemas beside plain ones. The refusals were as the table says, with the field named, except that a schema only the compiler refuses gets an error 500. Not tried: a larger model, bfloat16, a temperature above 0, and a model that thinks first together with a schema.
 
 ## When the worker stops
 

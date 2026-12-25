@@ -455,11 +455,22 @@ struct Trial : Dice {
                 return total;
             };
             bool grows = false, cuts = false;
+            auto cut = std::find_if(order.begin(), order.end(), [&](auto s) { return supply.takes(held[s].length) > supply.takes(1) && held[s].good; });
+            if (cut != order.end() && below(4)) std::iter_swap(order.begin(), cut);
+            else cut = order.end();
+            auto grow = std::find_if(order.begin() + 1, order.end(), [&](auto s) {
+                return held[s].length && held[s].good < size(texts[held[s].text]) && size(texts[held[s].text]) > supply.takes(held[s].length);
+            });
+            bool pair = cut != order.end() && grow != order.end();
+            if (pair) std::iter_swap(order.begin() + 1, grow);
             for (auto s : order) {
-                if (named[s] || !below(3)) continue;
-                auto from = below(3) ? s : below(supply.sequences);
+                bool cutting = pair && s == order[0], growing = pair && s == order[1];
+                if (named[s] || !(cutting || growing || below(3))) continue;
+                auto from = cutting || growing || below(3) ? s : below(supply.sequences);
                 if (!named[from] && !next[from].length) from = s;
                 auto keep = held[from].length ? between(0, held[from].good) : 0;
+                if (cutting) keep = std::min(keep, static_cast<uint32_t>(supply.takes(held[s].length) - supply.takes(1) - 1));
+                if (growing) keep = held[s].good;
                 if (keep == size(texts[held[from].text])) --keep;
                 auto text = keep ? held[from].text : below(static_cast<uint32_t>(texts.size()));
                 auto before = next[s];
@@ -475,7 +486,7 @@ struct Trial : Dice {
                     named[s] = false;
                     continue;
                 }
-                while (next[s].length < size(texts[text]) && below(24)) {
+                while (next[s].length < size(texts[text]) && !cutting && (growing || below(std::max(24u, 2 * supply.told[1])))) {
                     ++next[s].length;
                     if (sum() > supply.told[0]) {
                         --next[s].length;
@@ -483,7 +494,7 @@ struct Trial : Dice {
                     }
                 }
                 next[s].good = next[s].length;
-                for (auto more = below(3) ? 0 : between(1, 9); more && next[s].length < supply.length; --more) {
+                for (auto more = cutting || below(3) ? 0 : between(1, 9); more && next[s].length < supply.length; --more) {
                     ++next[s].length;
                     if (sum() > supply.told[0]) {
                         --next[s].length;
@@ -502,6 +513,11 @@ struct Trial : Dice {
                 who.push_back(text);
             }
             if (entries.empty()) continue;
+            for (auto n = entries.size(); n > 1; --n) {
+                auto other = below(static_cast<uint32_t>(n));
+                std::swap(entries[n - 1], entries[other]);
+                std::swap(who[n - 1], who[other]);
+            }
             full += sum() == supply.told[0];
             both += sum() == supply.told[0] && grows && cuts;
             std::vector<Entry> all;

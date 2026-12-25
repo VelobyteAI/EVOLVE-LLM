@@ -138,6 +138,8 @@ An answer must depend on the history alone. It may not depend on which other ent
 
 Floating-point arithmetic often falls short of it, because the shape of a computation changes how sums are rounded. Then the guarantees hold only up to that difference: a request can get another reply than the same request would get alone. Everything else the worker guarantees is unaffected.
 
+**This includes guessing.** An engine that guesses the next tokens has several of them checked in one call, and that shape rounds differently from one token at a time. Every token is still the model's own answer in the call that computed it. But in `bfloat16`, where two tokens are almost level, the reply can take another turn there than without guesses. Long replies often do. Where the guesses come from makes no difference: with a real model on a card, guesses from the text and guesses of a trained head changed the replies at the same places, and in `float32` the head's changed none.
+
 Measure the difference before you serve. `check --allow COUNT` from [the checker](../../callables/check/README.md) accepts up to `COUNT` differing answers in each comparison and prints how many there were. Without `--allow` it accepts none. For Qwen3-0.6B on a CPU, `float32` had no differing answers and `bfloat16` had [about one in a hundred](../../callables/torch/README.md#floating-point).
 
 ## Close

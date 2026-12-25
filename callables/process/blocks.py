@@ -46,7 +46,7 @@ class Blocks:
         copies = []
         for place, (_, keep, length) in texts.items():
             blocks = self.held[place]
-            if keep % self.size and self.users[blocks[-1]] > 1:
+            if length > keep and keep % self.size and self.users[blocks[-1]] > 1:
                 old, new = blocks[-1], self.fresh(1)
                 self.users[old] -= 1
                 blocks[-1:] = new

@@ -44,12 +44,14 @@ fails() {
 
 cp "$here/model.py" "$here/schemas.py" "$work/"
 sed "s|[^\"]*callables/vllm/model.py|$work/model.py|" "$config" > "$work/good"
-change model loaded 'with torch.inference_mode():' "with torch.inference_mode():\n        $load"
+change model loaded 'for name, start, tokens in updates:' "$load\n        for name, start, tokens in updates:"
 change loaded applied-twice "$once" 'if updates:'
 change model copied-in-turn "$begin" "    from vllm.v1.worker.utils import copy_kv_cache_blocks_inplace\n    for pair in output.kv_cache_block_copies:\n        copy_kv_cache_blocks_inplace($copies, [pair])\n    output.kv_cache_block_copies = []\n$begin"
 change loaded settings-twice 'if changes and not output.scheduled_new_reqs:' 'if changes:'
+change loaded new-text-direct "$begin" "    for new in output.scheduled_new_reqs:\n        if (row := states.req_id_to_index.get(new.req_id)) is not None:\n            states.all_token_ids._uva_buf.np[row, : len(new.prefill_token_ids)] = new.prefill_token_ids\n$begin"
 passes loaded
 fails applied-twice
+fails new-text-direct
 fails copied-in-turn --against "$work/good"
 passes model --settings "$settings"
 passes loaded --settings "$settings"
@@ -96,6 +98,23 @@ for name in unheld early; do
     echo "ok   $name gives wrong answers from the store"
 done
 
+change model forgotten '        arrived.clear()' '        held and leaving.clear()\n        arrived.clear()'
+if "${PYTHON:-python3}" "$here/leaving.py" "$config" "$work/forgotten.py" > "$work/report" 2> "$work/errors" || ! grep -q '^FAIL .* came back changed from the store' "$work/report"; then
+    echo 'FAIL forgotten should change texts on their way to the store'
+    tail -n 20 "$work/errors"
+    exit 1
+fi
+"${PYTHON:-python3}" "$here/leaving.py" "$config" 2> "$work/errors" || { tail -n 20 "$work/errors"; exit 1; }
+
+change model unguarded 'raise RuntimeError("the text before a token still to come is not there any more")' 'pass'
+change unguarded kept ' and (not shared or len(told) <= len(own))' ''
+if "${PYTHON:-python3}" "$here/freed.py" "$config" "$work/kept.py" > "$work/report" 2> "$work/errors" || ! grep -q '^FAIL of .* texts\|device-side assert' "$work/report" "$work/errors"; then
+    echo 'FAIL kept should take a token still to come for a real one'
+    tail -n 20 "$work/errors"
+    exit 1
+fi
+"${PYTHON:-python3}" "$here/freed.py" "$config" 2> "$work/errors" || { tail -n 20 "$work/errors"; exit 1; }
+
 shares() {
     sed "s|[^\"]*callables/vllm/model.py|$work/$1.py|; s/\"kv_cache_memory_bytes\": *[0-9]*/\"kv_cache_memory_bytes\": $2/; 0,/{/s|{|{\"share\": true$3, |" "$config" > "$work/config"
     grep -qF "$work/$1.py" "$work/config"
@@ -103,6 +122,16 @@ shares() {
     "$build/check" "$build/process.so" "$work/config" "${limits[@]}" 2> "$work/errors" | tee "$work/report"
 }
 
+for more in '' ', "rows": 3'; do
+    sed "0,/{/s|{|{\"share\": true$more, |; s|[^\"]*callables/vllm/model.py|$work/model.py|" "$config" > "$work/config"
+    grep -qF "$work/model.py" "$work/config"
+    if ! "$build/check" --flight "$build/process.so" "$work/config" "${limits[@]}" 2> "$work/errors" || grep -q Traceback "$work/errors"; then
+        echo "FAIL calls in flight in shared memory$more"
+        tail -n 30 "$work/errors"
+        exit 1
+    fi
+    echo "ok   calls in flight in shared memory$more"
+done
 tight=${TIGHT:-150000000} stored=', "places": 5, "store_bytes": 200000000'
 change model uncopied ' + renewed' ''
 change slow slowless '    if held:' '    if False:'

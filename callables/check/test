@@ -281,6 +281,7 @@ if TRUSTED=1 "$work/hosted" "$work/toy.so" '' "$work/ngram.so" 3 > "$work/report
 fi
 echo 'ok   two trusted callables with different menus do not open'
 resident() {
+    : > "$work/host"
     PYTHONHASHSEED=0 "${PYTHON:-python3}" "$here/../process/serve.py" "$here/toy.py" "$work/model.sock" "$@" <&0 > "$work/host" 2>&1 &
     host=$!
     for _ in $(seq 100); do ! grep -q '^listening' "$work/host" || return 0; sleep 0.1; done
@@ -346,6 +347,47 @@ resident
 refused "$(relayed ', "late": "x", "places": 5')" 'the model fails' 9 64 1000
 if wait $host; then echo 'FAIL a host whose model fails should end'; exit 1; fi
 echo 'ok   a host whose model fails ends'
+passes process "$(served ', "hang": 40, "pass_seconds": 0.5')" 9 64 1000
+if ! grep -q 'signal 14, a pass took longer than pass_seconds' "$work/errors"; then
+    echo 'FAIL a child that stands still is not replaced'
+    cat "$work/errors"
+    exit 1
+fi
+echo 'ok   a child that stands still is replaced, and every entry is answered'
+passes process "$(served ', "late": 40, "pass_seconds": 0.5')" 3 16 1000
+if grep -q 'signal 14' "$work/errors"; then echo 'FAIL a child is replaced that only waits for work'; exit 1; fi
+settings=', "late": 3, "hang": 60, "pass_seconds": 0.5'
+resident
+printf '%s' "$(relayed "$settings")" > "$work/config"
+timeout 60 "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || true
+if wait $host || [[ $? != 142 ]]; then echo 'FAIL a host whose model stands still should end by the alarm'; cat "$work/host"; exit 1; fi
+echo 'ok   a host whose model stands still ends'
+touch "$work/stuck"
+served ', "late": 3' > "$work/healthy"
+flight process "$(served ", \"late\": 3, \"pass_seconds\": 0.5, \"stuck\": \"$work/stuck\"")" --against "$work/healthy" 2> "$work/errors" || { cat "$work/errors"; exit 1; }
+if [[ -e $work/stuck ]] || ! grep -q 'signal 14' "$work/errors"; then echo 'FAIL no child stood still with two calls out'; exit 1; fi
+echo 'ok   a child that stands still with two calls out is replaced, and every answer is the same'
+settings=", \"pass_seconds\": 0.5, \"stuck\": \"$work/stuck\""
+resident
+printf '%s' "$(relayed "$settings")" > "$work/config"
+"$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || { cat "$work/report"; exit 1; }
+printf '%s' "$(relayed "$settings, \"another\": 1")" > "$work/other"
+if timeout 60 "$work/check" "$work/process.so" "$work/other" 9 64 1000 > "$work/report" 2>&1 || ! grep -q 'another 1, open with null' "$work/report" "$work/host"; then
+    echo 'FAIL a worker with another setting should be refused'
+    cat "$work/report" "$work/host"
+    exit 1
+fi
+sleep 1
+if ! kill -0 $host 2> /dev/null || ! timeout 60 "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1; then
+    echo 'FAIL a host that refuses a worker should serve the next one'
+    cat "$work/report" "$work/host"
+    exit 1
+fi
+echo 'ok   a host that refuses a worker serves the next one, also after pass_seconds'
+touch "$work/stuck"
+timeout 60 "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || true
+if wait $host || [[ $? != 142 ]]; then echo 'FAIL a host that stands still in the check for its second worker should end'; cat "$work/host"; exit 1; fi
+echo 'ok   a host that stands still in the check for its second worker ends'
 for text in '' '{' '[]' '{"command": "false"}' '{"command": ["false"]} x' '{"command": ["fal'; do
     fails open process "$text" 9 64 1000
 done
@@ -353,3 +395,43 @@ done
 "${PYTHON:-python3}" "$here/early.py"
 "${PYTHON:-python3}" "$here/later.py"
 "${PYTHON:-python3}" "$here/unready.py" "$work/process.so"
+"${PYTHON:-python3}" "$here/unsplit.py"
+cp "$here/../vllm/model.py" "$work/right.py"
+rule=' and (not shared or len(told) <= len(own))'
+grep -qF "$rule" "$work/right.py"
+sed "s/$rule//" "$work/right.py" > "$work/guarded.py"
+sed 's/if tokens == \[-1\]:$/if False:/' "$work/guarded.py" > "$work/wrong.py"
+! cmp -s "$work/guarded.py" "$work/wrong.py"
+ahead() {
+    printf '{"command": ["%s", "%s", "%s"], "file": "%s", "blocks": 200, "store": 1%s}' "${PYTHON:-python3}" "$here/../process/serve.py" "$here/engine.py" "$work/$1.py" "$2" > "$work/config"
+    "$work/check" --flight "$work/process.so" "$work/config" "$3" 64 100000 > "$work/report" 2> "$work/errors"
+}
+for more in '' ', "share": true' ', "share": true, "rows": 3' ', "share": true, "places": 3, "store_bytes": 40'; do
+    for sequences in 3 4 8; do
+        if ! ahead right "$more" $sequences || grep -q Traceback "$work/errors"; then
+            echo "FAIL the vLLM callable with $sequences sequences and '$more' goes ahead wrongly"
+            cat "$work/report" "$work/errors"
+            exit 1
+        fi
+    done
+done
+if ! ahead guarded ', "share": true' 4 || ! grep -q 'the text before a token still to come' "$work/errors"; then
+    echo 'FAIL a token still to come after an unknown text should fail its call'
+    cat "$work/report" "$work/errors"
+    exit 1
+fi
+if ahead wrong ', "share": true' 4 || ! grep -q '^FAIL flight .* answers differ' "$work/report"; then
+    echo 'FAIL a freed block that stays in the list should give wrong answers'
+    cat "$work/report" "$work/errors"
+    exit 1
+fi
+echo 'ok   the vLLM callable goes ahead rightly on a made-up vLLM, also with shared memory, and a freed block that stays in its list is found'
+mkdir "$work/split"
+cp "$here/../process/serve.py" "$work/split/"
+sed 's/ if length > keep and / if /' "$here/../process/blocks.py" > "$work/split/blocks.py"
+if "${PYTHON:-python3}" "$here/unsplit.py" "$work/split" 2> "$work/errors" || ! grep -q '^FAIL the store has' "$work/errors"; then
+    echo 'FAIL a block split for a text that only waits should be found'
+    cat "$work/errors"
+    exit 1
+fi
+echo 'ok   a block split for a text that only waits is found'

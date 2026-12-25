@@ -1,0 +1,115 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use chat::check_markers;
+use tokens::{Tables, encode};
+
+#[derive(Drop)]
+pub struct Mark {
+    pub id: u32,
+    pub text: Vec<u8>,
+}
+
+#[total]
+fn text_of(t: &Tables, id: u32) -> Vec<u8>
+    requires { specs.Loaded t.now.table × (id < t.now.table.layout.count) }
+    ensures { result ≡ specs.bytes_at t.now.table id }
+{
+    let mut out = Vec::new();
+    match t.token(id) {
+        Some(piece) => {
+            out.extend_from_bytes(piece);
+            out
+        }
+        None => out,
+    }
+}
+
+#[total]
+fn marks(t: &Tables) -> Vec<Mark>
+    requires { specs.Loaded t.now.table }
+    ensures { result ≡ specs.marks t.now.table }
+{
+    let (ordinary, count) = t.marked();
+    let mut out = Vec::new();
+    let mut n = 0u32;
+    while n < count.saturating_sub(ordinary) {
+        out.push(Mark { id: ordinary + n, text: text_of(t, ordinary + n) });
+        n += 1;
+    }
+    out
+}
+
+#[total]
+fn longest(all: &[Mark], text: &[u8]) -> Option<(u32, usize)>
+    ensures { result ≡ specs.longest all.now None text.now }
+{
+    let mut best = None;
+    let mut size = 0usize;
+    let mut rest = all;
+    while !rest.is_empty() {
+        let one = &rest[0];
+        if text.starts_with(&one.text) && size < one.text.len() {
+            best = Some((one.id, one.text.len()));
+            size = one.text.len();
+        }
+        rest = &rest[1..];
+    }
+    best
+}
+
+#[total]
+fn shut(t: &Tables, mut out: Vec<u32>, held: &[u8]) -> Option<Vec<u32>>
+    requires { specs.Loaded t.now.table }
+    ensures { result ≡ specs.shut t.now.table out held.now }
+    ensures words { specs.Valid t.now.table.layout.vocabulary out → elim result [ Some ids ↦ specs.Valid t.now.table.layout.vocabulary ids | None ↦ ⊤ ] }
+{
+    match encode(t, held) {
+        None => None,
+        Some(inner) => {
+            out.extend_from_copies(&inner);
+            Some(out)
+        }
+    }
+}
+
+#[total]
+fn scan(t: &Tables, all: &[Mark], text: &[u8]) -> Option<Vec<u32>>
+    requires { specs.Loaded t.now.table × (all.now ≡ specs.marks t.now.table) }
+    ensures { result ≡ specs.scan t.now.table all.now 0 [] [] text.now }
+    ensures words { elim result [ Some ids ↦ specs.Valid t.now.table.layout.vocabulary ids | None ↦ ⊤ ] }
+{
+    let mut out = Vec::new();
+    let mut held = Vec::new();
+    let mut skip = 0usize;
+    let mut rest = text;
+    while !rest.is_empty() {
+        if skip > 0 {
+            skip -= 1;
+        } else {
+            match longest(all, rest) {
+                None => held.push(rest[0]),
+                Some((id, size)) => {
+                    out = shut(t, out, &held)?;
+                    out.push(id);
+                    held = Vec::new();
+                    skip = size.saturating_sub(1);
+                }
+            }
+        }
+        rest = &rest[1..];
+    }
+    shut(t, out, &held)
+}
+
+#[total]
+pub fn tokens_in(t: &Tables, text: &[u8]) -> Option<Vec<u32>>
+    requires { specs.Loaded t.now.table }
+    ensures { result ≡ specs.tokens_in t.now.table text.now }
+    ensures words { elim result [ Some ids ↦ specs.Valid t.now.table.layout.vocabulary ids | None ↦ ⊤ ] }
+{
+    match check_markers(t, text) {
+        None => scan(t, &marks(t), text),
+        Some(_) => shut(t, Vec::new(), text),
+    }
+}

@@ -4,6 +4,8 @@
 
 The same happens if the model itself ends its reply inside the arguments.
 
+[`tools_kind`](../tools_kind) closes both gaps, with [`whole_calls`](../whole_calls). Build on that one.
+
 The promise of an engine that serves tool calls: `Always_tools`. It is `Always_converses` with the reader of [`tools_first`](../tools_first) in front of the one of [`asked_first`](../asked_first), and with these steps on the way back, from the model to the client:
 
 1. [`reasoning`](../reasoning) and [`sure_stops`](../sure_stops), as in [`today_first`](../today_first)
