@@ -6,6 +6,8 @@ ESCAPES = set("dDwWsSnrtfv/.^$*+?()[]{}|\\-")
 
 
 def held(pattern):
+    if not isinstance(pattern, str):
+        return False
     at, depth, inside, starts = 0, 0, False, True
     while at < len(pattern):
         sign, follows = pattern[at], pattern[at + 1 : at + 2]

@@ -24,7 +24,7 @@ for schema in [{"type": "string", "format": "date"}, ALONE, {"format": "date", "
                {"type": "string", "format": "starts_with", "pattern": ["^a"]}, {"type": "string", "format": "date", "pattern": "(a|a)*" * 40 + "b"},
                *({"type": "string", "format": "date", "pattern": other} for other in ("^\\d{4}-\\d{2}-\\d{2}$", ["^a"], "\\d{4}-", "^\\d{4}-", "-01$", ".+", "^.*$", "^[a-z]+$", "^\\d+$", "^\\S+$", "", "^(?!x)y$", "a^b", "(", 5))]:
     assert settled(schema, FORMATS) == schema, f"{schema} becomes {settled(schema, FORMATS)}, though its format is what holds the reply"
-assert held("^a|b$") and held("^\\d{4}-\\d{2}$") and not any(map(held, ("^a(?=b)", "a\\|^b", "^(a$|b)c$", "^\\Aa$", "a\\")))
+assert held("^a|b$") and held("^\\d{4}-\\d{2}$") and not any(map(held, ("^a(?=b)", "a\\|^b", "^(a$|b)c$", "^\\Aa$", "a\\", None, 5, ["^a"])))
 begun = time.monotonic()
 assert held("a" * 1_000_000) and time.monotonic() - begun < 10, "the time to read a pattern grows faster than its length"
 print("ok   zod's own patterns go before the format beside them, and any other leaves the format in force")
