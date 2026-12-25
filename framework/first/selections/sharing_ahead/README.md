@@ -8,7 +8,7 @@ The default keeps room for a text of full length in every sequence. Here all tex
 
 A new question comes in only once its text and its whole reply fit, together with all who have begun and all who came before it. [`gives_way`](../../../../library/engine/gives_way) decides that, and whose text is given back.
 
-Questions are read in the order in which they came, with [`first_come`](../../../../library/engine/first_come). The default reads the shortest first. With a tight memory that wastes it: the short ones take places and tokens, are then turned away because older ones come first, and the older long ones get nothing. In order of arrival all replies are done much sooner then. With plenty of memory the first token comes later on average than with the shortest first, but the longest wait for one is much shorter.
+Questions are read in the order in which they came, with [`first_come`](../../../../library/engine/first_come). The default reads the shortest first. With a tight memory the two come out alike, because only questions that may come in are put in order at all. With plenty of memory the first token comes later on average in order of arrival, but the longest wait for one is much shorter, and the last reply is done a little sooner.
 
 It is built for the problem [`sharing`](../../README.md#an-engine-whose-texts-share-memory). The callable has to tell its memory, and to overlap calls itself.
 
