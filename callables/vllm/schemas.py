@@ -2,11 +2,13 @@ import json
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from os.path import commonprefix
+from functools import partial
+from hashlib import sha256
 
 import numpy as np
 import torch
 import xgrammar
+from filling import FAILED, LATE, Fillings
 from pydantic import TypeAdapter
 from vllm.entrypoints.generate.base.protocol import AnyResponseFormat, structured_outputs_from_response_format
 from vllm.sampling_params import SamplingParams
@@ -15,24 +17,21 @@ from vllm.v1.structured_output.backend_xgrammar import XgrammarBackend, validate
 from vllm.v1.structured_output.request import get_structured_output_key
 
 MENU = {"response_format": {"form": "anything", "state": "same"}, "reply_begins": {"form": [], "state": "same"}}
-MOST = 256
+MOST, TAIL = 256, 16
 UNUSABLE = object()
 
 
-class Reply:
-    def __init__(self, value, matcher):
-        self.value, self.matcher, self.tokens = value, matcher, []
+def piece(history, tokens, start, end):
+    return history[start:end] if end <= len(history) else history[start:] + tokens[max(0, start - len(history)) : end - len(history)]
 
-    def follow(self, tokens):
-        same = len(commonprefix([self.tokens, tokens]))
-        if same < len(self.tokens):
-            self.matcher.rollback(len(self.tokens) - same)
-            del self.tokens[same:]
-        for token in tokens[same:]:
-            if self.matcher.is_terminated() or not self.matcher.accept_token(token):
-                return False
-            self.tokens.append(token)
-        return not self.matcher.is_terminated()
+
+class Request:
+    def __init__(self, value, begins, start, tail, thinking):
+        self.value, self.begins, self.start, self.tail, self.thinking = value, begins, start, tail, thinking
+        self.schema = sha256(value).digest()
+
+    def goes_on(self, value, begins, history, tokens):
+        return self.begins == begins and self.value == value and piece(history, tokens, self.start, begins) == self.tail
 
 
 class Schemas:
@@ -47,8 +46,9 @@ class Schemas:
             raise ValueError("this model's template leaves its thinking open: name the token that ends it as thinking_ends, or leave out schemas")
         self.opens = self.opener(tokenizer) if self.after is not None else None
         self.backend = XgrammarBackend(settings, tokenizer=tokenizer, vocab_size=vocabulary)
-        self.pool, self.known, self.replies = ThreadPoolExecutor(config.get("schema_threads", 4)), {}, {}
+        self.pool, self.known, self.requests = ThreadPoolExecutor(config.get("schema_threads", 4)), {}, {}
         self.width = -(-vocabulary // 32)
+        self.fillings = Fillings(self.blank, self.patience)
 
     @staticmethod
     def thinks(tokenizer):
@@ -62,18 +62,24 @@ class Schemas:
             raise ValueError(f"the token {self.after} given as thinking_ends is {closing!r}, and no token that opens the thinking belongs to it")
         return found
 
-    def thinking(self, history, tokens, begins):
-        if self.after is None:
-            return False
+    def request(self, sequence, value, begins, history, tokens):
         if begins > len(history) + len(tokens):
-            return None
-        for place in range(begins - 1, -1, -1):
-            token = history[place] if place < len(history) else tokens[place - len(history)]
-            if token in (self.after, self.opens):
-                return token == self.opens
-            if token in self.ends:
-                break
-        return None
+            return Request(value, begins, 0, [], None)
+        held = self.requests.get(sequence)
+        if held is None or not held.goes_on(value, begins, history, tokens):
+            start, thinking = self.thinking(piece(history, tokens, 0, begins))
+            held = self.requests[sequence] = Request(value, begins, start, piece(history, tokens, start, begins), thinking)
+        return held
+
+    def thinking(self, prompt):
+        if self.after is None:
+            return max(0, len(prompt) - TAIL), False
+        for place in range(len(prompt) - 1, -1, -1):
+            if prompt[place] in (self.after, self.opens):
+                return place, prompt[place] == self.opens
+            if prompt[place] in self.ends:
+                return place, None
+        return 0, None
 
     def bound(self, thinking, text):
         if thinking is False or thinking is None and text[:1] != [self.opens]:
@@ -100,13 +106,7 @@ class Schemas:
             raise TimeoutError("a schema takes too long to compile")
         return False
 
-    def reply(self, sequence, value, grammar):
-        held = self.replies.get(sequence)
-        if held is None or held.value != value:
-            held = self.replies[sequence] = Reply(value, xgrammar.GrammarMatcher(grammar, override_stop_tokens=self.ends))
-        return held
-
-    def begin(self, given, history, tokens):
+    def begin(self, sequence, given, history, tokens):
         value, begins = given.get("response_format"), given.get("reply_begins")
         if value is None:
             return None
@@ -114,26 +114,37 @@ class Schemas:
             grammar = self.find(value)
             if grammar and begins is None:
                 raise ValueError("a schema without reply_begins")
-            begins = grammar and json.loads(begins)["from"]
-            return grammar and (value, grammar, begins, self.thinking(history, tokens, begins))
+            return grammar and (grammar, self.request(sequence, value, json.loads(begins)["from"], history, tokens))
         except Exception:
             traceback.print_exc()
             return UNUSABLE
 
+    def blank(self, count):
+        return torch.from_numpy(np.full((count, self.width), -1, np.int32))
+
+    def texts(self, request, start, tokens, want):
+        skip = max(0, request.begins - start)
+        for last in range(len(tokens) - want + 1, len(tokens) + 1):
+            text = tokens[skip:last]
+            since = self.bound(request.thinking, text) if last >= skip else None
+            yield None if since is None else text[since:], request.thinking is None and last == skip
+
     def mask(self, rows):
-        firsts, count = {}, sum(want for *_, want in rows)
-        bits = torch.from_numpy(np.full((max(1, count), self.width), -1, np.int32))
-        place = 0
-        for sequence, (value, grammar, begins, thinking), start, tokens, want in rows:
-            reply = self.reply(sequence, value, grammar)
-            skip = max(0, begins - start)
-            firsts[sequence] = place
-            for last in range(len(tokens) - want + 1, len(tokens) + 1):
-                text = tokens[skip:last]
-                since = self.bound(thinking, text) if last >= skip else None
-                if since is not None and reply.follow(text[since:]):
-                    reply.matcher.fill_next_token_bitmask(bits, place)
-                    if thinking is None and not text:
-                        bits.numpy().view(np.uint32)[place, self.opens >> 5] |= np.uint32(1 << (self.opens & 31))
-                place += 1
-        return bits, firsts
+        firsts, verdicts, asked, opening, count = {}, {}, [], [], 0
+        for sequence, (grammar, request), start, tokens, want in rows:
+            texts, opens = map(list, zip(*self.texts(request, start, tokens, want)))
+            firsts[sequence] = count
+            opening += [count + at for at, may in enumerate(opens) if may]
+            count += want
+            if any(text is not None for text in texts):
+                asked.append((sequence, request.schema, request, partial(xgrammar.GrammarMatcher, grammar, override_stop_tokens=self.ends), texts))
+        bits = self.blank(max(1, count))
+        words = bits.numpy().view(np.uint32)
+        for (sequence, *_, texts), made in zip(asked, self.fillings.masks(asked)):
+            if made is LATE or made is FAILED:
+                verdicts[sequence] = False if made is LATE else None
+            else:
+                words[firsts[sequence] : firsts[sequence] + len(texts)] = made.numpy().view(np.uint32)
+        for place in opening:
+            words[place, self.opens >> 5] |= np.uint32(1 << (self.opens & 31))
+        return bits, firsts, verdicts

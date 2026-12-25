@@ -22,9 +22,17 @@ VALUE = json.dumps({"type": "json_schema", "json_schema": {"name": "x", "strict"
 
 
 def ready(made, value, begins, prompt=()):
-    while (begun := made.begin({"response_format": value, "reply_begins": json.dumps({"from": begins}).encode()}, list(prompt) or [0] * begins, [])) is False:
+    while (begun := made.begin(0, {"response_format": value, "reply_begins": json.dumps({"from": begins}).encode()}, list(prompt) or [0] * begins, [])) is False:
         time.sleep(0.01)
     return begun
+
+
+def masks(made, rows):
+    while True:
+        bits, firsts, late = made.mask(rows)
+        if not late:
+            return bits, firsts
+        assert set(late.values()) == {False}, late
 
 
 def allowed(bits, row):
@@ -36,13 +44,13 @@ def write(made, sequence, start, prompt, before=()):
     begun, text = ready(made, VALUE, start, prompt), [*prompt, *before]
     while True:
         base = dice.randrange(start + 1)
-        bits, firsts = made.mask([(sequence, begun, base, text[base:], 1)])
+        bits, firsts = masks(made, [(sequence, begun, base, text[base:], 1)])
         choices = allowed(bits, firsts[sequence])
         short = [n for n in choices if len(tokenizer.decode([n]).strip()) > 0] or choices
         token = dice.choice(short)
         if dice.random() < 0.3:
             guesses = [token, dice.randrange(1000), dice.randrange(1000)]
-            many, first = made.mask([(sequence, begun, base, text[base:] + guesses, 4)])
+            many, first = masks(made, [(sequence, begun, base, text[base:] + guesses, 4)])
             assert torch.equal(many[first[sequence]], bits[firsts[sequence]]), "a guess changes the mask before it"
         if dice.random() < 0.2:
             sequence += 1
@@ -58,42 +66,44 @@ for turn in range(12):
     reply = json.loads(tokenizer.decode(write(made, 10 * turn, len(prompt), prompt)))
     assert set(reply) == {"name", "age", "tags"} and reply["name"] in ("ann", "bob") and 0 <= reply["age"] <= 99 and set(reply["tags"]) <= {"a", "b"}, reply
 begun = ready(made, VALUE, 5)
-bits, _ = made.mask([(1, begun, 0, [1, 2, 3, 4, 5], 5)])
+bits, _ = masks(made, [(1, begun, 0, [1, 2, 3, 4, 5], 5)])
 assert all((bits[n] == -1).all() for n in range(4)) and not (bits[4] == -1).all(), "the mask begins at the wrong place"
 thinking = schemas.Schemas(settings, VOCABULARY, {"thinking_ends": 151668})
 OPENS, CLOSES, TURN = 151667, 151668, 151645
-bits, _ = thinking.mask([(1, ready(thinking, VALUE, 2, [1, OPENS]), 0, [1, OPENS, 7, 8, CLOSES], 4)])
+bits, _ = masks(thinking, [(1, ready(thinking, VALUE, 2, [1, OPENS]), 0, [1, OPENS, 7, 8, CLOSES], 4)])
 assert all((bits[n] == -1).all() for n in range(3)) and not (bits[3] == -1).all(), "the thinking is bound"
 write(thinking, 5, 2, [1, OPENS], [7, 8, CLOSES])
 for prompt in ([1, OPENS, 7, CLOSES, 7], [1, OPENS, CLOSES], [OPENS, 7, CLOSES, 1, TURN, 3, OPENS, CLOSES]):
     begun = ready(thinking, VALUE, len(prompt), prompt)
-    bits, firsts = thinking.mask([(6, begun, len(prompt), [], 1)])
+    bits, firsts = masks(thinking, [(6, begun, len(prompt), [], 1)])
     first = allowed(bits, firsts[6])
     assert len(first) < 1000 and OPENS not in first, "a prompt that closes the thinking leaves the reply free"
-    assert begun == thinking.begin({"response_format": VALUE, "reply_begins": json.dumps({"from": len(prompt)}).encode()}, prompt[:1], prompt[1:]), "the place where a call is cut counts"
+    assert begun[1] is thinking.begin(0, {"response_format": VALUE, "reply_begins": json.dumps({"from": len(prompt)}).encode()}, prompt[:1], prompt[1:])[1], "the place where a call is cut counts"
     write(thinking, 7, len(prompt), prompt)
 long = [1, 2, OPENS, 7, CLOSES, 5]
 for end in range(1, len(long)):
-    assert thinking.begin({"response_format": VALUE, "reply_begins": json.dumps({"from": len(long)}).encode()}, long[: end - 1], long[end - 1 : end]) is not schemas.UNUSABLE, "a piece of a prompt makes its schema fail"
-assert thinking.begin({"response_format": VALUE, "reply_begins": json.dumps({"from": len(long)}).encode()}, long[:4], long[4:])[3] is False, "the last piece of a prompt does not decide"
+    assert thinking.begin(0, {"response_format": VALUE, "reply_begins": json.dumps({"from": len(long)}).encode()}, long[: end - 1], long[end - 1 : end]) is not schemas.UNUSABLE, "a piece of a prompt makes its schema fail"
+assert thinking.begin(0, {"response_format": VALUE, "reply_begins": json.dumps({"from": len(long)}).encode()}, long[:4], long[4:])[1].thinking is False, "the last piece of a prompt does not decide"
 for prompt in ([1, 2], [1, OPENS, 7, CLOSES, 5, TURN, 3]):
     begun = ready(thinking, VALUE, len(prompt), prompt)
-    bits, firsts = thinking.mask([(8, begun, len(prompt), [], 1)])
+    bits, firsts = masks(thinking, [(8, begun, len(prompt), [], 1)])
     first = allowed(bits, firsts[8])
     assert len(first) < 1000 and OPENS in first, "without a sign in the prompt the reply starts with a thought or with the schema"
-    bits, _ = thinking.mask([(9, begun, len(prompt), [OPENS, 7, CLOSES], 4)])
+    bits, _ = masks(thinking, [(9, begun, len(prompt), [OPENS, 7, CLOSES], 4)])
     assert allowed(bits, 0) == first and all((bits[n] == -1).all() for n in (1, 2)) and len(allowed(bits, 3)) < 1000, "a thought that the reply opens is bound, or what follows it is not"
     write(thinking, 10, len(prompt), prompt, [OPENS, 7, CLOSES])
     brace = next(n for n in first if tokenizer.decode([n]) == "{")
-    bits, _ = thinking.mask([(11, begun, len(prompt), [brace], 1)])
+    bits, _ = masks(thinking, [(11, begun, len(prompt), [brace], 1)])
     assert len(allowed(bits, 0)) < 1000, "a reply without a thought is left free"
-assert made.begin({"response_format": b'{"type": "text"}', "reply_begins": b'{"from": 1}'}, [0], []) in (False, None)
+assert made.begin(0, {"response_format": b'{"type": "text"}', "reply_begins": b'{"from": 1}'}, [0], []) in (False, None)
 for bad in (b"{", b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "("}}}', b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "array", "contains": {"type": "null"}, "uniqueItems": true}}}'):
     assert ready(made, bad, 1) is schemas.UNUSABLE, bad
-begun, times = ready(made, VALUE, 0), []
-for n in range(200):
-    began = time.perf_counter()
-    made.mask([(100 + s, begun, 0, [], 1) for s in range(16)])
-    times.append(time.perf_counter() - began)
-print(f"16 masks take {1e6 * sorted(times)[100]:.0f} us")
+steps, times = write(made, 99, 0, []), []
+for turn in range(20):
+    begun = ready(made, VALUE, 0)
+    for n in range(len(steps)):
+        began = time.perf_counter()
+        masks(made, [(100 * (turn + 1) + s, begun, 0, steps[:n], 1) for s in range(16)])
+        times.append(time.perf_counter() - began)
+print(f"16 masks take {1e6 * sorted(times)[len(times) // 2]:.0f} us")
 print("ok   replies follow their schema, and what cannot be used is refused")

@@ -100,11 +100,11 @@ Sequences with a common beginning share its full blocks, and a last block that i
 | --- | --- |
 | `schemas` | `true` if replies can be held to a `response_format`. Only for clients you trust |
 | `thinking_ends` | The token that ends the model's thinking, such as `</think>`. [The schema starts behind it](#thoughts-and-schemas). Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
-| `schema_seconds` | How long a schema may take to compile before its requests fail, 60 by default |
+| `schema_seconds` | How long a schema may take to compile before its requests fail, and how long one request may wait for its masks in all, 60 by default |
 
 vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. But xgrammar accepts some keywords that it does not apply, such as `not` or a misspelt one, and nothing is logged then: the reply may break that part of the schema. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. **So set `schemas` only for clients you trust.** An entry has room for 32,000 words of settings, and a schema takes one word a byte.
 
-The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
+The mask is applied before the choice. Four threads fill the masks, and a call waits for them only a few milliseconds. An entry whose filling takes long is not ready and asks again, and all others go on. [filling.py](filling.py) keeps the order: known schemas go first, and new or slow ones share one thread. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
 
 ### Thoughts and schemas
 

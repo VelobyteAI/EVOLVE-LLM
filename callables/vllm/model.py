@@ -304,23 +304,24 @@ def open(config, limits, budget):
     def shapes(rows):
         verdicts, shaped = {}, []
         for sequence, history, tokens, want, words in rows if schemas else ():
-            begun = schemas.begin(dict(spelled(words)), history, tokens) if words else None
+            begun = schemas.begin(sequence, dict(spelled(words)), history, tokens) if words else None
             if want and begun in (False, UNUSABLE):
                 verdicts[str(sequence)] = None if begun is UNUSABLE else False
             elif want and begun:
-                start = min(begun[2], len(history))
+                start = min(begun[1].begins, len(history))
                 shaped.append((sequence, begun, start, history[start:] + tokens, want))
         return verdicts, shaped
 
-    def masked(shaped):
+    def masked(shaped, verdicts):
         known = [(s, begun, start, tokens[:-1] + [lasts[s]] if tokens[-1] == -1 else tokens, want) for s, begun, start, tokens, want in shaped
                  if tokens[-1] != -1 or lasts.get(s) is not None]
-        bits, firsts = schemas.mask(known) if known else (None, {})
+        bits, firsts, late = schemas.mask(known) if known else (None, {}, {})
+        verdicts.update({str(s): False for s, *_ in shaped if s not in firsts}, **{str(s): verdict for s, verdict in late.items()})
         return bits, {str(sequence): first for sequence, first in firsts.items()}
 
     def decide():
         while delayed:
-            engine.model_executor.collective_rpc(choose, args=masked(delayed.pop()))
+            engine.model_executor.collective_rpc(choose, args=masked(*delayed.pop()))
 
     def forward(mode, moves, rows):
         pairs = [pair for source, target, keep in moves for pair in zip(blocks(source, keep), blocks(target, keep))] + renewed
@@ -366,19 +367,19 @@ def open(config, limits, budget):
         finished |= named - set(map(str, needs))
         named.update(map(str, needs))
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped), ahead if learned else None))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped, verdicts), ahead if learned else None))
         held and leaving.clear()
-        open_end and delayed.append(shaped)
+        open_end and delayed.append((shaped, verdicts))
         resident.update(needs)
         named.intersection_update(map(str, needs))
         names, ends = list(output.num_scheduled_tokens), [len(history) + len(tokens) for _, history, tokens, *_ in rows]
 
         def read():
-            if delayed and delayed[-1] is shaped:
+            if delayed and delayed[-1][0] is shaped:
                 decide()
             answers, guesses = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), (None, None))
             if answers:
-                lasts.update((int(name), answer[-1]) for name, answer in answers.items() if answer)
+                lasts.update((int(name), None if name in verdicts else answer[-1]) for name, answer in answers.items() if answer)
                 read.guesses = {row: (ends[row] - gone + 1, tokens) for row, name in enumerate(names) if name in guesses for gone, *tokens in [guesses[name]]}
                 return [verdicts.get(name, answers[name]) for name in names]
 
