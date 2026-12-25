@@ -8,7 +8,7 @@ For example, `(owed_turn.owed_turn 16 shortest_prefill.shortest_prefill first_co
 
 **Short questions wait noticeably longer for their first token, also on an ordinary day without overload.** So take it if you fear one long wait more than many that are a little longer. It isn't meant as a default.
 
-A smaller number ends long waits sooner and costs the short questions more. With 16 the long waits became much shorter on a made-up model and by reckoning. [`now_and_then`](../now_and_then) costs less and is a much weaker limit.
+A smaller number ends long waits sooner and costs the short questions more. With 16 the long waits became much shorter on a made-up model and by reckoning. [`now_and_then`](../now_and_then) costs next to nothing on an ordinary day, but it is a much weaker limit: it can keep missing the moment when a sequence comes free.
 
 ## How it knows that the first in line has gone in
 
