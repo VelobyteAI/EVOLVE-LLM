@@ -58,7 +58,8 @@ class Selection:
             return term
         joins = self.library.only_joins(part)
         row = row or self.row(term, part) if joins else ()
-        spelled, given = [part], dict(zip(signature.names, arguments(term)))
+        package = part.partition(".")[0]
+        spelled, given = [part], {f"{package}.{word}": today for word, today in zip(signature.names, arguments(term))}
         for at, (word, sort, today) in enumerate(zip(signature.names, signature.sorts, arguments(term)), 1):
             before = f"{place}/" if self.parts.count(part) > 1 and place else ""
             name = f"{before}{short(part)}.{word}"

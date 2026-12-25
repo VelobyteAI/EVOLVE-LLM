@@ -37,11 +37,13 @@ class Session:
             self.ports[made] = fact, port
 
     def written_steps(self, steps):
+        if not self.ports and self.evolve.standing(self.problem, [("log", *steps)]):
+            return steps
         made = [form for step in steps if step[0] == "name" for form in self.made_steps(step)]
-        self.remember([*made, *(step for step in steps if step[0] == "state")])
+        self.remember(made)
         engine = next(step for step in steps if step[0] == "bind")
         found = self.evolve.a_log_for(self.problem, self.depth, engine[1:], self.begun)
-        return list(dict.fromkeys([*made, *found, *(step for step in steps if step[0] == "pick")]))
+        return list(dict.fromkeys([*made, *found]))
 
     def made_steps(self, step):
         fact, port = self.ports[step[1]]
