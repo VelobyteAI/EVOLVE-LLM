@@ -16,6 +16,8 @@ THREES = PLAIN.replace(r"\p{N}|", r"\p{N}{1,3}|")
 RULES = {PLAIN: {}, MARKED: {"M": 1}, THREES: {"N": 5}}
 FORM = 23
 NEVER = 0xffffffff
+TOOLS = {"qwen3": "a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8"}
+SIGNS = (b"<|im_start|>", b"<|im_end|>", b"<tool_call>", b"</tool_call>", b"<tool_response>", b"</tool_response>", b"<think>", b"</think>")
 SILENT = {"before": [], "lead": "", "after": [], "next": []}
 
 
@@ -169,7 +171,17 @@ def build(run, profile, files):
         raise ValueError("unexpected Unicode layout")
     sizes = [len(tokens) if profile.get("literal_markers") else ordinary, len(tokens), vocab, offsets[5] + len(merges), *offsets[6:9], nfc]
     facts = stated(profile, sizes, [tokens.index(t) if t in tokens else vocab for t in (b"<think>", b"</think>")], skip, eos)
-    return facts, words(offsets) + b"".join(pieces)
+    return facts, words(offsets) + b"".join(pieces), forms(profile, files, tokens[sizes[0]:])
+
+
+def forms(profile, files, marked):
+    form = profile.get("tools")
+    if form is None:
+        return {} if set(SIGNS) <= set(marked) else {"tools": "none"}
+    template = files["tokenizer_config.json"].get("chat_template")
+    if not isinstance(template, str) or hashlib.sha256(template.encode()).hexdigest() != TOOLS.get(form):
+        raise ValueError(f"the model's chat template is not the one that tools {form} was compared with")
+    return {"tools": form}
 
 
 def settings(part, assets):
@@ -180,7 +192,7 @@ def settings(part, assets):
 
 def main(path, out=None):
     run, base, profile, files = load(path)
-    facts, tokens = build(run, profile, files)
+    facts, tokens, written = build(run, profile, files)
     if out is None:
         return print(hashlib.sha256(tokens).hexdigest())
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
@@ -189,7 +201,8 @@ def main(path, out=None):
     parts = run["callable"] if isinstance(run["callable"], list) else [run["callable"]]
     lines = [line for part in parts for line in (str((base / Path(part["library"]).expanduser()).resolve()), settings(part, assets),
                                                  "trusted" if part.get("trusted", True) else "untrusted")]
-    outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(), "model.bin": facts}
+    outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(), "model.bin": facts,
+               "forms.json": json.dumps(written).encode()}
     for name, data in outputs.items():
         with (out / name).open("xb") as f:
             f.write(data)
