@@ -243,6 +243,7 @@ def main(path, out=None):
                                                  "trusted" if part.get("trusted", True) else "untrusted")]
     outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(), "model.bin": facts,
                "forms.json": json.dumps(written).encode()}
+    outputs["whole.json"] = json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in outputs.items() if name != "callable.conf"}).encode()
     for name, data in outputs.items():
         with (out / name).open("xb") as f:
             f.write(data)
