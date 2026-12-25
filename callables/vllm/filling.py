@@ -3,7 +3,7 @@ import time
 from os.path import commonprefix
 from threading import Condition, Lock, Thread
 
-HELPERS, SLOW, MARKS = 4, 0.05, 10_000
+HELPERS, SLOW, AGAIN, MARKS = 4, 0.05, 20, 10_000
 CALL, ROW, MORE, GAP, GONE = 0.005, 0.0002, 0.001, 1, 5
 LATE, FAILED = object(), object()
 
@@ -47,6 +47,7 @@ class Job:
                     self.slowest = max(self.slowest or 0, time.thread_time() - between, (between - begun) / max(1, len(reply.tokens) - known))
         except Exception as error:
             self.error = type(error).__name__
+            reply.matcher, reply.tokens = None, []
         self.took = time.thread_time() - start
 
 
@@ -164,11 +165,12 @@ class Fillings:
             self.awaited or self.finished.notify()
 
     def quick(self, schema):
-        slow, last = self.known.get(schema, (True, 0))
-        return not slow and last <= CALL
+        owed, last = self.known.get(schema, (AGAIN, 0))
+        return not owed and last <= CALL
 
     def mark(self, schema, slow, last):
-        self.known[schema] = slow or self.known.get(schema, (False, 0))[0], last
+        owed, _ = self.known.get(schema, (0, 0))
+        self.known[schema] = AGAIN if slow or owed and last > CALL else max(0, owed - 1), last
         if self.quick(schema):
             self.passed.update(self.trials.pop(schema, {}))
         elif jobs := {job: None for job in self.passed if job.schema == schema}:
