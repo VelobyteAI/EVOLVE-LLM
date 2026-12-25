@@ -47,7 +47,8 @@ from Rattle.running_ahead.specs.Cutting use cutting, marked_by
 from Rattle.scoring.specs use Score
 from Rattle.feeding.types use Portion
 from Rattle.gathering.specs use Crowd, Gathering
-from Rattle.running_ahead.specs.Sparing use Berth, is_owner, no_place, nobody
+from Rattle.running_ahead.specs.Pacing use leads
+from Rattle.running_ahead.specs.Sparing use Stock, berth_of, stocks, Berth, is_owner, no_place, nobody
 from Rattle.overlapped.specs.Running use has_some
 
 abbrev pub flight : Bool → Flights → List Ride
@@ -123,8 +124,8 @@ fit_on first memory sizes (l ∷ ls) =
     let now = set sizes l.ride.slot (load_size l) in let r = fit_on false memory now ls in
     cond (first || leb (sum memory.step now) memory.whole) (l ∷ r.0, r.1) ([], l ∷ ls)
 
-abbrev pub fitted : Memory → List Berth → List Load × List Question → List Load × List Question
-fitted memory owners r = let x = fit_on true memory (standing owners) r.0 in cond memory.shares (x.0, firsts_of x.1 ++ r.1) r
+abbrev pub fitted : Memory → Bool → List Berth → List Load × List Question → List Load × List Question
+fitted memory lead owners r = let x = fit_on lead memory (standing owners) r.0 in cond memory.shares (x.0, firsts_of x.1 ++ r.1) r
 
 abbrev pub ride_tells : Ride → Verdict → Acts
 ride_tells r passing = []
@@ -253,12 +254,44 @@ stuck later b s = stuck_for later b s (lead_waiting (going_on later b s) s.turns
 abbrev pub joins : Bool → (Crowd → Bool) → Bool → Flights → Bool
 joins later gathers b s = nobody_flies (flight (not b) s) || (later && (not (stuck later b s) && gathers (crowd later b s)))
 
+abbrev pub size_first : ℕ → ℕ → Question → ℕ
+size_first most long q = length q.text + (lesser q.left most + lesser q.left long)
+
+abbrev pub size_of_own : ℕ → ℕ → ℕ → List Question → ℕ
+size_of_own most long i [] = 0
+size_of_own most long i (q ∷ qs) = cond (eqb q.owner i) (size_first most long q) (size_of_own most long i qs)
+
+abbrev pub room_for_one : Memory → List Berth → ℕ → Bool
+room_for_one memory owners n = leb (sum memory.step (standing owners ++ [ n ])) memory.whole
+
+abbrev pub fits_for : Memory → ℕ → ℕ → Flights → Option ℕ → Bool
+fits_for memory most long s none = true
+fits_for memory most long s (some i) = room_for_one memory s.owners (size_of_own most long i s.waiting)
+
+abbrev pub lead_owner : Bool → Bool → Flights → Option ℕ
+lead_owner later b s = lead_waiting (going_on later b s) s.turns s.waiting
+
+abbrev pub tight : Memory → ℕ → ℕ → Bool → Bool → Flights → Bool
+tight memory most long later b s = memory.shares && not (fits_for memory most long s (lead_owner later b s))
+
+abbrev pub own_place : Option ℕ → List Stock → Option ℕ
+own_place none stocks = none
+own_place (some i) stocks = berth_of i 0 stocks
+
+abbrev pub all_but : Option ℕ → ℕ → List ℕ
+all_but p zero = []
+all_but p (suc n) = cond (is_owner p n) (all_but p n) (n ∷ all_but p n)
+
+abbrev pub last_resort : Memory → ℕ → ℕ → Bool → Bool → Flights → List ℕ
+last_resort memory most long later b s =
+    cond (tight memory most long later b s && (nobody_flies (flight b s) && nobody_flies (flight (not b) s))) (all_but (own_place (lead_owner later b s) (stocks s.seats s.owners)) (length s.seats)) []
+
 mod _ (limits : Limits) (most : ℕ) (later : Bool) (a : Mind) where
   abbrev pub Now : Type 0
   Now = Flights × a.State
 
   abbrev pub allows : Bool → Now → Crowd → Bool
-  allows b n c = not (a.holds_back n.1 n.0 (going_on later b n.0)) && a.gathers c
+  allows b n c = not (a.holds_back n.1 n.0 (going_on later b n.0)) && (not (tight a.memory most a.longest later b n.0) && a.gathers c)
 
   abbrev pub may_start : Bool → Now → Bool
   may_start b n = nobody_flies (flight b n.0) && joins later (allows b n) b n.0
@@ -269,14 +302,20 @@ mod _ (limits : Limits) (most : ℕ) (later : Bool) (a : Mind) where
       let told = a.step limits.vocabulary n.1 n.0.seats n.0.owners (c ∷ cs) in
       let pieces = cutting n.0.led n.0.led_for told.1.cuts (aimed limits.vocabulary told.1 (c ∷ cs)) in
       let goes = homed (not b) n.0.seats (flight (not b) n.0) pieces in
-      let z = sent_off b n.0 (fitted a.memory n.0.owners (walk (length n.0.seats) most (used_in n.0.seats) no_sums (rows_for n.0.seats goes) told.1.told goes)) in
+      let z = sent_off b n.0 (fitted a.memory (leads (c ∷ cs)) n.0.owners (walk (length n.0.seats) most (used_in n.0.seats) no_sums (rows_for n.0.seats goes) told.1.told goes)) in
       ((marked_by pieces z.0, told.0), z.1)
 
   abbrev pub launch : Bool → Now → Now × Acts
   launch b n = cond (may_start b n) (started b (choices later b n.0) n) (n, [])
 
+  abbrev pub given_back : Bool → Now → Flights
+  given_back b n = emptied_by a.memory.shares (a.gives n.1 n.0 b) n.0
+
+  abbrev pub resort : Bool → Now → List ℕ
+  resort b n = last_resort a.memory most a.longest later b (given_back b n)
+
   abbrev pub cleared : Bool → Now → Now
-  cleared b n = (emptied_by a.memory.shares (a.gives n.1 n.0 b) n.0, n.1)
+  cleared b n = (emptied_by a.memory.shares (resort b n) (given_back b n), n.1)
 
   abbrev pub start : Bool → Now → Now × Acts
   start b n = launch b (cleared b n)
