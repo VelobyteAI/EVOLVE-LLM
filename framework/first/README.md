@@ -11,7 +11,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it |
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
 | [`sharing`](sharing), [`sharing-log`](sharing-log) | The same for a callable whose sequences [share one memory](#an-engine-whose-texts-share-memory) |
-| [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers five more kinds of request](#an-engine-that-answers-five-more-kinds-of-request), and its selection. It stands beside the default, and you get it only by asking for it. |
+| [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers more kinds of request](#an-engine-that-answers-more-kinds-of-request), and its selection. It stands beside the default, and you get it only by asking for it. |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
@@ -102,6 +102,8 @@ The run configuration gives every number by its full name:
 
 **Which problems can be opened:** those that take `dialect`, `ground`, `book` and `menu`, leave one engine open and nothing else, and have a folder in `admits`. A new problem of this kind needs nothing else. The problem of a log is the one it is named after, or its folder, or the one named in the file `problem` beside it, and otherwise `conversing`. `FOR` says another one. If a log can't be opened, or EVOLVE doesn't accept it for its problem, `opened.py` says why. Only numbers that the log writes out are opened, and those of `live_back`. In `spreading-log` that's the one of the rule that shares the requests out.
 
+**The guard for open numbers doesn't take `spreading`.** [`build_open`](guard/build_open) refuses it. The usual [guard](guard) plays its log, with the numbers built in.
+
 **What is made from the selection,** by [`opened.py`](../varying/opened.py), lies in `opened` beside the worker, with a copy of the selection as `made_from`: the problem with the numbers as inputs, their ranges with the check and its words, and the reading of the start frame. Nothing is believed because it is made. The promise stands in the part written by hand. The ranges come from the library's statements, such as `any_gain`, and EVOLVE proves the engine for them, so one that is too wide fails. The log also states what each inner part is before the engine is bound, as far as EVOLVE proves it, because EVOLVE lets at most 6 statements rest on each other. If an engine is refused for that reason alone, [`build`](build) says so, for a log written by hand as well. And a crate of its own, `same`, has to be proved before a worker is linked. It says that the opened engine with the selection's numbers is the selected engine, and that with 1, 2, 3 and so on it is the selected one with its numbers replaced by these one after the other. So no two numbers can change places, not even two with the same value.
 
 A number whose part names a condition without a range in the library is refused by name: one statement there mends it.
@@ -141,9 +143,22 @@ Some clients send these by themselves, whatever the program asked for. The error
 
 curl of today, Python's `openai` and `requests` and Node's `fetch` send none of them. `GET` requests are only refused for `HTTP/1.0`. [nginx with the right lines](../../PROXY.md#nginx) takes care of the first five.
 
-## An engine that answers five more kinds of request
+## An engine that answers more kinds of request
 
-[`answering`](answering) asks for [`Always_answers`](../../library/engine/today_first). Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`. What `conversing` accepts gets the same reply here. Of the requests that `conversing` refuses, it answers these:
+[`answering`](answering) asks for `Always_answers` of [`kinds`](../../library/engine/kinds): a list of what the engine may treat differently from `conversing`, one entry for each kind of request. Another kind is another entry. Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`.
+
+Such an entry also says when a request has to be treated as before. An entry marked `optional` may be left out by a selection, so one problem can have several.
+
+**In what it differs from the default, `conversing`:**
+
+| Request | Default | Here |
+| --- | --- | --- |
+| One of the five kinds below | Error 400 | Answered |
+| A value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` that isn't served | Error 400 that names the field | Error 400 that says why, too |
+| `response_format` with a schema that can't be applied, where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
+| Any other | | The same as by default |
+
+**The first entry is five kinds that `conversing` refuses.** What `conversing` accepts gets the same reply here:
 
 * `stop` with 2 to 32 texts, each of 1 to 64 bytes
 * `stop` with one text of more than 66 bytes as written, quotes and escapes included, and at most 64 as read
@@ -157,9 +172,11 @@ If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` i
 
 The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
 
+**The second entry is a reply in JSON.** If the callable offers `response_format`, the schema is checked before the callable gets it. One that isn't valid JSON, has no known type or uses a keyword that can't be applied is refused with an error 400 that says so. For the others the callable is told where the reply begins. A request without the field, with `null`, or with `{"type": "text"}` is treated as if this entry weren't there: [`stays_ruled`](../../library/engine/json_kind/specs/Asking.antt) proves it for a request that doesn't ask.
+
 Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
-**It hasn't served a real model yet.** So far it has been compared with the worker of `conversing` on a made-up model.
+**With the first entry alone, it has served a real model,** Qwen3-0.6B in float32, always with the most likely token. Replies with several stop texts, whole, streamed and several at once, were the plain reply cut at the right place. `include_reasoning: true` and `enable_thinking: false` gave the plain reply. With the second entry it has only been tried with a made-up callable.
 
 ## When the worker stops
 
