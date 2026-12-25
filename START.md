@@ -72,7 +72,7 @@ PY
 
 Ordinary OpenAI programs work: `messages` with text, `stream`, `stop` with one string, and `max_tokens` or `max_completion_tokens` up to `max_tokens` of the configuration. The prompt and the reply together have to fit `context`. `GET /v1/models` and `GET /health` answer. [The full list](framework/first/README.md#an-engine-for-ordinary-clients), with [what is different here](framework/first/README.md#an-engine-for-chat-behind-veils), says what is ignored and what is refused by name, `tools` for example.
 
-A request without a `temperature`, or with 0, gets the model's most likely reply. The engine built in step 2 passes a temperature above 0, `top_p`, `top_k`, `min_p` and `seed` on to a callable that takes them, as [vLLM's](callables/vllm/README.md#settings) does. Many programs send a temperature by themselves.
+A request without a `temperature`, or with 0, gets the model's most likely reply. In `bfloat16` the same request can still get different replies, because [other calls round differently](framework/vendor/CALLABLE.md#what-the-answers-depend-on). The engine built in step 2 passes a temperature above 0, `top_p`, `top_k`, `min_p` and `seed` on to a callable that takes them, as [vLLM's](callables/vllm/README.md#settings) does. Many programs send a temperature by themselves.
 
 To have the most likely reply always, put `"menu": false` into the callable's `config` and `"always_greedy": true` into the configuration. With `always_greedy` alone the worker doesn't start and says why. With `"menu": false` alone, a temperature above 0 is refused.
 
