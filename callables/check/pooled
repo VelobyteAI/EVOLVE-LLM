@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+"$here/../build" "$work"
+cp "$here"/../process/{serve,blocks}.py "$here/pool.py" "$work/"
+
+run() {
+    local code=0
+    printf '{"command": ["%s", "%s", "%s"]%s}' "${PYTHON:-python3}" "$work/serve.py" "$work/${pool:-pool}.py" "$1" > "$work/config"
+    PYTHONDONTWRITEBYTECODE=1 timeout 120 "$work/check" --illegal "$work/${library:-process}.so" "$work/config" "${@:2}" > "$work/report" 2> "$work/errors" || code=$?
+    echo "$code"
+}
+
+passes() {
+    if [[ $(run "$@") != 0 ]] || ! grep -q '^ok   shares' "$work/report" || { [[ $1 != *trouble* && $1 != *early* ]] && grep -q Traceback "$work/errors"; }; then
+        echo "FAIL '$1' should pass"
+        cat "$work/report"
+        tail -n 30 "$work/errors"
+        exit 1
+    fi
+    echo "ok   '$1' passes: $(grep -h '^shares ' "$work/report")"
+}
+
+fails() {
+    local code
+    code=$(run "$@")
+    if [[ $code == 1 ]] && grep -q '^FAIL \(shares\|answered\)' "$work/report"; then
+        echo "ok   $broken is noticed: $(grep -m1 '^FAIL' "$work/report")"
+    elif [[ $code == 0 && $1 != *early* ]] && grep -q '^MemoryError' "$work/errors"; then
+        echo "ok   $broken is noticed: $(grep -m1 '^MemoryError' "$work/errors")"
+    else
+        echo "FAIL $broken should be noticed, exit $code"
+        cat "$work/report"
+        tail -n 30 "$work/errors"
+        exit 1
+    fi
+}
+
+breaks() {
+    broken=$1
+    ! cmp -s <(sed "$3" "$2") "$2"
+    sed -i.whole "$3" "$2"
+    fails "${@:4}"
+    mv "$2.whole" "$2"
+}
+
+tight='"whole": 128, "step": 8'
+passes ', "whole": 512, "step": 8' 8 64 100000
+passes ', "whole": 65, "step": 1' 5 64 100000
+for more in '' ', "late": 3' ', "budget": 9' ', "rows": 2' ', "places": 5, "blocks": 20' ', "death": 40' ', "death": 40, "trouble": 3' ', "trouble": 3' ', "early": 3' ', "early": 2, "late": 2, "places": 5, "blocks": 20' ', "trouble": 2, "late": 2' ', "trouble": 3, "rows": 3, "places": 5, "blocks": 20'; do
+    passes ", $tight$more" 8 64 100000
+done
+breaks 'a freed block with users' "$work/blocks.py" 's/^            if not self.users\[block\]:$/            if self.users[block] < 2:/' ", $tight" 8 64 100000
+breaks 'a shared block that is written' "$work/blocks.py" 's/self.users\[blocks\[-1\]\] > 1/self.users[blocks[-1]] > 9/' ", $tight" 8 64 100000
+breaks 'a copy that is left out' "$work/blocks.py" 's/copies.append((old, \*new))/pass/' ", $tight" 8 64 100000
+breaks 'a text given back that stays' "$work/serve.py" 's/for sequence in given\] + /for sequence in given[1:]] + /' ", $tight" 8 64 100000
+breaks 'a cut that comes after the rest' "$work/blocks.py" 's/^        for place in kept:$/        for place in list(kept)[:-1]:/' ", $tight" 8 64 100000
+sed 's/^    if (!memory\[0\] || out.size() == 2) return;$/    return;/' "$here/../process/process.cpp" > "$work/keeps.cpp"
+! cmp -s "$work/keeps.cpp" "$here/../process/process.cpp"
+"${CXX:-c++}" -std=c++20 -O2 -I "$here/../../framework/vendor" -shared -fPIC -o "$work/keeps.so" "$work/keeps.cpp"
+broken='a halved call without giving back first' library=keeps
+fails ", $tight, \"early\": 3" 8 64 100000
+unset library
+for more in '' ', "places": 5, "blocks": 20'; do
+    printf '{"command": ["%s", "%s", "%s"], "whole": 512, "step": 8, "late": 3%s}' "${PYTHON:-python3}" "$work/serve.py" "$work/pool.py" "$more" > "$work/config"
+    "$work/check" --flight "$work/process.so" "$work/config" 8 64 100000 2> "$work/errors" || { tail -n 30 "$work/errors"; exit 1; }
+done
