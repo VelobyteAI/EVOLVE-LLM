@@ -81,7 +81,8 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
         place += header + count;
         if (size) format = given(own, size, 0), begins = given(own, size, 1), settings += size;
         uint32_t start = 0;
-        for (uint32_t i = 0; i < begins.size; ++i) start = start * 10 + begins.bytes[i] - '0';
+        for (uint32_t i = 0; i < begins.size; ++i)
+            if (begins.bytes[i] >= '0' && begins.bytes[i] <= '9') start = start * 10 + begins.bytes[i] - '0';
         if (keep > source->size || keep + count > limit[1] || want > count) verdict = CALLABLE_FAILED;
         if (format.size && !verdict) {
             struct schema *schema = find(format);
