@@ -9,4 +9,6 @@ Some engines add up what all texts take, in numbers that end somewhere. `countab
 
 **Why that's allowed:** whatever fits into the smaller memory fits into the real one. `counts_for_real` says it for whole engines: one that keeps the rules of shared memory in `countable ground memory` keeps them in `memory`. So a problem needn't assume anything about the size.
 
+**With [`running_ahead`](../running_ahead):** `sharing_counts_for_real` says it for `sharing_by`. Give the thinker `countable ground memory`, and the engine keeps its promise for `memory`.
+
 **What it doesn't say:** nothing about how fast such an engine is.
