@@ -1,4 +1,5 @@
 import atexit
+import sys
 from contextlib import suppress
 from itertools import accumulate, cycle
 from operator import eq
@@ -240,4 +241,6 @@ def open(config, limits, budget):
         if None in answers:
             raise ValueError("the model has no finite answer")
     shared and hold([(sequence, sequence, 0, 0) for sequence in range(2)])
+    if not shared:
+        print(f"the cache holds {(cache.num_blocks - 1) // each} texts of {length} tokens, and capacity is {count}", file=sys.stderr, flush=True)
     return forward, 2 if compiled.cudagraph_mode else 1, [(config["store"], places, 0)] if places else [], carry, *([((cache.num_blocks - 1) * size, size, most, hold)] if shared else [])
