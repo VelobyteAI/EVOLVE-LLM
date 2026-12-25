@@ -312,10 +312,10 @@ def open(config, limits, budget):
                 shaped.append((sequence, begun, start, history[start:] + tokens, want))
         return verdicts, shaped
 
-    def masked(shaped, verdicts):
+    def masked(shaped, verdicts, others):
         known = [(s, begun, start, tokens[:-1] + [lasts[s]] if tokens[-1] == -1 else tokens, want) for s, begun, start, tokens, want in shaped
                  if tokens[-1] != -1 or lasts.get(s) is not None]
-        bits, firsts, late = schemas.mask(known) if known else (None, {}, {})
+        bits, firsts, late = schemas.mask(known, others) if known else (None, {}, {})
         verdicts.update({str(s): False for s, *_ in shaped if s not in firsts}, **{str(s): verdict for s, verdict in late.items()})
         return bits, {str(sequence): first for sequence, first in firsts.items()}
 
@@ -328,7 +328,7 @@ def open(config, limits, budget):
         renewed.clear()
         decide()
         verdicts, shaped = shapes(rows)
-        open_end = any(tokens[-1] == -1 for *_, tokens, _ in shaped)
+        open_end, others = any(tokens[-1] == -1 for *_, tokens, _ in shaped), len(shaped) + len(verdicts) < len(rows)
         copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
         held = bool(leaving) and (any(target in leaving for _, target in pairs) or any(
             offset < leaving.get(block, 0) for name, past, new, *_ in rows for block, offset in card.spots(name, len(past), len(past) + len(new))))
@@ -367,9 +367,9 @@ def open(config, limits, budget):
         finished |= named - set(map(str, needs))
         named.update(map(str, needs))
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped, verdicts), ahead if learned else None))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped, verdicts, others), ahead if learned else None))
         held and leaving.clear()
-        open_end and delayed.append((shaped, verdicts))
+        open_end and delayed.append((shaped, verdicts, others))
         resident.update(needs)
         named.intersection_update(map(str, needs))
         names, ends = list(output.num_scheduled_tokens), [len(history) + len(tokens) for _, history, tokens, *_ in rows]

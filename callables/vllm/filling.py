@@ -29,10 +29,10 @@ class Job:
     def __init__(self, reply, schema, make, texts, bits):
         self.reply, self.schema, self.make, self.texts, self.bits = reply, schema, make, texts, bits
         self.begun = self.done = self.tried = False
-        self.slowest = self.error = None
+        self.slowest = self.took = self.error = None
 
     def run(self):
-        reply = self.reply
+        reply, start = self.reply, time.thread_time()
         try:
             if reply.matcher is None:
                 reply.matcher = self.make()
@@ -47,22 +47,27 @@ class Job:
                     self.slowest = max(self.slowest or 0, time.thread_time() - between, (between - begun) / max(1, len(reply.tokens) - known))
         except Exception as error:
             self.error = type(error).__name__
+        self.took = time.thread_time() - start
 
 
 class Fillings:
     def __init__(self, blank, seconds):
         self.blank, self.seconds = blank, seconds
-        self.replies, self.slow, self.awaited = {}, {}, set()
+        self.replies, self.known, self.awaited = {}, {}, set()
         self.passed, self.trials, self.running, self.trying = {}, {}, {}, False
         self.lock = Lock()
         self.work, self.finished = Condition(self.lock), Condition(self.lock)
         for _ in range(HELPERS):
             Thread(target=self.help, daemon=True).start()
 
-    def masks(self, rows):
+    def masks(self, rows, others=False):
         with self.lock:
+            held, free = {job.schema for job in self.running}, len(self.running) < HELPERS
             jobs = [self.ask(*row) for row in rows]
-            self.awaited = {job for job in jobs if not job.done and not self.slow.get(job.schema)}
+            left = {job for job in jobs if not job.done}
+            self.awaited = {job for job in left if free and job.schema not in held and self.quick(job.schema)}
+            if not others and left == set(jobs) and not self.awaited:
+                self.awaited = left
             end = time.monotonic() + CALL + ROW * len(rows)
             self.work.notify()
             while self.awaited and (rest := end - time.monotonic()) > 0:
@@ -89,7 +94,7 @@ class Fillings:
         reply.first, reply.waited, reply.late, reply.asked = first, waited, None, now
         if reply.job is None or reply.job.texts != texts:
             reply.job = Job(reply, schema, make, texts, self.blank(len(texts)))
-            (self.passed if self.slow.get(schema) is False else self.trials.setdefault(schema, {}))[reply.job] = None
+            (self.passed if self.quick(schema) else self.trials.setdefault(schema, {}))[reply.job] = None
         return reply.job
 
     def told(self, sequence, job):
@@ -119,7 +124,7 @@ class Fillings:
         while (job := self.pick()) and job not in self.awaited and time.monotonic() - job.reply.asked > GONE:
             job.reply.job = None
         if job:
-            job.begun, job.tried = True, self.slow.get(job.schema) is not False
+            job.begun, job.tried = True, not self.quick(job.schema)
             self.trying = self.trying or job.tried
             self.running[job] = time.monotonic()
         return job
@@ -130,7 +135,7 @@ class Fillings:
         if job:
             del self.passed[job]
         elif self.trials and not self.trying:
-            schema = next((schema for schema in self.trials if schema not in self.slow), next(iter(self.trials)))
+            schema = next((schema for schema in self.trials if schema not in self.known), next(iter(self.trials)))
             jobs = self.trials.pop(schema)
             job = next(iter(jobs))
             del jobs[job]
@@ -153,21 +158,21 @@ class Fillings:
         if job.tried:
             self.trying = False
         if job.slowest is not None:
-            self.mark(job.schema, job.slowest > SLOW)
+            self.mark(job.schema, job.slowest > SLOW, job.took)
         if job in self.awaited:
             self.awaited.discard(job)
             self.awaited or self.finished.notify()
 
-    def mark(self, schema, slow):
-        if self.slow.get(schema) in (slow, True):
-            return
-        self.slow[schema] = slow
-        if slow:
-            jobs = {job: None for job in self.passed if job.schema == schema}
-            self.passed = {job: None for job in self.passed if job not in jobs}
-            if jobs:
-                self.trials[schema] = jobs
-        else:
+    def quick(self, schema):
+        slow, last = self.known.get(schema, (True, 0))
+        return not slow and last <= CALL
+
+    def mark(self, schema, slow, last):
+        self.known[schema] = slow or self.known.get(schema, (False, 0))[0], last
+        if self.quick(schema):
             self.passed.update(self.trials.pop(schema, {}))
-        while len(self.slow) > MARKS:
-            del self.slow[next(iter(self.slow))]
+        elif jobs := {job: None for job in self.passed if job.schema == schema}:
+            self.passed = {job: None for job in self.passed if job not in jobs}
+            self.trials.setdefault(schema, {}).update(jobs)
+        if len(self.known) > MARKS:
+            del self.known[next(iter(self.known))]

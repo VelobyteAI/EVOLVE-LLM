@@ -10,7 +10,7 @@ import filling
 from filling import FAILED, LATE, Fillings
 
 QUICK, LONG = 0.5, 20
-held, running, guard = {}, {}, threading.Lock()
+held, running, busy, guard = {}, {}, {}, threading.Lock()
 together = []
 
 
@@ -37,10 +37,9 @@ class Matcher:
         written = tuple(self.tokens)
         if gate := held.get((self.schema, written)) or held.get(self.schema):
             gate.wait(LONG)
-        if self.schema.startswith("dear"):
-            begun = time.thread_time()
-            while time.thread_time() - begun < 1.5 * filling.SLOW:
-                pass
+        begun, work = time.thread_time(), 1.5 * filling.SLOW if self.schema.startswith("dear") else busy.get(self.schema, 0)
+        while time.thread_time() - begun < work:
+            pass
         if self.schema.startswith("broken"):
             raise ValueError("a word of the client")
         with guard:
@@ -52,6 +51,7 @@ class Matcher:
 def pool(seconds=60):
     global running
     held.clear()
+    busy.clear()
     running = {}
     together.clear()
     return Fillings(lambda count: [None] * count, seconds)
@@ -64,9 +64,9 @@ def row(sequence, schema, *texts, whose=None):
 rows = {}
 
 
-def ask(made, *asked):
+def ask(made, *asked, others=False):
     whole = [(sequence, schema, rows.setdefault((id(made), sequence, schema) if not isinstance(whose, str) else whose, object()), make, texts) for sequence, schema, whose, make, texts in asked]
-    return made.masks(whole)
+    return made.masks(whole, others)
 
 
 def until(made, *asked):
@@ -140,7 +140,7 @@ assert right(row(1, "a", [1]), until(made, row(1, "a", [1]))[0]), "a sequence us
 gate.set()
 
 made = pool()
-passes(made, "a", "b")
+passes(made, "a", "b", "c")
 usual, filling.MORE, filling.CALL = (filling.MORE, filling.CALL), LONG, LONG
 held["x"] = threading.Event()
 threading.Timer(1, held["x"].set).start()
@@ -151,9 +151,9 @@ ask(made, row(1, "x", [1]), row(2, "a", [1]))
 Matcher.fill_next_token_bitmask = quick
 assert [schema for schema, _ in got] == ["a", "x"], "a new schema goes before one that is known"
 filling.MORE, filling.CALL = usual[0], 1
-gate = held["b"] = threading.Event()
-slow, other = ask(made, row(1, "b", [2]), row(2, "a", [2]))
-assert slow is LATE and right(row(2, "a", [2]), other), "a known schema that turns slow holds up another in its call"
+gate = held["b"] = held["c"] = threading.Event()
+slow, third, other = ask(made, row(1, "b", [2]), row(4, "c", [2]), row(2, "a", [2]))
+assert slow is third is LATE and right(row(2, "a", [2]), other), "a known schema that turns slow holds up another in its call"
 many = ask(made, *(row(10 + n, "b", [n]) for n in range(9)), row(3, "a", [3]))
 assert set(map(id, many[:9])) == {id(LATE)} and right(row(3, "a", [3]), many[9]), "many rows of one schema that turns slow take all helpers"
 filling.CALL = usual[1]
@@ -193,7 +193,7 @@ together.clear()
 asked = [row(10 + n, "dear", [n]) for n in range(6)]
 gate, usual, filling.CALL = held.setdefault("dear", threading.Event()), filling.CALL, LONG
 begun = time.monotonic()
-assert set(ask(made, *asked)) == {LATE} and time.monotonic() - begun < QUICK, "a call waits for a schema that is known to be slow"
+assert set(ask(made, *asked, others=True)) == {LATE} and time.monotonic() - begun < QUICK, "a call waits for a schema that is known to be slow"
 filling.CALL = usual
 gate.set()
 assert right(row(20, "young", [1]), until(made, row(20, "young", [1]))[0])
@@ -203,6 +203,48 @@ names = [f"dear{n}" for n in range(6)]
 assert all(right(row(0, name, [1]), until(made, row(0, name, [1]))[0]) for name in names)
 ask(made, *(row(40 + n, name, [2]) for n, name in enumerate(names)))
 assert right(row(30, "turns", [1]), until(made, row(30, "turns", [1]))[0]) and len(made.trials) >= 4, "a new schema waits behind several slow ones"
+
+made, waits = pool(), []
+passes(made, "a", "b")
+wait = made.finished.wait
+made.finished.wait = lambda *limit: (waits.append({job.schema for job in made.awaited}), wait(*limit))[1]
+gate = held["b"] = threading.Event()
+for n in range(200):
+    if n == 1:
+        soon(lambda: running.get("b"))
+        waits.clear()
+    slow, _ = ask(made, row(1, "b", [5]), row(2, "a", [n]))
+    assert slow is LATE
+assert waits and set().union(*waits) == {"a"}, f"a call waits again for a filling that takes long: {waits}"
+gate.set()
+assert right(row(1, "b", [5]), until(made, row(1, "b", [5]))[0])
+waits.clear()
+assert set(ask(made, row(3, "young", [1]), others=True)) <= {LATE} and not waits, "a call waits for a schema that nobody knows"
+held["old"] = threading.Event()
+assert ask(made, row(4, "old", [1])) == [LATE] and {"old"} in waits, "a call in which nothing can go on comes back at once"
+held["old"].set()
+
+most = 4 * filling.CALL
+for n in range(5):
+    busy[f"m{n}"] = most
+    assert right(row(n, f"m{n}", [1]), until(made, row(n, f"m{n}", [1]))[0])
+together.clear()
+waits.clear()
+until(made, *(row(n, f"m{n}", [1, 2]) for n in range(5)), row(9, "a", [1, 2]))
+assert max(together) <= 2 and set().union(*waits) <= {"a"} | {f"m{n}" for n in range(5)}, "schemas that were not quick take more than one helper"
+del busy["m0"]
+assert right(row(0, "m0", [1, 2, 3]), until(made, row(0, "m0", [1, 2, 3]))[0])
+until(made, row(0, "m0", [1, 2, 3, 4]))
+waits.clear()
+ask(made, *(row(20 + n, "m0", [n]) for n in range(200)), others=True)
+assert {"m0"} in waits, "a schema that is quick again is not waited for"
+busy["once"] = 1.5 * filling.SLOW
+until(made, row(0, "once", [1]))
+del busy["once"]
+until(made, row(0, "once", [1, 2]))
+waits.clear()
+ask(made, *(row(20 + n, "once", [n]) for n in range(200)), others=True)
+assert not waits, "a schema that was very slow once is trusted again"
 
 made, said = pool(seconds=0.3), io.StringIO()
 gate = held["b"] = threading.Event()

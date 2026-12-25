@@ -129,7 +129,7 @@ class Schemas:
             since = self.bound(request.thinking, text) if last >= skip else None
             yield None if since is None else text[since:], request.thinking is None and last == skip
 
-    def mask(self, rows):
+    def mask(self, rows, others=False):
         firsts, verdicts, asked, opening, count = {}, {}, [], [], 0
         for sequence, (grammar, request), start, tokens, want in rows:
             texts, opens = map(list, zip(*self.texts(request, start, tokens, want)))
@@ -140,7 +140,7 @@ class Schemas:
                 asked.append((sequence, request.schema, request, partial(xgrammar.GrammarMatcher, grammar, override_stop_tokens=self.ends), texts))
         bits = self.blank(max(1, count))
         words = bits.numpy().view(np.uint32)
-        for (sequence, *_, texts), made in zip(asked, self.fillings.masks(asked)):
+        for (sequence, *_, texts), made in zip(asked, self.fillings.masks(asked, others or len(asked) < len(rows))):
             if made is LATE or made is FAILED:
                 verdicts[sequence] = False if made is LATE else None
             else:

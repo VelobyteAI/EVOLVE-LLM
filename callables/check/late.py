@@ -18,7 +18,7 @@ class Schemas:
     def begin(self, sequence, given, history, tokens):
         return None if "response_format" not in given else ("grammar", Made(begins=json.loads(given["reply_begins"])["from"]))
 
-    def mask(self, rows):
+    def mask(self, rows, others):
         asked.append({sequence: tokens for sequence, _, _, tokens, _ in rows})
         return "bits", {sequence: at for at, (sequence, *_) in enumerate(rows)}, {sequence: late[sequence] for sequence, *_ in rows if sequence in late}
 
