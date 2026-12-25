@@ -7,7 +7,7 @@ from .forms import short_name, write
 NEEDS_A_WORKER, NEEDS_NONE = {"build": True}, {"build": False}
 
 
-def document(log, parameters, ties, template, meaning={}):
+def document(log, parameters, ties, template, meaning):
     entries = [f"    {json.dumps(name)}: {json.dumps(body)}" for name, body in parameters]
     ties, steps = ([f"    {json.dumps(line)}" for line in lines] for lines in (ties, template))
     return (f'{{"log": {json.dumps(log)},\n "parameters": {{\n' + ",\n".join(entries) + '},\n "ties": [\n'
