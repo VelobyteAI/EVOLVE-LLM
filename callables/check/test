@@ -395,6 +395,52 @@ done
 "${PYTHON:-python3}" "$here/early.py"
 "${PYTHON:-python3}" "$here/later.py"
 "${PYTHON:-python3}" "$here/unsplit.py"
+cp "$here/../vllm/model.py" "$work/right.py"
+rule=' and (not shared or len(told) <= len(own))'
+grep -qF "$rule" "$work/right.py"
+sed "s/$rule//" "$work/right.py" > "$work/guarded.py"
+sed 's/if tokens == \[-1\]:$/if False:/' "$work/guarded.py" > "$work/wrong.py"
+! cmp -s "$work/guarded.py" "$work/wrong.py"
+ahead() {
+    printf '{"command": ["%s", "%s", "%s"], "file": "%s", "blocks": 200, "store": 1%s}' "${PYTHON:-python3}" "$here/../process/serve.py" "$here/engine.py" "$work/$1.py" "$2" > "$work/config"
+    "$work/check" --flight "$work/process.so" "$work/config" "$3" 64 100000 > "$work/report" 2> "$work/errors"
+}
+for more in '' ', "share": true' ', "share": true, "rows": 3' ', "share": true, "places": 3, "store_bytes": 40'; do
+    for sequences in 3 4 8; do
+        if ! ahead right "$more" $sequences || grep -q Traceback "$work/errors"; then
+            echo "FAIL the vLLM callable with $sequences sequences and '$more' goes ahead wrongly"
+            cat "$work/report" "$work/errors"
+            exit 1
+        fi
+    done
+done
+if ! ahead guarded ', "share": true' 4 || ! grep -q 'the text before a token still to come' "$work/errors"; then
+    echo 'FAIL a token still to come after an unknown text should fail its call'
+    cat "$work/report" "$work/errors"
+    exit 1
+fi
+if ahead wrong ', "share": true' 4 || ! grep -q '^FAIL flight .* answers differ' "$work/report"; then
+    echo 'FAIL a freed block that stays in the list should give wrong answers'
+    cat "$work/report" "$work/errors"
+    exit 1
+fi
+echo 'ok   the vLLM callable goes ahead rightly on a made-up vLLM, also with shared memory, and a freed block that stays in its list is found'
+sed 's/^        finished |= named - .*$//' "$work/right.py" > "$work/forgetful.py"
+! cmp -s "$work/right.py" "$work/forgetful.py"
+troubled() {
+    printf '{"command": ["%s", "%s", "%s"], "file": "%s", "blocks": 33, "store": 1, "share": true, "rows": 3, "trouble": 7}' "${PYTHON:-python3}" "$here/../process/serve.py" "$here/engine.py" "$work/$1.py" > "$work/config"
+    "$work/check" "$work/process.so" "$work/config" 8 64 100000 > "$work/report" 2> "$work/errors" && grep -q 'trouble before vLLM' "$work/errors" && grep -q 'trouble halfway through vLLM' "$work/errors" && ! grep -q 'more names than\|replaced' "$work/errors"
+}
+if ! troubled right; then
+    echo 'FAIL a launch that fails should leave no names behind in vLLM'
+    cat "$work/report" "$work/errors"
+    exit 1
+fi
+if troubled forgetful || ! grep -q 'more names than vLLM has room for' "$work/errors"; then
+    echo 'FAIL names left behind in vLLM should be found'
+    exit 1
+fi
+echo 'ok   a launch that fails leaves no names behind in vLLM, and names left behind are found'
 mkdir "$work/split"
 cp "$here/../process/serve.py" "$work/split/"
 sed 's/ if length > keep and / if /' "$here/../process/blocks.py" > "$work/split/blocks.py"

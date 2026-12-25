@@ -9,9 +9,10 @@ use beside::{beside, ending};
 use component::{Act, Component, Either, Event};
 use contract::Ground;
 use guard_ground::ground_with;
-use loads::{Load, Wish, common_beginning, failing, failing_long, long_beside_short, mixed_lengths, one_alone, same_long_prompt, same_question, second_turn, two_for_one};
+use loads::{Load, OLDER, Wish, common_beginning, crowd, failing, failing_long, long_beside_short, mixed_lengths, one_alone, passed_over, same_long_prompt, same_question, second_turn, two_for_one};
 use packing::{Channel, pack, unpack};
-use port::{Desk, Due, Memory, answered, asked, empty_desk, follow, number};
+use port::{Desk, Due, Memory, answered, asked, begun_at, empty_desk, follow};
+pub use port::number;
 use serving::Handle;
 use untold::Untold;
 
@@ -224,11 +225,21 @@ where
     l >= 1,
     logic l
 {
+    let (told, _clients, _desk) = played_out(back, load, seats, whole, step);
+    told
+}
+
+#[total]
+fn played_out<level l, C: Component<l, Port>>(back: &mut C, load: Load, seats: usize, whole: usize, step: usize) -> (Tally, Vec<Client>, Desk)
+where
+    l >= 1,
+    logic l
+{
     let Load { rule, faults, wishes, rounds, most_calls, least_read } = load;
     let mut clients = clients_of(wishes);
     let mut desk = empty_desk(seats, Memory { whole, step }, rule, faults);
     for now in 0..rounds {
-        if all_over(&clients) { return tally(&clients, &desk, now, most_calls, least_read, seats); }
+        if all_over(&clients) { return (tally(&clients, &desk, now, most_calls, least_read, seats), clients, desk); }
         if let Some(due) = answered(&mut desk, now) {
             let Due { at: _, message, failed } = due;
             let acts = back.step(Event::Heard(Either::Left(0), message));
@@ -253,7 +264,7 @@ where
             }
         }
     }
-    tally(&clients, &desk, rounds, most_calls, least_read, seats)
+    (tally(&clients, &desk, rounds, most_calls, least_read, seats), clients, desk)
 }
 
 #[total]
@@ -367,6 +378,17 @@ fn say_wait(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
 }
 
 #[total]
+fn say_read_again(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
+    out.push(10);
+    out.extend_from_slice(b"Number. ");
+    out.extend_from_slice(name);
+    out.extend_from_slice(&number(told.again as u64));
+    out.extend_from_slice(b" tokens were read again, beside ");
+    out.extend_from_slice(&number(told.prompts as u64));
+    out.extend_from_slice(b" tokens of prompts.");
+}
+
+#[total]
 fn say_short(out: &mut Vec<u8>, told: &Tally) {
     out.extend_from_slice(b"Number. Short replies beside long ones: the short ones waited ");
     out.extend_from_slice(&number(told.short_waited as u64));
@@ -413,6 +435,7 @@ where
     say(&mut text, b"Long prompts beside short ones: ", &long, false);
     say_again(&mut text, b"Long prompts beside short ones: ", &long);
     say_wait(&mut text, b"Long prompts beside short ones: ", &long);
+    say_read_again(&mut text, b"Long prompts beside short ones: ", &long);
     say(&mut text, b"Questions with a common beginning: ", &common, false);
     say_read(&mut text, b"Questions with a common beginning: ", &common);
     say_wait(&mut text, b"Questions with a common beginning: ", &common);
@@ -455,6 +478,66 @@ where
     let mut text = Vec::new();
     say(&mut text, name, &told, false);
     say_wait(&mut text, name, &told);
+    text
+}
+
+#[total]
+pub fn played_crowd<level l, C: Component<l, Port>>(back: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let told = play(back, crowd(drawn(input)), SEATS, memory, step);
+    let name = b"A crowd with room for two: " as &[u8];
+    let mut text = Vec::new();
+    say(&mut text, name, &told, false);
+    text.push(10);
+    text.extend_from_slice(b"Number. ");
+    text.extend_from_slice(name);
+    text.extend_from_slice(b"no reply sat out more than ");
+    text.extend_from_slice(&number(told.longest as u64));
+    text.extend_from_slice(b" calls in a row.");
+    text
+}
+
+#[total]
+fn first_room(clients: &[Client], never: usize) -> usize {
+    let mut room = never;
+    for i in 0..OLDER {
+        if i < clients.len() && clients[i].over && clients[i].ended < room { room = clients[i].ended; }
+    }
+    room
+}
+
+#[total]
+fn passed(desk: &Desk, clients: usize, room: usize, its: usize, never: usize) -> usize {
+    let mut out = 0usize;
+    for i in OLDER + 1..clients {
+        let one = begun_at(desk, i, never);
+        if one > room && one < its { out = out.saturating_add(1); }
+    }
+    out
+}
+
+#[total]
+pub fn played_passed_over<level l, C: Component<l, Port>>(back: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let (told, clients, desk) = played_out(back, passed_over(drawn(input)), SEATS, memory, step);
+    let room = first_room(&clients, told.rounds);
+    let its = begun_at(&desk, OLDER, told.rounds);
+    let mut text = Vec::new();
+    text.extend_from_slice(b"Number. A long question that waits for memory: ");
+    text.extend_from_slice(&number(passed(&desk, clients.len(), room, its, told.rounds) as u64));
+    text.extend_from_slice(b" younger ones came in before it, after one of the long replies was done. It came in ");
+    text.extend_from_slice(&number(its.saturating_sub(room) as u64));
+    text.extend_from_slice(b" rounds after that. No reply sat out more than ");
+    text.extend_from_slice(&number(told.longest as u64));
+    text.extend_from_slice(b" calls in a row.");
+    if !told.finished { text.extend_from_slice(b" The game was over before all replies were."); }
+    text.push(10);
     text
 }
 
