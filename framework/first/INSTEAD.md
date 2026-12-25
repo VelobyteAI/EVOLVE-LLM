@@ -184,8 +184,10 @@ framework/first/guard/all
 | A reply stood still for a long time | ends with an error |
 | A message needed more room than the memory has that the sequences share, or gave a text back against the rule | warns. If a reply is lost or stands still as well, that ends it with an error |
 | The fault of a back in `flagged` isn't seen, so the game's silence means nothing | ends with an error |
-| Replies weren't finished within the game | warns |
-| A log can't be played, and no `LOG.unplayable` beside it says why, as for [`drawing-log`](drawing-log.unplayable) | warns |
+| Replies weren't finished within the game. That is counted in rounds of the game, so a slow machine can't cause it | ends with an error |
+| The play took more than a minute by the clock | warns |
+| A log can't be played any more, and could on `origin/main` (`BEFORE=...` names another commit). A new `LOG.unplayable` beside it doesn't change that, and neither does a `back` in place of the `log` | ends with an error |
+| A log can't be played and never could, and no `LOG.unplayable` beside it says why, as for [`drawing-log`](drawing-log.unplayable) | warns |
 | A log with such a file can be played after all | warns |
 
 With two files, the names of the changed files and of the changed packages, it plays only the logs whose engines rest on something that changed. `try` runs it that way.
