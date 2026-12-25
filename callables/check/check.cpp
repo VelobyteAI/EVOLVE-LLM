@@ -76,6 +76,7 @@ struct Supply {
     decltype(&callable_submit) submit = nullptr;
     decltype(&callable_collect) collect = nullptr;
     uint32_t offers[2] = {unwritten, unwritten}, told[2] = {0, 1};
+    bool waits = false;
     Check form{"form", 0, 0, {}};
     Check answered{"answered", 0, 0, {}};
 
@@ -122,7 +123,10 @@ struct Supply {
             auto failed = static_cast<size_t>(std::count(words.begin(), words.end(), CALLABLE_FAILED));
             form.expect(!failed || failed == words.size(), "an entry failed in only some of its words");
             form.expect(std::all_of(words.begin(), words.end(),
-                [&](auto w) { return w < vocabulary || w == CALLABLE_FAILED; }), "an answer is outside the vocabulary");
+                [&](auto w) { return w < vocabulary || w >= CALLABLE_AGAIN; }), "an answer is outside the vocabulary");
+            auto early = static_cast<size_t>(std::count(words.begin(), words.end(), CALLABLE_AGAIN));
+            form.expect(!early || early == words.size(), "an entry is not ready in only some of its words");
+            form.expect(!early || (waits && !e.settings.empty()), "an entry without a schema is not ready");
             if (lawful) answered.expect(!failed, status ? "a lawful step failed" : "a lawful entry failed");
             answers.push_back(std::move(words));
         }
@@ -537,6 +541,27 @@ struct Trial : Dice {
         stores();
     }
 
+    void waits(const Words &given) {
+        auto &check = begin("waits");
+        size_t early = 0;
+        for (uint32_t s = 0; s < texts.size(); ++s) {
+            auto &text = texts[s], &plain = texts[(s + 1) % texts.size()];
+            auto entry = part(text, s, 0, size(text)), beside = part(plain, (s + 1) % supply.sequences, 0, size(plain));
+            entry.settings = given;
+            entry.want = 1 + s % size(text);
+            Words got{CALLABLE_AGAIN};
+            for (int turn = 0; turn < 1000 && got[0] == CALLABLE_AGAIN; ++turn) {
+                auto both = supply.call({beside, entry});
+                same(check, plain, 0, both[0], "beside an entry that is not ready");
+                got = both[1];
+                early += got[0] == CALLABLE_AGAIN;
+            }
+            check.expect(got[0] != CALLABLE_AGAIN, "an entry is never ready");
+            check.expect(got == supply.call({entry})[0], "an entry that was not ready answers otherwise later");
+        }
+        check.expect(early, "every entry was ready at once");
+    }
+
     void settings(const Words &given) {
         auto &check = begin("settings");
         size_t other = 0;
@@ -762,7 +787,7 @@ struct Flight : Dice {
 };
 
 int usage() {
-    fprintf(stderr, "check [--allow COUNT] [--illegal] [--settings WORDS] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
+    fprintf(stderr, "check [--allow COUNT] [--illegal] [--settings WORDS [--waits]] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
                     "check --flight [--failing] [--settings WORDS] [--against CONFIG] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
                     "check --leave LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n");
     return 2;
@@ -772,11 +797,12 @@ int usage() {
 int main(int count, char **words) {
     size_t allowed = 0;
     Words settings;
-    bool illegal = false, flight = false, failing = false, leave = false;
+    bool illegal = false, waits = false, flight = false, failing = false, leave = false;
     const char *against = nullptr;
     int at = 1;
     for (; at < count && !strncmp(words[at], "--", 2); ++at) {
         if (!strcmp(words[at], "--illegal")) illegal = true;
+        else if (!strcmp(words[at], "--waits")) waits = true;
         else if (!strcmp(words[at], "--flight")) flight = true;
         else if (!strcmp(words[at], "--failing")) failing = true;
         else if (!strcmp(words[at], "--leave")) leave = true;
@@ -802,6 +828,7 @@ int main(int count, char **words) {
         return 2;
     }
     Supply supply{limits[0], limits[1], limits[2]};
+    supply.waits = waits;
     if (flight) return Flight{{}, words[at], config, reference, settings, supply, {}}.agrees(failing) ? 0 : 1;
     if (leave) return Flight{{}, words[at], config, reference, settings, supply, {}}.leaves() ? 0 : 1;
     if (auto why = supply.load(words[at])) {
@@ -821,6 +848,7 @@ int main(int count, char **words) {
         trial.shares();
         if (supply.roomy()) trial.apart();
         else printf("the memory is too small for the checks at full length\n");
+        if (supply.waits) trial.waits(settings);
         if (supply.roomy() && !settings.empty()) trial.settings(settings);
         if (supply.roomy() && illegal) trial.illegal();
         close.expect(!supply.close(), "it reported a failure");
