@@ -194,7 +194,15 @@ If they don't fit, `serve` ends with exit 3 before the worker starts. Nothing of
 
 Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
-**With the first entry alone, it has served a real model,** Qwen3-0.6B in float32, always with the most likely token. Replies with several stop texts, whole, streamed and several at once, were the plain reply cut at the right place. `include_reasoning: true` and `enable_thinking: false` gave the plain reply. With the second and the third entry it has only been tried with made-up callables.
+**With the first entry alone, it has served a real model,** Qwen3-0.6B in float32, always with the most likely token. Replies with several stop texts, whole, streamed and several at once, were the plain reply cut at the right place. `include_reasoning: true` and `enable_thinking: false` gave the plain reply. With the third entry it has only been tried with made-up callables.
+
+**Replies in JSON have been tried with the same model,** in float32 and with the most likely token too, by a worker with the first two entries and the [vLLM callable](../../callables/vllm) with `"schemas": true`:
+
+* The schemas had objects, nested objects, arrays, fixed choices, patterns and shared definitions, and `json_object` was asked for as well. Every reply that came to its end kept to its schema. One that runs out of tokens is cut off in the middle, and `finish_reason` says `length`.
+* A reply was the same whole and streamed, alone and beside others, and whether or not the callable launched a call before the last one was answered. Plain replies beside them didn't change.
+* Schemas that can't be applied were refused as the table says. One that only the compiler refuses gets an error 500.
+
+Not tried with JSON: a model that thinks first, other settings than the most likely token, and other models.
 
 ## When the worker stops
 
