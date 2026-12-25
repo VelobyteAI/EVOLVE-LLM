@@ -9,7 +9,7 @@ use beside::{beside, ending};
 use component::{Act, Component, Either, Event};
 use contract::Ground;
 use guard_ground::ground_with;
-use loads::{Load, Wish, common_beginning, failing, failing_long, long_beside_short, one_alone, same_long_prompt, same_question, second_turn, two_for_one};
+use loads::{Load, Wish, common_beginning, failing, failing_long, long_beside_short, mixed_lengths, one_alone, same_long_prompt, same_question, second_turn, two_for_one};
 use packing::{Channel, pack, unpack};
 use port::{Desk, Due, Memory, answered, asked, empty_desk, follow, number};
 use serving::Handle;
@@ -23,6 +23,7 @@ const AGAIN_IN_100: usize = 5;
 const READ_FOR_100: usize = 125;
 const WAITS_FOR_ONE: usize = 2;
 const READ_IN_A_ROUND: usize = 256;
+const SHORT: usize = 40;
 
 #[derive(Drop)]
 struct Client {
@@ -57,6 +58,7 @@ struct Tally {
     read: usize,
     least_read: usize,
     waited: usize,
+    short_waited: usize,
     work: usize,
     seats: usize,
 }
@@ -196,6 +198,8 @@ fn tally(clients: &[Client], desk: &Desk, rounds: usize, most_calls: usize, leas
     let mut got = 0usize;
     let mut waited = 0usize;
     let mut work = 0usize;
+    let mut short = 0usize;
+    let mut short_waited = 0usize;
     for i in 0..clients.len() {
         if clients[i].over && !clients[i].hit && clients[i].got < clients[i].wish.ends { failed = failed.saturating_add(1); }
         if clients[i].hit { hit = hit.saturating_add(1); }
@@ -205,9 +209,13 @@ fn tally(clients: &[Client], desk: &Desk, rounds: usize, most_calls: usize, leas
         work = work.saturating_add(clients[i].wish.ends);
         let wait = wait_of(&clients[i], rounds);
         if wait > waited { waited = wait; }
+        if clients[i].wish.budget <= SHORT {
+            short = short.saturating_add(1);
+            short_waited = short_waited.saturating_add(wait);
+        }
         if clients[i].longest > longest { longest = clients[i].longest; }
     }
-    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right, read: desk.read.saturating_sub(got), least_read, waited, work: work.saturating_add(prompts / READ_IN_A_ROUND), seats }
+    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right, read: desk.read.saturating_sub(got), least_read, waited, short_waited: if short > 0 { short_waited / short } else { 0 }, work: work.saturating_add(prompts / READ_IN_A_ROUND), seats }
 }
 
 #[total]
@@ -359,13 +367,24 @@ fn say_wait(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
 }
 
 #[total]
-pub fn played_by<level l, C: Component<l, Port> + Drop<l>>(mut same: C, mut alone: C, mut single: C, mut whole: C, mut long: C, mut common: C, input: &Vec<u8>) -> Vec<u8>
+fn say_short(out: &mut Vec<u8>, told: &Tally) {
+    out.extend_from_slice(b"Number. Short replies beside long ones: the short ones waited ");
+    out.extend_from_slice(&number(told.short_waited as u64));
+    out.extend_from_slice(b" rounds on average for their first token.");
+    if !told.finished { out.extend_from_slice(b" The game was over before all replies were."); }
+    out.push(10);
+}
+
+#[total]
+pub fn played_by<level l, C: Component<l, Port> + Drop<l>>(mut same: C, mut alone: C, mut single: C, mut whole: C, mut long: C, mut common: C, mut mixed: C, input: &Vec<u8>) -> Vec<u8>
 where
     l >= 1,
     logic l
 {
     let mut text = played_with(&mut same, &mut alone, &mut single, &mut whole, &mut long, &mut common, 0, 1, input);
-    text.extend_from_slice(b"\nOver. 6 loads were played.\n");
+    text.push(10);
+    text.extend_from_slice(&played_mixed(&mut mixed, 0, 1, input));
+    text.extend_from_slice(b"Over. 7 loads were played.\n");
     text
 }
 
@@ -414,6 +433,18 @@ where
 }
 
 #[total]
+pub fn played_mixed<level l, C: Component<l, Port>>(back: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let told = play(back, mixed_lengths(drawn(input)), SEATS, memory, step);
+    let mut text = Vec::new();
+    say_short(&mut text, &told);
+    text
+}
+
+#[total]
 pub fn played_same_long<level l, C: Component<l, Port>>(back: &mut C, alike: bool, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
 where
     l >= 1,
@@ -437,7 +468,7 @@ where
     requires back_for_sound { (ground : specs.Ground) (made : C) → F-Fn.post back_for ground made → C-Component.meaning made ≡ back_for_meant ground }
     ensures { result-Untold.meaning result ≡ specs.played back_for_meant input }
 {
-    untold::keep(played_by(back_for(ground_with(SEATS)), back_for(ground_with(1)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), &input))
+    untold::keep(played_by(back_for(ground_with(SEATS)), back_for(ground_with(1)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), &input))
 }
 
 #[total]
@@ -477,5 +508,10 @@ where
     aside(&mut out, b"Questions with a common beginning: ", first_for(ground_with(SEATS)), second_for(ground_with(SEATS)), common_beginning(draw), SEATS);
     aside(&mut out, b"A second turn: ", first_for(ground_with(SEATS)), second_for(ground_with(SEATS)), second_turn(draw), SEATS);
     aside(&mut out, b"Two clients for one sequence: ", first_for(ground_with(1)), second_for(ground_with(1)), two_for_one(draw), 1);
+    aside(&mut out, b"Short replies beside long ones: ", first_for(ground_with(SEATS)), second_for(ground_with(SEATS)), mixed_lengths(draw), SEATS);
+    out.extend_from_slice(b"The first alone. ");
+    out.extend_from_slice(&played_mixed(&mut first_for(ground_with(SEATS)), 0, 1, &input));
+    out.extend_from_slice(b"The second alone. ");
+    out.extend_from_slice(&played_mixed(&mut second_for(ground_with(SEATS)), 0, 1, &input));
     untold::keep(out)
 }
