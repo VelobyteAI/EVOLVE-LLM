@@ -157,7 +157,7 @@ Such an entry also says when a request has to be treated as before. An entry mar
 | `tools`, a tool message or an assistant message with tool calls, for a model that writes calls as Qwen3 does | Error 400 | Answered, with the calls in fields of their own |
 | Tools together with a `response_format` other than text | Error 400 | Error 400 that says why |
 | A value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` that isn't served | Error 400 that names the field | Error 400 that says why, too |
-| `response_format` with a schema that can't be applied, where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
+| `response_format` that isn't valid JSON, has no known type, or has a schema with one of [five keywords](#schema-keywords), where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
 | Any other | | The same as by default |
 
 **The first entry is five kinds that `conversing` refuses.** What `conversing` accepts gets the same reply here:
@@ -174,7 +174,9 @@ If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` i
 
 The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
 
-**The second entry is a reply in JSON.** If the callable offers `response_format`, the schema is checked before the callable gets it. One that isn't valid JSON, has no known type or uses a keyword that can't be applied is refused with an error 400 that says so. For the others the callable is told where the reply begins. A request without the field, with `null`, or with `{"type": "text"}` is treated as if this entry weren't there: [`stays_ruled`](../../library/engine/json_kind/specs/Asking.antt) proves it for a request that doesn't ask.
+**The second entry is a reply in JSON.** If the callable offers `response_format`, the schema is checked before the callable gets it. One that isn't valid JSON or has no known type is refused with an error 400 that says so. For the others the callable is told where the reply begins. A request without the field, with `null`, or with `{"type": "text"}` is treated as if this entry weren't there: [`stays_ruled`](../../library/engine/json_kind/specs/Asking.antt) proves it for a request that doesn't ask.
+
+<a id="schema-keywords"></a>**Five keywords are refused, at any depth of the schema:** `multipleOf`, `uniqueItems`, `contains`, `minContains` and `maxContains`. The error 400 names the one it found. **Every other keyword goes to the callable unchecked, and it may have no effect.** vLLM's grammar accepts some that it doesn't apply, such as `not`, `if` with `then`, `dependentRequired`, a misspelt keyword, or a limit beside `$ref`, `enum` or `anyOf`. A reply can then break the schema, and neither the client nor the log is told. So a client that relies on such a rule has to check the reply itself.
 
 **The third entry is tools.** A reply with an open call never ends as finished by itself, whatever ended it. [`tools_kind`](../../library/engine/tools_kind) says what else is promised, and [`whole_calls`](../../library/engine/whole_calls) what a client gets for an open call and where vLLM does otherwise. The entry is `optional`, so a selection may leave it out.
 
