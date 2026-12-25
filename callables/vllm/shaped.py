@@ -38,9 +38,9 @@ def play(ahead, warm, guesses=0):
         lines.step(0, array("I", batch + [serve.FAILED] + [word for n, *_ in rows for word in (len(settings[n]), *settings[n])]))
 
     def read(rows):
-        while not told:
+        while rows and not told:
             lines.look()
-        raised, answers = told.pop(0)
+        raised, answers = told.pop(0) if rows else (False, [])
         assert not raised
         for n, _, _, want in rows:
             yield n, answers[:want]

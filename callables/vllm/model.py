@@ -279,7 +279,8 @@ def open(config, limits, budget):
         names = list(output.num_scheduled_tokens)
 
         def read():
-            decide()
+            if open_end:
+                decide()
             answers = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), None)
             if answers:
                 lasts.update((int(name), answer[-1]) for name, answer in answers.items() if answer)
