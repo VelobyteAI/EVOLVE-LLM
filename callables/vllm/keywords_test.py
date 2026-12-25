@@ -92,7 +92,17 @@ deep = STRING
 for _ in range(5000):
     deep = {"type": "array", "items": deep}
 wide = {"oneOf": [{**OBJECT, "properties": {f"p{n}": INTEGER for n in range(300)}, "required": [f"p{n}" for n in range(300)]} for _ in range(60)]}
-for hard in (deep, wide, {"type": "string", 5: 1}, {"$ref": ["x"]}, {"enum": 5}, {"properties": 5, "type": {"a": 1}}, {"type": [[1]]}):
+many = {"oneOf": [{"enum": [f"{way} {n}" for n in range(300)]} for way in range(60)]}
+ways = {"oneOf": [{**OBJECT, "properties": {"k": {"const": way}}, "required": ["k"]} for way in range(60)]}
+again = {**OBJECT, "properties": {f"p{n}": {"anyOf": [{"$ref": "#/$defs/x"}, STRING]} for n in range(3000)}, "$defs": {"x": {"enum": list(range(20000))}}, "not": {}}
+chain = {"$ref": "#/$defs/0", "$defs": {str(n): {"$ref": f"#/$defs/{n + 1}"} for n in range(9000)}}
+for large in (ways, {"oneOf": [{"enum": list(range(5000))}, {"enum": list(range(5000, 10000))}]}, {"oneOf": [{"enum": [[n, {"a": 1}] for n in range(5000)]}, {"enum": [[n, {"a": 2}] for n in range(5000)]}]}):
+    begun = time.monotonic()
+    assert not loose(large) and time.monotonic() - begun < 1, "two long lists of values are not told apart, or not soon"
+assert loose({"oneOf": [{"enum": [[1, {"a": 1}]]}, {"enum": [[1.0, {"a": 1.0}]]}]}), "the same value written in two ways counts as two"
+begun = time.monotonic()
+assert loose_tag({"type": "structural_tag", "format": {"type": "or", "elements": [{"type": "json_schema", "json_schema": ways}] * 300}}) == ["something in it that could not be judged"] and time.monotonic() - begun < 3, "each schema of a structural tag has steps of its own"
+for hard in (deep, wide, many, again, chain, {"type": "string", 5: 1}, {"$ref": ["x"]}, {"enum": 5}, {"properties": 5, "type": {"a": 1}}, {"type": [[1]]}):
     begun = time.monotonic()
     assert loose(hard) and loose_tag({"type": "structural_tag", "format": {"type": "json_schema", "json_schema": hard}}) and time.monotonic() - begun < 3, "a schema that cannot be judged has to be served, and soon"
 shared = f"{dirname(abspath(__file__))}/../../library/engine/strict_schema/shared"

@@ -19,6 +19,7 @@ from vllm.v1.structured_output.request import get_structured_output_key
 
 MENU = {"response_format": {"form": "anything", "state": "same"}, "reply_begins": {"form": [], "state": "same"}}
 MOST = 256
+NAMED = 10
 UNUSABLE = object()
 
 
@@ -98,7 +99,7 @@ class Schemas:
         elif wanted.json is not None:
             found = loose(json.loads(wanted.json) if isinstance(wanted.json, str) else wanted.json)
         if found:
-            print(f"a schema is served, but its replies are not held to: {', '.join(found)}", file=sys.stderr, flush=True)
+            print(f"a schema is served, but its replies are not held to: {', '.join(found[:NAMED])}{f', and {len(found) - NAMED} more' if len(found) > NAMED else ''}", file=sys.stderr, flush=True)
         return self.backend.compile_grammar(*get_structured_output_key(params.structured_outputs), stop_token_ids=set(self.ends)).ctx
 
     def find(self, value):

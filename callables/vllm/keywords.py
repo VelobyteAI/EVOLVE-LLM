@@ -37,22 +37,51 @@ def fits(value, kinds):
     return kind in kinds or isinstance(value, int) and not isinstance(value, bool) and "integer" in kinds
 
 
+def frozen(value):
+    if isinstance(value, dict):
+        return "object", frozenset((name, frozen(part)) for name, part in value.items())
+    return ("array", *map(frozen, value)) if isinstance(value, list) else value
+
+
 def names(keys):
     return " and ".join(sorted(keys & KNOWN) + ["an unknown keyword"] * bool(keys - KNOWN))
 
 
-class Reading:
+class Steps:
+    def __init__(self):
+        self.left = STEPS
+
+    def take(self, count=1):
+        self.left -= count
+        if self.left < 0:
+            raise ValueError("too many steps")
+
+
+class Facts:
     def __init__(self, schema):
-        self.root, self.loose, self.steps, self.pairs = schema, [], STEPS, {}
+        values = schema["enum"] if isinstance(schema.get("enum"), list) else [schema["const"]] if "const" in schema else []
+        kinds = schema.get("type", [])
+        kinds = [kinds] if isinstance(kinds, str) else kinds if isinstance(kinds, list) else []
+        self.said = {kind for kind in kinds if isinstance(kind, str)}
+        self.kinds = self.said or {next(kind for kind in SHAPES if fits(value, {kind})) for value in values}
+        self.values = values
+        self.apart = frozenset(map(frozen, values))
+        parts, wanted = schema.get("properties"), schema.get("required")
+        self.needs = {name: parts[name] for name in wanted if isinstance(name, str) and name in parts} if isinstance(parts, dict) and isinstance(wanted, list) else {}
+
+
+class Reading:
+    def __init__(self, schema, steps):
+        self.root, self.loose, self.step, self.pairs, self.known, self.ends = schema, {}, steps.take, {}, {}, {}
         self.read(schema, True)
 
     def miss(self, what):
-        what in self.loose or self.loose.append(what)
+        self.loose[what] = True
 
-    def step(self):
-        self.steps -= 1
-        if self.steps < 0:
-            raise ValueError("too many steps")
+    def facts(self, schema):
+        if id(schema) not in self.known:
+            self.known[id(schema)] = Facts(schema)
+        return self.known[id(schema)]
 
     def read(self, schema, root=False):
         self.step()
@@ -83,42 +112,43 @@ class Reading:
         return table if isinstance(table, dict) else {}
 
     def target(self, name):
-        parts = name.split("/") if isinstance(name, str) else []
-        if parts[:1] != ["#"] or set("~%") & set(name):
+        if not isinstance(name, str):
             return None
-        at, rest = self.root, parts[1:]
-        while rest and isinstance(at, dict):
-            word, *rest = rest
+        if name not in self.ends:
+            self.ends[name] = self.follow(name)
+        return self.ends[name]
+
+    def follow(self, name):
+        first, *words = name.split("/")
+        if first != "#" or set("~%") & set(name):
+            return None
+        at, words = self.root, iter(words)
+        for word in words:
+            if not isinstance(at, dict):
+                return None
             if word in ONES:
                 at = at.get(word)
-            elif rest and word in (*TABLES, "properties", "patternProperties"):
-                at, rest = self.table(at, word).get(rest[0]), rest[1:]
+            elif word in (*TABLES, "properties", "patternProperties"):
+                at = self.table(at, word).get(next(words, None))
             else:
                 return None
-        return None if rest else at
+        return at
 
     def plain(self, schema):
-        passed = []
-        while isinstance(schema, dict) and not self.step() and ("$ref" in schema or "allOf" in schema):
-            if any(schema is other for other in passed):
+        passed = set()
+        while isinstance(schema, dict) and ("$ref" in schema or "allOf" in schema):
+            self.step()
+            if id(schema) in passed:
                 return None
-            passed.append(schema)
+            passed.add(id(schema))
             schema = self.target(schema["$ref"]) if "$ref" in schema else schema["allOf"][0] if isinstance(schema["allOf"], list) and schema["allOf"] else None
         return schema
 
-    def values(self, schema):
-        return schema["enum"] if isinstance(schema.get("enum"), list) else [schema["const"]] if "const" in schema else []
-
-    def kinds(self, schema):
-        kinds = schema.get("type", [])
-        kinds = [kinds] if isinstance(kinds, str) else kinds if isinstance(kinds, list) else []
-        return {kind for kind in kinds if isinstance(kind, str)} or {next(kind for kind in SHAPES if fits(value, {kind})) for value in self.values(schema)}
-
     def agrees(self, schema):
-        wide = self.kinds({"type": schema.get("type")})
+        wide = self.facts(schema).said
         parts = [part for name in LISTS[:3] if isinstance(schema.get(name), list) for part in schema[name]] + [{name: schema[name]} for name in ("$ref",) if name in schema]
         ends = [self.plain(part) for part in parts]
-        kinds = [self.kinds(end) if isinstance(end, dict) else set() for end in ends]
+        kinds = [self.facts(end).kinds if isinstance(end, dict) else set() for end in ends]
         return bool(kinds) and all(own and all(kind in wide or kind == "integer" and "number" in wide for kind in own) for own in kinds)
 
     def apart(self, one, other):
@@ -132,23 +162,23 @@ class Reading:
         self.step()
         if not isinstance(one, dict) or not isinstance(other, dict):
             return False
-        ways = [self.values(one), self.values(other)]
-        if all(ways):
-            return not any(a == b for a in ways[0] for b in ways[1])
-        kinds = [self.kinds(one), self.kinds(other)]
-        if all(kinds) and not (kinds[0] & kinds[1] or any("integer" in a and "number" in b for a, b in (kinds, kinds[::-1]))):
+        one, other = self.facts(one), self.facts(other)
+        if one.values and other.values:
+            self.step(min(len(one.apart), len(other.apart)))
+            return one.apart.isdisjoint(other.apart)
+        if one.kinds and other.kinds and not (one.kinds & other.kinds or any("integer" in a and "number" in b for a, b in ((one.kinds, other.kinds), (other.kinds, one.kinds)))):
             return True
-        tables = [self.table(part, "properties") for part in (one, other)]
-        wanted = [part["required"] if isinstance(part.get("required"), list) else [] for part in (one, other)]
-        return kinds == [{"object"}, {"object"}] and any(self.apart(tables[0][name], tables[1][name]) for name in tables[0] if name in tables[1] and all(name in some for some in wanted))
+        few, many = sorted((one.needs, other.needs), key=len)
+        self.step(len(few))
+        return one.kinds == other.kinds == {"object"} and any(name in many and self.apart(part, many[name]) for name, part in few.items())
 
     def joined(self, name, schema):
         value = schema[name]
         if name == "$ref":
             self.plain({"$ref": value}) is not None or self.miss("$ref to something else than a schema in this one, or to itself")
         elif name in ("enum", "const"):
-            values = self.values(schema)
-            values and ("type" not in schema or all(fits(one, self.kinds(schema)) for one in values)) or self.miss(f"{name} with nothing in it, or with a value of another type")
+            facts = self.facts(schema)
+            facts.values and ("type" not in schema or all(fits(one, facts.kinds) for one in facts.values)) or self.miss(f"{name} with nothing in it, or with a value of another type")
         elif not isinstance(value, list) or not value:
             self.miss(f"{name} without a schema in it")
         elif name == "allOf" and len(value) > 1:
@@ -219,15 +249,16 @@ def styled(tag):
     return any(part.get("style", "json") != "json" for part in parts(tag, "json_schema")) or any(parts(tag, "qwen_xml_parameter"))
 
 
-def loose(schema):
+def loose(schema, steps=None):
     try:
-        return Reading(schema).loose
+        return list(Reading(schema, steps or Steps()).loose)
     except Exception:
         return ["something in it that could not be judged"]
 
 
 def read_tag(tag):
-    found = list(dict.fromkeys(what for schema in schemas(tag) for what in loose(schema)))
+    steps = Steps()
+    found = list(dict.fromkeys(what for schema in schemas(tag) for what in loose(schema, steps)))
     odd = set(tag) != {"type", "format"} or fields(tag["format"]) if "structures" not in tag else set(tag) != {"type", "structures", "triggers"} or any(set(part) != {"begin", "schema", "end"} for part in tag["structures"])
     return found + ["an unknown field of a structural tag"] * odd + ["a schema in another style than JSON"] * styled(tag) + ["a regex as it is written here"] * any(not held(part.get("pattern")) for part in parts(tag, "regex"))
 
