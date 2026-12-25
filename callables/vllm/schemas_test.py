@@ -135,6 +135,15 @@ for name, (value, wanted) in FORMS.items():
     print(f"ok   {name}: replies are calls as they should be")
 for bad in ({"type": "tags_with_separator", "tags": [], "separator": "", "at_least_one": True}, {"type": "nothing"}, {**required, "tags": [{**tag("add")[0], "content": {"type": "json_schema", "json_schema": {"type": "string", "pattern": "("}}}]}):
     assert ready(made, rule(bad), 1) is schemas.UNUSABLE, bad
+for odd in ({"type": "array", "items": {"type": "integer"}, "uniqueItems": True}, {"type": "string", "format": "a format nobody knows"}, {"type": "number", "multipleOf": 3}):
+    inner = {"type": "object", "properties": {"a": {"anyOf": [{"type": "null"}, odd]}}, "required": ["a"]}
+    content = {"type": "json_schema", "json_schema": inner}
+    deep = {**required, "tags": [tag("add")[0], {**tag("weather")[0], "content": {"type": "sequence", "elements": [{"type": "const_string", "value": " "}, content]}}]}
+    old = json.dumps({"type": "structural_tag", "structures": [{"begin": "<a>", "schema": inner, "end": "</a>"}], "triggers": ["<a>"]}).encode()
+    for value in (rule({**required, "tags": [{**tag("add")[0], "content": content}]}), rule(deep), old):
+        assert ready(made, value, 1) is schemas.UNUSABLE, f"a keyword that binds nothing is passed over: {value}"
+    inner["properties"]["a"] = {"type": "null"}
+    assert ready(made, rule(deep), 1) is not schemas.UNUSABLE, "a tag without such a keyword is refused"
 begun, times = ready(made, VALUE, 0), []
 for n in range(200):
     began = time.perf_counter()
