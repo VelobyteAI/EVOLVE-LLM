@@ -88,6 +88,8 @@ vLLM compiles the kernels of its sampler at the first start on a machine, with o
 | `share` | `true` if the sequences share the cache. Otherwise each has a fixed range for a text of full length. |
 | `rows` | The most sequences in one pass, by default all. vLLM's `max_num_seqs`. |
 
+**Take `share` only with an engine that sends one call at a time,** such as [`sharing`](../../framework/first/README.md). With calls in flight a reply can get a wrong token. The default engine keeps calls in flight, and it would start.
+
 With `share`, a sequence takes only the blocks that its text needs, so many more sequences can be open than would fit at full length. That needs an engine that keeps the sum of its texts below the memory. Other engines start only if all sequences fit at full length. The callable tells its number of blocks, less the one that vLLM keeps for itself, and the size of a block.
 
 Sequences with a common beginning share its full blocks, and a last block that is only partly filled is copied before one of them writes to it. vLLM holds state of full length for each row, so set `rows` if there are many sequences. A call with more rows takes several passes. A sequence that has not been used for long loses its row and keeps its blocks.
