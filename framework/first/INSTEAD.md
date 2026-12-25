@@ -120,7 +120,7 @@ It ends with 0 if the candidate stands, with 1 if something of ours failed, and 
 
 `guard` doesn't look at the log you started from: a standing reply is told even if that log has the same fault. The game is small, so `clean` is a good sign and no more.
 
-`ROOM` is the disk space in MB that building may take. Each engine that is built at the same time needs a home of its own there, and there are at most four. A home that would grow beyond its share is laid down anew. They lie in `HOMES`, by default inside `OUT`, and take their proofs from `EVOLVE_HOME`, or from `PROOFS`, a file that `evolve keep` has written. What isn't there is proved on the way. With `KEEP_FREE`, nothing is built if fewer MB than that are free, and the home is removed. The files must be committed, since the name stands for the commit. `SELECTION` starts from another log, `GUARD=no` leaves the game out.
+`ROOM` is the disk space in MB that building may take. Each engine that is built at the same time needs a home of its own there, and there are at most four. A home that would grow beyond its share is laid down anew. They lie in `HOMES`, by default inside `OUT`, and take their proofs from `EVOLVE_HOME`, or from `PROOFS`, a file that `evolve keep` has written. With `PROOFS` and `DOMAINS` nothing is put into `EVOLVE_HOME`. What isn't there is proved on the way. With `KEEP_FREE`, nothing is built if fewer MB than that are free, and the home is removed. The files must be committed, since the name stands for the commit. `SELECTION` starts from another log, `GUARD=no` leaves the game out.
 
 **If only numbers differ**, nothing has to be built. A worker of [`handed`](README.md#numbers-handed-over-at-the-start) takes them at the start, and the guard can take them as well:
 
