@@ -13,8 +13,8 @@ It's the first back that meets the [statement for shared memory](../shared_memor
 The part sees the questions in order, with what each takes now, what of it stands in a sequence already and what it may still say. It can only hold back, so the proof holds for every part. Which one to take is a choice:
 
 * **Everybody who fits now** (`pooled`): many run at once. When their texts grow and the memory is full, the younger ones stop until older ones are done. A reply can then stand still for a long time.
-* **Only those whose whole reply fits** (`pooled_by` with [`room_kept`](../room_kept/package.evolve) at 100): whoever has begun doesn't stop for want of memory, with [one exception](#what-never_stops-doesnt-cover) in this back. [`never_stops`](../never_stops/package.evolve) proves it of the part, under its conditions. New questions wait longer instead, and few run at once if clients ask for far more tokens than they use.
-* **Something between:** `room_kept` with a smaller number.
+* **Only those whose whole reply fits** (`pooled_by` with [`whole_replies`](../whole_replies/package.evolve)): whoever has begun doesn't stop for want of memory. `whole_replies_keeps_going` proves it of the part. It holds because questions keep their order of arrival here, so those who have begun stand in front of the new ones. An engine with another order has to see to that itself. New questions wait longer instead, and few run at once if clients ask for far more tokens than they use.
+* **Something between:** [`room_kept`](../room_kept/package.evolve) with a number below 100, the share of the reply that's kept free. **Don't take it at 100:** there `whole_replies` does the same without the fault below.
 
 `Example` runs through it: three questions run where one would fit at full length, the youngest gives way and is computed again, and all three finish.
 
@@ -26,9 +26,9 @@ The program is `pooled_by_open`. It takes what every port tells, the `Memory` of
 
 ## What `never_stops` doesn't cover
 
-It starts from questions that all fit with their whole replies, and from new ones whose text isn't in a sequence yet. There are three ways around that. The guard has shown the first one, with a load that isn't in it yet. The other two were found by reading:
+It starts from questions that all fit with their whole replies, and from new ones whose text isn't in a sequence yet. There are three ways around that. The [guard](../guard_play) shows the first one. The other two were found by reading:
 
-* **The same prompt twice.** `room_kept` takes a question for begun if at most one token of its text is missing in a sequence. A second question with the same prompt looks like that if it is already waiting when the first one's has just been computed. It comes in without room for its reply being checked, and later somebody who has begun may have to stop.
+* **The same prompt twice.** `room_kept` takes a question for begun if at most one token of its text is missing in a sequence. A second question with the same prompt looks like that if it is already waiting when the first one's has just been computed. It comes in without room for its reply being checked, and later a reply that has begun can stand still for a long time. `whole_replies` doesn't look at what is stored, so it has no such exception.
 * **An oldest question that comes in whatever the part says.** Here it finds nobody begun behind it, because questions keep their order of arrival. In an engine with another order it can take the room that others count on.
 * **A question read in pieces.** After its first piece it doesn't count as begun, though its text takes memory already. This back sends no pieces. In one that does, such a question may stop halfway with a number below 100, or if the order changes.
 
