@@ -75,6 +75,8 @@ Before it reports that it is ready, it makes two calls that no captured graph co
 
 It refuses to open with a model that has more than one kind of cache or a window, with pipeline or data parallelism, with the older model runner, or with too few blocks for all sequences at full length. Lower the limits, or raise `gpu_memory_utilization` in `engine`.
 
+Without [`share`](#shared-memory) it then says on stderr how many texts of full length the cache holds, and what the capacity is. If the first number is much higher, there is room for more replies at once. Don't set the capacity to that number itself: more sequences also take some memory outside the cache.
+
 ## Settings
 
 It takes `temperature`, `top_p`, `top_k`, `min_p` and `seed`, and vLLM's own sampler draws the token. vLLM makes its noise from the seed, the position in the text and the token, so the same text under the same settings gives the same token as far as the arithmetic is the same. Without a temperature, or with 0, the reply is the most likely token, chosen as without settings. A value beyond vLLM's limits is moved to the nearest one, and one that is no number counts as not given. With Qwen3-0.6B, a call in which one or all of sixteen sequences have a temperature took no longer than we could tell from one without.
@@ -87,8 +89,6 @@ vLLM compiles the kernels of its sampler at the first start on a machine, with o
 | --- | --- |
 | `share` | `true` if the sequences share the cache. Otherwise each has a fixed range for a text of full length. |
 | `rows` | The most sequences in one pass, by default all. vLLM's `max_num_seqs`. |
-
-**Take `share` only with an engine that sends one call at a time,** such as [`sharing`](../../framework/first/README.md). With calls in flight a reply can get a wrong token. The default engine keeps calls in flight, and it would start.
 
 With `share`, a sequence takes only the blocks that its text needs, so many more sequences can be open than would fit at full length. That needs an engine that keeps the sum of its texts below the memory. Other engines start only if all sequences fit at full length. The callable tells its number of blocks, less the one that vLLM keeps for itself, and the size of a block.
 

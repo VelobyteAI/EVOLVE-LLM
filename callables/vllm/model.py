@@ -1,5 +1,6 @@
 import atexit
 import os
+import sys
 import time
 import traceback
 from contextlib import suppress
@@ -229,7 +230,7 @@ def open(config, limits, budget):
     if len(specs) != 1 or not is_full_attention_spec(specs[0]):
         raise ValueError("this callable needs a model with one kind of full attention")
     size = specs[0].block_size
-    each, spec_limit, resident, turns = -(-length // size), settings.num_speculative_tokens, {}, cycle(range(4))
+    each, spec_limit, resident, turns = -(-length // size), settings.num_speculative_tokens, {}, cycle(range(4 if early else 2))
     least = each if shared else count * each
     if cache.num_blocks <= least:
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {least + 1} are needed")
@@ -247,7 +248,7 @@ def open(config, limits, budget):
     if places and not room:
         raise ValueError("places needs store_bytes, the host memory that all stored texts share")
     host = Blocks(range(engine.model_executor.collective_rpc(shelve, args=(room,))[0] if places else 0), size)
-    leaving, arrived, lasts, delayed, schemas = {}, set(), {}, [], None
+    leaving, arrived, named, lasts, delayed, schemas = {}, set(), set(), {}, [], None
     if config.get("schemas"):
         from schemas import MENU as FIELDS, UNUSABLE, Schemas
 
@@ -382,7 +383,7 @@ def open(config, limits, budget):
         for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
             own, (told, under) = blocks(sequence, end), resident.pop(sequence, ([], []))
-            if told and start and all(map(eq, told, own)):
+            if told and start and all(map(eq, told, own)) and (not shared or len(told) <= len(own)):
                 cached.append((name, (own[len(told) :],) if len(own) > len(told) else None, start, 0))
                 updates.append((name, start, tokens))
                 if under != settings:
@@ -409,11 +410,14 @@ def open(config, limits, budget):
         output.total_num_scheduled_tokens, output.num_common_prefix_blocks = sum(output.num_scheduled_tokens.values()), [0]
         output.kv_cache_block_copies = [KVCacheBlockCopy(*pair) for pair in pairs]
         needs = {**resident, **needs}
+        finished |= named - set(map(str, needs))
+        named.update(map(str, needs))
         resident.clear()
         engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped)))
         held and leaving.clear()
         open_end and delayed.append(shaped)
         resident.update(needs)
+        named.intersection_update(map(str, needs))
         if early:
             prepare(mode, moves, rows)
         return reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows], shaped, verdicts)
@@ -438,4 +442,6 @@ def open(config, limits, budget):
     if None in answers:
         raise ValueError("no answer under a schema")
     shared and hold([(sequence, sequence, 0, 0) for sequence in range(2)])
+    if not shared:
+        print(f"the cache holds {(cache.num_blocks - 1) // each} texts of {length} tokens, and capacity is {count}", file=sys.stderr, flush=True)
     return forward, 2 if compiled.cudagraph_mode else 1, [(config["store"], places, 0)] if places else [], carry, *([((cache.num_blocks - 1) * size, size, most, hold)] if shared else [])
