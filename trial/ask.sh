@@ -11,16 +11,27 @@ log() { # order file
   sed "s/live_back.live_back ground/$back/" framework/first/conversing-log > $2
   case "$1" in *"order 256 "*|*"order 512 "*) n=$(sed -E 's/.*order ([0-9]+) .*/\1/' <<< "$1"); sed -i "s/^(log\$/(log\n  (state (min_deadline_order.SlackWarn $n))/" $2 ;; esac
 }
-framework/first/build admit ranked ranking > /tmp/l/ranked 2>&1; tail -4 /tmp/l/ranked | cut -c1-600
+cp -a "$EVOLVE_HOME" /tmp/home2 2>/dev/null || mkdir -p /tmp/home2
+framework/first/build admit now_and_then > /tmp/l/ranked 2>&1; grep -A8 "goal\|error\|refused" /tmp/l/ranked | cut -c1-500 | head -60; tail -1 /tmp/l/ranked
 admit
-for order in shortest_prefill.shortest_prefill "(min_deadline_order.min_deadline_order 24 4096 1)" "(min_deadline_order.min_deadline_order 256 0 0)" "(min_deadline_order.min_deadline_order 512 0 0)"; do
-  log "$order" /tmp/l/log
-  echo "== $order"
-  $g/play /tmp/l/log $(seq 10) > /tmp/l/out 2>&1 || tail -c 1500 /tmp/l/out
-  sed -nE 's/.*Number\. places //p' /tmp/l/out | awk '{ k = $1 " " $2; n[k]++; for (i = 3; i <= 10; i++) t[k, i] += $i; if (!(k in lo) || $4 < lo[k]) lo[k] = $4; if ($4 > hi[k]) hi[k] = $4 } END { for (k in n) { printf "%s", k; for (i = 3; i <= 10; i++) printf " %.0f", t[k, i] / n[k]; print "  came in", lo[k], "to", hi[k] } }' | sort
-  sed -nE 's/.*Number\. classes //p' /tmp/l/out | awk '{ k = $1 " " $2; n[k]++; for (i = 3; i <= 10; i++) t[k, i] += $i } END { for (k in n) { printf "%s", k; for (i = 3; i <= 10; i++) printf " %.1f", t[k, i] / n[k]; print "" } }' | sort
-done
-echo "$((SECONDS-s)) s; places: which passed came_in older_done short_mean longest still calls rounds. classes: many first_mean first_longest over_200 done_mean still calls rounds"
+play_orders() {
+  for order in "$@"; do
+    log "$order" /tmp/l/log
+    echo "== $order"
+    $g/play /tmp/l/log $(seq 10) > /tmp/l/out 2>&1 || { tail -c 1500 /tmp/l/out; continue; }
+    sed -nE 's/.*Number\. places //p' /tmp/l/out | awk '{ k = $1 " " $2; n[k]++; for (i = 3; i <= 10; i++) t[k, i] += $i; if (!(k in lo) || $4 < lo[k]) lo[k] = $4; if ($4 > hi[k]) hi[k] = $4 } END { for (k in n) { printf "%s", k; for (i = 3; i <= 10; i++) printf " %.0f", t[k, i] / n[k]; print "  came in", lo[k], "to", hi[k] } }' | sort
+    sed -nE 's/.*Number\. classes //p' /tmp/l/out | awk '{ k = $1 " " $2; n[k]++; for (i = 3; i <= 10; i++) t[k, i] += $i } END { for (k in n) { printf "%s", k; for (i = 3; i <= 10; i++) printf " %.1f", t[k, i] / n[k]; print "" } }' | sort
+  done
+}
+a="shortest_prefill.shortest_prefill first_come.first_come"
+play_orders "(now_and_then.now_and_then 2 $a)" "(now_and_then.now_and_then 4 $a)" "(now_and_then.now_and_then 8 $a)"
+echo "$((SECONDS-s)) s"
+export EVOLVE_HOME=/tmp/home2
+cp trial/counted/Seating.antt library/engine/ranked/specs/; cp trial/counted/lib.rt library/engine/ranked/src/
+framework/first/build admit ranked ranking > /tmp/l/ranked 2>&1; tail -1 /tmp/l/ranked
+admit
+echo "#### every ask counted"
+play_orders response_ratio.response_ratio "(stall_guard_order.stall_guard_order 16 128)" "(begun_first.begun_first take_turns.take_turns)"
 echo "$((SECONDS-s)) s"
 echo "#### stop"
 exit 0
