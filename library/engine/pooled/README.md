@@ -16,6 +16,14 @@ The part sees the questions in order, with what each takes now, what of it stand
 * **Only those whose whole reply fits** (`pooled_by` with [`room_kept`](../room_kept/package.evolve) at 100): whoever has begun never stops for want of memory, which [`never_stops`](../never_stops/package.evolve) proves of the part. New questions wait longer instead, and few run at once if clients ask for far more tokens than they use.
 * **Something between:** `room_kept` with a smaller number.
 
+**What `never_stops` doesn't cover.** It starts from questions that all fit with their whole replies, and from new ones whose text isn't in a sequence yet. By reading, there are three ways around that:
+
+* **The same prompt twice.** `room_kept` takes a question for begun if at most one token of its text is missing in a sequence. A second question with the same prompt looks like that as soon as the first one's is computed. It comes in without room for its reply being checked, and later somebody who has begun may have to stop.
+* **An oldest question that comes in whatever the part says.** Here it finds nobody begun behind it, because questions keep their order of arrival. In an engine with another order it can take the room that others count on.
+* **A question read in pieces.** After its first piece it doesn't count as begun, though its text takes memory already. This back sends no pieces. In one that does, such a question may stop halfway with a number below 100, or if the order changes.
+
+Nobody loses a reply by this. It only waits longer.
+
 `Example` runs through it: three questions run where one would fit at full length, the youngest gives way and is computed again, and all three finish.
 
 The program is `pooled_by_open`. It takes what every port tells, the `Memory` of the first port and the part, and is proved to do exactly what `pooled_by` defines. `pooled_open` is the same with a part that lets everybody in. `pooled_by_does` and `pooled_does` say that every question gets its answer. They ask for a first port that shares, with room for one text of full length, and for no other port that's trusted.
