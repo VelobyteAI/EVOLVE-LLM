@@ -1,0 +1,351 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.Option use none, some };
+
+use conversing::{Book, Meant, Menu, Reader, Wanted, bounded, others};
+use field_parts::{Found, found};
+use http::{Body, body};
+use ordinary::{Piece, pieces};
+use reply::{json_response, push_u64};
+use talk::Dialect;
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn explained(name: &[u8], why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.explained name.now why.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn part(out: &mut Vec<u8>, by: &[u8])
+    ensures { out.new ≡ out.old ++ specs.parted out.old by.now }
+{
+    if !out.is_empty() { out.extend_from_bytes(by); }
+}
+
+#[total]
+fn laid(all: &[Piece]) -> Vec<u8>
+    ensures { result ≡ specs.laid [] all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        part(&mut out, b",");
+        out.extend_from_bytes(&rest[0].name);
+        out.push(58);
+        out.extend_from_bytes(&rest[0].value);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn sent_as(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.sent_as text.now }
+{
+    let mut out = copied(b"POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: ");
+    push_u64(&mut out, text.len() as u64);
+    out.extend_from_bytes(b"\r\n\r\n");
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn sent_anew(all: &[Piece]) -> Vec<u8>
+    ensures { result ≡ specs.sent_anew all.now }
+{
+    let mut text = Vec::new();
+    text.push(123);
+    text.extend_from_bytes(&laid(all));
+    text.push(125);
+    sent_as(&text)
+}
+
+#[total]
+fn alike(one: &[Piece], two: &[Piece]) -> bool
+    ensures { result ≡ specs.alike one.now two.now }
+{
+    let mut one = one;
+    let mut two = two;
+    while !one.is_empty() {
+        if two.is_empty() { return false; }
+        if !(one[0].name.as_slice() == two[0].name.as_slice() && one[0].value.as_slice() == two[0].value.as_slice()) { return false; }
+        one = &one[1..];
+        two = &two[1..];
+    }
+    two.is_empty()
+}
+
+#[total]
+fn split_as(all: &[Piece], found: Option<Vec<Piece>>) -> bool
+    ensures { result ≡ specs.split_as all.now found }
+{
+    match found {
+        None => false,
+        Some(found) => alike(&found, all),
+    }
+}
+
+#[total]
+fn reads_as(book: &Book, raw: &[u8], all: &[Piece]) -> bool
+    ensures { result ≡ specs.reads_as book.now raw.now all.now }
+{
+    match body(book.request, raw) {
+        Ok(Body::Whole(text)) => split_as(all, pieces(true, text)),
+        Ok(Body::Wait(_need)) => false,
+        Err(()) => false,
+    }
+}
+
+#[total]
+fn unreadable() -> Vec<u8>
+    ensures { result ≡ specs.unreadable }
+{
+    explained(b"\"messages\"", b"This request can't be read by this server.")
+}
+
+#[total]
+fn as_chat(raw: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.as_chat raw.now }
+{
+    let mut out = copied(b"POST /v1/chat/completions HTTP/1.1\r\n");
+    if raw.len() > 31 { out.extend_from_bytes(&raw[31..]); }
+    out
+}
+
+#[total]
+fn readable(book: &Book, left: Option<Vec<Piece>>) -> Option<(Vec<Piece>, Vec<u8>)>
+    ensures { elim result [ | Some r ↦ (specs.readable book.now left ≡ some r.0) × (r.1 ≡ specs.sent_anew r.0) | None ↦ specs.readable book.now left ≡ none ] }
+{
+    match left {
+        None => None,
+        Some(left) => {
+            let raw = sent_anew(&left);
+            if reads_as(book, &as_chat(&raw), &left) { Some((left, raw)) } else { None }
+        }
+    }
+}
+
+#[total]
+fn split(limit: u32, whole: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.split (specs.frame limit whole.now) }
+{
+    match body(limit, whole) {
+        Ok(Body::Whole(text)) => pieces(true, text),
+        Ok(Body::Wait(_need)) => None,
+        Err(()) => None,
+    }
+}
+
+#[total]
+fn too_long(context: u64, prompt: u64, budget: u64) -> Vec<u8>
+    ensures { result ≡ specs.too_long context prompt budget }
+{
+    let mut out = copied(b"{\"error\":{\"message\":\"This model's maximum context length is ");
+    push_u64(&mut out, context);
+    out.extend_from_bytes(b" tokens. The prompt takes ");
+    push_u64(&mut out, prompt);
+    out.extend_from_bytes(b" and the reply needs ");
+    push_u64(&mut out, if budget == 0 { 1 } else { budget });
+    out.extend_from_bytes(b".\",\"type\":\"invalid_request_error\",\"param\":\"prompt\",\"code\":\"context_length_exceeded\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn number(size: u32, v: &[u8]) -> Option<u32>
+    ensures { result ≡ specs.number size v.now }
+{
+    if v.is_empty() { return None; }
+    if v.len() > 1 && v[0] == b'0' { return None; }
+    let mut rest = v;
+    let mut n = 0u32;
+    while !rest.is_empty() {
+        let b = rest[0];
+        if b < b'0' || b > b'9' { return None; }
+        let m = n as u64 * 10 + (b - b'0') as u64;
+        n = if (size as u64) < m { size } else { m as u32 };
+        rest = &rest[1..];
+    }
+    Some(n)
+}
+
+#[total]
+fn numbers(size: u32, all: &[Piece]) -> Option<Vec<u32>>
+    ensures { result ≡ specs.numbers size [] all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        out.push(number(size, &rest[0].value)?);
+        rest = &rest[1..];
+    }
+    Some(out)
+}
+
+#[total]
+fn flat_in(size: u32, all: &Option<Vec<Piece>>) -> Option<Vec<u32>>
+    ensures { result ≡ specs.flat_in size all.now }
+{
+    match all {
+        None => None,
+        Some(all) => if all.is_empty() { None } else { numbers(size, all) },
+    }
+}
+
+#[total]
+fn inner_in(size: u32, all: &Option<Vec<Piece>>) -> Option<Vec<u32>>
+    ensures { result ≡ specs.inner_ids size (specs.alone_in all.now) }
+{
+    match all {
+        None => None,
+        Some(all) => if all.len() == 1 { flat_in(size, &pieces(false, &all[0].value)) } else { None },
+    }
+}
+
+#[total]
+fn ids_in(size: u32, v: &[u8]) -> Option<Vec<u32>>
+    ensures { result ≡ specs.ids_in size v.now }
+{
+    let all = pieces(false, v);
+    match flat_in(size, &all) {
+        Some(ids) => Some(ids),
+        None => inner_in(size, &all),
+    }
+}
+
+#[total]
+fn ids_of(size: u32, given: Found) -> Option<Vec<u32>>
+    ensures { result ≡ specs.ids_of size given }
+{
+    match given {
+        Found::Missing => None,
+        Found::Twice => None,
+        Found::One(v) => ids_in(size, &v),
+    }
+}
+
+#[total]
+fn prompted(all: &[Piece]) -> Vec<Piece>
+    ensures { result ≡ specs.prompted all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        let value = if rest[0].name.as_slice() == b"\"prompt\"" { copied(b"\"a\"") } else { copied(&rest[0].value) };
+        out.push(Piece { name: copied(&rest[0].name), value });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn unknown_id() -> Vec<u8>
+    ensures { result ≡ specs.unknown_id }
+{
+    explained(b"\"prompt\"", b"A token id in the prompt is not in this model's vocabulary.")
+}
+
+#[total]
+fn typed(size: u32, ids: &[u32]) -> bool
+    ensures { result ≡ specs.typed size ids.now }
+{
+    let mut rest = ids;
+    while !rest.is_empty() {
+        if rest[0] >= size { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn allowance(context: usize, limited: bool, wanted: usize, size: usize) -> usize
+    ensures { result ≡ specs.allowance context limited wanted size }
+{
+    if limited { return wanted; }
+    let left = context.saturating_sub(size);
+    if wanted <= left { wanted } else { left }
+}
+
+#[total]
+fn room(context: u32, limited: bool, wanted: usize, size: usize) -> Result<usize, Vec<u8>>
+    ensures { result ≡ specs.room context limited wanted size }
+{
+    let context = context as usize;
+    let budget = allowance(context, limited, wanted, size);
+    if budget == 0 || size > context || budget > context - size { return Err(too_long(context as u64, size as u64, budget as u64)); }
+    Ok(budget)
+}
+
+#[derive(Drop)]
+struct ByIds<R> {
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+    inner: R,
+}
+
+#[total]
+fn wished(dialect: &Dialect, book: &Book, menu: &Menu, raw: &[u8]) -> Option<((Vec<Piece>, Vec<u32>), Vec<u8>)>
+    ensures { elim result [ | Some r ↦ (specs.wished dialect.now book.now menu.now raw.now ≡ some r.0) × (r.1 ≡ specs.sent_anew r.0.0) | None ↦ specs.wished dialect.now book.now menu.now raw.now ≡ none ] }
+{
+    if !raw.starts_with(b"POST /v1/completions HTTP/1.1\r\n") { return None; }
+    let Some(all) = split(book.request, &as_chat(raw)) else { return None; };
+    let left = prompted(&all);
+    let Some(ids) = ids_of(dialect.vocabulary(), found(b"\"prompt\"", &others(&menu.settings, all))) else { return None; };
+    match readable(book, Some(left)) {
+        None => None,
+        Some((left, other)) => Some(((left, ids), other)),
+    }
+}
+
+impl<level l, R: Reader<l>> Reader<l> for ByIds<R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.by_ids it.dialect it.book it.menu (R-Reader.meaning it.inner) };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        let first = self.inner.read(id, raw);
+        if let Meant::Waits(need) = first { return Meant::Waits(need); }
+        let Some(((left, ids), other)) = wished(&self.dialect, &self.book, &self.menu, raw) else { return first; };
+        if ids.is_empty() || !typed(self.dialect.vocabulary(), &ids) { return Meant::Tells(unknown_id()); }
+        match self.inner.read(id, &other) {
+            Meant::Waits(_need) => Meant::Tells(unreadable()),
+            Meant::Tells(wire) => Meant::Tells(wire),
+            Meant::Wants(wanted) => {
+                let Wanted { settings, notes, text: _text, budget, stream, stop } = wanted;
+                match room(self.dialect.context(), bounded(&left), budget, ids.len()) {
+                    Err(wire) => Meant::Tells(wire),
+                    Ok(budget) => Meant::Wants(Wanted { settings, notes, text: ids, budget, stream, stop }),
+                }
+            }
+        }
+    }
+}
+
+#[total]
+pub fn by_ids_open<level l, R: Reader<l> + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, inner: R) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reader.meaning result ≡ specs.by_ids dialect book menu (R-Reader.meaning inner) }
+{
+    ByIds { dialect, book, menu, inner }
+}
