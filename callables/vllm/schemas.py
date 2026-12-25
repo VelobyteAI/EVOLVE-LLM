@@ -102,16 +102,19 @@ class Schemas:
         return text.index(self.after) + 1 if self.after in text else None
 
     def compile(self, value):
-        wanted = structured_outputs_from_response_format(None, TypeAdapter(AnyResponseFormat).validate_python(settled(json.loads(value), STRING_SUPPORTED_FORMATS)))
+        form, lost = json.loads(value), set()
+        form = settled(form, STRING_SUPPORTED_FORMATS, isinstance(form, dict) and form.get("type") == "json_schema", lost)
+        wanted = structured_outputs_from_response_format(None, TypeAdapter(AnyResponseFormat).validate_python(form))
         if wanted is None:
             return None
         params = SamplingParams(structured_outputs=wanted)
         validate_xgrammar_grammar(params)
+        grammar = self.backend.compile_grammar(*get_structured_output_key(params.structured_outputs), stop_token_ids=set(self.ends)).ctx
         held = json.loads(wanted.structural_tag) if wanted.structural_tag else json.loads(wanted.json) if isinstance(wanted.json, str) else wanted.json
         found = loose_tag(held) if wanted.structural_tag else loose(held) if held is not None else []
+        found += sorted(lost)
         if found:
             print(f"a schema is served, but its replies are not held to: {', '.join(found[:NAMED])}{f', and {len(found) - NAMED} more' if len(found) > NAMED else ''}", file=sys.stderr, flush=True)
-        grammar = self.backend.compile_grammar(*get_structured_output_key(params.structured_outputs), stop_token_ids=set(self.ends)).ctx
         if self.readable is None:
             self.readable = self.without(CONTROLS, grammar.tokenizer_info.decoded_vocab)
         return grammar, wanted.structural_tag is None
