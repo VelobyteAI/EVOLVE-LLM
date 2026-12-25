@@ -9,13 +9,13 @@ from pathlib import Path
 
 from .evolve import ROOT, Evolve
 from .forms import is_number, part_of, put_at, read_forms, subterms, write
+from .handed import LARGEST_NUMBER
 from .library import Library
 from .selection import Selection
 from .session import Session
 
 FIRST = ROOT / "framework/first"
-START = 24
-LARGEST = 2 ** 32 - 1
+LIMITS = int(re.search(r"^limits_size = (\d+)$", (FIRST / "worker/specs/Start.antt").read_text(), re.M)[1])
 
 SORTS = """from Rattle.component.specs use Component, Either
 from Rattle.contract.specs use Ground
@@ -71,7 +71,7 @@ class Ranges:
             if high == number and is_number(low):
                 least = max(least, int(low) + strict)
             elif low == number and is_number(high):
-                most = min(int(high) - strict, LARGEST if most is None else most)
+                most = min(int(high) - strict, LARGEST_NUMBER if most is None else most)
             else:
                 return None
         return None if most is None else Range(least, most)
@@ -82,7 +82,7 @@ class Ranges:
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
         if not premises:
-            return Range(0, LARGEST), False
+            return Range(0, LARGEST_NUMBER), False
         if len(premises) > 1 or len(premises[0]) != 2:
             raise SystemExit(f"{name} is bound to more than a range of its own: {' '.join(map(write, premises))}")
         condition = self.whole(premises[0][0], part.partition(".")[0])
@@ -149,7 +149,7 @@ class Written:
         yield "le", number.word, str(number.range.most)
 
     def lines(self, form, between="\n"):
-        return between.join(form.format(n=number, place=at + 1, bytes=START + 4 * at) for at, number in enumerate(self.numbers))
+        return between.join(form.format(n=number, place=at + 1, bytes=LIMITS + 4 * at) for at, number in enumerate(self.numbers))
 
     def numbers_source(self):
         checks = "".join(self.check(number) for number in self.numbers)
@@ -177,7 +177,7 @@ pub fn in_range(n: &Numbers) -> bool
 
     def check(self, number):
         wrong = [f"n.{number.word} < {number.range.least}"] if number.range.least else []
-        wrong += [f"{number.range.most} < n.{number.word}"] if number.range.most < LARGEST else []
+        wrong += [f"{number.range.most} < n.{number.word}"] if number.range.most < LARGEST_NUMBER else []
         said = f"{number.name} has to be from {number.range.least} to {number.range.most}"
         return f'    if {" || ".join(wrong)} {{ return b"{said}\\n"; }}\n' if wrong else ""
 
@@ -219,7 +219,7 @@ each_in_its_place _ _ _ _ = refl
         return f"({number.range.least} ≤ n.{number.word}) × ({most})" if number.range.least else most
 
     def frame_source(self):
-        size = START + 4 * len(self.numbers)
+        size = LIMITS + 4 * len(self.numbers)
         return f"""use admits::Numbers;
 use component::{{Component, Either}};
 use contract::Ground;
@@ -268,7 +268,7 @@ from Prim.Native.Nat use ℕ
 from std.List use List
 
 abbrev pub frame : ℕ
-frame = {START + 4 * len(self.numbers)}
+frame = {LIMITS + 4 * len(self.numbers)}
 
 abbrev pub handed : List ℕ → Numbers
 handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
