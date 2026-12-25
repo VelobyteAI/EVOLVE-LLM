@@ -15,6 +15,7 @@ use own_seat::source_for;
 use packing::{Limits, pack, pack_four, unpack, unpack_four};
 use portioned::portion;
 use scoring::Score;
+use shared_memory::Memory;
 
 #[derive(Drop)]
 pub struct Ride {
@@ -30,6 +31,8 @@ pub struct Ride {
 #[derive(Drop)]
 pub struct Berth {
     pub owner: Option<u64>,
+    pub size: usize,
+    pub leaving: bool,
 }
 
 #[derive(Drop)]
@@ -97,6 +100,19 @@ pub trait Thinker<level l> where l >= 1, logic l {
 
     fn gathers(&self, seen: &Crowd) -> bool
         ensures { result ≡ (meaning self.now).gathers seen.now };
+
+    fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool
+        ensures { result ≡ (meaning self.now).holds_back (meaning self.now).first h.now on.now };
+
+    fn memory(&self) -> Memory
+        ensures { result ≡ (meaning self.now).memory }
+        ensures handy { specs.Handy result };
+
+    fn longest(&self) -> usize
+        ensures { result ≡ (meaning self.now).longest };
+
+    fn gives(&self, h: &Flights, second: bool) -> Vec<usize>
+        ensures { result ≡ (meaning self.now).gives (meaning self.now).first h.now second };
 
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered
         requires { specs.All_short seats.old }
@@ -1558,6 +1574,26 @@ where
     }
 
     #[total]
+    fn holds_back(&self, _: &Flights, _: &[Choice]) -> bool {
+        false
+    }
+
+    #[total]
+    fn memory(&self) -> Memory {
+        Memory { shares: false, whole: 0, step: 1 }
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        0
+    }
+
+    #[total]
+    fn gives(&self, _: &Flights, _: bool) -> Vec<usize> {
+        Vec::new()
+    }
+
+    #[total]
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
         let mut choices = reaching(self.reach, choices);
         let all = rows_for(seats, &mut choices);
@@ -1805,6 +1841,125 @@ fn walk(seats: usize, most: usize, used: Vec<bool>, rows: &[Vec<usize>], told: &
 }
 
 #[total]
+fn standing(owners: &[Berth]) -> Vec<usize>
+    ensures { result ≡ specs.standing owners.now }
+{
+    let mut out = Vec::new();
+    let mut rest = owners;
+    while !rest.is_empty() {
+        out.push(if rest[0].leaving { 0 } else { rest[0].size });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn rounded(step: u32, size: usize) -> usize
+    requires { size < 17179869184 }
+    ensures { result ≡ specs.rounded step size }
+{
+    if size == 0 || step == 0 { return size; }
+    let wide = step as usize;
+    let last = size - 1 + wide;
+    last - last % wide
+}
+
+#[total]
+fn within(memory: &Memory, held: &[usize]) -> bool
+    requires { specs.Handy memory.now }
+    ensures { result ≡ specs.leb (specs.sum memory.now.step held.now) memory.now.whole }
+{
+    let mut left = memory.whole;
+    let mut rest = held;
+    while !rest.is_empty() {
+        if rest[0] > left { return false; }
+        let size = rounded(memory.step, rest[0]);
+        if size > left { return false; }
+        left -= size;
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn put_size(held: &mut Vec<usize>, slot: usize, size: usize)
+    ensures { held.new ≡ specs.set held.old slot size }
+{
+    if slot < held.len() { held[slot] = size; }
+}
+
+#[total]
+fn load_size(load: &Load) -> usize
+    requires { specs.Slim_load load.now }
+    ensures { result ≡ specs.load_size load.now }
+{
+    load.keep + load.rest.len() + load.ride.draw
+}
+
+#[total]
+fn is_first(ride: &Ride) -> bool
+    ensures { result ≡ specs.is_first ride.now }
+{
+    ride.wanted && ride.before.is_empty()
+}
+
+#[total]
+fn leaving_in(owners: &[Berth]) -> usize
+    ensures { result ≡ specs.leaving_in owners.now }
+{
+    let mut count = 0;
+    let mut rest = owners;
+    while !rest.is_empty() {
+        if rest[0].leaving { count += 1; }
+        rest = &rest[1..];
+    }
+    count
+}
+
+#[total]
+fn cut_short(memory: &Memory, lead: bool, owners: &[Berth], loads: Vec<Load>, left: Vec<Question>) -> (Vec<Load>, Vec<Question>)
+    requires { specs.Handy memory.now }
+    requires { specs.All_slim loads }
+    ensures {
+        let x = specs.fit_on lead memory.now (specs.marked_words owners.now) (specs.standing owners.now) loads in
+        result ≡ (x.0, specs.firsts_of x.1 ++ left)
+    }
+{
+    let mut held = standing(owners);
+    let mut goes = Vec::new();
+    let mut back = Vec::new();
+    let mut noted = lesser(leaving_in(owners), 1048577);
+    let mut first = lead;
+    let mut full = false;
+    for load in loads {
+        if !full {
+            put_size(&mut held, load.ride.slot, load_size(&load));
+            noted = noted + 1 + load.ride.question.settings.len();
+            full = !first && !(within(memory, &held) && noted <= 1048576);
+        }
+        first = false;
+        if !full {
+            goes.push(load);
+        } else if is_first(&load.ride) {
+            back.push(load.ride.question);
+        }
+    }
+    let mut left = left;
+    back.append(&mut left);
+    (goes, back)
+}
+
+#[total]
+fn fitted(memory: &Memory, lead: bool, owners: &[Berth], loads: Vec<Load>, left: Vec<Question>) -> (Vec<Load>, Vec<Question>)
+    requires { specs.Handy memory.now }
+    requires { specs.All_slim loads }
+    ensures { result ≡ specs.fitted memory.now lead owners.now (loads, left) }
+{
+    if !memory.shares { return (loads, left); }
+    cut_short(memory, lead, owners, loads, left)
+}
+
+#[total]
 fn all_bare(loads: &[Load]) -> bool
     ensures { result ≡ specs.all_bare (specs.probes_in loads.now) }
 {
@@ -1831,14 +1986,80 @@ fn answers_in(loads: &[Load]) -> usize
 }
 
 #[total]
-fn message(second: bool, loads: &[Load]) -> Vec<u8>
+fn leaving_from(seats: &[Seat], owners: &[Berth]) -> Vec<usize>
+    ensures { result ≡ specs.leaving_from 0 seats.now owners.now }
+{
+    let mut out = Vec::new();
+    let mut slot = 0;
+    let mut places = seats;
+    let mut rest = owners;
+    while !places.is_empty() && !rest.is_empty() {
+        if rest[0].leaving { out.push(slot); }
+        slot += 1;
+        places = &places[1..];
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn gone_if(shares: bool, seats: &[Seat], owners: &[Berth]) -> Vec<usize>
+    ensures { result ≡ specs.gone_if shares seats.now owners.now }
+{
+    if shares { leaving_from(seats, owners) } else { Vec::new() }
+}
+
+#[total]
+fn all_let_go(owners: &mut Vec<Berth>)
+    ensures { owners.new ≡ specs.all_let_go owners.old }
+{
+    let mut out = Vec::new();
+    for berth in std::mem::take(owners) {
+        out.push(Berth { owner: berth.owner, size: if berth.leaving { 0 } else { berth.size }, leaving: false });
+    }
+    *owners = out;
+}
+
+#[total]
+fn say_gone(words: &mut Vec<u32>, gone: &[usize])
+    requires { specs.Narrow gone.now }
+    ensures { words.new ≡ words.old ++ specs.query_words (specs.all_back gone.now) }
+{
+    let mut rest = gone;
+    while !rest.is_empty() {
+        let slot = rest[0] as u32;
+        words.push(slot);
+        words.push(slot);
+        words.push(0);
+        words.push(0);
+        words.push(0);
+        words.push(0);
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn say_unset(words: &mut Vec<u32>, gone: &[usize])
+    ensures { words.new ≡ words.old ++ specs.settings_words (specs.all_back gone.now) }
+{
+    let mut rest = gone;
+    while !rest.is_empty() {
+        words.push(0);
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn message(second: bool, gone: &[usize], loads: &[Load]) -> Vec<u8>
     requires { specs.Slight loads.now }
-    ensures { result ≡ specs.wire (specs.ticket_for second) (specs.probes_in loads.now) }
+    requires { specs.Narrow gone.now }
+    ensures { result ≡ specs.wire_back (specs.ticket_for second) gone.now (specs.probes_in loads.now) }
 {
     let mut words = Vec::new();
     words.push(if second { 1 } else { 0 });
     words.push(0);
     words.push(answers_in(loads) as u32);
+    say_gone(&mut words, gone);
     let mut rest = loads;
     while !rest.is_empty() {
         let load = &rest[0];
@@ -1853,6 +2074,7 @@ fn message(second: bool, loads: &[Load]) -> Vec<u8>
     }
     if !all_bare(loads) {
         words.push(4294967295);
+        say_unset(&mut words, gone);
         let mut more = loads;
         while !more.is_empty() {
             words.push(more[0].ride.question.settings.len() as u32);
@@ -1890,11 +2112,13 @@ fn put_owner(owners: &mut Vec<Berth>, slot: usize, berth: Berth)
 
 #[total]
 fn berthed(loads: &[Load], owners: &mut Vec<Berth>)
+    requires { specs.All_slim loads.now }
     ensures { owners.new ≡ specs.berthed loads.now owners.old }
 {
     let mut rest = loads;
     while !rest.is_empty() {
-        put_owner(owners, rest[0].ride.slot, Berth { owner: Some(rest[0].ride.question.owner) });
+        let load = &rest[0];
+        put_owner(owners, load.ride.slot, Berth { owner: Some(load.ride.question.owner), size: load.keep + load.rest.len() + load.ride.draw, leaving: false });
         rest = &rest[1..];
     }
 }
@@ -2125,19 +2349,113 @@ fn stuck(later: bool, second: bool, h: &Flights, on: &[Choice]) -> bool
 }
 
 #[total]
-fn may_start<level l, M: Thinker<l>>(h: &Flights, mind: &M, later: bool, second: bool) -> bool
+fn sure_seat(second: bool, seats: &[Seat], away: &[Ride], choices: &[Choice]) -> bool
+    requires { length away.now ≤ specs.widest }
+    ensures { result ≡ specs.sure_seat second seats.now away.now choices.now }
+{
+    if choices.is_empty() { return false; }
+    match &choices[0] {
+        Choice::Fresh(q, _, _, _, _) => seat_ready(second, seats, away, &choices[1..], q.owner),
+        Choice::Ahead(_) => false,
+    }
+}
+
+#[total]
+fn size_first(most: usize, long: usize, q: &Question) -> usize
+    requires { specs.Fit_q q.now }
+    ensures { result ≡ specs.size_first most long q.now }
+{
+    let left = q.left as usize;
+    q.text.len() + (lesser(left, most) + lesser(left, long))
+}
+
+#[total]
+fn size_of_own(most: usize, long: usize, id: u64, waiting: &[Question]) -> usize
+    requires { specs.All_fit_q waiting.now }
+    ensures { result ≡ specs.size_of_own most long id waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id { return size_first(most, long, &rest[0]); }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn room_for_one(memory: &Memory, owners: &[Berth], size: usize) -> bool
+    requires { specs.Handy memory.now }
+    ensures { result ≡ specs.room_for_one memory.now owners.now size }
+{
+    let mut held = standing(owners);
+    held.push(size);
+    within(memory, &held)
+}
+
+#[total]
+fn tight(memory: &Memory, most: usize, long: usize, later: bool, second: bool, h: &Flights, on: &[Choice]) -> bool
+    requires { specs.Steady h.now × (on.now ≡ specs.going_on later second h.now) }
+    requires { specs.Handy memory.now }
+    ensures { result ≡ specs.tight memory.now most long later second h.now }
+{
+    if !memory.shares { return false; }
+    let Some(owner) = lead_waiting(on, &h.turns, &h.waiting) else { return false; };
+    !room_for_one(memory, &h.owners, size_of_own(most, long, owner, &h.waiting))
+}
+
+#[total]
+fn all_but(own: Option<usize>, count: usize) -> Vec<usize>
+    ensures { result ≡ specs.all_but own count }
+{
+    let mut out = Vec::new();
+    let mut left = count;
+    while left > 0 {
+        left -= 1;
+        let keep = match own {
+            Some(p) => p == left,
+            None => false,
+        };
+        if !keep { out.push(left); }
+    }
+    out
+}
+
+#[total]
+fn last_resort(memory: &Memory, most: usize, long: usize, later: bool, second: bool, h: &Flights) -> Vec<usize>
+    requires { specs.Steady h.now }
+    requires { specs.Handy memory.now }
+    ensures { result ≡ specs.last_resort memory.now most long later second h.now }
+{
+    if !memory.shares || !flight_of(h, second).is_empty() || !flight_of(h, !second).is_empty() { return Vec::new(); }
+    let on = going_on(later, second, h);
+    if !tight(memory, most, long, later, second, h, &on) { return Vec::new(); }
+    let Some(owner) = lead_waiting(&on, &h.turns, &h.waiting) else { return Vec::new(); };
+    all_but(berth_of(owner, &stocks(&h.seats, &h.owners)), h.seats.len())
+}
+
+#[total]
+fn give_up(shares: bool, h: &mut Flights, gone: &[usize])
+    ensures { h.new ≡ specs.emptied_by shares gone.now h.old }
+{
+    if shares { leave(&h.seats, &mut h.owners, gone); }
+    vacate(&mut h.seats, gone);
+}
+
+#[total]
+fn may_start<level l, M: Thinker<l>>(h: &Flights, mind: &M, most: usize, later: bool, second: bool) -> bool
 where
     l >= 1,
     logic l
     requires { specs.Steady h.now }
-    ensures { result ≡ (specs.nobody_flies (specs.flight second h.now) && specs.joins later (M-Thinker.meaning mind.now).gathers second h.now) }
+    ensures { result ≡ (specs.nobody_flies (specs.flight second h.now) && specs.joins later (λ c. specs.not ((M-Thinker.meaning mind.now).holds_back (M-Thinker.meaning mind.now).first h.now (specs.going_on later second h.now)) && (specs.not (specs.tight (M-Thinker.meaning mind.now).memory most (M-Thinker.meaning mind.now).longest later second h.now) && (M-Thinker.meaning mind.now).gathers c)) second h.now) }
 {
     if !flight_of(h, second).is_empty() { return false; }
     let out = flight_of(h, !second);
     if out.is_empty() { return true; }
     if !later { return false; }
     let on = going_on(later, second, h);
-    if stuck(later, second, h, &on) { return false; }
+    if stuck(later, second, h, &on) || mind.holds_back(h, &on) { return false; }
+    if tight(&mind.memory(), most, mind.longest(), later, second, h, &on) { return false; }
     mind.gathers(&Crowd { ahead: on.len(), out: out.len(), waiting: h.waiting.len() })
 }
 
@@ -2226,6 +2544,77 @@ where
 }
 
 #[total]
+fn launch<level l, M: Thinker<l>>(limits: &Limits, h: &mut Flights, mind: &mut M, most: usize, later: bool, second: bool) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
+    requires { specs.Steady h.old }
+    ensures {
+        let z = specs.launch limits.now most later (M-Thinker.meaning mind.old) second (h.old, (M-Thinker.meaning mind.old).first) in
+        (h.new ≡ z.0.0) × (M-Thinker.meaning mind.new ≡ specs.mind_at (M-Thinker.meaning mind.old) z.0.1) × (result ≡ z.1)
+    }
+{
+    if !may_start(h, mind, most, later, second) { return Vec::new(); }
+    let choices = choices_for(later, second, h);
+    if choices.is_empty() { return Vec::new(); }
+    let lead = sure_seat(!second, &h.seats, flight_of(h, !second), &choices);
+    let Thought { goes, rows, told, led, led_for } = considered(limits.vocabulary, h, mind, second, choices);
+    let (whole, over) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, goes);
+    let (loads, left) = fitted(&mind.memory(), lead, &h.owners, whole, over);
+    h.waiting = left;
+    h.led = led;
+    h.led_for = led_for;
+    let mut acts = Vec::new();
+    if loads.is_empty() { return acts; }
+    berthed(&loads, &mut h.owners);
+    let gone = gone_if(mind.memory().shares, &h.seats, &h.owners);
+    all_let_go(&mut h.owners);
+    acts.push(Act::Say(Either::Left(0), message(second, &gone, &loads)));
+    load_seats(second, &loads, &mut h.seats);
+    put_flight(h, second, rides_of(loads));
+    acts
+}
+
+#[total]
+fn at_rest(seats: &[Seat], slot: usize) -> bool
+    ensures { result ≡ specs.at_rest slot seats.now }
+{
+    slot < seats.len() && is_free(&seats[slot])
+}
+
+#[total]
+fn leave_at(owners: &mut Vec<Berth>, slot: usize)
+    ensures { owners.new ≡ specs.leave_at slot owners.old }
+{
+    if slot >= owners.len() { return; }
+    let seen = &owners[slot];
+    let next = Berth { owner: seen.owner, size: seen.size, leaving: seen.leaving || seen.size != 0 };
+    put_owner(owners, slot, next);
+}
+
+#[total]
+fn leave(seats: &[Seat], owners: &mut Vec<Berth>, gone: &[usize])
+    ensures { owners.new ≡ specs.left_behind gone.now seats.now owners.old }
+{
+    let mut rest = gone;
+    while !rest.is_empty() {
+        if at_rest(seats, rest[0]) { leave_at(owners, rest[0]); }
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn vacate(seats: &mut Vec<Seat>, gone: &[usize])
+    ensures { seats.new ≡ specs.vacated gone.now seats.old }
+{
+    let mut rest = gone;
+    while !rest.is_empty() {
+        clip(seats, rest[0], 0);
+        rest = &rest[1..];
+    }
+}
+
+#[total]
 fn start<level l, M: Thinker<l>>(limits: &Limits, h: &mut Flights, mind: &mut M, most: usize, later: bool, second: bool) -> Vec<Act<Port>>
 where
     l >= 1,
@@ -2236,21 +2625,12 @@ where
         (h.new ≡ z.0.0) × (M-Thinker.meaning mind.new ≡ specs.mind_at (M-Thinker.meaning mind.old) z.0.1) × (result ≡ z.1)
     }
 {
-    if !may_start(h, mind, later, second) { return Vec::new(); }
-    let choices = choices_for(later, second, h);
-    if choices.is_empty() { return Vec::new(); }
-    let Thought { goes, rows, told, led, led_for } = considered(limits.vocabulary, h, mind, second, choices);
-    let (loads, left) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, goes);
-    h.waiting = left;
-    h.led = led;
-    h.led_for = led_for;
-    let mut acts = Vec::new();
-    if loads.is_empty() { return acts; }
-    acts.push(Act::Say(Either::Left(0), message(second, &loads)));
-    load_seats(second, &loads, &mut h.seats);
-    berthed(&loads, &mut h.owners);
-    put_flight(h, second, rides_of(loads));
-    acts
+    let memory = mind.memory();
+    let gone = mind.gives(h, second);
+    give_up(memory.shares, h, &gone);
+    let more = last_resort(&memory, most, mind.longest(), later, second, h);
+    give_up(memory.shares, h, &more);
+    launch(limits, h, mind, most, later, second)
 }
 
 #[total]
@@ -2742,7 +3122,7 @@ fn bare_berths(count: usize) -> Vec<Berth>
     let mut out = Vec::new();
     let mut left = count;
     while left > 0 {
-        out.push(Berth { owner: None });
+        out.push(Berth { owner: None, size: 0, leaving: false });
         left -= 1;
     }
     out
@@ -3088,6 +3468,7 @@ fn kept_apart(seats: &[Seat], owners: &[Berth], told: &[Advice], choices: &[Choi
 
 #[derive(Drop)]
 struct Keeping<M> {
+    shares: bool,
     mind: M,
 }
 
@@ -3095,11 +3476,31 @@ impl<level l, M: Thinker<l>> Thinker<l> for Keeping<M>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.keeping (M-Thinker.meaning it.mind) };
+    ghost meaning = { λ it. specs.keeping_as it.shares (M-Thinker.meaning it.mind) };
 
     #[total]
     fn gathers(&self, seen: &Crowd) -> bool {
         self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
+        self.mind.holds_back(h, on)
+    }
+
+    #[total]
+    fn memory(&self) -> Memory {
+        if self.shares { self.mind.memory() } else { Memory { shares: false, whole: 0, step: 1 } }
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        self.mind.longest()
+    }
+
+    #[total]
+    fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
+        self.mind.gives(h, second)
     }
 
     #[total]
@@ -3140,7 +3541,7 @@ where
     logic l
     ensures { result-Component.meaning result ≡ specs.ahead_by ground (M-Thinker.meaning thinker) }
 {
-    ahead_at_open(ground, Keeping { mind: thinker })
+    ahead_at_open(ground, Keeping { shares: false, mind: thinker })
 }
 
 #[total]
@@ -3152,4 +3553,56 @@ where
     ensures { result-Component.meaning result ≡ specs.running_ahead ground (A-Adviser.meaning adviser) (F-Score.meaning first) (D-Score.meaning feed) (W-Gathering.meaning gather) (G-Guesser.meaning guesser) (C-Count.meaning count) reach }
 {
     ahead_at_open(ground, by_parts_open(adviser, first, feed, gather, guesser, count, reach))
+}
+
+#[total]
+pub fn sharing_by_open<level l, M: Thinker<l> + Drop<l>>(ground: Ground, thinker: M) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.sharing_by ground (M-Thinker.meaning thinker) }
+{
+    ahead_at_open(ground, Keeping { shares: true, mind: thinker })
+}
+
+#[total]
+fn all_capped(most: usize, says: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.all_capped most says.now }
+{
+    let mut out = Vec::new();
+    let mut rest = says;
+    while !rest.is_empty() {
+        out.push(lesser(rest[0], most));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Capped<C> {
+    most: usize,
+    count: C,
+}
+
+impl<level l, C: Count<l>> Count<l> for Capped<C>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.counted_within it.most (C-Count.meaning it.count) };
+
+    #[total]
+    fn count(&mut self, seen: &[Seen]) -> Vec<usize> {
+        let says = self.count.count(seen);
+        all_capped(self.most, &says)
+    }
+}
+
+#[total]
+pub fn counted_within_open<level l, C: Count<l> + Drop<l>>(most: u64, count: C) -> impl Count<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Count.meaning result ≡ specs.counted_within most (C-Count.meaning count) }
+{
+    Capped { most: most as usize, count }
 }
