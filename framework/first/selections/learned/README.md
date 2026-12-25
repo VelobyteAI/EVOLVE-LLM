@@ -1,8 +1,8 @@
 # learned
 
-**Your model has a published draft head, and your callable runs it.** A head is a small network trained to guess the model's next tokens. The callable reports its guesses, and this engine sends them back as guesses when that reply goes again. Without a head, take the default.
+**Your model has a published draft head, and your callable runs it.** [vLLM's](../../../../callables/vllm/README.md#a-trained-guesser) does with an EAGLE-3 head. A head is a small network trained to guess the model's next tokens. The callable reports its guesses, and this engine sends them back as guesses when that reply goes again. Without a head, take the default.
 
-No gain has been shown yet. It has only run against a made-up callable, never with a real model.
+**No gain has been shown yet.** It has run once with a real model, Qwen3-0.6B with a small EAGLE-3 head in `float32`, on one card. The replies were the same with the head as without: new text, copied text, beside long prompts that were being read, and up to the last place of the context. A larger model hasn't been tried.
 
 ## What it does differently
 
@@ -26,7 +26,7 @@ These lines come after any report of kinds 1 to 4. The engine stops reading at a
 
 ## If nothing is reported
 
-Then the engine guesses only from the text, one call at a time, and every reply is still right. **It doesn't tell you that a head is missing.** So look once whether the callable's reports have lines that begin with 5.
+Then the engine guesses only from the text, one call at a time, and every reply is still right. The engine can't notice that a head is missing. vLLM's callable does: it refuses to open if the head it was told of isn't there or doesn't fit the model, and otherwise names the head at the start. If you never named one, nobody says so. With a callable of your own, look once whether its reports have lines that begin with 5.
 
 ## What to look at
 
