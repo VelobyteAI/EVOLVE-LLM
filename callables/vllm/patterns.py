@@ -1,7 +1,12 @@
 from zod import PAIRS
 
 DATA = {"enum", "const", "default", "examples"}
+INSTEAD = {"$ref", "anyOf", "oneOf", "allOf", "enum", "const"}
 NAMES = {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
+SPANS = {
+    "date": (10, 10), "date-time": (20, None), "duration": (3, None), "email": (3, None), "hostname": (1, None), "ipv4": (7, 15), "ipv6": (2, 39), "json-pointer": (0, None),
+    "relative-json-pointer": (1, None), "time": (9, None), "uri": (2, None), "uri-reference": (0, None), "uri-template": (0, None), "uuid": (36, 36),
+}
 ESCAPES = set("dDwWsSnrtfv/.^$*+?()[]{}|\\-")
 
 
@@ -33,16 +38,37 @@ def held(pattern):
     return True
 
 
-def settled(schema, formats, named=False):
+def walk(schema, mend, named=False):
     if isinstance(schema, list):
-        return [settled(part, formats) for part in schema]
+        return [walk(part, mend) for part in schema]
     if not isinstance(schema, dict):
         return schema
     if named:
-        return {name: settled(part, formats) for name, part in schema.items()}
-    made = {name: value if name in DATA else settled(value, formats, name in NAMES) for name, value in schema.items()}
-    kinds, form, pattern = schema.get("type"), schema.get("format"), schema.get("pattern")
-    text = kinds == "string" or isinstance(kinds, list) and "string" in kinds
-    if text and isinstance(form, str) and isinstance(pattern, str) and ((form, pattern) in PAIRS if form in formats else held(pattern)):
-        del made["format"]
-    return made
+        return {name: walk(part, mend) for name, part in schema.items()}
+    return mend({name: value if name in DATA else walk(value, mend, name in NAMES) for name, value in schema.items()})
+
+
+def without(schema, *names):
+    return {name: value for name, value in schema.items() if name not in names}
+
+
+def implied(schema):
+    least, most = SPANS.get(schema["format"], (0, None))
+    low, high = schema.get("minLength"), schema.get("maxLength")
+    return [name for name, holds in (("minLength", type(low) is int and 0 <= low <= least), ("maxLength", type(high) is int and most is not None and high >= most)) if holds]
+
+
+def settled(schema, formats, lengths=False, lost=None):
+    def mend(schema):
+        kinds, form, pattern = schema.get("type"), schema.get("format"), schema.get("pattern")
+        if not (kinds == "string" or isinstance(kinds, list) and "string" in kinds) or not isinstance(form, str) or not INSTEAD.isdisjoint(schema):
+            return schema
+        if lengths:
+            schema = without(schema, *implied(schema))
+        if not isinstance(pattern, str) or not ((form, pattern) in PAIRS if form in formats else held(pattern)):
+            return schema
+        if form not in formats and lost is not None:
+            lost.add("a format that vLLM does not know")
+        return without(schema, "format")
+
+    return walk(schema, mend)

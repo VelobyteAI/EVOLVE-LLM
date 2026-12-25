@@ -3,6 +3,7 @@ import io
 import json
 import random
 import re
+import re._parser as sre
 import sys
 import time
 from os.path import dirname
@@ -14,6 +15,9 @@ from transformers import AutoTokenizer
 
 sys.path[:0] = [dirname(__file__), f"{dirname(__file__) or '.'}/../process"]
 import schemas
+from patterns import INSTEAD, SPANS
+from spans import spans
+from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS
 from zod import PAIRS
 
 tokenizer = AutoTokenizer.from_pretrained(sys.argv[1])
@@ -194,6 +198,56 @@ with contextlib.redirect_stderr(io.StringIO()) as said:
         pass
     assert late[5100].judge([7]) is None
 assert said.getvalue() == "a request with a schema fails, no token is left that its reply could go on with\n", "a row without a token goes to the card, or nobody says why it does not"
+assert set(SPANS) == set(STRING_SUPPORTED_FORMATS), "vLLM knows other formats than these"
+for form, span in SPANS.items():
+    assert spans({"type": "string", "format": form}) == span, f"the grammar for {form} takes texts of {spans({'type': 'string', 'format': form})} characters, and not of {span}"
+for form, pattern in PAIRS:
+    least, most = sre.parse(pattern).getwidth()
+    assert least >= SPANS[form][0] and (SPANS[form][1] is None or most <= SPANS[form][1]), f"zod's {form} takes texts of {least} to {most} characters"
+
+
+def asks(form, more, **limits):
+    schema = {"type": "object", "properties": {"strict": {"type": "string", "format": form, **limits}}, "required": ["strict"]}
+    return ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "MINE", "schema": schema, **more}}).encode(), 0) is not schemas.UNUSABLE
+
+
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    for more in ({"strict": True}, {"strict": False}, {"strict": None}, {}):
+        assert asks("uri", more, minLength=1) and asks("uuid", more, minLength=36, maxLength=36), f"a length that the format holds anyway is refused with {more}"
+    assert "a schema is served" not in said.getvalue(), "a length that nothing is lost by is named"
+    for more in ({"strict": True}, {}):
+        assert not asks("uri", more, minLength=3) and not asks("uri", more, minLength=1, maxLength=2083) and not asks("uuid", more, maxLength=35), "a length that nothing holds is served"
+    assert "served" not in said.getvalue(), "a schema that is refused is called served"
+    assert asks("MINE", {}, pattern="^a+$") and said.getvalue().count("a schema is served, but its replies are not held to: a format that vLLM does not know\n") == 1 and "MINE" not in said.getvalue(), said.getvalue()
+address = {"type": "string", "format": "uri", "minLength": 1}
+others = {"$ref": "#/$defs/a", "anyOf": [{"type": "string"}, {"type": "null"}], "oneOf": [{"type": "string"}, {"type": "null"}], "allOf": [{"type": "string"}], "enum": ["", "a"], "const": ""}
+assert set(others) == INSTEAD, "a keyword that stands in a format's stead is not tried"
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    for name, value in others.items():
+        for strict in ({"strict": True}, {}):
+            for limits in ({"minLength": 1}, {"format": "MINE", "pattern": "^a+$"}):
+                whole = {"$defs": {"a": {"type": "string"}}, "type": "object", "properties": {"to": {"type": "string", "format": "uri", name: value, **limits}}}
+                begun = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": whole, **strict}}).encode(), 0)
+                assert begun is schemas.UNUSABLE, f"{limits} beside {name} is served, and nothing holds it"
+assert "served" not in said.getvalue(), "a schema that is refused is called served"
+for name in ("anyOf", "oneOf", "allOf"):
+    assert follows({name: [address]}, "https://a.b") and not follows({name: [address]}, ""), f"an address inside {name} is refused or not held"
+assert follows(address, "https://a.b/c?d=e") and not follows(address, "a b") and not follows(address, ""), "the format of an address does not hold"
+handed, compile_grammar = [], made.backend.compile_grammar
+made.backend.compile_grammar = lambda *given, **more: (handed.append(given), compile_grammar(*given, **more))[1]
+with contextlib.redirect_stderr(io.StringIO()):
+    for strict in ({"strict": True}, {"strict": False}, {}):
+        inner = {"type": "object", "properties": {"to": {**address, "maxLength": 2083}}, "required": ["to"], **strict}
+        for content in ({"type": "json_schema", "json_schema": inner}, {"type": "json_schema", "json_schema": inner, **strict}):
+            whole = {"type": "structural_tag", "format": {"type": "tag", "begin": "<a>", "content": content, "end": "</a>"}, **strict}
+            begun = ready(made, json.dumps(whole).encode(), 0)
+            assert begun is not schemas.UNUSABLE and json.loads(handed[-1][1]) == whole, f"a tool's schema is refused or changed, with {strict} in it"
+made.backend.compile_grammar = compile_grammar
+assert len(handed) == 5, handed
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    broken = {"type": "object", "properties": {"a": {"type": "string", "pattern": "^.{0,200}$"}}, "not": {}}
+    assert ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": broken}}).encode(), 0) is schemas.UNUSABLE
+assert "served" not in said.getvalue() and "a schema is refused" in said.getvalue(), "the log says served, and then refused"
 QUOTE, A, B = (tokenizer.encode(sign)[0] for sign in '"ab')
 begun = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "^(a\t|b)$"}}}).encode(), 0)
 while False in (given := made.mask([(5101, begun, 0, [QUOTE, A, 7], 3), (5102, begun, 0, [QUOTE, B], 2)]))[2].values():
