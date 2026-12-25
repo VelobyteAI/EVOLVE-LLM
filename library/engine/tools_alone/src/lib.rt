@@ -83,19 +83,93 @@ fn asks_format(book: &Book, raw: &[u8]) -> bool
     }
 }
 
-#[derive(Drop)]
-struct Alone<O, W, R> {
-    book: Book,
-    offered: O,
-    wished: W,
-    inner: R,
+pub trait Clash<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Clash };
+
+    fn clashes(&self, id: u64, raw: &[u8], stopped: bool) -> bool
+        ensures { result ≡ (meaning self.now).clashes id raw.now stopped };
+
+    fn why(&self) -> Vec<u8>
+        ensures { result ≡ (meaning self.now).why };
 }
 
-impl<level l, O: Offered<l>, W: Wished<l>, R: Reader<l>> Reader<l> for Alone<O, W, R>
+#[derive(Drop)]
+struct Stops<W> {
+    wished: W,
+}
+
+impl<level l, W: Wished<l>> Clash<l> for Stops<W>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.tools_alone it.book (O-Offered.meaning it.offered) (W-Wished.meaning it.wished) (R-Reader.meaning it.inner) };
+    ghost meaning = { λ it. specs.stops_clash (W-Wished.meaning it.wished) };
+
+    #[total]
+    fn clashes(&self, id: u64, raw: &[u8], stopped: bool) -> bool {
+        if stopped { return true; }
+        !self.wished.wish(id, raw).is_empty()
+    }
+
+    #[total]
+    fn why(&self) -> Vec<u8> {
+        explained(b"\"stop\"", b"This server can't look for stop texts while tools are offered. Leave out one of the two.")
+    }
+}
+
+#[derive(Drop)]
+struct Format {
+    book: Book,
+}
+
+impl<level l> Clash<l> for Format
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.format_clash it.book };
+
+    #[total]
+    fn clashes(&self, id: u64, raw: &[u8], stopped: bool) -> bool {
+        asks_format(&self.book, raw)
+    }
+
+    #[total]
+    fn why(&self) -> Vec<u8> {
+        explained(b"\"response_format\"", b"This server can't hold a reply to a format while tools are offered: the model could never call one. Leave out one of the two.")
+    }
+}
+
+#[total]
+pub fn stops_clash_open<level l, W: Wished<l> + Drop<l>>(wished: W) -> impl Clash<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Clash.meaning result ≡ specs.stops_clash (W-Wished.meaning wished) }
+{
+    Stops { wished }
+}
+
+#[total]
+pub fn format_clash_open<level l>(book: Book) -> impl Clash<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Clash.meaning result ≡ specs.format_clash book }
+{
+    Format { book }
+}
+
+#[derive(Drop)]
+struct Alone<O, C, R> {
+    offered: O,
+    clash: C,
+    inner: R,
+}
+
+impl<level l, O: Offered<l>, C: Clash<l>, R: Reader<l>> Reader<l> for Alone<O, C, R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.tools_alone (O-Offered.meaning it.offered) (C-Clash.meaning it.clash) (R-Reader.meaning it.inner) };
 
     #[total]
     fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
@@ -104,12 +178,7 @@ where
             Meant::Tells(wire) => Meant::Tells(wire),
             Meant::Wants(wanted) => {
                 if !self.offered.offers(id, raw) { return Meant::Wants(wanted); }
-                if !self.wished.wish(id, raw).is_empty() || !wanted.stop.is_empty() {
-                    return Meant::Tells(explained(b"\"stop\"", b"This server can't look for stop texts while tools are offered. Leave out one of the two."));
-                }
-                if asks_format(&self.book, raw) {
-                    return Meant::Tells(explained(b"\"response_format\"", b"This server can't hold a reply to a format while tools are offered: the model could never call one. Leave out one of the two."));
-                }
+                if self.clash.clashes(id, raw, !wanted.stop.is_empty()) { return Meant::Tells(self.clash.why()); }
                 Meant::Wants(wanted)
             }
         }
@@ -117,11 +186,11 @@ where
 }
 
 #[total]
-pub fn tools_alone_open<level l, O: Offered<l> + Drop<l>, W: Wished<l> + Drop<l>, R: Reader<l> + Drop<l>>(book: Book, offered: O, wished: W, inner: R) -> impl Reader<l> + Drop<l>
+pub fn tools_alone_open<level l, O: Offered<l> + Drop<l>, C: Clash<l> + Drop<l>, R: Reader<l> + Drop<l>>(offered: O, clash: C, inner: R) -> impl Reader<l> + Drop<l>
 where
     l >= 1,
     logic l
-    ensures { result-Reader.meaning result ≡ specs.tools_alone book (O-Offered.meaning offered) (W-Wished.meaning wished) (R-Reader.meaning inner) }
+    ensures { result-Reader.meaning result ≡ specs.tools_alone (O-Offered.meaning offered) (C-Clash.meaning clash) (R-Reader.meaning inner) }
 {
-    Alone { book, offered, wished, inner }
+    Alone { offered, clash, inner }
 }
