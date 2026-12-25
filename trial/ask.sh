@@ -1,10 +1,15 @@
 set -o pipefail
+export RATTLE_SDK EVOLVE_HOME EVOLVE_HOST=$PWD
+mkdir -p /tmp/l
+echo "#### start"
+if (PROBLEM=answering SELECTION=$PWD/trial/log framework/first/build) > /tmp/l/built 2>&1; then
+  echo "built and proved"; tail -4 /tmp/l/built | cut -c1-300; cat "$RUN_RESULTS_DIR/offline.verdict.axioms" | cut -c1-300
+  python3 trial/asks.py "$RUN_RESULTS_DIR" "$SERVE_CONFIG" 2>&1 | tail -40
+else grep -v "^admitted" /tmp/l/built | cut -c1-700 | tail -50; fi
 unset SELECTION PROBLEM SERVE_CONFIG
 export RATTLE_SDK EVOLVE_HOME EVOLVE_HOST=$PWD
 g=framework/first/guard
 s=$SECONDS
-mkdir -p /tmp/l
-echo "#### start"
 for p in steps_back guard_play; do
   if evolve/evolve admit $p > /tmp/l/said 2>&1; then echo "admitted $p"; tail -3 /tmp/l/said | cut -c1-300
   else echo "REFUSED $p"; grep -A14 "goal\|error" /tmp/l/said | cut -c1-500 | head -110; [ $p = steps_back ] || { echo "#### stop"; exit 0; }; fi
@@ -19,7 +24,7 @@ play() { # name, back, states
 }
 echo "many ended first_mean first_longest over_50 done_mean last_done still calls rounds"
 play live "$live" ""
-for r in 0 4; do for e in 16 64; do
+for r in 0 4; do for e in 64; do
   play "rank reserved $r every $e" "(waiting.waiting $live (by_rank.by_rank 1000 $r) 0 $e ground)" "\\n  (state (by_rank.Ranks 1000 $r))\\n  (state (waiting.Allowed_past $e))"
 done; done
 echo "$((SECONDS-s)) s"
