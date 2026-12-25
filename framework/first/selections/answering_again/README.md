@@ -30,6 +30,8 @@ For replies in JSON, vLLM's callable also needs [`"schemas": true`](../../../../
 
 What isn't found is computed again. The reply is the same, it only comes later, and nobody is told.
 
+A turn that added fewer than 64 tokens isn't saved by itself. After it, the text of the turn before is found, and those few tokens are read again too.
+
 ## What to look at
 
 As with [`coming_back`](../coming_back/README.md#what-to-look-at): the time to the first token of a later turn, the longest pause in the other replies, and the line about the stores at the end. If copies were made and later turns are no faster, look at your clients' tools first.
