@@ -2,7 +2,9 @@
 
 The entry for requests with tools in the [list of kinds](../kinds). It works in front of any reader, and stands before the entry for JSON, [`json_kind`](../json_kind).
 
-For **requests without tools** it promises that they are read as by the reader behind. If the model's text has no marks for reasoning or calls, the reply is the same too. For a text with such marks it promises nothing.
+For **requests without tools** it promises that they are read as by the reader behind. If the model's text has no marks for reasoning or calls, the reply is the same too. A mark is a single byte, 249 or 250, and no text of a model has one: [`conversing`](../conversing) promises the text of [`talk`](../talk/specs/Detokenize.antt), where every byte that isn't valid UTF-8 [is replaced](../strings/specs/Decode.antt) by U+FFFD, also if the model draws a token that is such a byte. That step is part of what the model's reply means, so it comes before every veil. This entry doesn't join the two proofs.
+
+**A reply with an open call never ends as finished by itself, whatever ended it.**
 
 For **requests with tools** ([`With_tools`](specs/Asking.antt)):
 
