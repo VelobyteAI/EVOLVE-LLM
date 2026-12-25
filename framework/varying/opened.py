@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .evolve import ROOT, Evolve
-from .forms import is_number, part_of, put_at, read_forms, subterms, swap, write
+from .forms import is_number, part_of, put_at, read_forms, subterms, write
 from .handed import LARGEST_NUMBER
 from .library import Library
 from .selection import Selection
@@ -108,7 +108,6 @@ class Opened:
     def __init__(self, steps, library):
         if any(step[0] in ("name", "rewrite") for step in steps) or [step[0] for step in steps].count("bind") != 1:
             raise CannotOpen("only a log that writes one engine out in a single step can be opened")
-        self.steps = [step for step in steps if step[0] == "pick" or step[0] != "bind" and not any(map(is_number, subterms(step)))]
         self.engine = next(step for step in steps if step[0] == "bind")[2]
         ranges, selection = Ranges(library), Selection([("bind", "engine", self.engine)], library)
         self.numbers = [self.number(hole, ranges) for hole in selection.holes if hole.is_number]
@@ -116,6 +115,8 @@ class Opened:
         if not words or len(set(words)) != len(words):
             raise CannotOpen(f"these numbers can't be told apart by name: {' '.join(sorted(words))}")
         self.term = self.with_each([number.word for number in self.numbers])
+        self.steps = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
+                      if step[0] in ("bind", "pick") or not any(map(is_number, subterms(step)))]
         built_in = [term for term in subterms(self.term) if is_number(term)]
         if built_in:
             raise CannotOpen(f"some numbers of the engine have no name: {' '.join(built_in)}")
@@ -164,15 +165,15 @@ class Written:
         self.asked, self.opened, self.numbers, self.as_logged = asked, opened, opened.numbers, as_logged
 
     def problem(self):
-        parts, term = self.asked.parts, self.opened.term
-        engine, sort = parts["params"][0]
+        parts = self.asked.parts
         ranges = [bound for number in self.numbers if number.asked for bound in self.bounds(number)]
         return ("problem",
                 ("inputs", *parts["inputs"], *((number.word, "Nat") for number in self.numbers)),
+                ("params", *parts["params"]),
                 ("assume", *parts["assume"], *ranges),
-                ("require", *swap(parts["require"], engine, term)),
-                ("yield", term, sort),
-                ("ensure", *parts["ensure"], ("same", "result", term)),
+                ("require", *parts["require"]),
+                ("yield", *parts["yield"]),
+                ("ensure", *parts["ensure"], ("same", "result", self.opened.term)),
                 ("promise", *parts["promise"]))
 
     def bounds(self, number):
