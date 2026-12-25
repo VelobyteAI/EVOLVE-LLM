@@ -36,7 +36,8 @@ class Reply:
 
 
 class Schemas:
-    def __init__(self, settings, vocabulary, config):
+    def __init__(self, settings, vocabulary, config, sequences=0):
+        self.most = max(MOST, 2 * sequences)
         model = settings.model_config
         tokenizer = cached_tokenizer_from_config(model)
         ends = model.try_get_generation_config().get("eos_token_id", tokenizer.eos_token_id)
@@ -89,7 +90,7 @@ class Schemas:
 
     def find(self, value):
         if value not in self.known:
-            while len(self.known) >= MOST:
+            while len(self.known) >= self.most:
                 del self.known[next(iter(self.known))]
             self.known[value] = self.pool.submit(self.compile, value), time.monotonic()
         compiled, since = self.known[value] = self.known.pop(value)
