@@ -4,7 +4,7 @@ from patterns import held
 from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS
 from xgrammar import structural_tag
 
-NOTES = {"title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly", "$comment", "discriminator", "$schema", "nullable"}
+NOTES = {"title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly", "$comment", "discriminator", "$schema", "nullable", "example"}
 NUMBERS = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
 SHAPES = {
     "string": ({"minLength", "maxLength"}, {"pattern"}, {"format"}),
@@ -18,6 +18,7 @@ SHAPES = {
 ALONE = ("$ref", "anyOf", "oneOf", "allOf")
 TABLES = ("$defs", "definitions")
 IMPLIED = {("object",): {"properties", "required", "additionalProperties"}, ("array",): {"items"}}
+STEPS = 20_000
 COUNTS = {"minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"}
 BINDING = set().union(*(shape for shapes in SHAPES.values() for shape in shapes), ALONE, TABLES, ("type", "enum", "const"))
 KNOWN = BINDING | NOTES | {"$id", "$anchor", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor", "$vocabulary", "id", "not", "if", "then", "else", "multipleOf", "uniqueItems", "contains", "minContains", "maxContains", "additionalItems",
@@ -42,13 +43,19 @@ def names(keys):
 
 class Reading:
     def __init__(self, schema):
-        self.root, self.loose = schema, []
+        self.root, self.loose, self.steps, self.pairs = schema, [], STEPS, {}
         self.read(schema, True)
 
     def miss(self, what):
         what in self.loose or self.loose.append(what)
 
+    def step(self):
+        self.steps -= 1
+        if self.steps < 0:
+            raise ValueError("too many steps")
+
     def read(self, schema, root=False):
+        self.step()
         if schema is True:
             return
         if not isinstance(schema, dict):
@@ -61,10 +68,10 @@ class Reading:
                 self.read(part)
         for name in ONES:
             schema.get(name, False) is False or self.read(schema[name])
-        keys = set(schema) - NOTES - set(TABLES if root else ())
+        keys = {key for key in schema if not key.startswith("x-")} - NOTES - set((*TABLES, "$id") if root else ())
         beside = keys & {*ALONE, "enum", "const"}
         if beside:
-            allowed = {*beside, "type"} if len(beside) == 1 and beside < {"enum", "const"} else beside if len(beside) == 1 else set()
+            allowed = {*beside, "type"} if len(beside) == 1 and (beside < {"enum", "const"} or self.agrees(schema)) else beside if len(beside) == 1 else set()
             keys <= allowed or self.miss(f"{names(keys)} together")
             for name in beside:
                 self.joined(name, schema)
@@ -92,7 +99,7 @@ class Reading:
 
     def plain(self, schema):
         passed = []
-        while isinstance(schema, dict) and ("$ref" in schema or "allOf" in schema):
+        while isinstance(schema, dict) and not self.step() and ("$ref" in schema or "allOf" in schema):
             if any(schema is other for other in passed):
                 return None
             passed.append(schema)
@@ -107,8 +114,22 @@ class Reading:
         kinds = [kinds] if isinstance(kinds, str) else kinds if isinstance(kinds, list) else []
         return {kind for kind in kinds if isinstance(kind, str)} or {next(kind for kind in SHAPES if fits(value, {kind})) for value in self.values(schema)}
 
+    def agrees(self, schema):
+        wide = self.kinds({"type": schema.get("type")})
+        parts = [part for name in LISTS[:3] if isinstance(schema.get(name), list) for part in schema[name]] + [{name: schema[name]} for name in ("$ref",) if name in schema]
+        ends = [self.plain(part) for part in parts]
+        kinds = [self.kinds(end) if isinstance(end, dict) else set() for end in ends]
+        return bool(kinds) and all(own and all(kind in wide or kind == "integer" and "number" in wide for kind in own) for own in kinds)
+
     def apart(self, one, other):
-        one, other = self.plain(one), self.plain(other)
+        pair = id(one), id(other)
+        if pair not in self.pairs:
+            self.pairs[pair] = False
+            self.pairs[pair] = self.differ(self.plain(one), self.plain(other))
+        return self.pairs[pair]
+
+    def differ(self, one, other):
+        self.step()
         if not isinstance(one, dict) or not isinstance(other, dict):
             return False
         ways = [self.values(one), self.values(other)]
@@ -199,13 +220,23 @@ def styled(tag):
 
 
 def loose(schema):
-    return Reading(schema).loose
+    try:
+        return Reading(schema).loose
+    except Exception:
+        return ["something in it that could not be judged"]
 
 
-def loose_tag(tag):
+def read_tag(tag):
     found = list(dict.fromkeys(what for schema in schemas(tag) for what in loose(schema)))
     odd = set(tag) != {"type", "format"} or fields(tag["format"]) if "structures" not in tag else set(tag) != {"type", "structures", "triggers"} or any(set(part) != {"begin", "schema", "end"} for part in tag["structures"])
     return found + ["an unknown field of a structural tag"] * odd + ["a schema in another style than JSON"] * styled(tag) + ["a regex as it is written here"] * any(not held(part.get("pattern")) for part in parts(tag, "regex"))
+
+
+def loose_tag(tag):
+    try:
+        return read_tag(tag)
+    except Exception:
+        return ["something in it that could not be judged"]
 
 
 def page():

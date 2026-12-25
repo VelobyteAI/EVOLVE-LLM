@@ -1,16 +1,19 @@
 import json
 import random
 import sys
-from os.path import abspath, dirname
+import time
+from os.path import abspath, dirname, exists
 
 import jsonschema
 import numpy as np
 import torch
 import xgrammar
+from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS, has_xgrammar_unsupported_json_features
 from xgrammar.testing import _is_grammar_accept_string as takes
 
 sys.path.insert(0, dirname(abspath(__file__)))
 from keywords import BINDING, FIELDS, KNOWN, NOTES, loose, loose_tag, page
+from patterns import settled
 
 STRING, INTEGER, OBJECT, ARRAY = ({"type": kind} for kind in ("string", "integer", "object", "array"))
 AB = {"a": INTEGER, "b": INTEGER}
@@ -28,7 +31,7 @@ HOLDS = [
     ({**OBJECT, "properties": {"a": INTEGER, "b": {"$ref": "#/properties/a"}}}, {"b": 1}, {"b": "x"}), ({**OBJECT, "properties": {"a": {**ARRAY, "items": INTEGER}, "b": {"$ref": "#/properties/a/items"}}}, {"b": 1}, {"b": "x"}), ({**STRING, "nullable": True}, "a", None), ({"properties": AB, "required": ["a"]}, {"a": 1}, {"b": 1}), ({"items": INTEGER}, [1], ["a"]), ({**OBJECT, "properties": AB, "additionalProperties": False, "minProperties": 1, "required": ["a"]}, {"a": 1}, {"b": 1}),
     ({**OBJECT, "properties": AB, "required": ["a"], "maxProperties": 1}, {"a": 1}, {"a": 1, "b": 1}), ({**OBJECT, "properties": AB, "additionalProperties": INTEGER, "maxProperties": 1}, {"c": 1}, {"a": 1, "c": 1}),
     ({"enum": ["a", 1]}, "a", "b"), ({"const": "a"}, "a", "b"), ({"type": "string", "enum": ["a"]}, "a", "b"),
-    ({"$ref": "#/$defs/x", "$defs": {"x": INTEGER}}, 1, "a"), ({"$ref": "#/definitions/x", "definitions": {"x": INTEGER}}, 1, "a"), ({"anyOf": [INTEGER, STRING]}, 1, None), ({"oneOf": [INTEGER, STRING]}, 1, None), ({"allOf": [INTEGER]}, 1, "a"),
+    ({"$ref": "#/$defs/x", "$defs": {"x": INTEGER}}, 1, "a"), ({"$ref": "#/definitions/x", "definitions": {"x": INTEGER}}, 1, "a"), ({"anyOf": [INTEGER, STRING]}, 1, None), ({"oneOf": [INTEGER, STRING]}, 1, None), ({"allOf": [INTEGER]}, 1, "a"), ({"type": "string", "anyOf": [{**STRING, "maxLength": 1}, {"const": "ab"}]}, "a", 1), ({"type": "integer", "$ref": "#/$defs/x", "$defs": {"x": INTEGER}}, 1, "a"),
     ({"oneOf": [{**OBJECT, "properties": {"k": {"const": way}, "v": INTEGER}, "required": ["k"]} for way in ("a", "b")]}, {"k": "b"}, {"k": "c"}),
     ({"type": "object", "properties": {"next": {"anyOf": [{"type": "null"}, {"$ref": "#"}]}}, "required": ["next"]}, {"next": {"next": None}}, {"next": 1}),
 ]
@@ -44,7 +47,7 @@ LOOSE = [
     {**OBJECT, "patternProperties": {"^x$": INTEGER, "^y$": STRING}}, {**OBJECT, "propertyNames": {"pattern": "^x$"}, "required": ["a"]}, {**OBJECT, "propertyNames": {"maxLength": 1}}, {**OBJECT, "propertyNames": {"type": "integer"}}, {**OBJECT, "propertyNames": {"pattern": "^x$"}, "additionalProperties": False}, {**OBJECT, "properties": {"a": False}}, {**OBJECT, "properties": AB, "anyOf": [{"required": ["a"]}, {"required": ["b"]}]},
     {"$ref": "#/$defs/x", "maximum": 1, "$defs": {"x": INTEGER}}, {"$ref": "#/$defs/y"}, {"$ref": "#/properties/a"}, {**OBJECT, "properties": {"a": {"$ref": "#/properties"}}}, {**OBJECT, "properties": {"a": INTEGER, "b": {"$ref": "#/properties/a/type"}}}, {**ARRAY, "prefixItems": [{"$ref": "#/prefixItems/0"}]}, {"anyOf": [INTEGER, {**ARRAY, "items": {"$ref": "#/anyOf/0"}}]}, {"$ref": "#q", "$defs": {"x": {"$anchor": "q"}}}, {"$ref": "#/$defs/x", "$defs": {"x": {"$ref": "#/$defs/x"}}}, {"$ref": "#"}, {"$ref": "#/$defs/x", "$defs": {"x": {**INTEGER, "not": {}}}},
     {"type": "string", "anyOf": [STRING, INTEGER]}, {"anyOf": [STRING, INTEGER], "maxLength": 1}, {"anyOf": []}, {"oneOf": [INTEGER, {"type": "number"}]}, {"oneOf": [STRING, {"enum": ["a"]}]}, {"oneOf": [{**OBJECT, "properties": AB}, {**OBJECT, "properties": AB}]}, {"allOf": [INTEGER, {**INTEGER, "maximum": 2}]}, {"allOf": [INTEGER], "maximum": 2}, {"allOf": []},
-    {"not": STRING}, {"if": STRING, "then": {"maxLength": 1}}, {**INTEGER, "not": {"const": 1}}, {"$dynamicRef": "#x"}, {"$id": "http://a.b", **INTEGER}, False, "x", None,
+    {"not": STRING}, {"if": STRING, "then": {"maxLength": 1}}, {**INTEGER, "not": {"const": 1}}, {"$dynamicRef": "#x"}, {**ARRAY, "items": {"$id": "http://a.b", **INTEGER}}, False, "x", None,
     *({**STRING, "pattern": pattern} for pattern in ("^(?!ab)a.*$", "^a(?=b).*$", "a^b", "a$b", "^(a$|b)c$", "(a|^b)", "a\\|^b", "^\\Aa$", "^\\p{L}$", "^(a)\\1$", "^a\\b$", "(?i)^a$", 5)),
 ]
 NEST = {"items": lambda bad: {**ARRAY, "items": bad}, "prefixItems": lambda bad: {**ARRAY, "prefixItems": [STRING, bad]}, "properties": lambda bad: {**OBJECT, "properties": {"a": bad}}, "additionalProperties": lambda bad: {**OBJECT, "additionalProperties": bad},
@@ -67,7 +70,7 @@ for schema, good, bad in HOLDS + [({**STRING, "format": name}, *texts) for name,
     assert not takes(held, text(bad)), f"{schema} takes {bad!r}, so its keyword does not bind"
     used |= set(schema)
 assert BINDING <= used, f"listed, but not shown to bind: {BINDING - used}"
-assert not loose({**INTEGER, **dict.fromkeys(NOTES, "x")}) and not loose({}) and not loose(True)
+assert not loose({**INTEGER, **dict.fromkeys(NOTES, "x"), "$id": "http://a.b", "x-mine": 1}) and not loose({}) and not loose(True)
 for bad in LOOSE:
     assert loose(bad), f"nothing is named for this schema: {bad}"
 for name, nest in NEST.items():
@@ -77,6 +80,32 @@ for schema in SECRETS:
     assert loose(schema) and "Q1" not in " ".join(loose(schema)), f"the client's own words go into the log: {loose(schema)}"
 assert set(sum((what.replace(" together", "").replace(" as it is written here", "").split(" and ") for bad in LOOSE for what in loose(bad) if " with" not in what and " to " not in what and "no object" not in what), [])) <= KNOWN | {"an unknown keyword"}
 
+def ring(kind, first):
+    own, back = {"kind": {"const": kind}}, {"next": {"$ref": f"#/$defs/{kind}"}}
+    return {**OBJECT, "properties": {**back, **own} if first else {**own, **back}, "required": ["next", "kind"]}
+
+
+for first in (True, False):
+    assert loose({"oneOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}], "$defs": {kind: ring(kind, first) for kind in "AB"}}) == [], "two schemas that lead back to themselves are not told apart"
+assert loose({"oneOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}], "$defs": {kind: {**OBJECT, "properties": {"next": {"$ref": f"#/$defs/{kind}"}}, "required": ["next"]} for kind in "AB"}})
+deep = STRING
+for _ in range(5000):
+    deep = {"type": "array", "items": deep}
+wide = {"oneOf": [{**OBJECT, "properties": {f"p{n}": INTEGER for n in range(300)}, "required": [f"p{n}" for n in range(300)]} for _ in range(60)]}
+for hard in (deep, wide, {"type": "string", 5: 1}, {"$ref": ["x"]}, {"enum": 5}, {"properties": 5, "type": {"a": 1}}, {"type": [[1]]}):
+    begun = time.monotonic()
+    assert loose(hard) and loose_tag({"type": "structural_tag", "format": {"type": "json_schema", "json_schema": hard}}) and time.monotonic() - begun < 3, "a schema that cannot be judged has to be served, and soon"
+shared = f"{dirname(abspath(__file__))}/../../library/engine/strict_schema/shared"
+if exists(f"{shared}/sent.json"):
+    rule, sent = (json.load(open(f"{shared}/{name}.json")) for name in ("rule", "sent"))
+    let = {name: one["json_schema"]["schema"] for name, one in sent["sent"].items() if one["refused_for"] is None and "schema" in one["json_schema"]}
+    served = {name: made for name, schema in let.items() if not has_xgrammar_unsupported_json_features(made := settled(schema, STRING_SUPPORTED_FORMATS))}
+    named = {name: loose(schema) for name, schema in served.items()}
+    assert len(served) > 100 and not any(named.values()), f"the engine lets through what does not hold a reply here: { {name: found for name, found in named.items() if found} }"
+    assert set(rule["describes"]) <= NOTES | {"$defs", "definitions"} and {*rule["stands_alone"], *rule["needs_a_type"], *rule["stands_for_a_type"]} <= BINDING, "the engine's list has other keywords"
+    print(f"ok   {len(served)} schemas that the engine lets through hold a reply here")
+else:
+    print("skip the engine's own list is not there yet: library/engine/strict_schema/shared")
 content = {"type": "json_schema", "json_schema": {**OBJECT, "properties": AB}}
 tag = {"type": "tag", "begin": "<a>", "content": content, "end": "</a>"}
 FORMS = [content, tag, {"type": "sequence", "elements": [{"type": "const_string", "value": "x"}, tag]}, {"type": "or", "elements": [tag]}, {"type": "triggered_tags", "triggers": ["<a>"], "tags": [tag], "at_least_one": True}, {"type": "tags_with_separator", "tags": [tag], "separator": ","},
