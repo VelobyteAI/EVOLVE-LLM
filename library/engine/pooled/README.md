@@ -13,16 +13,8 @@ It's the first back that meets the [statement for shared memory](../shared_memor
 The part sees the questions in order, with what each takes now, what of it stands in a sequence already and what it may still say. It can only hold back, so the proof holds for every part. Which one to take is a choice:
 
 * **Everybody who fits now** (`pooled`): many run at once. When their texts grow and the memory is full, the younger ones stop until older ones are done. A reply can then stand still for a long time.
-* **Only those whose whole reply fits** (`pooled_by` with [`room_kept`](../room_kept/package.evolve) at 100): whoever has begun never stops for want of memory, which [`never_stops`](../never_stops/package.evolve) proves of the part. New questions wait longer instead, and few run at once if clients ask for far more tokens than they use.
+* **Only those whose whole reply fits** (`pooled_by` with [`room_kept`](../room_kept/package.evolve) at 100): whoever has begun doesn't stop for want of memory, with [one exception](#what-never_stops-doesnt-cover) in this back. [`never_stops`](../never_stops/package.evolve) proves it of the part, under its conditions. New questions wait longer instead, and few run at once if clients ask for far more tokens than they use.
 * **Something between:** `room_kept` with a smaller number.
-
-**What `never_stops` doesn't cover.** It starts from questions that all fit with their whole replies, and from new ones whose text isn't in a sequence yet. By reading, there are three ways around that:
-
-* **The same prompt twice.** `room_kept` takes a question for begun if at most one token of its text is missing in a sequence. A second question with the same prompt looks like that as soon as the first one's is computed. It comes in without room for its reply being checked, and later somebody who has begun may have to stop.
-* **An oldest question that comes in whatever the part says.** Here it finds nobody begun behind it, because questions keep their order of arrival. In an engine with another order it can take the room that others count on.
-* **A question read in pieces.** After its first piece it doesn't count as begun, though its text takes memory already. This back sends no pieces. In one that does, such a question may stop halfway with a number below 100, or if the order changes.
-
-Nobody loses a reply by this. It only waits longer.
 
 `Example` runs through it: three questions run where one would fit at full length, the youngest gives way and is computed again, and all three finish.
 
@@ -31,3 +23,13 @@ The program is `pooled_by_open`. It takes what every port tells, the `Memory` of
 `Case` applies this to the small case of the statement, with one port and with a second one that has told nothing.
 
 `pooled_answers_any_model` says a little more than the statement asks: the back also answers for a model whose answers lie outside the vocabulary.
+
+## What `never_stops` doesn't cover
+
+It starts from questions that all fit with their whole replies, and from new ones whose text isn't in a sequence yet. There are three ways around that. The guard has shown the first one, with a load that isn't in it yet. The other two were found by reading:
+
+* **The same prompt twice.** `room_kept` takes a question for begun if at most one token of its text is missing in a sequence. A second question with the same prompt looks like that if it is already waiting when the first one's has just been computed. It comes in without room for its reply being checked, and later somebody who has begun may have to stop.
+* **An oldest question that comes in whatever the part says.** Here it finds nobody begun behind it, because questions keep their order of arrival. In an engine with another order it can take the room that others count on.
+* **A question read in pieces.** After its first piece it doesn't count as begun, though its text takes memory already. This back sends no pieces. In one that does, such a question may stop halfway with a number below 100, or if the order changes.
+
+Nobody loses a reply by this. It only waits longer.
