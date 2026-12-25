@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import random
 import sys
@@ -5,6 +7,7 @@ import time
 from os.path import dirname
 from types import SimpleNamespace as Made
 
+import numpy as np
 import torch
 from transformers import AutoTokenizer
 
@@ -36,8 +39,7 @@ def masks(made, rows):
 
 
 def allowed(bits, row):
-    words = bits[row].numpy().astype("uint32")
-    return [n for n in range(VOCABULARY) if words[n >> 5] >> (n & 31) & 1]
+    return np.flatnonzero(np.unpackbits(bits[row].numpy().view(np.uint8), bitorder="little")[:VOCABULARY]).tolist()
 
 
 def write(made, sequence, start, prompt, before=()):
@@ -120,6 +122,51 @@ for prompt in ([1, 2], [1, OPENS, 7, CLOSES, 5, TURN, 3]):
 assert made.begin(0, {"response_format": b'{"type": "text"}', "reply_begins": b'{"from": 1}'}, [0], []) in (False, None)
 for bad in (b"{", b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "("}}}', b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "array", "contains": {"type": "null"}, "uniqueItems": true}}}'):
     assert ready(made, bad, 1) is schemas.UNUSABLE, bad
+TAB, LINE = (tokenizer.encode(sign)[0] for sign in "\t\n")
+LIMITED = {"type": "object", "properties": {"a": {"type": "string", "minLength": 3, "maxLength": 12}, "b": {"type": "array", "items": {"type": "string", "maxLength": 9}, "maxItems": 3}, "c": {"type": "object", "propertyNames": {"maxLength": 8}, "additionalProperties": {"type": "null"}}}, "required": ["a", "b", "c"], "additionalProperties": False}
+spelled = [tokenizer.decode([n]) for n in range(VOCABULARY)]
+signs = {n for n, text in enumerate(spelled) if any(ord(sign) < 32 and sign not in "\n\r" for sign in text)}
+closing = {n for n, text in enumerate(spelled) if n in made.ends or any(sign in text for sign in '"}],:')}
+
+
+def random_reply(made, sequence, schema, value=None):
+    begun, text = ready(made, value or json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": schema}}).encode(), 0), []
+    while not text or text[-1] not in made.ends:
+        bits, firsts = masks(made, [(sequence, begun, 0, text, 1)])
+        free = allowed(bits, firsts[sequence])
+        assert free and signs.isdisjoint(free), "a control character may stand in a JSON text"
+        near = [n for n in free if n in closing]
+        text.append(dice.choice(near if near and dice.random() < 0.6 else free))
+    return tokenizer.decode(text[:-1])
+
+
+for n in range(25):
+    json.loads(random_reply(made, 5000 + n, LIMITED))
+DEMANDS = {"type": "string", "pattern": "^a\t$"}
+begun, first = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": DEMANDS}}).encode(), 0), tokenizer.encode('"a')
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    while False in (late := made.mask([(5100, begun, 0, first, 1)])[2]).values():
+        pass
+    assert late[5100].judge([7]) is None
+assert said.getvalue() == "a request with a schema fails, no token is left that its reply could go on with\n", "a row without a token goes to the card, or nobody says why it does not"
+QUOTE, A, B = (tokenizer.encode(sign)[0] for sign in '"ab')
+begun = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "^(a\t|b)$"}}}).encode(), 0)
+while False in (given := made.mask([(5101, begun, 0, [QUOTE, A, 7], 3), (5102, begun, 0, [QUOTE, B], 2)]))[2].values():
+    pass
+bits, firsts, late = given
+assert set(late) == {5101} and {A, B} <= set(allowed(bits, firsts[5101])) and len(allowed(bits, firsts[5101] + 1)) == VOCABULARY, "a guess after which no token is left is not found, or its row goes to the card empty"
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    assert late[5101].judge([B, 3, 4]) == [B, 3, 4] and late[5101].judge(None) is None and not said.getvalue(), "a wrong guess changes a reply"
+    assert late[5101].judge([A, 3, 4]) is None and said.getvalue(), "a right guess gives a token that was chosen without a rule"
+begun, usual, thinking.readable = ready(thinking, VALUE, 2, [1, 2]), thinking.readable, np.zeros_like(thinking.readable)
+assert allowed(masks(thinking, [(5103, begun, 2, [], 1)])[0], 0) == [OPENS], "a prompt that may still think fails although a thought may begin"
+thinking.readable = usual
+TAG = {"type": "structural_tag", "structures": [{"begin": "<call>", "schema": LIMITED, "end": "</call>"}], "triggers": ["<call>"]}
+begun = ready(made, json.dumps(TAG).encode(), 0)
+assert TAB in allowed(masks(made, [(5200, begun, 0, tokenizer.encode("so"), 1)])[0], 0), "free text beside a call has lost its tabs"
+begun = ready(thinking, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": LIMITED}}).encode(), 2, [1, OPENS])
+bits, _ = masks(thinking, [(5300, begun, 2, [7, CLOSES], 3)])
+assert TAB in allowed(bits, 0) and TAB in allowed(bits, 1) and TAB not in allowed(bits, 2), "the thoughts have lost their tabs, or the reply has not"
 steps, times = write(made, 99, 0, []), []
 for turn in range(20):
     begun = ready(made, VALUE, 0)

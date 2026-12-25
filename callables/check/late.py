@@ -67,4 +67,20 @@ for verdict in (False, None):
             assert answers[0] == usual[0]
         assert len(chosen) == 1, "the choice that was put off is not made"
         assert [settled(call) for call in (first(), ahead())] == usual, "a reply is another one after a mask that took long"
+class Verdict:
+    def __init__(self, guesses):
+        self.guesses = guesses
+
+    def judge(self, answer):
+        return None if answer[: len(self.guesses)] == self.guesses else answer
+
+
+right = usual[0][0]
+for guesses, wanted in ((right, None), ([right[0] + 1], "kept"), ([], None)):
+    tokens = [*prompt, *(guesses or [5])]
+    plain = settled(forward(0, [], [(0, [], tokens, 2, words)]))
+    late[0] = Verdict(guesses)
+    answers = settled(forward(0, [], [(0, [], tokens, 2, words)]))
+    late.clear()
+    assert plain[0][:1] == right and answers == ([None] if wanted is None else plain), f"after the guesses {guesses} an entry answers {answers}"
 print("ok   an entry whose mask takes long is not ready, nor is what rests on it, and all others go on")
