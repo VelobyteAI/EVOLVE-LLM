@@ -171,8 +171,10 @@ void run(const char *library, const uint8_t *config, size_t size, const uint32_t
             fprintf(stderr, "%s did not tell how much memory its sequences share\n", library);
             end(1);
         }
-        offer[offer_whole] = told[0];
-        offer[offer_step] = told[1];
+        if (words) {
+            offer[offer_whole] = told[0];
+            offer[offer_step] = told[1];
+        }
     }
     offers[0] = 0;
     put(offers, 4 * (2 + (size_t)offers[1]));
