@@ -108,15 +108,27 @@ The mask is applied before the choice. If the last token of a row is still to co
 
 ### What a schema may say
 
-xgrammar passes over many keywords without a word: `not`, `if`, `dependentRequired`, a limit beside `$ref`, a misspelt name. A reply could then break its schema and nobody would know. So [keywords.py](keywords.py) has a list of what is allowed, and every other schema fails with the reason in the log. It looks at every schema wherever it stands, also inside a `structural_tag`, and at the tag's own fields.
+vLLM refuses five things in a schema that xgrammar can't apply: `multipleOf`, the array keywords `uniqueItems`, `contains`, `minContains` and `maxContains`, a `format` it doesn't know, a `pattern` or `format` beside a length, and some mixtures of keywords for the names of properties and of several `allOf`. The callable refuses them too, wherever the schema stands, also inside a `structural_tag`.
 
-* **By type:** `minLength` and `maxLength`, or a `pattern`, or a `format`; the four limits of numbers; `items`, `prefixItems`, `minItems`, `maxItems`; `properties`, `required`, `additionalProperties`, `minProperties`, `maxProperties`; one `patternProperties`, or `propertyNames` with a pattern, each by itself.
-* **By themselves:** `enum`, `const`, `anyOf`, `$ref` to an entry of `$defs` or `definitions` or to the whole schema, `allOf` with one schema, and `oneOf` if no value can fit two of its schemas.
-* Words that only describe, such as `title` and `default`, may stand anywhere.
-* Every other limit needs its `type` beside it, and `required` only names what `properties` has.
-* A `pattern` holds the whole string, as if it began with `^` and ended with `$`. Lookaheads are refused.
+**xgrammar passes over much more without a word,** such as `not`, `if`, `dependentRequired`, a limit beside `$ref` or a misspelt name. Such a schema is served, but a reply may break it. The callable then writes one line for the schema to stderr, with the names of the keywords that don't hold. It never writes what the client made up itself.
 
-[keywords_test.py](keywords_test.py) needs no card. It shows for each allowed keyword that vLLM's grammar refuses a text that breaks it. It also lets the grammar write texts for random schemas and judges them with `jsonschema`. Run it again with every new version of vLLM or xgrammar.
+This does hold a reply, with its `type` beside it:
+
+| `type` | What holds a reply |
+| --- | --- |
+| `string` | `maxLength`, `minLength`; or `pattern`; or `format` |
+| `integer` | `exclusiveMaximum`, `exclusiveMinimum`, `maximum`, `minimum` |
+| `number` | `exclusiveMaximum`, `exclusiveMinimum`, `maximum`, `minimum` |
+| `boolean` | the type itself |
+| `null` | the type itself |
+| `array` | `items`, `maxItems`, `minItems`, `prefixItems`, `unevaluatedItems` |
+| `object` | `additionalProperties`, `properties`, `required`, `unevaluatedProperties`; or `additionalProperties`, `maxProperties`, `minProperties`; or `maxProperties`, `minProperties`, `properties`; or `patternProperties`; or `propertyNames` |
+
+* **By themselves:** `enum` and `const`, also with a `type` that fits; `anyOf`; `$ref` to an entry of `$defs` or `definitions`, or to the whole schema; `allOf` with one schema; `oneOf` if no value fits two of its schemas.
+* `required` only for names that `properties` has, `patternProperties` with one pattern, `propertyNames` with only a pattern.
+* A `pattern` holds the whole string, as if it began with `^` and ended with `$`. Lookaheads don't hold.
+
+[keywords.py](keywords.py) is this list, and the table is made from it. [keywords_test.py](keywords_test.py) needs no card. It shows for each keyword that vLLM's grammar refuses a text that breaks it, and lets the grammar write texts for random schemas, which `jsonschema` judges. Run it again with every new version of vLLM or xgrammar.
 
 ### Thoughts and schemas
 

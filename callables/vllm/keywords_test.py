@@ -10,7 +10,7 @@ import xgrammar
 from xgrammar.testing import _is_grammar_accept_string as takes
 
 sys.path.insert(0, dirname(abspath(__file__)))
-from keywords import FIELDS, NOTES, OTHER, SHAPES, Checked, check_structural_tag
+from keywords import BINDING, FIELDS, KNOWN, NOTES, loose, loose_tag, page
 
 STRING, INTEGER, OBJECT, ARRAY = ({"type": kind} for kind in ("string", "integer", "object", "array"))
 AB = {"a": INTEGER, "b": INTEGER}
@@ -33,7 +33,7 @@ HOLDS = [
 FORMATS = {"email": ("a@b.co", "a"), "date": ("2020-01-31", "2020-13-01"), "time": ("10:20:30Z", "25:00:00Z"), "date-time": ("2020-01-31T10:20:30Z", "2020-01-31"), "duration": ("P1D", "1D"), "ipv4": ("1.2.3.4", "1.2.3.400"),
            "ipv6": ("::1", "1.2"), "hostname": ("a.b", "-a"), "uuid": ("123e4567-e89b-12d3-a456-426614174000", "123"), "uri": ("http://a.b/c", "a b"), "uri-reference": ("/a", "a b"), "uri-template": ("/a/{b}", "/a/{b"),
            "json-pointer": ("/a", "a"), "relative-json-pointer": ("1/a", "/a")}
-REFUSED = [
+LOOSE = [
     {"minLength": 2}, {"properties": AB}, {"required": ["a"]}, {**STRING, "maxlength": 1}, {**STRING, "nullable": True}, {**STRING, "pattern": "^a$", "maxLength": 3}, {**STRING, "format": "date", "maxLength": 3}, {**STRING, "format": "odd"}, {**STRING, "contentEncoding": "base64"}, {**STRING, "minimum": 3},
     {**INTEGER, "multipleOf": 2}, {**INTEGER, "minLength": 1}, {**INTEGER, "minimum": "3"}, {**INTEGER, "minimum": True}, {**STRING, "minLength": -1}, {**STRING, "minLength": 1.5}, {"type": "strin"}, {"type": []},
     {"type": "string", "enum": ["a", 1]}, {"type": "string", "enum": ["a"], "maxLength": 0}, {"const": "a", "enum": ["b"]}, {"enum": []}, {"type": "string", "const": 1},
@@ -49,14 +49,6 @@ NEST = {"items": lambda bad: {**ARRAY, "items": bad}, "prefixItems": lambda bad:
         "patternProperties": lambda bad: {**OBJECT, "patternProperties": {"^x$": bad}}, "anyOf": lambda bad: {"anyOf": [STRING, bad]}, "oneOf": lambda bad: {"oneOf": [bad]}, "allOf": lambda bad: {"allOf": [bad]}, "$defs": lambda bad: {**STRING, "$defs": {"x": bad}}, "definitions": lambda bad: {**STRING, "definitions": {"x": bad}}}
 
 
-def goes(check, value):
-    try:
-        check(value)
-        return True
-    except ValueError:
-        return False
-
-
 def text(value):
     return json.dumps(value, ensure_ascii=False)
 
@@ -67,18 +59,21 @@ def grammar(schema):
 
 used = set()
 for schema, good, bad in HOLDS + [({**STRING, "format": name}, *texts) for name, texts in FORMATS.items()]:
-    assert goes(Checked, schema), f"this schema should be allowed: {schema}"
+    assert not loose(schema), f"this schema should bind whole, and {loose(schema)} is named: {schema}"
     held = grammar(schema)
     assert takes(held, text(good)), f"{schema} should take {good!r}"
     assert not takes(held, text(bad)), f"{schema} takes {bad!r}, so its keyword does not bind"
     used |= set(schema)
-known = {key for shapes in SHAPES.values() for shape in shapes for key in shape} | {"type", "enum", "const", "$ref", "anyOf", "oneOf", "allOf", "$defs", "definitions"}
-assert known <= used, f"allowed, but not shown to bind: {known - used}"
-assert goes(Checked, {**INTEGER, **dict.fromkeys(NOTES, "x"), "$schema": "x"}) and goes(Checked, {}) and goes(Checked, True)
-for bad in REFUSED:
-    assert not goes(Checked, bad), f"this schema should be refused: {bad}"
+assert BINDING <= used, f"listed, but not shown to bind: {BINDING - used}"
+assert not loose({**INTEGER, **dict.fromkeys(NOTES, "x")}) and not loose({}) and not loose(True)
+for bad in LOOSE:
+    assert loose(bad), f"nothing is named for this schema: {bad}"
 for name, nest in NEST.items():
-    assert goes(Checked, nest(INTEGER)) and not goes(Checked, nest({**INTEGER, "multipleOf": 2})), f"a bad schema under {name} is not seen"
+    assert not loose(nest(INTEGER)) and loose(nest({**INTEGER, "multipleOf": 2})) == ["multipleOf"], f"a schema under {name} is not looked at"
+SECRETS = [{**STRING, "Q1": 1}, {**STRING, "pattern": "^Q1(?!x)$"}, {**STRING, "format": "Q1"}, {"$ref": "#/Q1"}, {"type": "Q1"}, {"type": "string", "enum": ["Q1", 1]}, {**OBJECT, "properties": {"Q1": {"Q1": 1}}, "required": ["Q1x"]}, {"oneOf": [{"const": "Q1"}, {"const": "Q1"}]}, {"anyOf": [STRING], "Q1": 1}, {"Q1": 1}]
+for schema in SECRETS:
+    assert loose(schema) and "Q1" not in " ".join(loose(schema)), f"the client's own words go into the log: {loose(schema)}"
+assert set(sum((what.replace(" together", "").replace(" as it is written here", "").split(" and ") for bad in LOOSE for what in loose(bad) if " with" not in what and " to " not in what and "no object" not in what), [])) <= KNOWN | {"an unknown keyword"}
 
 content = {"type": "json_schema", "json_schema": {**OBJECT, "properties": AB}}
 tag = {"type": "tag", "begin": "<a>", "content": content, "end": "</a>"}
@@ -87,12 +82,13 @@ FORMS = [content, tag, {"type": "sequence", "elements": [{"type": "const_string"
          {"type": "token_triggered_tags", "trigger_tokens": [1], "tags": [tag]}]
 for form in FORMS:
     whole = {"type": "structural_tag", "format": form}
-    assert goes(check_structural_tag, whole), f"this form should be allowed: {form}"
+    assert not loose_tag(whole), f"this form should bind whole, and {loose_tag(whole)} is named: {form}"
     spoilt = json.loads(json.dumps(whole).replace('"json_schema": {', '"json_schema": {"not": {}, '))
-    assert spoilt != whole and not goes(check_structural_tag, spoilt), f"a bad schema in this form is not seen: {form}"
-    assert not goes(check_structural_tag, {**whole, "format": {**form, "at_least_on": True}}), f"a misspelt field is passed over: {form}"
-assert {form["type"] for form in FORMS} | {"any_text", "token", "exclude_token", "any_tokens", "grammar", "regex", "const_string"} | OTHER == set(FIELDS), "xgrammar has other forms than these"
-assert not goes(check_structural_tag, {"type": "structural_tag", "format": {**content, "style": "qwen_xml"}}) and not goes(check_structural_tag, {"type": "structural_tag", "format": {"type": "regex", "pattern": "a(?!b)"}})
+    assert spoilt != whole and loose_tag(spoilt), f"a bad schema in this form is not seen: {form}"
+    assert loose_tag({**whole, "format": {**form, "at_least_on": True}}) == ["an unknown field of a structural tag"], f"a misspelt field is passed over: {form}"
+assert {form["type"] for form in FORMS} | {"any_text", "token", "exclude_token", "any_tokens", "grammar", "regex", "const_string"} | {"structural_tag", "qwen_xml_parameter"} == set(FIELDS), "xgrammar has other forms than these"
+assert loose_tag({"type": "structural_tag", "format": {**content, "style": "qwen_xml"}}) and loose_tag({"type": "structural_tag", "format": {"type": "regex", "pattern": "a(?!b)"}})
+assert page() in open(f"{dirname(abspath(__file__))}/README.md").read(), "the page does not have the table that keywords.py gives:\n" + page()
 
 dice = random.Random(8)
 LETTERS = [chr(code) for code in range(32, 127)]
@@ -145,7 +141,7 @@ kept = tried = written = 0
 for _ in range(8000):
     schema = {**some(2), "$defs": {"x": some(1), "y": some(0)}}
     tried += 1
-    if not goes(Checked, schema):
+    if loose(schema):
         continue
     try:
         compiled = compiler.compile_json_schema(json.dumps(schema))
@@ -159,4 +155,4 @@ for _ in range(8000):
             written += 1
             assert judge.is_valid(json.loads(out)), f"the grammar for {json.dumps(schema)} writes {out}"
 assert kept > 1000 and written > 5000, (tried, kept, written)
-print(f"ok   {len(known)} keywords bind, {len(REFUSED)} schemas are refused, and all {written} texts that vLLM's grammar wrote for {kept} random schemas are valid")
+print(f"ok   {len(BINDING)} keywords bind, {len(LOOSE)} schemas have something named that does not, and all {written} texts that vLLM's grammar wrote for {kept} random schemas are valid")

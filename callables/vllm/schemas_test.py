@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import random
 import sys
@@ -140,10 +142,18 @@ for odd in ({"type": "array", "items": {"type": "integer"}, "uniqueItems": True}
     content = {"type": "json_schema", "json_schema": inner}
     deep = {**required, "tags": [tag("add")[0], {**tag("weather")[0], "content": {"type": "sequence", "elements": [{"type": "const_string", "value": " "}, content]}}]}
     old = json.dumps({"type": "structural_tag", "structures": [{"begin": "<a>", "schema": inner, "end": "</a>"}], "triggers": ["<a>"]}).encode()
-    for value in (rule({**required, "tags": [{**tag("add")[0], "content": content}]}), rule(deep), old):
+    for value in (rule({**required, "tags": [{**tag("add")[0], "content": content}]}), rule(deep), old, rule({"type": "dispatch", "rules": [["<a>", content]]})):
         assert ready(made, value, 1) is schemas.UNUSABLE, f"a keyword that binds nothing is passed over: {value}"
     inner["properties"]["a"] = {"type": "null"}
     assert ready(made, rule(deep), 1) is not schemas.UNUSABLE, "a tag without such a keyword is refused"
+errors = io.StringIO()
+with contextlib.redirect_stderr(errors):
+    served = {"type": "object", "properties": {"MINE": {"type": "string", "maxLength": 3, "MINE": 1}}, "not": {"required": ["MINE"]}, "if": {}}
+    values = [json.dumps({"type": "json_schema", "json_schema": {"name": "MINE", "schema": served}}).encode(), rule({**tag("add")[0], "content": {"type": "json_schema", "json_schema": served}})]
+    for value in values * 3:
+        assert ready(made, value, 1) not in (None, schemas.UNUSABLE), "a schema that was served until now is refused"
+lines = [line for line in errors.getvalue().splitlines() if line.startswith("a schema is served")]
+assert len(lines) == 2 and "MINE" not in errors.getvalue() and all("if" in line and "not" in line and "an unknown keyword" in line for line in lines), errors.getvalue()
 begun, times = ready(made, VALUE, 0), []
 for n in range(200):
     began = time.perf_counter()
