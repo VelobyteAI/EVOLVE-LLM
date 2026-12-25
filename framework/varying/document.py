@@ -60,7 +60,8 @@ class Json:
         terms = {today: self.settled(hole.spelled)} | {choice.name: self.settled(choice.spelled) for choice in choices}
         return ({"kind": "str", "choices": [today, *(choice.name for choice in choices)], "default": today}
                 | ({"round": kept} if kept else {})
-                | {"terms": {name: write(term) for name, term in terms.items()}, "unshown": self.domains.unshown[hole.name]})
+                | {"terms": {name: write(term) for name, term in terms.items()}, "unshown": self.domains.unshown[hole.name],
+                   "unordered": self.domains.unordered[hole.name]})
 
     def settled(self, term):
         if not isinstance(term, str):
