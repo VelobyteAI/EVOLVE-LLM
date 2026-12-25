@@ -97,7 +97,7 @@ The first line is one number, lower is better. It adds up the rounds of all load
 
 **The first word of a line says how to take it**, for a person as well as for a program:
 
-* **`Stop.`** Replies weren't finished within the game, broke off without a failure of their own, or stood still for longer than the bound. Whoever sees it leaves the engine out, whatever another engine does. A reply that isn't finished within the game may still end later.
+* **`Stop.`** Replies broke off without a failure of their own, stood still for longer than the bound, or weren't finished within the game. If several are true of a load, the first of these is said. Whoever sees it leaves the engine out, whatever another engine does. A reply that isn't finished within the game may still end later.
 * **`Remark.`** A reply took far more calls than it needs, no guess got through, prompts were read again and again, a common beginning was read more than once, or a question waited very long for its first token. Compare it with the engine before the change.
 * **`Fine.`** Nothing was found.
 
