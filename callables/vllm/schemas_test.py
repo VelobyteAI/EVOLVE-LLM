@@ -221,6 +221,17 @@ with contextlib.redirect_stderr(io.StringIO()) as said:
     assert asks("MINE", {}, pattern="^a+$") and said.getvalue().count("a schema is served, but its replies are not held to: a format that vLLM does not know\n") == 1 and "MINE" not in said.getvalue(), said.getvalue()
 address = {"type": "string", "format": "uri", "minLength": 1}
 assert follows(address, "https://a.b/c?d=e") and not follows(address, "a b") and not follows(address, ""), "the format of an address does not hold"
+handed, compile_grammar = [], made.backend.compile_grammar
+made.backend.compile_grammar = lambda *given, **more: (handed.append(given), compile_grammar(*given, **more))[1]
+with contextlib.redirect_stderr(io.StringIO()):
+    for strict in ({"strict": True}, {"strict": False}, {}):
+        inner = {"type": "object", "properties": {"to": {**address, "maxLength": 2083}}, "required": ["to"], **strict}
+        for content in ({"type": "json_schema", "json_schema": inner}, {"type": "json_schema", "json_schema": inner, **strict}):
+            whole = {"type": "structural_tag", "format": {"type": "tag", "begin": "<a>", "content": content, "end": "</a>"}, **strict}
+            begun = ready(made, json.dumps(whole).encode(), 0)
+            assert begun is not schemas.UNUSABLE and json.loads(handed[-1][1]) == whole, f"a tool's schema is refused or changed, with {strict} in it"
+made.backend.compile_grammar = compile_grammar
+assert len(handed) == 5, handed
 with contextlib.redirect_stderr(io.StringIO()) as said:
     broken = {"type": "object", "properties": {"a": {"type": "string", "pattern": "^.{0,200}$"}}, "not": {}}
     assert ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": broken}}).encode(), 0) is schemas.UNUSABLE
