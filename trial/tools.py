@@ -31,7 +31,10 @@ def start(image, port, bad):
     (place / "callable.conf").write_text("\n".join([str(root / "build/callables/process.so"), json.dumps(config), "trusted"]))
     (place / "conf.json").write_text(json.dumps({**conf, "port": port}))
     p = subprocess.Popen([root / "serve", place, place / "conf.json"], stdout=subprocess.PIPE, stderr=open(place / "err", "w"), text=True)
-    if "ready" not in p.stdout.readline():
+    line = p.stdout.readline()
+    while line and not line.startswith("ready"):
+        line = p.stdout.readline()
+    if not line:
         sys.exit("did not start: " + (place / "err").read_text()[-800:])
     servers.append(p)
     return port, place
