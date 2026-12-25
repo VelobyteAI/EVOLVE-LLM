@@ -53,6 +53,7 @@ def rules(library):
 class Range:
     least: int
     most: int
+    above: bool = False
 
     @property
     def size(self):
@@ -85,19 +86,19 @@ class Ranges:
                     self.found[condition] = found
 
     def between(self, number, premises):
-        least, most = 0, None
+        least, most, above = 0, None, False
         for premise in premises:
             if len(premise) != 3 or premise[0] not in ("le", "lt"):
                 return None
             _, low, high = premise
             strict = premise[0] == "lt"
             if high == number and is_number(low):
-                least = max(least, int(low) + strict)
+                least, above = max((least, above), (int(low) + strict, strict))
             elif low == number and is_number(high):
                 most = min(int(high) - strict, LARGEST_NUMBER if most is None else most)
             else:
                 return None
-        return None if most is None else Range(least, most)
+        return None if most is None else Range(least, most, above)
 
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
@@ -212,7 +213,7 @@ class Written:
 
     def bounds(self, number):
         if number.range.least:
-            yield "le", str(number.range.least), number.word
+            yield ("lt", str(number.range.least - 1), number.word) if number.range.above else ("le", str(number.range.least), number.word)
         yield "le", number.word, str(number.range.most)
 
     def lines(self, form, between="\n"):
