@@ -26,4 +26,4 @@ The number of sequences is enough because no more entries than that are told to 
 
 ## Copies
 
-Three short lemmas are copied from `goes_next`, because it keeps them to itself.
+A few short lemmas are copied from `goes_next`, because it keeps them to itself.
