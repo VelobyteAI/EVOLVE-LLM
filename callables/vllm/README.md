@@ -75,6 +75,8 @@ Before it reports that it is ready, it makes two calls that no captured graph co
 
 It refuses to open with a model that has more than one kind of cache or a window, with pipeline or data parallelism, with the older model runner, or with too few blocks for all sequences at full length. Lower the limits, or raise `gpu_memory_utilization` in `engine`.
 
+Without [`share`](#shared-memory) it then says on stderr how many texts of full length the cache holds, and what the capacity is. If the first number is much higher, there is room for more replies at once. Don't set the capacity to that number itself: more sequences also take some memory outside the cache.
+
 ## Settings
 
 It takes `temperature`, `top_p`, `top_k`, `min_p` and `seed`, and vLLM's own sampler draws the token. vLLM makes its noise from the seed, the position in the text and the token, so the same text under the same settings gives the same token as far as the arithmetic is the same. Without a temperature, or with 0, the reply is the most likely token, chosen as without settings. A value beyond vLLM's limits is moved to the nearest one, and one that is no number counts as not given. With Qwen3-0.6B, a call in which one or all of sixteen sequences have a temperature took no longer than we could tell from one without.
@@ -88,6 +90,8 @@ vLLM compiles the kernels of its sampler at the first start on a machine, with o
 | `share` | `true` if the sequences share the cache. Otherwise each has a fixed range for a text of full length. |
 | `rows` | The most sequences in one pass, by default all. vLLM's `max_num_seqs`. |
 
+**Take `share` only with an engine that sends one call at a time,** such as [`sharing`](../../framework/first/README.md). With calls in flight a reply can get a wrong token. The default engine keeps calls in flight, and it would start.
+
 With `share`, a sequence takes only the blocks that its text needs, so many more sequences can be open than would fit at full length. That needs an engine that keeps the sum of its texts below the memory. Other engines start only if all sequences fit at full length. The callable tells its number of blocks, less the one that vLLM keeps for itself, and the size of a block.
 
 Sequences with a common beginning share its full blocks, and a last block that is only partly filled is copied before one of them writes to it. vLLM holds state of full length for each row, so set `rows` if there are many sequences. A call with more rows takes several passes. A sequence that has not been used for long loses its row and keeps its blocks.
@@ -97,12 +101,24 @@ Sequences with a common beginning share its full blocks, and a last block that i
 | In the configuration | Meaning |
 | --- | --- |
 | `schemas` | `true` if replies can be held to a `response_format` |
-| `thinking_ends` | The token that ends the model's thinking. The schema starts behind it. Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
+| `thinking_ends` | The token that ends the model's thinking, such as `</think>`. [The schema starts behind it](#thoughts-and-schemas). Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
 | `schema_seconds` | How long a schema may take to compile before its requests fail, 60 by default |
 
 vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. So think twice before you offer this to strangers. An entry has room for 32,000 words of settings, and a schema takes one word a byte.
 
 The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. It also holds replies to calls of tools in Qwen3's own form, with a `structural_tag`: any number of calls, one call, one named function, and free text with at most one call. [shaped.py](shaped.py) needs a card and a configuration.
+
+### Thoughts and schemas
+
+With `thinking_ends`, each request decides by its own prompt whether the reply still thinks. The last sign in the prompt's last turn counts:
+
+| The prompt | The schema |
+| --- | --- |
+| closes the thinking | binds from the reply's first token |
+| opens it | starts behind the token that ends the thinking |
+| does neither | binds at once, but the first token may also open a thought. Then it starts behind that thought. |
+
+An end token before the reply ends the turn, so the thoughts of earlier turns don't count. The token that opens the thinking is found by its name, `<think>` for `</think>`. The callable refuses to open if there is none.
 
 ## Texts in host memory
 

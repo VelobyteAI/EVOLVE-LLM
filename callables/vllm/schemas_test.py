@@ -21,8 +21,8 @@ FORM = {"type": "object", "properties": {"name": {"enum": ["ann", "bob"]}, "age"
 VALUE = json.dumps({"type": "json_schema", "json_schema": {"name": "x", "strict": True, "schema": FORM}}).encode()
 
 
-def ready(made, value, begins):
-    while (begun := made.begin({"response_format": value, "reply_begins": json.dumps({"from": begins}).encode()})) is False:
+def ready(made, value, begins, prompt=()):
+    while (begun := made.begin({"response_format": value, "reply_begins": json.dumps({"from": begins}).encode()}, list(prompt) or [0] * begins, [])) is False:
         time.sleep(0.01)
     return begun
 
@@ -33,7 +33,7 @@ def allowed(bits, row):
 
 
 def write(made, sequence, start, prompt, before=(), value=VALUE, whole=json.loads):
-    begun, text = ready(made, value, start), [*prompt, *before]
+    begun, text = ready(made, value, start, prompt), [*prompt, *before]
     while True:
         base = dice.randrange(start + 1)
         bits, firsts = made.mask([(sequence, begun, base, text[base:], 1)])
@@ -61,11 +61,30 @@ begun = ready(made, VALUE, 5)
 bits, _ = made.mask([(1, begun, 0, [1, 2, 3, 4, 5], 5)])
 assert all((bits[n] == -1).all() for n in range(4)) and not (bits[4] == -1).all(), "the mask begins at the wrong place"
 thinking = schemas.Schemas(settings, VOCABULARY, {"thinking_ends": 151668})
-bits, _ = thinking.mask([(1, ready(thinking, VALUE, 2), 0, [1, 2, 7, 8, 151668], 4)])
+OPENS, CLOSES, TURN = 151667, 151668, 151645
+bits, _ = thinking.mask([(1, ready(thinking, VALUE, 2, [1, OPENS]), 0, [1, OPENS, 7, 8, CLOSES], 4)])
 assert all((bits[n] == -1).all() for n in range(3)) and not (bits[3] == -1).all(), "the thinking is bound"
-write(thinking, 5, 2, [1, 2], [7, 8, 151668])
-assert made.begin({"response_format": b'{"type": "text"}', "reply_begins": b'{"from": 1}'}) in (False, None)
-for bad in (b"{", b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "("}}}', b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "array", "contains": {"type": "null"}, "uniqueItems": true}}}'):
+write(thinking, 5, 2, [1, OPENS], [7, 8, CLOSES])
+for prompt in ([1, OPENS, 7, CLOSES, 7], [1, OPENS, CLOSES], [OPENS, 7, CLOSES, 1, TURN, 3, OPENS, CLOSES]):
+    begun = ready(thinking, VALUE, len(prompt), prompt)
+    bits, firsts = thinking.mask([(6, begun, len(prompt), [], 1)])
+    first = allowed(bits, firsts[6])
+    assert len(first) < 1000 and OPENS not in first, "a prompt that closes the thinking leaves the reply free"
+    assert begun == thinking.begin({"response_format": VALUE, "reply_begins": json.dumps({"from": len(prompt)}).encode()}, prompt[:1], prompt[1:]), "the place where a call is cut counts"
+    write(thinking, 7, len(prompt), prompt)
+for prompt in ([1, 2], [1, OPENS, 7, CLOSES, 5, TURN, 3]):
+    begun = ready(thinking, VALUE, len(prompt), prompt)
+    bits, firsts = thinking.mask([(8, begun, len(prompt), [], 1)])
+    first = allowed(bits, firsts[8])
+    assert len(first) < 1000 and OPENS in first, "without a sign in the prompt the reply starts with a thought or with the schema"
+    bits, _ = thinking.mask([(9, begun, len(prompt), [OPENS, 7, CLOSES], 4)])
+    assert allowed(bits, 0) == first and all((bits[n] == -1).all() for n in (1, 2)) and len(allowed(bits, 3)) < 1000, "a thought that the reply opens is bound, or what follows it is not"
+    write(thinking, 10, len(prompt), prompt, [OPENS, 7, CLOSES])
+    brace = next(n for n in first if tokenizer.decode([n]) == "{")
+    bits, _ = thinking.mask([(11, begun, len(prompt), [brace], 1)])
+    assert len(allowed(bits, 0)) < 1000, "a reply without a thought is left free"
+assert made.begin({"response_format": b'{"type": "text"}', "reply_begins": b'{"from": 1}'}, [0], []) in (False, None)
+for bad in (b"{", b'{"type": "a type nobody knows"}', b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "("}}}', b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "array", "contains": {"type": "null"}, "uniqueItems": true}}}'):
     assert ready(made, bad, 1) is schemas.UNUSABLE, bad
 TOOLS = {"weather": {"city": {"enum": ["Rome", "Oslo"]}}, "add": {"a": {"type": "integer", "minimum": 0, "maximum": 99}, "b": {"type": "integer", "minimum": 0, "maximum": 99}}}
 

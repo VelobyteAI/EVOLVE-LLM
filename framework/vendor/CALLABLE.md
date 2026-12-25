@@ -122,7 +122,7 @@ A callable that can hold a reply to a schema has these two settings in its menu,
 | `response_format` | `"anything"` | What the client wrote, or an engine for it. `{"type": "text"}` binds nothing. |
 | `reply_begins` | `[]`, so no client can give it | `{"from": 812}`: the number of tokens before the reply. The worker adds it, since nothing else in an entry says where the prompt ends. |
 
-* **Types:** `text`, `json_object` and `json_schema` as in OpenAI's API, and `structural_tag`, whose `format` is one of [xgrammar's](https://github.com/mlc-ai/xgrammar/blob/main/docs/structural_tag/structural_tag.md). With it an engine can bind the calls of tools in the model's own form and leave other text free. A callable that cannot use a type answers `CALLABLE_FAILED`.
+* **Types:** `text`, `json_object` and `json_schema` as in OpenAI's API, and `structural_tag`, whose `format` is one of [xgrammar's](https://github.com/mlc-ai/xgrammar/blob/main/docs/structural_tag/structural_tag.md). With it an engine can bind the calls of tools in the model's own form and leave other text free. An entry whose value the callable cannot apply, by its type or its content, fails with `CALLABLE_FAILED`. It is never answered as if the value were not there.
 * **Not ready yet:** if the schema is still being prepared, write `CALLABLE_AGAIN` in all `want` words of the entry. Only that entry waits, the others in the batch get their answers. Any other entry never gets this word. The engine asks again later and sends the whole text with `keep` zero. Reuse what the sequence still holds of it, or a long prompt is computed twice.
 * An entry that names an answer which was not ready is not ready either.
 * Start preparing when you first see a schema, also in an entry with `want` zero.
@@ -138,6 +138,8 @@ A callable that can hold a reply to a schema has these two settings in its menu,
 An answer must depend on the history alone. It may not depend on which other entries share the batch, on the mode, or on how the history arrived. The worker's guarantees about which text it returns rest on this.
 
 Floating-point arithmetic often falls short of it, because the shape of a computation changes how sums are rounded. Then the guarantees hold only up to that difference: a request can get another reply than the same request would get alone. Everything else the worker guarantees is unaffected.
+
+**This includes guessing.** An engine that guesses the next tokens has several of them checked in one call, and that shape rounds differently from one token at a time. Every token is still the model's own answer in the call that computed it. But in `bfloat16`, where two tokens are almost level, the reply can take another turn there than without guesses. Long replies often do. Where the guesses come from makes no difference: with a real model on a card, guesses from the text and guesses of a trained head changed the replies at the same places, and in `float32` the head's changed none.
 
 Measure the difference before you serve. `check --allow COUNT` from [the checker](../../callables/check/README.md) accepts up to `COUNT` differing answers in each comparison and prints how many there were. Without `--allow` it accepts none. For Qwen3-0.6B on a CPU, `float32` had no differing answers and `bfloat16` had [about one in a hundred](../../callables/torch/README.md#floating-point).
 

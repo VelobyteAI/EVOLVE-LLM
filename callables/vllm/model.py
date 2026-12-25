@@ -1,4 +1,5 @@
 import atexit
+import sys
 from contextlib import suppress
 from itertools import accumulate, cycle
 from operator import eq
@@ -217,7 +218,7 @@ def open(config, limits, budget):
     def shapes(rows):
         verdicts, shaped = {}, []
         for sequence, history, tokens, want, words in rows if schemas else ():
-            begun = schemas.begin(dict(spelled(words))) if words else None
+            begun = schemas.begin(dict(spelled(words)), history, tokens) if words else None
             if want and begun in (False, UNUSABLE):
                 verdicts[str(sequence)] = None if begun is UNUSABLE else False
             elif want and begun:
@@ -313,4 +314,6 @@ def open(config, limits, budget):
     if None in answers:
         raise ValueError("no answer under a schema")
     shared and hold([(sequence, sequence, 0, 0) for sequence in range(2)])
+    if not shared:
+        print(f"the cache holds {(cache.num_blocks - 1) // each} texts of {length} tokens, and capacity is {count}", file=sys.stderr, flush=True)
     return forward, 2 if compiled.cudagraph_mode else 1, [(config["store"], places, 0)] if places else [], carry, *([((cache.num_blocks - 1) * size, size, most, hold)] if shared else [])

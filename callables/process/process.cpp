@@ -193,7 +193,8 @@ struct Child {
             while (poll(&event, 1, grace) < 0 && errno == EINTR) {}
             siginfo_t end = {};
             if (!waitid(P_PID, static_cast<id_t>(pid), &end, WEXITED | WNOHANG | WNOWAIT) && end.si_pid)
-                why = (end.si_code == CLD_EXITED ? "exit code " : "signal ") + std::to_string(end.si_status);
+                why = (end.si_code == CLD_EXITED ? "exit code " : "signal ") + std::to_string(end.si_status) +
+                    (end.si_code != CLD_EXITED && end.si_status == SIGALRM ? ", a pass took longer than pass_seconds" : "");
             ::close(watch);
         }
         if (pid > 0) {

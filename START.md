@@ -72,7 +72,7 @@ PY
 
 Ordinary OpenAI programs work: `messages` with text, `stream`, `stop` with one string, and `max_tokens` or `max_completion_tokens` up to `max_tokens` of the configuration. The prompt and the reply together have to fit `context`. `GET /v1/models` and `GET /health` answer. [The full list](framework/first/README.md#an-engine-for-ordinary-clients), with [what is different here](framework/first/README.md#an-engine-for-chat-behind-veils), says what is ignored and what is refused by name, `tools` for example.
 
-A request without a `temperature`, or with 0, gets the model's most likely reply. The engine built in step 2 passes a temperature above 0, `top_p`, `top_k`, `min_p` and `seed` on to a callable that takes them, as [vLLM's](callables/vllm/README.md#settings) does. Many programs send a temperature by themselves.
+A request without a `temperature`, or with 0, gets the model's most likely reply. In `bfloat16` the same request can still get different replies, because [other calls round differently](framework/vendor/CALLABLE.md#what-the-answers-depend-on). The engine built in step 2 passes a temperature above 0, `top_p`, `top_k`, `min_p` and `seed` on to a callable that takes them, as [vLLM's](callables/vllm/README.md#settings) does. Many programs send a temperature by themselves.
 
 To have the most likely reply always, put `"menu": false` into the callable's `config` and `"always_greedy": true` into the configuration. With `always_greedy` alone the worker doesn't start and says why. With `"menu": false` alone, a temperature above 0 is refused.
 
@@ -92,7 +92,7 @@ Step 2 used to build the engine for `welcoming`. You can [still build it](#2-bui
 | `address`, `port`, `patience`, `request`, `always_greedy` | A restart |
 | Everything under `callable` | No proof. Make the files that carry it again, as below. |
 | A newer version of this repository | Everything from step 2 again. The worker, the callables and `callable.conf` have to come from one version. |
-| `capacity`, `context`, `max_tokens`, `default_tokens` | A restart. The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. With many replies at once and texts of tens of thousands of tokens, the engine itself takes noticeably longer between two calls of the model, because it copies the texts at every step. This doesn't show with short and medium texts, and it's being worked on. |
+| `capacity`, `context`, `max_tokens`, `default_tokens` | A restart. [How many places to set](#how-many-places). The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. With many replies at once and texts of tens of thousands of tokens, the engine itself takes noticeably longer between two calls of the model, because it copies the texts at every step. This doesn't show with short and medium texts, and it's being worked on. |
 | Another model | A profile in [`models`](models). [Derive one](#a-model-without-a-profile) if it has none. No proof. Make the files that carry it, as below. |
 | Another engine | A name from [`framework/first/selections`](framework/first/selections), where a page says what each is for and how to compare it with this one |
 
@@ -100,6 +100,18 @@ Step 2 used to build the engine for `welcoming`. You can [still build it](#2-bui
 ./prepare "$WORK/worker" configs/YOURS.json "$WORK/other"
 ./serve "$WORK/other" configs/YOURS.json
 ```
+
+### How many places
+
+`capacity` is the number of places: how many requests the model works on at once. All others wait. If the card has room for more, a low number leaves it unused.
+
+**Places = the memory for texts, in tokens, divided by `context`.** With the default engine every place is kept free for a text of full length. So the number depends on the longest text you allow, not on how long texts usually are. **Half the `context` gives twice the places** in the same memory.
+
+* **No more than there are requests at once.** Further places don't make those faster. A free one only keeps its last text, so that the chat's next turn needn't be computed again.
+* **No more than 64.** Beyond that nobody has measured yet how long our engine itself takes between two calls of the model.
+* **Too many are refused:** [vLLM's callable](callables/vllm/README.md) doesn't start then, and says how much of its cache is missing.
+
+This has been measured with one large model on one card, and only with 16 and 40 places. There, 40 places wrote clearly more in the same time than 16, and replies in new conversations were finished sooner. The price: with many long prompts at once, the first token of a reply came somewhat later. Try it with your own model and requests.
 
 ### A model without a profile
 

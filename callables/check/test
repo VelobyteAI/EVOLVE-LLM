@@ -281,6 +281,7 @@ if TRUSTED=1 "$work/hosted" "$work/toy.so" '' "$work/ngram.so" 3 > "$work/report
 fi
 echo 'ok   two trusted callables with different menus do not open'
 resident() {
+    : > "$work/host"
     PYTHONHASHSEED=0 "${PYTHON:-python3}" "$here/../process/serve.py" "$here/toy.py" "$work/model.sock" "$@" <&0 > "$work/host" 2>&1 &
     host=$!
     for _ in $(seq 100); do ! grep -q '^listening' "$work/host" || return 0; sleep 0.1; done
@@ -346,6 +347,47 @@ resident
 refused "$(relayed ', "late": "x", "places": 5')" 'the model fails' 9 64 1000
 if wait $host; then echo 'FAIL a host whose model fails should end'; exit 1; fi
 echo 'ok   a host whose model fails ends'
+passes process "$(served ', "hang": 40, "pass_seconds": 0.5')" 9 64 1000
+if ! grep -q 'signal 14, a pass took longer than pass_seconds' "$work/errors"; then
+    echo 'FAIL a child that stands still is not replaced'
+    cat "$work/errors"
+    exit 1
+fi
+echo 'ok   a child that stands still is replaced, and every entry is answered'
+passes process "$(served ', "late": 40, "pass_seconds": 0.5')" 3 16 1000
+if grep -q 'signal 14' "$work/errors"; then echo 'FAIL a child is replaced that only waits for work'; exit 1; fi
+settings=', "late": 3, "hang": 60, "pass_seconds": 0.5'
+resident
+printf '%s' "$(relayed "$settings")" > "$work/config"
+timeout 60 "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || true
+if wait $host || [[ $? != 142 ]]; then echo 'FAIL a host whose model stands still should end by the alarm'; cat "$work/host"; exit 1; fi
+echo 'ok   a host whose model stands still ends'
+touch "$work/stuck"
+served ', "late": 3' > "$work/healthy"
+flight process "$(served ", \"late\": 3, \"pass_seconds\": 0.5, \"stuck\": \"$work/stuck\"")" --against "$work/healthy" 2> "$work/errors" || { cat "$work/errors"; exit 1; }
+if [[ -e $work/stuck ]] || ! grep -q 'signal 14' "$work/errors"; then echo 'FAIL no child stood still with two calls out'; exit 1; fi
+echo 'ok   a child that stands still with two calls out is replaced, and every answer is the same'
+settings=", \"pass_seconds\": 0.5, \"stuck\": \"$work/stuck\""
+resident
+printf '%s' "$(relayed "$settings")" > "$work/config"
+"$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || { cat "$work/report"; exit 1; }
+printf '%s' "$(relayed "$settings, \"another\": 1")" > "$work/other"
+if timeout 60 "$work/check" "$work/process.so" "$work/other" 9 64 1000 > "$work/report" 2>&1 || ! grep -q 'another 1, open with null' "$work/report" "$work/host"; then
+    echo 'FAIL a worker with another setting should be refused'
+    cat "$work/report" "$work/host"
+    exit 1
+fi
+sleep 1
+if ! kill -0 $host 2> /dev/null || ! timeout 60 "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1; then
+    echo 'FAIL a host that refuses a worker should serve the next one'
+    cat "$work/report" "$work/host"
+    exit 1
+fi
+echo 'ok   a host that refuses a worker serves the next one, also after pass_seconds'
+touch "$work/stuck"
+timeout 60 "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || true
+if wait $host || [[ $? != 142 ]]; then echo 'FAIL a host that stands still in the check for its second worker should end'; cat "$work/host"; exit 1; fi
+echo 'ok   a host that stands still in the check for its second worker ends'
 for text in '' '{' '[]' '{"command": "false"}' '{"command": ["false"]} x' '{"command": ["fal'; do
     fails open process "$text" 9 64 1000
 done
