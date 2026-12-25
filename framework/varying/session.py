@@ -1,5 +1,6 @@
 from .answers import Answer
-from .forms import read_forms, swap, write
+from .forms import read_forms, subterms, swap, write
+from .halves import BACK, Halves
 from .selection import Selection
 
 
@@ -11,7 +12,8 @@ class Session:
         written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
         self.read_ports(written)
         self.steps = self.written_steps(written) if written != steps else steps
-        self.remember(self.steps)
+        self.remember_ports(self.steps)
+        self.back = self.back_alone(next(step for step in self.steps if step[0] == "bind")[-1])
 
     def selection(self):
         return Selection(self.steps, self.library)
@@ -40,7 +42,7 @@ class Session:
         if not self.ports and self.evolve.standing(self.problem, [("log", *steps)]):
             return steps
         made = [form for step in steps if step[0] == "name" for form in self.made_steps(step)]
-        self.remember(made)
+        self.remember_ports(made)
         engine = next(step for step in steps if step[0] == "bind")
         found = self.evolve.a_log_for(self.problem, self.depth, engine[1:], self.begun)
         return list(dict.fromkeys([*made, *found]))
@@ -50,9 +52,20 @@ class Session:
         found = self.evolve.a_log_for(port, self.depth, ("port_back", swap(step[-1], "own", "ground")))
         return read_forms(self.evolve.helper("makes", step[1], fact, text="\n".join(map(write, found))))
 
-    def remember(self, steps):
-        kept = [step for step in steps if step[0] in ("name", "state")]
-        self.begun = self.evolve.keep("begun", write(("log", *dict.fromkeys(kept)))) if kept else None
+    def remember_ports(self, steps):
+        made = {step[1] for step in steps if step[0] == "name"}
+        kept = [step for step in steps
+                if step[0] == "name" or step[0] == "state" and any(name in subterms(step) for name in made)]
+        self.begun = self.evolve.keep("begun", write(("log", *kept))) if made else None
+
+    def back_alone(self, engine):
+        halves = Halves(self.library, self.problem)
+        at = halves.back_at(engine)
+        for number, (claim, sort) in enumerate(halves.asked_of_back(engine)):
+            problem = self.evolve.keep(f"back{number}.half", write(halves.problem_of_back(claim, sort)))
+            if self.evolve.logs_for(problem, self.depth, (BACK, engine[at]), self.begun):
+                return problem, at
+        return None
 
     def problem_of(self, step):
         return self.ports[step[1]][1] if step[0] == "name" else self.problem
@@ -64,10 +77,18 @@ class Session:
         for at, holes in by_step(hole for hole in selection.holes if not hole.in_front).items():
             step = self.steps[at]
             opened = [selection.with_open(hole) for hole in holes]
-            engines = [("port_back" if step[0] == "name" else step[1], self.in_problem(step, body[-1])) for body in opened]
+            problem, engines = self.questions(step, [body[-1] for body in opened])
             log = self.begun if step[0] == "bind" else None
-            for hole, answer in zip(holes, self.evolve.places(self.problem_of(step), self.depth, engines, log)):
+            for hole, answer in zip(holes, self.evolve.places(problem, self.depth, engines, log)):
                 yield hole, Answer(answer[1:], self.inputs())
+
+    def questions(self, step, terms):
+        if step[0] == "name":
+            return self.problem_of(step), [("port_back", self.in_problem(step, term)) for term in terms]
+        if self.back:
+            problem, at = self.back
+            return problem, [(BACK, term[at]) for term in terms]
+        return self.problem, [(step[1], term) for term in terms]
 
     def inputs(self):
         forms = read_forms(self.problem.read_text())[0][1:]

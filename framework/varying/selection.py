@@ -66,6 +66,9 @@ class Selection:
             if joins and part_of(today) != part:
                 name = f"{short(part)}[{self.label(today, row)}]"
             here = step, (*path, at)
+            if f"{package}.{word}" in {inner for other in signature.sorts for inner in subterms(other)}:
+                spelled.append(today)
+                continue
             if sort == "Nat" and is_open_name(today):
                 self.left_open.append(OpenPlace(today, name))
             if sort == "Nat":
