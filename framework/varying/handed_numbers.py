@@ -1,12 +1,12 @@
 from .choices import Number
-from .document import document, number_entry
+from .document import NEEDS_NONE, document, number_entry
 from .forms import write
 from .handed import LARGEST_NUMBER
 
 
 def handed_document(engine, today, log):
     handed = zip(engine.inputs, handed_numbers(engine, today))
-    parameters = [(number.name, number_entry(number) | {"input": given, "build": False}) for given, number in handed]
+    parameters = [(number.name, number_entry(number) | {"input": given} | NEEDS_NONE) for given, number in handed]
     return document(log, parameters, [], [{"step": write(step)} for step in engine.steps])
 
 
