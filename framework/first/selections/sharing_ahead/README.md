@@ -34,4 +34,4 @@ Compare it without the [meter](../../../../callables/meter/README.md), behind wh
 
 In [the guard's](../../guard) play no reply stands still for long, also with many questions at once and room for two whole replies. Questions with long prompts may wait long for their first token, as with [`sharing-log`](../../sharing-log).
 
-It has served a small real model on a card, in `float32`, with the memory nearly full, and every reply was the same as alone. Only texts of finished replies were given back there. That a running reply comes back rightly after losing its text is shown by the proof and by the guard's games, but not yet on a card with this engine. No gain has been shown yet.
+It has served a small real model on a card, in `float32`, with the memory nearly full, and every reply was the same as alone. In the plays where it was counted, only texts of finished replies were given back. That a running reply comes back rightly after losing its text is shown by the proof and by the guard's games, but not yet on a card with this engine. No gain has been shown yet.
