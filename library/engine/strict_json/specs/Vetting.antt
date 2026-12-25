@@ -1,0 +1,121 @@
+from Rattle.conversing.types use Menu, Setting
+from Rattle.core.specs.Numbers.Decimal use of_natural as decimal
+from Rattle.hosting.specs.Digits use digits_small
+from Rattle.hosting.specs.Granting use typed_small
+from Rattle.json.specs.Message use equal
+from Rattle.response.specs.Render use json
+from Rattle.strict_json.specs.Checking use shape
+from Rattle.strict_json.types use checking-Fault as Fault, checking-Shape as Shape
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tokens.specs.Range use Valid, valid-append
+from Rattle.vetted.specs use Sized, Vet, Vets
+from Rattle.vetted.types use Look
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, lengths, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, subst
+from text.TextBytes use bytes
+
+abbrev pub place_of : ℕ → List Setting → Bytes → Option ℕ
+place_of at [] name = none
+place_of at (s ∷ rest) name = cond (equal s.name name) (some at) (place_of (suc at) rest name)
+
+abbrev pub byte : ℕ → ℕ
+byte w = cond (ltb w 256) w 0
+
+abbrev pub narrow : Bytes → Bytes
+narrow [] = []
+narrow (w ∷ ws) = byte w ∷ narrow ws
+
+abbrev pub value_at : ℕ → ℕ → Bytes → Option Bytes
+value_at zero place words = none
+value_at (suc fuel) place [] = none
+value_at (suc fuel) place (_ ∷ []) = none
+value_at (suc fuel) place (p ∷ (n ∷ rest)) = cond (leb n (length rest)) (cond (eqb p place) (some (narrow (take n rest))) (value_at fuel place (drop n rest))) none
+
+abbrev pub told : Bytes → Bytes → Bytes
+told why code = json (bytes "HTTP/1.1 400 Bad Request\r\n")
+    ((((bytes "{\"error\":{\"message\":\"" ++ why) ++ bytes "\",\"type\":\"invalid_request_error\",\"param\":\"response_format\",\"code\":\"") ++ code) ++ bytes "\"}}")
+
+abbrev pub bare : Bytes → Bytes
+bare name = take (length name - 2) (drop 1 name)
+
+abbrev pub lacks : Bytes → Bytes
+lacks name = (bytes "This server can't apply the keyword " ++ bare name) ++ bytes " in a schema."
+
+abbrev pub blamed : Fault → Bytes
+blamed Fault.Broken = told (bytes "response_format isn't valid JSON.") (bytes "invalid_value")
+blamed Fault.Deep = told (bytes "response_format is nested more than 64 levels deep.") (bytes "invalid_value")
+blamed Fault.Shapeless = told (bytes "response_format needs a type: text, json_object, or json_schema with an object as its schema.") (bytes "invalid_value")
+blamed (Fault.Lacks name) = told (lacks name) (bytes "unsupported_value")
+
+abbrev pub crowded : Bytes
+crowded = told (bytes "response_format is too long for this server.") (bytes "unsupported_value")
+
+abbrev pub begins : ℕ → Bytes
+begins prompt = (bytes "{\"from\": " ++ decimal prompt) ++ [ 125 ]
+
+abbrev pub grown : ℕ → Bytes → ℕ → Bytes → Look
+grown longest settings place v = let more = settings ++ (place ∷ (length v ∷ v)) in cond (leb (length more) longest) (Look.Goes more) (Look.Refuses crowded)
+
+abbrev pub marked : ℕ → Bytes → ℕ → Option ℕ → Look
+marked longest settings prompt none = Look.Goes settings
+marked longest settings prompt (some place) = grown longest settings place (begins prompt)
+
+abbrev pub judged : Menu → Bytes → ℕ → Shape → Look
+judged menu settings prompt Shape.Free = Look.Goes settings
+judged menu settings prompt Shape.Formed = marked menu.longest settings prompt (place_of 0 menu.settings (bytes "\"reply_begins\""))
+judged menu settings prompt (Shape.Wrong f) = Look.Refuses (blamed f)
+
+abbrev pub checked : Menu → Bytes → ℕ → Option Bytes → Look
+checked menu settings prompt none = Look.Goes settings
+checked menu settings prompt (some v) = judged menu settings prompt (shape v)
+
+abbrev pub found : Menu → Bytes → Option ℕ → Option Bytes
+found menu settings none = none
+found menu settings (some place) = value_at (length settings) place settings
+
+abbrev pub strict_json : Menu → Vet
+strict_json menu = record { look = λ settings prompt. checked menu settings prompt (found menu settings (place_of 0 menu.settings (bytes "\"response_format\""))) }
+
+begins_small : (prompt : ℕ) → Valid 4294967296 (begins prompt)
+begins_small prompt = valid-append 4294967296 (bytes "{\"from\": " ++ decimal prompt) [ 125 ] (valid-append 4294967296 (bytes "{\"from\": ") (decimal prompt) (typed_small 4294967296 omega (bytes "{\"from\": ") refl) (digits_small prompt)) (omega, tt)
+
+place_small : (at : ℕ) (settings : List Setting) (name : Bytes) (p : ℕ) → place_of at settings name ≡ some p → p < at + length settings
+place_small at [] name p wrong = absurd (cc wrong)
+place_small at (s ∷ rest) name p is = go (equal s.name name) is (λ later. place_small (suc at) rest name p later)
+  where
+    go : (z : Bool) → cond z (some at) (place_of (suc at) rest name) ≡ some p → (place_of (suc at) rest name ≡ some p → p < suc at + length rest) → p < at + suc (length rest)
+    go true here _ = let same : at ≡ p = cc here in omega only same
+    go false later deeper = let r = deeper later in omega only r
+
+mod _ (menu : Menu) (longest : ℕ) (short : menu.longest < 4294967296) (few : length menu.settings ≤ 4294967296) (room : menu.longest ≤ longest) where
+  grown_sized : (settings more : Bytes) (place : ℕ) (v : Bytes) → place < 4294967296 → Valid 4294967296 v → Sized longest settings → grown menu.longest settings place v ≡ Look.Goes more → Sized longest more
+  grown_sized settings more place v small words fits = go (leb (length (settings ++ (place ∷ (length v ∷ v)))) menu.longest) refl
+    where
+      go : (z : Bool) → leb (length (settings ++ (place ∷ (length v ∷ v)))) menu.longest ≡ z → cond z (Look.Goes (settings ++ (place ∷ (length v ∷ v)))) (Look.Refuses crowded) ≡ Look.Goes more → Sized longest more
+      go false _ wrong = absurd (cc wrong)
+      go true le is =
+          let within : length (settings ++ (place ∷ (length v ∷ v))) ≤ menu.longest = grind only le in
+          let part : length v ≤ length (settings ++ (place ∷ (length v ∷ v))) = grind only (lengths) in
+          let same : settings ++ (place ∷ (length v ∷ v)) ≡ more = cc is in
+          subst (Sized longest) same ((omega only (within, room)), valid-append 4294967296 settings (place ∷ (length v ∷ v)) fits.1 (small, (omega only (within, part, short), words)))
+
+  pub looks_sized : Vets longest (strict_json menu)
+  looks_sized settings more prompt fits = by (found menu settings (place_of 0 menu.settings (bytes "\"response_format\"")))
+    where
+      kept : (o : Option ℕ) → place_of 0 menu.settings (bytes "\"reply_begins\"") ≡ o → marked menu.longest settings prompt o ≡ Look.Goes more → Sized longest more
+      kept none _ is = let same : settings ≡ more = cc is in subst (Sized longest) same fits
+      kept (some place) at is =
+          let low = place_small 0 menu.settings (bytes "\"reply_begins\"") place at in
+          grown_sized settings more place (begins prompt) (omega only (low, few)) (begins_small prompt) fits is
+      judge : (s : Shape) → judged menu settings prompt s ≡ Look.Goes more → Sized longest more
+      judge Shape.Free is = let same : settings ≡ more = cc is in subst (Sized longest) same fits
+      judge Shape.Formed is = kept (place_of 0 menu.settings (bytes "\"reply_begins\"")) refl is
+      judge (Shape.Wrong _) wrong = absurd (cc wrong)
+      by : (o : Option Bytes) → checked menu settings prompt o ≡ Look.Goes more → Sized longest more
+      by none is = let same : settings ≡ more = cc is in subst (Sized longest) same fits
+      by (some v) is = judge (shape v) is
