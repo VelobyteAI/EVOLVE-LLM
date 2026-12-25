@@ -43,7 +43,7 @@ while (line := server.stdout.readline()) and not line.startswith("ready"):
     pass
 if not line:
     sys.exit("did not start: " + (place / "err").read_text()[-2500:])
-seen, wrong, shown = collections.Counter(), collections.Counter(), 0
+seen, wrong, shown, why = collections.Counter(), collections.Counter(), 0, collections.Counter()
 
 
 def tell(kind, ok, *what):
@@ -62,7 +62,8 @@ def right(got, n):
     try:
         jsonschema.validate(json.loads(got[1]), SCHEMAS[n])
         return True
-    except (ValueError, jsonschema.ValidationError):
+    except (ValueError, jsonschema.ValidationError) as e:
+        why[str(e)[:160].replace("\n", " ")] += 1
         return False
 
 
@@ -94,6 +95,8 @@ finally:
     code = server.wait(120)
 middle = counts["resumed inside JSON"] - quiet["resumed inside JSON"]
 print("quiet", quiet)
+for text, n in why.most_common(12):
+    print("  ", n, ascii(text))
 print("then ", counts)
 for kind in sorted(seen):
     print(f"{seen[kind]:6} {kind}" + (f"   DIFFERENT {wrong[kind]}" if wrong[kind] else ""))
