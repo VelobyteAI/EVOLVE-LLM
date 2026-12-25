@@ -96,6 +96,13 @@ The number `reach` says how many tokens a new question may take over from a sequ
 * A reply that would go ahead sits this call out if the thinker has a guess for it.
 * Guesses are cut to the vocabulary, to the number the thinker allows and to what's left of the reply.
 
+## When texts share one memory
+
+`sharing_by ground thinker` is the same engine for a callable whose sequences share one memory. Texts at rest are given back in front of a call, and only as much is started as fits. The thinker says which memory it counts with, who stays out and whose text goes. [`gives_way`](../gives_way) does that around any other thinker.
+
+* **`sharing_by_does`:** right answers, and never more in memory than fits. It holds for any thinker that counts with exactly the callable's memory and keeps its first guess within the number it names. It doesn't say how long a reply may stand still or how often its text is computed again. [`Keeps_answering`](../pauses) is proved for `running_ahead` only.
+* **`ahead_by` shares nothing, whatever thinker it gets.** With a thinker made for shared memory its answers are right, but nothing is given back: the engine only forgets the texts that were to go, and reads them again. For shared memory take `sharing_by`.
+
 ## What it needs
 
 * **A callable that takes names for tokens to come**, for example [`process`](../../../callables/process/README.md).
