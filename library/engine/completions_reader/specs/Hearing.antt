@@ -1,0 +1,228 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.by_path.specs.Choosing use led
+from Rattle.chat.types use Template
+from Rattle.conversing.specs.Hearing use Heard, allowance, bounded, least, refused
+from Rattle.conversing.specs.Hearing.Heard use tells, waits, wants
+from Rattle.conversing.specs.Meaning use wire_of
+from Rattle.conversing.specs.Readers use Reader
+from Rattle.conversing.specs.Wishes use ignored, others, wishes
+from Rattle.conversing.types use Menu, wishing-Wishes as Wishes
+from Rattle.conversing.types.wishing-Wishes use Denied, Granted, Unlisted
+from Rattle.core.specs.Numbers.Decimal use of_natural as decimal
+from Rattle.field_parts.specs.Finding use found
+from Rattle.field_parts.types use Found
+from Rattle.http.specs.Framing use frame
+from Rattle.http.specs.Open use pending
+from Rattle.json.specs.Body use read_json
+from Rattle.json.specs.Message use equal
+from Rattle.json.specs.Whole use whole_text
+from Rattle.json.types use Request as Input
+from Rattle.law.specs.Chat use Request
+from Rattle.marked_text.specs.Reading use tokens_in
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use any, begun, fields
+from Rattle.ordinary.specs.Read use malformed, missing, stranger
+from Rattle.ordinary.types use pieces-Piece as Piece, plain-Book as Book, plain-Order as Order
+from Rattle.ordinary.types.plain-Order use Bad, Plain, Refused, Stranger
+from Rattle.response.specs.Render use json
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.talk.specs.Dialect use vocabulary
+from Rattle.talk.specs.Speech use fine
+from Rattle.talk.types use dialect-Dialect as Dialect
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub Text : Type 0
+Text = Bytes
+
+abbrev pub completions_line : Bytes
+completions_line = bytes "POST /v1/completions HTTP/1.1\r\n"
+
+abbrev pub as_chat : Bytes → Bytes
+as_chat raw = bytes "POST /v1/chat/completions HTTP/1.1\r\n" ++ drop 31 raw
+
+abbrev pub prompt_name : Bytes
+prompt_name = bytes "\"prompt\""
+
+abbrev pub explained : Bytes → Bytes → Bytes
+explained name why = json (bytes "HTTP/1.1 400 Bad Request\r\n")
+    ((((bytes "{\"error\":{\"message\":\"" ++ why) ++ bytes "\",\"type\":\"invalid_request_error\",\"param\":") ++ name) ++ bytes ",\"code\":\"unsupported_value\"}}")
+
+abbrev pub unknown_path : Bytes
+unknown_path = wire_of missing
+
+abbrev pub not_one_text : Bytes
+not_one_text = explained prompt_name (bytes "The prompt must be one text.")
+
+abbrev pub unwritable : Bytes
+unwritable = explained prompt_name (bytes "This server can't turn the prompt into tokens.")
+
+abbrev pub too_long : ℕ → ℕ → ℕ → Bytes
+too_long context prompt budget = json (bytes "HTTP/1.1 400 Bad Request\r\n")
+    ((((((bytes "{\"error\":{\"message\":\"This model's maximum context length is " ++ decimal context) ++ bytes " tokens. The prompt takes ") ++ decimal prompt) ++ bytes " and the reply needs ") ++ decimal (cond (eqb budget 0) 1 budget)) ++
+      bytes ".\",\"type\":\"invalid_request_error\",\"param\":\"prompt\",\"code\":\"context_length_exceeded\"}}")
+
+abbrev pub format_name : Bytes
+format_name = bytes "\"response_format\""
+
+abbrev pub endless_name : Bytes
+endless_name = bytes "\"ignore_eos\""
+
+abbrev pub behind_thoughts : Bytes
+behind_thoughts = explained format_name (bytes "This model may think before it answers, and in a completion no schema could then be kept to. Use /v1/chat/completions.")
+
+abbrev pub without_end : Bytes
+without_end = explained endless_name (bytes "A reply that keeps to a schema has to end where the model ends it. Leave out ignore_eos or response_format.")
+
+abbrev pub foreign : List Bytes
+foreign = bytes "\"messages\"" ∷ (bytes "\"max_completion_tokens\"" ∷ (bytes "\"logprobs\"" ∷ (bytes "\"top_logprobs\"" ∷ (bytes "\"tool_choice\"" ∷ (bytes "\"parallel_tool_calls\"" ∷ [])))))
+
+abbrev pub foreign_in : List Piece → Option Bytes
+foreign_in [] = none
+foreign_in (p ∷ ps) = cond (any p.name foreign && cond (equal p.value (bytes "null")) false true) (some p.name) (foreign_in ps)
+
+abbrev pub without : Bytes → Bytes → Bool
+without name value = equal name prompt_name || (any name foreign || ((equal name (bytes "\"best_of\"") && equal value (bytes "1")) || (equal name endless_name && equal value (bytes "true"))))
+
+abbrev pub stand_in : Piece
+stand_in = record { name = bytes "\"messages\""; value = bytes "[{\"role\":\"user\",\"content\":\"a\"}]" }
+
+abbrev pub plainly : List Piece → List Piece
+plainly [] = stand_in ∷ []
+plainly (p ∷ ps) = cond (without p.name p.value) (plainly ps) (p ∷ plainly ps)
+
+abbrev pub is_free : Option (List Piece) → Bool
+is_free none = false
+is_free (some []) = false
+is_free (some (p ∷ [])) = equal p.name (bytes "\"type\"") && equal p.value (bytes "\"text\"")
+is_free (some (_ ∷ (_ ∷ _))) = false
+
+abbrev pub formatted : List Piece → Bool
+formatted [] = false
+formatted (p ∷ ps) = (equal p.name format_name && cond (equal p.value (bytes "null") || is_free (pieces true p.value)) false true) || formatted ps
+
+abbrev pub endless : List Piece → Bool
+endless [] = false
+endless (p ∷ ps) = (equal p.name endless_name && equal p.value (bytes "true")) || endless ps
+
+abbrev pub may_think : Dialect → Bool
+may_think dialect = ltb dialect.template.conceal (vocabulary dialect) || ltb dialect.template.reveal (vocabulary dialect)
+
+abbrev pub barred : Dialect → List Piece → Option Bytes
+barred dialect all = cond (formatted all) (cond (may_think dialect) (some behind_thoughts) (cond (endless all) (some without_end) none)) none
+
+abbrev pub fair : Option Bytes → Result (Unit {0}) Bytes
+fair none = Ok tt
+fair (some why) = Err why
+
+abbrev pub or_tell : {A : Type 0} → Result A Bytes → (A → Heard) → Heard
+or_tell (Err wire) _ = tells wire
+or_tell (Ok a) next = next a
+
+abbrev pub granted : Wishes → Result Bytes Bytes
+granted (Denied name) = Err (refused name)
+granted Unlisted = Err (wire_of stranger)
+granted (Granted settings) = Ok settings
+
+abbrev pub settings_in : Option Bytes → Wishes → Result Bytes Bytes
+settings_in (some name) _ = Err (refused name)
+settings_in none wished = granted wished
+
+abbrev pub at_home : Option Bytes → Result (Unit {0}) Bytes
+at_home none = Ok tt
+at_home (some name) = Err (refused name)
+
+abbrev pub text_of : Option Bytes → Result Text Bytes
+text_of none = Err not_one_text
+text_of (some text) = Ok text
+
+abbrev pub text_in : Found → Result Text Bytes
+text_in Found.Missing = Err (refused prompt_name)
+text_in Found.Twice = Err (refused prompt_name)
+text_in (Found.One v) = text_of (whole_text v)
+
+abbrev pub read_so : Option Input → Result Input Bytes
+read_so none = Err (wire_of malformed)
+read_so (some r) = Ok r
+
+abbrev pub ordered : Dialect → Order → Result Input Bytes
+ordered _ Bad = Err (wire_of malformed)
+ordered _ (Refused name) = Err (refused name)
+ordered _ Stranger = Err (wire_of stranger)
+ordered dialect (Plain body) = read_so (read_json dialect.terms body)
+
+abbrev pub at_head : Bytes → ℕ → Bool
+at_head [] _ = false
+at_head (b ∷ _) id = eqb b id
+
+abbrev pub begins_turn : Template → ℕ → Bool
+begins_turn template id = at_head template.system.before id || (at_head template.user.before id || (at_head template.assistant.before id || at_head template.closing id))
+
+abbrev pub start_in : Template → Bytes → Option ℕ
+start_in _ [] = none
+start_in template (id ∷ _) = cond (begins_turn template id) none (some id)
+
+abbrev pub start : Template → Option ℕ
+start template = start_in template template.bare
+
+abbrev pub fronted : Option ℕ → Bytes → Bytes
+fronted none ids = ids
+fronted (some id) ids = cond (at_head ids id) ids (id ∷ ids)
+
+abbrev pub all_fronted : Option ℕ → Option Bytes → Option Bytes
+all_fronted _ none = none
+all_fronted first (some ids) = some (fronted first ids)
+
+abbrev pub tokens_of : Dialect → Text → Option Bytes
+tokens_of dialect text = all_fronted (start dialect.template) (tokens_in dialect.tables.table text)
+
+abbrev pub least_of : Bool → ℕ → ℕ
+least_of limited wanted = cond limited wanted (least 16 wanted)
+
+mod _ (dialect : Dialect) where
+  abbrev pub fitted : Bytes → Bool → Bytes → Bytes → ℕ → Heard
+  fitted settings stream stop ids budget =
+      let q : Request = record { prompt = ids; budget = budget; stream = stream; stop = stop; choice = [] } in
+      cond (leb 1 budget && leb (length ids + budget) dialect.context) (cond (fine dialect q) (wants settings q) (tells (refused prompt_name)))
+        (tells (too_long dialect.context (length ids) budget))
+
+  abbrev pub finished : Bytes → Bool → Input → Option Bytes → Heard
+  finished _ _ _ none = tells unwritable
+  finished settings limited r (some ids) = fitted settings r.stream r.stop ids (allowance dialect.context limited (least_of limited r.budget) (length ids))
+
+mod _ (dialect : Dialect) (book : Book) where
+  abbrev pub asked : Bytes → Bool → List Piece → Heard
+  asked settings limited rest =
+      or_tell (at_home (foreign_in rest)) (λ _.
+        or_tell (text_in (found Found.Missing prompt_name rest)) (λ text.
+          or_tell (ordered dialect (fields book false (begun book) (plainly rest))) (λ r. finished dialect settings limited r (tokens_of dialect text))))
+
+mod _ (dialect : Dialect) (book : Book) (menu : Menu) where
+  abbrev pub wished : ℕ → List Piece → Heard
+  wished client all = or_tell (settings_in (ignored menu.settings (others menu.settings all)) (wishes menu client 0 menu.settings all []))
+      (λ settings. asked dialect book settings (bounded all) (others menu.settings all))
+
+  abbrev pub taken : ℕ → List Piece → Heard
+  taken client all = or_tell (fair (barred dialect all)) (λ _. wished client all)
+
+  abbrev pub opened : ℕ → Option (List Piece) → Heard
+  opened _ none = tells (wire_of malformed)
+  opened client (some all) = taken client all
+
+  abbrev pub framed : ℕ → Option Bytes → Heard
+  framed _ none = tells (wire_of malformed)
+  framed client (some body) = opened client (pieces true body)
+
+  abbrev pub posted : ℕ → Bytes → Heard
+  posted client whole = cond (pending book.request whole) waits (framed client (frame book.request whole))
+
+  abbrev pub hear : ℕ → Bytes → Heard
+  hear client raw = cond (led completions_line raw) (posted client (as_chat raw)) (cond (ltb (length raw) 31) waits (tells unknown_path))
+
+  abbrev pub completions_reader : Reader
+  completions_reader = record { hear = hear; notes = λ _ _. [] }
