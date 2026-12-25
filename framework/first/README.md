@@ -143,6 +143,8 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 
 Its numbers can't be handed over at the start: `opened.py` writes the promise of `conversing` and no other.
 
+**It hasn't served a real model yet.** So far it has been compared with the worker of `conversing` on a made-up model.
+
 ## When the worker stops
 
 | Exit | Why |
@@ -157,7 +159,7 @@ Its numbers can't be handed over at the start: `opened.py` writes the promise of
 | 8 | The first callable was lost while serving. Start the worker again. |
 | 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
 | 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state, or one has to keep texts apart and the engine doesn't promise that, or `always_greedy` stands beside a `temperature` that the engine would pass on. The line above says which it was. |
-| 11 | No callable could keep what the proof assumes of it, so the worker would promise nothing. `context` may be at most 1,048,566 tokens and the vocabulary 2,147,483,648. A callable may have at most 65,536 sequences, an untrusted one too, and has to offer a mode. The line above says which it was. |
+| 11 | No callable could keep what the proof assumes of it, so the worker would promise nothing. `context` may be at most 1,048,566 tokens and the vocabulary 2,147,483,648. A callable may have at most 65,536 sequences, an untrusted one too, and has to offer a mode. If its sequences share one memory, that has to hold them all at full length, because today's engines never give a text back. The line above says which it was. |
 
 ## More than one callable
 
