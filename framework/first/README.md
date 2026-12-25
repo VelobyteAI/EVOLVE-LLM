@@ -206,7 +206,7 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 | --- | --- |
 | 0 | It was asked to |
 | 2 | The limits, `model.bin` or `tokens.bin` can't be read |
-| 3 | A limit or [a number handed over](#numbers-handed-over-at-the-start) can't be, or `model.bin` is from another version: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other |
+| 3 | A limit or [a number handed over](#numbers-handed-over-at-the-start) can't be, or `model.bin` is from another version: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other. `serve` ends with 3 as well if the folder [isn't whole](#is-the-folder-whole). |
 | 4 | `callable.conf` can't be read |
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
@@ -215,6 +215,13 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 | 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
 | 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state, or one has to keep texts apart and the engine doesn't promise that, or `always_greedy` stands beside a `temperature` that the engine would pass on. The line above says which it was. |
 | 11 | No callable could keep what the proof assumes of it, so the worker would promise nothing. `context` may be at most 1,048,566 tokens and the vocabulary 2,147,483,648. A callable may have at most 65,536 sequences, an untrusted one too, and has to offer a mode. If its sequences share one memory, that has to hold them all at full length, because today's engines never give a text back. The line above says which it was. |
+
+### Is the folder whole?
+
+The worker takes `model.bin` as it is. If a copy broke off, words of the model's template can be missing, and the worker would answer another prompt than the client sent. So [`profile.py`](../tools/profile.py) writes `whole.json` last, with the SHA-256 of `model.bin`, `tokens.bin` and `forms.json`, and `serve` compares them before it starts the worker. If one is missing, cut or changed, `serve` ends with exit 3 and names it: copy the folder again or prepare it again. `callable.conf` isn't compared, so you may edit it.
+
+* **Without `whole.json`** `serve` goes on and says that it can't tell. A folder prepared before this has none, but neither does a copy that broke off at that file. Prepare it again to be sure.
+* **A worker that is started without `serve` isn't covered.**
 
 ## More than one callable
 
