@@ -104,7 +104,9 @@ Sequences with a common beginning share its full blocks, and a last block that i
 
 vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the log has the kind of error. The reason itself can quote the schema, so it is only written with [`CALLABLE_MESSAGES=1`](../process/README.md#failure). **xgrammar writes some warnings to stderr itself, and a few quote the whole `pattern`:** one with a lookahead, or with `^` or `$` in the middle. It has no switch for that. If a client's patterns must not get into your log, leave those lines out where you collect it. With more than one card, vLLM's worker processes also write whole error messages through vLLM's own log.
 
-xgrammar accepts some keywords that it does not apply, such as `not` or a misspelt one, and nothing is logged then: the reply may break that part of the schema. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. **So set `schemas` only for clients you trust.** An entry has room for 32,000 words of settings, and a schema takes one word a byte.
+xgrammar accepts some keywords that it does not apply, such as `not` or a misspelt one. The reply may break that part of the schema, and the log [names the keyword](#what-a-schema-may-say).
+
+A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. **So set `schemas` only for clients you trust.** An entry has room for 32,000 words of settings, and a schema takes one word a byte.
 
 The mask is applied before the choice. Four threads fill the masks. A call waits a few milliseconds for them, and only for schemas whose last filling was quick. If nothing in a call could go on without them, it waits a little longer, and for any schema. An entry whose mask isn't there yet is not ready and asks again, and all others go on. [filling.py](filling.py) keeps the order: quick schemas go first, and new or slow ones share one thread. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
 
@@ -117,6 +119,31 @@ The mask is applied before the choice. Four threads fill the masks. A call waits
 **What a client can still do on purpose:** keep new schemas waiting, other clients' too, until some of them fail with a reason in the log. Replies that are being written go on, and so do requests without a schema. A limit on how much each client may send belongs [in front of the server](../../PROXY.md).
 
 **A guess may never change what a client gets.** Whoever changes how guesses and masks work together can check it by that. An answer behind a guess counts only if the model chose every guess before it, and a mask that is empty behind a wrong guess fails nobody. Only [rounding](../../framework/vendor/CALLABLE.md#what-the-answers-depend-on) can still make a difference.
+
+### What a schema may say
+
+vLLM refuses five things in a schema that xgrammar can't apply: `multipleOf`, the array keywords `uniqueItems`, `contains`, `minContains` and `maxContains`, a `format` it doesn't know, a `pattern` or `format` beside a length, and some mixtures of keywords for the names of properties and of several `allOf`. The callable refuses them too, but not inside a `structural_tag`: there it only names them in the log.
+
+**xgrammar passes over much more without a word,** such as `not`, `if`, `dependentRequired`, a limit beside `$ref` or a misspelt name. Such a schema is served, but a reply may break it. The callable then writes one line for the schema to stderr, with the names of the keywords that don't hold. It never writes what the client made up itself.
+
+This does hold a reply, with its `type` beside it:
+
+| `type` | What holds a reply |
+| --- | --- |
+| `string` | `maxLength`, `minLength`; or `pattern`; or `format` |
+| `integer` | `exclusiveMaximum`, `exclusiveMinimum`, `maximum`, `minimum` |
+| `number` | `exclusiveMaximum`, `exclusiveMinimum`, `maximum`, `minimum` |
+| `boolean` | the type itself |
+| `null` | the type itself |
+| `array` | `items`, `maxItems`, `minItems`, `prefixItems`, `unevaluatedItems` |
+| `object` | `additionalProperties`, `maxProperties`, `minProperties`, `properties`, `required`, `unevaluatedProperties`; or `patternProperties`; or `additionalProperties`, `propertyNames` |
+
+* **By themselves:** `enum` and `const`, also with a `type` that fits; `anyOf`; `$ref` to a schema within this one, such as an entry of `$defs`, a property, or the whole; `allOf` with one schema; `oneOf` if no value fits two of its schemas.
+* `required` only for names that `properties` has, `patternProperties` with one pattern, `propertyNames` with only a pattern or the type `string`, and not beside `"additionalProperties": false`.
+* Words that only describe, such as `title`, may stand anywhere, and so may `nullable`: the grammar then never allows `null`, which breaks no rule.
+* A `pattern` holds the whole string, as if it began with `^` and ended with `$`. Lookaheads don't hold.
+
+[keywords.py](keywords.py) is this list, and the table is made from it. [keywords_test.py](keywords_test.py) needs no card. It shows for each keyword that vLLM's grammar refuses a text that breaks it, and lets the grammar write texts for random schemas, which `jsonschema` judges. Run it again with every new version of vLLM or xgrammar.
 
 ### Thoughts and schemas
 

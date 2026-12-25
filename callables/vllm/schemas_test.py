@@ -131,6 +131,15 @@ with contextlib.redirect_stderr(errors):
     assert ready(made, b'{"MINE', 1) is schemas.UNUSABLE
 lines = [line for line in errors.getvalue().splitlines() if line.startswith("a schema is refused: ")]
 assert len(lines) == 5 and "MINE" not in errors.getvalue(), errors.getvalue()
+errors = io.StringIO()
+with contextlib.redirect_stderr(errors):
+    passed = {"type": "object", "properties": {"MINE": {"type": "string", "maxLength": 3, "MINE": 1}}, "not": {"required": ["MINE"]}, "if": {}}
+    whole = {"type": "object", "properties": {f"MINE{n}": {"type": "string", word: 1} for n, word in enumerate(("not", "if", "then", "else", "contains", "minContains", "dependentRequired", "$anchor", "additionalItems", "multipleOf", "uniqueItems", "contentSchema"))}}
+    tagged = [{"type": "structural_tag", "format": {"type": "tag", "begin": "<MINE>", "content": {"type": "json_schema", "json_schema": schema}, "end": "</MINE>"}} for schema in (passed, whole)]
+    for value in [json.dumps(one).encode() for one in ({"type": "json_schema", "json_schema": {"name": "MINE", "schema": passed}}, *tagged)] * 3:
+        assert ready(made, value, 1) not in (None, schemas.UNUSABLE), "a schema that was served until now is refused"
+lines = [line for line in errors.getvalue().splitlines() if line.startswith("a schema is served")]
+assert len(lines) == 3 and "MINE" not in errors.getvalue() and all("if" in line and "not" in line and "an unknown keyword" in line for line in lines[:2]) and lines[2].endswith(" more"), errors.getvalue()
 def follows(schema, text):
     begun = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": schema}}).encode(), 0)
     assert begun is not schemas.UNUSABLE, schema
