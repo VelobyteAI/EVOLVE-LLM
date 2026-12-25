@@ -58,7 +58,35 @@ def transfer(worker, back, sources, targets):
         torch.cuda.current_stream().wait_stream(stream)
 
 
-def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held):
+def drafting(worker):
+    from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
+
+    return isinstance(worker.model_runner.speculator, DraftModelSpeculator)
+
+
+def draft(runner, state, index, places, reads, ends, wants, most):
+    import torch
+    from vllm.v1.worker.gpu.spec_decode.utils import get_drafter_hidden_states
+
+    batch, states, device = state.input_batch, runner.req_states, index.device
+    sizes, asked = (async_tensor_h2d(values, device=device) for values in (reads, [min(1, wants[name]) for name in batch.req_ids]))
+    starts, width = async_tensor_h2d(ends, device=device) - sizes, max(reads)
+    steps = torch.arange(width, device=device)
+    spots = (starts[:, None] + steps).clamp(max=len(index) - 1)
+    fed, chosen = batch.input_ids[places][spots], index[spots]
+    right = ((fed[:, 1:] == chosen[:, :-1]) & (steps[1:] < sizes[:, None])).long().cumprod(1).sum(1)
+    sampled, rejected = ((right + 1) * asked).int(), ((sizes - 1 - right) * asked).int()
+    last = states.last_sampled_tokens.clone()
+    last[batch.idx_mapping, 0] = index[starts + right]
+    runner.speculator.prepare_propose(batch, sampled, rejected, runner.sampler)
+    values = runner.sampler.sampling_states
+    guesses = runner.speculator.propose(batch, state.attn_metadata, state.slot_mappings_by_layer, get_drafter_hidden_states(runner.model, state.hidden_states),
+                                        state.aux_hidden_states, sampled, rejected, last, states.next_prefill_tokens, values.temperature.gpu, values.seeds.gpu,
+                                        num_speculative_tokens=most, dp_sync_state=state.dp_sync_state)
+    return torch.cat([rejected[:, None], guesses[:, :most]], 1).to("cpu", non_blocking=True)
+
+
+def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held, most=None):
     import torch
 
     if held:
@@ -112,16 +140,21 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, hel
         last = index if len(index) == len(ends) else index[async_tensor_h2d([end - 1 for end in ends], device=index.device)]
         states.last_sampled_tokens[batch.idx_mapping, 0] = last
         copy, done = torch.where(finite, index, -1).to("cpu", non_blocking=True), torch.cuda.Event()
+        drafts = None if most is None else draft(runner, state, index, places, reads, ends, wants, most)
         done.record()
     spans = {name: slice(end - n, end) for name, n, end in zip(batch.req_ids, reads, ends)}
-    worker.launched = {**getattr(worker, "launched", {}), turn: (done, copy, spans, wants)}
+    worker.launched = {**getattr(worker, "launched", {}), turn: (done, copy, spans, wants, drafts)}
 
 
 def look(worker, turn):
-    done, copy, spans, wants = worker.launched[turn]
+    done, copy, spans, wants, drafts = worker.launched[turn]
     if done.query():
-        chosen = copy.tolist()
+        chosen, worker.drafts = copy.tolist(), {} if drafts is None else dict(zip(spans, drafts.tolist()))
         return {name: None if -1 in chosen[span] else chosen[span][: wants[name]] for name, span in spans.items()}
+
+
+def drafted(worker):
+    return worker.drafts
 
 
 def open(config, limits, budget):
@@ -176,9 +209,14 @@ def open(config, limits, budget):
 
     def request(sequence, history, tokens, settings):
         whole = history + tokens
-        return NewRequestData(req_id=str(sequence), block_ids=(blocks(sequence, len(whole)),), mm_features=[],
+        return NewRequestData(req_id=str(sequence), block_ids=(blocks(sequence, min(length, len(whole) + ahead)),), mm_features=[],
                               sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=None,
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
+
+    learned = settings.speculative_config is not None and all(engine.model_executor.collective_rpc(drafting))
+    ahead = spec_limit if learned else 0
+    if learned and shared:
+        raise ValueError("a learned drafter does not work with share yet")
 
     def forward(mode, moves, rows):
         copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
@@ -191,7 +229,7 @@ def open(config, limits, budget):
         finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if resident.pop(s, None)}, [], [], [], {}, {}
         for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
-            own, (told, under) = blocks(sequence, end), resident.pop(sequence, ([], []))
+            own, (told, under) = blocks(sequence, min(length, end + ahead)), resident.pop(sequence, ([], []))
             if told and start and all(map(eq, told, own)):
                 cached.append((name, (own[len(told) :],) if len(own) > len(told) else None, start, 0))
                 updates.append((name, start, tokens))
@@ -218,12 +256,15 @@ def open(config, limits, budget):
         output.kv_cache_block_copies = [KVCacheBlockCopy(*pair) for pair in pairs]
         needs = {**resident, **needs}
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, ahead if learned else None))
+        closed = {str(sequence): len(history) + len(tokens) for sequence, history, tokens, *_ in rows}
         resident.update(needs)
         names = list(output.num_scheduled_tokens)
 
         def read():
             answers = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), None)
+            if answers and learned:
+                forward.guesses = {int(name): (closed[name] - gone + 1, tokens) for name, (gone, *tokens) in engine.model_executor.collective_rpc(drafted)[0].items()}
             return answers and [answers[name] for name in names]
 
         return read
