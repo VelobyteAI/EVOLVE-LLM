@@ -4,7 +4,7 @@ from os.path import commonprefix
 from threading import Condition, Lock, Thread
 
 HELPERS, SLOW, AGAIN, MARKS = 4, 0.05, 20, 10_000
-CALL, ROW, MORE, GAP, GONE = 0.005, 0.0002, 0.001, 1, 5
+CALL, ALONE, ROW, MORE, GAP, GONE = 0.005, 0.025, 0.0002, 0.001, 1, 5
 LATE, FAILED = object(), object()
 
 
@@ -67,11 +67,12 @@ class Fillings:
             jobs = [self.ask(*row) for row in rows]
             left = {job for job in jobs if not job.done}
             self.awaited = {job for job in left if free and job.schema not in held and self.quick(job.schema)}
-            if not others and left == set(jobs) and not self.awaited:
+            alone = not others and left == set(jobs)
+            if alone and not self.awaited:
                 self.awaited = left
-            end = time.monotonic() + CALL + ROW * len(rows)
+            begun, usual = time.monotonic(), CALL + ROW * len(rows)
             self.work.notify()
-            while self.awaited and (rest := end - time.monotonic()) > 0:
+            while self.awaited and (rest := begun + (max(ALONE, usual) if alone and not any(job.done for job in jobs) else usual) - time.monotonic()) > 0:
                 left = len(self.awaited)
                 self.finished.wait(min(MORE, rest))
                 len(self.awaited) == left and self.work.notify()
@@ -136,7 +137,7 @@ class Fillings:
         if job:
             del self.passed[job]
         elif self.trials and not self.trying:
-            schema = next((schema for schema in self.trials if schema not in self.known), next(iter(self.trials)))
+            schema = min(self.trials, key=lambda schema: (schema in self.known, self.known.get(schema, (0, 0))[0] > 0))
             jobs = self.trials.pop(schema)
             job = next(iter(jobs))
             del jobs[job]
