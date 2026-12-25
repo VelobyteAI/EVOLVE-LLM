@@ -7,11 +7,12 @@ from os.path import commonprefix
 import numpy as np
 import torch
 import xgrammar
+from keywords import Checked, check_structural_tag
 from pydantic import TypeAdapter
 from vllm.entrypoints.generate.base.protocol import AnyResponseFormat, structured_outputs_from_response_format
 from vllm.sampling_params import SamplingParams
 from vllm.tokenizers import cached_tokenizer_from_config
-from vllm.v1.structured_output.backend_xgrammar import XgrammarBackend, has_xgrammar_unsupported_json_features, validate_xgrammar_grammar
+from vllm.v1.structured_output.backend_xgrammar import XgrammarBackend, validate_xgrammar_grammar
 from vllm.v1.structured_output.request import get_structured_output_key
 
 MENU = {"response_format": {"form": "anything", "state": "same"}, "reply_begins": {"form": [], "state": "same"}}
@@ -86,8 +87,10 @@ class Schemas:
             return None
         params = SamplingParams(structured_outputs=wanted)
         validate_xgrammar_grammar(params)
-        if wanted.structural_tag and has_xgrammar_unsupported_json_features(json.loads(wanted.structural_tag)):
-            raise ValueError("a schema inside the structural tag has a keyword that xgrammar would pass over")
+        if wanted.structural_tag:
+            check_structural_tag(json.loads(wanted.structural_tag))
+        elif wanted.json is not None:
+            Checked(json.loads(wanted.json) if isinstance(wanted.json, str) else wanted.json)
         return self.backend.compile_grammar(*get_structured_output_key(params.structured_outputs), stop_token_ids=set(self.ends)).ctx
 
     def find(self, value):

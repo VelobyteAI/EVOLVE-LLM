@@ -106,6 +106,18 @@ vLLM turns the value into a grammar, checks it, and compiles it with xgrammar be
 
 The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. It also holds replies to calls of tools in Qwen3's own form, with a `structural_tag`: any number of calls, one call, one named function, and free text with at most one call. [shaped.py](shaped.py) needs a card and a configuration.
 
+### What a schema may say
+
+xgrammar passes over many keywords without a word: `not`, `if`, `dependentRequired`, a limit beside `$ref`, a misspelt name. A reply could then break its schema and nobody would know. So [keywords.py](keywords.py) has a list of what is allowed, and every other schema fails with the reason in the log. It looks at every schema wherever it stands, also inside a `structural_tag`, and at the tag's own fields.
+
+* **By type:** `minLength` and `maxLength`, or a `pattern`, or a `format`; the four limits of numbers; `items`, `prefixItems`, `minItems`, `maxItems`; `properties`, `required`, `additionalProperties`, `minProperties`, `maxProperties`; one `patternProperties`, or `propertyNames` with a pattern, each by itself.
+* **By themselves:** `enum`, `const`, `anyOf`, `$ref` to an entry of `$defs` or `definitions` or to the whole schema, `allOf` with one schema, and `oneOf` if no value can fit two of its schemas.
+* Words that only describe, such as `title` and `default`, may stand anywhere.
+* Every other limit needs its `type` beside it, and `required` only names what `properties` has.
+* A `pattern` holds the whole string, as if it began with `^` and ended with `$`. Lookaheads are refused.
+
+[keywords_test.py](keywords_test.py) needs no card. It shows for each allowed keyword that vLLM's grammar refuses a text that breaks it. It also lets the grammar write texts for random schemas and judges them with `jsonschema`. Run it again with every new version of vLLM or xgrammar.
+
 ### Thoughts and schemas
 
 With `thinking_ends`, each request decides by its own prompt whether the reply still thinks. The last sign in the prompt's last turn counts:
