@@ -2,6 +2,8 @@
 
 **A large model has more conversations than sequences, and people come back to them after a while.** In the default engine a conversation whose sequence went to somebody else is read again from its start. Here its text waits in host memory, and only what is new is read.
 
+**Don't take it** if your model is small, if all conversations fit into the sequences at once, or if most questions come once and never again. Then it costs memory and copies, and nobody gains.
+
 ## What it does differently
 
 It is [`never_ahead`](../never_ahead) with a [store](../../../../library/engine/shelved) around its back. Take that page's advice on the size of the model for this engine, too.
@@ -25,8 +27,8 @@ A store in its `config`. For [vLLM's](../../../../callables/vllm/README.md#texts
 
 ## What it costs
 
-* **Host memory,** pinned from the start. A token takes 147,456 bytes with Qwen3-8B in `bfloat16`, and 114,688 with Qwen3-0.6B. So 32 texts of 4,000 tokens take about 19 GB with the 8B.
-* **A place for every turn.** Older turns of a conversation stay until places run out. Count turns, not conversations.
+* **Host memory,** pinned from the start. Reckon it as tokens of a text × bytes a token × `places`. The bytes a token are layers × key-value heads × size of a head × 2, for keys and values, × bytes of a number. That is 147,456 for Qwen3-8B in `bfloat16` and 114,688 for Qwen3-0.6B. So 32 texts of 4,000 tokens take about 19 GB with the 8B.
+* **A place for every turn.** What a conversation was at its last turn stays beside what it is now, until places run out. So count turns for `places`, not conversations: 20 people who each come back twice within the time you care about need 60.
 * **A wait for everybody in the call.** A call that takes a text from the store waits for the copy, and so does one that overwrites a sequence that is being saved.
 
 ## What to look at
@@ -43,7 +45,6 @@ No gain has been shown yet with this engine and a real model.
 
 ## What it doesn't do
 
-* It isn't for small models. There, reading a text again takes hardly longer than copying it.
 * It keeps whole texts, not blocks. Two conversations with the same beginning are stored twice.
 * It keeps nothing on a disk. When the callable ends, the store is gone.
 * All clients share one store. From the time to a first token somebody can tell that a text was there before, as with stored prefixes anywhere.
