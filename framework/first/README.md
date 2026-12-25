@@ -143,7 +143,7 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 
 Its numbers can't be handed over at the start: `opened.py` writes the promise of `conversing` and no other.
 
-**It hasn't served a real model yet.** So far it has been compared with the worker of `conversing` on a made-up model.
+**With the first entry alone, it has served a real model,** Qwen3-0.6B in float32, always with the most likely token. Replies with several stop texts, whole, streamed and several at once, were the plain reply cut at the right place. `include_reasoning: true` and `enable_thinking: false` gave the plain reply. With the second entry it has only been tried with a made-up callable.
 
 ## When the worker stops
 
