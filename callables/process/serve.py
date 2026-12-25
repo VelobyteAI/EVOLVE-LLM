@@ -363,12 +363,14 @@ def session(line, model):
     *limits, size = line.words(4)
     config = json.loads(line.read(size))
     budget = config.get("budget", max(2048, limits[0]))
-    model.open(limits, budget, config)
     patience = config.get("pass_seconds", 0)
 
     def pulse(seconds=patience):
         signal.setitimer(signal.ITIMER_REAL, seconds)
 
+    if model.asked:
+        pulse()
+    model.open(limits, budget, config)
     sequences = Sequences(model.forward, limits, budget, line.reply, *model.stores, pulse=pulse)
     pulse()
     pulse(0)
@@ -387,6 +389,7 @@ def session(line, model):
             mode, size = line.words(2)
             sequences.step(mode, line.words(size))
     finally:
+        pulse()
         sequences.leave()
         pulse(0)
 

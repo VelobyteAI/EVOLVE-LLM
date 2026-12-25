@@ -27,6 +27,10 @@ def open(config, limits, budget):
         if any(len(history) >= config.get("death", limits[1]) for _, history, *_ in rows):
             os._exit(1)
         passes.append(len(rows))
+        ahead, stuck = any(new == [-1] for _, _, new, *_ in rows), config.get("stuck", "")
+        if os.path.exists(stuck) and (ahead or not late):
+            os.unlink(stuck)
+            ctypes.PyDLL(None).pause()
         if len(passes) == config.get("hang"):
             ctypes.PyDLL(None).pause()
         seen.extend(new for _, _, new, *_ in rows if new == [-1])
