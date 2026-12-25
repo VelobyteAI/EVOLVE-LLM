@@ -160,6 +160,20 @@ vLLM's own code runs it after each pass, from the last right token on. The guess
 vLLM's own code (`simple_kv_offload`) lays out the memory and copies the blocks. The copies run on a stream of their own, in the order in which they were asked for. The host does not wait for them. The card does in two cases: a call waits for the texts it takes from the store, and a call that overwrites a sequence waits until that sequence has been copied. A call with notes for the store still waits for the call before it and is finished before the next, so it never overlaps another.
 
 A store pays only if copying a text takes less time than computing it again. Measure that with your model, card and lengths.
+## Launching the next pass early
+
+`early_room` in the configuration is 0 by default. With a number, here 4, `model.py` launches the next pass while one with guesses still runs, before the engine has sent anything. The card waits in front of it, by the driver's own `cuStreamWaitValue32`, until the host has written the tokens. Building the inputs then no longer lies between two passes.
+
+* The prepared pass has the same rows and room for one token and `early_room` guesses in each. It fits a message with these rows or fewer, no more guesses, and nothing else new. Set the engine's guesser to no more than that.
+* If the message brings something else, the prepared pass runs with nothing in it and is thrown away. That costs one pass.
+* A process of its own watches the clock and lets the card go after a second, whatever the host does. A pass that was let go like that is not used. It has a session of its own, so it outlives a host that is killed, and lets the card go then as well. If the clock itself dies, no pass is launched early any more, and a line on standard error says so.
+* A prepared pass leaves nothing behind unless it is used: the choice that a later row may start from is written only then. What it writes behind the end of a text is computed again before anybody reads it.
+* Tokens are written straight into memory that the card reads. That is allowed for a place only if every call that reads it has been answered, or if nobody uses what such a call computes there. A prepared pass that is thrown away is of the second kind.
+* Only passes that a captured graph covers are prepared. If launching one early holds up the host three times, it is not done again.
+* The driver loads every card program at the start (`CUDA_MODULE_LOADING=EAGER`). Otherwise the first use of one while the card waits would hold up the host until the clock lets go: the driver loads a program only when it is first used, and waits for the card to stand still. Remember that when you add a step to `launch`: whatever makes the host wait for the card, a value read back for example, stops everything there.
+* It needs `cudagraph_mode` `FULL` with captured sizes, and works with one card, and not together with `speculative_config`, `share`, `places` or `schemas`: the callable then refuses to open.
+
+At its end the callable prints how many prepared passes were used, how many were not, and how many the clock let go. [early_test.py](early_test.py) needs a card and a configuration, at `float32` as [test](test) does.
 
 ## What to expect
 

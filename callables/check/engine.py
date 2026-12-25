@@ -14,7 +14,7 @@ class Engine:
         self.trouble, self.launches = settings.trouble, 0
         self.known, self.cells, self.host, self.last, self.calls = {}, {}, {}, {}, {}
         self.heads, self.stored, self.faults, self.drafted = {}, {}, set(settings.faults), 0
-        self.enough = settings.enough
+        self.enough, self.open = settings.enough, None
 
     def collective_rpc(self, work, args=()):
         return [getattr(self, work.__name__)(*args)]
@@ -31,8 +31,9 @@ class Engine:
     def drafting(self):
         return True
 
-    def launch(self, output, updates, changes, wants, vocabulary, plain, turn, held, masks, most=None):
-        self.launches += 1
+    def launch(self, output, updates, changes, wants, vocabulary, plain, turn, held, masks, early=False, most=None):
+        assert self.open is None, "a pass begins before the choice of the one before is made"
+        self.launches, self.open = self.launches + 1, turn if masks is None else None
         troubled = self.trouble and self.launches > 9 and self.launches % self.trouble == 0
         halfway = troubled and self.launches // self.trouble % 2
         if troubled and not halfway:
@@ -71,7 +72,11 @@ class Engine:
             self.last[name], answers[name] = chosen[-1], chosen[: wants[name]]
         self.calls[turn] = [self.late, answers, guesses]
 
+    def choose(self, bits, firsts):
+        self.open = None
+
     def look(self, turn):
+        assert self.open != turn, "answers are read before their choice is made"
         call = self.calls[turn]
         call[0] -= 1
         return tuple(call[1:]) if call[0] < 0 else None
@@ -85,6 +90,8 @@ def put(name, **values):
 
 
 def open(config, limits, budget):
+    global SIZE
+    SIZE = config.get("size", SIZE)
     settings = Made(parallel_config=Made(world_size=1, world_size_across_dp=1, tensor_parallel_size=1), num_speculative_tokens=config.get("head", 0), speculative_config=Made(draft_model_config=Made()) if config.get("head") else None, model_config=None, faults=config.get("faults", ()), enough=config.get("enough", 10**9), vocabulary=limits[2], late=config.get("late", 3), blocks=config["blocks"], trouble=config.get("trouble", 0),
                     compilation_config=Made(cudagraph_mode=None, max_prefill_cudagraph_capture_tokens=0, max_cudagraph_capture_size=0, prefill_cudagraph_capture_token_sizes=None))
     put("vllm.engine.arg_utils", EngineArgs=lambda **given: Made(create_engine_config=lambda: Made(**vars(settings), most=given["max_num_seqs"])))
