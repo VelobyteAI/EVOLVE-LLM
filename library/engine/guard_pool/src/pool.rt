@@ -1,5 +1,6 @@
 use component::{Act, Component, Either, Event};
-use packing::{Channel, unpack_four};
+use packing::{Channel, unpack, unpack_four};
+use guard_play::written;
 use serving::Handle;
 
 type Port = Either<Handle, Channel>;
@@ -22,6 +23,7 @@ pub struct Watched<C> {
     pub ahead: usize,
     pub both: usize,
     pub sum: usize,
+    pub notes: Vec<u8>,
 }
 
 #[total]
@@ -32,7 +34,7 @@ pub fn watched<C: Drop>(back: C, seats: usize, whole: usize) -> Watched<C>
     for _ in 0..seats {
         held.push(0usize);
     }
-    Watched { back, held, whole, returned: 0, over: false, wrong: false, out: 0, calls: 0, entries: 0, gave: 0, ahead: 0, both: 0, sum: 0 }
+    Watched { back, held, whole, returned: 0, over: false, wrong: false, out: 0, calls: 0, entries: 0, gave: 0, ahead: 0, both: 0, sum: 0, notes: Vec::new() }
 }
 
 #[total]
@@ -106,6 +108,48 @@ fn taken(before: &[usize], words: &[u32]) -> Taken {
 }
 
 #[total]
+fn put(out: &mut Vec<u8>, name: &[u8], value: usize) {
+    out.extend_from_slice(name);
+    out.extend_from_slice(&written(value as u64));
+}
+
+#[total]
+fn heard(out: &mut Vec<u8>, event: &Event<Port>) {
+    match event {
+        Event::Heard(Either::Left(_), _) => out.extend_from_slice(b"T land\n"),
+        Event::Heard(Either::Right(_), letter) => {
+            let words = unpack(letter);
+            if words.len() == 0 { return; }
+            put(out, if words.len() == 1 { b"T leave " as &[u8] } else { b"T ask " as &[u8] }, words[0] as usize);
+            put(out, b" of ", words.len());
+            out.push(10);
+        }
+        _ => {}
+    }
+}
+
+#[total]
+fn noted(out: &mut Vec<u8>, words: &[u32], free: usize) {
+    put(out, b"T say ", if words.len() > 0 { words[0] as usize } else { 0 });
+    put(out, b" out ", free);
+    let from = if words.len() < 3 { words.len() } else { 3 };
+    let mut rest = &words[from..];
+    while rest.len() >= 6 && rest[0] != NOTES {
+        let room = rest.len() - 6;
+        let told = rest[3] as usize;
+        let count = if told < room { told } else { room };
+        put(out, if count == 0 { b" gone " as &[u8] } else { b" | " as &[u8] }, rest[0] as usize);
+        if count > 0 {
+            put(out, b"<", rest[1] as usize);
+            put(out, b" ", rest[2] as usize);
+            put(out, b"+", count);
+            put(out, b" w", rest[5] as usize);
+        }
+        rest = &rest[6 + count..];
+    }
+}
+
+#[total]
 fn messages(acts: &[Act<Port>]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for i in 0..acts.len() {
@@ -123,12 +167,16 @@ where
     #[total]
     fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
         if let Event::Heard(Either::Left(_), _) = &event { self.out = self.out.saturating_sub(1); }
+        heard(&mut self.notes, &event);
         let acts = self.back.step(event);
         for message in messages(&acts) {
             let words = unpack_four(&message);
             let from = if words.len() < 3 { words.len() } else { 3 };
             let now = taken(&self.held, &words[from..]);
             self.held = now.held;
+            noted(&mut self.notes, &words, self.out);
+            put(&mut self.notes, b" sum ", together(&self.held));
+            self.notes.push(10);
             self.returned = self.returned.saturating_add(now.returned);
             self.calls = self.calls.saturating_add(1);
             self.entries = self.entries.saturating_add(now.runs);
