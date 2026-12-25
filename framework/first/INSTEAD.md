@@ -116,7 +116,7 @@ What isn't named keeps its `default`. The first call only checks: it writes the 
 | `choices` | All names that count, with their values. |
 | `kept` | Whether it was there already. |
 | `guard` | `clean`, `not played`, or what [the guard](#does-a-reply-stand-still) says of replies that were not finished, broke off or stood still. |
-| `remarks` | A list of what else the guard found, such as far more calls than a reply needs. What it also says of the log you started from is left out, with a line that says so. |
+| `remarks` | A list of what else the guard found, such as far more calls than a reply needs. What it also says of the log you started from is left out, with a line that says so. Before them stand remarks about the choices: what `unordered` says of a changed part, and which of its numbers you didn't name. |
 
 It ends with 0 if the candidate stands, with 1 if something of ours failed, and with 3 if the candidate is refused. Then the line is `{"refused": [{"name": ..., "why": ...}]}`. An empty `name` means the choices together. Refused are unknown names, values out of range, names whose `when` doesn't hold, and choices with something under `unshown`. `ALLOW="PLACE=CHOICE ..."` lets such a choice through.
 
