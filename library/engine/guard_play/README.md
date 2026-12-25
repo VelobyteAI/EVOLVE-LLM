@@ -84,6 +84,15 @@ This is looked at in every load but the one with a single client. It is a remark
 * **The bound:** twice the rounds that the whole load needs if every sequence is busy and each call writes one token for each reply. All selections stay below that in every load. The one that comes nearest is [`welcoming-log`](../../../framework/first/welcoming-log), whose order prefers short questions.
 * **A question that never got its first token** has waited until the end of the game.
 
+### Short replies beside long ones
+
+One question every four rounds. Every third may write 200 to 300 tokens, the others 8 to 40, and all their prompts are short. The game says how many rounds the short ones waited on average for their first token.
+
+* **What it shows:** what an order of the questions does to those who want little. With [`longest_output`](../longest_output), short questions wait far longer than with [`shortest_prefill`](../shortest_prefill) in the same back, and with [`least_owed`](../least_owed) far less.
+* **It is a number and no judgement.** Nothing is flagged, whatever it is. No bound can tell a fault here: the whole back matters more than the order. [`welcoming-log`](../../../framework/first/welcoming-log), which is sound, lets them wait longer than `conversing-log` does with `longest_output`. So compare it only with the same engine before a change.
+* **Don't go by the first number of the output here.** An order that puts long replies first keeps the sequences busy to the end and takes fewer rounds, so rounds make `longest_output` look best. This load isn't part of that number.
+* **It says nothing about standing replies.** The loads above do that. If the game was over before all replies were, the line says so, and the number is too small.
+
 ### Two more loads, only side by side
 
 `beside` plays two loads more. No fault is known that a bound in them would show, so `played` doesn't speak of them.
@@ -93,19 +102,20 @@ This is looked at in every load but the one with a single client. It is a remark
 
 ## The output
 
-The first line is one number, lower is better. It adds up the rounds of all loads, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then come the lines about the loads.
+The first line is one number, lower is better. It adds up the rounds of all loads but the one with short replies beside long ones, the tokens read again, a charge for each call beyond the bound that the longest wait took, a large one for each reply that broke off without a failure of its own, and a very large one if the game wasn't over in time. Then come the lines about the loads.
 
 **The first word of a line says how to take it**, for a person as well as for a program:
 
 * **`Stop.`** Replies broke off without a failure of their own, stood still for longer than the bound, or weren't finished within the game. If several are true of a load, the first of these is said. Whoever sees it leaves the engine out, whatever another engine does. A reply that isn't finished within the game may still end later.
 * **`Remark.`** A reply took far more calls than it needs, no guess got through, prompts were read again and again, a common beginning was read more than once, or a question waited very long for its first token. Compare it with the engine before the change.
 * **`Fine.`** Nothing was found.
+* **`Number.`** How long the short questions waited beside long replies. It is no judgement.
 
 The last line begins with `Over.` and says how many loads were played. If it is missing, or fewer loads were spoken of, the answer is worth nothing. A line that begins with anything else counts as a stop. [`judged`](../../../framework/first/guard/judged) reads the lines that way, so ask it and don't look for sentences.
 
 The number only serves to compare two backs on the same input. It says nothing about seconds.
 
-A program of your own can play a back, too: `played_by` takes six of them, made anew, and gives the same answer. [`framework/first/guard/open`](../../../framework/first/guard/open) uses it for a back whose numbers are handed over at the start.
+A program of your own can play a back, too: `played_by` takes seven of them, made anew, and gives the same answer. [`framework/first/guard/open`](../../../framework/first/guard/open) uses it for a back whose numbers are handed over at the start.
 
 ## Two backs side by side
 
@@ -131,6 +141,8 @@ The last line sorts those entries:
 | with another length or other guesses | The same sequence goes on from the same token. Look at the parts that share out the tokens or that guess. |
 | only in the first, only in the second | Somebody else goes, or the same question begins at another token. Look at the parts that order the questions and hold them back. This is the kind that makes a reply wait. |
 | nothing in any of them | The entries are the same, in another order. |
+
+At the end it plays the load with [short replies beside long ones](#short-replies-beside-long-ones) once more with each back alone, and gives both numbers.
 
 **What it can't tell you is why.** It sees calls and not what a back knew when it chose. After the first difference the two are in different states, so it stops comparing. A back that differs isn't wrong for that. Play it alone as well, to see whether a reply stands still.
 
