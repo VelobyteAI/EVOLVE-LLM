@@ -77,6 +77,19 @@ It takes `temperature`, `top_p`, `top_k`, `min_p` and `seed`, and vLLM's own sam
 
 vLLM compiles the kernels of its sampler at the first start on a machine, with or without settings, and keeps them in the user's cache. That start takes longer and loads every core.
 
+## Texts in host memory
+
+| In the configuration | Meaning |
+| --- | --- |
+| `places` | How many texts may be kept in host memory at once, 0 by default |
+| `store_bytes` | How much host memory they share, over all cards. Required with `places`. |
+
+`places` is only a number of names. Each text takes as many blocks as its tokens need: Qwen3-0.6B in `bfloat16` needs 114,688 bytes a token, so 1,000 tokens take about 115 MB. The memory is taken and pinned when the callable opens. A copy that does not fit is not made, and no other text gives way to it, since the engine decides what is kept. At its end the callable prints how often that happened. If it did, raise `store_bytes` or lower `places`.
+
+vLLM's own code (`simple_kv_offload`) lays out the memory and copies the blocks. The copies run on a stream of their own, in the order in which they were asked for. The host does not wait for them. The card does in two cases: a call waits for the texts it takes from the store, and a call that overwrites a sequence waits until that sequence has been copied. A call with notes for the store still waits for the call before it and is finished before the next, so it never overlaps another.
+
+A store pays only if copying a text takes less time than computing it again. Measure that with your model, card and lengths.
+
 ## What to expect
 
 Resident sequences update only their new tokens rather than resending the whole history on every step, and drafted verification batches hit captured graphs (piecewise by default, or `FULL` when `drafts` matches the worker's guess count). Batches change the arithmetic, as they do in vLLM itself.

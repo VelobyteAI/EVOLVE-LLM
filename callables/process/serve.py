@@ -1,3 +1,4 @@
+import atexit
 import importlib.util
 import json
 import os
@@ -127,6 +128,12 @@ class Sequences:
         self.places, self.shelf = {name: places for name, places, _ in stores}, {}
         self.texts = {}
         self.unread = None
+        self.made = self.full = 0
+        if any(self.places.values()):
+            atexit.register(self.count)
+
+    def count(self):
+        print(f"stores: {self.made} copies made, {self.full} not made for lack of room", flush=True)
 
     def step(self, mode, batch):
         entries, moves, place = [], [], 0
@@ -175,15 +182,17 @@ class Sequences:
     def store(self, source, text, target):
         if text and target[1] < self.places.get(target[0], 0) and self.carried(source, target, len(text)):
             self.shelf[target] = list(text)
+            self.made += 1
 
     def carried(self, source, target, length):
         try:
-            self.carry(source, target, length)
-            return True
+            if self.carry(source, target, length) is not False:
+                return True
+            self.full += 1
         except Exception:
             traceback.print_exc()
-            self.shelf.pop(target, None)
-            return False
+        self.shelf.pop(target, None)
+        return False
 
     def reuse(self, entry, moves):
         whole = entry.text.tokens + entry.tokens

@@ -1,7 +1,9 @@
 import atexit
+import os
 from contextlib import suppress
 from itertools import accumulate, cycle
 
+from blocks import Blocks
 from vllm.engine.arg_utils import EngineArgs
 from vllm.sampling_params import SamplingParams
 from vllm.utils.torch_utils import async_tensor_h2d
@@ -32,8 +34,35 @@ def sampling(words, vocabulary):
                           top_k=int(within("top_k", 0, -1, vocabulary)), seed=int(within("seed", 0, -(2**53), 2**53)), max_tokens=1)
 
 
-def launch(worker, output, updates, changes, wants, vocabulary, plain, turn):
+def shelve(worker, room):
+    from vllm.v1.simple_kv_offload.cuda_mem_ops import CU_MEMCPY_SRC_ACCESS_ORDER_STREAM, build_params
+    from vllm.v1.simple_kv_offload.worker import SimpleCPUOffloadWorker
+
+    runner = worker.model_runner
+    host = SimpleCPUOffloadWorker(runner.vllm_config, runner.kv_cache_config, room)
+    host.register_kv_caches(runner.kv_caches_by_layer)
+    card, memory, stream = host.gpu_kv_caches, host.cpu_kv_caches, host.store_stream
+    ways = [build_params(*way, stream, CU_MEMCPY_SRC_ACCESS_ORDER_STREAM) for way in ((card, memory), (memory, card))]
+    worker.shelf = host, stream, ways
+    return host.num_cpu_blocks
+
+
+def transfer(worker, back, sources, targets):
     import torch
+    from vllm.v1.simple_kv_offload.cuda_mem_ops import copy_blocks
+
+    _, stream, ways = worker.shelf
+    stream.wait_stream(torch.cuda.current_stream())
+    copy_blocks(sources, targets, ways[back])
+    if back:
+        torch.cuda.current_stream().wait_stream(stream)
+
+
+def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held):
+    import torch
+
+    if held:
+        torch.cuda.current_stream().wait_stream(worker.shelf[1])
 
     runner = worker.model_runner
     states = runner.req_states
@@ -114,6 +143,25 @@ def open(config, limits, budget):
     def blocks(sequence, tokens):
         return range(1 + sequence * each, 1 + sequence * each - (-tokens // size))
 
+    places, room = config.get("places", 0), config.get("store_bytes", 0) // settings.parallel_config.world_size
+    if places and not room:
+        raise ValueError("places needs store_bytes, the host memory that all stored texts share")
+    host = Blocks(engine.model_executor.collective_rpc(shelve, args=(room,))[0] if places else 0, size)
+    leaving, arrived = {}, set()
+
+    def carry(source, target, length):
+        if target[0] and source[0]:
+            host.share(source, target, length)
+        elif target[0]:
+            taken = host.take(target, length)
+            if taken is None:
+                return False
+            leaving[source[1]] = max(length, leaving.get(source[1], 0))
+            engine.model_executor.collective_rpc(transfer, args=(False, list(blocks(source[1], length)), taken))
+        else:
+            arrived.add(target[1])
+            engine.model_executor.collective_rpc(transfer, args=(True, host.held[source][: host.cover(length)], list(blocks(target[1], length))))
+
     def request(sequence, history, tokens, settings):
         whole = history + tokens
         return NewRequestData(req_id=str(sequence), block_ids=(list(blocks(sequence, len(whole))),), mm_features=[],
@@ -121,7 +169,10 @@ def open(config, limits, budget):
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
 
     def forward(mode, moves, rows):
-        copied, needs, turn = {target for _, target, _ in moves}, {}, next(turns)
+        copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
+        held = any(len(history) < leaving.get(sequence, 0) for sequence, history, *_ in rows) or any(target in leaving for _, target, _ in moves)
+        held and leaving.clear()
+        arrived.clear()
         finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if s in resident}, [], [], [], {}, {}
         for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
@@ -148,7 +199,7 @@ def open(config, limits, budget):
         output.kv_cache_block_copies = [KVCacheBlockCopy(*p) for s, t, k in moves for p in zip(blocks(s, k), blocks(t, k))]
         needs = {**resident, **needs}
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held))
         resident.update(needs)
         names = list(output.num_scheduled_tokens)
 
@@ -168,4 +219,4 @@ def open(config, limits, budget):
             pass
         if None in answers:
             raise ValueError("the model has no finite answer")
-    return forward, 2 if compiled.cudagraph_mode else 1
+    return forward, 2 if compiled.cudagraph_mode else 1, [(os.getppid(), places, 0)] if places else [], carry

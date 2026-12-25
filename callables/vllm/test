@@ -65,3 +65,33 @@ if ! grep -q 'RuntimeError: after staging' "$work/errors"; then
     exit 1
 fi
 fails leftovers-kept
+
+stores() {
+    sed "s|[^\"]*callables/vllm/model.py|$work/$1.py|; 0,/{/s|{|{\"places\": 5, \"store_bytes\": $2, |" "$config" > "$work/config"
+    grep -qF "$work/$1.py" "$work/config"
+    "$build/check" "$build/process.so" "$work/config" "${limits[@]}" 2> "$work/errors" | tee "$work/report"
+}
+
+change model slow 'copy_blocks(sources, targets, ways[back])' "with torch.cuda.stream(stream):\n        $load\n    copy_blocks(sources, targets, ways[back])"
+change slow unheld '    if held:' '    if False:'
+change slow early 'if back:' 'if False:'
+for try in 'model 1000000000' 'slow 1000000000' 'slow 60000000'; do
+    if ! stores $try; then
+        tail -n 20 "$work/errors"
+        exit 1
+    fi
+    if ! grep -q '^ok   stores' "$work/report" || ! grep -q '^stores: [1-9]' "$work/errors" || { grep -q ', 0 not made' "$work/errors" && [[ $try == *' 60000000' ]]; }; then
+        echo "FAIL $try did not try the store"
+        tail -n 20 "$work/errors"
+        exit 1
+    fi
+    echo "ok   $try, $(grep -h '^stores: ' "$work/errors")"
+done
+for name in unheld early; do
+    if stores "$name" 1000000000 || ! grep -q '^FAIL stores' "$work/report"; then
+        echo "FAIL $name should give wrong answers from the store"
+        tail -n 20 "$work/errors"
+        exit 1
+    fi
+    echo "ok   $name gives wrong answers from the store"
+done
