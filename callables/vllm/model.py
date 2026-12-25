@@ -49,10 +49,15 @@ def sampling(words, vocabulary):
                           top_k=int(within("top_k", -1, vocabulary)), seed=int(within("seed", -(2**53), 2**53)), max_tokens=1)
 
 
-def follow(model):
+def needs_menu(config):
+    return "with defaults nobody could ask for the most likely token without it" if config.get("defaults") else None
+
+
+def follow(model, vocabulary):
     asked = model.get_diff_sampling_param()
     USUAL.update({"temperature": 1, **{name: value for name, value in asked.items() if name in USUAL}})
-    print(f"where a client sends nothing, the model's own settings count: {', '.join(f'{name} {value}' for name, value in USUAL.items() if name != 'seed')}", file=sys.stderr, flush=True)
+    used = sampling([], vocabulary)
+    print(f"where a client sends nothing, the model's own settings count: {', '.join(f'{name} {getattr(used, name)}' for name in USUAL if name != 'seed')}", file=sys.stderr, flush=True)
     left = [f"{name} {value}" for name, value in asked.items() if name not in USUAL and value != NEUTRAL.get(name)]
     left and print(f"the model also asks for {', '.join(left)}, which this callable does not apply", file=sys.stderr, flush=True)
 
@@ -292,8 +297,6 @@ def open(config, limits, budget):
     count, length, vocabulary = limits
     if config.get("defaults") not in (None, "model"):
         raise ValueError('defaults can only be "model"')
-    if config.get("defaults") and not config.get("menu", True):
-        raise ValueError("defaults needs the menu of settings: without it nobody can ask for the most likely token")
     shared = config.get("share", False)
     most = min(count, config.get("rows", count)) if shared else count
     ours = dict(model=config["model"], dtype=config["dtype"], max_model_len=length, max_num_seqs=most,
@@ -301,7 +304,7 @@ def open(config, limits, budget):
     settings = EngineArgs(**config.get("engine", {}) | ours).create_engine_config()
     if not getattr(settings, "use_v2_model_runner", True) or settings.parallel_config.world_size_across_dp != settings.parallel_config.tensor_parallel_size:
         raise ValueError("this callable needs model runner V2 and tensor parallelism only")
-    config.get("defaults") and follow(settings.model_config)
+    config.get("defaults") and follow(settings.model_config, vocabulary)
     early = config.get("early_room", 0)
     if early:
         if settings.parallel_config.world_size > 1 or settings.num_speculative_tokens or any(config.get(other) for other in ("share", "places", "schemas")):

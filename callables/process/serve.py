@@ -379,6 +379,12 @@ class Model:
     def open(self, limits, budget, config):
         own = {key: config[key] for key in config if key not in OURS}
         asked = {"limits": limits, "budget": budget, **own}
+
+        def menued():
+            why = not config.get("menu", True) and hasattr(self.module, "needs_menu") and self.module.needs_menu(own)
+            if why:
+                raise Refused(f'"menu" cannot be false: {why}')
+
         if self.asked is None:
             if budget < min(limits[0], own.get("rows", limits[0])):
                 raise Refused("budget is smaller than the number of rows in a call")
@@ -387,6 +393,8 @@ class Model:
             with failing():
                 sys.path.append(os.path.dirname(os.path.abspath(self.path)))
                 spec.loader.exec_module(self.module)
+            menued()
+            with failing():
                 self.forward, self.modes, *self.stores = self.module.open({**own, "store": self.name}, limits, budget)
             self.asked = asked
             return
@@ -394,6 +402,7 @@ class Model:
                  for key in {**self.asked, **asked} if self.asked.get(key) != asked.get(key)]
         if other:
             raise Refused("; ".join(other))
+        menued()
         with failing():
             hold = self.stores[2][3] if self.stores[2:] else lambda texts: None
             hold([(0, 0, 0, 1)])
