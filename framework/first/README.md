@@ -212,13 +212,13 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 
 ## More kinds of request on a small card
 
-[`answering_sharing`](answering_sharing) is for those who want tools, JSON and `/v1/completions` on a card that doesn't hold a text of full length for every request running at once. It joins the front of `answering` to the back of `sharing`. Build it with `PROBLEM=answering_sharing SELECTION=framework/first/answering_sharing-log framework/first/build`.
+**It's for one card with little room, whose clients need tools, JSON or `/v1/completions`:** the card can't hold a text of full length for every request that is to run at once. [`answering_sharing`](answering_sharing) joins the front of `answering` to the back of `sharing`. Build it with `PROBLEM=answering_sharing SELECTION=framework/first/answering_sharing-log framework/first/build`.
 
 * **What it promises:** [`Always_answers_sharing`](../../library/engine/answers_sharing), that is what `answering` promises, over a memory that the sequences share. The list of kinds is the same, and so is [what is served and what is refused](#an-engine-that-answers-more-kinds-of-request).
 * **What it needs:** what [`sharing`](#an-engine-whose-texts-share-memory) needs of its callable, with the same exit 11 if the memory is missing or too small, and what `answering` needs of its model, by `needs.json`. With vLLM's callable set `share`, and `schemas` too for replies in JSON.
 * **Who comes in:** as in `sharing`, a question comes in once its text and all that it may still say fit. A completion without `max_tokens` counts with 16 tokens, a chat without it with all that its context leaves. So set `max_tokens` in chat, or few run at once.
 
-**When not to take it:** if all texts fit at full length, take `answering`. If your clients only chat, `sharing` is enough. Like `sharing`, this engine sends one call at a time and guesses no tokens.
+**When not to take it:** if all texts fit at full length, take `answering`. This engine sends one call at a time and guesses no tokens, as `sharing` does, so expect it to be slower where there's room. If your clients only chat, `sharing` is enough.
 
 ## When the worker stops
 
