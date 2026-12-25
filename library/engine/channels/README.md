@@ -22,7 +22,7 @@ From the inside out, between the play that tells text and the veil that writes H
 1. [`limit_thinking`](../limit_thinking) counts the reasoning, so it has to stand before the veil that may hide it.
 2. [`reasoning`](../reasoning) hides the reasoning, or lets it through.
 3. [`qwen_calls`](../qwen_calls), or a reader for another form, finds tool calls in the answer and marks them.
-4. [`sure_stops`](../sure_stops) ends the reply at a stop text and searches only the answer. Outside the reader of tool calls it doesn't find a stop text in a call's arguments. Further in, where nothing is marked yet, it would search everything.
+4. [`sure_stops`](../sure_stops) ends the reply at a stop text and searches only the answer. Outside the reader of tool calls it doesn't find a stop text in a call's arguments. Further in, where nothing is marked yet, it would search everything. [`tools_kind`](../tools_kind) has it further in all the same, as vLLM does: a stop text in the arguments of a call then ends the reply, and [`whole_calls`](../whole_calls) sees to it that the half call doesn't look finished.
 
 [`stop_repeats`](../stop_repeats) can stand anywhere among them. It counts anew after each mark: outside the reader of tool calls it does so at each call, and inside it sees calls as the model wrote them.
 
