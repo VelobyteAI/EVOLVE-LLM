@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -uo pipefail
+image=${1:?usage: ahead WORKER CONFIG} config=${2:?} work=$(mktemp -d) server= bad=0
+trap '[[ -z $server ]] || kill -INT "$server" 2> /dev/null; rm -rf "$work"' EXIT
+callables/build "$work/lib"
+cp -r "$image" "$work/image"; chmod +x "$work/image/offline.verdict"
+url=http://127.0.0.1:$(jq -r .port "$config")
+start() {
+    printf '%s\n%s\ntrusted\n' "$work/lib/process.so" "$(jq -nc --arg r "$PWD" --arg p "$1" --argjson l "$2" --arg c "$work/count" '{command: ["python3", $r + "/callables/process/serve.py", $r + "/callables/check/shaped_later.py"], draw: 0, pause: 0.01, plant: $p, late: $l, count: $c}')" > "$work/image/callable.conf"
+    ./serve "$work/image" "$config" > "$work/ready" 2> "$work/said" & server=$!
+    for _ in $(seq 200); do grep -q '^ready' "$work/ready" && return; kill -0 "$server" 2> /dev/null || break; sleep 0.1; done
+    echo "FAIL it did not start"; cat "$work/said"; exit 1
+}
+stop() { kill -INT "$server"; wait "$server"; server=; }
+ask() { curl -s -o "$work/$1" --max-time 60 --data-binary "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi ${1##*-}\"}], \"max_tokens\": 40$2}" "$url/v1/chat/completions"; }
+said() { jq -c '.choices[0] | [.message.content, .finish_reason]' "$work/$1"; }
+right='["{\"ok\":true}","stop"]'
+object=', "response_format": {"type": "json_object"}'
+play() {
+    start "$1" "$2"; wrong=0
+    for n in 1 2 3; do ask "alone-$n" "$object"; [[ $(said "alone-$n") == "$right" ]] || wrong=$((wrong + 1)); done
+    pids=(); for n in 1 2 3 4; do ask "both-$n" "$object" & pids+=($!); ask "plain-$n" '' & pids+=($!); done; wait "${pids[@]}"
+    for n in 1 2 3 4; do [[ $(said "both-$n") == "$right" ]] || wrong=$((wrong + 1)); done
+    for n in 1 2 3 4; do said "plain-$n"; done > "$work/plain-$3"
+    echo "one reply: $(said alone-1)"
+    stop
+    if [[ -f $work/count ]]; then jq -r 'to_entries[] | "\(.key): \(if .value > 0 then "some" else "none" end)"' "$work/count"; else echo "there is no count"; fi
+    grep -vE "^ready" "$work/said" | cut -c1-200 | head -5 | sed "s/^/SAID /"
+    ahead=$(jq '."in a row"' "$work/count")
+    ((ahead > 0)) || { bad=1; echo "FAIL no reply went ahead twice in a row, so this shows nothing"; }
+}
+play none 0 first
+if ((wrong == 0)); then echo "ok   every reply follows its schema while it goes ahead"; else bad=1; echo "FAIL without a fault, some replies leave their schema"; fi
+play none 3 second
+if ((wrong == 0)); then echo "ok   the same if the schema isn't ready at first"; else bad=1; echo "FAIL without a fault, but not ready at first, some replies leave their schema"; fi
+cmp -s "$work/plain-first" "$work/plain-second" && echo "ok   plain replies are the same" || { bad=1; echo "FAIL plain replies differ"; }
+for plant in "every call" "open calls"; do
+    play "$plant" 0 "third"
+    if ((wrong)); then echo "ok   the fault is found: $plant makes the next one's choice too early"; else bad=1; echo "FAIL the fault isn't found: $plant"; fi
+done
+exit $bad

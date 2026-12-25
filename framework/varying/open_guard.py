@@ -10,7 +10,7 @@ DIALECT = "guard_ground.small_dialect"
 SORT = ("component.Component", ("component.Either", "serving.Handle", "packing.Channel"))
 
 SOURCE = """use component::{{Component, Either}};
-use guard_ground::ground_with;
+use guard_ground::{{ground_storing, ground_with}};
 use guard_play::{{SEATS, played_by}};
 use {back}::{back};
 use open_numbers::Numbers;
@@ -41,10 +41,20 @@ where
 }}
 
 #[total]
+fn back_storing<level l>(n: &Numbers) -> impl Component<l, Either<Handle, Channel>> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires {{ specs.In_range n.now }}
+{{
+    {back}(ground_storing(SEATS), {handed})
+}}
+
+#[total]
 pub fn play(n: &Numbers, draw: &Vec<u8>) -> Vec<u8>
     requires {{ specs.In_range n.now }}
 {{
-    played_by(back(n, SEATS), back(n, 1), back(n, SEATS), back(n, SEATS), back(n, SEATS), back(n, SEATS), back(n, SEATS), draw)
+    played_by(back(n, SEATS), back(n, 1), back(n, SEATS), back(n, SEATS), back(n, SEATS), back(n, SEATS), back(n, SEATS), back_storing(n), draw)
 }}
 """
 
