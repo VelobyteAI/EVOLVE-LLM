@@ -76,6 +76,14 @@ Six groups of eight questions, one group after the other. The eight arrive in th
 * **The same setting needn't show in another back:** `running_ahead` is flagged when its questions don't wait for each other, and [`cut_guessing`](../cut_guessing) isn't.
 * **An engine that sends the next call before it has the last answer** may be flagged here, as `overlapped` is: it starts the others before the first has stored anything. That's the price of its overlap, so compare it with the same engine before a change.
 
+### The same long prompt from three clients
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. Three clients send the same long prompt almost at once, and the memory holds two whole replies. A second load beside it has three different prompts of one length.
+
+* **The fault:** [`room_kept`](../room_kept) took a question for begun if its text was stored already, and let it in without checking for room. The third client's reply began and then stood still until the first one was done. [`whole_replies`](../whole_replies) lets it wait before it begins.
+* **The bound:** 20 calls in a row, as in the first load.
+* **What the second load is for:** if the first one is flagged and it isn't, the fault lies in the prompts being the same.
+
 ### A long wait for the first token
 
 This is looked at in every load but the one with a single client. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
