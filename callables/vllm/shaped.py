@@ -1,0 +1,83 @@
+import json
+import sys
+from array import array
+from os.path import abspath, dirname
+
+sys.path[:0] = [dirname(abspath(__file__)), f"{dirname(abspath(__file__))}/../process"]
+import serve
+from transformers import AutoTokenizer
+
+SEQUENCES, LENGTH, VOCABULARY = 8, 256, 151936
+FORM = {"type": "object", "properties": {"name": {"type": "string", "maxLength": 20}, "age": {"type": "integer", "minimum": 0, "maximum": 99}, "city": {"enum": ["Rome", "Oslo", "Lima"]}},
+        "required": ["name", "age", "city"], "additionalProperties": False}
+VALUE = json.dumps({"type": "json_schema", "json_schema": {"name": "person", "strict": True, "schema": FORM}}).encode()
+config = json.load(open(sys.argv[1]))
+tokenizer = AutoTokenizer.from_pretrained(config["model"], revision=config.get("engine", {}).get("revision"))
+model = serve.Model(f"{dirname(abspath(__file__))}/model.py", 1)
+model.open([SEQUENCES, LENGTH, VOCABULARY], 2048, {**config, "schemas": True})
+end, menu = tokenizer.convert_tokens_to_ids("<|im_end|>"), list(model.module.MENU)
+
+
+def words(prompt, warm):
+    begins, out = json.dumps({"from": len(prompt)}).encode(), []
+    for name, value in (("response_format", VALUE), ("reply_begins", begins), *((("temperature", b"1"), ("seed", b"7")) if warm else ())):
+        out += [menu.index(name), len(value), *value]
+    return out
+
+
+def play(ahead, warm, guesses=0):
+    told, waits, asked = [], 0, 0
+    lines = serve.Sequences(model.forward, (SEQUENCES, LENGTH, VOCABULARY), 2048, lambda raised, answers: told.append((raised, list(answers))), *model.stores)
+    prompts = [tokenizer.apply_chat_template([{"role": "user", "content": f"Invent person number {n}. Say who it is."}], add_generation_prompt=True, enable_thinking=False, tokenize=True, return_dict=False) for n in range(SEQUENCES)]
+    settings = [words(prompt, warm) if n % 2 else [] for n, prompt in enumerate(prompts)]
+    texts, done = [list(prompt) for prompt in prompts], [False] * SEQUENCES
+    keeps = [0] * SEQUENCES
+
+    def send(rows):
+        batch = [word for n, keep, tokens, want in rows for word in (n, n, keep, len(tokens), 0, want, *tokens)]
+        lines.step(0, array("I", batch + [serve.FAILED] + [word for n, *_ in rows for word in (len(settings[n]), *settings[n])]))
+
+    def read(rows):
+        while not told:
+            lines.look()
+        raised, answers = told.pop(0)
+        assert not raised
+        for n, _, _, want in rows:
+            yield n, answers[:want]
+            answers = answers[want:]
+
+    while not all(done):
+        rows = [(n, keeps[n], texts[n][keeps[n] :] + [end] * guesses, 1 + guesses) for n in range(SEQUENCES) if not done[n]]
+        send(rows)
+        later = [(n, len(texts[n]), [serve.LATER + len(texts[n])], 1) for n, *_ in rows] if ahead else []
+        if later:
+            send(later)
+        first, second = dict(read(rows)), dict(read(later))
+        for n, *_ in rows:
+            asked += 1
+            assert serve.FAILED not in first[n], "an entry fails"
+            if first[n][0] == serve.AGAIN:
+                assert settings[n], "an entry without a schema has to wait"
+                waits, keeps[n] = waits + 1, 0
+                continue
+            keeps[n] = len(texts[n])
+            for answer in [first[n][0], *second.get(n, [])]:
+                if not done[n]:
+                    texts[n].append(answer)
+                    done[n] = answer == end or len(texts[n]) - len(prompts[n]) >= 90
+            if ahead and not done[n]:
+                keeps[n] = len(texts[n]) - 1
+    lines.leave()
+    replies = [text[len(prompt) :] for text, prompt in zip(texts, prompts)]
+    for n in range(1, SEQUENCES, 2):
+        person = json.loads(tokenizer.decode(replies[n][:-1]))
+        assert set(person) == {"name", "age", "city"} and 0 <= person["age"] <= 99 and person["city"] in ("Rome", "Oslo", "Lima"), person
+    print(f"ok   {'ahead' if ahead else 'one at a time'}, {'warm' if warm else 'cold'}, {guesses} guesses: {waits} of {asked} entries had to wait, one reply: {tokenizer.decode(replies[1][:-1])!r}", flush=True)
+    return replies
+
+
+for warm in (False, True):
+    usual = play(False, warm)
+    assert play(True, warm) == usual, "going ahead changes a reply"
+    assert play(False, warm, 3) == usual, "guesses change a reply"
+print("ok   replies under a schema are the same one at a time, ahead and with guesses")
