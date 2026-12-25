@@ -25,6 +25,6 @@ With a small load it is no faster than `running_ahead` on one card.
 
 * It doesn't use several cards for one reply. Each reply is computed on one card.
 * It doesn't move a text from one card to another.
-* It goes by load alone: a request may go to a card that hasn't computed the beginning of its text, though another one has.
+* It goes by load alone: a request may go to a card that hasn't computed the beginning of its text, though another one has. [`spread_by_text`](../spread_by_text) looks at that too.
 * If the first callable is lost for good, the replies under way are still finished, then the server stops. New requests wait meanwhile, and their connections break when it does. [The table under "More than one callable"](../../README.md#more-than-one-callable) says what clients see in each case.
 * It has not served a model yet.
