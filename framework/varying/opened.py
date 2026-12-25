@@ -8,14 +8,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .evolve import ROOT, Evolve
-from .forms import is_number, part_of, put_at, read_forms, subterms, write
+from .forms import is_number, part_of, put_at, read_forms, subterms, swap, write
 from .handed import LARGEST_NUMBER
 from .library import Library
 from .selection import Selection
-from .session import Session
 
 FIRST = ROOT / "framework/first"
-PROBLEM = FIRST / "conversing"
+HANDED = ("dialect", "ground", "book", "menu")
 LIMITS = int(re.search(r"^limits_size = (\d+)$", (FIRST / "worker/specs/Start.antt").read_text(), re.M)[1])
 
 SORTS = """from Rattle.component.specs use Component, Either
@@ -100,7 +99,7 @@ class Opened:
     def __init__(self, steps, library):
         if any(step[0] in ("name", "rewrite") for step in steps) or [step[0] for step in steps].count("bind") != 1:
             raise CannotOpen("only a log that writes one engine out in a single step can be opened")
-        self.steps = [step for step in steps if step[0] != "bind" and not any(map(is_number, subterms(step)))]
+        self.steps = [step for step in steps if step[0] == "pick" or step[0] != "bind" and not any(map(is_number, subterms(step)))]
         self.engine = next(step for step in steps if step[0] == "bind")[2]
         ranges, selection = Ranges(library), Selection([("bind", "engine", self.engine)], library)
         self.numbers = [self.number(hole, ranges) for hole in selection.holes if hole.is_number]
@@ -131,31 +130,41 @@ class Opened:
         return re.sub(r"(?<=[ (])\d+(?=[ )])", lambda _: str(next(count)), write(self.engine))
 
 
+class Asked:
+    def __init__(self, problem):
+        self.path, self.name = problem, problem.name
+        self.parts = {entry[0]: entry[1:] for entry in read_forms(problem.read_text())[0][1:]}
+        if not (FIRST / "admits" / self.name).is_dir():
+            raise CannotOpen(f"nothing in framework/first/admits checks at the start what {self.name} assumes")
+        inputs = tuple(name for name, _ in self.parts["inputs"])
+        if inputs != HANDED:
+            raise CannotOpen(f"{self.name} takes {', '.join(inputs)}, and a worker with open numbers hands over {', '.join(HANDED)}")
+        if len(self.parts.get("params", ())) != 1:
+            raise CannotOpen(f"{self.name} has to leave the engine open and nothing else")
+
+
 def names_opened(session):
-    if session.problem != PROBLEM:
-        return set()
     try:
-        return {number.name for number in Opened(session.steps, session.library).numbers}
+        return Asked(session.problem) and {number.name for number in Opened(session.steps, session.library).numbers}
     except CannotOpen:
         return set()
 
 
 class Written:
-    def __init__(self, opened, as_logged):
-        self.opened, self.numbers, self.as_logged = opened, opened.numbers, as_logged
+    def __init__(self, asked, opened, as_logged):
+        self.asked, self.opened, self.numbers, self.as_logged = asked, opened, opened.numbers, as_logged
 
     def problem(self):
-        asked = {entry[0]: entry[1:] for entry in read_forms(PROBLEM.read_text())[0][1:]}
-        (engine, sort), term = asked["params"][0], self.opened.term
-        put_in = lambda facts: tuple(tuple(term if word == engine else word for word in fact) for fact in facts)
+        parts, term = self.asked.parts, self.opened.term
+        engine, sort = parts["params"][0]
         ranges = [bound for number in self.numbers if number.asked for bound in self.bounds(number)]
         return ("problem",
-                ("inputs", *asked["inputs"], *((number.word, "Nat") for number in self.numbers)),
-                ("assume", *asked["assume"], *ranges),
-                ("require", *put_in(asked["require"])),
+                ("inputs", *parts["inputs"], *((number.word, "Nat") for number in self.numbers)),
+                ("assume", *parts["assume"], *ranges),
+                ("require", *swap(parts["require"], engine, term)),
                 ("yield", term, sort),
-                ("ensure", *asked["ensure"], ("same", "result", term)),
-                ("promise", *asked["promise"]))
+                ("ensure", *parts["ensure"], ("same", "result", term)),
+                ("promise", *parts["promise"]))
 
     def bounds(self, number):
         if number.range.least:
@@ -167,7 +176,10 @@ class Written:
 
     def numbers_source(self):
         checks = "".join(self.check(number) for number in self.numbers)
-        return f"""ghost {{ from native.List use length }};
+        return f"""#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost {{ from native.List use length }};
 
 #[derive(Clone, Copy)]
 pub struct Numbers {{
@@ -202,8 +214,7 @@ pub fn in_range(n: &Numbers) -> bool
     def numbers_statement(self):
         term = self.opened.with_each([f"n.{number.word}" for number in self.numbers])
         ranges = "\n".join(f"  pub {number.word} : {self.within(number)}" for number in self.numbers if number.asked)
-        return f"""mod Opened where
-{self.uses(self.opened.engine)}from Rattle.admits.types use opened-Numbers as Numbers
+        return f"""{self.uses(self.opened.engine)}from Rattle.open_numbers.types use Numbers
 {SORTS}from Prim.Native.Nat use ℕ, ◌≤◌
 
 pub record In_range (n : Numbers) : Type 0 where
@@ -216,7 +227,7 @@ opened dialect ground book menu n = {write(term)}
     def same_statement(self):
         given = "(dialect : Dialect) (ground : Ground) (book : Book) (menu : Menu)"
         opened = "opened dialect ground book menu"
-        return f"""{self.uses(self.opened.engine, self.as_logged)}from Rattle.admits.specs use opened
+        return f"""{self.uses(self.opened.engine, self.as_logged)}from Rattle.open_numbers.specs use opened
 {SORTS}from std.Path use ◌≡◌, refl
 
 pub as_in_the_log : {given} → {opened} (record {{ {self.lines("{n.word} = {n.today}", "; ")} }}) ≡
@@ -234,11 +245,11 @@ each_in_its_place _ _ _ _ = refl
 
     def frame_source(self):
         size = LIMITS + 4 * len(self.numbers)
-        return f"""use admits::Numbers;
-use component::{{Component, Either}};
+        return f"""use component::{{Component, Either}};
 use contract::Ground;
 use conversing::Menu;
 use crate::start::word;
+use open_numbers::Numbers;
 use selected_engine::selected_engine;
 use serving::{{Client, Handle}};
 use talk::Dialect;
@@ -268,7 +279,7 @@ where
     l >= 1,
     logic l
     requires {{ specs.Sound dialect × specs.Fitting dialect ground book menu n }}
-    ensures {{ specs.Promised dialect ground book menu n (result-Component.meaning result) }}
+    ensures {{ specs.Runs dialect ground book menu n (result-Component.meaning result) }}
 {{
     selected_engine(dialect, ground, book, menu, {self.lines("n.{n.word} as u64", ", ")})
 }}
@@ -276,7 +287,7 @@ where
 
     def frame_statement(self):
         return f"""mod Opened where
-from Rattle.admits.types use opened-Numbers as Numbers
+from Rattle.open_numbers.types use Numbers
 from Rattle.worker.specs.Start use word
 from Prim.Native.Nat use ℕ
 from std.List use List
@@ -289,15 +300,15 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
 """
 
     def write_to(self, out):
-        shutil.copytree(FIRST / "opened/admits", out / "admits", dirs_exist_ok=True)
         for name, text in {
             "problem": write(self.problem()) + "\n",
+            "made_for": f"{self.asked.name}\n",
             "log": write(("log", *self.opened.steps)) + "\n",
             "numbers.json": json.dumps({"numbers": [number.name for number in self.numbers],
                                         "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers}}, indent=1) + "\n",
             "today.json": json.dumps({number.name: int(number.today) for number in self.numbers}, indent=1) + "\n",
-            "admits/src/opened.rt": self.numbers_source(),
-            "admits/specs/Opened.antt": self.numbers_statement(),
+            "numbers/src/lib.rt": self.numbers_source(),
+            "numbers/specs/Lib.antt": self.numbers_statement(),
             "same/src/lib.rt": '#![targets("x86_64-linux")]\n',
             "same/specs/Lib.antt": self.same_statement(),
             "worker/src/opened.rt": self.frame_source(),
@@ -308,19 +319,40 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             path.write_text(text)
 
 
+def problem_of(log):
+    beside = log.parent / "problem"
+    if "FOR" in os.environ:
+        name = os.environ["FOR"]
+    elif log.name.endswith("-log"):
+        name = log.name.removesuffix("-log")
+    elif beside.is_file():
+        name = beside.read_text().strip()
+    else:
+        name = log.parent.name if (FIRST / log.parent.name).is_file() else "conversing"
+    if not (FIRST / name).is_file():
+        raise CannotOpen(f"there is no problem {name} in framework/first")
+    return FIRST / name
+
+
 def main():
     if len(sys.argv) != 3:
-        raise SystemExit("opened LOG DIRECTORY")
+        raise SystemExit("opened LOG DIRECTORY     FOR=PROBLEM CLOCK=300")
     log, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
     os.environ.update(EVOLVE_SDK_DIR=os.path.realpath(os.environ["RATTLE_SDK"]), EVOLVE_HOST=str(ROOT), LC_ALL="C.UTF-8")
-    as_logged = [step[2] for step in read_forms(log.read_text())[0][1:] if step[0] == "bind"]
+    asked, steps = Asked(problem_of(log)), read_forms(log.read_text())[0][1:]
     with tempfile.TemporaryDirectory() as work:
-        library = Library()
-        session = Session(Evolve(Path(work), int(os.environ.get("CLOCK", 300))), library, log, PROBLEM, int(os.environ.get("DEPTH", 40)))
-        opened = Opened(session.steps, library)
-    Written(opened, as_logged[0]).write_to(out)
+        evolve = Evolve(Path(work), int(os.environ.get("CLOCK", 300)))
+        if not evolve.standing(asked.path, [("log", *steps)]):
+            raise CannotOpen(f"EVOLVE does not accept {log.name} for {asked.name}: is it made for another problem?")
+        written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
+    opened = Opened(written, Library())
+    Written(asked, opened, next(step[2] for step in steps if step[0] == "bind")).write_to(out)
     shutil.copyfile(log, out / "made_from")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except CannotOpen as why:
+        print(why, file=sys.stderr)
+        sys.exit(3)
