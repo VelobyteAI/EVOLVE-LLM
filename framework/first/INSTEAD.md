@@ -167,7 +167,7 @@ A line that begins with `Fine.` found nothing. Lines that begin with `Stop.`, or
 
 If it finds nothing, that is a good sign and no more. The game is small.
 
-**Every log at once:** [`guard/all`](guard/all) plays all logs here and in [`selections`](selections), and ends with an error if one of them gets a `Stop.` It also plays the backs in [`guard/flagged`](guard/flagged), each of which has a fault, and ends with an error if a fault isn't seen. Without a card it takes some minutes. `LOGS="LOG ..."` plays only these.
+**Every log at once:** [`guard/all`](guard/all) plays all logs here and in [`selections`](selections), and ends with an error if one of them gets a `Stop.` It also plays the backs in [`guard/flagged`](guard/flagged), each of which has a fault, and ends with an error if a fault isn't seen. Without a card it takes some minutes. `LOGS="LOG ..."` plays only these. Each is played with 200 draws, since a fault may show in only a few of them; `DRAWS=3` is quicker.
 
 ```bash
 framework/first/guard/all
