@@ -85,8 +85,8 @@ class Line:
 
 
 class Text:
-    def __init__(self, tokens, chosen):
-        self.tokens, self.chosen, self.unread, self.lost, self.waited = tokens, chosen, 0, False, None
+    def __init__(self, tokens, chosen, waited=None):
+        self.tokens, self.chosen, self.unread, self.lost, self.waited = tokens, chosen, 0, False, waited
 
     def known(self):
         return [] if self.lost else self.tokens
@@ -117,8 +117,8 @@ class Entry:
         self.tokens = [base.choice(token) if LATER <= token < AGAIN else token for token in self.tokens]
         fed = len(self.tokens) + self.draw
         self.early = AGAIN in self.tokens
-        if self.early and self.source == self.sequence:
-            self.left = base
+        if self.early:
+            self.left = base if self.source == self.sequence and base.waited is not None else Text([], [AGAIN], self.settings)
         legal = self.tokens and self.sequence < count and self.keep <= len(base.tokens) and self.keep + fed <= length
         if legal and (self.draw < self.want <= fed or self.want == self.draw == 0) and max(self.tokens) < vocabulary:
             own = self.keep and self.source == self.sequence

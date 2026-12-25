@@ -187,7 +187,7 @@ def open(config, limits, budget):
     if places and not room:
         raise ValueError("places needs store_bytes, the host memory that all stored texts share")
     host = Blocks(range(engine.model_executor.collective_rpc(shelve, args=(room,))[0] if places else 0), size)
-    leaving, arrived, lasts, delayed, schemas = {}, set(), {}, [], None
+    leaving, arrived, named, lasts, delayed, schemas = {}, set(), set(), {}, [], None
     if config.get("schemas"):
         from schemas import MENU as FIELDS, UNUSABLE, Schemas
 
@@ -218,7 +218,7 @@ def open(config, limits, budget):
     def shapes(rows):
         verdicts, shaped = {}, []
         for sequence, history, tokens, want, words in rows if schemas else ():
-            begun = schemas.begin(dict(spelled(words))) if words else None
+            begun = schemas.begin(dict(spelled(words)), history, tokens) if words else None
             if want and begun in (False, UNUSABLE):
                 verdicts[str(sequence)] = None if begun is UNUSABLE else False
             elif want and begun:
@@ -277,11 +277,14 @@ def open(config, limits, budget):
         output.total_num_scheduled_tokens, output.num_common_prefix_blocks = sum(output.num_scheduled_tokens.values()), [0]
         output.kv_cache_block_copies = [KVCacheBlockCopy(*pair) for pair in pairs]
         needs = {**resident, **needs}
+        finished |= named - set(map(str, needs))
+        named.update(map(str, needs))
         resident.clear()
         engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped)))
         held and leaving.clear()
         open_end and delayed.append(shaped)
         resident.update(needs)
+        named.intersection_update(map(str, needs))
         names = list(output.num_scheduled_tokens)
 
         def read():

@@ -3,6 +3,7 @@ import json
 import select
 import sys
 import tempfile
+from array import array
 from os import _exit
 from os.path import abspath, dirname
 
@@ -50,7 +51,26 @@ def play(library, then):
         return [got[n] for n in range(3)]
 
 
+def chain():
+    sys.path.insert(0, f"{dirname(abspath(__file__))}/../process")
+    import serve
+
+    told = []
+
+    def forward(mode, moves, rows):
+        answers, waits = [[7] * want for *_, want, _ in rows], [None] * 2
+        return lambda: waits.pop() if waits else answers
+
+    lines = serve.Sequences(forward, (4, 64, WORDS), 64, lambda raised, words: told.extend(words))
+    for sequence, source, keep, tokens in (1, 1, 10, [AGAIN]), (1, 1, 11, [LATER + 11]), (1, 1, 12, [LATER + 12]), (2, 1, 13, [LATER + 13]), (2, 2, 14, [LATER + 14]), (3, 3, 5, [LATER + 5]), (1, 1, 0, [1, 2, 3]), (1, 1, 3, [LATER + 3]):
+        lines.step(0, array("I", [sequence, source, keep, len(tokens), 0, 1, *tokens]))
+    lines.finish()
+    return told
+
+
 if __name__ == "__main__":
+    got = chain()
+    assert got == [AGAIN] * 5 + [FAILED, 7, 7], f"calls in a new child that rest on one another, one that rests on nothing, and a text sent anew give {got}"
     for then in ("goes on", "raises", "dies"):
         got = play(sys.argv[1], then)
         assert got == [AGAIN] * 3, f"after a schema that is not ready, a child that {then} gives {got}"

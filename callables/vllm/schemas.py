@@ -45,6 +45,7 @@ class Schemas:
         self.after, self.patience = config.get("thinking_ends"), config.get("schema_seconds", 60)
         if self.after is None and self.thinks(tokenizer):
             raise ValueError("this model's template leaves its thinking open: name the token that ends it as thinking_ends, or leave out schemas")
+        self.opens = self.opener(tokenizer) if self.after is not None else None
         self.backend = XgrammarBackend(settings, tokenizer=tokenizer, vocab_size=vocabulary)
         self.pool, self.known, self.replies = ThreadPoolExecutor(config.get("schema_threads", 4)), {}, {}
         self.width = -(-vocabulary // 32)
@@ -53,6 +54,31 @@ class Schemas:
     def thinks(tokenizer):
         told = tokenizer.apply_chat_template([{"role": "user", "content": "."}], tokenize=False, add_generation_prompt=True)
         return "<think>" in told and "</think>" not in told.rpartition("<think>")[2]
+
+    def opener(self, tokenizer):
+        closing = tokenizer.decode([self.after])
+        found = tokenizer.convert_tokens_to_ids(closing.replace("</", "<", 1)) if closing.startswith("</") else None
+        if found is None or found == tokenizer.unk_token_id:
+            raise ValueError(f"the token {self.after} given as thinking_ends is {closing!r}, and no token that opens the thinking belongs to it")
+        return found
+
+    def thinking(self, history, tokens, begins):
+        if self.after is None:
+            return False
+        if begins > len(history) + len(tokens):
+            return None
+        for place in range(begins - 1, -1, -1):
+            token = history[place] if place < len(history) else tokens[place - len(history)]
+            if token in (self.after, self.opens):
+                return token == self.opens
+            if token in self.ends:
+                break
+        return None
+
+    def bound(self, thinking, text):
+        if thinking is False or thinking is None and text[:1] != [self.opens]:
+            return 0
+        return text.index(self.after) + 1 if self.after in text else None
 
     def compile(self, value):
         wanted = structured_outputs_from_response_format(None, TypeAdapter(AnyResponseFormat).validate_python(json.loads(value)))
@@ -80,7 +106,7 @@ class Schemas:
             held = self.replies[sequence] = Reply(value, xgrammar.GrammarMatcher(grammar, override_stop_tokens=self.ends))
         return held
 
-    def begin(self, given):
+    def begin(self, given, history, tokens):
         value, begins = given.get("response_format"), given.get("reply_begins")
         if value is None:
             return None
@@ -88,7 +114,8 @@ class Schemas:
             grammar = self.find(value)
             if grammar and begins is None:
                 raise ValueError("a schema without reply_begins")
-            return grammar and (value, grammar, json.loads(begins)["from"])
+            begins = grammar and json.loads(begins)["from"]
+            return grammar and (value, grammar, begins, self.thinking(history, tokens, begins))
         except Exception:
             traceback.print_exc()
             return UNUSABLE
@@ -97,15 +124,16 @@ class Schemas:
         firsts, count = {}, sum(want for *_, want in rows)
         bits = torch.from_numpy(np.full((max(1, count), self.width), -1, np.int32))
         place = 0
-        for sequence, (value, grammar, begins), start, tokens, want in rows:
+        for sequence, (value, grammar, begins, thinking), start, tokens, want in rows:
             reply = self.reply(sequence, value, grammar)
             skip = max(0, begins - start)
-            if self.after is not None:
-                end = tokens.index(self.after, skip) if self.after in tokens[skip:] else len(tokens)
-                skip = end + 1
             firsts[sequence] = place
             for last in range(len(tokens) - want + 1, len(tokens) + 1):
-                if last >= skip and reply.follow(tokens[skip:last]):
+                text = tokens[skip:last]
+                since = self.bound(thinking, text) if last >= skip else None
+                if since is not None and reply.follow(text[since:]):
                     reply.matcher.fill_next_token_bitmask(bits, place)
+                    if thinking is None and not text:
+                        bits.numpy().view(np.uint32)[place, self.opens >> 5] |= np.uint32(1 << (self.opens & 31))
                 place += 1
         return bits, firsts
