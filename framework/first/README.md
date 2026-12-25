@@ -221,6 +221,12 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 * **What it needs:** what [`sharing`](#an-engine-whose-texts-share-memory) needs of its callable, with the same exit 11 if the memory is missing or too small, and what `answering` needs of its model, by `needs.json`. With vLLM's callable set `share`, and `schemas` too for replies in JSON.
 * **Who comes in:** as in `sharing`, a question comes in once its text and all that it may still say fit. A completion without `max_tokens` counts with 16 tokens, a chat without it with all that its context leaves. So set `max_tokens` in chat, or few run at once.
 
+**It has served a small real model on a small card,** Qwen3-0.6B in float32, always with the most likely token, through vLLM's callable with `share` and `schemas`. Tools, JSON, `/v1/completions` and plain chat came all at once, whole and streamed, with memory for only a few of them. Every reply was the one it gets alone, and every JSON text that came to its end kept to its schema.
+
+* **As selected, no running reply ever lost its text.** Only texts of finished ones were given back.
+* **With less room kept on purpose,** in a worker built for the trial, running replies did lose their text. Calls, JSON and plain texts were taken up again in the middle, and every reply was still the one it gets alone.
+* **No gain in speed is shown.** Nothing was compared for that. Not tried either: a larger model, bfloat16, and a temperature above 0.
+
 **When not to take it:** if all texts fit at full length, take `answering`. This engine sends one call at a time and guesses no tokens, as `sharing` does, so expect it to be slower where there's room. If your clients only chat, `sharing` is enough.
 
 ## When the worker stops
