@@ -23,6 +23,6 @@ pub my_order_short : Short_first (my_order 4)
 my_order_short = omega
 ```
 
-An order needn't promise all of them. `take_turns`, for example, doesn't care how long a prompt is.
+**An order that lacks one of them isn't wrong.** Some go against one on purpose: `longest_output` puts the question with the longest reply first, and `take_turns` doesn't care how long a prompt is.
 
 These are examples, in the first call of an order. They catch an order that is the wrong way round. They don't say that it favours every short prompt, or that it makes an engine faster.
