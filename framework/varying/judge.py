@@ -14,17 +14,20 @@ class Judge:
         by_sort = {sort: term for sort, term in reversed(wanted)}
         open_places = [(sort, at) for sort in by_sort for at in range(len(self.asked))]
         labels = self.evolve.keep("labels", write(self.problem_with(problem, open_places)))
-        taken = self.evolve.accepted(labels, [("bind", f"line_{number}", by_sort[sort])
-                                             for number, (sort, _) in enumerate(open_places)])
+        binds = [("bind", f"line_{number}", by_sort[sort]) for number, (sort, _) in enumerate(open_places)]
+        taken = self.evolve.verdicts(labels, binds, "value-of-another-sort")
         for (sort, at), yes in zip(open_places, taken):
-            if sort == self.asks_about(at) and not yes:
-                raise SystemExit(f"EVOLVE does not take {write(by_sort[sort])} where {write(sort)} is asked for")
+            if yes is None or sort == self.asks_about(at) and not yes:
+                raise SystemExit(f"EVOLVE does not say whether {write(by_sort[sort])} is what {write(self.asks_about(at))} means")
         lines = {sort: [at for (other, at), yes in zip(open_places, taken) if yes and other == sort] for sort in by_sort}
         questions = [(term, at, atom) for sort, term in wanted for at in lines[sort] for atom in self.asked[at][1:]]
-        shown = self.evolve.accepted(labels, [("state", swap(read_forms(atom)[0], "@", term)) for term, _, atom in questions])
+        states = [("state", swap(read_forms(atom)[0], "@", term)) for term, _, atom in questions]
+        shown = self.evolve.verdicts(labels, states, "unproved", "refuted")
         missing = {(term, at): [] for term, at, _ in questions}
         for (term, at, atom), yes in zip(questions, shown):
-            if not yes:
+            if yes is None:
+                missing[term, at] = NOT_KNOWN
+            elif not yes and missing[term, at] is not NOT_KNOWN:
                 missing[term, at].append(read_forms(atom)[0][0])
         return {whole: self.lacks(whole, sort, lines, missing) for whole, sort in terms}
 

@@ -46,8 +46,13 @@ class Evolve:
     def standing(self, problem, logs):
         return set(self.answers(problem, [("ask", "standing", *logs)])[0][1:])
 
-    def accepted(self, problem, steps):
-        return [answer[0] == "done" for answer in self.answers(problem, [("do", step) for step in steps], quiet=True)]
+    def verdicts(self, problem, steps, *noes):
+        return [self.verdict(answer, noes) for answer in self.answers(problem, [("do", step) for step in steps], quiet=True)]
+
+    def verdict(self, answer, noes):
+        if answer[0] == "done":
+            return True
+        return False if answer[0] == "refused" and answer[2][0] in noes else None
 
     def helper(self, *words, text=""):
         call = 'set -euo pipefail; root=$1 work=$2; source "$root/framework/tools/logs"; shift 2; "$@"'
