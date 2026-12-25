@@ -16,4 +16,4 @@ The entry for thoughts that a client gets to see, in the [list of kinds](../kind
 **What it refuses:**
 
 * A request that offers tools. [`tools_thinking`](../tools_thinking) serves those.
-* A request that sets off the clash it's given. With `tools_alone.format_clash` that's a schema or `json_object`. Give it a clash that never happens if the callable holds the schema only once the thoughts have ended. Which of the two fits can't be seen from here.
+* A request that sets off the clash it's given. With `tools_alone.format_clash` that's a schema or `json_object`. Give it [`never_clash`](../never_clash) if the callable holds the schema only once the thoughts have ended. Which of the two fits can't be seen from here.
