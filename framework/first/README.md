@@ -148,7 +148,7 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 
 ## An engine that answers more kinds of request
 
-[`answering`](answering) asks for `Always_answers` of [`kinds`](../../library/engine/kinds): a list of what the engine may treat differently from `conversing`, one entry for each kind of request. Another kind is another entry. Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`.
+[`answering`](answering) asks for `Always_answers_by` of [`answers_by`](../../library/engine/answers_by). It has the list of [`kinds`](../../library/engine/kinds): a list of what the engine may treat differently from `conversing`, one entry for each kind of request. Another kind is another entry. Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`.
 
 Such an entry also says when a request has to be treated as before. An entry marked `optional` may be left out by a selection, so one problem can have several.
 
@@ -161,6 +161,10 @@ Such an entry also says when a request has to be treated as before. An entry mar
 | Tools together with a `response_format` other than text | Error 400 | Error 400 that says why |
 | A value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` that isn't served | Error 400 that names the field | Error 400 that says why, too |
 | `response_format` that isn't valid JSON, has no known type, or has a schema with one of [five keywords](#schema-keywords), where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
+| `POST /v1/completions` | Error 404 | Answered |
+| `include_reasoning: true`, for a model whose template opens the thoughts, such as the DeepSeek distill | Error 400 | Answered, with the thoughts in `reasoning` |
+| `chat_template_kwargs` with `{"enable_thinking": true}`, for Qwen3 | Error 400 | Answered, and the model thinks |
+| A message with two or more text parts | The parts joined with nothing between | The parts joined with a line break, as in vLLM |
 | Any other | | The same as by default |
 
 **The first entry is five kinds that `conversing` refuses.** What `conversing` accepts gets the same reply here:
@@ -168,12 +172,12 @@ Such an entry also says when a request has to be treated as before. An entry mar
 * `stop` with 2 to 32 texts, each of 1 to 64 bytes
 * `stop` with one text of more than 66 bytes as written, quotes and escapes included, and at most 64 as read
 * `stop` as an empty list with white space in it, which stops nothing
-* `include_reasoning: true`. No reasoning is shown: the reply is the one without the field.
+* `include_reasoning: true`. If the model thinks, the fifth entry shows its thoughts. If it doesn't, the reply is the one without the field.
 * `chat_template_kwargs` with `{"enable_thinking": false}`, or an empty object with white space in it
 
 With several stop texts, the reply ends at the one that is complete first, and of two that end together at the one listed first, as in vLLM. The stop text isn't part of the reply.
 
-If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Thinking can't be switched on. Every other refusal is the same as in `conversing`.
+If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Every other refusal is the same as in `conversing`.
 
 The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
 
@@ -187,7 +191,30 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 * **Refused with the reason:** `tool_choice` with `required` or a named function, `parallel_tool_calls: false`, and tools together with a schema or `json_object`.
 * **Not looked at:** `strict` in a tool's function, also when it's `true`. The arguments of a call aren't held to the tool's schema, so the client has to check them.
 * **`finish_reason`** is `length` for a reply that breaks off inside a call, also if no tokens ran out.
-* **Text parts** of one message are joined with a line break, as in vLLM, with or without tools in the request. This entry takes every message with two or more of them, so a model without tool markers, such as the DeepSeek distill, refuses such a message with an error 400 on `messages`. `conversing` serves it and joins the parts with nothing between.
+
+**The fourth entry is `/v1/completions`:** a prompt that goes to the model as it stands, without the chat template. [`completions_kind`](../../library/engine/completions_kind) says what is promised. This entry can't be left out.
+
+* **Served:** `prompt` as one text or as token ids, `max_tokens` (16 if it isn't given, as in vLLM), `stream`, `stream_options`, up to 32 `stop` texts, `ignore_eos` and the callable's settings.
+* **Token ids** are one list, `[1, 2, 3]`, or a list with one such list in it, as lm-eval sends them. They go to the model as they stand, without a start token, as in vLLM. An id outside the model's vocabulary is refused. [`completions_ids`](../../library/engine/completions_ids) says the rest.
+* **Several stop texts** end the reply as in chat: at the one that is complete first. [`completions_stops`](../../library/engine/completions_stops) says how. With a model that thinks, the thoughts are plain text here, so a stop text counts in them too.
+* **Refused, with the field's name:** several prompts at once, `echo`, `suffix`, `logprobs`, `best_of` and `n` above 1, `messages` and tools.
+* **Markers are read as tokens.** The model's own markers in a prompt, such as `<|im_start|>`, count as in vLLM. So on this path a client can write any turn, also one of the system. In chat they are refused as before.
+* **Thoughts are part of the text,** tags included, as in vLLM. Only special tokens such as `<|im_end|>` are left out. In chat they are left out unless a client asks for them, as the fifth entry says.
+* **A schema or `json_object` is refused for a model with thinking tags,** so for Qwen3 too, and together with `ignore_eos`. In chat it's served. The callable applies a schema only once the thoughts have ended, and in a completion that may never happen. If the model has no such tags, don't set `thinking_ends` in the callable: the worker can't see that setting, and a completion might then go out without its schema.
+* **The start token stands before the prompt** where the model has one, as the DeepSeek distill does, unless the prompt already begins with it. The worker takes it from the model's template: the first token of its opening, if no turn begins with it. It doesn't look at the tokenizer's `add_bos_token`. **vLLM 0.34.0 with transformers 5.22.2 leaves the start token out,** also for a model whose settings ask for it, as this distill's do. So a reply to a text prompt can differ from vLLM's. With token ids the client decides itself. If a client writes the token at the beginning of a text, it stays at one, here and with these versions of vLLM too.
+
+**The fifth entry is thinking.** It's made of several kinds, among them [`thinking_kind`](../../library/engine/thinking_kind), [`thinking_switch`](../../library/engine/thinking_switch) and [`tools_thinking`](../../library/engine/tools_thinking).
+
+**With tools, a whole call written inside the thoughts reaches the client as a real call,** also one that the model only considers, and a client may carry it out. That's so when the thoughts are hidden too: the client then gets a call without seeing where it came from. By reading, vLLM does the same.
+
+* **Shown:** the thoughts come in `reasoning`, in the message and in the stream, as in vLLM. With the DeepSeek distill, which always thinks, a client asks for them with `include_reasoning: true`; without the field they stay hidden. In vLLM they are shown unless a client says otherwise.
+* **Switched on:** Qwen3 thinks if the request says `{"enable_thinking": true}`, and its thoughts are shown unless `include_reasoning` is `false`. Without the switch it doesn't think. In vLLM it thinks unless told otherwise.
+* **`max_tokens`** counts the thoughts and the answer together. Stop texts are only looked for in the answer; vLLM looks in the thoughts too.
+* **With tools** the thoughts end at `</think>` or at `<tool_call>`, whichever comes first. Thoughts that only speak of `<tool_call>` end there, with the rest of them in the answer. By reading, vLLM does the same.
+* **Beside a schema or `json_object`:** a model that always thinks, such as the DeepSeek distill, is served with its thoughts and the reply in the format. The callable sees to the format, from behind the thoughts on (`thinking_ends`); that isn't proved here. For Qwen3 the switch together with one of them is refused with the reason, and so are more fields in `chat_template_kwargs`. That error still names `false` as the only value for `enable_thinking`, though `true` is served.
+* **Not for Qwen4.** Its tokenizer marks the thinking tags as special, so they're left out of the text and nobody could see where the thoughts end. The switch stays refused there.
+
+**The sixth entry is text parts.** A message with two or more of them is read as one text, the parts joined with a line break, whatever the model. [`parts_joined`](../../library/engine/parts_joined) says how. A message with a part that isn't text is refused. **An empty part counts here:** a line break stands beside it, also where tools are offered. vLLM drops it, so there the prompt differs.
 
 **Only for models that write their calls as Qwen3 does.** The worker finds the [markers](../../library/engine/tool_marks) in the model's table, and they don't show how a model uses them: Qwen3-Coder has the same ones and writes its calls another way. So `serve` checks it, by two files:
 
@@ -200,7 +227,13 @@ If they don't fit, `serve` ends with exit 3 before the worker starts. Nothing of
 
 Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
-**With all three entries it has served a small real model,** Qwen3-0.6B in float32, always with the most likely token, through `serve` and the [vLLM callable](../../callables/vllm) with `"schemas": true`. Replies with several stop texts were the plain reply cut at the right place. Every reply under a schema that came to its end kept to it, whole and streamed: objects, nested objects, arrays, fixed choices, patterns, shared definitions and `json_object`. Every call for a tool had an offered name and a JSON object as its arguments, also with two calls in one reply and in second turns with results. A reply broken off inside a call, by a stop text, by `max_tokens` or by the model's own end, was never marked `tool_calls`. The model's own end inside a call was put in by the script. Requests with tools, with stop texts and plain ones, served side by side, each got the reply they get alone, and so did requests with schemas beside plain ones. The refusals were as the table says, with the field named, except that a schema only the compiler refuses gets an error 500. Not tried: a larger model, bfloat16, a temperature above 0, and a model that thinks first together with a schema.
+**With the first three entries it has served a small real model,** Qwen3-0.6B in float32, always with the most likely token, through `serve` and the [vLLM callable](../../callables/vllm) with `"schemas": true`. Replies with several stop texts were the plain reply cut at the right place. Every reply under a schema that came to its end kept to it, whole and streamed: objects, nested objects, arrays, fixed choices, patterns, shared definitions and `json_object`. Every call for a tool had an offered name and a JSON object as its arguments, also with two calls in one reply and in second turns with results. A reply broken off inside a call, by a stop text, by `max_tokens` or by the model's own end, was never marked `tool_calls`. The model's own end inside a call was put in by the script. Requests with tools, with stop texts and plain ones, served side by side, each got the reply they get alone, and so did requests with schemas beside plain ones. The refusals were as the table says, with the field named, except that a schema only the compiler refuses gets an error 500. Not tried: a larger model, bfloat16, a temperature above 0, and a model that thinks first together with a schema.
+
+**`/v1/completions` has served the same small model.** vLLM's own benchmark was the client, many requests at once and with `ignore_eos`: every one was answered, none was refused, and both sides counted the same tokens. In float32, always with the most likely token, the replies were those of vLLM's own server: the same text, the same `finish_reason` and the same counts, whole and streamed, also for prompts with a turn written out by hand. Not tried there: a larger model, a `temperature` above 0, a model with a start token, and a schema.
+
+**Thinking, the text parts, and token ids and several stop texts on `/v1/completions` have served it too,** in float32 and always with the most likely token, beside vLLM's own server. Thoughts shown, hidden and switched off, tools beside thoughts, stop texts and ids gave the same thoughts, texts, calls, `finish_reason` and counts, whole and streamed, to the end and cut off. Two things differed. The one was a message with an empty text part, as said above. The other was white space: if the model writes only line breaks between its thoughts and a call, they come as `content` here, and vLLM leaves them out unless it streams. lm-eval was a client, with a few questions of gsm8k as token ids: its replies were the same from both servers. That says nothing about how well the model answers.
+
+**The real DeepSeek distill of 1.5B has served chat, token ids and several stop texts,** also in float32, with the most likely token and beside vLLM's own server. Its thoughts shown and hidden, beside schemas and `json_object`, messages in several text parts, ids, and stop texts after prompts given as ids gave the same thoughts, answers, `finish_reason` and counts, whole and streamed. Without `include_reasoning` its thoughts stay hidden here, and vLLM shows them; the answer was the same. Every reply under a schema that came to its end kept to it. Not tried with thinking: a larger model, and a temperature above 0.
 
 ## When the worker stops
 
