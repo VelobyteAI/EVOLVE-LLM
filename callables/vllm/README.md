@@ -111,7 +111,7 @@ A store pays only if copying a text takes less time than computing it again. Mea
 * Tokens are written straight into memory that the card reads. That is allowed for a place only if every call that reads it has been answered, or if nobody uses what such a call computes there. A prepared pass that is thrown away is of the second kind.
 * Only passes that a captured graph covers are prepared. If launching one early holds up the host three times, it is not done again.
 * The driver loads every card program at the start (`CUDA_MODULE_LOADING=EAGER`). Otherwise the first use of one while the card waits would hold up the host until the clock lets go: the driver loads a program only when it is first used, and waits for the card to stand still. Remember that when you add a step to `launch`: whatever makes the host wait for the card, a value read back for example, stops everything there.
-* It needs `cudagraph_mode` `FULL` with captured sizes, and works with one card, and not together with `speculative_config`, `share` or `places`: the callable then refuses to open.
+* It needs `cudagraph_mode` `FULL` with captured sizes, and works with one card, and not together with `speculative_config`, `share`, `places` or `schemas`: the callable then refuses to open.
 
 At its end the callable prints how many prepared passes were used, how many were not, and how many the clock let go. [early_test.py](early_test.py) needs a card and a configuration, at `float32` as [test](test) does.
 

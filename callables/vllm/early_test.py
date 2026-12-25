@@ -52,7 +52,7 @@ class Text:
 texts = [Text(n) for n in range(12)]
 print("the replies to compare with are there", flush=True)
 REAL = {name: getattr(model.module, name) for name in ("launch", "release")}
-rows, checked, kinds = {}, 0, dict.fromkeys(("usual", "a new text", "a reply less", "too many guesses", "a pause", "ahead", "ahead beside guesses", "a failed launch", "a failed release", "a dead clock"), 0)
+rows, checked, kinds = {}, 0, dict.fromkeys(("usual", "a new text", "a reply less", "too many guesses", "a pause", "ahead", "ahead beside guesses", "a failed launch", "a failed release", "a failed early launch", "a dead clock"), 0)
 lost = False
 
 
@@ -60,7 +60,7 @@ def failing(name, early):
     real = getattr(model.module, name)
 
     def fails(worker, *rest):
-        if name == "launch" and rest[-1] is early:
+        if name == "launch" and (rest[-1] is True) == early:
             return real(worker, *rest)
         setattr(model.module, name, real)
         raise MemoryError(f"planted: {name} fails")
@@ -69,7 +69,8 @@ def failing(name, early):
 
 
 for turn in range(1000):
-    kind = "a dead clock" if turn == 950 else dice.choices(list(kinds), (80, 4, 4, 2, 0.4, 4, 12, 1, 1, 0))[0]
+    kind = "a dead clock" if turn == 950 else dice.choices(list(kinds), (80, 4, 4, 2, 0.4, 4, 12, 1, 1, 0, 0))[0]
+    kind = "a failed early launch" if turn in (300, 700) else kind
     if len(rows) < 3:
         kind = "a new text"
     kinds[kind] += 1
@@ -100,12 +101,12 @@ for turn in range(1000):
         own.append((name, text, end + 1, right))
     lost = False
     if kind.startswith("a failed"):
-        failing(*{"a failed launch": ("launch", True), "a failed release": ("release", None)}[kind])
+        failing(*{"a failed launch": ("launch", True), "a failed early launch": ("launch", False), "a failed release": ("release", None)}[kind])
         call(entries)
         lines.finish()
-        lost, planted = told[-1][0], getattr(model.module, kind.split()[-1]).__name__ == "fails"
+        lost, planted = told[-1][0], getattr(model.module, ("release" if kind.endswith("release") else "launch")).__name__ == "fails"
         if planted:
-            setattr(model.module, *([(kind.split()[-1], REAL[kind.split()[-1]])][0]))
+            setattr(model.module, *([(("release" if kind.endswith("release") else "launch"), REAL[("release" if kind.endswith("release") else "launch")])][0]))
         if lost:
             told.pop()
             continue

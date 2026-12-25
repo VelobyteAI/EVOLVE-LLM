@@ -1,6 +1,7 @@
 import atexit
 import os
 import time
+import traceback
 from contextlib import suppress
 from itertools import accumulate, cycle
 from operator import eq
@@ -187,8 +188,8 @@ def open(config, limits, budget):
         raise ValueError("this callable needs model runner V2 and tensor parallelism only")
     early = config.get("early_room", 0)
     if early:
-        if settings.parallel_config.world_size > 1 or settings.num_speculative_tokens or config.get("share") or config.get("places"):
-            raise ValueError("early_room works with one card, without speculative_config, share and places")
+        if settings.parallel_config.world_size > 1 or settings.num_speculative_tokens or any(config.get(other) for other in ("share", "places", "schemas")):
+            raise ValueError("early_room works with one card, without speculative_config, share, places and schemas")
         from gate import widen
 
         os.environ["CUDA_MODULE_LOADING"] = "EAGER"
@@ -287,8 +288,15 @@ def open(config, limits, budget):
         output.scheduled_cached_reqs = CachedRequestData(ids, [], new_blocks, computed, outs)
         output.num_scheduled_tokens = dict.fromkeys(ids, 1 + early)
         output.total_num_scheduled_tokens, output.num_common_prefix_blocks = len(ids) * (1 + early), [0]
+        try:
+            engine.model_executor.collective_rpc(launch, args=(output, updates, {}, dict.fromkeys(ids, 1 + early), vocabulary, False, turn, False, True))
+        except Exception:
+            traceback.print_exc()
+            engine.model_executor.collective_rpc(release, args=(None,))
+            resident.clear()
+            strikes.append(turn)
+            return
         prepared.append((ends, turn))
-        engine.model_executor.collective_rpc(launch, args=(output, updates, {}, dict.fromkeys(ids, 1 + early), vocabulary, False, turn, False, True))
         if time.monotonic() - begun > 0.5:
             strikes.append(turn)
             print(f"launching a pass early held up the host, for the {len(strikes)}. time of 3", flush=True)
