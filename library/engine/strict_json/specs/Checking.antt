@@ -1,0 +1,91 @@
+from Rattle.conversing.specs.Wishes use given, numeric
+from Rattle.json.specs.Message use equal
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use any, quotes
+from Rattle.ordinary.types use pieces-Piece as Piece
+from Rattle.strict_json.types use checking-Fault as Fault, checking-Item as Item, checking-Kind as Kind, checking-Shape as Shape, checking-Swept as Swept
+from Rattle.strings.specs.Decode use Bytes
+from Prim.Native.Nat use ℕ, zero, suc
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub starts : ℕ → Bytes → Bool
+starts b [] = false
+starts b (c ∷ _) = eqb c b
+
+abbrev pub scalar : Bytes → Bool
+scalar v = quotes v || (any v [ bytes "true", bytes "false", bytes "null" ] || (numeric v && leb 1 (length v)))
+
+abbrev pub lacking : Kind → Bytes → Bool
+lacking Kind.Rules name = any name [ bytes "\"multipleOf\"", bytes "\"uniqueItems\"", bytes "\"contains\"", bytes "\"minContains\"", bytes "\"maxContains\"" ]
+lacking Kind.Names name = false
+lacking Kind.Data name = false
+
+abbrev pub holds_names : Bytes → Bool
+holds_names name = any name [ bytes "\"properties\"", bytes "\"patternProperties\"", bytes "\"$defs\"", bytes "\"definitions\"", bytes "\"dependentSchemas\"" ]
+
+abbrev pub holds_data : Bytes → Bool
+holds_data name = any name [ bytes "\"enum\"", bytes "\"const\"", bytes "\"default\"", bytes "\"examples\"" ]
+
+abbrev pub below : Kind → Bytes → Kind
+below Kind.Rules name = cond (holds_names name) Kind.Names (cond (holds_data name) Kind.Data Kind.Rules)
+below Kind.Names name = Kind.Rules
+below Kind.Data name = Kind.Data
+
+abbrev pub fields : Kind → List Item → List Piece → Swept
+fields kind out [] = Swept.Next out
+fields kind out (p ∷ ps) = cond (quotes p.name) (cond (lacking kind p.name) (Swept.Bad (Fault.Lacks p.name)) (fields kind (out ++ [ record { kind = below kind p.name; value = p.value } ]) ps)) (Swept.Bad Fault.Broken)
+
+abbrev pub items : Kind → List Item → List Piece → Swept
+items kind out [] = Swept.Next out
+items kind out (p ∷ ps) = items kind (out ++ [ record { kind = kind; value = p.value } ]) ps
+
+abbrev pub open_one : Kind → Bytes → Swept
+open_one kind v =
+    cond (starts 123 v) (elim (pieces true v) [ | none ↦ Swept.Bad Fault.Broken | some ps ↦ fields kind [] ps ])
+      (cond (starts 91 v) (elim (pieces false v) [ | none ↦ Swept.Bad Fault.Broken | some ps ↦ items kind [] ps ])
+        (cond (scalar v) (Swept.Next []) (Swept.Bad Fault.Broken)))
+
+abbrev pub sweep : List Item → List Item → Swept
+sweep out [] = Swept.Next out
+sweep out (i ∷ is) = elim (open_one i.kind i.value) [ | Swept.Bad f ↦ Swept.Bad f | Swept.Next more ↦ sweep (out ++ more) is ]
+
+abbrev pub rounds : ℕ → List Item → Option Fault
+rounds zero level = some Fault.Deep
+rounds (suc left) [] = none
+rounds (suc left) (i ∷ is) = elim (sweep [] (i ∷ is)) [ | Swept.Bad f ↦ some f | Swept.Next more ↦ rounds left more ]
+
+abbrev pub fault : Kind → Bytes → Option Fault
+fault kind v = rounds 64 [ record { kind = kind; value = v } ]
+
+abbrev pub alone : List Bytes → Option Bytes
+alone [] = none
+alone (v ∷ []) = some v
+alone (_ ∷ (_ ∷ _)) = none
+
+abbrev pub sole : Bytes → List Piece → Option Bytes
+sole name ps = alone (given name ps)
+
+abbrev pub schema_in : Option Bytes → Shape
+schema_in none = Shape.Wrong Fault.Shapeless
+schema_in (some s) = cond (starts 123 s) (elim (fault Kind.Rules s) [ | none ↦ Shape.Formed | some f ↦ Shape.Wrong f ]) (Shape.Wrong Fault.Shapeless)
+
+abbrev pub schema_of : Option Bytes → Shape
+schema_of none = Shape.Wrong Fault.Shapeless
+schema_of (some j) = elim (pieces true j) [ | none ↦ Shape.Wrong Fault.Shapeless | some ps ↦ schema_in (sole (bytes "\"schema\"") ps) ]
+
+abbrev pub shape_as : List Piece → Option Bytes → Shape
+shape_as ps none = Shape.Wrong Fault.Shapeless
+shape_as ps (some t) =
+    cond (equal t (bytes "\"text\"")) Shape.Free
+      (cond (equal t (bytes "\"json_object\"")) Shape.Formed
+        (cond (equal t (bytes "\"json_schema\"")) (schema_of (sole (bytes "\"json_schema\"") ps)) (Shape.Wrong Fault.Shapeless)))
+
+abbrev pub shape : Bytes → Shape
+shape v = elim (fault Kind.Data v) [
+    | some f ↦ Shape.Wrong f
+    | none ↦ elim (pieces true v) [ | none ↦ Shape.Wrong Fault.Shapeless | some ps ↦ shape_as ps (sole (bytes "\"type\"") ps) ] ]
