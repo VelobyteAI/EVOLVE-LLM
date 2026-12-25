@@ -1,0 +1,49 @@
+# coming_back
+
+**A large model has more conversations than sequences, and people come back to them after a while.** In the default engine a conversation whose sequence went to somebody else is read again from its start. Here its text waits in host memory, and only what is new is read.
+
+## What it does differently
+
+It is [`never_ahead`](../never_ahead) with a [store](../../../../library/engine/shelved) around its back. Take that page's advice on the size of the model for this engine, too.
+
+* **It saves a text when its sequence is about to be given to another one,** and only then. A text of fewer than 256 tokens isn't saved, nor one that adds fewer than 64 to what is stored.
+* **It looks in the store** for every question whose text may go further there than in the sequences. The callable then compares the texts themselves and takes the longest beginning that agrees.
+* **When all places are taken,** the text goes that was unused for the longest time.
+
+A load that fails is no error: what is missing is computed. The store decides only how long a reply takes, never what it says. That is proved, as long as the callable gives back the state it was given.
+
+## What your callable needs
+
+A store in its `config`. For [vLLM's](../../../../callables/vllm/README.md#texts-in-host-memory):
+
+```json
+"places": 32,
+"store_bytes": 20000000000
+```
+
+**Without `places` the engine runs as `never_ahead` and says nothing about it.** Don't set `share` and `schemas` together with `places`.
+
+## What it costs
+
+* **Host memory,** pinned from the start. A token takes 147,456 bytes with Qwen3-8B in `bfloat16`, and 114,688 with Qwen3-0.6B. So 32 texts of 4,000 tokens take about 19 GB with the 8B.
+* **A place for every turn.** Older turns of a conversation stay until places run out. Count turns, not conversations.
+* **A wait for everybody in the call.** A call that takes a text from the store waits for the copy, and so does one that overwrites a sequence that is being saved.
+
+## What to look at
+
+[`measure`](../../../../measure) sends no conversations, so it doesn't show what this engine is for. Send your own: more people than sequences, each with a second and a third question after the others had their turn.
+
+| Look at | Expect |
+| --- | --- |
+| the time to the first token of a later turn | shorter than in `never_ahead` if its sequence was given away, the same if it wasn't |
+| the longest pause in the other replies | longer while texts are copied |
+| the line `stores: … copies made, … not made for lack of room`, which vLLM's callable prints at its end | copies made. If many weren't, raise `store_bytes` or lower `places`. If none were made, nobody lost a sequence, and you don't need this engine |
+
+No gain has been shown yet with this engine and a real model.
+
+## What it doesn't do
+
+* It isn't for small models. There, reading a text again takes hardly longer than copying it.
+* It keeps whole texts, not blocks. Two conversations with the same beginning are stored twice.
+* It keeps nothing on a disk. When the callable ends, the store is gone.
+* All clients share one store. From the time to a first token somebody can tell that a text was there before, as with stored prefixes anywhere.
