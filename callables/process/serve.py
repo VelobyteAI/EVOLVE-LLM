@@ -294,6 +294,7 @@ class Model:
             spec = importlib.util.spec_from_file_location("computation", self.path)
             self.module = importlib.util.module_from_spec(spec)
             with failing():
+                sys.path.append(os.path.dirname(os.path.abspath(self.path)))
                 spec.loader.exec_module(self.module)
                 self.forward, self.modes, *self.stores = self.module.open({**own, "store": self.name}, limits, budget)
             self.asked = asked

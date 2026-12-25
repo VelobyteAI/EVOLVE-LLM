@@ -77,6 +77,17 @@ It takes `temperature`, `top_p`, `top_k`, `min_p` and `seed`, and vLLM's own sam
 
 vLLM compiles the kernels of its sampler at the first start on a machine, with or without settings, and keeps them in the user's cache. That start takes longer and loads every core.
 
+## Launching the next pass early
+
+`early_room` in the configuration is 0 by default. With a number, here 4, `model.py` launches the next pass while one with guesses still runs, before the engine has sent anything. The card waits in front of it, by the driver's own `cuStreamWaitValue32`, until the host has written the tokens. Building the inputs then no longer lies between two passes.
+
+* The prepared pass has the same rows and room for one token and `early_room` guesses in each. It fits a message with these rows or fewer, no more guesses, and nothing else new. Set the engine's guesser to no more than that.
+* If the message brings something else, the prepared pass runs with nothing in it and is thrown away. That costs one pass.
+* A process of its own watches the clock and lets the card go after a second, whatever the host does. A pass that was let go like that is not used.
+* It works with one card, and not together with `speculative_config`, `share` or `places`: the callable then refuses to open.
+
+At its end the callable prints how many prepared passes were used and how many were not. [early_test.py](early_test.py) needs a card and a configuration, at `float32` as [test](test) does.
+
 ## What to expect
 
 Resident sequences update only their new tokens rather than resending the whole history on every step, and drafted verification batches hit captured graphs (piecewise by default, or `FULL` when `drafts` matches the worker's guess count). Batches change the arithmetic, as they do in vLLM itself.

@@ -32,7 +32,28 @@ def sampling(words, vocabulary):
                           top_k=int(within("top_k", 0, -1, vocabulary)), seed=int(within("seed", 0, -(2**53), 2**53)), max_tokens=1)
 
 
-def launch(worker, output, updates, changes, wants, vocabulary, plain, turn):
+def gated(worker, rows):
+    from gate import Gate
+
+    worker.gate = Gate(rows)
+
+
+def release(worker, fills):
+    gate, states = worker.gate, worker.model_runner.req_states
+    good = fills is not None and gate.fresh()
+    if good:
+        starts, picks, places = worker.prepared
+        for name, start, tokens in fills:
+            place, (row, first) = states.req_id_to_index[name], places[name]
+            states.all_token_ids._uva_buf.np[place, start : start + len(tokens)] = tokens
+            starts[row] = start
+            picks[first[0]] = first[1] + len(tokens) - 1
+        good = gate.fresh()
+    gate.go()
+    return good
+
+
+def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, early=False):
     import torch
 
     runner = worker.model_runner
@@ -40,9 +61,13 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn):
     for staged in (states.all_token_ids, states.total_len, states.num_computed_tokens, *runner.block_tables.block_tables):
         staged.clear_staged_writes()
     with torch.inference_mode():
+        if early:
+            worker.gate.arm()
         for name, start, tokens in updates:
             index, end = states.req_id_to_index[name], start + len(tokens)
-            if tokens == [-1]:
+            if early:
+                states.prefill_len.np[index] = states.max_model_len
+            elif tokens == [-1]:
                 states.prefill_len.np[index] = start
             else:
                 if shared := getattr(states.all_token_ids, "_uva_buf", None):
@@ -53,6 +78,9 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn):
             states.num_computed_tokens.stage_write_elem(index, start)
         if updates and not output.scheduled_new_reqs:
             states.apply_staged_writes()
+        if early:
+            pool = states.num_computed_tokens.write_contents
+            starts = pool._uva_bufs[pool._curr].np
         for name, params in changes.items():
             runner.sampler.add_request(states.req_id_to_index[name], params)
         if changes and not output.scheduled_new_reqs:
@@ -80,19 +108,24 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn):
                 index = torch.where((warm.gpu[row] == 0) | ~value.isfinite(), index, drawn)
             parts.append((value, index))
         finite, index = torch.cat([value.isfinite() for value, _ in parts]), torch.cat([index for _, index in parts])
-        last = index if len(index) == len(ends) else index[async_tensor_h2d([end - 1 for end in ends], device=index.device)]
+        if early:
+            picks = next(worker.gate.picks)
+            picks.np[: len(ends)] = [end - 1 for end in ends]
+            order = {name: row for row, (name, *_) in enumerate(updates)}
+            worker.prepared = starts, picks.np, {name: (order[name], (at, end - n)) for at, (name, n, end) in enumerate(zip(batch.req_ids, reads, ends))}
+        last = index[picks.uva(len(ends))] if early else index if len(index) == len(ends) else index[async_tensor_h2d([end - 1 for end in ends], device=index.device)]
         states.last_sampled_tokens[batch.idx_mapping, 0] = last
         copy, done = torch.where(finite, index, -1).to("cpu", non_blocking=True), torch.cuda.Event()
         done.record()
     spans = {name: slice(end - n, end) for name, n, end in zip(batch.req_ids, reads, ends)}
-    worker.launched = {**getattr(worker, "launched", {}), turn: (done, copy, spans, wants)}
+    worker.launched = {**getattr(worker, "launched", {}), turn: (done, copy, spans)}
 
 
 def look(worker, turn):
-    done, copy, spans, wants = worker.launched[turn]
+    done, copy, spans = worker.launched[turn]
     if done.query():
         chosen = copy.tolist()
-        return {name: None if -1 in chosen[span] else chosen[span][: wants[name]] for name, span in spans.items()}
+        return {name: chosen[span] for name, span in spans.items()}
 
 
 def open(config, limits, budget):
@@ -102,6 +135,13 @@ def open(config, limits, budget):
     settings = EngineArgs(**config.get("engine", {}) | ours).create_engine_config()
     if not getattr(settings, "use_v2_model_runner", True) or settings.parallel_config.world_size_across_dp != settings.parallel_config.tensor_parallel_size:
         raise ValueError("this callable needs model runner V2 and tensor parallelism only")
+    early = config.get("early_room", 0)
+    if early:
+        if settings.parallel_config.world_size > 1 or settings.num_speculative_tokens or config.get("share") or config.get("places"):
+            raise ValueError("early_room works with one card, without speculative_config, share and places")
+        from gate import widen
+
+        widen()
     engine = EngineCore(settings, Executor.get_class(settings), log_stats=False)
     atexit.register(engine.shutdown)
     cache = engine.scheduler.kv_cache_config
@@ -109,7 +149,7 @@ def open(config, limits, budget):
     if len(specs) != 1 or not is_full_attention_spec(specs[0]):
         raise ValueError("this callable needs a model with one kind of full attention")
     size = specs[0].block_size
-    each, spec_limit, resident, turns = -(-length // size), settings.num_speculative_tokens, {}, cycle(range(2))
+    each, spec_limit, resident, turns = -(-length // size), settings.num_speculative_tokens, {}, cycle(range(4))
     if cache.num_blocks <= count * each:
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {count * each + 1} are needed")
 
@@ -122,7 +162,57 @@ def open(config, limits, budget):
                               sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=None,
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
 
+    prepared, told = [], [0, 0]
+    if early:
+        engine.model_executor.collective_rpc(gated, args=(count,))
+        atexit.register(lambda: engine.model_executor.collective_rpc(release, args=(None,)))
+        atexit.register(lambda: print(f"early passes: {told[1]} used, {told[0]} for nothing", flush=True))
+
+    def reader(turn, parts):
+        def read():
+            answers = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), None)
+            if answers:
+                used = [(answers[name][:fed][-max(1, want) :], want) for name, fed, want in parts]
+                return [None if -1 in part else part[:want] for part, want in used]
+
+        return read
+
+    def fits(ends, mode, moves, rows):
+        return not mode and not moves and all(
+            sequence in ends and 0 < len(history) <= ends[sequence] and len(tokens) <= 1 + early and tokens[-1] != -1 and resident[sequence][1] == settings
+            for sequence, history, tokens, _, settings in rows)
+
+    def prepare(mode, moves, rows):
+        ends = {sequence: len(history) + len(tokens) for sequence, history, tokens, *_ in rows}
+        guessing = sum(want > 1 for *_, want, _ in rows)
+        if mode or moves or 10 * guessing <= len(rows) or not all(history and want for _, history, _, want, _ in rows):
+            return
+        if len(rows) * (1 + early) > budget or max(ends.values()) + 1 + early > length:
+            return
+        output, updates, turn, cached = SchedulerOutput.make_empty(), [], next(turns), []
+        for sequence, end in ends.items():
+            held, under = resident[sequence]
+            need = -(-(end + 1 + early) // size)
+            cached.append((str(sequence), (list(blocks(sequence, end + 1 + early)[held:]),) if need > held else None, end, 0))
+            updates.append((str(sequence), end, [0] * (1 + early)))
+            resident[sequence] = max(held, need), under
+        ids, new_blocks, computed, outs = map(list, zip(*cached))
+        output.scheduled_cached_reqs = CachedRequestData(ids, [], new_blocks, computed, outs)
+        output.num_scheduled_tokens = dict.fromkeys(ids, 1 + early)
+        output.total_num_scheduled_tokens, output.num_common_prefix_blocks = len(ids) * (1 + early), [0]
+        prepared.append((ends, turn))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, {}, dict.fromkeys(ids, 1 + early), vocabulary, False, turn, True))
+
     def forward(mode, moves, rows):
+        if prepared:
+            ends, turn = prepared.pop()
+            fills = [(str(sequence), len(history), tokens) for sequence, history, tokens, *_ in rows] if fits(ends, mode, moves, rows) else None
+            good = all(engine.model_executor.collective_rpc(release, args=(fills,)))
+            told[good] += 1
+            if good:
+                call = reader(turn, [(str(sequence), len(tokens), want) for sequence, _, tokens, want, _ in rows])
+                prepare(mode, moves, rows)
+                return call
         copied, needs, turn = {target for _, target, _ in moves}, {}, next(turns)
         finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if s in resident}, [], [], [], {}, {}
         for sequence, history, tokens, want, settings in rows:
@@ -152,13 +242,9 @@ def open(config, limits, budget):
         resident.clear()
         engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn))
         resident.update(needs)
-        names = list(output.num_scheduled_tokens)
-
-        def read():
-            answers = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), None)
-            return answers and [answers[name] for name in names]
-
-        return read
+        if early:
+            prepare(mode, moves, rows)
+        return reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows])
 
     compiled = settings.compilation_config
     captured = compiled.max_prefill_cudagraph_capture_tokens or compiled.max_cudagraph_capture_size or 0
