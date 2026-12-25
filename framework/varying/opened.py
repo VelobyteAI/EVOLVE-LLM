@@ -1,19 +1,18 @@
 import json
 import os
 import re
-import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .built_for import FIRST, engine_of
 from .evolve import ROOT, Evolve
 from .forms import is_number, part_of, put_at, read_forms, subterms, write
 from .handed import LARGEST_NUMBER
 from .library import Library
 from .selection import Selection
 
-FIRST = ROOT / "framework/first"
 HANDED = ("dialect", "ground", "book", "menu")
 LIMITS = int(re.search(r"^limits_size = (\d+)$", (FIRST / "worker/specs/Start.antt").read_text(), re.M)[1])
 
@@ -53,6 +52,8 @@ def rules(library):
 class Range:
     least: int
     most: int
+    above: bool = False
+    below: bool = False
 
     @property
     def size(self):
@@ -85,19 +86,19 @@ class Ranges:
                     self.found[condition] = found
 
     def between(self, number, premises):
-        least, most = 0, None
+        least, most, above, below = 0, None, False, False
         for premise in premises:
             if len(premise) != 3 or premise[0] not in ("le", "lt"):
                 return None
             _, low, high = premise
             strict = premise[0] == "lt"
             if high == number and is_number(low):
-                least = max(least, int(low) + strict)
+                least, above = max((least, above), (int(low) + strict, strict))
             elif low == number and is_number(high):
-                most = min(int(high) - strict, LARGEST_NUMBER if most is None else most)
+                most, below = min((int(high) - strict, strict), (LARGEST_NUMBER, False) if most is None else (most, below))
             else:
                 return None
-        return None if most is None else Range(least, most)
+        return None if most is None else Range(least, most, above, below)
 
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
@@ -212,8 +213,8 @@ class Written:
 
     def bounds(self, number):
         if number.range.least:
-            yield "le", str(number.range.least), number.word
-        yield "le", number.word, str(number.range.most)
+            yield ("lt", str(number.range.least - 1), number.word) if number.range.above else ("le", str(number.range.least), number.word)
+        yield ("lt", number.word, str(number.range.most + 1)) if number.range.below else ("le", number.word, str(number.range.most))
 
     def lines(self, form, between="\n"):
         return between.join(form.format(n=number, place=at + 1, bytes=LIMITS + 4 * at) for at, number in enumerate(self.numbers))
@@ -364,36 +365,22 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             path.write_text(text)
 
 
-def problem_of(log):
-    beside = log.parent / "problem"
-    if "FOR" in os.environ:
-        name = os.environ["FOR"]
-    elif log.name.endswith("-log"):
-        name = log.name.removesuffix("-log")
-    elif beside.is_file():
-        name = beside.read_text().strip()
-    else:
-        name = log.parent.name if (FIRST / log.parent.name).is_file() else "conversing"
-    if not (FIRST / name).is_file():
-        raise CannotOpen(f"there is no problem {name} in framework/first")
-    return FIRST / name
-
-
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("opened LOG DIRECTORY     FOR=PROBLEM CLOCK=300")
     log, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
     os.environ.update(EVOLVE_SDK_DIR=os.path.realpath(os.environ["RATTLE_SDK"]), EVOLVE_HOST=str(ROOT), LC_ALL="C.UTF-8")
-    asked, steps = Asked(problem_of(log)), read_forms(log.read_text())[0][1:]
+    engine = engine_of(log, os.environ.get("FOR"))
+    asked, steps = Asked(engine.problem), read_forms(engine.text)[0][1:]
     with tempfile.TemporaryDirectory() as work:
         evolve = Evolve(Path(work), int(os.environ.get("CLOCK", 300)))
         if not evolve.standing(asked.path, [("log", *steps)]):
-            raise CannotOpen(f"EVOLVE does not accept {log.name} for {asked.name}: is it made for another problem?")
+            raise CannotOpen(f"EVOLVE does not accept {engine} for {asked.name}: is it made for another problem?")
         written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
         opened = Opened(written, Library())
         made = Written(asked, opened, next(step[2] for step in steps if step[0] == "bind"))
         made.write_to(out, opened.steps(evolve, evolve.keep("problem", write(made.problem()))))
-    shutil.copyfile(log, out / "made_from")
+    (out / "made_from").write_text(engine.text)
 
 
 if __name__ == "__main__":

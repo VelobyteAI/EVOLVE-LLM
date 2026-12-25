@@ -74,6 +74,7 @@ A batch may then have more after its entries: the word 4294967295, for each entr
 * The same holds for a sequence. The engine chooses which one to continue by its text alone. Continue its state only if it was computed under settings that give the same state, and compute the text anew otherwise. A temperature or a seed leaves the state as it is, an adapter changes it. Do not offer a setting that changes the state unless you keep to this.
 * `want` may be zero if `draw` is zero. The entry is then computed and answers nothing.
 * A **report** is any words after the answers that `callable_collect` hands back. `count` includes them. `callable_step` has no room for one. If the notes have a `tell`, the connector itself puts `3, microseconds` before the report, for every callable: the time from the call, or from the answer before it if that came later, to the answer. A call that failed has no report. A callable's own report has at most 4,094 words. With a longer one the connector gives the callable up.
+* **Guesses of the callable's own.** A callable with a trained guesser may end its report with `5, query, from, n` and n tokens for each entry it has guesses for. The engine doesn't ask for them. `query` is the entry's place in the batch from 0, texts given back counted along, and each has at most one such line. `from` is the length of the text with the model's own next token. The engine may send the tokens back as guesses. A guess may depend only on its own entry's text and settings: the engine takes that on trust, and the time a reply takes could otherwise tell of other texts.
 
 ### Shared memory
 
@@ -112,6 +113,25 @@ The settings of an entry are words: for each one given, its place in the menu fr
 * The answer depends only on the text and its settings. Take all chance from the seed, the position in the text and the token, never from a generator that runs on from call to call. A repeated or split call then gives the same token.
 * A callable that takes `temperature` should also take `top_p`, `top_k`, `min_p` and `seed`.
 * A callable that keeps separate caches for separate clients calls that setting exactly `cache_salt`, with the form `"text"` and the state `"apart"`. A worker starts with an `"apart"` setting only if its engine promises to keep such texts apart. None does yet. Do not make the name configurable: an engine finds the setting by it.
+
+### Schemas
+
+A callable that can hold a reply to a schema has these two settings in its menu, both with the state `"same"`.
+
+| Setting | Form | Value |
+| --- | --- | --- |
+| `response_format` | `"anything"` | What the client wrote. `{"type": "text"}` binds nothing. |
+| `reply_begins` | `[]`, so no client can give it | `{"from": 812}`: the number of tokens before the reply. The worker adds it, since nothing else in an entry says where the prompt ends. |
+
+* **Not ready yet:** if the schema is still being prepared, write `CALLABLE_AGAIN` in all `want` words of the entry. Only that entry waits, the others in the batch get their answers. Any other entry never gets this word. The engine asks again later and sends the whole text with `keep` zero. Reuse what the sequence still holds of it, or a long prompt is computed twice.
+* An entry that names an answer which was not ready is not ready either.
+* Start preparing when you first see a schema, also in an entry with `want` zero.
+* No schema may stay unready for ever. After a time of your choice, answer `CALLABLE_FAILED`. Do the same for a schema that you cannot use.
+* A schema binds only the choice, not what is computed. So an entry whose last token is still to come can be computed at once, and its choice made when that token is known. If a mask is made on the host, an entry that names an answer still to come gets its choice only after that answer has been read.
+* With several answers in an entry, each is chosen under the schema after the tokens before it. After a token that breaks the schema any answer will do.
+* Entries are repeated, cut and moved. So take the state of the schema from the tokens of the reply.
+* When the reply is complete, only an end token may follow.
+* If the model writes its thinking first, the schema must not bind that. The token that ends the thinking belongs to your configuration. Without it, offer no `response_format` for a model whose prompt leaves the thinking open.
 
 ## What the answers depend on
 

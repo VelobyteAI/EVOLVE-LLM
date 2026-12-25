@@ -193,7 +193,8 @@ struct Child {
             while (poll(&event, 1, grace) < 0 && errno == EINTR) {}
             siginfo_t end = {};
             if (!waitid(P_PID, static_cast<id_t>(pid), &end, WEXITED | WNOHANG | WNOWAIT) && end.si_pid)
-                why = (end.si_code == CLD_EXITED ? "exit code " : "signal ") + std::to_string(end.si_status);
+                why = (end.si_code == CLD_EXITED ? "exit code " : "signal ") + std::to_string(end.si_status) +
+                    (end.si_code != CLD_EXITED && end.si_status == SIGALRM ? ", a pass took longer than pass_seconds" : "");
             ::close(watch);
         }
         if (pid > 0) {
@@ -272,7 +273,7 @@ size_t stale;
 
 bool ranged(const uint32_t *next, size_t count) {
     for (size_t i = 0; i < count; ++i)
-        if (next[i] >= vocabulary && next[i] != CALLABLE_FAILED) return false;
+        if (next[i] >= vocabulary && next[i] < CALLABLE_AGAIN) return false;
     return true;
 }
 
@@ -413,7 +414,7 @@ void settle(const Call &call) {
         auto &text = texts[entry.sequence];
         if (!entry.keep || entry.source != entry.sequence) text = std::move(made[i]);
         size_t total = size_t{entry.count} + entry.draw;
-        bool good = entry.keep <= text.tokens.size() && entry.want <= total && !(entry.want && *answer == CALLABLE_FAILED);
+        bool good = entry.keep <= text.tokens.size() && entry.want <= total && !(entry.want && *answer >= CALLABLE_AGAIN);
         if (good) {
             text.cut(entry.keep);
             text.tokens.insert(text.tokens.end(), token, token + entry.count);

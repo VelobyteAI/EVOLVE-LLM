@@ -1,0 +1,324 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.Option use none, some };
+
+use asking_parts::stopping_open;
+use conversing::{Book, Meant, Menu, Reader, others};
+use field_parts::{Answer, Part, Share};
+use http::{Body, body};
+use ordinary::{Piece, pieces};
+use reasoning::Wanted;
+use reply::{json_response, push_u64};
+use stop_texts::Wished;
+use talk::Dialect;
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn explained(name: &[u8], why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.explained name.now why.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn part(out: &mut Vec<u8>, by: &[u8])
+    ensures { out.new ≡ out.old ++ specs.parted out.old by.now }
+{
+    if !out.is_empty() { out.extend_from_bytes(by); }
+}
+
+#[total]
+fn laid(all: &[Piece]) -> Vec<u8>
+    ensures { result ≡ specs.laid [] all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        part(&mut out, b",");
+        out.extend_from_bytes(&rest[0].name);
+        out.push(58);
+        out.extend_from_bytes(&rest[0].value);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn sent_as(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.sent_as text.now }
+{
+    let mut out = copied(b"POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: ");
+    push_u64(&mut out, text.len() as u64);
+    out.extend_from_bytes(b"\r\n\r\n");
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn sent_anew(all: &[Piece]) -> Vec<u8>
+    ensures { result ≡ specs.sent_anew all.now }
+{
+    let mut text = Vec::new();
+    text.push(123);
+    text.extend_from_bytes(&laid(all));
+    text.push(125);
+    sent_as(&text)
+}
+
+#[total]
+fn alike(one: &[Piece], two: &[Piece]) -> bool
+    ensures { result ≡ specs.alike one.now two.now }
+{
+    let mut one = one;
+    let mut two = two;
+    while !one.is_empty() {
+        if two.is_empty() { return false; }
+        if !(one[0].name.as_slice() == two[0].name.as_slice() && one[0].value.as_slice() == two[0].value.as_slice()) { return false; }
+        one = &one[1..];
+        two = &two[1..];
+    }
+    two.is_empty()
+}
+
+#[total]
+fn split_as(all: &[Piece], found: Option<Vec<Piece>>) -> bool
+    ensures { result ≡ specs.split_as all.now found }
+{
+    match found {
+        None => false,
+        Some(found) => alike(&found, all),
+    }
+}
+
+#[total]
+fn reads_as(book: &Book, raw: &[u8], all: &[Piece]) -> bool
+    ensures { result ≡ specs.reads_as book.now raw.now all.now }
+{
+    match body(book.request, raw) {
+        Ok(Body::Whole(text)) => split_as(all, pieces(true, text)),
+        Ok(Body::Wait(_need)) => false,
+        Err(()) => false,
+    }
+}
+
+#[total]
+fn unreadable() -> Vec<u8>
+    ensures { result ≡ specs.unreadable }
+{
+    explained(b"\"messages\"", b"This request can't be read by this server.")
+}
+
+#[total]
+fn as_chat(raw: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.as_chat raw.now }
+{
+    let mut out = copied(b"POST /v1/chat/completions HTTP/1.1\r\n");
+    if raw.len() > 31 { out.extend_from_bytes(&raw[31..]); }
+    out
+}
+
+#[total]
+fn readable(book: &Book, left: Option<Vec<Piece>>) -> Option<(Vec<Piece>, Vec<u8>)>
+    ensures { elim result [ | Some r ↦ (specs.readable book.now left ≡ some r.0) × (r.1 ≡ specs.sent_anew r.0) | None ↦ specs.readable book.now left ≡ none ] }
+{
+    match left {
+        None => None,
+        Some(left) => {
+            let raw = sent_anew(&left);
+            if reads_as(book, &as_chat(&raw), &left) { Some((left, raw)) } else { None }
+        }
+    }
+}
+
+#[total]
+fn split(limit: u32, whole: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.split (specs.frame limit whole.now) }
+{
+    match body(limit, whole) {
+        Ok(Body::Whole(text)) => pieces(true, text),
+        Ok(Body::Wait(_need)) => None,
+        Err(()) => None,
+    }
+}
+
+#[total]
+fn in_others(menu: &Menu, all: Option<Vec<Piece>>) -> Vec<Piece>
+    ensures { result ≡ specs.in_others menu.now all }
+{
+    match all {
+        None => Vec::new(),
+        Some(all) => others(&menu.settings, all),
+    }
+}
+
+#[total]
+fn or_none(stops: Option<Vec<Vec<u8>>>) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.or_none stops }
+{
+    match stops {
+        Some(all) => all,
+        None => Vec::new(),
+    }
+}
+
+#[total]
+fn share_in<level l, Q: Part<l>>(dialect: &Dialect, part: &mut Q, all: &[Piece]) -> Share
+where
+    l >= 1,
+    logic l
+    requires { Q-Part.meaning part.old ≡ specs.stopping }
+    ensures { result ≡ (specs.asks specs.stopping dialect.now.tables.table all.now).share }
+{
+    let Answer { share, fault: _fault } = part.reads(dialect.tables(), all);
+    share
+}
+
+#[total]
+fn all_there(dialect: &Dialect, book: &Book, menu: &Menu, raw: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.all_there dialect.now book.now menu.now raw.now }
+{
+    if !raw.starts_with(b"POST /v1/completions HTTP/1.1\r\n") { return None; }
+    split(book.request, &as_chat(raw))
+}
+
+#[total]
+fn stops_in<level l>(dialect: &Dialect, book: &Book, menu: &Menu, all: Option<Vec<Piece>>) -> Vec<Vec<u8>>
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.stops_in dialect.now book.now menu.now all }
+{
+    let mut part = stopping_open::<l>();
+    let Share { prompt: _prompt, stops, reasoning: _reasoning } = share_in(dialect, &mut part, &in_others(menu, all));
+    or_none(stops)
+}
+
+#[total]
+fn stopless(all: Vec<Piece>) -> Vec<Piece>
+    ensures { result ≡ specs.stopless all }
+{
+    let mut out = Vec::new();
+    for piece in all {
+        if piece.name.as_slice() != b"\"stop\"" { out.push(piece); }
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Asked {
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+}
+
+#[total]
+fn wished<level l>(it: &Asked, raw: &[u8]) -> Option<(Vec<Piece>, Vec<u8>)>
+where
+    l >= 1,
+    logic l
+    ensures { elim result [ | Some r ↦ (specs.wished it.now.dialect it.now.book it.now.menu raw.now ≡ some r.0) × (r.1 ≡ specs.sent_anew r.0) | None ↦ specs.wished it.now.dialect it.now.book it.now.menu raw.now ≡ none ] }
+{
+    let several = stops_in::<l>(&it.dialect, &it.book, &it.menu, all_there(&it.dialect, &it.book, &it.menu, raw)).len() >= 2;
+    let left = match all_there(&it.dialect, &it.book, &it.menu, raw) {
+        None => None,
+        Some(all) => if several { Some(stopless(all)) } else { None },
+    };
+    readable(&it.book, left)
+}
+
+impl<level l> Wanted<l> for Asked
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.several_asked it.dialect it.book it.menu };
+
+    #[total]
+    fn wants(&self, id: u64, raw: &[u8]) -> bool {
+        match wished::<l>(self, raw) {
+            None => false,
+            Some(_found) => true,
+        }
+    }
+}
+
+impl<level l> Wished<l> for Asked
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.stops_there it.dialect it.book it.menu };
+
+    #[total]
+    fn wish(&self, id: u64, raw: &[u8]) -> Vec<Vec<u8>> {
+        stops_in::<l>(&self.dialect, &self.book, &self.menu, all_there(&self.dialect, &self.book, &self.menu, raw))
+    }
+}
+
+#[total]
+pub fn several_asked_open<level l>(dialect: Dialect, book: Book, menu: Menu) -> impl Wanted<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Wanted.meaning result ≡ specs.several_asked dialect book menu }
+{
+    Asked { dialect, book, menu }
+}
+
+#[total]
+pub fn stops_there_open<level l>(dialect: Dialect, book: Book, menu: Menu) -> impl Wished<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Wished.meaning result ≡ specs.stops_there dialect book menu }
+{
+    Asked { dialect, book, menu }
+}
+
+#[derive(Drop)]
+struct Apart<R> {
+    asked: Asked,
+    inner: R,
+}
+
+impl<level l, R: Reader<l>> Reader<l> for Apart<R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.stops_apart it.asked.dialect it.asked.book it.asked.menu (R-Reader.meaning it.inner) };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        let first = self.inner.read(id, raw);
+        if let Meant::Waits(need) = first { return Meant::Waits(need); }
+        let Some((_left, other)) = wished::<l>(&self.asked, raw) else { return first; };
+        match self.inner.read(id, &other) {
+            Meant::Waits(_need) => Meant::Tells(unreadable()),
+            Meant::Tells(wire) => Meant::Tells(wire),
+            Meant::Wants(wanted) => Meant::Wants(wanted),
+        }
+    }
+}
+
+#[total]
+pub fn stops_apart_open<level l, R: Reader<l> + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, inner: R) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reader.meaning result ≡ specs.stops_apart dialect book menu (R-Reader.meaning inner) }
+{
+    Apart { asked: Asked { dialect, book, menu }, inner }
+}
