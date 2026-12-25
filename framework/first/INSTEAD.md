@@ -167,13 +167,22 @@ A line that begins with `Fine.` found nothing. Lines that begin with `Stop.`, or
 
 If it finds nothing, that is a good sign and no more. The game is small.
 
-**Every log at once:** [`guard/all`](guard/all) plays all logs here and in [`selections`](selections), and ends with an error if one of them gets a `Stop.` It also plays the backs in [`guard/flagged`](guard/flagged), each of which has a fault, and ends with an error if a fault isn't seen. Without a card it takes some minutes. `LOGS="LOG ..."` plays only these. Each is played with 200 draws, since a fault may show in only a few of them; `DRAWS=3` is quicker.
+**Every log at once:** [`guard/all`](guard/all) plays all logs here and in [`selections`](selections), and the backs in [`guard/flagged`](guard/flagged), each of which has a fault. Without a card it takes some minutes. `LOGS="LOG ..."` plays only these. Each is played with 200 draws, since a fault may show in only a few of them; `DRAWS=3` is quicker.
 
 ```bash
 framework/first/guard/all
 ```
 
-With two files, the names of the changed files and of the changed packages, it plays only the logs whose engines rest on something that changed. A log that can't be played in this game is an error, unless a file beside it says why: `LOG.unplayable`, as for [`drawing-log`](drawing-log.unplayable).
+| What it finds | What it does |
+| --- | --- |
+| A reply broke off without a failure of its own | ends with an error |
+| A reply stood still for a long time | ends with an error |
+| The fault of a back in `flagged` isn't seen, so the game's silence means nothing | ends with an error |
+| Replies weren't finished within the game | warns |
+| A log can't be played, and no `LOG.unplayable` beside it says why, as for [`drawing-log`](drawing-log.unplayable) | warns |
+| A log with such a file can be played after all | warns |
+
+With two files, the names of the changed files and of the changed packages, it plays only the logs whose engines rest on something that changed. `try` runs it that way.
 
 **What did my change do?** [`guard/beside`](guard/beside) sets two logs side by side. Both engines hear the same letters and the same answers, and at the first call that isn't equal it says what each one sends:
 
