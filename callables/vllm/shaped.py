@@ -95,10 +95,10 @@ def play(ahead, warm, guesses=0):
 def patient():
     masks = Fillings.masks
 
-    def wait(self, rows):
-        made = masks(self, rows)
+    def wait(self, *asked):
+        made = masks(self, *asked)
         while any(got is LATE for got in made):
-            made = masks(self, rows)
+            made = masks(self, *asked)
         return made
 
     Fillings.masks = wait

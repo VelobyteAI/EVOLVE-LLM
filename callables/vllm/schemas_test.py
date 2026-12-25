@@ -84,6 +84,28 @@ long = [1, 2, OPENS, 7, CLOSES, 5]
 for end in range(1, len(long)):
     assert thinking.begin(0, {"response_format": VALUE, "reply_begins": json.dumps({"from": len(long)}).encode()}, long[: end - 1], long[end - 1 : end]) is not schemas.UNUSABLE, "a piece of a prompt makes its schema fail"
 assert thinking.begin(0, {"response_format": VALUE, "reply_begins": json.dumps({"from": len(long)}).encode()}, long[:4], long[4:])[1].thinking is False, "the last piece of a prompt does not decide"
+def asked(sequence, prompt, cut):
+    while (begun := thinking.begin(sequence, {"response_format": VALUE, "reply_begins": json.dumps({"from": len(prompt)}).encode()}, prompt[:cut], prompt[cut:])) is False:
+        time.sleep(0.01)
+    return begun[1].thinking
+
+
+look, looks = thinking.look, []
+thinking.look = lambda prompt: (looks.append(len(prompt)), look(prompt))[1]
+plain = [7] * 40000
+for cut in (0, 1, 39999, 40000):
+    assert asked(20, plain, cut) is None and asked(20, plain + [9, 9], 40002) is None and asked(20, plain, cut) is None
+looks.clear()
+for n in range(50):
+    assert asked(21, plain, 40000) is None
+assert len(looks) == 1, "every pass looks through the whole prompt again"
+for prompt, wanted in ([OPENS, *plain], True), ([CLOSES, *plain], False), ([7, *plain], None), ([*plain[1:], OPENS, 7], True), ([*plain[1:], CLOSES, 7], False), ([*plain[1:], TURN, 7], None), ([OPENS, *plain[1:], 7], True), ([OPENS, *plain[2:], TURN, 7], None):
+    assert asked(21, prompt, 39000) is wanted, "a sequence used again keeps the thoughts of the text before"
+for _ in range(400):
+    prompt = dice.choices((7, OPENS, CLOSES, TURN), (6, 1, 1, 1), k=dice.randrange(1, 9))
+    signs = [token for token in prompt if token != 7][-1:]
+    assert asked(dice.randrange(3), prompt, dice.randrange(len(prompt) + 1)) is {OPENS: True, CLOSES: False}.get(*signs or [0]), prompt
+thinking.look = look
 for prompt in ([1, 2], [1, OPENS, 7, CLOSES, 5, TURN, 3]):
     begun = ready(thinking, VALUE, len(prompt), prompt)
     bits, firsts = masks(thinking, [(8, begun, len(prompt), [], 1)])

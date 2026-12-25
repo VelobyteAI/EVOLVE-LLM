@@ -67,11 +67,11 @@ class Schemas:
             return Request(value, begins, 0, [], None)
         held = self.requests.get(sequence)
         if held is None or not held.goes_on(value, begins, history, tokens):
-            start, thinking = self.thinking(piece(history, tokens, 0, begins))
+            start, thinking = self.look(piece(history, tokens, 0, begins))
             held = self.requests[sequence] = Request(value, begins, start, piece(history, tokens, start, begins), thinking)
         return held
 
-    def thinking(self, prompt):
+    def look(self, prompt):
         if self.after is None:
             return max(0, len(prompt) - TAIL), False
         for place in range(len(prompt) - 1, -1, -1):
