@@ -6,7 +6,9 @@ use component::{Act, Component, Either, Event};
 use contract::Ground;
 use guessed::{Hands, Held, Leg, Question, Track};
 use guessing::{Plan, land_flight, release, sensible};
+use letting_in::Claim;
 use packing::{Limits, pack_four, unpack, unpack_four};
+use scoring::{Rate, Score, one_by_one};
 use shared_memory::Memory;
 
 #[derive(Drop)]
@@ -155,6 +157,50 @@ fn choose(limits: &Limits, room: &Room, slots: &[Vec<u32>], waiting: Vec<Questio
         }
     }
     (plans, flight, used, free)
+}
+
+#[total]
+fn claims(waiting: &[Question]) -> Vec<Claim>
+    ensures { result ≡ specs.claims waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push(Claim { length: rest[0].text.len(), left: rest[0].left });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn let_in(answers: &[u64]) -> usize
+    ensures { result ≡ specs.let_in answers.now }
+{
+    let mut count: usize = 1;
+    if answers.is_empty() { return count; }
+    let mut rest = &answers[1..];
+    while !rest.is_empty() {
+        if rest[0] == 0 { return count; }
+        count += 1;
+        rest = &rest[1..];
+    }
+    count
+}
+
+#[total]
+fn parted(waiting: Vec<Question>, count: usize) -> (Vec<Question>, Vec<Track>)
+    ensures { (result.0 ≡ specs.take count waiting) × (result.1 ≡ specs.kept (specs.drop count waiting)) }
+{
+    let mut front = Vec::new();
+    let mut behind = Vec::new();
+    for q in waiting {
+        if front.len() < count {
+            front.push(q);
+        } else {
+            behind.push(Track::Kept(Held { wanted: true, question: q }));
+        }
+    }
+    (front, behind)
 }
 
 #[total]
@@ -309,27 +355,38 @@ fn message(gone: &[usize], plans: &[Plan]) -> Vec<u8>
 }
 
 #[total]
-fn start(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize>) -> Vec<Act<Port>>
+fn start<level l, P: Score<l, Claim>>(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize>, part: &mut P) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
     requires { specs.Sound_with limits.now h.old held.old × (h.old.flight ≡ []) }
-    ensures { ((held.new, h.new), result) ≡ specs.start_of limits.now room.now held.old h.old }
+    ensures { ((held.new, h.new), result) ≡ specs.start_of limits.now room.now (P-Score.meaning part.old) held.old h.old }
+    ensures thought { P-Score.meaning part.new ≡ specs.remembered (P-Score.meaning part.old) h.old.waiting }
     ensures sound { specs.Sound_with limits.now h.new held.new }
 {
     let mut acts = Vec::new();
     if h.waiting.is_empty() { return acts; }
     let waiting = std::mem::take(&mut h.waiting);
-    let (plans, flight, used, free) = choose(limits, room, &h.slots, waiting);
+    let answers = part.score(&claims(&waiting));
+    let (front, mut behind) = parted(waiting, let_in(&answers));
+    let (plans, mut flight, used, free) = choose(limits, room, &h.slots, front);
     let gone = giving(room.step, &used, held, free);
     give_back(&mut h.slots, held, &gone);
     fill(&mut h.slots, held, &flight);
+    flight.append(&mut behind);
     h.flight = flight;
     acts.push(Act::Say(Either::Left(0), message(&gone, &plans)));
     acts
 }
 
 #[total]
-fn take_letter(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize>, letter: &[u64]) -> Vec<Act<Port>>
+fn take_letter<level l, P: Score<l, Claim>>(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize>, part: &mut P, letter: &[u64]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
     requires { specs.Sound_with limits.now h.old held.old }
-    ensures { ((held.new, h.new), result) ≡ specs.letter_of limits.now room.now letter.now held.old h.old }
+    ensures { ((held.new, h.new), result) ≡ specs.letter_of limits.now room.now (P-Score.meaning part.old) letter.now held.old h.old }
+    ensures thought { P-Score.meaning part.new ≡ specs.remembered (P-Score.meaning part.old) (specs.asked_letter limits.now letter.now h.old) }
     ensures sound { specs.Sound_with limits.now h.new held.new }
 {
     if letter.is_empty() { return Vec::new(); }
@@ -341,13 +398,17 @@ fn take_letter(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize
     if h.gone { return Vec::new(); }
     let Some((text, settings)) = sensible(limits, &letter[2..], letter[1]) else { return Vec::new(); };
     h.waiting.push(Question { owner: id, text, left: letter[1] as usize, settings, tried: 0, right: 0, careful: false });
-    if h.flight.is_empty() { start(limits, room, h, held) } else { Vec::new() }
+    if h.flight.is_empty() { start(limits, room, h, held, part) } else { Vec::new() }
 }
 
 #[total]
-fn land(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize>, message: &[u8]) -> Vec<Act<Port>>
+fn land<level l, P: Score<l, Claim>>(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize>, part: &mut P, message: &[u8]) -> Vec<Act<Port>>
+where
+    l >= 1,
+    logic l
     requires { specs.Sound_with limits.now h.old held.old }
-    ensures { ((held.new, h.new), result) ≡ specs.land_of limits.now room.now message.now held.old h.old }
+    ensures { ((held.new, h.new), result) ≡ specs.land_of limits.now room.now (P-Score.meaning part.old) message.now held.old h.old }
+    ensures thought { P-Score.meaning part.new ≡ specs.remembered (P-Score.meaning part.old) (specs.asked_landing h.old.flight (specs.verdicts limits.now message.now h.old) h.old) }
     ensures sound { specs.Sound_with limits.now h.new held.new }
 {
     if h.flight.is_empty() { return Vec::new(); }
@@ -359,31 +420,32 @@ fn land(limits: &Limits, room: &Room, h: &mut Hands, held: &mut Vec<usize>, mess
     let (mut acts, mut continuing) = land_flight(limits, &mut h.slots, flight, payload, short, bad);
     continuing.append(&mut h.waiting);
     h.waiting = continuing;
-    let mut next = start(limits, room, h, held);
+    let mut next = start(limits, room, h, held, part);
     acts.append(&mut next);
     acts
 }
 
 #[derive(Drop)]
-struct Pooled {
+struct Pooled<P> {
     limits: Limits,
     room: Room,
     hands: Hands,
     held: Vec<usize>,
+    part: P,
     ghost sound: { specs.Sound_with limits hands held },
 }
 
-impl<level l> Component<l, Port> for Pooled
+impl<level l, P: Score<l, Claim>> Component<l, Port> for Pooled<P>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.running it.limits it.room it.held it.hands };
+    ghost meaning = { λ it. specs.running it.limits it.room (P-Score.meaning it.part) it.held it.hands };
 
     #[total]
     fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
         match event {
-            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &self.room, &mut self.hands, &mut self.held, &unpack(&message)),
-            Event::Heard(Either::Left(0), message) => land(&self.limits, &self.room, &mut self.hands, &mut self.held, &message),
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &self.room, &mut self.hands, &mut self.held, &mut self.part, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => land(&self.limits, &self.room, &mut self.hands, &mut self.held, &mut self.part, &message),
             Event::Ended(Either::Left(0)) => {
                 self.hands.flight = Vec::new();
                 self.hands.waiting = Vec::new();
@@ -398,11 +460,11 @@ where
 }
 
 #[total]
-pub fn pooled_open<level l>(ground: Ground, memory: Memory) -> impl Component<l, Port> + Drop<l>
+pub fn pooled_by_open<level l, P: Score<l, Claim> + Drop<l>>(ground: Ground, memory: Memory, part: P) -> impl Component<l, Port> + Drop<l>
 where
     l >= 1,
     logic l
-    ensures { result-Component.meaning result ≡ specs.pooled ground memory }
+    ensures { result-Component.meaning result ≡ specs.pooled_by ground memory (P-Score.meaning part) }
 {
     let Ground { limits, settings: _, clients: _, first, rest: _ } = ground;
     let places = lesser(first.seats, 65536);
@@ -417,5 +479,28 @@ where
         room: Room { whole: memory.whole, step: memory.step },
         hands: Hands { slots, flight: Vec::new(), waiting: Vec::new(), gone: false },
         held,
+        part,
     }
+}
+
+#[derive(Drop)]
+struct Everybody {}
+
+impl Rate<Claim> for Everybody {
+    ghost meaning = { λ _. specs.everybody };
+
+    #[total]
+    fn rate(&self, _: &Claim) -> u64 {
+        1
+    }
+}
+
+#[total]
+pub fn pooled_open<level l>(ground: Ground, memory: Memory) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.pooled ground memory }
+{
+    pooled_by_open(ground, memory, one_by_one(Everybody {}))
 }
