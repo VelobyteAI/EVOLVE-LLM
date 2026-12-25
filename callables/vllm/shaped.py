@@ -107,6 +107,42 @@ def trouble(reply, broken):
         assert raised or got in ([reply[step]], [serve.FAILED]), f"after a failed choice, call {step} answers {got} and not {reply[step]}, without an error"
 
 
+def leftover():
+    module, hold = model.module, model.stores[2][-1]
+    choose, launch, copies = module.choose, module.launch, []
+
+    def fails(*_):
+        raise MemoryError("planted: a choice that was put off fails")
+
+    def watch(worker, output, *rest):
+        copies.append([(copy.src_block_id, copy.dst_block_id) for copy in output.kv_cache_block_copies])
+        return launch(worker, output, *rest)
+
+    prompt = (tokenizer.encode("Invent a person. Say who it is.") * 9)[:40]
+    settings, module.launch = words(prompt, False), watch
+    hold([(0, 0, 0, len(prompt))])
+    while serve.settled(model.forward(0, [], [(0, [], prompt, 1, settings)])) == [False]:
+        pass
+    for planted in (False, True):
+        hold([(0, 0, len(prompt), len(prompt) + 1)])
+        model.forward(0, [], [(0, prompt, [-1], 1, settings)])
+        hold([(1, 0, 24, 40)])
+        module.choose = fails if planted else choose
+        try:
+            serve.settled(model.forward(0, [], [(1, prompt[:24], prompt[24:], 1, [])]))
+            assert not planted, "the planted fault did not happen"
+        except MemoryError:
+            assert planted
+        module.choose = choose
+        if not planted:
+            assert copies[-1], "the texts share no block that has to be copied"
+        hold([(1, 1, 0, 40)])
+        serve.settled(model.forward(0, [], [(1, [], prompt, 1, [])]))
+        assert not copies[-1], f"a failed call leaves its copies {copies[-1]} to the next one"
+    module.launch = launch
+    hold([(n, n, 0, 0) for n in range(2)])
+
+
 for warm in (False, True):
     usual = play(0, warm)
     cold = cold if warm else usual
@@ -116,4 +152,7 @@ for warm in (False, True):
 for broken in range(2, 7):
     trouble(cold[1], broken)
 print("ok   a choice that was put off and fails gives an error and no old answer")
+if config.get("share"):
+    leftover()
+    print("ok   a failed call leaves no copies to the next one")
 print("ok   replies under a schema are the same one at a time, ahead and with guesses")

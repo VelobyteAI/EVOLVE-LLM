@@ -108,9 +108,9 @@ hf download Qwen/Qwen3-1.7B
 ./derive ~/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/* qwen3-1.7b answer
 ```
 
-`derive` reads the model's own files and writes `models/qwen3-1.7b.json`, the name that `model` in the configuration then takes. Where a template offers the choice, say `think` or `answer`: whether the model thinks before it replies. Leave the word out, and it shows you both.
+`derive` reads the model's own files and writes `models/qwen3-1.7b.json`, the name that `model` in the configuration then takes. That is a small file if the model belongs to a [family that is known](README.md#configuration), as this one does. Otherwise `derive` writes the family's file as well. Where a template offers the choice, say `think` or `answer`: whether the model thinks before it replies. Leave the word out, and it shows you both.
 
-It compares the profile with the model's own template and tokenizer on 5,000 random conversations and writes one only if all tokens are the same. **That is no proof.** A rule of the template that none of the conversations touched goes unseen. The last line, and `derived` in the profile, name the orders of messages that the server will refuse. For Qwen3.6 those are the ones with a system message anywhere but at the start.
+It compares the profile with the model's own template and tokenizer on 5,000 random conversations and writes one only if all tokens are the same. **That is no proof.** A rule of the template that none of the conversations touched goes unseen. The last line, and `derived` in the file of a new family, name the orders of messages that the server will refuse. For Qwen3.6 those are the ones with a system message anywhere but at the start.
 
 Qwen3-1.7B and Qwen2.5-0.5B have been served with vLLM this way, from their own files to sensible answers. For Qwen3 and Qwen2.5 in other sizes, Qwen3.6, Ornith 1.0 and Llama 3.1, `derive` writes a profile too, but we haven't run those models.
 

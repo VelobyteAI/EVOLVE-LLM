@@ -83,9 +83,11 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, hel
             if tokens == [-1]:
                 states.prefill_len.np[index] = start
             else:
-                states.all_token_ids.stage_write(index, start, tokens)
+                if shared := getattr(states.all_token_ids, "_uva_buf", None):
+                    shared.np[index, start:end] = tokens
+                else:
+                    states.all_token_ids.stage_write(index, start, tokens)
                 states.prefill_len.np[index] = end
-            states.total_len.stage_write_elem(index, end)
             states.num_computed_tokens.stage_write_elem(index, start)
         if updates and not output.scheduled_new_reqs:
             states.apply_staged_writes()
@@ -234,16 +236,15 @@ def open(config, limits, budget):
             engine.model_executor.collective_rpc(choose, args=masked(delayed.pop()))
 
     def forward(mode, moves, rows):
+        pairs = [pair for source, target, keep in moves for pair in zip(blocks(source, keep), blocks(target, keep))] + renewed
+        renewed.clear()
         decide()
         verdicts, shaped = shapes(rows)
         open_end = any(tokens[-1] == -1 for *_, tokens, _ in shaped)
         copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
-        pairs = [pair for source, target, keep in moves for pair in zip(blocks(source, keep), blocks(target, keep))] + renewed
         held = bool(leaving) and (any(target in leaving for _, target in pairs) or any(
             offset < leaving.get(block, 0) for name, past, new, *_ in rows for block, offset in card.spots(name, len(past), len(past) + len(new))))
-        held and leaving.clear()
         arrived.clear()
-        renewed.clear()
         finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if resident.pop(s, None)}, [], [], [], {}, {}
         for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
@@ -275,6 +276,7 @@ def open(config, limits, budget):
         needs = {**resident, **needs}
         resident.clear()
         engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped)))
+        held and leaving.clear()
         open_end and delayed.append(shaped)
         resident.update(needs)
         names = list(output.num_scheduled_tokens)

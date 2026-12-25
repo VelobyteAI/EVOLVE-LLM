@@ -1,0 +1,161 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::Adviser;
+use coalesced::{Port, lesser};
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use cut_guessing::{land, take_letter};
+use drafting::{Count, Guesser};
+use feeding::Portion;
+use guessed::{Hands, Question, Track};
+use hearing_guesser::{Draft, Hearer};
+use packing::{Limits, unpack, unpack_four};
+use scoring::Score;
+use told_drafts::drafts_in;
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn asking(drafts: Vec<Draft>) -> Vec<Question>
+    ensures { result ≡ specs.asking drafts }
+{
+    let mut out = Vec::new();
+    for draft in drafts {
+        let Draft { owner, from, tokens } = draft;
+        out.push(Question { owner, text: tokens, left: from, settings: Vec::new(), tried: 0, right: 0, careful: false });
+    }
+    out
+}
+
+#[total]
+fn drafts_of(asked: &[Question]) -> Vec<Draft>
+    ensures { result ≡ specs.drafts_of asked.now }
+{
+    let mut out = Vec::new();
+    let mut rest = asked;
+    while !rest.is_empty() {
+        out.push(Draft { owner: rest[0].owner, from: rest[0].left, tokens: copied(&rest[0].text) });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn is_telling(waiting: &[Question], most: &[usize]) -> bool
+    ensures { result ≡ specs.is_telling waiting.now most.now }
+{
+    !waiting.is_empty() && most.is_empty()
+}
+
+#[derive(Drop)]
+struct Within<H> {
+    inner: H,
+}
+
+impl<level l, H: Hearer<l>> Guesser<l> for Within<H>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.within (H-Hearer.meaning it.inner) };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        if is_telling(waiting, most) {
+            self.inner.hear(&drafts_of(waiting));
+            return Vec::new();
+        }
+        self.inner.guess(slots, waiting, most)
+    }
+}
+
+#[total]
+fn tell<level l, G: Guesser<l>>(guesser: &mut G, drafts: Vec<Draft>)
+where
+    l >= 1,
+    logic l
+    ensures { G-Guesser.meaning guesser.new ≡ specs.told (G-Guesser.meaning guesser.old) drafts }
+{
+    if drafts.is_empty() { return; }
+    let _none = guesser.guess(&[], &asking(drafts), &[]);
+}
+
+#[total]
+fn attend<level l, G: Guesser<l>>(guesser: &mut G, flight: &[Track], message: &[u8])
+where
+    l >= 1,
+    logic l
+    ensures { G-Guesser.meaning guesser.new ≡ specs.told (G-Guesser.meaning guesser.old) (specs.drafts_in flight.now (specs.unpack_four message.now)) }
+{
+    tell(guesser, drafts_in(flight, &unpack_four(message)));
+}
+
+#[derive(Drop)]
+struct HearingDrafts<A, F, D, G, C> {
+    limits: Limits,
+    hands: Hands,
+    adviser: A,
+    first: F,
+    feed: D,
+    guesser: G,
+    count: C,
+    ghost sound: { specs.Sound limits hands },
+}
+
+impl<level l, A: Adviser<l>, F: Score<l, Portion>, D: Score<l, Portion>, G: Guesser<l>, C: Count<l>> Component<l, Port> for HearingDrafts<A, F, D, G, C>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.hearing_at it.limits it.hands (specs.crew (A-Adviser.meaning it.adviser) (F-Score.meaning it.first) (D-Score.meaning it.feed) (G-Guesser.meaning it.guesser) (C-Count.meaning it.count)) };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        match event {
+            Event::Heard(Either::Right(_), message) => take_letter(&self.limits, &mut self.hands, &mut self.adviser, &mut self.first, &mut self.feed, &mut self.guesser, &mut self.count, &unpack(&message)),
+            Event::Heard(Either::Left(0), message) => {
+                attend(&mut self.guesser, &self.hands.flight, &message);
+                land(&self.limits, &mut self.hands, &mut self.adviser, &mut self.first, &mut self.feed, &mut self.guesser, &mut self.count, &message)
+            }
+            Event::Ended(Either::Left(0)) => {
+                self.hands.flight = Vec::new();
+                self.hands.waiting = Vec::new();
+                self.hands.gone = true;
+                let mut acts = Vec::new();
+                acts.push(Act::Finish(Either::Right(())));
+                acts
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[total]
+pub fn hearing_drafts_open<level l, A: Adviser<l> + Drop<l>, F: Score<l, Portion> + Drop<l>, D: Score<l, Portion> + Drop<l>, H: Hearer<l> + Drop<l>, C: Count<l> + Drop<l>>(ground: Ground, adviser: A, first: F, feed: D, guesser: H, count: C) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.hearing_drafts ground (A-Adviser.meaning adviser) (F-Score.meaning first) (D-Score.meaning feed) (H-Hearer.meaning guesser) (C-Count.meaning count) }
+{
+    let Ground { limits, settings: _, clients: _, first: port, rest: _ } = ground;
+    let places = lesser(port.seats, 65536);
+    let mut slots = Vec::new();
+    while slots.len() < places {
+        slots.push(Vec::new());
+    }
+    HearingDrafts {
+        limits,
+        hands: Hands { slots, flight: Vec::new(), waiting: Vec::new(), gone: false },
+        adviser,
+        first,
+        feed,
+        guesser: Within { inner: guesser },
+        count,
+    }
+}
