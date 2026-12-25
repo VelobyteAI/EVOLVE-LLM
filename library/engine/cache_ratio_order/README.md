@@ -4,4 +4,4 @@
 
 The lowest number goes first. [`specs`](specs/Lib.antt) proves on [examples](../goes_first) that this order puts first one that has waited before one that just came, and one with stored text before one without.
 
-A new question whose text is stored, or one that has waited long, can still go before a reply that is being written. In an engine that doesn't [keep a sequence for its question](../running_ahead#who-keeps-a-sequence), put [`begun_first`](../begun_first) around it.
+A new question whose text is stored, or one that has waited long, can still go before a reply that is being written. So in an engine that doesn't [keep a sequence for its question](../running_ahead#who-keeps-a-sequence), such as [`cut_guessing`](../cut_guessing), put [`begun_first`](../begun_first) around it. On a made-up model replies there stood still for a long time without it, and none did with it. Long prompts were read again and again either way.
