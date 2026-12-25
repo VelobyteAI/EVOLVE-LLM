@@ -92,7 +92,9 @@ class Text:
         return [] if self.lost else self.tokens
 
     def choice(self, name):
-        return self.chosen[name - LATER] if name - LATER < len(self.chosen) else FAILED
+        if name - LATER < len(self.chosen):
+            return self.chosen[name - LATER]
+        return FAILED if self.waited is None else AGAIN
 
 
 EMPTY = Text([], [FAILED])

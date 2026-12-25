@@ -126,7 +126,7 @@ A callable that can hold a reply to a schema has these two settings in its menu,
 * An entry that names an answer which was not ready is not ready either.
 * Start preparing when you first see a schema, also in an entry with `want` zero.
 * No schema may stay unready for ever. After a time of your choice, answer `CALLABLE_FAILED`. Do the same for a schema that you cannot use.
-* A schema binds only the choice, not what is computed. So an entry whose last token is still to come can be computed at once, and its choice made when that token is known.
+* A schema binds only the choice, not what is computed. So an entry whose last token is still to come can be computed at once, and its choice made when that token is known. If a mask is made on the host, an entry that names an answer still to come gets its choice only after that answer has been read.
 * With several answers in an entry, each is chosen under the schema after the tokens before it. After a token that breaks the schema any answer will do.
 * Entries are repeated, cut and moved. So take the state of the schema from the tokens of the reply.
 * When the reply is complete, only an end token may follow.
