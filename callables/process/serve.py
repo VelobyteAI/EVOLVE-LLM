@@ -21,7 +21,7 @@ LATER = 0x80000000
 OPEN = -1
 PAUSE = 0.00002
 TIMER_SLACK = 29
-NOTES = {1: 5, 2: 4, 3: 4, 4: 1}
+REPORT, NOTES = 4094, {1: 5, 2: 4, 3: 4, 4: 1}
 OURS = {"command", "budget", "draw", "menu", "pass_seconds"}
 
 
@@ -86,8 +86,8 @@ class Line:
 
 
 class Text:
-    def __init__(self, tokens, chosen):
-        self.tokens, self.chosen, self.unread, self.lost, self.waited = tokens, chosen, 0, False, None
+    def __init__(self, tokens, chosen, waited=None):
+        self.tokens, self.chosen, self.unread, self.lost, self.waited = tokens, chosen, 0, False, waited
 
     def known(self):
         return [] if self.lost else self.tokens
@@ -106,7 +106,7 @@ class Entry:
         self.sequence, self.source, self.base, self.keep = sequence, source, base, keep
         self.tokens, self.draw, self.want = tokens, draw, want
         self.skip, self.answer, self.finds, self.text = len(tokens) + draw - want, [], [], None
-        self.early, self.left = False, EMPTY
+        self.early, self.left, self.guess = False, EMPTY, None
 
     def ready(self):
         last = self.source == self.sequence and self.keep == len(self.base.tokens)
@@ -115,11 +115,11 @@ class Entry:
 
     def start(self, count, length, vocabulary):
         base = self.base = EMPTY if self.base.lost else self.base
-        self.tokens = [base.choice(token) if token >= LATER else token for token in self.tokens]
+        self.tokens = [base.choice(token) if LATER <= token < AGAIN else token for token in self.tokens]
         fed = len(self.tokens) + self.draw
         self.early = AGAIN in self.tokens
-        if self.early and self.source == self.sequence:
-            self.left = base
+        if self.early:
+            self.left = base if self.source == self.sequence and base.waited is not None else Text([], [AGAIN], self.settings)
         legal = self.tokens and self.sequence < count and self.keep <= len(base.tokens) and self.keep + fed <= length
         if legal and (self.draw < self.want <= fed or self.want == self.draw == 0) and max(self.tokens) < vocabulary:
             own = self.keep and self.source == self.sequence
@@ -181,6 +181,15 @@ class Entry:
 
     def words(self):
         return self.answer if len(self.answer) == self.want else [AGAIN if self.early else FAILED] * self.want
+
+
+def guessed(entries, given):
+    report = []
+    for query, entry in enumerate(entries, given):
+        start, tokens = entry.guess or (0, [])
+        if tokens and entry.answer and len(entry.answer) == entry.want and len(report) + 4 + len(tokens) <= REPORT:
+            report += [5, query, start, len(tokens), *tokens]
+    return report
 
 
 def asked(words):
@@ -262,7 +271,7 @@ class Sequences:
                 entry.text.chosen[: len(chosen)] = chosen
         launched = self.launch(mode, [] if self.hold else moves, pending, fits)
         self.finish()
-        self.unread = mode, entries, keeps, *launched
+        self.unread = mode, entries, len(given), keeps, *launched
         results = launched[-1]
         self.finish(last=bool(notes) or not callable(results))
 
@@ -323,7 +332,8 @@ class Sequences:
         return now, rest, results
 
     def look(self):
-        mode, entries, keeps, now, rest, results = self.unread
+        mode, entries, given, keeps, now, rest, results = self.unread
+        call = results
         try:
             results = results() if callable(results) else results
         except Exception as error:
@@ -333,20 +343,22 @@ class Sequences:
             return False
         self.pulse()
         raised = results is False
-        for entry, chosen in zip(now, results or [None] * len(now), strict=True):
+        guesses = getattr(call, "guesses", {})
+        for row, (entry, chosen) in enumerate(zip(now, results or [None] * len(now), strict=True)):
             entry.take(chosen)
+            entry.guess = guesses.get(row)
         for entry in rest if raised else []:
             entry.lose()
         pending = [entry for entry in rest + now if entry.tokens]
-        self.unread = (mode, entries, keeps, *self.launch(mode, [], pending)) if pending else None
+        self.unread = (mode, entries, given, keeps, *self.launch(mode, [], pending)) if pending else None
         if not pending:
             for sequence, spot in keeps:
                 self.store((0, sequence), self.texts[sequence].known(), spot)
-            self.tell(raised, [] if raised else [word for entry in entries for word in entry.words()])
+            self.tell(raised, [] if raised else [word for entry in entries for word in entry.words()] + guessed(entries, given))
         return True
 
     def finish(self, last=True):
-        while self.unread and (last or self.unread[4] or any(entry.tokens or entry.draw for entry in self.unread[3])):
+        while self.unread and (last or self.unread[5] or any(entry.tokens or entry.draw for entry in self.unread[4])):
             self.look() or time.sleep(PAUSE)
 
     def leave(self):
@@ -499,5 +511,22 @@ def main(path, place=None, follows=None):
         child(Model(path, os.getppid()))
 
 
+def end(code):
+    atexit._run_exitfuncs()
+    for stream in (sys.stdout, sys.stderr):
+        with suppress(Exception):
+            stream.flush()
+    ctypes.CDLL(None).fflush(None)
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    try:
+        main(*sys.argv[1:])
+    except SystemExit as left:
+        isinstance(left.code, str) and print(left.code, file=sys.stderr)
+        end(left.code if isinstance(left.code, int) else int(left.code is not None))
+    except BaseException as error:
+        tell(error, plain=True)
+        end(1)
+    end(0)

@@ -53,4 +53,19 @@ for place in ("launch", "look", "hold"):
         assert ("KeyError" in quiet) == (way != "none"), quiet
         assert "ValueError: the text is MINE" in open_, open_
     assert "OutOfMemoryError: CUDA out of memory: 12 MiB" in says("memory", place)
+DRAFTER = f"""
+import sys
+from types import SimpleNamespace as Made
+sys.path[:0] = [{here!r}, {here + '/../process'!r}]
+import engine
+rest = engine.open({{"file": {here + '/../vllm/model.py'!r}, "blocks": 200}}, [4, 64, 1000], 64)[0].__globals__
+def draft(*_):
+    raise ValueError("the text is MINE")
+rest["draft"] = draft
+worker = Made(model_runner=None)
+assert rest["drafted"](worker, Made(input_batch=Made(req_ids=["1"])), Made(scheduled_new_reqs=[]), *[None] * 6) is None and worker.missing == {{"1"}}
+"""
+for shown in ("0", "1"):
+    done = subprocess.run([sys.executable, "-c", DRAFTER], capture_output=True, text=True, env={**os.environ, "CALLABLE_MESSAGES": shown})
+    assert done.returncode == 0 and "the drafter fails" in done.stderr and "in draft" in done.stderr and ("MINE" in done.stderr) == (shown == "1"), done.stderr
 print("ok   an error in a call says its kind and its place, but no word of a client")
