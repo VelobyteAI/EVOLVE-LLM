@@ -84,6 +84,14 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. Thr
 * **The bound:** 20 calls in a row, as in the first load.
 * **What the second load is for:** if the first one is flagged and it isn't, the fault lies in the prompts being the same.
 
+### A long question that waits for memory
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. Three long replies fill the memory but for a small rest. A fourth long question waits. After it, short ones keep coming, one every two rounds.
+
+* **The number:** how many younger questions came in before the fourth, counted from the moment one of the long replies was done. A question has come in when its prompt is first read. It also tells after how many rounds the fourth came in.
+* **It stops nothing.** An order that prefers short prompts lets many of them pass, and that can be what you want.
+* **How to read it:** with [`whole_replies`](../whole_replies) and [`room_kept`](../room_kept) nobody passes, since they take the questions in turn. If many pass with your back, play it once more with [`first_come`](../first_come) as its order. If nobody passes then, it's the order and not the memory.
+
 ### A long wait for the first token
 
 This is looked at in every load but the one with a single client. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
