@@ -185,7 +185,7 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 * **Served:** `tools`, `tool_choice` with `auto` or `none`, tool messages, assistant messages with tool calls, several stop texts, streaming.
 * **Refused with the reason:** `tool_choice` with `required` or a named function where no tools are offered, and tools together with a schema or `json_object`.
 * **`finish_reason`** is `length` for a reply that breaks off inside a call, also if no tokens ran out.
-* **Text parts** of one message are joined with a line break in a request with tools, as in vLLM. In other requests they are joined with nothing between.
+* **Text parts** of one message are joined with a line break, as in vLLM, with or without tools in the request. This entry takes every message with two or more of them, so a model without tool markers, such as the DeepSeek distill, refuses such a message with an error 400 on `messages`. `conversing` serves it and joins the parts with nothing between.
 
 **The fourth entry is `/v1/completions`:** a prompt that goes to the model as it stands, without the chat template. [`completions_kind`](../../library/engine/completions_kind) says what is promised. This entry can't be left out.
 
