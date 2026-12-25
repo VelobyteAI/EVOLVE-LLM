@@ -62,35 +62,40 @@ Requests are otherwise read as above, except for the settings in [the callable's
 
 ## Numbers handed over at the start
 
-The numbers of an engine are built in, so another value needs another build and another proof. [`handed`](handed) asks for the engine of `conversing-log` with all eighteen of its numbers as inputs. Its worker is proved once, for every value in the ranges below, and is told at each start which ones to use. The promise is `Always_converses`, word for word, and one more: the engine that explains the worker's log runs with the numbers that the worker read, each in its place ([`Uses`](admits/handed/specs/Lib.antt)).
+The numbers of an engine are built in, so another value needs another build and another proof. A worker with **open** numbers is proved once for every value in range, and is told at each start which ones to use. It can be made from any log for `conversing` that binds one engine in a single step, and nobody writes a proof for it:
 
-Build it with `PROBLEM=handed SELECTION=framework/first/handed-log`. The run configuration gives every number by its full name:
-
-```json
-"numbers": {"ranking.budget": 4294967295, "ranking.share": 64, "fixed_chunk.tokens": 256, "shared_budget.tokens": 512,
-    "enough_ahead.share": 90, "evenly_cut.total": 112, "evenly_cut.least": 3, "second_chance.gain": 100,
-    "second_chance.trial": 16, "second_chance.often": 64, "second_chance.tries": 2, "self_suffix.min_order": 4,
-    "self_suffix.max_order": 8, "self_suffix.stretch": 2, "self_suffix.window": 4096, "fixed_count.guesses": 16,
-    "fixed_count.fresh": 1, "running_ahead.reach": 4294967295}
+```bash
+PROBLEM=opened SELECTION=framework/first/conversing-log framework/first/build
 ```
 
-These are the values of `conversing-log`. There is none to fall back on. A number that is missing, unknown, of a part that isn't in this engine, or no whole number is refused before the worker starts, and so are `numbers` for a worker that takes none. The worker refuses what is out of range:
+The run configuration gives every number by its full name:
 
-| Number | From | To |
-| --- | --- | --- |
-| `enough_ahead.share` | 0 | 100 |
-| `evenly_cut.total` and `least`, `second_chance.gain`, `trial`, `often` and `tries` | 0 | 65535 |
-| `self_suffix.min_order` | 2 | 16 |
-| `self_suffix.max_order` | 4 | 64 |
-| `self_suffix.stretch` | 1 | 16 |
-| `self_suffix.window` | 64 | 65536 |
-| All others | 0 | 4294967295 |
+```json
+"numbers": {"ranking.budget": 4294967295, "ranking.share": 64, "fixed_chunk.tokens": 256, …}
+```
+
+`numbers.json` beside the worker has the names and what each may be, and `opened/today.json` a whole such block with the log's own numbers. There is no value to fall back on. A number that is missing, unknown, of a part that isn't in this engine, or no whole number is refused before the worker starts, and so are `numbers` for a worker that takes none. The worker refuses what is out of range.
+
+| Path | Holds |
+| --- | --- |
+| [`opened/watched`](opened/watched) | Logs whose workers `try` builds with open numbers, as it does for `conversing-log`, when something they rest on has changed. A log put there is all it takes. |
+| [`opened/asked`](opened/asked) | Logs that are built when somebody asks: push a branch called `build/asked/NAME` |
+| [`opened/admits`](opened/admits), [`opened/worker`](opened/worker) | What is written by hand, once for all of them: the promise, the check of the callables, the worker and its proofs |
+| [`opened/refusals`](opened/refusals) | Shows each refusal of a built worker |
+
+**What is promised:** `Always_converses`, word for word, and one more: the engine that explains the worker's log is the one of the selection, with the numbers that the worker read in the places of its own ([`Promised`](opened/admits/specs/Lib.antt)).
+
+**What is made from the selection,** by [`opened.py`](../varying/opened.py), lies in `opened` beside the worker, with a copy of the selection as `made_from`: the problem with the numbers as inputs, their ranges with the check and its words, and the reading of the start frame. Nothing is believed because it is made. The promise stands in the part written by hand. The ranges come from the library's statements, such as `any_gain`, and EVOLVE proves the engine for them, so one that is too wide fails. And a crate of its own, `same`, has to be proved before a worker is linked. It says that the opened engine with the selection's numbers is the selected engine, and that with 1, 2, 3 and so on it is the selected one with its numbers replaced by these one after the other. So no two numbers can change places, not even two with the same value.
+
+A number whose part names a condition without a range in the library is refused by name: one statement there mends it.
 
 **In range means proved, not useful.** The promise says that every reply is right and comes to its end, as long as the callable answers its calls and doesn't fail the same text for ever. It doesn't say when. **Don't serve with `shared_budget.tokens` at 0 or 1**: whoever is first in line takes it all, and a new prompt gets nothing until its turn comes. In the guard's play replies then stood still, and some weren't finished when it was over; played on, they all came to their end. With a budget of a few tokens nothing stood still, but the same requests took several times as many calls. With `self_suffix.min_order` above `max_order` the engine never guesses, so the replies are the same and take far more calls. `fixed_chunk.tokens` at 0 leaves long prompts uncut. So play a choice of numbers in [`guard`](guard) before you serve with it: it flags a budget of 0 or 1 and orders the wrong way round.
 
 When it serves, `serve` prints the numbers in use before the line `ready`, as `numbers {...}`.
 
-The build takes the names from the problem: an input that is a number is called after the part it is handed to and that part's name for it. It writes them in the order of the inputs into `numbers.json` beside the worker, with the worker's SHA-256. `serve` refuses a `numbers.json` that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does. [`handing`](handing) shows each refusal with a built worker, and `framework/tools/domains --handed LOG` prints the names.
+`numbers.json` has the names in the order of the start frame, and the worker's SHA-256. `serve` refuses one that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does.
+
+[`handed`](handed) is the first engine with open numbers, that of `conversing-log`, with everything written by hand. The one made from the log is proved to be as strong. The guard and `candidate` take workers of both kinds.
 
 ## Requests that are refused for their form
 

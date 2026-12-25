@@ -4,14 +4,13 @@ from .choices import Choices, Number
 from .evolve import warn
 from .forms import short_name
 from .judge import NOT_KNOWN, Judge
-from .selection import Selection
 from .session import by_step
 
 
 class Domains:
     def __init__(self, session, library, evolve):
         self.session, self.library, self.evolve = session, library, evolve
-        self.selection = Selection(session.steps, library)
+        self.selection = session.selection()
         self.choices, self.numbers = {}, {}
         for hole, answer in session.answers_for(self.selection):
             self.read_answer(hole, answer)

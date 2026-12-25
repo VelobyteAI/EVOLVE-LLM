@@ -8,7 +8,7 @@ from .evolve import ROOT, warn
 from .handed import OpenEngine
 
 ABOUT = "guard.json"
-CHECKED = {"worker": "offline.verdict", "guard": "guard.run", "log": "log"}
+CHECKED = {"worker": "offline.verdict", "guard": "guard.run", "problem": "problem", "log": "log"}
 
 
 def git(*words):
@@ -39,7 +39,12 @@ class Standing:
         return "it rests on what this commit has otherwise: " + ", ".join(changed) if changed else None
 
     def numbers_for(self, candidate):
-        return candidate.numbers_for(OpenEngine(ROOT / self.about["problem"], self.folder / "log"))
+        numbers = candidate.numbers_for(OpenEngine(self.folder / "problem", self.folder / "log"))
+        return numbers if numbers and all(self.takes(name, value) for name, value in numbers.items()) else None
+
+    def takes(self, name, value):
+        least, most = self.about["ranges"].get(name, (0, value))
+        return least <= value <= most
 
 
 class Shelf:
@@ -71,7 +76,7 @@ class Shelf:
         return found[0] if found else None
 
 
-def describe(folder, problem, paths):
+def describe(folder, paths):
     made = as_committed(paths)
     missing = sorted(set(paths) - set(made))
     if missing:
@@ -79,7 +84,7 @@ def describe(folder, problem, paths):
     if git("status", "--porcelain", "--untracked-files=all", "--", *paths):
         raise SystemExit("what a standing worker rests on has to be committed first")
     numbers = json.loads((folder / "numbers.json").read_text())
-    about = {"problem": problem, "numbers": numbers["numbers"], "rests_on": made}
+    about = {"numbers": numbers["numbers"], "ranges": numbers.get("ranges", {}), "rests_on": made}
     about |= {what: checksum(folder / name) for what, name in CHECKED.items()}
     if numbers["worker"] != about["worker"]:
         raise SystemExit("numbers.json belongs to another worker")
@@ -87,4 +92,4 @@ def describe(folder, problem, paths):
 
 
 if __name__ == "__main__":
-    describe(Path(sys.argv[1]), sys.argv[2], sorted(set(sys.argv[3:])))
+    describe(Path(sys.argv[1]), sorted(set(sys.argv[2:])))

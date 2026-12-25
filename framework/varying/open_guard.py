@@ -53,7 +53,7 @@ class OpenBack:
     def __init__(self, problem, log):
         engine = OpenEngine(problem, log)
         self.numbers = engine.inputs
-        self.others = {name for name, _ in engine.asked["inputs"] + engine.asked["params"]} - set(self.numbers)
+        self.others = {name for name, _ in engine.asked["inputs"] + engine.asked.get("params", ())} - set(self.numbers)
         self.assumed = [fact for fact in engine.asked["assume"] if self.is_about_numbers(fact)]
         if engine.term[0] != JOINED:
             raise SystemExit(f"the engine is not a front and a back put together by {JOINED}")
