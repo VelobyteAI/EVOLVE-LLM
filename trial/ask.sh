@@ -14,17 +14,13 @@ told() {
 }
 mkdir -p /tmp/l
 echo "#### start"
-cp -a "$EVOLVE_HOME" /tmp/home2 2>/dev/null || mkdir -p /tmp/home2
 framework/first/build admit countable_memory 2>&1 | tail -c 1500
 evolve/evolve admit guard_play guard_pool 2>&1 | grep verified
-told "every 6 rounds" $new "$(seq 101 110)"
-told "every 12 rounds" $new "$(seq 201 210)"
-export EVOLVE_HOME=/tmp/home2
-cp -r trial/red/* library/engine/gives_way/
-framework/first/build admit countable_memory 2>&1 | tail -c 1500
-evolve/evolve admit guard_play guard_pool 2>&1 | grep verified
-told "the same, where who is turned away counts for nobody" $new "$(seq 1 6)"
-told "that, every 6 rounds" $new "$(seq 101 110)"
-told "that, every 12 rounds" $new "$(seq 201 210)"
+for order in first_come response_ratio; do
+  sed "s/shortest_prefill.shortest_prefill/$order.$order/" $new > /tmp/l/$order
+  grep -c "$order.$order" /tmp/l/$order
+  told "$order" /tmp/l/$order "$(seq 1 10)"
+  told "$order, every 12 rounds" /tmp/l/$order "$(seq 201 210)"
+done
 echo "#### stop"
 exit 0
