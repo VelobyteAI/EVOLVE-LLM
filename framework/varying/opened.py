@@ -1,13 +1,12 @@
 import json
 import os
 import re
-import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .built_for import FIRST, problem_for
+from .built_for import FIRST, engine_of
 from .evolve import ROOT, Evolve
 from .forms import is_number, part_of, put_at, read_forms, subterms, write
 from .handed import LARGEST_NUMBER
@@ -371,16 +370,17 @@ def main():
         raise SystemExit("opened LOG DIRECTORY     FOR=PROBLEM CLOCK=300")
     log, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
     os.environ.update(EVOLVE_SDK_DIR=os.path.realpath(os.environ["RATTLE_SDK"]), EVOLVE_HOST=str(ROOT), LC_ALL="C.UTF-8")
-    asked, steps = Asked(problem_for(log, os.environ.get("FOR"))), read_forms(log.read_text())[0][1:]
+    engine = engine_of(log, os.environ.get("FOR"))
+    asked, steps = Asked(engine.problem), read_forms(engine.text)[0][1:]
     with tempfile.TemporaryDirectory() as work:
         evolve = Evolve(Path(work), int(os.environ.get("CLOCK", 300)))
         if not evolve.standing(asked.path, [("log", *steps)]):
-            raise CannotOpen(f"EVOLVE does not accept {log.name} for {asked.name}: is it made for another problem?")
+            raise CannotOpen(f"EVOLVE does not accept {engine} for {asked.name}: is it made for another problem?")
         written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
         opened = Opened(written, Library())
         made = Written(asked, opened, next(step[2] for step in steps if step[0] == "bind"))
         made.write_to(out, opened.steps(evolve, evolve.keep("problem", write(made.problem()))))
-    shutil.copyfile(log, out / "made_from")
+    (out / "made_from").write_text(engine.text)
 
 
 if __name__ == "__main__":

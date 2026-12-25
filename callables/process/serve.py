@@ -10,9 +10,10 @@ import stat
 import sys
 import threading
 import time
-import traceback
 from array import array
 from contextlib import contextmanager, suppress
+
+from errors import tell
 
 FAILED = 0xFFFFFFFF
 AGAIN = 0xFFFFFFFE
@@ -85,8 +86,8 @@ class Line:
 
 
 class Text:
-    def __init__(self, tokens, chosen):
-        self.tokens, self.chosen, self.unread, self.lost, self.waited = tokens, chosen, 0, False, None
+    def __init__(self, tokens, chosen, waited=None):
+        self.tokens, self.chosen, self.unread, self.lost, self.waited = tokens, chosen, 0, False, waited
 
     def known(self):
         return [] if self.lost else self.tokens
@@ -114,11 +115,11 @@ class Entry:
 
     def start(self, count, length, vocabulary):
         base = self.base = EMPTY if self.base.lost else self.base
-        self.tokens = [base.choice(token) if token >= LATER else token for token in self.tokens]
+        self.tokens = [base.choice(token) if LATER <= token < AGAIN else token for token in self.tokens]
         fed = len(self.tokens) + self.draw
         self.early = AGAIN in self.tokens
-        if self.early and self.source == self.sequence:
-            self.left = base
+        if self.early:
+            self.left = base if self.source == self.sequence and base.waited is not None else Text([], [AGAIN], self.settings)
         legal = self.tokens and self.sequence < count and self.keep <= len(base.tokens) and self.keep + fed <= length
         if legal and (self.draw < self.want <= fed or self.want == self.draw == 0) and max(self.tokens) < vocabulary:
             own = self.keep and self.source == self.sequence
@@ -281,8 +282,8 @@ class Sequences:
         try:
             self.hold(texts)
             return True
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
             return False
 
     def read(self, notes, entries):
@@ -306,8 +307,8 @@ class Sequences:
             if self.carry(source, target, length) is not False:
                 return True
             self.full += 1
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
         self.shelf.pop(target, None)
         return False
 
@@ -323,8 +324,8 @@ class Sequences:
         rows = [(e.sequence, e.text.tokens, e.tokens[:n], max(0, n - e.skip), e.settings) for e, n in zip(now, sizes)]
         try:
             results = fits and (self.forward(mode, moves, rows) if rows else [])
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
             results = False
         for entry, (_, _, tokens, wanted, _) in zip(now, rows):
             entry.feed(tokens, wanted)
@@ -335,8 +336,8 @@ class Sequences:
         call = results
         try:
             results = results() if callable(results) else results
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            tell(error)
             results = False
         if results is None:
             return False
@@ -446,8 +447,8 @@ def child(model):
         session(line, model)
     except Gone:
         pass
-    except Exception:
-        traceback.print_exc()
+    except Exception as error:
+        tell(error, plain=not model.asked)
         line.reply(1)
 
 
@@ -493,8 +494,9 @@ def host(model, path, follows):
                     except Gone:
                         pass
                     except Exception as error:
-                        traceback.print_exc()
-                        relay.sendall(str(error).encode())
+                        plain = isinstance(error, (Broken, Refused))
+                        tell(error, plain)
+                        relay.sendall((str(error) if plain else type(error).__name__).encode())
                         if isinstance(error, Broken):
                             sys.exit(1)
 
@@ -509,5 +511,22 @@ def main(path, place=None, follows=None):
         child(Model(path, os.getppid()))
 
 
+def end(code):
+    atexit._run_exitfuncs()
+    for stream in (sys.stdout, sys.stderr):
+        with suppress(Exception):
+            stream.flush()
+    ctypes.CDLL(None).fflush(None)
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    try:
+        main(*sys.argv[1:])
+    except SystemExit as left:
+        isinstance(left.code, str) and print(left.code, file=sys.stderr)
+        end(left.code if isinstance(left.code, int) else int(left.code is not None))
+    except BaseException as error:
+        tell(error, plain=True)
+        end(1)
+    end(0)

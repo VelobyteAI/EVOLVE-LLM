@@ -95,7 +95,7 @@ The run configuration gives every number by its full name:
 | Path | Holds |
 | --- | --- |
 | [`opened/watched`](opened/watched) | Logs whose workers `try` builds with open numbers, in a folder named after their problem. A log put there is all it takes. `try` builds one from each `NAME-log` as well. All of them only when something they rest on has changed. |
-| [`opened/asked`](opened/asked) | Logs that are built when somebody asks, in folders of the same kind: push a branch called `build/asked/PROBLEM/NAME` |
+| [`opened/asked`](opened/asked) | Logs that are built when somebody asks, in folders of the same kind: push a branch called `build/asked/PROBLEM/NAME`. `NAME` may also be a [selection](selections) for that problem. |
 | [`opened/worker`](opened/worker) | What is written by hand, once for all of them: what the worker promises beside its problem, its own half of the worker and its proofs |
 | [`opened/refusals`](opened/refusals) | Shows each refusal of a built worker |
 
@@ -110,6 +110,8 @@ The run configuration gives every number by its full name:
 A number whose part names a condition without a range in the library is refused by name: one statement there mends it.
 
 **In range means proved, not useful.** The promise says that every reply is right and comes to its end, as long as the callable answers its calls and doesn't fail the same text for ever. It doesn't say when. **Don't serve with `shared_budget.tokens` at 0 or 1**: whoever is first in line takes it all, and a new prompt gets nothing until its turn comes. In the guard's play replies then stood still, and some weren't finished when it was over; played on, they all came to their end. With a budget of a few tokens nothing stood still, but the same requests took several times as many calls. With `self_suffix.min_order` above `max_order` the engine never guesses, so the replies are the same and take far more calls. `fixed_chunk.tokens` at 0 leaves long prompts uncut. So play a choice of numbers in [`guard`](guard) before you serve with it: it flags a budget of 0 or 1 and orders the wrong way round.
+
+**If many long prompts with short answers come at once, a larger `shared_budget.tokens` is worth a try.** It says how many prompt tokens a call may read, 512 in the default. With 2,048 such a load ran a little faster with a small model, and other loads hardly changed. The price is that a running reply waits for the whole call, so it pauses longer while long prompts are read. With a large model we expect that to show, but haven't measured those pauses. So the default stays as it is.
 
 When it serves, `serve` prints the numbers in use before the line `ready`, as `numbers {...}`.
 

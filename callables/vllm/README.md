@@ -98,13 +98,33 @@ Sequences with a common beginning share its full blocks, and a last block that i
 
 | In the configuration | Meaning |
 | --- | --- |
-| `schemas` | `true` if replies can be held to a `response_format` |
-| `thinking_ends` | The token that ends the model's thinking. The schema starts behind it. Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
-| `schema_seconds` | How long a schema may take to compile before its requests fail, 60 by default |
+| `schemas` | `true` if replies can be held to a `response_format`. Only for clients you trust |
+| `thinking_ends` | The token that ends the model's thinking, such as `</think>`. [The schema starts behind it](#thoughts-and-schemas). Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
+| `schema_seconds` | How long a schema may take to compile before its requests fail, and how long one request may wait for its masks in all, 60 by default |
 
-vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. But xgrammar accepts some keywords that it does not apply, such as `not` or a misspelt one, and nothing is logged then: the reply may break that part of the schema. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. So think twice before you offer this to strangers. An entry has room for 32,000 words of settings, and a schema takes one word a byte.
+vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the log has the kind of error. The reason itself can quote the schema, so it is only written with [`CALLABLE_MESSAGES=1`](../process/README.md#failure). **xgrammar writes some warnings to stderr itself, and a few quote the whole `pattern`:** one with a lookahead, or with `^` or `$` in the middle. It has no switch for that. If a client's patterns must not get into your log, leave those lines out where you collect it. With more than one card, vLLM's worker processes also write whole error messages through vLLM's own log.
 
-The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
+xgrammar accepts some keywords that it does not apply, such as `not` or a misspelt one, and nothing is logged then: the reply may break that part of the schema. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. **So set `schemas` only for clients you trust.** An entry has room for 32,000 words of settings, and a schema takes one word a byte.
+
+The mask is applied before the choice. Four threads fill the masks. A call waits a few milliseconds for them, and only for schemas whose last filling was quick. If nothing in a call could go on without them, it waits a little longer, and for any schema. An entry whose mask isn't there yet is not ready and asks again, and all others go on. [filling.py](filling.py) keeps the order: quick schemas go first, and new or slow ones share one thread. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
+
+**A text with `minLength` or `maxLength` can hold no quote, no backslash and no line break,** not even escaped, because xgrammar's grammar for a length has no escapes. If a text needs them, leave the length out and check it in the client.
+
+**A reply under a schema can be read as JSON.** xgrammar would let raw tabs and other control characters into a text that has a `minLength` or `maxLength`, and no strict reader takes those. The callable leaves out every token that holds one, except line breaks. Between the calls of a `structural_tag` tabs are still allowed. If no token is left, as under a `pattern` that asks for a tab, the request fails and the log says so.
+
+**Still open:** under the formats `json-pointer` and `relative-json-pointer`, and under a `pattern` that asks for a line break, a raw line break can get into a text.
+
+### Thoughts and schemas
+
+With `thinking_ends`, each request decides by its own prompt whether the reply still thinks. The last sign in the prompt's last turn counts:
+
+| The prompt | The schema |
+| --- | --- |
+| closes the thinking | binds from the reply's first token |
+| opens it | starts behind the token that ends the thinking |
+| does neither | binds at once, but the first token may also open a thought. Then it starts behind that thought. |
+
+An end token before the reply ends the turn, so the thoughts of earlier turns don't count. The token that opens the thinking is found by its name, `<think>` for `</think>`. The callable refuses to open if there is none.
 
 ## A trained guesser
 
@@ -117,10 +137,12 @@ A draft head is a small network trained to guess the next tokens of one model. N
 vLLM's own code runs it after each pass, from the last right token on. The guesses go out [in the report](../../framework/vendor/CALLABLE.md#settings-stores-and-reports), and an engine that reads them, such as [learned](../../framework/first/selections/learned), sends them back to be checked. The model's answers don't depend on them. In `bfloat16` a reply can still part from one without guesses, because several tokens in one pass are rounded otherwise than one at a time, whoever guessed them.
 
 * **It refuses to open** with any kind of head but `eagle3`, with a head of another hidden size or vocabulary, with one whose file lacks a layer, and with one made for another model, if both names are published ones. Otherwise it prints both names. The engine can't notice a missing head: every reply stays right and only takes longer.
-* If the head fails during a call, that costs guesses and no answer. The error is on stderr, and the texts of that call have no guesses until they are computed anew.
+* If the head fails during a call, that costs guesses and no answer. The error is on stderr, and the texts of that call have no guesses until they are computed anew. The same goes for copies of them. After three failures in a row the head is not called any more.
 * Copies between sequences and [texts in host memory](#texts-in-host-memory) include what the head computed. It does not work with [`share`](#shared-memory) yet.
 
 [drafted.py](drafted.py) tests this on a card and says how many tokens a step brings.
+
+**A `pattern` and a `format` side by side:** xgrammar holds only one of them. It would drop the pattern without a word. zod 4 sends such pairs for `email`, `uuid`, `datetime`, `date`, `ipv4` and `ipv6`. For these the callable leaves out the `format`, and zod's stricter pattern holds the reply. It knows them letter for letter, from [zod.py](zod.py), a list of the patterns that zod 4.6.7 writes. With any other pattern the format stays and holds the reply as before, and the pattern does not, so a client has to check that pattern itself. Holding both would take one regex that joins the two. For some patterns that takes many seconds, during which the other requests wait too. A format that vLLM refuses is left out if the grammar can hold the pattern beside it.
 
 ## Texts in host memory
 

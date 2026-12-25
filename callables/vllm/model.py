@@ -1,13 +1,13 @@
 import atexit
 import os
 import sys
-import traceback
 from collections import deque
 from contextlib import suppress
 from itertools import accumulate, cycle
 from operator import eq
 
 from blocks import Blocks
+from errors import tell
 from vllm.engine.arg_utils import EngineArgs
 from vllm.sampling_params import SamplingParams
 from vllm.utils.torch_utils import async_tensor_h2d
@@ -101,8 +101,8 @@ def draft(runner, state, index, places, reads, ends, wants, most):
 def drafted(worker, *rest):
     try:
         return draft(worker.model_runner, *rest)
-    except Exception:
-        traceback.print_exc()
+    except Exception as error:
+        tell(error)
 
 
 def launch(worker, output, updates, changes, wants, vocabulary, plain, turn, held, masks, most=None):
@@ -274,7 +274,7 @@ def open(config, limits, budget):
         from schemas import MENU as FIELDS, UNUSABLE, Schemas
 
         global SETTINGS
-        schemas, SETTINGS = Schemas(settings, vocabulary, config), 32000
+        schemas, SETTINGS = Schemas(settings, vocabulary, config, count), 32000
         MENU.update(FIELDS)
 
     def judge(call, guesses, names):
@@ -319,33 +319,34 @@ def open(config, limits, budget):
     def shapes(rows):
         verdicts, shaped = {}, []
         for sequence, history, tokens, want, words in rows if schemas else ():
-            begun = schemas.begin(dict(spelled(words))) if words else None
+            begun = schemas.begin(sequence, dict(spelled(words)), history, tokens) if words else None
             if want and begun in (False, UNUSABLE):
                 verdicts[str(sequence)] = None if begun is UNUSABLE else False
             elif want and begun:
-                start = min(begun[2], len(history))
+                start = min(begun[1].begins, len(history))
                 shaped.append((sequence, begun, start, history[start:] + tokens, want))
         return verdicts, shaped
 
-    def masked(shaped):
+    def masked(shaped, verdicts, others):
         known = [(s, begun, start, tokens[:-1] + [lasts[s]] if tokens[-1] == -1 else tokens, want) for s, begun, start, tokens, want in shaped
                  if tokens[-1] != -1 or lasts.get(s) is not None]
-        bits, firsts = schemas.mask(known) if known else (None, {})
+        bits, firsts, late = schemas.mask(known, others) if known else (None, {}, {})
+        verdicts.update({str(s): False for s, *_ in shaped if s not in firsts}, **{str(s): verdict for s, verdict in late.items()})
         return bits, {str(sequence): first for sequence, first in firsts.items()}
 
     def decide():
         while delayed:
-            engine.model_executor.collective_rpc(choose, args=masked(delayed.pop()))
+            engine.model_executor.collective_rpc(choose, args=masked(*delayed.pop()))
 
     def forward(mode, moves, rows):
         pairs = [pair for source, target, keep in moves for pair in zip(blocks(source, keep), blocks(target, keep))] + renewed
         renewed.clear()
         decide()
         verdicts, shaped = shapes(rows)
-        open_end = any(tokens[-1] == -1 for *_, tokens, _ in shaped)
+        open_end, others = any(tokens[-1] == -1 for *_, tokens, _ in shaped), len(shaped) + len(verdicts) < len(rows)
         copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
         held = bool(leaving) and (any(target in leaving for _, target in pairs) or any(
-            offset < leaving.get(block, 0) for name, past, new, *_ in rows for block, offset in card.spots(name, len(past), min(length, len(past) + len(new) + ahead))))
+            offset < leaving.get(block, 0) for name, past, new, *_ in rows for block, offset in card.spots(name, len(past), len(past) + len(new))))
         arrived.clear()
         finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if resident.pop(s, None)}, [], [], [], {}, {}
         for sequence, history, tokens, want, settings in rows:
@@ -385,22 +386,24 @@ def open(config, limits, budget):
         if drafts:
             origins.append((None, {(0, target): (0, source) for source, target, _ in moves}))
             origins.append((mine, {(0, sequence): None for sequence, history, *_ in rows if not history}))
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped), ahead if drafts else None))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped, verdicts, others), ahead if drafts else None))
         held and leaving.clear()
-        open_end and delayed.append(shaped)
+        open_end and delayed.append((shaped, verdicts, others))
         resident.update(needs)
         named.intersection_update(map(str, needs))
         names, ends = list(output.num_scheduled_tokens), [len(history) + len(tokens) for _, history, tokens, *_ in rows]
 
         def read():
-            if delayed and delayed[-1] is shaped:
+            if delayed and delayed[-1][0] is shaped:
                 decide()
             answers, guesses = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), (None, None))
             if answers:
-                lasts.update((int(name), answer[-1]) for name, answer in answers.items() if answer)
+                told = {name: verdicts.get(name, answers[name]) for name in names}
+                told.update((name, verdict.judge(answers[name])) for name, verdict in told.items() if hasattr(verdict, "judge"))
+                lasts.update((int(name), told[name][-1] if told[name] else None) for name, answer in answers.items() if answer)
                 guesses = judge(mine, guesses, names) if drafts else {}
                 read.guesses = {row: (ends[row] - gone + 1, tokens) for row, name in enumerate(names) if name in guesses for gone, *tokens in [guesses[name]]}
-                return [verdicts.get(name, answers[name]) for name in names]
+                return [told[name] for name in names]
 
         return read
 
