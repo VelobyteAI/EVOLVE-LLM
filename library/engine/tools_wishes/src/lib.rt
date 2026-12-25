@@ -1,0 +1,204 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use conversing::{Book, Menu, others};
+use field_parts::{Answer, Found, Part, Share, found};
+use http::{Body, body};
+use ordinary::{Piece, pieces};
+use qwen_calls::Offered;
+use reasoning::Wanted;
+use stop_texts::Wished;
+use talk::Dialect;
+use tools_first::{asking_open, mine, something};
+
+#[total]
+fn if_mine(rest: Vec<Piece>) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.if_mine rest }
+{
+    if mine(&rest) { Some(rest) } else { None }
+}
+
+#[total]
+fn in_split(menu: &Menu, text: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.in_split menu.now (specs.pieces true text.now) }
+{
+    match pieces(true, text) {
+        None => None,
+        Some(all) => if_mine(others(&menu.settings, all)),
+    }
+}
+
+#[total]
+fn asked(book: &Book, menu: &Menu, raw: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.asked book.now menu.now raw.now }
+{
+    if raw.starts_with(b"GET ") { return None; }
+    match body(book.request, raw) {
+        Ok(Body::Whole(text)) => in_split(menu, text),
+        Ok(Body::Wait(_need)) => None,
+        Err(()) => None,
+    }
+}
+
+#[total]
+fn not_none(given: Found) -> bool
+    ensures { result ≡ specs.not_none given }
+{
+    match given {
+        Found::Missing => true,
+        Found::Twice => true,
+        Found::One(v) => v.as_slice() != b"\"none\"",
+    }
+}
+
+#[total]
+fn offering(rest: &[Piece]) -> bool
+    ensures { result ≡ specs.offering rest.now }
+{
+    something(b"\"tools\"", rest) && not_none(found(b"\"tool_choice\"", rest))
+}
+
+#[derive(Drop)]
+struct Offers {
+    book: Book,
+    menu: Menu,
+}
+
+impl<level l> Offered<l> for Offers
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.tools_offered it.book it.menu };
+
+    #[total]
+    fn offers(&self, id: u64, raw: &[u8]) -> bool {
+        match asked(&self.book, &self.menu, raw) {
+            None => false,
+            Some(rest) => offering(&rest),
+        }
+    }
+}
+
+#[total]
+pub fn tools_offered_open<level l>(book: Book, menu: Menu) -> impl Offered<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Offered.meaning result ≡ specs.tools_offered book menu }
+{
+    Offers { book, menu }
+}
+
+#[total]
+fn or_none(stops: Option<Vec<Vec<u8>>>) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.or_none stops }
+{
+    match stops {
+        Some(all) => all,
+        None => Vec::new(),
+    }
+}
+
+#[total]
+fn or_shown(reasoning: Option<bool>) -> bool
+    ensures { result ≡ specs.or_shown reasoning }
+{
+    match reasoning {
+        Some(shown) => shown,
+        None => true,
+    }
+}
+
+#[total]
+fn share_in<level l, Q: Part<l>>(dialect: &Dialect, part: &mut Q, rest: &[Piece]) -> Share
+where
+    l >= 1,
+    logic l
+    requires { Q-Part.meaning part.old ≡ specs.asking }
+    ensures { result ≡ (specs.asks specs.asking dialect.now.tables.table rest.now).share }
+{
+    let Answer { share, fault: _fault } = part.reads(dialect.tables(), rest);
+    share
+}
+
+#[total]
+fn stops_in<level l>(dialect: &Dialect, rest: &[Piece]) -> Vec<Vec<u8>>
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.or_none (specs.asks specs.asking dialect.now.tables.table rest.now).share.stops }
+{
+    let mut part = asking_open::<l>();
+    let Share { prompt: _prompt, stops, reasoning: _reasoning } = share_in(dialect, &mut part, rest);
+    or_none(stops)
+}
+
+#[total]
+fn reasoning_in<level l>(dialect: &Dialect, rest: &[Piece]) -> bool
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.or_shown (specs.asks specs.asking dialect.now.tables.table rest.now).share.reasoning }
+{
+    let mut part = asking_open::<l>();
+    let Share { prompt: _prompt, stops: _stops, reasoning } = share_in(dialect, &mut part, rest);
+    or_shown(reasoning)
+}
+
+#[derive(Drop)]
+struct With<R> {
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+    inner: R,
+}
+
+impl<level l, R: Wished<l>> Wished<l> for With<R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.with_stops it.dialect it.book it.menu (R-Wished.meaning it.inner) };
+
+    #[total]
+    fn wish(&self, id: u64, raw: &[u8]) -> Vec<Vec<u8>> {
+        match asked(&self.book, &self.menu, raw) {
+            None => self.inner.wish(id, raw),
+            Some(rest) => stops_in::<l>(&self.dialect, &rest),
+        }
+    }
+}
+
+impl<level l, R: Wanted<l>> Wanted<l> for With<R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.with_reasoning it.dialect it.book it.menu (R-Wanted.meaning it.inner) };
+
+    #[total]
+    fn wants(&self, id: u64, raw: &[u8]) -> bool {
+        match asked(&self.book, &self.menu, raw) {
+            None => self.inner.wants(id, raw),
+            Some(rest) => reasoning_in::<l>(&self.dialect, &rest),
+        }
+    }
+}
+
+#[total]
+pub fn with_stops_open<level l, R: Wished<l> + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, inner: R) -> impl Wished<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Wished.meaning result ≡ specs.with_stops dialect book menu (R-Wished.meaning inner) }
+{
+    With { dialect, book, menu, inner }
+}
+
+#[total]
+pub fn with_reasoning_open<level l, R: Wanted<l> + Drop<l>>(dialect: Dialect, book: Book, menu: Menu, inner: R) -> impl Wanted<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Wanted.meaning result ≡ specs.with_reasoning dialect book menu (R-Wanted.meaning inner) }
+{
+    With { dialect, book, menu, inner }
+}
