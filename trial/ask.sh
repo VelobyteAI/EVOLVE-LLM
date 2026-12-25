@@ -1,5 +1,5 @@
 export RATTLE_SDK EVOLVE_HOME
-unset SELECTION PROBLEM
+unset SELECTION PROBLEM SERVE_CONFIG
 if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs" | tail -1; fi
 evolve/evolve build > /dev/null
 echo "#### start"
