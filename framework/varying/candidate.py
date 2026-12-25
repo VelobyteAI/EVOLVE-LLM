@@ -5,9 +5,7 @@ import sys
 from pathlib import Path
 
 from .forms import read_forms
-from .handed import OpenEngine
-
-WORD = 2 ** 32
+from .handed import LARGEST_NUMBER, OpenEngine
 
 
 class Refused(Exception):
@@ -116,7 +114,7 @@ class Candidate:
         if [step[0] for step in steps] != ["bind"]:
             return None
         numbers = engine.numbers_of(steps[0][2])
-        return numbers if numbers is not None and max(numbers.values()) < WORD else None
+        return numbers if numbers is not None and max(numbers.values()) <= LARGEST_NUMBER else None
 
 
 def main():

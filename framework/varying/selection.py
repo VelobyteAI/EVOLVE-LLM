@@ -25,10 +25,16 @@ class Piece:
     when: tuple
 
 
+@dataclass
+class OpenPlace:
+    given: str
+    name: str
+
+
 class Selection:
     def __init__(self, steps, library):
         self.steps, self.library = steps, library
-        self.holes, self.pieces, self.handed = [], [], []
+        self.holes, self.pieces, self.left_open = [], [], []
         self.parts = [part_of(term) for step in steps if step[0] in ("name", "bind") for term in self.used(step[-1])]
         self.bodies = {at: self.walk(step[-1], at, (len(step) - 1,), None, "")
                        for at, step in enumerate(steps) if step[0] in ("name", "bind")}
@@ -54,7 +60,7 @@ class Selection:
                 name = f"{short(part)}[{self.label(today, row)}]"
             here = step, (*path, at)
             if sort == "Nat" and is_open_name(today):
-                self.handed.append((today, name))
+                self.left_open.append(OpenPlace(today, name))
             if sort == "Nat":
                 spelled.append(self.open(name, sort, today, here, when) if is_number(today) else today)
             elif any(word == "component.Component" for word in subterms(sort)):
