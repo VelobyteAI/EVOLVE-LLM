@@ -26,19 +26,26 @@ class Engine:
 
     def launch(self, output, updates, changes, wants, vocabulary, plain, turn, held, masks, most=None):
         self.launches += 1
-        if self.trouble and self.launches > 9 and self.launches % self.trouble == 0:
+        troubled = self.trouble and self.launches > 9 and self.launches % self.trouble == 0
+        halfway = troubled and self.launches // self.trouble % 2
+        if troubled and not halfway:
             raise RuntimeError("trouble before vLLM")
         self.cells.update({(new, n): self.cells.get((old, n)) for old, new in output.kv_cache_block_copies for n in range(SIZE)})
         for name in output.finished_req_ids:
             self.known.pop(name, None)
         tokens = {name: (start, [self.last[name]] if new == [-1] else new) for name, start, new in updates}
         for new in output.scheduled_new_reqs:
+            self.known.pop(new.req_id, None)
+            assert len(self.known) < self.most, "more names than vLLM has room for"
             self.known[new.req_id] = list(new.block_ids[0])
-            assert len(self.known) <= self.most, "more names than vLLM has room for"
+            if halfway:
+                raise RuntimeError("trouble halfway through vLLM")
             tokens[new.req_id] = new.num_computed_tokens, new.prompt_token_ids[new.num_computed_tokens :]
         cached = output.scheduled_cached_reqs
         for name, more in zip(cached.req_ids, cached.new_block_ids) if cached else ():
             self.known[name] += more[0] if more else []
+        if halfway:
+            raise RuntimeError("trouble halfway through vLLM")
         spots = {name: [(block, n) for block in self.known[name] for n in range(SIZE)] for name in tokens}
         for name, (start, new) in tokens.items():
             assert len(new) == output.num_scheduled_tokens[name] and start + len(new) <= len(spots[name]), "tokens without a place"

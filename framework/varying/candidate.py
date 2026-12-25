@@ -134,7 +134,7 @@ class Candidate:
         return "".join(["(log\n", *(f"  {self.filled(step['step'])}\n" for step in self.steps if self.holds(step.get("when", {}))), ")\n"])
 
     def numbers_for(self, engine):
-        steps = read_forms(self.log())[0][1:]
+        steps = [step for step in read_forms(self.log())[0][1:] if step[0] != "state"]
         if [step[0] for step in steps] != ["bind"]:
             return None
         numbers = engine.numbers_of(steps[0][2])
