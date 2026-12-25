@@ -10,7 +10,7 @@ A new question comes in only once its text and its whole reply fit, together wit
 
 Questions are read in the order in which they came, with [`first_come`](../../../../library/engine/first_come). The default reads the shortest first. Many questions are open at once here, so the longest wait and the end of the whole load count most: in order of arrival the longest wait for a first token is much shorter, and the last reply is done a little sooner. The price is that the first token comes later on average where a few long prompts stand among many short ones. If that average matters more to you, write `shortest_prefill.shortest_prefill` for `first_come.first_come` in the log.
 
-The order counts when memory is plentiful. With little memory it hardly does, and that is meant so: `gives_way` then decides by arrival who comes in, so that whoever has begun needn't stop.
+The order counts when memory is plentiful. With little memory it hardly does, and that is meant so: `gives_way` then decides by arrival who comes in. The aim is that whoever has begun needn't stop. The pieces of that rule are proved, but not yet that the whole engine keeps to it; [the guard](../../guard) has played it. If it ever fails, a reply loses its stored text, which is then computed again. The answer stays right, and the memory never gets too full.
 
 It is built for the problem [`sharing`](../../README.md#an-engine-whose-texts-share-memory). The callable has to tell its memory, and to overlap calls itself.
 
@@ -25,7 +25,9 @@ Compare it without the [meter](../../../../callables/meter/README.md), behind wh
 
 ## What it doesn't do
 
+* Nothing promises how long a reply may stand still.
 * While the oldest question waits for room, calls don't overlap.
+* Leave the `100` in the log as it is: only with that is it proved that the replies let in fit together at full length.
 * It counts a common beginning once for every text, though the callable may hold it only once.
 * If clients leave `max_tokens` high and then stop early, few run at once.
 * With a load that leaves memory free there's nothing to gain. Take the default then.
