@@ -72,7 +72,7 @@ Today's other engines keep room for a text of full length in every sequence. If 
 * **Who comes in:** a question comes in once its text and all that it may still say fit. So a reply that has begun never stops for want of memory, but a new question may wait for its first token. If clients leave `max_tokens` high and then stop early, few run at once. Setting `max_tokens` close to what replies need lets more in. The number in `sharing-log`, `100`, is the share of the reply that's kept free. With less, more run at once, and replies may pause.
 * **Why there is such a number:** without it, everybody comes in whose text fits now. All of them grow, and the younger ones have to stop until older ones are done. In [the guard](guard)'s play, with a memory of two and a half full texts, replies then stood still for a long time in half of the draws. With `100` and with `50` none did.
 
-**When not to take it:** if all texts fit at full length, take `conversing`. This engine sends one call at a time, guesses no tokens, and doesn't start a question from another one's text. It's for more texts at once than would fit otherwise. Whether that outweighs the rest for a given load has not been measured yet.
+**When not to take it:** if all texts fit at full length, take `conversing`. This engine sends one call at a time, guesses no tokens, and doesn't start a question from another one's text. It's for more texts at once than would fit otherwise. With a real small model and a memory that was full to the last few tokens, all replies came out the same as one at a time. Whether that outweighs the rest for a given load has not been measured yet.
 
 ## Numbers handed over at the start
 
