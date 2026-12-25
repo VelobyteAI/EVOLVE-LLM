@@ -35,7 +35,7 @@ jq '.model = "qwen3-8b"
 
 ```bash
 mkdir "$WORK/learned"
-PROBLEM=conversing SELECTION=framework/first/selections/learned/log RUN_RESULTS_DIR=$WORK/learned framework/first/build
+SELECTION=framework/first/selections/learned RUN_RESULTS_DIR=$WORK/learned framework/first/build
 ./prepare "$WORK/learned" configs/qwen3-8b-eagle3.json "$WORK/learned-image"
 ```
 
@@ -89,7 +89,7 @@ Behind the [meter](../../../../callables/meter/README.md), `steps` counts the ca
 
 ## Another number of guesses
 
-The 4 in the [log](log), after `fixed_count`, is the most guesses a reply sends at once. A head that guesses fewer sets the limit itself. To have a search try other numbers, build a worker with open numbers from [the same log](../../opened/asked/conversing/learned): push a branch called `build/asked/conversing/learned`.
+The 4 in the [back](back), after `fixed_count`, is the most guesses a reply sends at once. A head that guesses fewer sets the limit itself. To have a search try other numbers, build a worker with open numbers from it: push a branch called `build/asked/conversing/learned`.
 
 ## What your callable is trusted with
 
