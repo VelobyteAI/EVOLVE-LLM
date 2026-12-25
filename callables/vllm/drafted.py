@@ -15,6 +15,7 @@ use = int(sys.argv[2]) if sys.argv[2:] else config["engine"]["speculative_config
 tokenizer = AutoTokenizer.from_pretrained(config["model"])
 model = serve.Model(f"{here}/model.py", 1)
 model.open([ROWS, LENGTH, VOCABULARY], 8192, config)
+engine = next(cell.cell_contents for cell in model.forward.__closure__ if hasattr(cell.cell_contents, "model_executor"))
 forward, dice, end = model.forward, random.Random(4), tokenizer.convert_tokens_to_ids("<|im_end|>")
 WHO, WHAT = "baker sailor teacher painter farmer pilot".split(), "bridge garden library harbour clock forest".split()
 
@@ -38,7 +39,7 @@ def seeing(worker):
 
 
 def moved():
-    carry, engine = model.stores[1] if len(model.stores) > 1 else None, next(cell.cell_contents for cell in forward.__closure__ if hasattr(cell.cell_contents, "model_executor"))
+    carry = model.stores[1]
     ways = {"a copy": 0, "the store": 0, "a copy without the drafter's layer": 0}
     for salt in range(12):
         text = tokenizer.encode(f"Story {salt}. The {dice.choice(WHO)} went to the {dice.choice(WHAT)} and saw the old {dice.choice(WHO)} there. " * 6)
@@ -99,8 +100,46 @@ def play(guess):
     return [text[len(prompt) :][:WORDS] for text, prompt in zip(texts, prompts)]
 
 
+def forgetful(worker):
+    speculator = worker.model_runner.speculator
+    worker.propose, real = speculator.propose, speculator.propose
+    speculator.propose = lambda *args, **rest: real(*args[:6], args[6] * 0, *args[7:], **rest)
+
+
+def mindful(worker):
+    worker.model_runner.speculator.propose = worker.propose
+
+
+def wide(planted=False):
+    same, tried, more = 0, 0, use + 1
+    planted and engine.model_executor.collective_rpc(forgetful)
+    for salt in range(8):
+        text = tokenizer.encode(f"Story {salt}. The {dice.choice(WHO)} went to the {dice.choice(WHAT)}. ")
+        reply = list(text)
+        for _ in range(more + 1):
+            (answer,), _ = ask([(0, reply[:-1] if len(reply) > len(text) else [], reply[-1:] if len(reply) > len(text) else text, 1, [])])
+            reply += answer
+        for right in range(more + 1):
+            guesses = reply[len(text) + 1 : len(text) + 1 + right] + [11] * (more - right)
+            ask([(1, [], text, 1, [])])
+            (answers,), told = ask([(1, text, [reply[len(text)], *guesses], 1 + more, [])])
+            assert answers[: right + 1] == reply[len(text) + 1 : len(text) + 2 + right], "more guesses than the drafter gives change an answer"
+            count = next((n for n in range(more) if answers[n] != guesses[n]), more)
+            whole = [*text, reply[len(text)], *answers[: count + 1]]
+            assert told[1][0] == len(whole)
+            _, after = ask([(1, whole[:-1], whole[-1:], 1, [])])
+            ask([(2, [], whole[:-1], 1, [])])
+            _, usual = ask([(2, whole[:-1], whole[-1:], 1, [])])
+            tried, same = tried + 1, same + (after[1] == usual[2])
+    planted and engine.model_executor.collective_rpc(mindful)
+    print(f"{'planted: ' if planted else ''}after {more} guesses the drafter goes on as usual in {same} of {tried} cases", flush=True)
+    assert (same < tried) if planted else (same == tried)
+
+
 failing()
 moved()
+wide()
+wide(planted=True)
 for turn in range(3):
     state = dice.getstate()
     plain = play(False)
