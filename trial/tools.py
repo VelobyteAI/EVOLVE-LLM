@@ -231,7 +231,7 @@ def rule_of(kind, once, names):
     return {"type": "structural_tag", "format": {**form, "stop_after_first": once, "tags": tags}}
 
 
-def told(settings):
+def by_name(settings):
     """The settings that reached the model, by name."""
     out = {}
     while settings:
@@ -570,7 +570,7 @@ finally:
 logged = collections.defaultdict(list)
 for line in (place / "prompts").read_text().splitlines():
     whole, settings = json.loads(line)
-    logged[tuple(whole)].append(told(settings))
+    logged[tuple(whole)].append(by_name(settings))
 
 
 def fits(ids, rule):

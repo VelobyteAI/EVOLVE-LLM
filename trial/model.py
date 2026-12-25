@@ -1,6 +1,7 @@
 import io, json, zlib
 from array import array
 MENU = {"temperature": {"form": "number", "state": "same"}, "response_format": {"form": "anything", "state": "same"}, "reply_begins": {"form": [], "state": "same"}}
+SETTINGS = 16384
 MARK, HEAD, END = 151644, 77091, 151645
 ASKED = [MARK, 872, 198, 23, 23, 23, 23, 198]
 
