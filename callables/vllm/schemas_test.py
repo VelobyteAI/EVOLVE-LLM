@@ -153,6 +153,19 @@ def follows(schema, text):
     return all(int(row[token >> 5]) >> (token & 31) & 1 for row, token in zip([*first, *bits], tokens))
 
 
+PARTS = [tokenizer.decode([token]) for token in range(151643)]
+SIGNS, BLANK = {token for token, part in enumerate(PARTS) if set(part) & set('"\\') and part == part.strip()}, {token for token, part in enumerate(PARTS) if not part.strip()}
+for form in ({"type": "json_schema", "json_schema": {"name": "x", "schema": (word := {"type": "string", "pattern": "^价格.{1,6}$"})}},
+             {"type": "structural_tag", "format": {"type": "tag", "begin": "<a>", "content": {"type": "json_schema", "json_schema": {"type": "object", "properties": {"a": word}, "required": ["a"], "additionalProperties": False}}, "end": "</a>"}}):
+    begun = ready(made, json.dumps(form).encode(), 0)
+    for _ in range(12):
+        text = []
+        while not (free := set(allowed(masks(made, [(9997, begun, 0, text, 1)])[0], 0))) & set(made.ends):
+            assert len(text) < 60, "a reply does not come to its end"
+            text.append(dice.choice(sorted(free & SIGNS or free - BLANK or free)))
+        text = tokenizer.decode(text)
+        reply = json.loads(text.removeprefix("<a>").removesuffix("</a>"))
+        assert (reply["a"] if isinstance(reply, dict) else reply).startswith("价格"), text
 TEXTS = {
     "email": ["a.b@c.co", "a@b.c.com", "a@b", "a"],
     "date": ["2020-02-29", "2021-02-28", "2021-02-29", "2020-02-30", "2020-1-1"],

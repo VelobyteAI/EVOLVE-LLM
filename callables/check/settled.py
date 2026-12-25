@@ -3,7 +3,7 @@ import time
 from os.path import abspath, dirname
 
 sys.path.insert(0, f"{dirname(abspath(__file__))}/../vllm")
-from patterns import held, settled
+from patterns import held, settled, spelt
 
 EMAIL = r"^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$"
 TIME = r"^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d)))$"
@@ -38,6 +38,18 @@ for given, wanted in (({**SLUG, "pattern": "^a$"}, 1), (SLUG, 0), (BOTH, 0), ({*
     lost = set()
     settled(given, FORMATS, True, lost)
     assert len(lost) == wanted and "slug" not in "".join(lost), f"{given}: {lost} is named"
+for given, wanted in (("^价.$", r"^\u4ef7.$"), ("[à-ÿ]", r"[\u00e0-\u00ff]"), ("😀{2}", r"\u{1f600}{2}"), ("^\\é.$", r"^\u00e9.$"), (r"\\" + "é", r"\\\u00e9"), (r"\\" + "\\é", r"\\\u00e9"), ("\t\n\x7f\xa0\u2028", r"\u0009\u000a\u007f\u00a0\u2028"), (r"^[ -~]\d\\$", r"^[ -~]\d\\$"), ("\0", "\0"), ("\ud83d", "\ud83d")):
+    assert spelt(given) == wanted and spelt(wanted) == wanted and held(wanted), f"{given!a} is written as {spelt(given)!a}"
+WORD, SAFE = {"type": "string", "pattern": "é"}, {"type": "string", "pattern": r"\u00e9"}
+for given, wanted in [
+    ({"properties": {"é": WORD, "pattern": WORD, "patternProperties": WORD}, "required": ["é"], "enum": ["é"], "const": WORD}, {"properties": {"é": SAFE, "pattern": SAFE, "patternProperties": SAFE}, "required": ["é"], "enum": ["é"], "const": WORD}),
+    ({"patternProperties": {"é": WORD, "a": True}, "propertyNames": {"pattern": "é"}}, {"patternProperties": {r"\u00e9": SAFE, "a": True}, "propertyNames": {"pattern": r"\u00e9"}}),
+    ({"patternProperties": {"é": WORD, r"\u00e9": False}}, {"patternProperties": {"é": SAFE, r"\u00e9": False}}),
+    ({"type": "structural_tag", "format": {"type": "sequence", "elements": [{"type": "json_schema", "json_schema": WORD}, {"type": "regex", "pattern": "é"}]}}, {"type": "structural_tag", "format": {"type": "sequence", "elements": [{"type": "json_schema", "json_schema": SAFE}, {"type": "regex", "pattern": "é"}]}}),
+    ({**BOTH, "patternProperties": {"é": True}}, {**ALONE, "patternProperties": {r"\u00e9": True}}),
+]:
+    assert settled(given, FORMATS) == wanted, f"{given} becomes {settled(given, FORMATS)}"
+assert not held(r"\u{}") and not held(r"\u{12") and not held(r"\u{g}")
 begun = time.monotonic()
 assert held("a" * 1_000_000) and time.monotonic() - begun < 10, "the time to read a pattern grows faster than its length"
 print("ok   zod's own patterns go before the format beside them, and any other leaves the format in force")
