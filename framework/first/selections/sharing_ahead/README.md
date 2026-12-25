@@ -27,7 +27,7 @@ Compare it without the [meter](../../../../callables/meter/README.md), behind wh
 
 * Nothing promises how long a reply may stand still.
 * While the oldest question waits for room, calls don't overlap.
-* Leave the `100` in the log as it is: only with that is it proved that the replies let in fit together at full length.
+* Leave the `100` in the log as it is: only with that is it proved that the replies let in fit together at full length. With `50` the guard stops the engine: more long prompts come in than fit at full length, and then a running reply stands still for a long time.
 * It counts a common beginning once for every text, though the callable may hold it only once.
 * If clients leave `max_tokens` high and then stop early, few run at once.
 * With a load that leaves memory free there's nothing to gain. Take the default then.
