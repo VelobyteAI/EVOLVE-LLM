@@ -1,13 +1,20 @@
-export RATTLE_SDK EVOLVE_HOME
-unset SELECTION PROBLEM SERVE_CONFIG
-if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs" | tail -1; fi
-evolve/evolve build > /dev/null
+set -o pipefail
+unset SELECTION PROBLEM
+export SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json
+new=$RUN_RESULTS_DIR today=$RUNNER_TEMP/today bad=0
+mkdir -p "$today"
 echo "#### start"
-for p in $(cat trial/which); do
-  evolve/evolve format $p > /tmp/entry && if ! cmp -s /tmp/entry library/engine/$p/package.evolve; then echo "== entry $p"; cat /tmp/entry; cp /tmp/entry library/engine/$p/package.evolve; echo "== end"; fi
-  s=$SECONDS; echo "== $p"; evolve/evolve admit $p 2>&1 | tail -c 90000; echo "exit ${PIPESTATUS[0]} $((SECONDS-s)) s"
+s=$SECONDS
+PROBLEM=answering SELECTION=framework/first/answering-log RUN_RESULTS_DIR=$today framework/first/build 2>&1 | tail -1
+PROBLEM=tooling SELECTION=framework/first/tooling-log framework/first/build 2>&1 | grep -v "^kept" | tail -3
+callables/build build/callables
+echo "built $((SECONDS-s)) s"; ls -la $new | head -20
+uv venv --quiet --python 3.12 $RUNNER_TEMP/python; uv pip install --quiet --python $RUNNER_TEMP/python/bin/python jinja2 tokenizers==0.23.3
+for damage in "" model prompt finish; do
+  s=$SECONDS; echo "== trial $damage"
+  $RUNNER_TEMP/python/bin/python trial/tools.py "$today" "$new" $([ "$damage" ] && echo 200 || echo 1500) 7 $damage 2>&1 | tail -c 30000 || bad=1
+  echo "$((SECONDS-s)) s"
 done
-echo "== worker"; export RUN_RESULTS_DIR=$RUNNER_TEMP/worker; mkdir -p $RUN_RESULTS_DIR
-s=$SECONDS; PROBLEM=tooling SELECTION=framework/first/tooling-log framework/first/build 2>&1 | grep -v "^kept" | tail -c 40000; echo "$((SECONDS-s)) s"
-cat $RUN_RESULTS_DIR/offline.verdict.axioms
+echo "bad $bad"
 echo "#### stop"
+exit 0
