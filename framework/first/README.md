@@ -145,7 +145,7 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 
 ## An engine that answers more kinds of request
 
-[`answering`](answering) asks for `Always_answers` of [`kinds`](../../library/engine/kinds): a list of what the engine may treat differently from `conversing`, one entry for each kind of request. Another kind is another entry. Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`.
+[`answering`](answering) asks for `Always_answers_by` of [`answers_by`](../../library/engine/answers_by). It has the list of [`kinds`](../../library/engine/kinds): a list of what the engine may treat differently from `conversing`, one entry for each kind of request. Another kind is another entry. Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`.
 
 Such an entry also says when a request has to be treated as before. An entry marked `optional` may be left out by a selection, so one problem can have several.
 
@@ -155,9 +155,13 @@ Such an entry also says when a request has to be treated as before. An entry mar
 | --- | --- | --- |
 | One of the five kinds below | Error 400 | Answered |
 | `tools`, a tool message or an assistant message with tool calls, for a model that writes calls as Qwen3 does | Error 400 | Answered, with the calls in fields of their own |
+| `tool_choice` with `required` or a named function, or `parallel_tool_calls: false`, with `tools` | Error 400 | Answered, if the callable can hold a reply to a rule |
+| A tool's `parameters`, with or without `strict: true` | Error 400, as for all `tools` | The model reads them, but nothing enforces them: a call's arguments may be any JSON object |
 | Tools together with a `response_format` other than text | Error 400 | Error 400 that says why |
+| `tool_choice` with `required` or a named function, without `tools` | Ignored | Error 400 that says why |
 | A value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` that isn't served | Error 400 that names the field | Error 400 that says why, too |
 | `response_format` with a schema that can't be applied, where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
+| `POST /v1/completions` | Error 404 | Answered |
 | Any other | | The same as by default |
 
 **The first entry is five kinds that `conversing` refuses.** What `conversing` accepts gets the same reply here:
@@ -172,16 +176,25 @@ With several stop texts, the reply ends at the one that is complete first, and o
 
 If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Thinking can't be switched on. Every other refusal is the same as in `conversing`.
 
-The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
+The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`.
 
 **The second entry is a reply in JSON.** If the callable offers `response_format`, the schema is checked before the callable gets it. One that isn't valid JSON, has no known type or uses a keyword that can't be applied is refused with an error 400 that says so. For the others the callable is told where the reply begins. A request without the field, with `null`, or with `{"type": "text"}` is treated as if this entry weren't there: [`stays_ruled`](../../library/engine/json_kind/specs/Asking.antt) proves it for a request that doesn't ask.
 
 **The third entry is tools.** A reply with an open call never ends as finished by itself, whatever ended it. [`tools_kind`](../../library/engine/tools_kind) says what else is promised, and [`whole_calls`](../../library/engine/whole_calls) what a client gets for an open call and where vLLM does otherwise. The entry is `optional`, so a selection may leave it out.
 
 * **Served:** `tools`, `tool_choice` with `auto` or `none`, tool messages, assistant messages with tool calls, several stop texts, streaming.
-* **Refused with the reason:** `tool_choice` with `required` or a named function, `parallel_tool_calls: false`, and tools together with a schema or `json_object`.
+* **Refused with the reason:** `tool_choice` with `required` or a named function where no tools are offered, and tools together with a schema or `json_object`.
 * **`finish_reason`** is `length` for a reply that breaks off inside a call, also if no tokens ran out.
 * **Text parts** of one message are joined with a line break in a request with tools, as in vLLM. In other requests they are joined with nothing between.
+
+**The fourth entry is `/v1/completions`:** a prompt that goes to the model as it stands, without the chat template. [`completions_kind`](../../library/engine/completions_kind) says what is promised. This entry can't be left out.
+
+* **Served:** `prompt` as one text, `max_tokens` (16 if it isn't given, as in vLLM), `stream`, `stream_options`, one `stop` text, `ignore_eos` and the callable's settings.
+* **Refused, with the field's name:** a list or token IDs as prompt, `echo`, `suffix`, `logprobs`, `best_of` and `n` above 1, `messages` and tools.
+* **Markers are read as tokens.** The model's own markers in a prompt, such as `<|im_start|>`, count as in vLLM. So on this path a client can write any turn, also one of the system. In chat they are refused as before.
+* **Thoughts are part of the text,** tags included, as in vLLM. Only special tokens such as `<|im_end|>` are left out. Chat still leaves the thoughts out: [`as_chat_elsewhere`](../../library/engine/completions_voice/specs/Lib.antt) proves that every other request is written with the model's own description.
+* **A schema or `json_object` is refused for a model with thinking tags,** so for Qwen3 too, and together with `ignore_eos`. In chat it's served. The callable applies a schema only once the thoughts have ended, and in a completion that may never happen. If the model has no such tags, don't set `thinking_ends` in the callable: the worker can't see that setting, and a completion might then go out without its schema.
+* **The start token stands before the prompt** where the model has one, as the DeepSeek distill does, unless the prompt already begins with it. The worker takes it from the model's template: the first token of its opening, if no turn begins with it. It doesn't look at the tokenizer's `add_bos_token`, so where the two disagree, the prompt differs from vLLM's by that token. It also differs if the client writes the token itself: here it stays at one, and vLLM puts a second in front.
 
 **Only for models that write their calls as Qwen3 does.** The worker finds the [markers](../../library/engine/tool_marks) in the model's table, and they don't show how a model uses them: Qwen3-Coder has the same ones and writes its calls another way. So `serve` checks it, by two files:
 
@@ -192,9 +205,22 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 
 If they don't fit, `serve` ends with exit 3 before the worker starts. Nothing of this is proved, and **a worker that is started without `serve` isn't checked**. If `needs.json` is missing, `serve` says so and goes on. `prepare` copies it, so keep it beside the worker.
 
+**The fifth entry makes the model call a tool, or keeps it to one call.** It serves `tool_choice` with `required` or a named function, and `parallel_tool_calls: false`, all together with `tools`. [`tools_forced`](../../library/engine/tools_forced) writes the request anew without these fields, so the prompt is the one of `auto`, and adds a rule for the reply in Qwen3's own form of a call. The entry is `optional`.
+
+* **It needs a callable that holds a reply to a rule,** one whose menu has `response_format` and `reply_begins` and that takes the type `structural_tag`. If the menu lacks one of the two, these requests get an error 400, as before.
+* **Don't set `thinking_ends` in the callable.** It would hold the reply to the rule only after that token. Qwen3's template has closed the thoughts before the reply begins, so the token may never come, and the rule would be dropped without an error.
+* **That the model then calls isn't proved.** The rule reaches the callable, and the rest is the callable's part.
+* **Arguments may be any JSON object.** The tool's `parameters` aren't enforced, and neither is `strict: true`, here or with `auto`.
+* **A call may still break off** at `max_tokens` or a stop text. Then `finish_reason` is `length`.
+* **Refused with the reason:** a named function that isn't among the tools, functions whose names have other characters than letters, digits, `_` and `-`, and so many tools that the rule is longer than the callable's settings may be. Each tool takes a little more than 200 bytes of it.
+
 Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
-**With all three entries it has served a small real model,** Qwen3-0.6B in float32, always with the most likely token, through `serve` and the [vLLM callable](../../callables/vllm) with `"schemas": true`. Replies with several stop texts were the plain reply cut at the right place. Every reply under a schema that came to its end kept to it, whole and streamed: objects, nested objects, arrays, fixed choices, patterns, shared definitions and `json_object`. Every call for a tool had an offered name and a JSON object as its arguments, also with two calls in one reply and in second turns with results. A reply broken off inside a call, by a stop text, by `max_tokens` or by the model's own end, was never marked `tool_calls`. The model's own end inside a call was put in by the script. Requests with tools, with stop texts and plain ones, served side by side, each got the reply they get alone, and so did requests with schemas beside plain ones. The refusals were as the table says, with the field named, except that a schema only the compiler refuses gets an error 500. Not tried: a larger model, bfloat16, a temperature above 0, and a model that thinks first together with a schema.
+**With the first three entries it has served a small real model,** Qwen3-0.6B in float32, always with the most likely token, through `serve` and the [vLLM callable](../../callables/vllm) with `"schemas": true`. Replies with several stop texts were the plain reply cut at the right place. Every reply under a schema that came to its end kept to it, whole and streamed: objects, nested objects, arrays, fixed choices, patterns, shared definitions and `json_object`. Every call for a tool had an offered name and a JSON object as its arguments, also with two calls in one reply and in second turns with results. A reply broken off inside a call, by a stop text, by `max_tokens` or by the model's own end, was never marked `tool_calls`. The model's own end inside a call was put in by the script. Requests with tools, with stop texts and plain ones, served side by side, each got the reply they get alone, and so did requests with schemas beside plain ones. The refusals were as the table says, with the field named, except that a schema only the compiler refuses gets an error 500. Not tried: a larger model, bfloat16, a temperature above 0, and a model that thinks first together with a schema.
+
+**`/v1/completions` has served the same small model.** vLLM's own benchmark was the client, many requests at once and with `ignore_eos`: every one was answered, none was refused, and both sides counted the same tokens. In float32, always with the most likely token, the replies were those of vLLM's own server: the same text, the same `finish_reason` and the same counts, whole and streamed, also for prompts with a turn written out by hand. Not tried there: a larger model, a `temperature` above 0, a model with a start token, and a schema.
+
+**The fifth entry has served the same small model,** also in float32 and with the most likely token. With `required` or a named function each reply was a call and nothing else. With one call at most there was never a second one, and the first was the one that the model makes without the rule. A forced call that a stop text or `max_tokens` broke off was never marked `tool_calls`. Not tried: a larger model, and a temperature above 0.
 
 ## When the worker stops
 
