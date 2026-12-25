@@ -1,4 +1,5 @@
 import atexit
+import ctypes
 import importlib.util
 import json
 import os
@@ -17,7 +18,8 @@ FAILED = 0xFFFFFFFF
 AGAIN = 0xFFFFFFFE
 LATER = 0x80000000
 OPEN = -1
-PAUSE = 0.00005
+PAUSE = 0.00002
+TIMER_SLACK = 29
 NOTES = {1: 5, 2: 4, 3: 4, 4: 1}
 OURS = {"command", "budget", "draw", "menu"}
 
@@ -465,6 +467,7 @@ def host(model, path, follows):
 
 
 def main(path, place=None, follows=None):
+    ctypes.CDLL(None).prctl(TIMER_SLACK, 1)
     if follows not in (None, "stdin"):
         raise SystemExit("usage: serve.py FILE [SOCKET [stdin]]")
     if place:
