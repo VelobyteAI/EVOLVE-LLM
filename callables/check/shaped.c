@@ -13,7 +13,7 @@ static struct schema {
     uint32_t size, asked;
     uint8_t bytes[widest];
 } known[schemas];
-static uint32_t limit[3], late, end;
+static uint32_t limit[3], late, end, put_off;
 
 struct setting {
     const uint32_t *bytes;
@@ -38,6 +38,15 @@ static struct schema *find(struct setting value) {
         return one;
     }
     return NULL;
+}
+
+static int holds(struct setting value, const char *word) {
+    size_t size = strlen(word), same = 0;
+    for (uint32_t i = 0; i < value.size && same < size; ++i) {
+        if (i + size > value.size) return 0;
+        for (same = 0; same < size && value.bytes[i + same] == (uint8_t)word[same]; ++same) {}
+    }
+    return same == size;
 }
 
 static uint32_t choose(const uint32_t *tokens, uint32_t size) {
@@ -80,16 +89,16 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
         struct setting format = {NULL, 0}, begins = {NULL, 0};
         place += header + count;
         if (size) format = given(own, size, 0), begins = given(own, size, 1), settings += size;
+        if (holds(format, "\"text\"") && !begins.size) format.size = 0;
         uint32_t start = 0;
         for (uint32_t i = 0; i < begins.size; ++i)
             if (begins.bytes[i] >= '0' && begins.bytes[i] <= '9') start = start * 10 + begins.bytes[i] - '0';
         if (keep > source->size || keep + count > limit[1] || want > count) verdict = CALLABLE_FAILED;
         if (format.size && !verdict) {
             struct schema *schema = find(format);
-            char word[] = "refused";
             if (!schema || !begins.size) verdict = CALLABLE_FAILED;
-            else if (memmem(schema->bytes, schema->size, word, sizeof word - 1)) verdict = CALLABLE_FAILED;
-            else if (want && schema->asked < late) ++schema->asked, verdict = AGAIN;
+            else if (holds(format, "refused")) verdict = CALLABLE_FAILED;
+            else if (want && schema->asked < late) ++schema->asked, ++put_off, verdict = AGAIN;
         }
         struct text made = {0};
         if (!verdict) {
@@ -131,5 +140,6 @@ uint32_t callable_extras(uint32_t *words, size_t room) {
 }
 
 uint32_t callable_close(void) {
+    fprintf(stderr, "not ready %u times\n", put_off);
     return 0;
 }
