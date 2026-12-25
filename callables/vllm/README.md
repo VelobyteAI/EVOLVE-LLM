@@ -144,6 +144,8 @@ vLLM's own code runs it after each pass, from the last right token on. The guess
 
 [drafted.py](drafted.py) tests this on a card and says how many tokens a step brings.
 
+**A `pattern` and a `format` side by side:** xgrammar holds only one of them. It would drop the pattern without a word. zod 4 sends such pairs for `email`, `uuid`, `datetime`, `date`, `ipv4` and `ipv6`. For these the callable leaves out the `format`, and zod's stricter pattern holds the reply. It knows them letter for letter, from [zod.py](zod.py), a list of the patterns that zod 4.6.7 writes. With any other pattern the format stays and holds the reply as before, and the pattern does not, so a client has to check that pattern itself. Holding both would take one regex that joins the two. For some patterns that takes many seconds, during which the other requests wait too. A format that vLLM refuses is left out if the grammar can hold the pattern beside it.
+
 ## Texts in host memory
 
 | In the configuration | Meaning |

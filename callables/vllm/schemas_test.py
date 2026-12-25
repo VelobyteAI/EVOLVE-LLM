@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import random
+import re
 import sys
 import time
 from os.path import dirname
@@ -13,6 +14,7 @@ from transformers import AutoTokenizer
 
 sys.path.insert(0, dirname(__file__))
 import schemas
+from zod import PAIRS
 
 tokenizer = AutoTokenizer.from_pretrained(sys.argv[1])
 VOCABULARY, dice = 151936, random.Random(3)
@@ -122,6 +124,33 @@ for prompt in ([1, 2], [1, OPENS, 7, CLOSES, 5, TURN, 3]):
 assert made.begin(0, {"response_format": b'{"type": "text"}', "reply_begins": b'{"from": 1}'}, [0], []) in (False, None)
 for bad in (b"{", b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "("}}}', b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "array", "contains": {"type": "null"}, "uniqueItems": true}}}'):
     assert ready(made, bad, 1) is schemas.UNUSABLE, bad
+def follows(schema, text):
+    begun = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": schema}}).encode(), 0)
+    assert begun is not schemas.UNUSABLE, schema
+    tokens = [*tokenizer.encode(json.dumps(text)), made.ends[0]]
+    bits, _ = masks(made, [(9999, begun, 0, tokens[:-1], len(tokens) - 1)])
+    first, _ = masks(made, [(9998, begun, 0, [], 1)])
+    return all(int(row[token >> 5]) >> (token & 31) & 1 for row, token in zip([*first, *bits], tokens))
+
+
+TEXTS = {
+    "email": ["a.b@c.co", "a@b.c.com", "a@b", "a"],
+    "date": ["2020-02-29", "2021-02-28", "2021-02-29", "2020-02-30", "2020-1-1"],
+    "ipv4": ["1.2.3.4", "255.0.0.1", "01.2.3.4", "999.1.1.1"],
+    "ipv6": ["1:2:3:4:5:6:7:8", "::1", "1::", "::", "1::2:3:4:5", "::ffff:1.2.3.4", "1:2"],
+    "uuid": [*(f"123e4567-e89b-{version}2d3-a456-426614174000" for version in range(10)), "00000000-0000-0000-0000-000000000000", "123e4567-e89b-12d3-c456-426614174000"],
+    "date-time": [f"{day}T10:20:30{fraction}{zone}" for day in ("2020-02-29", "2020-02-30") for fraction in ("", *("." + "7" * digits for digits in range(1, 11))) for zone in ("Z", "+01:00", "")],
+}
+for form, pattern, right, wrong in [
+    *((form, pattern, *([text for text in TEXTS[form] if bool(re.search(pattern, text)) == fits] for fits in (True, False))) for form, pattern in sorted(PAIRS)),
+    ("date", r"^\d{4}-\d{2}-\d{2}$", ["2020-01-31"], ["2020-99-99"]),
+    ("ipv4", r"^\d+\.\d+\.\d+\.\d+$", ["1.2.3.4"], ["999.1.1.1"]),
+    ("email", "^.+@.+$", ["a@b.co"], ["a b@!"]),
+    ("date", ".+", ["2020-01-31"], ["x", "2020-13-01"]),
+    ("starts_with", "^ab.*", ["abc"], ["xabc"]),
+]:
+    both = {"type": "object", "properties": {"a": {"type": "string", "format": form, "pattern": pattern}}, "required": ["a"]}
+    assert right and wrong and all(follows(both, {"a": text}) for text in right) and not any(follows(both, {"a": text}) for text in wrong), f"{form} and its pattern do not hold together"
 TAB, LINE = (tokenizer.encode(sign)[0] for sign in "\t\n")
 LIMITED = {"type": "object", "properties": {"a": {"type": "string", "minLength": 3, "maxLength": 12}, "b": {"type": "array", "items": {"type": "string", "maxLength": 9}, "maxItems": 3}, "c": {"type": "object", "propertyNames": {"maxLength": 8}, "additionalProperties": {"type": "null"}}}, "required": ["a", "b", "c"], "additionalProperties": False}
 spelled = [tokenizer.decode([n]) for n in range(VOCABULARY)]

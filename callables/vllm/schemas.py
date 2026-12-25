@@ -10,11 +10,12 @@ import numpy as np
 import torch
 import xgrammar
 from filling import FAILED, LATE, Fillings
+from patterns import settled
 from pydantic import TypeAdapter
 from vllm.entrypoints.generate.base.protocol import AnyResponseFormat, structured_outputs_from_response_format
 from vllm.sampling_params import SamplingParams
 from vllm.tokenizers import cached_tokenizer_from_config
-from vllm.v1.structured_output.backend_xgrammar import XgrammarBackend, validate_xgrammar_grammar
+from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS, XgrammarBackend, validate_xgrammar_grammar
 from vllm.v1.structured_output.request import get_structured_output_key
 
 MENU = {"response_format": {"form": "anything", "state": "same"}, "reply_begins": {"form": [], "state": "same"}}
@@ -100,7 +101,7 @@ class Schemas:
         return text.index(self.after) + 1 if self.after in text else None
 
     def compile(self, value):
-        wanted = structured_outputs_from_response_format(None, TypeAdapter(AnyResponseFormat).validate_python(json.loads(value)))
+        wanted = structured_outputs_from_response_format(None, TypeAdapter(AnyResponseFormat).validate_python(settled(json.loads(value), STRING_SUPPORTED_FORMATS)))
         if wanted is None:
             return None
         params = SamplingParams(structured_outputs=wanted)
