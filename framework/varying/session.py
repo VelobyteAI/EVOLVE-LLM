@@ -1,5 +1,6 @@
 from .answers import Answer
 from .forms import read_forms, subterms, swap, write
+from .selection import Selection
 
 
 class Session:
@@ -11,6 +12,9 @@ class Session:
         self.read_ports(written)
         self.steps = self.written_steps(written) if written != steps else steps
         self.remember_ports(self.steps)
+
+    def selection(self):
+        return Selection(self.steps, self.library)
 
     def read_steps(self, log):
         text = log.read_text()

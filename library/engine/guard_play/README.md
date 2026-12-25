@@ -72,7 +72,8 @@ Six groups of eight questions, one group after the other. The eight arrive in th
 
 * **The fault:** a back that sends them all at once computes the common beginning several times, though the first of them would have stored it for the others. [`ranked`](../ranked) and [`repeats_wait`](../repeats_wait) let the others wait one call.
 * **What is counted:** the prompt tokens computed, against the least possible: each common beginning once and each question's own tokens.
-* **The bound:** a quarter more than that least. An engine that reads each beginning a second time is at half as much again, one that never does within a few in a hundred.
+* **The bound:** a quarter more than that least. An engine that reads each beginning twice computes about four tenths more or worse, and one that never does stays within a few in a hundred.
+* **The same setting needn't show in another back:** `running_ahead` is flagged when its questions don't wait for each other, and [`cut_guessing`](../cut_guessing) isn't.
 * **An engine that sends the next call before it has the last answer** may be flagged here, as `overlapped` is: it starts the others before the first has stored anything. That's the price of its overlap, so compare it with the same engine before a change.
 
 ### A long wait for the first token
