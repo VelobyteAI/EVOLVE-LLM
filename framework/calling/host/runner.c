@@ -167,7 +167,7 @@ void run(const char *library, const uint8_t *config, size_t size, const uint32_t
     }
     if (callable.memory) {
         uint32_t told[64] = {0}, words = callable.memory(told, 64);
-        if (words < 2 || words > 64 || !told[0] || !told[1]) {
+        if (words && (words < 2 || words > 64 || !told[0] || !told[1])) {
             fprintf(stderr, "%s did not tell how much memory its sequences share\n", library);
             end(1);
         }

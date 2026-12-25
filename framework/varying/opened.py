@@ -55,7 +55,7 @@ class Number:
     today: str
     path: tuple
     range: Range
-    asked: bool
+    condition: str | None
 
 
 class Ranges:
@@ -95,13 +95,13 @@ class Ranges:
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
         if not premises:
-            return Range(0, LARGEST_NUMBER), False
+            return Range(0, LARGEST_NUMBER), None
         if len(premises) > 1 or len(premises[0]) != 2:
             raise CannotOpen(f"{name} is bound to more than a range of its own: {' '.join(map(write, premises))}")
         condition = self.whole(premises[0][0], part.partition(".")[0])
         if condition not in self.found:
             raise CannotOpen(f"{name} has no range: no line in the library says for which numbers ({condition} {number}) holds")
-        return self.found[condition], True
+        return self.found[condition], condition
 
 
 class Opened:
@@ -115,8 +115,9 @@ class Opened:
         if not words or len(set(words)) != len(words):
             raise CannotOpen(f"these numbers can't be told apart by name: {' '.join(sorted(words))}")
         self.term = self.with_each([number.word for number in self.numbers])
-        self.steps = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
-                      if step[0] in ("bind", "pick") or not any(map(is_number, subterms(step)))]
+        kept = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
+                if step[0] in ("bind", "pick") or not any(map(is_number, subterms(step)))]
+        self.steps = [("state", (number.condition, number.word)) for number in self.numbers if number.condition] + kept
         built_in = [term for term in subterms(self.term) if is_number(term)]
         if built_in:
             raise CannotOpen(f"some numbers of the engine have no name: {' '.join(built_in)}")
@@ -166,7 +167,7 @@ class Written:
 
     def problem(self):
         parts = self.asked.parts
-        ranges = [bound for number in self.numbers if number.asked for bound in self.bounds(number)]
+        ranges = [bound for number in self.numbers if number.condition for bound in self.bounds(number)]
         return ("problem",
                 ("inputs", *parts["inputs"], *((number.word, "Nat") for number in self.numbers)),
                 ("params", *parts["params"]),
@@ -223,7 +224,7 @@ pub fn in_range(n: &Numbers) -> bool
 
     def numbers_statement(self):
         term = self.opened.with_each([f"n.{number.word}" for number in self.numbers])
-        ranges = "\n".join(f"  pub {number.word} : {self.within(number)}" for number in self.numbers if number.asked)
+        ranges = "\n".join(f"  pub {number.word} : {self.within(number)}" for number in self.numbers if number.condition)
         return f"""{self.uses(self.opened.engine)}from Rattle.open_numbers.types use Numbers
 {SORTS}from Prim.Native.Nat use ℕ, ◌≤◌
 
