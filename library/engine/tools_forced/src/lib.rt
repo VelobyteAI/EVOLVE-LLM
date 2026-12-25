@@ -1,0 +1,660 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use conversing::{Book, Meant, Menu, Reader, Setting, Wanted};
+use http::{Body, body};
+use ordinary::{Piece, nothing, pieces, quotes};
+use reply::{json_response, push_u64};
+
+#[derive(Drop)]
+pub enum Choice {
+    Free,
+    Must,
+    One(Vec<u8>),
+}
+
+#[derive(Drop)]
+pub struct Easing {
+    pub raw: Vec<u8>,
+    pub rule: Result<Vec<u8>, Vec<u8>>,
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn explained(name: &[u8], why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.explained name.now why.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn odd_tools() -> Vec<u8>
+    ensures { result ≡ specs.odd_tools }
+{
+    explained(b"\"tools\"", b"To make the model call a tool, or to keep it to one call, this server needs a name for each function of 1 to 64 letters, digits, _ or -.")
+}
+
+#[total]
+fn unknown() -> Vec<u8>
+    ensures { result ≡ specs.unknown }
+{
+    explained(b"\"tool_choice\"", b"The function named here is not among the tools.")
+}
+
+#[total]
+fn crowded() -> Vec<u8>
+    ensures { result ≡ specs.crowded }
+{
+    explained(b"\"tools\"", b"The rule for calls of these tools is too long for this server.")
+}
+
+#[total]
+fn next<'a>(name: &[u8], all: &'a [Piece]) -> Option<(&'a [u8], &'a [Piece])>
+    ensures { elim result [ | Some r ↦ specs.given name.now all.now ≡ r.0.now ∷ specs.given name.now r.1.now | None ↦ specs.given name.now all.now ≡ [] ] }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return Some((&rest[0].value, &rest[1..])); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn sole(name: &[u8], all: &[Piece]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.sole (specs.given name.now all.now) }
+{
+    let Some((value, rest)) = next(name, all) else { return None; };
+    if next(name, rest).is_some() { return None; }
+    Some(copied(value))
+}
+
+#[total]
+fn is(word: &[u8], v: Option<Vec<u8>>) -> bool
+    ensures { result ≡ specs.is word.now v }
+{
+    match v {
+        None => false,
+        Some(v) => v.as_slice() == word,
+    }
+}
+
+#[total]
+fn name_within(f: Option<Vec<u8>>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.name_within f }
+{
+    match f {
+        None => None,
+        Some(f) => match pieces(true, &f) {
+            None => None,
+            Some(all) => sole(b"\"name\"", &all),
+        },
+    }
+}
+
+#[total]
+fn name_in(all: &[Piece]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.name_in all.now }
+{
+    if !is(b"\"function\"", sole(b"\"type\"", all)) { return None; }
+    name_within(sole(b"\"function\"", all))
+}
+
+#[total]
+fn name_of(v: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.name_of v.now }
+{
+    match pieces(true, v) {
+        None => None,
+        Some(all) => name_in(&all),
+    }
+}
+
+#[total]
+fn named(name: Option<Vec<u8>>) -> Choice
+    ensures { result ≡ specs.named name }
+{
+    match name {
+        None => Choice::Free,
+        Some(name) => Choice::One(name),
+    }
+}
+
+#[total]
+fn chosen(v: Option<Vec<u8>>) -> Choice
+    ensures { result ≡ specs.chosen v }
+{
+    match v {
+        None => Choice::Free,
+        Some(v) => if v.as_slice() == b"\"required\"" { Choice::Must } else { named(name_of(&v)) },
+    }
+}
+
+#[total]
+fn letter(b: u8) -> bool
+    ensures { result ≡ specs.letter b }
+{
+    (b >= 97 && b <= 122) || ((b >= 65 && b <= 90) || ((b >= 48 && b <= 57) || (b == 95 || b == 45)))
+}
+
+#[total]
+fn letters(text: &[u8]) -> bool
+    ensures { result ≡ specs.letters text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if !letter(rest[0]) { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn bare(name: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.bare name.now }
+{
+    let rest = if name.is_empty() { name } else { &name[1..] };
+    &rest[..name.len().saturating_sub(2)]
+}
+
+#[total]
+fn plain(name: &[u8]) -> bool
+    ensures { result ≡ specs.plain name.now }
+{
+    quotes(name) && (name.len() >= 3 && (name.len() <= 66 && letters(bare(name))))
+}
+
+#[total]
+fn any(name: &[u8], names: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.any name.now names.now }
+{
+    let mut rest = names;
+    while !rest.is_empty() {
+        if name == rest[0].as_slice() { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn besides(out: Vec<Vec<u8>>, name: Vec<u8>) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.besides out name }
+{
+    let mut out = out;
+    if !any(&name, &out) { out.push(name); }
+    out
+}
+
+#[total]
+fn collect(all: &[Piece]) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.collect [] all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        let Some(name) = name_of(&rest[0].value) else { return None; };
+        if !plain(&name) { return None; }
+        out = besides(out, name);
+        rest = &rest[1..];
+    }
+    Some(out)
+}
+
+#[total]
+fn names_in(v: Option<Vec<u8>>) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.names_in v }
+{
+    match v {
+        None => None,
+        Some(v) => match pieces(false, &v) {
+            None => None,
+            Some(all) => collect(&all),
+        },
+    }
+}
+
+#[total]
+fn part(out: &mut Vec<u8>, by: &[u8])
+    ensures { out.new ≡ out.old ++ specs.parted out.old by.now }
+{
+    if !out.is_empty() { out.extend_from_bytes(by); }
+}
+
+#[total]
+fn tags(names: &[Vec<u8>]) -> Vec<u8>
+    ensures { result ≡ specs.tags [] names.now }
+{
+    let mut out = Vec::new();
+    let mut rest = names;
+    while !rest.is_empty() {
+        part(&mut out, b", ");
+        out.extend_from_bytes(b"{\"type\": \"tag\", \"begin\": \"<tool_call>\\n{\\\"name\\\": \\\"");
+        out.extend_from_bytes(bare(&rest[0]));
+        out.extend_from_bytes(b"\\\", \\\"arguments\\\": \", \"content\": {\"type\": \"json_schema\", \"json_schema\": {\"type\": \"object\"}}, \"end\": \"}\\n</tool_call>\"}");
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn written(kind: &[u8], once: bool, names: &[Vec<u8>]) -> Vec<u8>
+    ensures { result ≡ specs.written kind.now once names.now }
+{
+    let mut out = copied(b"{\"type\": \"structural_tag\", \"format\": {\"type\": ");
+    out.extend_from_bytes(kind);
+    out.extend_from_bytes(b", \"stop_after_first\": ");
+    if once { out.extend_from_bytes(b"true"); } else { out.extend_from_bytes(b"false"); }
+    out.extend_from_bytes(b", \"tags\": [");
+    out.extend_from_bytes(&tags(names));
+    out.extend_from_bytes(b"]}}");
+    out
+}
+
+#[total]
+fn typed(text: &[u8]) -> bool
+    ensures { result ≡ specs.typed 256 text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest[0] as u32 >= 256 { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn fitting(text: Vec<u8>) -> Result<Vec<u8>, Vec<u8>>
+    ensures { result ≡ specs.fitting text }
+{
+    if typed(&text) { Ok(text) } else { Err(odd_tools()) }
+}
+
+#[total]
+fn rule_for(choice: Choice, once: bool, names: &[Vec<u8>]) -> Result<Vec<u8>, Vec<u8>>
+    ensures { result ≡ specs.rule_for choice once names.now }
+{
+    match choice {
+        Choice::Free => fitting(written(b"\"triggered_tags\", \"triggers\": [\"<tool_call>\"]", true, names)),
+        Choice::Must => fitting(written(b"\"tags_with_separator\", \"separator\": \"\\n\", \"at_least_one\": true", once, names)),
+        Choice::One(name) => {
+            if !any(&name, names) { return Err(unknown()); }
+            let mut one = Vec::new();
+            one.push(name);
+            fitting(written(b"\"tags_with_separator\", \"separator\": \"\\n\", \"at_least_one\": true", true, &one))
+        }
+    }
+}
+
+#[total]
+fn rule(choice: Choice, once: bool, names: Option<Vec<Vec<u8>>>) -> Result<Vec<u8>, Vec<u8>>
+    ensures { result ≡ specs.rule choice once names }
+{
+    match names {
+        None => Err(odd_tools()),
+        Some(names) => if names.is_empty() { Err(odd_tools()) } else { rule_for(choice, once, &names) },
+    }
+}
+
+#[total]
+fn forces(choice: &Choice) -> bool
+    ensures { result ≡ specs.forces choice.now }
+{
+    match choice {
+        Choice::Free => false,
+        Choice::Must => true,
+        Choice::One(_name) => true,
+    }
+}
+
+#[total]
+fn choice_in(all: &[Piece]) -> Choice
+    ensures { result ≡ specs.choice_in all.now }
+{
+    chosen(sole(b"\"tool_choice\"", all))
+}
+
+#[total]
+fn single(all: &[Piece]) -> bool
+    ensures { result ≡ specs.single all.now }
+{
+    is(b"false", sole(b"\"parallel_tool_calls\"", all)) && !is(b"\"none\"", sole(b"\"tool_choice\"", all))
+}
+
+#[total]
+fn something(name: &[u8], all: &[Piece]) -> bool
+    ensures { result ≡ specs.something name.now all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name && !nothing(&rest[0].value) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn asks_rule(all: &[Piece]) -> bool
+    ensures { result ≡ specs.asks_rule all.now }
+{
+    something(b"\"tools\"", all) && (forces(&choice_in(all)) || single(all))
+}
+
+#[total]
+fn textual(v: &[u8]) -> bool
+    ensures { result ≡ specs.textual v.now }
+{
+    match pieces(true, v) {
+        None => false,
+        Some(all) => is(b"\"text\"", sole(b"\"type\"", &all)),
+    }
+}
+
+#[total]
+fn drops(forced: bool, once: bool, name: &[u8], value: &[u8]) -> bool
+    ensures { result ≡ specs.drops forced once (record { name = name.now; value = value.now }) }
+{
+    (forced && name == b"\"tool_choice\"") || ((once && name == b"\"parallel_tool_calls\"") || (name == b"\"response_format\"" && textual(value)))
+}
+
+#[total]
+fn kept(forced: bool, once: bool, all: &[Piece]) -> Vec<Piece>
+    ensures { result ≡ specs.kept forced once all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        if !drops(forced, once, &rest[0].name, &rest[0].value) { out.push(Piece { name: copied(&rest[0].name), value: copied(&rest[0].value) }); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn left_over(all: &[Piece]) -> Vec<Piece>
+    ensures { result ≡ specs.left_over all.now }
+{
+    kept(forces(&choice_in(all)), single(all), all)
+}
+
+#[total]
+fn laid(all: &[Piece]) -> Vec<u8>
+    ensures { result ≡ specs.laid [] all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        part(&mut out, b",");
+        out.extend_from_bytes(&rest[0].name);
+        out.push(58);
+        out.extend_from_bytes(&rest[0].value);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn request_of(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.request_of text.now }
+{
+    let mut out = copied(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: ");
+    push_u64(&mut out, text.len() as u64);
+    out.extend_from_bytes(b"\r\n\r\n");
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn without(all: &[Piece]) -> Vec<u8>
+    ensures { result ≡ specs.without all.now }
+{
+    let mut text = Vec::new();
+    text.push(123);
+    text.extend_from_bytes(&laid(all));
+    text.push(125);
+    request_of(&text)
+}
+
+#[total]
+fn alike(one: &[Piece], two: &[Piece]) -> bool
+    ensures { result ≡ specs.alike one.now two.now }
+{
+    let mut one = one;
+    let mut two = two;
+    while !one.is_empty() {
+        if two.is_empty() { return false; }
+        if !(one[0].name.as_slice() == two[0].name.as_slice() && one[0].value.as_slice() == two[0].value.as_slice()) { return false; }
+        one = &one[1..];
+        two = &two[1..];
+    }
+    two.is_empty()
+}
+
+#[total]
+fn split_as(all: &[Piece], found: Option<Vec<Piece>>) -> bool
+    ensures { result ≡ specs.split_as all.now found }
+{
+    match found {
+        None => false,
+        Some(found) => alike(&found, all),
+    }
+}
+
+#[total]
+fn reads_as(book: &Book, raw: &[u8], all: &[Piece]) -> bool
+    ensures { result ≡ specs.reads_as book.now raw.now all.now }
+{
+    match body(book.request, raw) {
+        Ok(Body::Whole(text)) => split_as(all, pieces(true, text)),
+        Ok(Body::Wait(_need)) => false,
+        Err(()) => false,
+    }
+}
+
+#[total]
+fn rule_of(all: &[Piece]) -> Result<Vec<u8>, Vec<u8>>
+    ensures { result ≡ specs.rule_of all.now }
+{
+    rule(choice_in(all), single(all), names_in(sole(b"\"tools\"", all)))
+}
+
+#[total]
+fn eased(book: &Book, all: &[Piece]) -> Option<Easing>
+    ensures { result ≡ specs.eased book.now all.now }
+{
+    let left = left_over(all);
+    let raw = without(&left);
+    if !reads_as(book, &raw, &left) { return None; }
+    Some(Easing { raw, rule: rule_of(all) })
+}
+
+#[total]
+fn from_split(book: &Book, found: Option<Vec<Piece>>) -> Option<Easing>
+    ensures { result ≡ specs.from_split book.now found }
+{
+    match found {
+        None => None,
+        Some(all) => if asks_rule(&all) { eased(book, &all) } else { None },
+    }
+}
+
+#[total]
+fn from_raw(book: &Book, raw: &[u8]) -> Option<Easing>
+    ensures { result ≡ specs.from_body book.now (specs.frame book.now.request raw.now) }
+{
+    match body(book.request, raw) {
+        Ok(Body::Whole(text)) => from_split(book, pieces(true, text)),
+        Ok(Body::Wait(_need)) => None,
+        Err(()) => None,
+    }
+}
+
+#[total]
+fn place_of(settings: &[Setting], name: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.place_of 0 settings.now name.now }
+    ensures small { elim result [ Some p ↦ p < length settings.now | None ↦ ⊤ ] }
+{
+    let mut at = 0usize;
+    let mut rest = settings;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return Some(at); }
+        at += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn offered(menu: &Menu) -> bool
+    ensures { result ≡ specs.offered menu.now }
+{
+    match place_of(&menu.settings, b"\"response_format\"") {
+        None => false,
+        Some(_one) => match place_of(&menu.settings, b"\"reply_begins\"") {
+            None => false,
+            Some(_two) => true,
+        },
+    }
+}
+
+#[total]
+fn wished(book: &Book, menu: &Menu, raw: &[u8]) -> Option<Easing>
+    ensures { result ≡ specs.wished book.now menu.now raw.now }
+{
+    if !offered(menu) { return None; }
+    from_raw(book, raw)
+}
+
+#[total]
+fn begins(prompt: usize) -> Vec<u8>
+    ensures { result ≡ specs.begins prompt }
+{
+    let mut out = copied(b"{\"from\": ");
+    push_u64(&mut out, prompt as u64);
+    out.push(b'}');
+    out
+}
+
+#[total]
+fn widened(text: &[u8]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        out.push(rest[0] as u32);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn put(longest: u32, mut settings: Vec<u32>, place: usize, v: &[u8]) -> Option<Vec<u32>>
+    requires { place < 4294967296 }
+    ensures { result ≡ specs.put longest settings place v.now }
+{
+    let left = (longest as usize).saturating_sub(settings.len());
+    if left < 2 || v.len() > left - 2 { return None; }
+    settings.push(place as u32);
+    settings.push(v.len() as u32);
+    settings.append(&mut widened(v));
+    Some(settings)
+}
+
+#[total]
+fn bound(menu: &Menu, settings: Vec<u32>, text: &[u8]) -> Option<Vec<u32>>
+    requires { specs.Sensible menu.now }
+    ensures { result ≡ specs.bound menu.now.longest settings text.now (specs.place_of 0 menu.now.settings specs.format_name) }
+{
+    match place_of(&menu.settings, b"\"response_format\"") {
+        None => None,
+        Some(place) => put(menu.longest, settings, place, text),
+    }
+}
+
+#[total]
+fn begun(menu: &Menu, prompt: usize, settings: Option<Vec<u32>>) -> Option<Vec<u32>>
+    requires { specs.Sensible menu.now }
+    ensures { result ≡ specs.begun_at menu.now.longest prompt (specs.place_of 0 menu.now.settings specs.begins_name) settings }
+{
+    match place_of(&menu.settings, b"\"reply_begins\"") {
+        None => None,
+        Some(place) => match settings {
+            None => None,
+            Some(settings) => put(menu.longest, settings, place, &begins(prompt)),
+        },
+    }
+}
+
+#[total]
+fn by_rule(menu: &Menu, wanted: Wanted, rule: Result<Vec<u8>, Vec<u8>>) -> Result<Wanted, Vec<u8>>
+    requires { specs.Sensible menu.now }
+    ensures { specs.Rules menu.now wanted rule result }
+{
+    let Wanted { settings, notes, text, budget, stream, stop } = wanted;
+    match rule {
+        Err(wire) => Err(wire),
+        Ok(made) => {
+            let prompt = text.len();
+            match begun(menu, prompt, bound(menu, settings, &made)) {
+                None => Err(crowded()),
+                Some(settings) => Ok(Wanted { settings, notes, text, budget, stream, stop }),
+            }
+        }
+    }
+}
+
+#[derive(Drop)]
+struct Forced<R> {
+    book: Book,
+    menu: Menu,
+    inner: R,
+    ghost ready: { specs.Sensible menu },
+}
+
+impl<level l, R: Reader<l>> Reader<l> for Forced<R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.tools_forced it.book it.menu (R-Reader.meaning it.inner) };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        let first = self.inner.read(id, raw);
+        if let Meant::Waits(need) = first { return Meant::Waits(need); }
+        let Some(easing) = wished(&self.book, &self.menu, raw) else { return first; };
+        let Easing { raw: other, rule } = easing;
+        match self.inner.read(id, &other) {
+            Meant::Waits(_need) => Meant::Tells(odd_tools()),
+            Meant::Tells(wire) => Meant::Tells(wire),
+            Meant::Wants(wanted) => match by_rule(&self.menu, wanted, rule) {
+                Err(wire) => Meant::Tells(wire),
+                Ok(wanted) => Meant::Wants(wanted),
+            },
+        }
+    }
+}
+
+#[total]
+pub fn tools_forced_open<level l, R: Reader<l> + Drop<l>>(book: Book, menu: Menu, inner: R) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sensible menu }
+    ensures { result-Reader.meaning result ≡ specs.tools_forced book menu (R-Reader.meaning inner) }
+{
+    Forced { book, menu, inner }
+}
