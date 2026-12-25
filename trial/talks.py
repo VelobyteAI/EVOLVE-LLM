@@ -1,0 +1,144 @@
+import collections, concurrent.futures, json, random, signal, subprocess, sys, tempfile, time, urllib.request
+from pathlib import Path
+
+root, work = Path(__file__).resolve().parent.parent, Path(tempfile.mkdtemp())
+WORDS = "river stone garden window market harbour letter winter engine paper bridge forest candle mirror island valley copper silver ladder basket".split()
+TALKS, TURNS = 20, 6
+bad, port = 0, 18500
+
+
+def words(dice, count):
+    return " ".join(dice.choice(WORDS) for _ in range(count))
+
+
+def config(name, places, factors, most):
+    global port
+    port += 1
+    run = json.loads((root / "configs/qwen3-cpu.json").read_text())
+    run.update(port=port, capacity=places, context=6144, max_tokens=most, default_tokens=most)
+    library = run["callable"]["library"]
+    run["callable"] = [{"library": library, "config": {
+        "command": ["python3", "{root}/callables/process/serve.py", "{root}/trial/model.py"], "model": "{assets}", "budget": 512,
+        "log": str(work / f"{name}.{card}.log"), "dead": str(work / f"{name}.{card}.dead"), "factor": factor}} for card, factor in enumerate(factors)]
+    path = root / f"configs/trial-{name}.json"
+    path.write_text(json.dumps(run))
+    return path, run
+
+
+def talk(run, number, system, starts, dies):
+    dice = random.Random(number)
+    messages = [{"role": "system", "content": system}] if system else []
+    time.sleep(starts)
+    told = []
+    for turn in range(TURNS):
+        size = dice.randint(200, 800) if turn == 0 else dice.randint(20, 100)
+        messages.append({"role": "user", "content": f"{words(dice, size)} #{number:02}{turn:02}"})
+        body = json.dumps({"model": "Qwen/Qwen3-0.6B", "messages": messages, "max_tokens": run["max_tokens"], "temperature": 0}).encode()
+        began = time.monotonic()
+        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{run['port']}/v1/chat/completions", body, {"Content-Type": "application/json"}), timeout=120) as reply:
+            said = json.loads(reply.read())
+        text = said["choices"][0]["message"]["content"]
+        told.append((f"{number:02}{turn:02}", began, time.monotonic(), said["usage"]["prompt_tokens"], text, said["choices"][0]["finish_reason"]))
+        messages.append({"role": "assistant", "content": text})
+        time.sleep(dice.random() * 0.4)
+    return told
+
+
+def landed(name):
+    where, fed = {}, []
+    for card in 0, 1:
+        path, rows = work / f"{name}.{card}.log", []
+        for line in path.read_text().splitlines() if path.exists() else ():
+            rows += json.loads(line)[1]
+        fed.append(sum(count for _, _, count, *_ in rows if count > 17))
+        last = collections.defaultdict(list)
+        for sequence, base, count, want, tag in rows:
+            chain = last[sequence]
+            if not chain or chain[-1][0] + chain[-1][1] != base or chain[-1][2]:
+                chain.clear()
+            chain.append((base, count, want))
+            if tag:
+                where.setdefault(tag, []).append((card, sum(c for _, c, _ in chain)))
+    return where, fed
+
+
+def played(rule, image_of, name, places=16, factors=(1, 1), most=200, system="", gap=0.0, dies=None):
+    global bad
+    name = f"{name}-{rule}"
+    path, run = config(name, places, factors, most)
+    image = work / name
+    subprocess.run([root / "prepare", image_of, path, image], check=True, stdout=subprocess.DEVNULL)
+    errors = (work / f"{name}.err").open("w")
+    server = subprocess.Popen([root / "serve", image, path], stdout=subprocess.PIPE, stderr=errors, text=True)
+    if not any(line.startswith("ready") for line in server.stdout):
+        sys.exit(f"{name} did not start: " + (work / f"{name}.err").read_text()[-1500:])
+    with concurrent.futures.ThreadPoolExecutor(TALKS + 1) as pool:
+        if dies is not None:
+            pool.submit(lambda: (time.sleep(dies), (work / f"{name}.1.dead").touch()))
+        talks = [pool.submit(talk, run, number, system, number * gap, dies) for number in range(TALKS)]
+        turns = {}
+        for one in talks:
+            try:
+                turns.update((t[0], t) for t in one.result())
+            except Exception as wrong:
+                bad += 1
+                print("WORDS FAIL", name, repr(wrong)[:200], flush=True)
+    server.send_signal(signal.SIGINT)
+    code = server.wait(60)
+    if code:
+        bad += 1
+        print("WORDS FAIL", name, "ends with", code, (work / f"{name}.err").read_text()[-400:].replace("\n", " "), flush=True)
+    where, fed = landed(name)
+    home = later = forgot = again = 0
+    cards = collections.Counter()
+    for tag, (_, began, over, size, *_rest) in turns.items():
+        seen = where.get(tag, [])
+        if not seen:
+            continue
+        cards[seen[-1][0]] += 1
+        again += len(seen) > 1
+        before = where.get(f"{tag[:2]}{int(tag[2:]) - 1:02}")
+        if before:
+            later += 1
+            at_home = seen[0][0] == before[-1][0]
+            home += at_home
+            forgot += at_home and seen[0][1] > size / 2
+    events = sorted(e for tag, (_, began, over, *_rest) in turns.items() if tag in where for e in ((began, 1, where[tag][-1][0]), (over, -1, where[tag][-1][0])))
+    busy, peak, apart = [0, 0], [0, 0], 0
+    for _, step, card in events:
+        busy[card] += step
+        peak[card] = max(peak[card], busy[card])
+        apart = max(apart, abs(busy[0] - busy[1]))
+    first = [where[f"{n:02}00"][0][0] for n in range(TALKS) if f"{n:02}00" in where]
+    lasted = sorted(over - began for _, began, over, *_rest in turns.values())
+    print(f"WORDS {name}: {len(turns)} of {TALKS * TURNS} turns; later turns at home {home} of {later}, of those read anew {forgot}; tokens read {sum(fed)} ({fed[0]} + {fed[1]}); "
+          f"turns a card {cards[0]} + {cards[1]}; first turns {''.join(map(str, first))}; most at once {peak[0]} + {peak[1]}, furthest apart {apart}; started twice {again}; "
+          f"a turn: middle {lasted[len(lasted) // 2]:.2f} s, slowest {lasted[-1]:.2f} s; in all {max(t[2] for t in turns.values()) - min(t[1] for t in turns.values()):.1f} s", flush=True)
+    return {tag: (t[3], t[4], t[5]) for tag, t in turns.items()}
+
+
+rules = dict(one.split("=") for one in sys.argv[1:])
+shared = "You are a careful helper. " + words(random.Random(99), 1500)
+longer = "You are a careful helper. " + words(random.Random(98), 3500)
+plays = {
+    "talks": {},
+    "talks-1000": {"most": 1000},
+    "shared": {"system": shared, "gap": 0.15},
+    "shared-1000": {"system": shared, "gap": 0.15, "most": 1000},
+    "shared-crowd": {"system": shared},
+    "shared-long": {"system": longer, "gap": 0.15},
+    "shared-long-1000": {"system": longer, "gap": 0.15, "most": 1000},
+    "forget": {"places": 4},
+    "slow": {"factors": (1, 6)},
+    "dead": {"dies": 1.5},
+}
+first = {}
+for name, settings in plays.items():
+    for rule, image in rules.items():
+        replies = played(rule, image, name, **settings)
+        base = first.setdefault(len(settings.get("system", "")), replies)
+        if replies != base:
+            bad += 1
+            print("WORDS FAIL", name, rule, "other replies:", sum(replies.get(t) != base.get(t) for t in {*replies, *base}), flush=True)
+print("WORDS every reply the same in every play" if not bad else f"WORDS {bad} things wrong", flush=True)
+sys.exit(bad > 0)
