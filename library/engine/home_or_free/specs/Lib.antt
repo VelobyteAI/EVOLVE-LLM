@@ -1,0 +1,158 @@
+from Rattle.ordering.specs use Rank, below, better, clip, or_first, ordered, place_of, requests, search, turn
+from Rattle.routing.specs use Question, Router, Routes, Side, router_at, router_says
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some, some_inj
+from std.Path use ◌≡◌, refl, ap, subst, sym, ◌∙◌
+
+abbrev pub Tokens : ℕ → Type 0
+Tokens n = n ≤ 1048576
+
+pub tokens_128 : Tokens 128
+tokens_128 = omega
+
+pub tokens_512 : Tokens 512
+tokens_512 = omega
+
+pub tokens_2048 : Tokens 2048
+tokens_2048 = omega
+
+pub any_tokens : (each : ℕ) → each ≤ 1048576 → Tokens each
+any_tokens _ fits = fits
+
+abbrev pub opened : Side → ℕ
+opened side = clip (requests side)
+
+abbrev pub unread : Question → Side → ℕ
+unread question side = clip (length question.text - side.cached)
+
+abbrev pub price : ℕ → Question → Side → ℕ
+price each question side = opened side * each + unread question side
+
+abbrev pub ranked : ℕ → Question → Side → Rank
+ranked each question side = record { first = price each question side; second = requests side; third = turn side }
+
+abbrev pub home : ℕ → Question → ℕ → Side → Option Rank
+home each question _ side = some (ranked each question side)
+
+abbrev pub home_or_free : ℕ → Router
+home_or_free each = ordered (home each)
+
+pub home_or_free_routes : (each : ℕ) → Tokens each → Routes (home_or_free each)
+home_or_free_routes _ _ = tt
+
+abbrev pub Goes_home : ℕ → Router → Type 0
+Goes_home each r = (m : r.State) (question : Question) (sides : List Side) (here there : Side) (place : ℕ) →
+    get_elem? sides (router_says (router_at r m) question sides) ≡ some here → get_elem? sides place ≡ some there → there.lost ≡ false →
+    opened here * each ≤ opened there * each + (unread question there - unread question here)
+
+abbrev Low : Option (ℕ × Rank) → ℕ → Type 0
+Low none n = 1 ≤ 0
+Low (some (_, least)) n = least.first ≤ n
+
+below_low : (a b : Rank) → below a b ≡ true → a.first ≤ b.first
+below_low a b under = go (eqb a.first b.first) refl under
+  where
+    go : (e : Bool) → eqb a.first b.first ≡ e → cond e (cond (eqb a.second b.second) (ltb a.third b.third) (ltb a.second b.second)) (ltb a.first b.first) ≡ true → a.first ≤ b.first
+    go true same _ = grind only same
+    go false _ less = grind only less
+
+not_below : (a b : Rank) → below a b ≡ false → b.first ≤ a.first
+not_below a b over = go (eqb a.first b.first) refl over
+  where
+    go : (e : Bool) → eqb a.first b.first ≡ e → cond e (cond (eqb a.second b.second) (ltb a.third b.third) (ltb a.second b.second)) (ltb a.first b.first) ≡ false → b.first ≤ a.first
+    go true same _ = grind only same
+    go false _ less = grind only less
+
+taken : (at : ℕ) (a : Rank) (best : Option (ℕ × Rank)) → Low (better at (some a) best) a.first
+taken at a none = omega
+taken at a (some (place, least)) = go (below a least) refl
+  where
+    go : (b : Bool) → below a least ≡ b → Low (cond b (some (at, a)) (some (place, least))) a.first
+    go true _ = omega
+    go false over = not_below a least over
+
+lower : (at : ℕ) (a : Rank) (best : Option (ℕ × Rank)) (n : ℕ) → Low best n → Low (better at (some a) best) n
+lower at a none n wrong = absurd (omega only wrong)
+lower at a (some (place, least)) n low = go (below a least) refl
+  where
+    go : (b : Bool) → below a least ≡ b → Low (cond b (some (at, a)) (some (place, least))) n
+    go true under = let u = below_low a least under in omega only (u, low)
+    go false _ = low
+
+mod _ (each : ℕ) (question : Question) where
+  abbrev next : ℕ → Option (ℕ × Rank) → Side → Option (ℕ × Rank)
+  next at best s = cond s.lost best (better at (some (ranked each question s)) best)
+
+  abbrev Found : ℕ → Option (ℕ × Rank) → List Side → ℕ → Rank → Type 0
+  Found at best ss place least = (best ≡ some (place, least)) ⊎
+      ((k : ℕ) × (side : Side) × (place ≡ at + k) × (get_elem? ss k ≡ some side) × (least ≡ ranked each question side))
+
+  still : (at : ℕ) (best : Option (ℕ × Rank)) (s : Side) (n : ℕ) → Low best n → Low (next at best s) n
+  still at best s n low = go s.lost
+    where
+      go : (b : Bool) → Low (cond b best (better at (some (ranked each question s)) best)) n
+      go true = low
+      go false = lower at (ranked each question s) best n low
+
+  keeps : (at : ℕ) (best : Option (ℕ × Rank)) (ss : List Side) (n : ℕ) → Low best n → Low (search (home each question) at best ss) n
+  keeps at best [] n low = low
+  keeps at best (s ∷ ss) n low = keeps (suc at) (next at best s) ss n (still at best s n low)
+
+  finds : (at : ℕ) (best : Option (ℕ × Rank)) (ss : List Side) (k : ℕ) (s : Side) → get_elem? ss k ≡ some s → s.lost ≡ false →
+      Low (search (home each question) at best ss) (price each question s)
+  finds at best [] k s wrong _ = absurd (cc wrong)
+  finds at best (t ∷ ss) zero s same on =
+      let e : t ≡ s = some_inj.0 same in
+      let new : Low (next at best s) (price each question s) =
+          subst (λ b. Low (cond b best (better at (some (ranked each question s)) best)) (price each question s)) (sym on) (taken at (ranked each question s) best) in
+      keeps (suc at) (next at best t) ss (price each question s) (subst (λ x. Low (next at best x) (price each question s)) (sym e) new)
+  finds at best (t ∷ ss) (suc k) s there on = finds (suc at) (next at best t) ss k s there on
+
+  first_found : (at : ℕ) (best : Option (ℕ × Rank)) (s : Side) (ss : List Side) (place : ℕ) (least : Rank) →
+      better at (some (ranked each question s)) best ≡ some (place, least) → Found at best (s ∷ ss) place least
+  first_found at none s ss place least is =
+      let e = some_inj.0 is in let p : at ≡ place = ap (λ x. x.0) e in inr (0, s, omega only p, refl, sym (ap (λ x. x.1) e))
+  first_found at (some (old, rank)) s ss place least is = go (below (ranked each question s) rank) is
+    where
+      go : (b : Bool) → cond {A = Option (ℕ × Rank)} b (some (at, ranked each question s)) (some (old, rank)) ≡ some (place, least) → Found at (some (old, rank)) (s ∷ ss) place least
+      go true new = let e = some_inj.0 new in let p : at ≡ place = ap (λ x. x.0) e in inr (0, s, omega only p, refl, sym (ap (λ x. x.1) e))
+      go false kept = inl kept
+
+  one_more : (at : ℕ) (best : Option (ℕ × Rank)) (s : Side) (ss : List Side) (place : ℕ) (least : Rank) →
+      next at best s ≡ some (place, least) → Found at best (s ∷ ss) place least
+  one_more at best s ss place least is = go s.lost is
+    where
+      go : (b : Bool) → cond b best (better at (some (ranked each question s)) best) ≡ some (place, least) → Found at best (s ∷ ss) place least
+      go true kept = inl kept
+      go false new = first_found at best s ss place least new
+
+  held : (at : ℕ) (best : Option (ℕ × Rank)) (ss : List Side) (place : ℕ) (least : Rank) →
+      search (home each question) at best ss ≡ some (place, least) → Found at best ss place least
+  held at best [] place least is = inl is
+  held at best (s ∷ ss) place least is = elim (held (suc at) (next at best s) ss place least is) [
+      | inl was ↦ one_more at best s ss place least was
+      | inr (k, side, far, there, rank) ↦ inr (suc k, side, omega only far, there, rank) ]
+
+  cheapest_here : (sides : List Side) (here there : Side) (k : ℕ) (r : Option (ℕ × Rank)) → search (home each question) 0 none sides ≡ r →
+      Low r (price each question there) → get_elem? sides (or_first (place_of r)) ≡ some here → price each question here ≤ price each question there
+  cheapest_here sides here there k none _ wrong _ = absurd (omega only wrong)
+  cheapest_here sides here there k (some (place, least)) is low said = elim (held 0 none sides place least is) [
+      | inl nobody ↦ absurd (cc nobody)
+      | inr (at, side, far, found, rank) ↦
+          let p : place ≡ at = omega only far in
+          let same : side ≡ here = some_inj.0 (sym found ∙ ap (get_elem? sides) (sym p) ∙ said) in
+          let low_side : (ranked each question side).first ≤ price each question there = subst (λ x. x.first ≤ price each question there) rank low in
+          subst (λ x. price each question x ≤ price each question there) same low_side ]
+
+apart : (a b u v : ℕ) → a + u ≤ b + v → a ≤ b + (v - u)
+apart a b u v cheap = omega only cheap
+
+pub home_or_free_goes_home : (each : ℕ) → Goes_home each (home_or_free each)
+home_or_free_goes_home each m question sides here there place said found on =
+    apart (opened here * each) (opened there * each) (unread question here) (unread question there)
+      (cheapest_here each question sides here there place (search (home each question) 0 none sides) refl (finds each question 0 none sides place there found on) said)
