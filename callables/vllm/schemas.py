@@ -143,10 +143,12 @@ class Schemas:
         if value is None:
             return None
         try:
-            grammar = self.find(value)
-            if grammar and begins is None:
+            grammar, start = self.find(value), json.loads(begins)["from"] if begins is not None else None
+            if start is not None and len(history) + len(tokens) < start:
+                return None
+            if grammar and start is None:
                 raise ValueError("a schema without reply_begins")
-            return grammar and (grammar, self.request(sequence, value, json.loads(begins)["from"], history, tokens))
+            return grammar and (grammar, self.request(sequence, value, start, history, tokens))
         except Exception as error:
             print(f"a schema is refused: {type(error).__name__}{f': {error}' if SHOWN else ''}", file=sys.stderr, flush=True)
             return UNUSABLE
