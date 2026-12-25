@@ -514,6 +514,7 @@ def end(code):
     for stream in (sys.stdout, sys.stderr):
         with suppress(Exception):
             stream.flush()
+    ctypes.CDLL(None).fflush(None)
     os._exit(code)
 
 

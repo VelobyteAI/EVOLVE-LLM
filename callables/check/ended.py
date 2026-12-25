@@ -1,4 +1,5 @@
 import atexit
+import ctypes
 import json
 import socket
 import subprocess
@@ -14,6 +15,7 @@ pool = ThreadPoolExecutor(1)
 def open(config, limits, budget):
     pool.submit(time.sleep, 60)
     atexit.register(print, "cleaned up", flush=True)
+    ctypes.CDLL(None).printf(b"written in C\n")
     return lambda mode, moves, rows: [[1] * want for *_, want, _ in rows], 1
 
 
@@ -27,6 +29,6 @@ if __name__ == "__main__":
     for end in (ours, theirs):
         end.shutdown(socket.SHUT_RDWR)
     said, _ = process.communicate(timeout=100)
-    assert process.returncode == 0 and "cleaned up" in said, (process.returncode, said)
+    assert process.returncode == 0 and "cleaned up" in said and "written in C" in said, (process.returncode, said)
     assert time.monotonic() - begun < 30, "a thread of the callable that is still busy keeps the process from ending"
     print("ok   a process cleans up and ends, also when a thread of its callable is still busy")

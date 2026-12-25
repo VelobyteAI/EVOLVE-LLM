@@ -228,6 +228,24 @@ assert set(ask(made, row(3, "young", [1]), others=True)) <= {LATE} and not waits
 held["old"] = threading.Event()
 assert ask(made, row(4, "old", [1])) == [LATE] and {"old"} in waits, "a call in which nothing can go on comes back at once"
 held["old"].set()
+for schema in ("alone", "beside", "first", "second"):
+    held[schema] = threading.Event()
+filling.ALONE, usual = LONG, filling.ALONE
+timer = threading.Timer(0.5, held["alone"].set)
+timer.start()
+assert right(row(5, "alone", [1]), ask(made, row(5, "alone", [1]))[0]), "a call that is alone does not wait for a mask that comes a little later"
+begun = time.monotonic()
+assert ask(made, row(6, "beside", [1]), others=True) == [LATE] and time.monotonic() - begun < QUICK, "a call with other rows waits as long as one that is alone"
+held["beside"].set()
+until(made, row(6, "beside", [1]))
+filling.CALL, before = 0.2, filling.CALL
+timer = threading.Timer(0.1, held["first"].set)
+timer.start()
+begun = time.monotonic()
+got = ask(made, row(7, "first", [1]), row(8, "second", [1]))
+assert right(row(7, "first", [1]), got[0]) and got[1] is LATE and time.monotonic() - begun < 2, "a call that has a mask goes on waiting as if it had none"
+filling.ALONE, filling.CALL = usual, before
+held["second"].set()
 
 most = 4 * filling.CALL
 for n in range(5):
@@ -281,6 +299,21 @@ assert ask(made, row(1, "a", [8, 8]))[0] is LATE
 gate.set()
 soon(lambda: not made.running)
 assert right(row(1, "a", [8, 8, 9]), until(made, row(1, "a", [8, 8, 9]))[0]), "a matcher is used again after an error, and its mask is a wrong one"
+
+made = pool()
+passes(made, "a", "middling")
+made.known.update(marked=(filling.AGAIN, 0), middling=(0, LONG))
+order, quick = [], Matcher.fill_next_token_bitmask
+Matcher.fill_next_token_bitmask = lambda self, *given: (order.append(self.schema), quick(self, *given))[1]
+held["blocks"] = threading.Event()
+ask(made, row(1, "blocks", [1]))
+soon(lambda: running.get("blocks"))
+asked = [row(2, "marked", [2]), row(3, "middling", [2]), row(4, "young", [2])]
+ask(made, *asked)
+held["blocks"].set()
+until(made, *asked)
+Matcher.fill_next_token_bitmask = quick
+assert order == ["blocks", "young", "middling", "marked"], f"the schemas on trial come in a wrong order: {order}"
 
 made, said = pool(seconds=0.3), io.StringIO()
 gate = held["b"] = threading.Event()
