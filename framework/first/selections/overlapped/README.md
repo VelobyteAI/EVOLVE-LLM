@@ -24,4 +24,4 @@ Compare it without the [meter](../../../../callables/meter/README.md), behind wh
 * It doesn't cut long prompts. Keep the default for those.
 * It gains nothing from text that repeats, as in edits. Keep the default for that too.
 
-It has served a real model.
+It has served a real model, though not yet with the replies that have begun in front.
