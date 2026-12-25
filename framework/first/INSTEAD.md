@@ -116,13 +116,13 @@ What isn't named keeps its `default`. The first call only checks: it writes the 
 | `choices` | All names that count, with their values. |
 | `kept` | Whether it was there already. |
 | `guard` | `clean`, `not played`, or what [the guard](#does-a-reply-stand-still) says of replies that were not finished, broke off or stood still. |
-| `remarks` | A list of what else the guard found, such as far more calls than a reply needs. What it also says of the log you started from is left out, with a line that says so. |
+| `remarks` | A list of what else the guard found, such as far more calls than a reply needs. What it also says of the log you started from is left out, with a line that says so. Before them stand remarks about the choices: what `unordered` says of a changed part, and which of its numbers you didn't name. |
 
 It ends with 0 if the candidate stands, with 1 if something of ours failed, and with 3 if the candidate is refused. Then the line is `{"refused": [{"name": ..., "why": ...}]}`. An empty `name` means the choices together. Refused are unknown names, values out of range, names whose `when` doesn't hold, and choices with something under `unshown`. `ALLOW="PLACE=CHOICE ..."` lets such a choice through.
 
 `guard` doesn't look at the log you started from: a standing reply is told even if that log has the same fault. The game is small, so `clean` is a good sign and no more.
 
-`ROOM` is the disk space in MB that building may take. Each engine that is built at the same time needs a home of its own there, and there are at most four. The files must be committed, since the name stands for the commit. `SELECTION` starts from another log, `GUARD=no` leaves the game out.
+`ROOM` is the disk space in MB that building may take. Each engine that is built at the same time needs a home of its own there, and there are at most four. A home that would grow beyond its share is laid down anew. They lie in `HOMES`, by default inside `OUT`, and take their proofs from `EVOLVE_HOME`, or from `PROOFS`, a file that `evolve keep` has written. With `PROOFS` and `DOMAINS` nothing is put into `EVOLVE_HOME`. What isn't there is proved on the way. With `KEEP_FREE`, nothing is built if fewer MB than that are free, and the home is removed. The files must be committed, since the name stands for the commit. `SELECTION` starts from another log, `GUARD=no` leaves the game out.
 
 **If only numbers differ**, nothing has to be built. A worker [with open numbers](README.md#numbers-handed-over-at-the-start) takes them at the start, and the guard can take them as well:
 
@@ -180,6 +180,7 @@ framework/first/guard/all
 | --- | --- |
 | A reply broke off without a failure of its own | ends with an error |
 | A reply stood still for a long time | ends with an error |
+| A message needed more room than the memory has that the sequences share, or gave a text back against the rule | warns. If a reply is lost or stands still as well, that ends it with an error |
 | The fault of a back in `flagged` isn't seen, so the game's silence means nothing | ends with an error |
 | Replies weren't finished within the game | warns |
 | A log can't be played, and no `LOG.unplayable` beside it says why, as for [`drawing-log`](drawing-log.unplayable) | warns |
