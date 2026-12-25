@@ -1,4 +1,5 @@
 import atexit
+import os
 from contextlib import suppress
 from itertools import accumulate, cycle
 
@@ -36,6 +37,10 @@ def gated(worker, rows):
     from gate import Gate
 
     worker.gate = Gate(rows)
+
+
+def freed(worker):
+    return worker.gate.freed()
 
 
 def release(worker, fills):
@@ -141,6 +146,7 @@ def open(config, limits, budget):
             raise ValueError("early_room works with one card, without speculative_config, share and places")
         from gate import widen
 
+        os.environ["CUDA_MODULE_LOADING"] = "EAGER"
         widen()
     engine = EngineCore(settings, Executor.get_class(settings), log_stats=False)
     atexit.register(engine.shutdown)
@@ -166,7 +172,7 @@ def open(config, limits, budget):
     if early:
         engine.model_executor.collective_rpc(gated, args=(count,))
         atexit.register(lambda: engine.model_executor.collective_rpc(release, args=(None,)))
-        atexit.register(lambda: print(f"early passes: {told[1]} used, {told[0]} for nothing", flush=True))
+        atexit.register(lambda: print(f"early passes: {told[1]} used, {told[0]} for nothing, {engine.model_executor.collective_rpc(freed)[0]} let go by the clock", flush=True))
 
     def reader(turn, parts):
         def read():

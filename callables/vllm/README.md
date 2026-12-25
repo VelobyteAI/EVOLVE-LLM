@@ -84,9 +84,10 @@ vLLM compiles the kernels of its sampler at the first start on a machine, with o
 * The prepared pass has the same rows and room for one token and `early_room` guesses in each. It fits a message with these rows or fewer, no more guesses, and nothing else new. Set the engine's guesser to no more than that.
 * If the message brings something else, the prepared pass runs with nothing in it and is thrown away. That costs one pass.
 * A process of its own watches the clock and lets the card go after a second, whatever the host does. A pass that was let go like that is not used.
+* The driver loads every card program at the start (`CUDA_MODULE_LOADING=EAGER`). Otherwise the first use of one while the card waits would hold up the host until the clock lets go.
 * It works with one card, and not together with `speculative_config`, `share` or `places`: the callable then refuses to open.
 
-At its end the callable prints how many prepared passes were used and how many were not. [early_test.py](early_test.py) needs a card and a configuration, at `float32` as [test](test) does.
+At its end the callable prints how many prepared passes were used, how many were not, and how many the clock let go. [early_test.py](early_test.py) needs a card and a configuration, at `float32` as [test](test) does.
 
 ## What to expect
 

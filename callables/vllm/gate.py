@@ -63,5 +63,8 @@ class Gate:
     def fresh(self):
         return self.words[OPEN] != self.count and time.monotonic_ns() - self.times[SINCE] < 5e8 * LIMIT
 
+    def freed(self):
+        return self.words[FREED]
+
     def go(self):
         self.words[OPEN] = self.count
