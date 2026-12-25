@@ -88,11 +88,12 @@ static size_t ready(uint32_t i, uint32_t *said, size_t room) {
 static void tell(uint32_t i, struct text name, const uint32_t *said) {
     const uint32_t *offer = said + 2;
     fprintf(stderr, "callable %u: %.*s, %s, %u sequences, draws up to %u tokens, %s name answers early, ", i, (int)name.size,
-            (const char *)name.data, said[1] ? "trusted" : "untrusted", offer[3], offer[1], offer[2] ? "can" : "can't");
-    const uint32_t *menu = offer + 6, *store = menu + offer[5], *end = said + 1 + said[0];
-    fputs(offer[5] ? "settings " : "no settings, ", stderr);
+            (const char *)name.data, said[1] ? "trusted" : "untrusted", offer[offer_sequences], offer[offer_draw], offer[offer_later] ? "can" : "can't");
+    if (offer[offer_whole]) fprintf(stderr, "memory for %u tokens in steps of %u, ", offer[offer_whole], offer[offer_step]);
+    const uint32_t *menu = offer + offer_menu, *store = menu + offer[offer_bytes], *end = said + 1 + said[0];
+    fputs(offer[offer_bytes] ? "settings " : "no settings, ", stderr);
     while (menu < store) fputc((int)*menu++, stderr);
-    if (offer[5]) fputs(", ", stderr);
+    if (offer[offer_bytes]) fputs(", ", stderr);
     if (end - store < 3) fputs("no stores", stderr);
     for (int more = 0; end - store >= 3; store += 3, more = 1)
         fprintf(stderr, "%sstore %u with %u places%s", more ? ", " : "", store[0], store[1], store[2] ? " that last" : "");
@@ -100,21 +101,23 @@ static void tell(uint32_t i, struct text name, const uint32_t *said) {
 }
 
 static int alike(const uint32_t *one, uint32_t i, const uint32_t *other, uint32_t j) {
-    uint32_t at = 6, end = 8 + (one[7] > other[7] ? one[7] : other[7]);
-    while (at < end && one[at] == other[at]) ++at;
-    if (at == end) return 1;
+    const uint32_t *offers[2] = {one + 2, other + 2};
+    uint32_t settings[2], bytes[2], at = 0;
+    for (int k = 0; k < 2; ++k) {
+        settings[k] = offers[k][offer_settings];
+        bytes[k] = offers[k][offer_bytes];
+    }
+    while (at < bytes[0] && at < bytes[1] && offers[0][offer_menu + at] == offers[1][offer_menu + at]) ++at;
+    if (settings[0] == settings[1] && at == bytes[0] && at == bytes[1]) return 1;
     fprintf(stderr, "callables %u and %u are both trusted, but ", i, j);
-    if (at == 6) {
-        fprintf(stderr, "one takes up to %u words of settings and the other %u\n", one[6], other[6]);
+    if (settings[0] != settings[1]) {
+        fprintf(stderr, "one takes up to %u words of settings and the other %u\n", settings[0], settings[1]);
         return 0;
     }
-    if (at == 7) at = 8;
-    while (at < 8 + one[7] && at < 8 + other[7] && one[at] == other[at]) ++at;
-    fprintf(stderr, "their menus differ from byte %u on: ", at - 8);
-    const uint32_t *menus[2] = {one, other};
+    fprintf(stderr, "their menus differ from byte %u on: ", at);
     for (int k = 0; k < 2; ++k) {
-        if (at >= 8 + menus[k][7]) fputs("nothing", stderr);
-        for (uint32_t c = at; c < 8 + menus[k][7] && c < at + 60; ++c) fputc((int)menus[k][c], stderr);
+        if (at >= bytes[k]) fputs("nothing", stderr);
+        for (uint32_t c = at; c < bytes[k] && c < at + 60; ++c) fputc((int)offers[k][offer_menu + c], stderr);
         fputs(k ? "\n" : " and ", stderr);
     }
     return 0;
