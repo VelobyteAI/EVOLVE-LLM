@@ -1,4 +1,6 @@
+import contextlib
 import ctypes
+import io
 import json
 import select
 import sys
@@ -68,9 +70,38 @@ def chain():
     return told
 
 
+def anew():
+    sys.path.insert(0, f"{dirname(abspath(__file__))}/../process")
+    import serve
+
+    told, calls = [], []
+
+    def forward(mode, moves, rows):
+        calls.append(rows)
+        number = len(calls)
+
+        def read():
+            if number == 2:
+                raise RuntimeError("planted")
+            return [False] if number == 1 else [[7] * want for *_, want, _ in rows]
+
+        return read
+
+    lines = serve.Sequences(forward, (4, 64, WORDS), 64, lambda raised, words: told.append((raised, list(words))))
+    for keep, tokens in (0, [1, 2, 3]), (3, [LATER + 3]):
+        lines.step(0, array("I", [1, 1, keep, len(tokens), 0, 1, *tokens]))
+    with contextlib.redirect_stderr(io.StringIO()):
+        lines.finish()
+    lines.step(0, array("I", [1, 1, 0, 3, 0, 1, 1, 2, 3]))
+    lines.finish()
+    return told
+
+
 if __name__ == "__main__":
     got = chain()
     assert got == [AGAIN] * 5 + [FAILED, 7, 7], f"calls in a new child that rest on one another, one that rests on nothing, and a text sent anew give {got}"
+    got = anew()
+    assert got == [(False, [AGAIN]), (True, []), (False, [7])], f"a text that was not ready, and whose next call then failed, sent anew: {got}"
     for then in ("goes on", "raises", "dies"):
         got = play(sys.argv[1], then)
         assert got == [AGAIN] * 3, f"after a schema that is not ready, a child that {then} gives {got}"
