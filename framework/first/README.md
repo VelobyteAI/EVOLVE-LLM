@@ -212,7 +212,7 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 * **Beside a schema or `json_object`:** a model that always thinks, such as the DeepSeek distill, is served with its thoughts and the reply in the format. For Qwen3 the switch together with one of them is refused with the reason, and so are more fields in `chat_template_kwargs`. That error still names `false` as the only value for `enable_thinking`, though `true` is served.
 * **Not for Qwen4.** Its tokenizer marks the thinking tags as special, so they're left out of the text and nobody could see where the thoughts end. The switch stays refused there.
 
-**The sixth entry is text parts.** A message with two or more of them is read as one text, the parts joined with a line break, whatever the model. [`parts_joined`](../../library/engine/parts_joined) says how. A message with a part that isn't text is refused.
+**The sixth entry is text parts.** A message with two or more of them is read as one text, the parts joined with a line break, whatever the model. [`parts_joined`](../../library/engine/parts_joined) says how. A message with a part that isn't text is refused. **An empty part counts here:** a line break stands beside it, also where tools are offered. vLLM drops it, so there the prompt differs.
 
 **Only for models that write their calls as Qwen3 does.** The worker finds the [markers](../../library/engine/tool_marks) in the model's table, and they don't show how a model uses them: Qwen3-Coder has the same ones and writes its calls another way. So `serve` checks it, by two files:
 
@@ -229,7 +229,9 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 
 **`/v1/completions` has served the same small model.** vLLM's own benchmark was the client, many requests at once and with `ignore_eos`: every one was answered, none was refused, and both sides counted the same tokens. In float32, always with the most likely token, the replies were those of vLLM's own server: the same text, the same `finish_reason` and the same counts, whole and streamed, also for prompts with a turn written out by hand. Not tried there: a larger model, a `temperature` above 0, a model with a start token, and a schema.
 
-**Thinking, the text parts, and token ids and several stop texts on `/v1/completions` have only been tried with a made-up model** so far, not with a real one or a client. That goes for the DeepSeek distill as well: its template and its tokens were the real ones, its replies weren't.
+**Thinking, the text parts, and token ids and several stop texts on `/v1/completions` have served it too,** in float32 and always with the most likely token, beside vLLM's own server. Thoughts shown, hidden and switched off, tools beside thoughts, stop texts and ids gave the same thoughts, texts, calls, `finish_reason` and counts, whole and streamed, to the end and cut off. Two things differed. The one was a message with an empty text part, as said above. The other was white space: if the model writes only line breaks between its thoughts and a call, they come as `content` here, and vLLM leaves them out unless it streams. lm-eval was a client, with a few questions of gsm8k as token ids: its replies were the same from both servers. That says nothing about how well the model answers.
+
+**The DeepSeek distill has only been tried with made-up replies,** its template and its tokens being the real ones. Not tried with thinking: a larger model, and a temperature above 0.
 
 ## When the worker stops
 
