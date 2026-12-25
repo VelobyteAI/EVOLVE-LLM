@@ -1,0 +1,241 @@
+from Rattle.books.specs.Books use Books, Fair, Last_resort, size_of
+from Rattle.guessed.specs.Place use Probe
+from Rattle.pooled.specs.Filling use dropped_len, dropped_other
+from Rattle.pooled.specs.Hands use dropped
+from Rattle.shared_memory.specs.Holding use rounded
+from Rattle.shared_memory.specs.Rounding use rounded_up
+from Rattle.shared_memory.types use Memory
+from Rattle.site.specs.Tickets use Among
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
+from native.Bool use eqb, leb
+from native.List use get_or, get_or-set-ne, length, set
+from std.Bool use Bool, cond, false, not, true, true≢false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+abbrev pub One_text : ℕ → Memory → Type 0
+One_text full memory = rounded memory.step full ≤ memory.whole
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (h ∷ hs) = h + sum hs
+
+abbrev pub holding : ℕ → List ℕ → List ℕ
+holding i [] = []
+holding i (h ∷ hs) = cond (eqb h 0) (holding (suc i) hs) (i ∷ holding (suc i) hs)
+
+abbrev pub put : ℕ → List ℕ → List Probe → List ℕ
+put step held [] = held
+put step held (e ∷ es) = put step (set held e.slot (rounded step (size_of e))) es
+
+abbrev pub reads : ℕ → List Probe → Bool
+reads j [] = false
+reads j (e ∷ es) = (not (eqb e.keep 0) && eqb e.source j) || reads j es
+
+abbrev pub unread : List ℕ → List Probe → Bool
+unread [] es = true
+unread (j ∷ js) es = not (reads j es) && unread js es
+
+abbrev pub plain_fits : Memory → List ℕ → List ℕ → List Probe → Bool
+plain_fits memory held gone es = unread gone es && leb (sum (put memory.step (dropped held gone) es)) memory.whole
+
+abbrev pub spare : List ℕ → List Probe → List ℕ
+spare [] es = []
+spare (j ∷ js) es = cond (reads j es) (spare js es) (j ∷ spare js es)
+
+abbrev pub pick : (List ℕ → Bool) → List ℕ → List ℕ → List ℕ
+pick fits gone [] = gone
+pick fits gone (j ∷ js) = cond (fits gone) gone (pick fits (j ∷ gone) js)
+
+abbrev pub plain_books : Memory → Books
+plain_books memory = record {
+    State = List ℕ;
+    first = [];
+    holds = holding 0;
+    fits = plain_fits memory;
+    gives = λ held may es. pick (λ gone. plain_fits memory held gone es) [] (spare may es);
+    sends = λ held gone es. put memory.step (dropped held gone) es }
+
+halves : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+halves true true _ = (refl, refl)
+halves true false wrong = absurd (true≢false (sym wrong))
+halves false _ wrong = absurd (true≢false (sym wrong))
+
+joined : {a b : Bool} → a ≡ true → b ≡ true → a && b ≡ true
+joined one two = rw one two
+
+is_not : (a : Bool) → not a ≡ true → a ≡ false
+is_not true wrong = absurd (true≢false (sym wrong))
+is_not false _ = refl
+
+unread_at : (gone : List ℕ) (es : List Probe) (j : ℕ) → unread gone es ≡ true → Among j gone → reads j es ≡ false
+unread_at [] es j _ wrong = absurd wrong
+unread_at (i ∷ is) es j ok (inl same) = subst (λ j. reads j es ≡ false) same (is_not (reads i es) (halves (not (reads i es)) (unread is es) ok).0)
+unread_at (i ∷ is) es j ok (inr at) = unread_at is es j (halves (not (reads i es)) (unread is es) ok).1 at
+
+all_unread : (gone : List ℕ) (es : List Probe) → ((j : ℕ) → Among j gone → reads j es ≡ false) → unread gone es ≡ true
+all_unread [] es _ = refl
+all_unread (i ∷ is) es free = joined (ap not (free i (inl refl))) (all_unread is es (λ j at. free j (inr at)))
+
+spare_means : (may : List ℕ) (es : List Probe) (j : ℕ) → Among j (spare may es) → Among j may × (reads j es ≡ false)
+spare_means [] es j wrong = absurd wrong
+spare_means (i ∷ is) es j at = go (reads i es) refl (spare_means is es j) at
+  where
+    go : (x : Bool) → reads i es ≡ x → (Among j (spare is es) → Among j is × (reads j es ≡ false)) → Among j (cond x (spare is es) (i ∷ spare is es)) → Among j (i ∷ is) × (reads j es ≡ false)
+    go true _ more at = (inr (more at).0, (more at).1)
+    go false free more (inl same) = (inl same, subst (λ j. reads j es ≡ false) same free)
+    go false _ more (inr at) = (inr (more at).0, (more at).1)
+
+all_spare : (may : List ℕ) (es : List Probe) (j : ℕ) → Among j may → reads j es ≡ false → Among j (spare may es)
+all_spare [] es j wrong _ = absurd wrong
+all_spare (i ∷ is) es j at free = go (reads i es) refl (λ at. all_spare is es j at free) at
+  where
+    go : (x : Bool) → reads i es ≡ x → (Among j is → Among j (spare is es)) → Among j (i ∷ is) → Among j (cond x (spare is es) (i ∷ spare is es))
+    go true on more (inl same) = absurd (true≢false (sym on ∙ ap (λ j. reads j es) same ∙ free))
+    go true _ more (inr at) = more at
+    go false _ more (inl same) = inl same
+    go false _ more (inr at) = inr (more at)
+
+pick_means : (fits : List ℕ → Bool) (gone js : List ℕ) (j : ℕ) → Among j (pick fits gone js) → Among j gone ⊎ Among j js
+pick_means fits gone [] j at = inl at
+pick_means fits gone (i ∷ is) j at = go (fits gone) (pick_means fits (i ∷ gone) is j) at
+  where
+    go : (x : Bool) → (Among j (pick fits (i ∷ gone) is) → Among j (i ∷ gone) ⊎ Among j is) → Among j (cond x gone (pick fits (i ∷ gone) is)) → Among j gone ⊎ Among j (i ∷ is)
+    go true _ at = inl at
+    go false more at = elim (more at) [ | inl near ↦ elim near [ | inl same ↦ inr (inl same) | inr there ↦ inl there ] | inr later ↦ inr (inr later) ]
+
+abbrev Just : List ℕ → List ℕ → List ℕ → Type 0
+Just gone js all = ((j : ℕ) → Among j gone ⊎ Among j js → Among j all) × ((j : ℕ) → Among j all → Among j gone ⊎ Among j js)
+
+pick_fits : (fits : List ℕ → Bool) (gone js : List ℕ) → ((all : List ℕ) → Just gone js all → fits all ≡ true) → fits (pick fits gone js) ≡ true
+pick_fits fits gone [] good = good gone ((λ j at. elim at [ | inl here ↦ here | inr wrong ↦ absurd wrong ]), (λ j at. inl at))
+pick_fits fits gone (i ∷ is) good = go (fits gone) refl (pick_fits fits (i ∷ gone) is (λ all (into, from). good all
+    ((λ j at. into j (elim at [ | inl near ↦ inl (inr near) | inr later ↦ elim later [ | inl same ↦ inl (inl same) | inr there ↦ inr there ] ])),
+     (λ j at. elim (from j at) [ | inl near ↦ elim near [ | inl same ↦ inr (inl same) | inr there ↦ inl there ] | inr later ↦ inr (inr later) ]))))
+  where
+    go : (x : Bool) → fits gone ≡ x → fits (pick fits (i ∷ gone) is) ≡ true → fits (cond x gone (pick fits (i ∷ gone) is)) ≡ true
+    go true on _ = on
+    go false _ more = more
+
+abbrev Low : List ℕ → List ℕ → Type 0
+Low [] [] = Unit {0}
+Low [] (_ ∷ _) = ⊥
+Low (_ ∷ _) [] = ⊥
+Low (x ∷ xs) (y ∷ ys) = (x ≤ y) × Low xs ys
+
+low_by : (xs ys : List ℕ) → length xs ≡ length ys → ((j : ℕ) → get_or xs j 0 ≤ get_or ys j 0) → Low xs ys
+low_by [] [] _ _ = tt
+low_by [] (_ ∷ _) wrong _ = absurd (omega only wrong)
+low_by (_ ∷ _) [] wrong _ = absurd (omega only wrong)
+low_by (x ∷ xs) (y ∷ ys) long low = (low 0, low_by xs ys (omega only long) (λ j. low (suc j)))
+
+sum_low : (xs ys : List ℕ) → Low xs ys → sum xs ≤ sum ys
+sum_low [] [] _ = omega
+sum_low [] (_ ∷ _) wrong = absurd wrong
+sum_low (_ ∷ _) [] wrong = absurd wrong
+sum_low (x ∷ xs) (y ∷ ys) (one, more) = let r = sum_low xs ys more in omega only (one, r)
+
+low_set : (xs ys : List ℕ) (s v : ℕ) → Low xs ys → Low (set xs s v) (set ys s v)
+low_set [] [] s v _ = tt
+low_set [] (_ ∷ _) s v wrong = absurd wrong
+low_set (_ ∷ _) [] s v wrong = absurd wrong
+low_set (x ∷ xs) (y ∷ ys) zero v (_, more) = (omega, more)
+low_set (x ∷ xs) (y ∷ ys) (suc s) v (one, more) = (one, low_set xs ys s v more)
+
+low_put : (step : ℕ) (es : List Probe) (xs ys : List ℕ) → Low xs ys → Low (put step xs es) (put step ys es)
+low_put step [] xs ys low = low
+low_put step (e ∷ es) xs ys low = low_put step es (set xs e.slot (rounded step (size_of e))) (set ys e.slot (rounded step (size_of e))) (low_set xs ys e.slot (rounded step (size_of e)) low)
+
+set_zero : (held : List ℕ) (s : ℕ) → get_or (set held s 0) s 0 ≡ 0
+set_zero [] s = refl
+set_zero (_ ∷ _) zero = refl
+set_zero (_ ∷ hs) (suc s) = set_zero hs s
+
+stays_zero : (gone held : List ℕ) (j : ℕ) → get_or held j 0 ≡ 0 → get_or (dropped held gone) j 0 ≡ 0
+stays_zero [] held j nil = nil
+stays_zero (s ∷ ss) held j nil = stays_zero ss (set held s 0) j (go (eqb s j) refl)
+  where
+    go : (x : Bool) → eqb s j ≡ x → get_or (set held s 0) j 0 ≡ 0
+    go true on = let same : s ≡ j = grind only on in subst (λ j. get_or (set held s 0) j 0 ≡ 0) same (set_zero held s)
+    go false off = get_or-set-ne held s j 0 0 (λ same. grind only (off, same)) ∙ nil
+
+gone_zero : (gone held : List ℕ) (j : ℕ) → Among j gone → get_or (dropped held gone) j 0 ≡ 0
+gone_zero [] held j wrong = absurd wrong
+gone_zero (s ∷ ss) held j (inl same) = stays_zero ss (set held s 0) j (subst (λ j. get_or (set held s 0) j 0 ≡ 0) same (set_zero held s))
+gone_zero (s ∷ ss) held j (inr at) = gone_zero ss (set held s 0) j at
+
+in_or_out : (j : ℕ) (is : List ℕ) → Among j is ⊎ (Among j is → ⊥)
+in_or_out j [] = inr (λ wrong. wrong)
+in_or_out j (i ∷ is) = go (eqb i j) refl (in_or_out j is)
+  where
+    go : (x : Bool) → eqb i j ≡ x → Among j is ⊎ (Among j is → ⊥) → Among j (i ∷ is) ⊎ (Among j (i ∷ is) → ⊥)
+    go true on _ = inl (inl (grind only on))
+    go false _ (inl at) = inl (inr at)
+    go false off (inr away) = inr (λ at. elim at [ | inl same ↦ grind only (off, same) | inr there ↦ away there ])
+
+more_gone : (held gone all : List ℕ) → ((j : ℕ) → Among j gone → Among j all) → Low (dropped held all) (dropped held gone)
+more_gone held gone all into = low_by (dropped held all) (dropped held gone) (dropped_len all held ∙ sym (dropped_len gone held)) (λ j. go j (in_or_out j all))
+  where
+    go : (j : ℕ) → Among j all ⊎ (Among j all → ⊥) → get_or (dropped held all) j 0 ≤ get_or (dropped held gone) j 0
+    go j (inl at) = let nil = gone_zero all held j at in omega only nil
+    go j (inr away) = let a = dropped_other all held j away in let b = dropped_other gone held j (λ at. away (into j at)) in omega only (a, b)
+
+all_nil : (xs : List ℕ) → ((j : ℕ) → get_or xs j 0 ≡ 0) → sum xs ≡ 0
+all_nil [] _ = refl
+all_nil (x ∷ xs) nil = let a : x ≡ 0 = nil 0 in let r = all_nil xs (λ j. nil (suc j)) in omega only (a, r)
+
+only_one : (xs : List ℕ) (s v : ℕ) → ((j : ℕ) → (j ≡ s → ⊥) → get_or xs j 0 ≡ 0) → sum (set xs s v) ≤ v
+only_one [] s v _ = omega
+only_one (x ∷ xs) zero v nil = let r = all_nil xs (λ j. nil (suc j) (λ wrong. omega only wrong)) in omega only r
+only_one (x ∷ xs) (suc s) v nil = let a : x ≡ 0 = nil 0 (λ wrong. omega only wrong) in let r = only_one xs s v (λ j off. nil (suc j) (λ same. off (omega only same))) in omega only (a, r)
+
+not_held : (held : List ℕ) (i j : ℕ) → (Among (i + j) (holding i held) → ⊥) → get_or held j 0 ≡ 0
+not_held [] i j _ = refl
+not_held (h ∷ hs) i zero away = go (eqb h 0) refl away
+  where
+    go : (x : Bool) → eqb h 0 ≡ x → (Among (i + 0) (cond x (holding (suc i) hs) (i ∷ holding (suc i) hs)) → ⊥) → h ≡ 0
+    go true on _ = grind only on
+    go false _ away = absurd (away (inl omega))
+not_held (h ∷ hs) i (suc j) away = not_held hs (suc i) j (λ at. away (go (eqb h 0) (let e : suc i + j ≡ i + suc j = omega in subst (λ k. Among k (holding (suc i) hs)) e at)))
+  where
+    go : (x : Bool) → Among (i + suc j) (holding (suc i) hs) → Among (i + suc j) (cond x (holding (suc i) hs) (i ∷ holding (suc i) hs))
+    go true at = at
+    go false at = inr at
+
+mod _ (full : ℕ) (memory : Memory) (one : One_text full memory) where
+  tries : (held may gone : List ℕ) (es : List Probe) → ((j : ℕ) → Among j gone → Among j may) → plain_fits memory held gone es ≡ true → plain_fits memory held ((plain_books memory).gives held may es) es ≡ true
+  tries held may gone es into fits = pick_fits (λ g. plain_fits memory held g es) [] (spare may es) (λ all (covers, just).
+      let two = halves (unread gone es) (leb (sum (put memory.step (dropped held gone) es)) memory.whole) fits in
+      let low = sum_low (put memory.step (dropped held all) es) (put memory.step (dropped held gone) es) (low_put memory.step es (dropped held all) (dropped held gone)
+        (more_gone held gone all (λ j at. covers j (inr (all_spare may es j (into j at) (unread_at gone es j two.0 at)))))) in
+      let room = two.1 in
+      joined (all_unread all es (λ j at. elim (just j at) [ | inl wrong ↦ absurd wrong | inr there ↦ (spare_means may es j there).1 ])) (grind only (low, room)))
+
+  by_itself : (held gone : List ℕ) (e : Probe) → Last_resort full e → (Among e.slot gone → ⊥) → ((j : ℕ) → Among j (holding 0 held) → (j ≡ e.slot) ⊎ Among j gone) → plain_fits memory held gone (e ∷ []) ≡ true
+  by_itself held gone e (own, short) stays others =
+      let size = only_one (dropped held gone) e.slot (rounded memory.step (size_of e)) nil in let up = rounded_up memory.step (size_of e) full short in
+      let low : sum (set (dropped held gone) e.slot (rounded memory.step (size_of e))) ≤ memory.whole = omega only (size, up, one) in
+      joined (all_unread gone (e ∷ []) unasked) (grind only low)
+    where
+      unasked : (j : ℕ) → Among j gone → reads j (e ∷ []) ≡ false
+      unasked j at = go (eqb e.keep 0) refl (eqb e.source j) refl
+        where
+          go : (x : Bool) → eqb e.keep 0 ≡ x → (y : Bool) → eqb e.source j ≡ y → (not x && y) || false ≡ false
+          go true _ _ _ = refl
+          go false _ false _ = refl
+          go false off true on = elim own [
+            | inl none_kept ↦ absurd (grind only (off, none_kept))
+            | inr itself ↦ let same : j ≡ e.slot = grind only (on, itself) in absurd (stays (subst (λ j. Among j gone) same at)) ]
+      nil : (j : ℕ) → (j ≡ e.slot → ⊥) → get_or (dropped held gone) j 0 ≡ 0
+      nil j off = go (in_or_out j gone)
+        where
+          go : Among j gone ⊎ (Among j gone → ⊥) → get_or (dropped held gone) j 0 ≡ 0
+          go (inl at) = gone_zero gone held j at
+          go (inr away) = stays_zero gone held j (not_held held 0 j (λ at. let e2 : 0 + j ≡ j = omega in elim (others j (subst (λ k. Among k (holding 0 held)) e2 at)) [ | inl mine ↦ off mine | inr there ↦ away there ]))
+
+  pub plain_books_fair : Fair full (plain_books memory)
+  plain_books_fair = record {
+      only_these = λ held may es j at. elim (pick_means (λ g. plain_fits memory held g es) [] (spare may es) j at) [ | inl wrong ↦ absurd wrong | inr there ↦ (spare_means may es j there).0 ];
+      tries_all = tries;
+      alone = by_itself }
