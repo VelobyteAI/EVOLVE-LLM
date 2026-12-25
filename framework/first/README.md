@@ -156,6 +156,7 @@ Such an entry also says when a request has to be treated as before. An entry mar
 | One of the five kinds below | Error 400 | Answered |
 | `tools`, a tool message or an assistant message with tool calls, for a model that writes calls as Qwen3 does | Error 400 | Answered, with the calls in fields of their own |
 | Tools together with a `response_format` other than text | Error 400 | Error 400 that says why |
+| `tool_choice` with `required` or a named function, without `tools` | Ignored | Error 400 that says why |
 | A value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` that isn't served | Error 400 that names the field | Error 400 that says why, too |
 | `response_format` with a schema that can't be applied, where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
 | `POST /v1/completions` | Error 404 | Answered |
@@ -173,14 +174,14 @@ With several stop texts, the reply ends at the one that is complete first, and o
 
 If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Thinking can't be switched on. Every other refusal is the same as in `conversing`.
 
-The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
+The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`.
 
 **The second entry is a reply in JSON.** If the callable offers `response_format`, the schema is checked before the callable gets it. One that isn't valid JSON, has no known type or uses a keyword that can't be applied is refused with an error 400 that says so. For the others the callable is told where the reply begins. A request without the field, with `null`, or with `{"type": "text"}` is treated as if this entry weren't there: [`stays_ruled`](../../library/engine/json_kind/specs/Asking.antt) proves it for a request that doesn't ask.
 
 **The third entry is tools.** A reply with an open call never ends as finished by itself, whatever ended it. [`tools_kind`](../../library/engine/tools_kind) says what else is promised, and [`whole_calls`](../../library/engine/whole_calls) what a client gets for an open call and where vLLM does otherwise. The entry is `optional`, so a selection may leave it out.
 
 * **Served:** `tools`, `tool_choice` with `auto` or `none`, tool messages, assistant messages with tool calls, several stop texts, streaming.
-* **Refused with the reason:** `tool_choice` with `required` or a named function, `parallel_tool_calls: false`, and tools together with a schema or `json_object`.
+* **Refused with the reason:** `tool_choice` with `required` or a named function where no tools are offered, and tools together with a schema or `json_object`.
 * **`finish_reason`** is `length` for a reply that breaks off inside a call, also if no tokens ran out.
 * **Text parts** of one message are joined with a line break in a request with tools, as in vLLM. In other requests they are joined with nothing between.
 
@@ -201,6 +202,14 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 | `forms.json` | [`profile.py`](../tools/profile.py), beside `model.bin` | `"tools": "qwen3"` if the model's profile says so, its chat template is, by its SHA-256, the one that was compared, and the prompt ends as it did then, with an empty think block. `"tools": "none"` if the model lacks one of the markers: then the worker refuses requests with tools by itself, and serves all others. |
 
 If they don't fit, `serve` ends with exit 3 before the worker starts. Nothing of this is proved, and **a worker that is started without `serve` isn't checked**. If `needs.json` is missing, `serve` says so and goes on. `prepare` copies it, so keep it beside the worker.
+
+**The fifth entry makes the model call a tool, or keeps it to one call.** It serves `tool_choice` with `required` or a named function, and `parallel_tool_calls: false`, all together with `tools`. [`tools_forced`](../../library/engine/tools_forced) writes the request anew without these fields, so the prompt is the one of `auto`, and adds a rule for the reply in Qwen3's own form of a call. The entry is `optional`.
+
+* **It needs a callable that holds a reply to a rule,** one whose menu has `response_format` and `reply_begins` and that takes the type `structural_tag`. If the menu lacks one of the two, these requests get an error 400, as before.
+* **That the model then calls isn't proved.** The rule reaches the callable, and the rest is the callable's part.
+* **Arguments may be any JSON object.** The tool's `parameters` aren't enforced, and neither is `strict: true`, here or with `auto`.
+* **A call may still break off** at `max_tokens` or a stop text. Then `finish_reason` is `length`.
+* **Refused with the reason:** a named function that isn't among the tools, functions whose names have other characters than letters, digits, `_` and `-`, and so many tools that the rule is longer than the callable's settings may be. Each tool takes a little more than 200 bytes of it.
 
 Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
