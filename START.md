@@ -111,7 +111,7 @@ Step 2 used to build the engine for `welcoming`. You can [still build it](#2-bui
 * **No more than 64.** Beyond that nobody has measured yet how long our engine itself takes between two calls of the model.
 * **Too many are refused:** [vLLM's callable](callables/vllm/README.md) doesn't start then, and says how much of its cache is missing.
 
-This has been measured with one large model on one card, and only with 16 and 40 places. There, 40 places wrote clearly more in the same time than 16, and replies in new conversations were finished sooner. Try it with your own model and requests.
+This has been measured with one large model on one card, and only with 16 and 40 places. There, 40 places wrote clearly more in the same time than 16, and replies in new conversations were finished sooner. The price: with many long prompts at once, the first token of a reply came somewhat later. Try it with your own model and requests.
 
 ### A model without a profile
 
