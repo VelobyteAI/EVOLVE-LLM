@@ -57,7 +57,7 @@ A client then uses `https://llm.example.com/v1` as its address and one of the ke
 | `map_hash_bucket_size` | nginx does not start if a key is longer than 36 characters or a little more |
 | `limit_conn` | One address can take all places. Raise the number if many people share an address |
 
-`limit_conn` also bounds how many costly requests one address has open at once, such as long prompts or deeply nested schemas. The server reads all requests in one thread, so a client that sends many of them together can hold up the replies of others. To bound how many a client sends in a second, nginx has [`limit_req`](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html).
+`limit_conn` also bounds how many costly requests one address has open at once, such as long prompts. The server reads all requests in one thread, so a client that sends many of them together can hold up the replies of others. To bound how many a client sends in a second, nginx has [`limit_req`](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html).
 
 A request larger than 1 MB is refused by nginx unless `client_max_body_size` says otherwise, and one larger than `request` in the run configuration by the server. nginx writes a line for each request into its access log, which the server does not.
 
