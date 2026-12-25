@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -uo pipefail
+T=${RUNNER_TEMP:?}
+export RATTLE_SDK="$T/toolchain" EVOLVE_SDK_DIR="$T/toolchain" EVOLVE_HOME="$T/evolve" PYTHONPATH=framework
+[ ! -f "$T/kept-proofs" ] || evolve/evolve kept "$T/kept-proofs"
+old=13f2797307a088d2ecbfa06f69adfcafe7e74364 new=af5619e91023bbbb0a64260213d7429c1114c945
+lay() { git rm -rqf --ignore-unmatch framework/first/admits framework/first/checks framework/first/workers; git checkout -q "$1" -- framework/first/prove framework/first/admits framework/first/workers; if git cat-file -e "$1:framework/first/checks" 2>/dev/null; then git checkout -q "$1" -- framework/first/checks; fi; }
+sum() { sha256sum < "$1" | cut -c1-24; }
+prove_both() {
+    local name=$1 v out a b
+    for v in old new; do
+        lay "${!v}"; out=$T/$v/$name; mkdir -p "$out"
+        if [ -n "${MADE:-}" ]; then cp -r "$MADE" "$out/opened"; OPENED=$out/opened PROBLEM=opened RUN_RESULTS_DIR=$out framework/first/prove "$T/engine-$name" > "$T/said" 2>&1
+        else PROBLEM=$name RUN_RESULTS_DIR=$out framework/first/prove "$T/engine-$name" > "$T/said" 2>&1; fi || { echo "RESULT $name $v NOT BUILT"; tail -30 "$T/said" | cut -c1-300; return; }
+    done
+    a=$(sum "$T/old/$name/offline.verdict") b=$(sum "$T/new/$name/offline.verdict")
+    if [ "$a" = "$b" ]; then echo "RESULT $name worker the same $a"; else echo "RESULT $name worker DIFFERS $a $b"; fi
+    for file in needs.json promises.json numbers.json offline.verdict.axioms; do
+        if [ ! -e "$T/old/$name/$file" ] && [ ! -e "$T/new/$name/$file" ]; then continue; fi
+        if diff <(sed -E 's/[0-9a-f]{64}/WORKER/g' "$T/old/$name/$file") <(sed -E 's/[0-9a-f]{64}/WORKER/g' "$T/new/$name/$file"); then echo "RESULT $name $file the same but for the worker's hash"; else echo "RESULT $name $file DIFFERS"; fi
+    done
+}
+for place in framework/first/admits/*/; do
+    problem=$(basename "$place")
+    framework/first/build realize -p "$PWD/framework/first/$problem" -l "$PWD/framework/first/$problem-log" selected_engine "$T/engine-$problem" > "$T/said" 2>&1 || { echo "RESULT $problem no engine"; tail -20 "$T/said"; continue; }
+    MADE= prove_both "$problem"
+done
+for log in framework/first/*-log framework/first/opened/watched/*/*; do
+    problem=$(basename "$log" -log) name=opened-$problem
+    if [ "$log" = "${log%-log}" ]; then problem=$(basename "$(dirname "$log")"); fi
+    [ -d "framework/first/admits/$problem" ] || continue
+    if ! python3 -B -m varying.opened "$log" "$T/made-$name" 2> "$T/cannot"; then echo "RESULT $name can't be opened: $(tail -n 1 "$T/cannot")"; continue; fi
+    framework/first/build realize -p "$T/made-$name/problem" -l "$T/made-$name/log" selected_engine "$T/engine-$name" > "$T/said" 2>&1 || { echo "RESULT $name no engine"; tail -20 "$T/said"; continue; }
+    MADE=$T/made-$name prove_both "$name"
+done
+for v in old new; do lay "${!v}"; framework/first/guard/play framework/first/sharing-log $(seq 200) > "$T/games-$v" 2> "$T/said" || tail -20 "$T/said"; done
+if cmp "$T/games-old" "$T/games-new"; then echo "RESULT sharing's games the same, $(wc -l < "$T/games-new") lines, $(cut -d: -f1 "$T/games-new" | sort -u | wc -l) draws, $(grep -c ': Stop' "$T/games-new") stops"; else echo "RESULT sharing's games DIFFER"; fi
+lay "$new"

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -uo pipefail
+T=${RUNNER_TEMP:?}
+work=$T/starts; mkdir "$work"
+mkdir -p "$T/files"
+"$ASSET_PYTHON" -I -S framework/tools/profile.py "$SERVE_CONFIG" "$T/files" || exit 1
+for v in old new; do cp -r "$T/files" "$work/$v"; for file in offline.verdict needs.json promises.json; do if [ -f "$T/$v/sharing/$file" ]; then cp "$T/$v/sharing/$file" "$work/$v/"; fi; done; chmod +x "$work/$v/offline.verdict"; ls "$work/$v" | tr '\n' ' '; echo; done
+for v in old new; do
+    if PROBLEM=sharing SELECTION=framework/first/sharing-log framework/menu/test "$work/$v" "$SERVE_CONFIG" > "$work/menu-$v" 2>&1; then echo "RESULT menu/test $v passes, $(grep -c '^ok' "$work/menu-$v") cases, $(grep -c 'is refused' "$work/menu-$v") of them refusals"; else echo "RESULT menu/test $v FAILS"; tail -20 "$work/menu-$v"; fi
+done
+if diff "$work/menu-old" "$work/menu-new"; then echo "RESULT menu/test says the same for both"; else echo "RESULT menu/test DIFFERS"; fi
+sed 's/words\[1\] = 16;/words[1] = STEP;/' framework/menu/said.c > "$work/said.c"
+library() { local so=$work/m$1-$2.so; [ -f "$so" ] || gcc -std=gnu11 -O2 -I framework/vendor -DWHOLE="$1"u -DSTEP="$2"u -shared -fPIC -o "$so" "$work/said.c"; echo "$so"; }
+gcc -std=gnu11 -O2 -I framework/vendor -shared -fPIC -o "$work/none.so" framework/menu/said.c
+start() {
+    local v=$1 config=$2 code=0 pid
+    ./serve "$work/$v" "$config" > "$work/ready" 2> "$work/said" & pid=$!
+    for _ in $(seq 200); do if grep -q '^ready' "$work/ready" || ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep 0.05; done
+    if grep -q '^ready' "$work/ready"; then began=started; kill -INT "$pid"; else began=refused; fi
+    wait "$pid" || code=$?
+    { echo "$began, exit $code"; cat "$work/ready"; cat "$work/said"; } | sed -E "s#$work/$v#IMAGE#g"
+}
+declare -A seen=(); tried=0 differ=0 odd=0
+both() {
+    local name=$1 want=$2 config=$3 a b first
+    a=$(start old "$config"); b=$(start new "$config"); first=${a%%$'\n'*}
+    tried=$((tried + 1))
+    if [ "$a" != "$b" ]; then echo "RESULT start DIFFERS: $name"; diff <(echo "$a") <(echo "$b"); differ=$((differ + 1)); fi
+    if [[ "$a" != "$want"* ]]; then echo "RESULT start UNEXPECTED: $name wants '$want':"; echo "$a"; odd=$((odd + 1)); fi
+    seen[$first]=$((${seen[$first]:-0} + 1))
+}
+conf() { local v; for v in old new; do printf '%s\n%s\ntrusted\n%s' "$1" "${2:-}" "${3:-}" > "$work/$v/callable.conf"; done; }
+aside() { local v; for v in old new; do mv "$work/$v/$1" "$work/$v/$2"; done; }
+cut_to() { local v; for v in old new; do head -c "$1" "$work/$v/$2" > "$work/$v/$3"; done; }
+with() { jq "$1" "$SERVE_CONFIG" > "$work/config.json"; }
+for context in 1024 1023 1025 1009 1008; do
+    with ".context = $context"
+    for step in 1 7 16 1000 1024 2048; do
+        full=$(((context + step - 1) / step * step))
+        for whole in $((full + 1)) $full $((full - 1)) $context $((context - 1)) 1 0; do
+            conf "$(library $whole $step)"
+            if ((whole >= full && whole > 0)); then want='started, exit 0'; else want='refused, exit 11'; fi
+            both "context $context, step $step, memory $whole" "$want" "$work/config.json"
+        done
+    done
+done
+with .
+conf "$(library 4294967295 4294967295)"; both 'the largest step, one step of memory' 'started, exit 0' "$work/config.json"
+conf "$(library 4294967294 4294967295)"; both 'the largest step, one token less' 'refused, exit 11' "$work/config.json"
+conf "$(library 8192 0)"; both 'a step of 0' '' "$work/config.json"; echo "RESULT a step of 0: $(start new "$work/config.json" | head -3 | tr '\n' '|')"
+echo "RESULT memory's edges: $tried starts on each worker"
+conf "$work/none.so"; both 'no shared memory' 'refused, exit 11' "$work/config.json"
+large=$(library 262144 16)
+conf "$large"; both 'plenty of memory' 'started, exit 0' "$work/config.json"
+with '.capacity = 0'; both 'no sequence' 'refused, exit 3' "$work/config.json"
+with '.default_tokens = 0'; both 'an empty usual reply' 'refused, exit 3' "$work/config.json"
+with '.default_tokens = 20 | .max_tokens = 10'; both 'a usual reply above the largest' 'refused, exit 3' "$work/config.json"
+with .
+conf "$work/missing.so"; both 'no such callable' 'refused, exit 5' "$work/config.json"
+conf "$large" '#1'; both 'fewer sequences than asked for' 'refused, exit 7' "$work/config.json"
+conf "$large" '#65537'; both 'too many sequences' 'refused, exit 11' "$work/config.json"
+conf "$large" '' "$large"$'\n\ntrusted\n'; both 'a second trusted callable' 'refused, exit 9' "$work/config.json"
+conf "$large" '' "$large"$'\n\nuntrusted\n'; both 'an untrusted one beside it' '' "$work/config.json"
+conf "$large" '{"a": {"form": "colour", "state": "same"}}'; both 'an unusable menu' 'refused, exit 10' "$work/config.json"
+conf "$large" '{"cache_salt": {"form": "text", "state": "apart"}}'; both 'a setting that keeps texts apart' 'refused, exit 10' "$work/config.json"
+with '.always_greedy = true'; conf "$large" '{"temperature": {"form": "number", "state": "same"}}'; both 'a temperature beside always_greedy' 'refused, exit 10' "$work/config.json"
+with .
+aside callable.conf kept; both 'no callable.conf' 'refused, exit 4' "$work/config.json"
+conf "$large"
+aside tokens.bin kept; both 'no tokens.bin' 'refused, exit' "$work/config.json"
+cut_to 1000 kept tokens.bin; both 'a cut tokens.bin' 'refused, exit' "$work/config.json"
+aside kept tokens.bin
+aside model.bin kept; both 'no model.bin' 'refused, exit' "$work/config.json"
+cut_to 100 kept model.bin; both 'a cut model.bin' 'refused, exit' "$work/config.json"
+aside kept model.bin; both 'all back in place' 'started, exit 0' "$work/config.json"
+echo "RESULT starts: $tried on each worker, $differ differ, $odd not as expected"
+for one in "${!seen[@]}"; do echo "RESULT   ${seen[$one]} times: $one"; done
