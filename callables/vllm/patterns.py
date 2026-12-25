@@ -1,20 +1,18 @@
-import re
+from zod import PAIRS
 
 DATA = {"enum", "const", "default", "examples"}
 NAMES = {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
-PLAIN = ("x", "7", "a b", "-", "abc", "2020")
 ESCAPES = set("dDwWsSnrtfv/.^$*+?()[]{}|\\-")
 
 
 def held(pattern):
-    if not isinstance(pattern, str):
-        return False
     at, depth, inside, starts = 0, 0, False, True
     while at < len(pattern):
-        sign, rest = pattern[at], pattern[at + 1 :]
+        sign, follows = pattern[at], pattern[at + 1 : at + 2]
         if sign == "\\":
-            size = {"x": 2, "u": 4}.get(rest[:1], 0)
-            if rest[:1] not in ESCAPES and not (size and len(rest) > size and all(digit in "0123456789abcdefABCDEF" for digit in rest[1 : 1 + size])):
+            size = {"x": 2, "u": 4}.get(follows, 0)
+            digits = pattern[at + 2 : at + 2 + size]
+            if follows not in ESCAPES and not (size and len(digits) == size and all(digit in "0123456789abcdefABCDEF" for digit in digits)):
                 return False
             at += 1 + size
         elif inside:
@@ -23,21 +21,14 @@ def held(pattern):
             inside = True
         elif sign == "(":
             depth += 1
-            if rest.startswith("?") and not rest.startswith("?:"):
+            if follows == "?" and pattern[at + 2 : at + 3] != ":":
                 return False
         elif sign == ")":
             depth -= 1
-        elif sign == "^" and (depth or not starts) or sign == "$" and (depth or rest and rest[0] != "|"):
+        elif sign == "^" and (depth or not starts) or sign == "$" and (depth or follows not in ("", "|")):
             return False
         at, starts = at + 1, sign == "|" and not inside and not depth
     return True
-
-
-def narrow(pattern):
-    try:
-        return held(pattern) and pattern[:1] == "^" and pattern[-1:] == "$" and not any(re.search(pattern, text) for text in PLAIN)
-    except re.error:
-        return False
 
 
 def settled(schema, formats, named=False):
@@ -49,6 +40,7 @@ def settled(schema, formats, named=False):
         return {name: settled(part, formats) for name, part in schema.items()}
     made = {name: value if name in DATA else settled(value, formats, name in NAMES) for name, value in schema.items()}
     kinds, form, pattern = schema.get("type"), schema.get("format"), schema.get("pattern")
-    if (kinds == "string" or isinstance(kinds, list) and "string" in kinds) and isinstance(form, str) and (narrow(pattern) if form in formats else held(pattern)):
+    text = kinds == "string" or isinstance(kinds, list) and "string" in kinds
+    if text and isinstance(form, str) and isinstance(pattern, str) and ((form, pattern) in PAIRS if form in formats else held(pattern)):
         del made["format"]
     return made

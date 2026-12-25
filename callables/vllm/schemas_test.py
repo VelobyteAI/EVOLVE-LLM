@@ -1,5 +1,6 @@
 import json
 import random
+import re
 import sys
 import time
 from os.path import dirname
@@ -10,6 +11,7 @@ from transformers import AutoTokenizer
 
 sys.path.insert(0, dirname(__file__))
 import schemas
+from zod import PAIRS
 
 tokenizer = AutoTokenizer.from_pretrained(sys.argv[1])
 VOCABULARY, dice = 151936, random.Random(3)
@@ -76,16 +78,24 @@ def follows(schema, text):
     return all(int(row[token >> 5]) >> (token & 31) & 1 for row, token in zip([*first, *bits], tokens))
 
 
-DAY = r"(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|1\d|2[0-8]))"
+TEXTS = {
+    "email": ["a.b@c.co", "a@b.c.com", "a@b", "a"],
+    "date": ["2020-02-29", "2021-02-28", "2021-02-29", "2020-02-30", "2020-1-1"],
+    "ipv4": ["1.2.3.4", "255.0.0.1", "01.2.3.4", "999.1.1.1"],
+    "ipv6": ["1:2:3:4:5:6:7:8", "::1", "1::", "::", "1::2:3:4:5", "::ffff:1.2.3.4", "1:2"],
+    "uuid": [*(f"123e4567-e89b-{version}2d3-a456-426614174000" for version in range(10)), "00000000-0000-0000-0000-000000000000", "123e4567-e89b-12d3-c456-426614174000"],
+    "date-time": [f"{day}T10:20:30{fraction}{zone}" for day in ("2020-02-29", "2020-02-30") for fraction in ("", *("." + "7" * digits for digits in range(1, 11))) for zone in ("Z", "+01:00", "")],
+}
 for form, pattern, right, wrong in [
-    ("date-time", f"^(?:{DAY})T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\dZ$", ["2020-02-29T10:20:30Z"], ["2020-02-30T10:20:30Z", "2021-02-29T10:20:30Z", "2020-01-31T10:20:30+01:00"]),
-    ("email", r"^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$", ["a.b@c.co"], ["a@b", "a"]),
-    ("uuid", "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", ["123e4567-e89b-12d3-a456-426614174000"], ["123e4567-e89b-12d3-c456-426614174000"]),
+    *((form, pattern, *([text for text in TEXTS[form] if bool(re.search(pattern, text)) == fits] for fits in (True, False))) for form, pattern in sorted(PAIRS)),
+    ("date", r"^\d{4}-\d{2}-\d{2}$", ["2020-01-31"], ["2020-99-99"]),
+    ("ipv4", r"^\d+\.\d+\.\d+\.\d+$", ["1.2.3.4"], ["999.1.1.1"]),
+    ("email", "^.+@.+$", ["a@b.co"], ["a b@!"]),
     ("date", ".+", ["2020-01-31"], ["x", "2020-13-01"]),
     ("starts_with", "^ab.*", ["abc"], ["xabc"]),
 ]:
     both = {"type": "object", "properties": {"a": {"type": "string", "format": form, "pattern": pattern}}, "required": ["a"]}
-    assert all(follows(both, {"a": text}) for text in right) and not any(follows(both, {"a": text}) for text in wrong), f"{form} and its pattern do not hold together"
+    assert right and wrong and all(follows(both, {"a": text}) for text in right) and not any(follows(both, {"a": text}) for text in wrong), f"{form} and its pattern do not hold together"
 begun, times = ready(made, VALUE, 0), []
 for n in range(200):
     began = time.perf_counter()

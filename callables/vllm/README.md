@@ -106,7 +106,7 @@ vLLM turns the value into a grammar, checks it, and compiles it with xgrammar be
 
 The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
 
-**A `pattern` and a `format` side by side:** xgrammar would drop the pattern without a word. So the callable leaves out the `format`, and the pattern holds the reply. zod sends such pairs for `email`, `uuid` and `datetime`, where the pattern says all that the format says. If the pattern is a loose one, the format stays and holds the reply as before, and the pattern does not. Loose is a pattern without `^` and `$` around it, one with a lookahead, and one that also fits a plain word or number.
+**A `pattern` and a `format` side by side:** xgrammar holds only one of them. It would drop the pattern without a word. zod 4 sends such pairs for `email`, `uuid`, `datetime`, `date`, `ipv4` and `ipv6`. For these the callable leaves out the `format`, and zod's stricter pattern holds the reply. It knows them letter for letter, from [zod.py](zod.py), a list of the patterns that zod 4.6.7 writes. With any other pattern the format stays and holds the reply as before, and the pattern does not, so a client has to check that pattern itself. Holding both would take one regex that joins the two. For some patterns that takes many seconds, during which the other requests wait too. A format that vLLM refuses is left out if the grammar can hold the pattern beside it.
 
 ## Texts in host memory
 
