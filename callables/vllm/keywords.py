@@ -1,6 +1,6 @@
 import inspect
 
-from patterns import held
+from patterns import INSTEAD, held
 from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS
 from xgrammar import structural_tag
 
@@ -98,7 +98,7 @@ class Reading:
         for name in ONES:
             schema.get(name, False) is False or self.read(schema[name])
         keys = {key for key in schema if not key.startswith("x-")} - NOTES - set((*TABLES, "$id") if root else ())
-        beside = keys & {*ALONE, "enum", "const"}
+        beside = keys & INSTEAD
         if beside:
             allowed = {*beside, "type"} if len(beside) == 1 and (beside < {"enum", "const"} or self.agrees(schema)) else beside if len(beside) == 1 else set()
             keys <= allowed or self.miss(f"{names(keys)} together")

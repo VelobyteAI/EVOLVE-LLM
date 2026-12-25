@@ -15,7 +15,7 @@ from transformers import AutoTokenizer
 
 sys.path[:0] = [dirname(__file__), f"{dirname(__file__) or '.'}/../process"]
 import schemas
-from patterns import SPANS
+from patterns import INSTEAD, SPANS
 from spans import spans
 from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS
 from zod import PAIRS
@@ -220,6 +220,18 @@ with contextlib.redirect_stderr(io.StringIO()) as said:
     assert "served" not in said.getvalue(), "a schema that is refused is called served"
     assert asks("MINE", {}, pattern="^a+$") and said.getvalue().count("a schema is served, but its replies are not held to: a format that vLLM does not know\n") == 1 and "MINE" not in said.getvalue(), said.getvalue()
 address = {"type": "string", "format": "uri", "minLength": 1}
+others = {"$ref": "#/$defs/a", "anyOf": [{"type": "string"}, {"type": "null"}], "oneOf": [{"type": "string"}, {"type": "null"}], "allOf": [{"type": "string"}], "enum": ["", "a"], "const": ""}
+assert set(others) == INSTEAD, "a keyword that stands in a format's stead is not tried"
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    for name, value in others.items():
+        for strict in ({"strict": True}, {}):
+            for limits in ({"minLength": 1}, {"format": "MINE", "pattern": "^a+$"}):
+                whole = {"$defs": {"a": {"type": "string"}}, "type": "object", "properties": {"to": {"type": "string", "format": "uri", name: value, **limits}}}
+                begun = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": whole, **strict}}).encode(), 0)
+                assert begun is schemas.UNUSABLE, f"{limits} beside {name} is served, and nothing holds it"
+assert "served" not in said.getvalue(), "a schema that is refused is called served"
+for name in ("anyOf", "oneOf", "allOf"):
+    assert follows({name: [address]}, "https://a.b") and not follows({name: [address]}, ""), f"an address inside {name} is refused or not held"
 assert follows(address, "https://a.b/c?d=e") and not follows(address, "a b") and not follows(address, ""), "the format of an address does not hold"
 handed, compile_grammar = [], made.backend.compile_grammar
 made.backend.compile_grammar = lambda *given, **more: (handed.append(given), compile_grammar(*given, **more))[1]

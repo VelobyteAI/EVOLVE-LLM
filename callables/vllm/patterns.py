@@ -1,6 +1,7 @@
 from zod import PAIRS
 
 DATA = {"enum", "const", "default", "examples"}
+INSTEAD = {"$ref", "anyOf", "oneOf", "allOf", "enum", "const"}
 NAMES = {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
 SPANS = {
     "date": (10, 10), "date-time": (20, None), "duration": (3, None), "email": (3, None), "hostname": (1, None), "ipv4": (7, 15), "ipv6": (2, 39), "json-pointer": (0, None),
@@ -60,7 +61,7 @@ def implied(schema):
 def settled(schema, formats, lengths=False, lost=None):
     def mend(schema):
         kinds, form, pattern = schema.get("type"), schema.get("format"), schema.get("pattern")
-        if not (kinds == "string" or isinstance(kinds, list) and "string" in kinds) or not isinstance(form, str):
+        if not (kinds == "string" or isinstance(kinds, list) and "string" in kinds) or not isinstance(form, str) or not INSTEAD.isdisjoint(schema):
             return schema
         if lengths:
             schema = without(schema, *implied(schema))

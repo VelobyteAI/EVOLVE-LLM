@@ -127,6 +127,8 @@ vLLM refuses five things in a schema that xgrammar can't apply: `multipleOf`, th
 * **A length that the `format` holds anyway is left out,** such as `"minLength": 1` beside `uri`, which Pydantic sends for a web address. The reply still keeps the whole schema. [patterns.py](patterns.py) has the shortest and longest text of each format.
 * **A `format` it doesn't know, beside a `pattern` that the grammar can hold,** is left out and named in the log. The pattern holds the reply.
 
+Neither holds with `$ref`, `anyOf`, `oneOf`, `allOf`, `enum` or `const` in the same object. xgrammar then reads only that keyword, and nothing would hold the format, the pattern or the length.
+
 Inside a `structural_tag` it leaves lengths as they are, refuses nothing of this, and only names it in the log.
 
 **xgrammar passes over much more without a word,** such as `not`, `if`, `dependentRequired`, a limit beside `$ref` or a misspelt name. Such a schema is served, but a reply may break it. The callable then writes one line for the schema to stderr, with the names of the keywords that don't hold. It never writes what the client made up itself.
