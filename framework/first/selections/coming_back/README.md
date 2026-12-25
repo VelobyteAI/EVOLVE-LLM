@@ -43,6 +43,8 @@ A store in its `config`. For [vLLM's](../../../../callables/vllm/README.md#texts
 
 No gain has been shown yet with this engine and a real model.
 
+[The guard](../../guard) plays every log here, but its made-up callable has no store. So it hasn't seen this engine save or load a text.
+
 ## What it doesn't do
 
 * It keeps whole texts, not blocks. Two conversations with the same beginning are stored twice.
