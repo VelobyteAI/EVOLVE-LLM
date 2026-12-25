@@ -100,7 +100,7 @@ The run configuration gives every number by its full name:
 
 **What is promised:** what the problem's own crate in [`admits`](admits) says, unchanged, and one more: the engine that explains the worker's log is the one of the selection, with the numbers that the worker read in the places of its own ([`Runs`](opened/worker/specs/Lib.antt)).
 
-**Which problems can be opened:** those that take `dialect`, `ground`, `book` and `menu`, leave one engine open and nothing else, and have a folder in `admits`. A new problem of this kind needs nothing else. The problem of a log is the one it is named after, or its folder, or the one named in the file `problem` beside it, and otherwise `conversing`. `FOR` says another one. If a log can't be opened, or EVOLVE doesn't accept it for its problem, `opened.py` says why. Only numbers that the log writes out are opened, and those of `live_back`. In `spreading-log` that's the one of the rule that shares the requests out.
+**Which problems can be opened:** those that take `dialect`, `ground`, `book` and `menu`, leave one engine open and nothing else, and have a folder in `admits`. A new problem of this kind needs nothing else. The problem of a log is the one it is named after, or the one named in the file `problem` beside it, or the one its folder is named after. If nothing names one, it is refused with the name of the missing file. `FOR` says another one. If a log can't be opened, or EVOLVE doesn't accept it for its problem, `opened.py` says why. Only numbers that the log writes out are opened, and those of `live_back`. In `spreading-log` that's the one of the rule that shares the requests out.
 
 **The guard for open numbers doesn't take `spreading`.** [`build_open`](guard/build_open) refuses it. The usual [guard](guard) plays its log, with the numbers built in.
 
@@ -181,7 +181,7 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 * **Served:** `tools`, `tool_choice` with `auto` or `none`, tool messages, assistant messages with tool calls, several stop texts, streaming.
 * **Refused with the reason:** `tool_choice` with `required` or a named function, `parallel_tool_calls: false`, and tools together with a schema or `json_object`.
 * **`finish_reason`** is `length` for a reply that breaks off inside a call, also if no tokens ran out.
-* **Text parts** of one message are joined with a line break in a request with tools, as in vLLM. In other requests they are joined with nothing between.
+* **Text parts** of one message are joined with a line break, as in vLLM, with or without tools in the request. This entry takes every message with two or more of them, so a model without tool markers, such as the DeepSeek distill, refuses such a message with an error 400 on `messages`. `conversing` serves it and joins the parts with nothing between.
 
 **Only for models that write their calls as Qwen3 does.** The worker finds the [markers](../../library/engine/tool_marks) in the model's table, and they don't show how a model uses them: Qwen3-Coder has the same ones and writes its calls another way. So `serve` checks it, by two files:
 
