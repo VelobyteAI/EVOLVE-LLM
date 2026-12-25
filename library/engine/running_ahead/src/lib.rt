@@ -108,6 +108,9 @@ pub trait Thinker<level l> where l >= 1, logic l {
         ensures { result ≡ (meaning self.now).memory }
         ensures handy { specs.Handy result };
 
+    fn longest(&self) -> usize
+        ensures { result ≡ (meaning self.now).longest };
+
     fn gives(&self, h: &Flights, second: bool) -> Vec<usize>
         ensures { result ≡ (meaning self.now).gives (meaning self.now).first h.now second };
 
@@ -1581,6 +1584,11 @@ where
     }
 
     #[total]
+    fn longest(&self) -> usize {
+        0
+    }
+
+    #[total]
     fn gives(&self, _: &Flights, _: bool) -> Vec<usize> {
         Vec::new()
     }
@@ -1896,18 +1904,18 @@ fn is_first(ride: &Ride) -> bool
 }
 
 #[total]
-fn cut_short(memory: &Memory, owners: &[Berth], loads: Vec<Load>, left: Vec<Question>) -> (Vec<Load>, Vec<Question>)
+fn cut_short(memory: &Memory, lead: bool, owners: &[Berth], loads: Vec<Load>, left: Vec<Question>) -> (Vec<Load>, Vec<Question>)
     requires { specs.Handy memory.now }
     requires { specs.All_slim loads }
     ensures {
-        let x = specs.fit_on specs.true memory.now (specs.standing owners.now) loads in
+        let x = specs.fit_on lead memory.now (specs.standing owners.now) loads in
         result ≡ (x.0, specs.firsts_of x.1 ++ left)
     }
 {
     let mut held = standing(owners);
     let mut goes = Vec::new();
     let mut back = Vec::new();
-    let mut first = true;
+    let mut first = lead;
     let mut full = false;
     for load in loads {
         if !full {
@@ -1927,13 +1935,13 @@ fn cut_short(memory: &Memory, owners: &[Berth], loads: Vec<Load>, left: Vec<Ques
 }
 
 #[total]
-fn fitted(memory: &Memory, owners: &[Berth], loads: Vec<Load>, left: Vec<Question>) -> (Vec<Load>, Vec<Question>)
+fn fitted(memory: &Memory, lead: bool, owners: &[Berth], loads: Vec<Load>, left: Vec<Question>) -> (Vec<Load>, Vec<Question>)
     requires { specs.Handy memory.now }
     requires { specs.All_slim loads }
-    ensures { result ≡ specs.fitted memory.now owners.now (loads, left) }
+    ensures { result ≡ specs.fitted memory.now lead owners.now (loads, left) }
 {
     if !memory.shares { return (loads, left); }
-    cut_short(memory, owners, loads, left)
+    cut_short(memory, lead, owners, loads, left)
 }
 
 #[total]
@@ -2259,12 +2267,93 @@ fn stuck(later: bool, second: bool, h: &Flights, on: &[Choice]) -> bool
 }
 
 #[total]
-fn may_start<level l, M: Thinker<l>>(h: &Flights, mind: &M, later: bool, second: bool) -> bool
+fn size_first(most: usize, long: usize, q: &Question) -> usize
+    requires { specs.Fit_q q.now }
+    ensures { result ≡ specs.size_first most long q.now }
+{
+    let left = q.left as usize;
+    q.text.len() + (lesser(left, most) + lesser(left, long))
+}
+
+#[total]
+fn size_of_own(most: usize, long: usize, id: u64, waiting: &[Question]) -> usize
+    requires { specs.All_fit_q waiting.now }
+    ensures { result ≡ specs.size_of_own most long id waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id { return size_first(most, long, &rest[0]); }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn room_for_one(memory: &Memory, owners: &[Berth], size: usize) -> bool
+    requires { specs.Handy memory.now }
+    ensures { result ≡ specs.room_for_one memory.now owners.now size }
+{
+    let mut held = standing(owners);
+    held.push(size);
+    within(memory, &held)
+}
+
+#[total]
+fn tight(memory: &Memory, most: usize, long: usize, later: bool, second: bool, h: &Flights, on: &[Choice]) -> bool
+    requires { specs.Steady h.now × (on.now ≡ specs.going_on later second h.now) }
+    requires { specs.Handy memory.now }
+    ensures { result ≡ specs.tight memory.now most long later second h.now }
+{
+    if !memory.shares { return false; }
+    let Some(owner) = lead_waiting(on, &h.turns, &h.waiting) else { return false; };
+    !room_for_one(memory, &h.owners, size_of_own(most, long, owner, &h.waiting))
+}
+
+#[total]
+fn all_but(own: Option<usize>, count: usize) -> Vec<usize>
+    ensures { result ≡ specs.all_but own count }
+{
+    let mut out = Vec::new();
+    let mut left = count;
+    while left > 0 {
+        left -= 1;
+        let keep = match own {
+            Some(p) => p == left,
+            None => false,
+        };
+        if !keep { out.push(left); }
+    }
+    out
+}
+
+#[total]
+fn last_resort(memory: &Memory, most: usize, long: usize, later: bool, second: bool, h: &Flights) -> Vec<usize>
+    requires { specs.Steady h.now }
+    requires { specs.Handy memory.now }
+    ensures { result ≡ specs.last_resort memory.now most long later second h.now }
+{
+    if !memory.shares || !flight_of(h, second).is_empty() || !flight_of(h, !second).is_empty() { return Vec::new(); }
+    let on = going_on(later, second, h);
+    if !tight(memory, most, long, later, second, h, &on) { return Vec::new(); }
+    let Some(owner) = lead_waiting(&on, &h.turns, &h.waiting) else { return Vec::new(); };
+    all_but(berth_of(owner, &stocks(&h.seats, &h.owners)), h.seats.len())
+}
+
+#[total]
+fn give_up(shares: bool, h: &mut Flights, gone: &[usize])
+    ensures { h.new ≡ specs.emptied_by shares gone.now h.old }
+{
+    if shares { leave(&h.seats, &mut h.owners, gone); }
+    vacate(&mut h.seats, gone);
+}
+
+#[total]
+fn may_start<level l, M: Thinker<l>>(h: &Flights, mind: &M, most: usize, later: bool, second: bool) -> bool
 where
     l >= 1,
     logic l
     requires { specs.Steady h.now }
-    ensures { result ≡ (specs.nobody_flies (specs.flight second h.now) && specs.joins later (λ c. specs.not ((M-Thinker.meaning mind.now).holds_back (M-Thinker.meaning mind.now).first h.now (specs.going_on later second h.now)) && (M-Thinker.meaning mind.now).gathers c) second h.now) }
+    ensures { result ≡ (specs.nobody_flies (specs.flight second h.now) && specs.joins later (λ c. specs.not ((M-Thinker.meaning mind.now).holds_back (M-Thinker.meaning mind.now).first h.now (specs.going_on later second h.now)) && (specs.not (specs.tight (M-Thinker.meaning mind.now).memory most (M-Thinker.meaning mind.now).longest later second h.now) && (M-Thinker.meaning mind.now).gathers c)) second h.now) }
 {
     if !flight_of(h, second).is_empty() { return false; }
     let out = flight_of(h, !second);
@@ -2272,6 +2361,7 @@ where
     if !later { return false; }
     let on = going_on(later, second, h);
     if stuck(later, second, h, &on) || mind.holds_back(h, &on) { return false; }
+    if tight(&mind.memory(), most, mind.longest(), later, second, h, &on) { return false; }
     mind.gathers(&Crowd { ahead: on.len(), out: out.len(), waiting: h.waiting.len() })
 }
 
@@ -2370,12 +2460,13 @@ where
         (h.new ≡ z.0.0) × (M-Thinker.meaning mind.new ≡ specs.mind_at (M-Thinker.meaning mind.old) z.0.1) × (result ≡ z.1)
     }
 {
-    if !may_start(h, mind, later, second) { return Vec::new(); }
+    if !may_start(h, mind, most, later, second) { return Vec::new(); }
     let choices = choices_for(later, second, h);
     if choices.is_empty() { return Vec::new(); }
+    let lead = leads(&choices);
     let Thought { goes, rows, told, led, led_for } = considered(limits.vocabulary, h, mind, second, choices);
     let (whole, over) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, goes);
-    let (loads, left) = fitted(&mind.memory(), &h.owners, whole, over);
+    let (loads, left) = fitted(&mind.memory(), lead, &h.owners, whole, over);
     h.waiting = left;
     h.led = led;
     h.led_for = led_for;
@@ -2438,9 +2529,11 @@ where
         (h.new ≡ z.0.0) × (M-Thinker.meaning mind.new ≡ specs.mind_at (M-Thinker.meaning mind.old) z.0.1) × (result ≡ z.1)
     }
 {
+    let memory = mind.memory();
     let gone = mind.gives(h, second);
-    if mind.memory().shares { leave(&h.seats, &mut h.owners, &gone); }
-    vacate(&mut h.seats, &gone);
+    give_up(memory.shares, h, &gone);
+    let more = last_resort(&memory, most, mind.longest(), later, second, h);
+    give_up(memory.shares, h, &more);
     launch(limits, h, mind, most, later, second)
 }
 
@@ -3301,6 +3394,11 @@ where
     #[total]
     fn memory(&self) -> Memory {
         Memory { shares: false, whole: 0, step: 1 }
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        self.mind.longest()
     }
 
     #[total]
