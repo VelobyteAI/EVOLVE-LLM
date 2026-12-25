@@ -32,7 +32,7 @@ def open(config, limits, budget):
         text = text[: len(text) - config.get("lost", 0)]
         shelf.update({target: text}) if target[0] else state.update({target[1]: text})
 
-    host, content = Blocks(config.get("blocks", 0), 4), {}
+    host, content = Blocks(range(config.get("blocks", 0)), 4), {}
 
     def packed(source, target, length):
         if target[0] and source[0]:

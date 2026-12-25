@@ -20,6 +20,7 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 | `modes` | Every offered mode, alone and in turn |
 | `batches` | Random batches with guesses, forks and changing modes |
 | `stores` | The same texts beside random `save`, `find` and `keep` notes, also for places that do not exist. Skipped if no store is offered. A callable run by `serve.py` also prints how many copies had no room. |
+| `shares` | The same texts in memory that the sequences share, filled to the last step, while texts grow, shrink, start from each other and are given back. Skipped if the callable shares none. If the memory is too small for all sequences at full length, the checks above are left out. |
 | `settings` | With `--settings WORDS` only: a text under these settings, whole, in pieces, with draws and beside entries without settings. `WORDS` are the words of one request, such as `0 1 49` for the value 1 of the first setting of the menu. They have to change something. |
 | `illegal` | With `--illegal` only: a token outside the vocabulary or an unlawful `want` fails its entry and nothing else. The interface does not ask for this. |
 | `answered` | No lawful entry fails |
