@@ -113,6 +113,9 @@ pub trait Thinker<level l> where l >= 1, logic l {
     fn gives(&self, h: &Flights, second: bool) -> Vec<usize>
         ensures { result ≡ (meaning self.now).gives (meaning self.now).first h.now second };
 
+    fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64>
+        ensures { result ≡ (meaning self.now).stays_out (meaning self.now).first h.now second };
+
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered
         requires { specs.All_short seats.old }
         ensures seated { seats.new ≡ seats.old }
@@ -1593,6 +1596,11 @@ where
     }
 
     #[total]
+    fn stays_out(&self, _: &Flights, _: bool) -> Vec<u64> {
+        Vec::new()
+    }
+
+    #[total]
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
         let mut choices = reaching(self.reach, choices);
         let all = rows_for(seats, &mut choices);
@@ -2205,18 +2213,29 @@ fn seat_ready(second: bool, seats: &[Seat], away: &[Ride], ahead: &[Choice], own
 }
 
 #[total]
-fn choices_for(later: bool, second: bool, h: &mut Flights) -> Vec<Choice>
-    requires { specs.Steady h.old }
-    ensures { result ≡ specs.choices later second h.old }
-    ensures taken { h.new ≡ specs.waiting_after result h.old }
+fn eldest_there(turns: &[u64], waiting: &[Question]) -> bool
+    ensures { result ≡ specs.has_some (specs.eldest_waiting turns.now waiting.now) }
+{
+    if turns.is_empty() { return false; }
+    holds(turns[0], waiting)
+}
+
+#[total]
+fn lead_of(turns: &[u64]) -> u64
+    ensures { result ≡ specs.lead_of turns.now }
+{
+    if turns.is_empty() { 0 } else { turns[0] }
+}
+
+#[total]
+fn listed(on: Vec<Choice>, turns: &[u64], waiting: Vec<Question>) -> Vec<Choice>
+    ensures { result ≡ specs.listed on turns.now waiting }
 {
     let mut out = Vec::new();
-    let eldest = !h.turns.is_empty() && holds(h.turns[0], &h.waiting);
-    let mut on = going_on(later, second, h);
-    if eldest && !seat_ready(!second, &h.seats, flight_of(h, !second), &on, h.turns[0]) { return out; }
-    let mut waiting = std::mem::take(&mut h.waiting);
-    if eldest {
-        let (first, others) = pulled(h.turns[0], waiting);
+    let mut on = on;
+    let mut waiting = waiting;
+    if !turns.is_empty() && holds(turns[0], &waiting) {
+        let (first, others) = pulled(turns[0], waiting);
         waiting = others;
         if let Some(q) = first { out.push(Choice::Fresh(q, Vec::new(), 0, None, None)); }
     }
@@ -2339,6 +2358,79 @@ fn lead_waiting(on: &[Choice], turns: &[u64], waiting: &[Question]) -> Option<u6
     if !turns.is_empty() && holds(turns[0], waiting) { return Some(turns[0]); }
     if !on.is_empty() || waiting.is_empty() { return None; }
     Some(waiting[0].owner)
+}
+
+#[total]
+fn named(id: u64, ids: &[u64]) -> bool
+    ensures { result ≡ specs.among id ids.now }
+{
+    let mut rest = ids;
+    while !rest.is_empty() {
+        if id == rest[0] { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn stays_off(lead: Option<u64>, ids: &[u64], q: &Question) -> bool
+    ensures { result ≡ specs.stays_off lead ids.now q.now }
+{
+    if let Some(i) = lead {
+        if q.owner == i { return false; }
+    }
+    named(q.owner, ids)
+}
+
+#[total]
+fn told_apart(lead: Option<u64>, ids: &[u64], waiting: Vec<Question>) -> (Vec<Question>, Vec<Question>)
+    ensures { result ≡ specs.told_apart lead ids.now waiting }
+{
+    let mut seen = Vec::new();
+    let mut others = Vec::new();
+    if ids.is_empty() { return (waiting, others); }
+    for q in waiting {
+        if stays_off(lead, ids, &q) { others.push(q); } else { seen.push(q); }
+    }
+    (seen, others)
+}
+
+#[total]
+fn joined_on(left: Vec<Question>, others: Vec<Question>) -> Vec<Question>
+    ensures { result ≡ specs.joined_on left others }
+{
+    let mut left = left;
+    let mut others = others;
+    if !others.is_empty() { left.append(&mut others); }
+    left
+}
+
+#[total]
+fn choices_for(later: bool, second: bool, h: &mut Flights, ids: &[u64], aside: &mut Vec<Question>) -> Vec<Choice>
+    requires { specs.Steady h.old × (aside.old ≡ []) }
+    ensures { result ≡ specs.choices_from later second h.old (specs.told_apart (specs.lead_owner later second h.old) ids.now h.old.waiting).0 }
+    ensures taken { h.new ≡ specs.waiting_after result h.old }
+    ensures others { aside.new ≡ specs.aside_of result (specs.told_apart (specs.lead_owner later second h.old) ids.now h.old.waiting).1 }
+{
+    let on = going_on(later, second, h);
+    if eldest_there(&h.turns, &h.waiting) && !seat_ready(!second, &h.seats, flight_of(h, !second), &on, lead_of(&h.turns)) { return Vec::new(); }
+    let lead = lead_waiting(&on, &h.turns, &h.waiting);
+    let waiting = std::mem::take(&mut h.waiting);
+    let (seen, others) = told_apart(lead, ids, waiting);
+    let out = listed(on, &h.turns, seen);
+    if out.is_empty() { h.waiting = others; } else { *aside = others; }
+    out
+}
+
+#[total]
+fn outsiders<level l, M: Thinker<l>>(h: &Flights, mind: &M, second: bool) -> Vec<u64>
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.outsiders (M-Thinker.meaning mind.now) (M-Thinker.meaning mind.now).first h.now second }
+{
+    if !mind.memory().shares { return Vec::new(); }
+    mind.stays_out(h, second)
 }
 
 #[total]
@@ -2575,11 +2667,14 @@ where
     }
 {
     if !may_start(h, mind, most, later, second) { return Vec::new(); }
-    let choices = choices_for(later, second, h);
+    let ids = outsiders(h, mind, second);
+    let mut aside = Vec::new();
+    let choices = choices_for(later, second, h, &ids, &mut aside);
     if choices.is_empty() { return Vec::new(); }
     let lead = sure_seat(!second, &h.seats, flight_of(h, !second), &choices);
     let Thought { goes, rows, told, led, led_for } = considered(limits.vocabulary, h, mind, second, choices);
-    let (whole, over) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, goes);
+    let (whole, back) = walk(h.seats.len(), most, used_in(&h.seats), &rows, &told, goes);
+    let over = joined_on(back, aside);
     let (loads, left) = fitted(&mind.memory(), lead, &h.owners, whole, over);
     h.waiting = left;
     h.led = led;
@@ -3521,6 +3616,11 @@ where
     #[total]
     fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
         self.mind.gives(h, second)
+    }
+
+    #[total]
+    fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
+        self.mind.stays_out(h, second)
     }
 
     #[total]
