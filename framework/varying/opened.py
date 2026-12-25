@@ -53,6 +53,8 @@ def rules(library):
 class Range:
     least: int
     most: int
+    above: bool = False
+    below: bool = False
 
     @property
     def size(self):
@@ -85,19 +87,19 @@ class Ranges:
                     self.found[condition] = found
 
     def between(self, number, premises):
-        least, most = 0, None
+        least, most, above, below = 0, None, False, False
         for premise in premises:
             if len(premise) != 3 or premise[0] not in ("le", "lt"):
                 return None
             _, low, high = premise
             strict = premise[0] == "lt"
             if high == number and is_number(low):
-                least = max(least, int(low) + strict)
+                least, above = max((least, above), (int(low) + strict, strict))
             elif low == number and is_number(high):
-                most = min(int(high) - strict, LARGEST_NUMBER if most is None else most)
+                most, below = min((int(high) - strict, strict), (LARGEST_NUMBER, False) if most is None else (most, below))
             else:
                 return None
-        return None if most is None else Range(least, most)
+        return None if most is None else Range(least, most, above, below)
 
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
@@ -212,8 +214,8 @@ class Written:
 
     def bounds(self, number):
         if number.range.least:
-            yield "le", str(number.range.least), number.word
-        yield "le", number.word, str(number.range.most)
+            yield ("lt", str(number.range.least - 1), number.word) if number.range.above else ("le", str(number.range.least), number.word)
+        yield ("lt", number.word, str(number.range.most + 1)) if number.range.below else ("le", number.word, str(number.range.most))
 
     def lines(self, form, between="\n"):
         return between.join(form.format(n=number, place=at + 1, bytes=LIMITS + 4 * at) for at, number in enumerate(self.numbers))
