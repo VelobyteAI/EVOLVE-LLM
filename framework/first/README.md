@@ -76,7 +76,7 @@ Today's other engines keep room for a text of full length in every sequence. If 
 
 ## Numbers handed over at the start
 
-The numbers of an engine are built in, so another value needs another build and another proof. A worker with **open** numbers is proved once for every value in range, and is told at each start which ones to use. It can be made from any log for `conversing` that binds one engine in a single step, and nobody writes a proof for it:
+The numbers of an engine are built in, so another value needs another build and another proof. A worker with **open** numbers is proved once for every value in range, and is told at each start which ones to use. It can be made from any log that binds one engine in a single step, for `conversing` and other problems, and nobody writes a proof for it:
 
 ```bash
 PROBLEM=opened SELECTION=framework/first/conversing-log framework/first/build
@@ -92,14 +92,16 @@ The run configuration gives every number by its full name:
 
 | Path | Holds |
 | --- | --- |
-| [`opened/watched`](opened/watched) | Logs whose workers `try` builds with open numbers, as it does for `conversing-log`, when something they rest on has changed. A log put there is all it takes. |
-| [`opened/asked`](opened/asked) | Logs that are built when somebody asks: push a branch called `build/asked/NAME` |
-| [`opened/admits`](opened/admits), [`opened/worker`](opened/worker) | What is written by hand, once for all of them: the promise, the check of the callables, the worker and its proofs |
+| [`opened/watched`](opened/watched) | Logs whose workers `try` builds with open numbers, in a folder named after their problem. A log put there is all it takes. `try` builds one from each `NAME-log` as well. All of them only when something they rest on has changed. |
+| [`opened/asked`](opened/asked) | Logs that are built when somebody asks, in folders of the same kind: push a branch called `build/asked/PROBLEM/NAME` |
+| [`opened/worker`](opened/worker) | What is written by hand, once for all of them: what the worker promises beside its problem, its own half of the worker and its proofs |
 | [`opened/refusals`](opened/refusals) | Shows each refusal of a built worker |
 
-**What is promised:** `Always_converses`, word for word, and one more: the engine that explains the worker's log is the one of the selection, with the numbers that the worker read in the places of its own ([`Promised`](opened/admits/specs/Lib.antt)).
+**What is promised:** what the problem's own crate in [`admits`](admits) says, unchanged, and one more: the engine that explains the worker's log is the one of the selection, with the numbers that the worker read in the places of its own ([`Runs`](opened/worker/specs/Lib.antt)).
 
-**What is made from the selection,** by [`opened.py`](../varying/opened.py), lies in `opened` beside the worker, with a copy of the selection as `made_from`: the problem with the numbers as inputs, their ranges with the check and its words, and the reading of the start frame. Nothing is believed because it is made. The promise stands in the part written by hand. The ranges come from the library's statements, such as `any_gain`, and EVOLVE proves the engine for them, so one that is too wide fails. And a crate of its own, `same`, has to be proved before a worker is linked. It says that the opened engine with the selection's numbers is the selected engine, and that with 1, 2, 3 and so on it is the selected one with its numbers replaced by these one after the other. So no two numbers can change places, not even two with the same value.
+**Which problems can be opened:** those that take `dialect`, `ground`, `book` and `menu`, leave one engine open and nothing else, and have a folder in `admits`. A new problem of this kind needs nothing else. The problem of a log is the one it is named after, or its folder, or the one named in the file `problem` beside it, and otherwise `conversing`. `FOR` says another one. If a log can't be opened, or EVOLVE doesn't accept it for its problem, `opened.py` says why. Only numbers that the log writes out are opened, and those of `live_back`. In `spreading-log` that's the one of the rule that shares the requests out.
+
+**What is made from the selection,** by [`opened.py`](../varying/opened.py), lies in `opened` beside the worker, with a copy of the selection as `made_from`: the problem with the numbers as inputs, their ranges with the check and its words, and the reading of the start frame. Nothing is believed because it is made. The promise stands in the part written by hand. The ranges come from the library's statements, such as `any_gain`, and EVOLVE proves the engine for them, so one that is too wide fails. The log also states what each inner part is before the engine is bound, as far as EVOLVE proves it, because EVOLVE lets at most 6 statements rest on each other. If an engine is refused for that reason alone, [`build`](build) says so, for a log written by hand as well. And a crate of its own, `same`, has to be proved before a worker is linked. It says that the opened engine with the selection's numbers is the selected engine, and that with 1, 2, 3 and so on it is the selected one with its numbers replaced by these one after the other. So no two numbers can change places, not even two with the same value.
 
 A number whose part names a condition without a range in the library is refused by name: one statement there mends it.
 
@@ -140,7 +142,7 @@ If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` i
 
 The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
 
-Its numbers can't be handed over at the start: `opened.py` writes the promise of `conversing` and no other.
+Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
 **It hasn't served a real model yet.** So far it has been compared with the worker of `conversing` on a made-up model.
 
