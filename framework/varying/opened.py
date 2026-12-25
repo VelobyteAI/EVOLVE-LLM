@@ -322,7 +322,7 @@ pub fn engine<level l>(dialect: Dialect, ground: Ground, book: Book, menu: Menu,
 where
     l >= 1,
     logic l
-    requires {{ specs.Sound dialect × specs.Fitting dialect ground book menu n }}
+    requires {{ specs.Sound dialect × specs.Fitting dialect ground book menu n × specs.Keeps dialect book }}
     ensures {{ specs.Runs dialect ground book menu n (result-Component.meaning result) }}
 {{
     selected_engine(dialect, ground, book, menu, {self.lines("n.{n.word} as u64", ", ")})
