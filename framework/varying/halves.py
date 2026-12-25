@@ -1,7 +1,7 @@
 from .forms import arguments, part_of, read_forms, subterms
 from .selection import is_front
 
-BACK = "back"
+FRONT, BACK = "front", "back"
 
 
 def words(term):
@@ -15,14 +15,20 @@ class Halves:
         self.inputs = {sort: name for name, sort in self.forms["inputs"]}
 
     def back_at(self, engine):
+        return self.half_at(engine, False)
+
+    def front_at(self, engine):
+        return self.half_at(engine, True)
+
+    def half_at(self, engine, front):
         signature = self.library.takes(engine)
         if not signature:
             return None
         package = part_of(engine).partition(".")[0]
         given = {f"{package}.{word}": today for word, today in zip(signature.names, arguments(engine))}
-        backs = [at for at, sort in enumerate(signature.sorts, 1)
-                 if "component.Component" in words(sort) and not is_front(sort, given)]
-        return backs[0] if len(backs) == 1 else None
+        halves = [at for at, sort in enumerate(signature.sorts, 1)
+                  if "component.Component" in words(sort) and is_front(sort, given) == front]
+        return halves[0] if len(halves) == 1 else None
 
     def asked_of_back(self, engine):
         at = self.back_at(engine)
