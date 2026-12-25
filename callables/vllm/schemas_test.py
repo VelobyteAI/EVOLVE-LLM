@@ -154,6 +154,27 @@ with contextlib.redirect_stderr(errors):
         assert ready(made, value, 1) not in (None, schemas.UNUSABLE), "a schema that was served until now is refused"
 lines = [line for line in errors.getvalue().splitlines() if line.startswith("a schema is served")]
 assert len(lines) == 2 and "MINE" not in errors.getvalue() and all("if" in line and "not" in line and "an unknown keyword" in line for line in lines), errors.getvalue()
+
+
+def keeps(schema, text):
+    begun = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": schema}}).encode(), 0)
+    assert begun is not schemas.UNUSABLE, schema
+    tokens = [*tokenizer.encode(json.dumps(text)), made.ends[0]]
+    bits, _ = made.mask([(9999, begun, 0, tokens[:-1], len(tokens) - 1)])
+    first, _ = made.mask([(9998, begun, 0, [], 1)])
+    return all(int(row[token >> 5]) >> (token & 31) & 1 for row, token in zip([*first, *bits], tokens))
+
+
+DAY = r"(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|1\d|2[0-8]))"
+for form, pattern, right, wrong in [
+    ("date-time", f"^(?:{DAY})T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\dZ$", ["2020-02-29T10:20:30Z"], ["2020-02-30T10:20:30Z", "2021-02-29T10:20:30Z", "2020-01-31T10:20:30+01:00"]),
+    ("email", r"^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$", ["a.b@c.co"], ["a@b", "a"]),
+    ("uuid", "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", ["123e4567-e89b-12d3-a456-426614174000"], ["123e4567-e89b-12d3-c456-426614174000"]),
+    ("date", ".+", ["2020-01-31"], ["x", "2020-13-01"]),
+    ("starts_with", "^ab.*", ["abc"], ["xabc"]),
+]:
+    both = {"type": "object", "properties": {"a": {"type": "string", "format": form, "pattern": pattern}}, "required": ["a"]}
+    assert all(keeps(both, {"a": text}) for text in right) and not any(keeps(both, {"a": text}) for text in wrong), f"{form} and its pattern do not hold together"
 begun, times = ready(made, VALUE, 0), []
 for n in range(200):
     began = time.perf_counter()

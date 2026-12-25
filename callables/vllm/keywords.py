@@ -1,9 +1,10 @@
 import inspect
 
+from patterns import held
 from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS
 from xgrammar import structural_tag
 
-NOTES = {"title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly", "$comment", "discriminator", "$schema"}
+NOTES = {"title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly", "$comment", "discriminator", "$schema", "nullable"}
 NUMBERS = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
 SHAPES = {
     "string": ({"minLength", "maxLength"}, {"pattern"}, {"format"}),
@@ -12,15 +13,17 @@ SHAPES = {
     "boolean": (set(),),
     "null": (set(),),
     "array": ({"items", "prefixItems", "minItems", "maxItems", "unevaluatedItems"},),
-    "object": ({"properties", "required", "additionalProperties", "unevaluatedProperties"}, {"additionalProperties", "minProperties", "maxProperties"}, {"properties", "minProperties", "maxProperties"}, {"patternProperties"}, {"propertyNames"}),
+    "object": ({"properties", "required", "additionalProperties", "unevaluatedProperties", "minProperties", "maxProperties"}, {"patternProperties"}, {"propertyNames", "additionalProperties"}),
 }
 ALONE = ("$ref", "anyOf", "oneOf", "allOf")
 TABLES = ("$defs", "definitions")
+IMPLIED = {("object",): {"properties", "required", "additionalProperties"}, ("array",): {"items"}}
 COUNTS = {"minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"}
 BINDING = set().union(*(shape for shapes in SHAPES.values() for shape in shapes), ALONE, TABLES, ("type", "enum", "const"))
 KNOWN = BINDING | NOTES | {"$id", "$anchor", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor", "$vocabulary", "id", "not", "if", "then", "else", "multipleOf", "uniqueItems", "contains", "minContains", "maxContains", "additionalItems",
-                           "dependentRequired", "dependentSchemas", "dependencies", "contentEncoding", "contentMediaType", "contentSchema", "nullable"}
-ESCAPES = set("dDwWsSnrtfv/.^$*+?()[]{}|\\-")
+                           "dependentRequired", "dependentSchemas", "dependencies", "contentEncoding", "contentMediaType", "contentSchema"}
+LISTS = ("anyOf", "oneOf", "allOf", "prefixItems")
+ONES = ("items", "additionalProperties")
 FIELDS = {kind.model_fields["type"].default: set(kind.model_fields) for _, kind in inspect.getmembers(structural_tag, inspect.isclass) if "type" in getattr(kind, "model_fields", {})}
 
 
@@ -31,33 +34,6 @@ def number(value):
 def fits(value, kinds):
     kind = "null" if value is None else "boolean" if isinstance(value, bool) else "string" if isinstance(value, str) else "array" if isinstance(value, list) else "object" if isinstance(value, dict) else "number"
     return kind in kinds or isinstance(value, int) and not isinstance(value, bool) and "integer" in kinds
-
-
-def held(pattern):
-    if not isinstance(pattern, str):
-        return False
-    at, depth, inside, starts = 0, 0, False, True
-    while at < len(pattern):
-        sign, rest = pattern[at], pattern[at + 1 :]
-        if sign == "\\":
-            size = {"x": 2, "u": 4}.get(rest[:1], 0)
-            if rest[:1] not in ESCAPES and not (size and len(rest) > size and all(digit in "0123456789abcdefABCDEF" for digit in rest[1 : 1 + size])):
-                return False
-            at += 1 + size
-        elif inside:
-            inside = sign != "]"
-        elif sign == "[":
-            inside = True
-        elif sign == "(":
-            depth += 1
-            if rest.startswith("?") and not rest.startswith("?:"):
-                return False
-        elif sign == ")":
-            depth -= 1
-        elif sign == "^" and (depth or not starts) or sign == "$" and (depth or rest and rest[0] != "|"):
-            return False
-        at, starts = at + 1, sign == "|" and not inside and not depth
-    return True
 
 
 def names(keys):
@@ -80,10 +56,10 @@ class Reading:
         for name in (*TABLES, "properties", "patternProperties"):
             for part in self.table(schema, name).values():
                 self.read(part)
-        for name in ("anyOf", "oneOf", "allOf", "prefixItems"):
+        for name in LISTS:
             for part in schema.get(name, []) if isinstance(schema.get(name), list) else ():
                 self.read(part)
-        for name in ("items", "additionalProperties"):
+        for name in ONES:
             schema.get(name, False) is False or self.read(schema[name])
         keys = set(schema) - NOTES - set(TABLES if root else ())
         beside = keys & {*ALONE, "enum", "const"}
@@ -100,11 +76,19 @@ class Reading:
         return table if isinstance(table, dict) else {}
 
     def target(self, name):
-        if name == "#":
-            return self.root
         parts = name.split("/") if isinstance(name, str) else []
-        if len(parts) == 3 and parts[0] == "#" and parts[1] in TABLES and not set("~%") & set(name):
-            return self.table(self.root, parts[1]).get(parts[2])
+        if parts[:1] != ["#"] or set("~%") & set(name):
+            return None
+        at, rest = self.root, parts[1:]
+        while rest and isinstance(at, dict):
+            word, *rest = rest
+            if word in ONES:
+                at = at.get(word)
+            elif rest and word in (*TABLES, "properties", "patternProperties"):
+                at, rest = self.table(at, word).get(rest[0]), rest[1:]
+            else:
+                return None
+        return None if rest else at
 
     def plain(self, schema):
         passed = []
@@ -140,7 +124,7 @@ class Reading:
     def joined(self, name, schema):
         value = schema[name]
         if name == "$ref":
-            self.plain({"$ref": value}) is not None or self.miss("$ref to something else than an entry of $defs, or to itself")
+            self.plain({"$ref": value}) is not None or self.miss("$ref to something else than a schema in this one, or to itself")
         elif name in ("enum", "const"):
             values = self.values(schema)
             values and ("type" not in schema or all(fits(one, self.kinds(schema)) for one in values)) or self.miss(f"{name} with nothing in it, or with a value of another type")
@@ -155,21 +139,25 @@ class Reading:
         kinds = schema.get("type")
         kinds = [kinds] if isinstance(kinds, str) else kinds
         if kinds is None:
-            return self.miss(f"{names(keys)} without a type")
-        if not isinstance(kinds, list) or not kinds or any(not isinstance(kind, str) or kind not in SHAPES for kind in kinds):
+            kinds = next((kind for kind, own in IMPLIED.items() if keys <= own and keys & {"properties", "items"}), None)
+            if kinds is None:
+                return self.miss(f"{names(keys)} without a type")
+        if not isinstance(kinds, (list, tuple)) or not kinds or any(not isinstance(kind, str) or kind not in SHAPES for kind in kinds):
             return self.miss("type with something that is no type")
         keys, used = keys - {"type"}, set()
         for kind in kinds:
             own = keys & set().union(*SHAPES[kind])
             used |= own
             any(own <= shape for shape in SHAPES[kind]) or self.miss(f"{names(own)} together")
+        if "propertyNames" in keys and schema.get("additionalProperties") is False:
+            self.miss("additionalProperties and propertyNames together")
         for key in sorted(keys - used):
             self.miss(names({key}))
         for key in sorted(keys & used):
             value = schema[key]
             right = isinstance(value, int) and number(value) and value >= 0 if key in COUNTS else number(value) if key in NUMBERS else held(value) if key == "pattern" else value in STRING_SUPPORTED_FORMATS if key == "format" and isinstance(value, str) else (
                 value is False if key in ("unevaluatedItems", "unevaluatedProperties") else isinstance(value, list) and value if key == "prefixItems" else isinstance(value, list) and all(isinstance(name, str) and name in self.table(schema, "properties") for name in value) if key == "required" else
-                isinstance(value, dict) and len(value) == 1 and all(map(held, value)) if key == "patternProperties" else isinstance(value, dict) and set(value) - NOTES - {"type"} == {"pattern"} and value.get("type", "string") == "string" and held(value["pattern"]) if key == "propertyNames" else
+                isinstance(value, dict) and len(value) == 1 and all(map(held, value)) if key == "patternProperties" else isinstance(value, dict) and set(value) - NOTES <= {"type", "pattern"} and value.get("type", "string") == "string" and held(value.get("pattern", "")) if key == "propertyNames" else
                 isinstance(value, dict) if key == "properties" else key != "format")
             right or self.miss(f"{key} as it is written here")
 

@@ -17,8 +17,9 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`promised`](promised) | Whether the engine of a log promises [a token from at least every second call](#how-often-a-running-reply-gets-a-token) |
 | [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
+| [`checks`](checks) | Checks at the start that several problems can share, each a crate of its own. A crate in `admits` uses one by its name, and `prove` then builds it in. [`one_text_fits`](checks/one_text_fits) says that the sequences share a memory with room for at least one text of full length. |
 | [`worker`](worker) | What every worker does, in `start.rt` and `Start.antt`: loading the files, opening the callable, saying what is wrong. Beside it, what the worker for most problems promises, and its `main`. |
-| [`workers`](workers) | For a problem that takes more than the others, its own half of the worker, laid over `worker` by `prove` |
+| [`workers`](workers) | For a problem that takes more than the others, its own half of the worker, laid over `worker` by `prove`. `prove` takes the one with the problem's name. To use another problem's, write its name into a file `worker` in the problem's folder in `admits`. If that one doesn't exist, `prove` stops and names the file. |
 | [`opened`](opened) | [Workers with open numbers](#numbers-handed-over-at-the-start): what they promise and their own half of the worker, which `prove` lays over `worker` |
 | [`guard`](guard) | A problem that takes any back and [plays it against a made-up model](../../library/engine/guard_play), to show replies that stand still and prompts that are read again and again. `log` binds [`live_back`](../../library/engine/live_back/specs/Lib.antt), the back of `conversing-log` and `spreading-log`. `welcoming` binds the back of `welcoming-log`, and `flagged` holds two that have to be flagged. A back that shares memory is played by itself with [a memory of its own](../../library/engine/guard_pool/specs/Lib.antt) that holds two and a half texts of full length, and it warns if a message needs more. `try` proves and plays them all, `play LOG` plays the back of any log, `build_open` and `play_open` do it for a worker that takes its numbers at the start, and `beside LOG LOG` says at which call two of them part and what each sends there. |
 | [`profile`](profile) | Reading the facts of a model from `model.bin`: its tokenizer's sizes, its template, its name and its end tokens. [`profile.py`](../tools/profile.py) writes that file: lists of words of four bytes, each after its length. The last entry of the first one is the number of the form that `model.bin` and `tokens.bin` have, and a worker refuses any other than its own. Raise `FORM` in both [the reader](profile/src/lib.rt) and `profile.py` whenever a list is added or a value in either file gets another meaning. |
@@ -157,7 +158,7 @@ Such an entry also says when a request has to be treated as before. An entry mar
 | `tools`, a tool message or an assistant message with tool calls, for a model that writes calls as Qwen3 does | Error 400 | Answered, with the calls in fields of their own |
 | Tools together with a `response_format` other than text | Error 400 | Error 400 that says why |
 | A value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` that isn't served | Error 400 that names the field | Error 400 that says why, too |
-| `response_format` with a schema that can't be applied, where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
+| `response_format` that isn't valid JSON, has no known type, or has a schema with one of [five keywords](#schema-keywords), where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
 | Any other | | The same as by default |
 
 **The first entry is five kinds that `conversing` refuses.** What `conversing` accepts gets the same reply here:
@@ -174,12 +175,15 @@ If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` i
 
 The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
 
-**The second entry is a reply in JSON.** If the callable offers `response_format`, the schema is checked before the callable gets it. One that isn't valid JSON, has no known type or uses a keyword that can't be applied is refused with an error 400 that says so. For the others the callable is told where the reply begins. A request without the field, with `null`, or with `{"type": "text"}` is treated as if this entry weren't there: [`stays_ruled`](../../library/engine/json_kind/specs/Asking.antt) proves it for a request that doesn't ask.
+**The second entry is a reply in JSON.** If the callable offers `response_format`, the schema is checked before the callable gets it. One that isn't valid JSON or has no known type is refused with an error 400 that says so. For the others the callable is told where the reply begins. A request without the field, with `null`, or with `{"type": "text"}` is treated as if this entry weren't there: [`stays_ruled`](../../library/engine/json_kind/specs/Asking.antt) proves it for a request that doesn't ask.
+
+<a id="schema-keywords"></a>**Five keywords are refused, at any depth of the schema:** `multipleOf`, `uniqueItems`, `contains`, `minContains` and `maxContains`. The error 400 names the one it found. `strict` changes nothing in all this, whether it's `true`, `false` or missing. **Every other keyword goes to the callable unchecked, and it may have no effect.** vLLM's grammar accepts some that it doesn't apply, such as `not`, `if` with `then`, `dependentRequired`, a misspelt keyword, or a limit beside `$ref`, `enum` or `anyOf`. A reply can then break the schema, and neither the client nor the log is told. So a client that relies on such a rule has to check the reply itself.
 
 **The third entry is tools.** A reply with an open call never ends as finished by itself, whatever ended it. [`tools_kind`](../../library/engine/tools_kind) says what else is promised, and [`whole_calls`](../../library/engine/whole_calls) what a client gets for an open call and where vLLM does otherwise. The entry is `optional`, so a selection may leave it out.
 
 * **Served:** `tools`, `tool_choice` with `auto` or `none`, tool messages, assistant messages with tool calls, several stop texts, streaming.
 * **Refused with the reason:** `tool_choice` with `required` or a named function, `parallel_tool_calls: false`, and tools together with a schema or `json_object`.
+* **Not looked at:** `strict` in a tool's function, also when it's `true`. The arguments of a call aren't held to the tool's schema, so the client has to check them.
 * **`finish_reason`** is `length` for a reply that breaks off inside a call, also if no tokens ran out.
 * **Text parts** of one message are joined with a line break, as in vLLM, with or without tools in the request. This entry takes every message with two or more of them, so a model without tool markers, such as the DeepSeek distill, refuses such a message with an error 400 on `messages`. `conversing` serves it and joins the parts with nothing between.
 
@@ -202,7 +206,7 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 | --- | --- |
 | 0 | It was asked to |
 | 2 | The limits, `model.bin` or `tokens.bin` can't be read |
-| 3 | A limit or [a number handed over](#numbers-handed-over-at-the-start) can't be, or `model.bin` is from another version: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other |
+| 3 | A limit or [a number handed over](#numbers-handed-over-at-the-start) can't be, or `model.bin` is from another version: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other. `serve` ends with 3 as well if the folder [isn't whole](#is-the-folder-whole). |
 | 4 | `callable.conf` can't be read |
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
@@ -211,6 +215,13 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 | 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
 | 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state, or one has to keep texts apart and the engine doesn't promise that, or `always_greedy` stands beside a `temperature` that the engine would pass on. The line above says which it was. |
 | 11 | No callable could keep what the proof assumes of it, so the worker would promise nothing. `context` may be at most 1,048,566 tokens and the vocabulary 2,147,483,648. A callable may have at most 65,536 sequences, an untrusted one too, and has to offer a mode. If its sequences share one memory, that has to hold them all at full length, because today's engines never give a text back. The line above says which it was. |
+
+### Is the folder whole?
+
+The worker takes `model.bin` as it is. If a copy broke off, words of the model's template can be missing, and the worker would answer another prompt than the client sent. So [`profile.py`](../tools/profile.py) writes `whole.json` last, with the SHA-256 of `model.bin`, `tokens.bin` and `forms.json`, and `serve` compares them before it starts the worker. If one is missing, cut or changed, `serve` ends with exit 3 and names it: copy the folder again or prepare it again. `callable.conf` isn't compared, so you may edit it.
+
+* **Without `whole.json`** `serve` goes on and says that it can't tell. A folder prepared before this has none, but neither does a copy that broke off at that file. Prepare it again to be sure.
+* **A worker that is started without `serve` isn't covered.**
 
 ## More than one callable
 

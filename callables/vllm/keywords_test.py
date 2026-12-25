@@ -24,7 +24,9 @@ HOLDS = [
     ({**OBJECT, "properties": AB}, {"a": 1}, {"a": "x"}), ({**OBJECT, "properties": AB, "required": ["b"]}, {"b": 1}, {"a": 1}), ({**OBJECT, "properties": AB, "additionalProperties": False}, {"a": 1}, {"c": 1}),
     ({**OBJECT, "properties": AB, "additionalProperties": STRING}, {"c": "x"}, {"c": 1}), ({**OBJECT, "properties": AB, "unevaluatedProperties": False}, {"a": 1}, {"c": 1}), ({**OBJECT, "additionalProperties": INTEGER}, {"c": 1}, {"c": "x"}),
     ({**OBJECT, "properties": AB, "minProperties": 2}, {"a": 1, "b": 1}, {"a": 1}), ({**OBJECT, "properties": AB, "maxProperties": 1}, {"a": 1}, {"a": 1, "b": 1}), ({**OBJECT, "additionalProperties": True, "maxProperties": 1}, {"a": 1}, {"a": 1, "b": 1}),
-    ({**OBJECT, "patternProperties": {"^x$": INTEGER}}, {"x": 1}, {"x": "a"}), ({**OBJECT, "propertyNames": {"pattern": "^x$"}}, {"x": 1}, {"y": 1}),
+    ({**OBJECT, "patternProperties": {"^x$": INTEGER}}, {"x": 1}, {"x": "a"}), ({**OBJECT, "propertyNames": {"pattern": "^x$"}}, {"x": 1}, {"y": 1}), ({**OBJECT, "propertyNames": {"pattern": "^x$"}, "additionalProperties": INTEGER}, {"x": 1}, {"x": "a"}), ({**OBJECT, "propertyNames": {"type": "string"}, "additionalProperties": INTEGER}, {"y": 1}, {"y": "a"}),
+    ({**OBJECT, "properties": {"a": INTEGER, "b": {"$ref": "#/properties/a"}}}, {"b": 1}, {"b": "x"}), ({**OBJECT, "properties": {"a": {**ARRAY, "items": INTEGER}, "b": {"$ref": "#/properties/a/items"}}}, {"b": 1}, {"b": "x"}), ({**STRING, "nullable": True}, "a", None), ({"properties": AB, "required": ["a"]}, {"a": 1}, {"b": 1}), ({"items": INTEGER}, [1], ["a"]), ({**OBJECT, "properties": AB, "additionalProperties": False, "minProperties": 1, "required": ["a"]}, {"a": 1}, {"b": 1}),
+    ({**OBJECT, "properties": AB, "required": ["a"], "maxProperties": 1}, {"a": 1}, {"a": 1, "b": 1}), ({**OBJECT, "properties": AB, "additionalProperties": INTEGER, "maxProperties": 1}, {"c": 1}, {"a": 1, "c": 1}),
     ({"enum": ["a", 1]}, "a", "b"), ({"const": "a"}, "a", "b"), ({"type": "string", "enum": ["a"]}, "a", "b"),
     ({"$ref": "#/$defs/x", "$defs": {"x": INTEGER}}, 1, "a"), ({"$ref": "#/definitions/x", "definitions": {"x": INTEGER}}, 1, "a"), ({"anyOf": [INTEGER, STRING]}, 1, None), ({"oneOf": [INTEGER, STRING]}, 1, None), ({"allOf": [INTEGER]}, 1, "a"),
     ({"oneOf": [{**OBJECT, "properties": {"k": {"const": way}, "v": INTEGER}, "required": ["k"]} for way in ("a", "b")]}, {"k": "b"}, {"k": "c"}),
@@ -34,13 +36,13 @@ FORMATS = {"email": ("a@b.co", "a"), "date": ("2020-01-31", "2020-13-01"), "time
            "ipv6": ("::1", "1.2"), "hostname": ("a.b", "-a"), "uuid": ("123e4567-e89b-12d3-a456-426614174000", "123"), "uri": ("http://a.b/c", "a b"), "uri-reference": ("/a", "a b"), "uri-template": ("/a/{b}", "/a/{b"),
            "json-pointer": ("/a", "a"), "relative-json-pointer": ("1/a", "/a")}
 LOOSE = [
-    {"minLength": 2}, {"properties": AB}, {"required": ["a"]}, {**STRING, "maxlength": 1}, {**STRING, "nullable": True}, {**STRING, "pattern": "^a$", "maxLength": 3}, {**STRING, "format": "date", "maxLength": 3}, {**STRING, "format": "odd"}, {**STRING, "contentEncoding": "base64"}, {**STRING, "minimum": 3},
+    {"minLength": 2}, {"properties": AB, "minProperties": 1}, {"items": INTEGER, "minItems": 1}, {"required": ["a"]}, {**STRING, "maxlength": 1}, {**STRING, "pattern": "^a$", "maxLength": 3}, {**STRING, "format": "date", "maxLength": 3}, {**STRING, "format": "odd"}, {**STRING, "contentEncoding": "base64"}, {**STRING, "minimum": 3},
     {**INTEGER, "multipleOf": 2}, {**INTEGER, "minLength": 1}, {**INTEGER, "minimum": "3"}, {**INTEGER, "minimum": True}, {**STRING, "minLength": -1}, {**STRING, "minLength": 1.5}, {"type": "strin"}, {"type": []},
     {"type": "string", "enum": ["a", 1]}, {"type": "string", "enum": ["a"], "maxLength": 0}, {"const": "a", "enum": ["b"]}, {"enum": []}, {"type": "string", "const": 1},
     {**ARRAY, "uniqueItems": True}, {**ARRAY, "contains": INTEGER}, {**ARRAY, "minContains": 1}, {**ARRAY, "items": [INTEGER]}, {**ARRAY, "additionalItems": False}, {**ARRAY, "unevaluatedItems": INTEGER},
     {**OBJECT, "required": ["a"]}, {**OBJECT, "properties": AB, "required": ["c"]}, {**OBJECT, "dependentRequired": {"a": ["b"]}}, {**OBJECT, "properties": AB, "dependentSchemas": {}}, {**OBJECT, "properties": AB, "patternProperties": {"^x$": INTEGER}},
-    {**OBJECT, "patternProperties": {"^x$": INTEGER, "^y$": STRING}}, {**OBJECT, "propertyNames": {"pattern": "^x$"}, "required": ["a"]}, {**OBJECT, "propertyNames": {"maxLength": 1}}, {**OBJECT, "properties": {"a": False}}, {**OBJECT, "properties": AB, "anyOf": [{"required": ["a"]}, {"required": ["b"]}]},
-    {"$ref": "#/$defs/x", "maximum": 1, "$defs": {"x": INTEGER}}, {"$ref": "#/$defs/y"}, {"$ref": "#/properties/a"}, {"$ref": "#q", "$defs": {"x": {"$anchor": "q"}}}, {"$ref": "#/$defs/x", "$defs": {"x": {"$ref": "#/$defs/x"}}}, {"$ref": "#"}, {"$ref": "#/$defs/x", "$defs": {"x": {**INTEGER, "not": {}}}},
+    {**OBJECT, "patternProperties": {"^x$": INTEGER, "^y$": STRING}}, {**OBJECT, "propertyNames": {"pattern": "^x$"}, "required": ["a"]}, {**OBJECT, "propertyNames": {"maxLength": 1}}, {**OBJECT, "propertyNames": {"type": "integer"}}, {**OBJECT, "propertyNames": {"pattern": "^x$"}, "additionalProperties": False}, {**OBJECT, "properties": {"a": False}}, {**OBJECT, "properties": AB, "anyOf": [{"required": ["a"]}, {"required": ["b"]}]},
+    {"$ref": "#/$defs/x", "maximum": 1, "$defs": {"x": INTEGER}}, {"$ref": "#/$defs/y"}, {"$ref": "#/properties/a"}, {**OBJECT, "properties": {"a": {"$ref": "#/properties"}}}, {**OBJECT, "properties": {"a": INTEGER, "b": {"$ref": "#/properties/a/type"}}}, {**ARRAY, "prefixItems": [{"$ref": "#/prefixItems/0"}]}, {"anyOf": [INTEGER, {**ARRAY, "items": {"$ref": "#/anyOf/0"}}]}, {"$ref": "#q", "$defs": {"x": {"$anchor": "q"}}}, {"$ref": "#/$defs/x", "$defs": {"x": {"$ref": "#/$defs/x"}}}, {"$ref": "#"}, {"$ref": "#/$defs/x", "$defs": {"x": {**INTEGER, "not": {}}}},
     {"type": "string", "anyOf": [STRING, INTEGER]}, {"anyOf": [STRING, INTEGER], "maxLength": 1}, {"anyOf": []}, {"oneOf": [INTEGER, {"type": "number"}]}, {"oneOf": [STRING, {"enum": ["a"]}]}, {"oneOf": [{**OBJECT, "properties": AB}, {**OBJECT, "properties": AB}]}, {"allOf": [INTEGER, {**INTEGER, "maximum": 2}]}, {"allOf": [INTEGER], "maximum": 2}, {"allOf": []},
     {"not": STRING}, {"if": STRING, "then": {"maxLength": 1}}, {**INTEGER, "not": {"const": 1}}, {"$dynamicRef": "#x"}, {"$id": "http://a.b", **INTEGER}, False, "x", None,
     *({**STRING, "pattern": pattern} for pattern in ("^(?!ab)a.*$", "^a(?=b).*$", "a^b", "a$b", "^(a$|b)c$", "(a|^b)", "a\\|^b", "^\\Aa$", "^\\p{L}$", "^(a)\\1$", "^a\\b$", "(?i)^a$", 5)),
@@ -105,10 +107,10 @@ def some(depth):
         if kind == "allOf":
             return {kind: [some(depth - 1)]}
         if kind == "$ref":
-            return {"$ref": pick(["#/$defs/x", "#/$defs/y"])}
+            return {"$ref": pick(["#/$defs/x", "#/$defs/y", "#/properties/a", "#/items", "#/anyOf/0"])}
         ways = {"items": lambda: some(depth - 1), "prefixItems": lambda: [some(depth - 1)], "minItems": lambda: pick([0, 1, 2]), "maxItems": lambda: pick([1, 2, 3]), "unevaluatedItems": lambda: False} if kind == "array" else {
             "properties": lambda: {name: some(depth - 1) for name in pick(["a", "ab", "abc"])}, "required": lambda: list(pick(["a", "b", "ab"])), "additionalProperties": lambda: pick([True, False, some(0)]), "minProperties": lambda: pick([0, 1, 2]), "maxProperties": lambda: pick([1, 2]),
-            "patternProperties": lambda: {pick(["^x$", "^[ab]$"]): some(0)}, "propertyNames": lambda: {"pattern": pick(["^x$", "^[ab]$"])}}
+            "patternProperties": lambda: {pick(["^x$", "^[ab]$"]): some(0)}, "propertyNames": lambda: pick([{"pattern": "^x$"}, {"pattern": "^[ab]$"}, {"type": "string"}])}
     else:
         kind = pick(["string", "integer", "number", "boolean", "null", ["integer", "string"], ["number", "null"]])
         if dice.random() < 0.15:
@@ -154,5 +156,5 @@ for _ in range(8000):
         if out is not None:
             written += 1
             assert judge.is_valid(json.loads(out)), f"the grammar for {json.dumps(schema)} writes {out}"
-assert kept > 1000 and written > 5000, (tried, kept, written)
+assert kept > 800 and written > 5000, (tried, kept, written)
 print(f"ok   {len(BINDING)} keywords bind, {len(LOOSE)} schemas have something named that does not, and all {written} texts that vLLM's grammar wrote for {kept} random schemas are valid")

@@ -6,12 +6,12 @@ from .selection import Selection
 
 class Session:
     def __init__(self, evolve, library, log, problem, depth):
-        self.evolve, self.library, self.problem, self.depth = evolve, library, problem, depth
+        self.evolve, self.library, self.log, self.problem, self.depth = evolve, library, log, problem, depth
         self.ports, self.begun = {}, None
         steps = self.read_steps(log)
         written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
         self.read_ports(written)
-        self.steps = self.written_steps(written) if written != steps else steps
+        self.steps = self.written_steps(written) if written != steps else self.standing(steps)
         self.remember_ports(self.steps)
         self.back = None
         self.state_the_back()
@@ -39,18 +39,31 @@ class Session:
             port = self.evolve.keep(f"{made}.port", self.evolve.helper("one_port", given, claim))
             self.ports[made] = fact, port
 
+    def stand(self, steps):
+        return bool(self.evolve.standing(self.problem, [("log", *steps)]))
+
+    def standing(self, steps):
+        return steps if self.stand(steps) else self.refuse("does not accept the engine")
+
+    def refuse(self, what):
+        raise SystemExit(f"EVOLVE {what} of {self.log} for the problem {self.problem.name}: is that log built for another problem?")
+
     def written_steps(self, steps):
-        if not self.ports and self.evolve.standing(self.problem, [("log", *steps)]):
+        if not self.ports and self.stand(steps):
             return steps
         made = [form for step in steps if step[0] == "name" for form in self.made_steps(step)]
         self.remember_ports(made)
         engine = next(step for step in steps if step[0] == "bind")
-        found = self.evolve.a_log_for(self.problem, self.depth, engine[1:], self.begun)
+        found = self.a_log_for(self.problem, engine[1:], self.begun)
         return list(dict.fromkeys([*made, *found]))
+
+    def a_log_for(self, problem, engine, begun=None):
+        logs = self.evolve.logs_for(problem, self.depth, engine, begun)
+        return logs[0][1:] if logs else self.refuse("finds no log for the engine, written out,")
 
     def made_steps(self, step):
         fact, port = self.ports[step[1]]
-        found = self.evolve.a_log_for(port, self.depth, ("port_back", swap(step[-1], "own", "ground")))
+        found = self.a_log_for(port, ("port_back", swap(step[-1], "own", "ground")))
         return read_forms(self.evolve.helper("makes", step[1], fact, text="\n".join(map(write, found))))
 
     def remember_ports(self, steps):

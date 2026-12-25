@@ -41,9 +41,9 @@ A store in its `config`. For [vLLM's](../../../../callables/vllm/README.md#texts
 | the longest pause in the other replies | longer while texts are copied |
 | the line `stores: … copies made, … not made for lack of room`, which vLLM's callable prints at its end | copies made. If many weren't, raise `store_bytes` or lower `places`. If none were made, nobody lost a sequence, and you don't need this engine |
 
-No gain has been shown yet with this engine and a real model.
+This engine has served a small real model with its store, and the replies were the same as without it. No gain has been shown yet: that takes a large model.
 
-[The guard](../../guard) plays every log here, but its made-up callable has no store. So it hasn't seen this engine save or load a text.
+[The guard](../../guard) plays this engine on a made-up callable with a store, too. It says how many texts were saved and how many tokens were computed though the store had them. It says nothing about seconds.
 
 ## What it doesn't do
 

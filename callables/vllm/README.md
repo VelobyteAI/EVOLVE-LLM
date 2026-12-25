@@ -102,7 +102,7 @@ Sequences with a common beginning share its full blocks, and a last block that i
 | `thinking_ends` | The token that ends the model's thinking, such as `</think>`. [The schema starts behind it](#thoughts-and-schemas). Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
 | `schema_seconds` | How long a schema may take to compile before its requests fail, 60 by default |
 
-vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. So think twice before you offer this to strangers. An entry has room for 32,000 words of settings, and a schema takes one word a byte.
+vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. But xgrammar accepts some keywords that it does not apply, such as `not` or a misspelt one, and nothing is logged then: the reply may break that part of the schema. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. So think twice before you offer this to strangers. An entry has room for 32,000 words of settings, and a schema takes one word a byte.
 
 The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. It also holds replies to calls of tools in Qwen3's own form, with a `structural_tag`: any number of calls, one call, one named function, and free text with at most one call. [shaped.py](shaped.py) needs a card and a configuration.
 
@@ -122,10 +122,11 @@ This does hold a reply, with its `type` beside it:
 | `boolean` | the type itself |
 | `null` | the type itself |
 | `array` | `items`, `maxItems`, `minItems`, `prefixItems`, `unevaluatedItems` |
-| `object` | `additionalProperties`, `properties`, `required`, `unevaluatedProperties`; or `additionalProperties`, `maxProperties`, `minProperties`; or `maxProperties`, `minProperties`, `properties`; or `patternProperties`; or `propertyNames` |
+| `object` | `additionalProperties`, `maxProperties`, `minProperties`, `properties`, `required`, `unevaluatedProperties`; or `patternProperties`; or `additionalProperties`, `propertyNames` |
 
-* **By themselves:** `enum` and `const`, also with a `type` that fits; `anyOf`; `$ref` to an entry of `$defs` or `definitions`, or to the whole schema; `allOf` with one schema; `oneOf` if no value fits two of its schemas.
-* `required` only for names that `properties` has, `patternProperties` with one pattern, `propertyNames` with only a pattern.
+* **By themselves:** `enum` and `const`, also with a `type` that fits; `anyOf`; `$ref` to a schema within this one, such as an entry of `$defs`, a property, or the whole; `allOf` with one schema; `oneOf` if no value fits two of its schemas.
+* `required` only for names that `properties` has, `patternProperties` with one pattern, `propertyNames` with only a pattern or the type `string`, and not beside `"additionalProperties": false`.
+* Words that only describe, such as `title`, may stand anywhere, and so may `nullable`: the grammar then never allows `null`, which breaks no rule.
 * A `pattern` holds the whole string, as if it began with `^` and ended with `$`. Lookaheads don't hold.
 
 [keywords.py](keywords.py) is this list, and the table is made from it. [keywords_test.py](keywords_test.py) needs no card. It shows for each keyword that vLLM's grammar refuses a text that breaks it, and lets the grammar write texts for random schemas, which `jsonschema` judges. Run it again with every new version of vLLM or xgrammar.
@@ -141,6 +142,8 @@ With `thinking_ends`, each request decides by its own prompt whether the reply s
 | does neither | binds at once, but the first token may also open a thought. Then it starts behind that thought. |
 
 An end token before the reply ends the turn, so the thoughts of earlier turns don't count. The token that opens the thinking is found by its name, `<think>` for `</think>`. The callable refuses to open if there is none.
+
+**A `pattern` and a `format` side by side:** xgrammar would drop the pattern without a word. So the callable leaves out the `format`, and the pattern holds the reply. zod sends such pairs for `email`, `uuid` and `datetime`, where the pattern says all that the format says. If the pattern is a loose one, the format stays and holds the reply as before, and the pattern does not. Loose is a pattern without `^` and `$` around it, one with a lookahead, and one that also fits a plain word or number.
 
 ## Texts in host memory
 

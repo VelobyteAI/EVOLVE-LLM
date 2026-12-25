@@ -1,0 +1,381 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use asked_anew::Change;
+use chat::Template;
+use conversing::{Book, Meant, Menu, Reader, Wanted as Accepted, others};
+use field_parts::{Found, found};
+use http::{Body, body};
+use ordinary::{Piece, pieces};
+use qwen_calls::Offered;
+use reasoning::Wanted;
+use reply::json_response;
+use talk::Dialect;
+use tools_alone::Clash;
+
+#[total]
+fn within(id: u32, spans: &[(u32, u32)]) -> bool
+    ensures { result ≡ specs.within id spans.now }
+{
+    let mut rest = spans;
+    while !rest.is_empty() {
+        if rest[0].0 <= id && id < rest[0].1 { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn ending<'a>(id: u32, all: &'a [u32]) -> &'a [u32]
+    ensures { result.now ≡ specs.ending id all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0] == id { return rest; }
+        rest = &rest[1..];
+    }
+    rest
+}
+
+#[total]
+fn can_open(template: &Template) -> bool
+    ensures { result ≡ specs.can_open template.now }
+{
+    !template.concealed && (!ending(template.conceal, &template.closing).is_empty() && !(within(template.conceal, &template.hidden) || within(template.reveal, &template.hidden)))
+}
+
+#[total]
+fn split(limit: u32, whole: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.split (specs.frame limit whole.now) }
+{
+    match body(limit, whole) {
+        Ok(Body::Whole(text)) => pieces(true, text),
+        Ok(Body::Wait(_need)) => None,
+        Err(()) => None,
+    }
+}
+
+#[total]
+fn all_sent(book: &Book, menu: &Menu, raw: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.all_sent book.now menu.now raw.now }
+{
+    if raw.starts_with(b"GET ") { return None; }
+    if raw.starts_with(b"POST /v1/completions HTTP/1.1\r\n") { return None; }
+    split(book.request, raw)
+}
+
+#[total]
+fn in_others(menu: &Menu, all: Option<Vec<Piece>>) -> Vec<Piece>
+    ensures { result ≡ specs.in_others menu.now all }
+{
+    match all {
+        None => Vec::new(),
+        Some(all) => others(&menu.settings, all),
+    }
+}
+
+#[total]
+fn on_in(all: Option<Vec<Piece>>) -> bool
+    ensures { result ≡ specs.on_in all }
+{
+    match all {
+        None => false,
+        Some(all) => all.len() == 1 && (all[0].name.as_slice() == b"\"enable_thinking\"" && all[0].value.as_slice() == b"true"),
+    }
+}
+
+#[total]
+fn given_on(given: Found) -> bool
+    ensures { result ≡ specs.given_on given }
+{
+    match given {
+        Found::Missing => false,
+        Found::Twice => false,
+        Found::One(v) => on_in(pieces(true, &v)),
+    }
+}
+
+#[total]
+fn shown_in(given: Found) -> bool
+    ensures { result ≡ specs.shown_in given }
+{
+    match given {
+        Found::Missing => true,
+        Found::Twice => false,
+        Found::One(v) => v.as_slice() != b"false",
+    }
+}
+
+#[total]
+fn on(book: &Book, menu: &Menu, raw: &[u8]) -> bool
+    ensures { result ≡ specs.on book.now menu.now raw.now }
+{
+    given_on(found(b"\"chat_template_kwargs\"", &in_others(menu, all_sent(book, menu, raw))))
+}
+
+#[total]
+fn dropped(all: Vec<Piece>) -> Vec<Piece>
+    ensures { result ≡ specs.dropped all }
+{
+    let mut out = Vec::new();
+    for piece in all {
+        if piece.name.as_slice() != b"\"chat_template_kwargs\"" { out.push(piece); }
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Switch {
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+}
+
+impl<level l> Change<l> for Switch
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.switch_off it.dialect it.book it.menu };
+
+    #[total]
+    fn anew(&self, raw: &[u8]) -> Option<Vec<Piece>> {
+        let asks = can_open(self.dialect.template()) && on(&self.book, &self.menu, raw);
+        match all_sent(&self.book, &self.menu, raw) {
+            None => None,
+            Some(all) => if asks { Some(dropped(all)) } else { None },
+        }
+    }
+}
+
+impl<level l> Wanted<l> for Switch
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.switched_on it.dialect it.book it.menu };
+
+    #[total]
+    fn wants(&self, id: u64, raw: &[u8]) -> bool {
+        can_open(self.dialect.template()) && on(&self.book, &self.menu, raw)
+    }
+}
+
+#[derive(Drop)]
+struct Shown {
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+}
+
+impl<level l> Wanted<l> for Shown
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.switched_and_shown it.dialect it.book it.menu };
+
+    #[total]
+    fn wants(&self, id: u64, raw: &[u8]) -> bool {
+        (can_open(self.dialect.template()) && on(&self.book, &self.menu, raw)) && shown_in(found(b"\"include_reasoning\"", &in_others(&self.menu, all_sent(&self.book, &self.menu, raw))))
+    }
+}
+
+#[total]
+pub fn switch_off_open<level l>(dialect: Dialect, book: Book, menu: Menu) -> impl Change<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Change.meaning result ≡ specs.switch_off dialect book menu }
+{
+    Switch { dialect, book, menu }
+}
+
+#[total]
+pub fn switched_on_open<level l>(dialect: Dialect, book: Book, menu: Menu) -> impl Wanted<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Wanted.meaning result ≡ specs.switched_on dialect book menu }
+{
+    Switch { dialect, book, menu }
+}
+
+#[total]
+pub fn switched_and_shown_open<level l>(dialect: Dialect, book: Book, menu: Menu) -> impl Wanted<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Wanted.meaning result ≡ specs.switched_and_shown dialect book menu }
+{
+    Shown { dialect, book, menu }
+}
+
+#[total]
+fn explained(name: &[u8], why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.explained name.now why.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+pub trait Reason<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Reason };
+
+    fn says(&self, id: u64, raw: &[u8], stopped: bool) -> Option<Vec<u8>>
+        ensures { result ≡ (meaning self.now).says id raw.now stopped };
+}
+
+#[derive(Drop)]
+struct Formed<C> {
+    clash: C,
+}
+
+impl<level l, C: Clash<l>> Reason<l> for Formed<C>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.format_reason (C-Clash.meaning it.clash) };
+
+    #[total]
+    fn says(&self, id: u64, raw: &[u8], stopped: bool) -> Option<Vec<u8>> {
+        if !self.clash.clashes(id, raw, stopped) { return None; }
+        Some(explained(b"\"response_format\"", b"This server can't hold a reply to a format while the model thinks. Leave out response_format or enable_thinking."))
+    }
+}
+
+#[derive(Drop)]
+struct Tooled<O> {
+    offered: O,
+}
+
+impl<level l, O: Offered<l>> Reason<l> for Tooled<O>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.tools_reason (O-Offered.meaning it.offered) };
+
+    #[total]
+    fn says(&self, id: u64, raw: &[u8], stopped: bool) -> Option<Vec<u8>> {
+        if !self.offered.offers(id, raw) { return None; }
+        Some(explained(b"\"tools\"", b"This server can't offer tools while the model thinks. Leave out tools or enable_thinking."))
+    }
+}
+
+#[derive(Drop)]
+struct Either<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<level l, A: Reason<l>, B: Reason<l>> Reason<l> for Either<A, B>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.either_reason (A-Reason.meaning it.first) (B-Reason.meaning it.second) };
+
+    #[total]
+    fn says(&self, id: u64, raw: &[u8], stopped: bool) -> Option<Vec<u8>> {
+        match self.first.says(id, raw, stopped) {
+            Some(wire) => Some(wire),
+            None => self.second.says(id, raw, stopped),
+        }
+    }
+}
+
+#[total]
+pub fn format_reason_open<level l, C: Clash<l> + Drop<l>>(clash: C) -> impl Reason<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reason.meaning result ≡ specs.format_reason (C-Clash.meaning clash) }
+{
+    Formed { clash }
+}
+
+#[total]
+pub fn tools_reason_open<level l, O: Offered<l> + Drop<l>>(offered: O) -> impl Reason<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reason.meaning result ≡ specs.tools_reason (O-Offered.meaning offered) }
+{
+    Tooled { offered }
+}
+
+#[total]
+pub fn either_reason_open<level l, A: Reason<l> + Drop<l>, B: Reason<l> + Drop<l>>(first: A, second: B) -> impl Reason<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reason.meaning result ≡ specs.either_reason (A-Reason.meaning first) (B-Reason.meaning second) }
+{
+    Either { first, second }
+}
+
+#[total]
+fn same(one: &[u32], two: &[u32]) -> bool
+    ensures { result ≡ specs.equal one.now two.now }
+{
+    let mut one = one;
+    let mut two = two;
+    while !one.is_empty() {
+        if two.is_empty() || one[0] != two[0] { return false; }
+        one = &one[1..];
+        two = &two[1..];
+    }
+    two.is_empty()
+}
+
+#[total]
+fn opened(tail: &[u32], ids: Vec<u32>) -> Vec<u32>
+    ensures { result ≡ specs.opened tail.now ids }
+{
+    let left = ids.len().saturating_sub(tail.len());
+    if left == 0 || !same(&ids[left..], tail) { return ids; }
+    let mut out = Vec::new();
+    out.extend_from_copies(&ids[..left]);
+    out
+}
+
+#[derive(Drop)]
+struct Opening<W, C, R> {
+    dialect: Dialect,
+    asked: W,
+    reason: C,
+    inner: R,
+}
+
+impl<level l, W: Wanted<l>, C: Reason<l>, R: Reader<l>> Reader<l> for Opening<W, C, R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.thinking_open it.dialect (W-Wanted.meaning it.asked) (C-Reason.meaning it.reason) (R-Reader.meaning it.inner) };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        match self.inner.read(id, raw) {
+            Meant::Waits(need) => Meant::Waits(need),
+            Meant::Tells(wire) => Meant::Tells(wire),
+            Meant::Wants(wanted) => {
+                if !self.asked.wants(id, raw) { return Meant::Wants(wanted); }
+                if let Some(wire) = self.reason.says(id, raw, !wanted.stop.is_empty()) { return Meant::Tells(wire); }
+                let Accepted { settings, notes, text, budget, stream, stop } = wanted;
+                let text = opened(ending(self.dialect.template().conceal, &self.dialect.template().closing), text);
+                Meant::Wants(Accepted { settings, notes, text, budget, stream, stop })
+            }
+        }
+    }
+}
+
+#[total]
+pub fn thinking_open_open<level l, W: Wanted<l> + Drop<l>, C: Reason<l> + Drop<l>, R: Reader<l> + Drop<l>>(asked: W, reason: C, dialect: Dialect, inner: R) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reader.meaning result ≡ specs.thinking_open dialect (W-Wanted.meaning asked) (C-Reason.meaning reason) (R-Reader.meaning inner) }
+{
+    Opening { dialect, asked, reason, inner }
+}
