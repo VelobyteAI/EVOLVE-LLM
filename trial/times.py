@@ -115,7 +115,7 @@ if __name__ == "__main__":
     short = wrapped('{"type":"integer"}')
     flat = nested(0, text)
     cases = {"a schema of a few words": short, "ordinary, about 2 kB": ordinary(), "flat, one long text": flat, f"{count} short names": many,
-             f"{depth} deep, a long text below": nested(depth, text), f"{depth} deep, many numbers below": nested(depth, numbers)}
+             f"{depth} deep, a long text below": nested(depth, text), f"{depth - 1} deep, many numbers below": nested(depth - 1, numbers)}
     for turn in range(2):
         for name, value in cases.items():
             raw, took = request(value, 1), []
@@ -127,7 +127,7 @@ if __name__ == "__main__":
                     break
             took.sort()
             print("RESULT %-34s %6d bytes: middle %.2f ms, least %.2f, most %.2f" % (name, len(value), statistics.median(took), took[0], took[-1]), flush=True)
-    worst = request(nested(depth, numbers), 1)
+    worst = request(nested(depth - 1, numbers), 1)
     beside("nobody", None, 0)
     for turn in range(2):
         beside("100 of a few words", request(short, 1), 100)
