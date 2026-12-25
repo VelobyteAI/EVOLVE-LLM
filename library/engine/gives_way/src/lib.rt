@@ -4,10 +4,9 @@
 use advised::{Advice, later};
 use gathering::Crowd;
 use guessed::Question;
-use letting_in::Claim;
 use overlapped::Seat;
 use running_ahead::{Berth, Choice, Considered, Flights, Thinker};
-use scoring::{Score, clip};
+use scoring::clip;
 use shared_memory::Memory;
 
 #[total]
@@ -20,14 +19,83 @@ fn pile(a: u64, b: u64) -> u64
 }
 
 #[total]
-fn cost(step: u32, size: usize, more: usize) -> u64
-    ensures { result ≡ specs.cost step size more }
-    ensures low { result ≤ specs.top }
+fn block_count(step: u32, n: u64) -> u64
+    requires { n ≤ specs.top }
+    ensures { result ≡ specs.block_count step n }
 {
-    let n = clip(size) + clip(more);
     if step == 0 { return n; }
     let wide = step as u64;
     n / wide + if n % wide == 0 { 0 } else { 1 }
+}
+
+#[total]
+fn near(size: usize, grow: usize, end: u64) -> u64
+    ensures { result ≡ specs.near size grow end }
+    ensures low { result ≤ 8589934590 }
+{
+    let size = clip(size);
+    let next = size + clip(grow);
+    let last = if size <= end { end } else { size };
+    if next <= last { next } else { last }
+}
+
+#[total]
+fn few_blocks(step: u32, n: u64) -> u64
+    requires { n ≤ 8589934590 }
+    ensures { result ≡ specs.block_count step n }
+    ensures low { result ≤ specs.top }
+{
+    block_count(step, n)
+}
+
+#[total]
+fn small_blocks(step: u32, n: u64) -> u64
+    ensures { result ≡ specs.block_count step (specs.lesser n 8589934590) }
+    ensures low { result ≤ specs.top }
+{
+    few_blocks(step, if n <= 8589934590 { n } else { 8589934590 })
+}
+
+#[total]
+fn end_of(id: u64, ends: &[(u64, u64)]) -> u64
+    ensures { result ≡ specs.end_of id ends.now }
+{
+    let mut rest = ends;
+    while !rest.is_empty() {
+        if rest[0].0 == id { return rest[0].1; }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn known_end(id: u64, ends: &[(u64, u64)]) -> bool
+    ensures { result ≡ specs.known_end id ends.now }
+{
+    let mut rest = ends;
+    while !rest.is_empty() {
+        if rest[0].0 == id { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn owner_end(who: Option<u64>, ends: &[(u64, u64)]) -> u64
+    ensures { result ≡ specs.owner_end who ends.now }
+{
+    match who {
+        Some(i) => end_of(i, ends),
+        None => 0,
+    }
+}
+
+#[total]
+fn whole_size(percent: u64, q: &Question) -> u64
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.whole_size percent q.now }
+{
+    clip(q.text.len()) + (clip(q.left) * percent) / 100
 }
 
 #[total]
@@ -62,14 +130,46 @@ fn is_owner(who: Option<u64>, id: u64) -> bool
 }
 
 #[total]
-fn begun_total(step: u32, grow: usize, owners: &[Berth]) -> u64
-    ensures { result ≡ specs.begun_total step grow 0 owners.now }
+fn next_cost(step: u32, grow: usize, ends: &[(u64, u64)], berth: &Berth) -> u64
+    ensures { result ≡ specs.next_cost step grow ends.now berth.now }
+    ensures low { result ≤ specs.top }
+{
+    few_blocks(step, near(held(berth), grow, owner_end(berth.owner, ends)))
+}
+
+#[total]
+fn whole_cost(step: u32, ends: &[(u64, u64)], berth: &Berth) -> u64
+    ensures { result ≡ specs.whole_cost step ends.now berth.now }
+    ensures low { result ≤ specs.top }
+{
+    let size = clip(held(berth));
+    let end = owner_end(berth.owner, ends);
+    small_blocks(step, if size <= end { end } else { size })
+}
+
+#[total]
+fn begun_whole(step: u32, ends: &[(u64, u64)], owners: &[Berth]) -> u64
+    ensures { result ≡ specs.begun_whole step ends.now 0 owners.now }
     ensures low { result ≤ specs.top }
 {
     let mut t = 0;
     let mut rest = owners;
     while !rest.is_empty() {
-        if begun(&rest[0]) { t = pile(t, cost(step, held(&rest[0]), grow)); }
+        if begun(&rest[0]) { t = pile(t, whole_cost(step, ends, &rest[0])); }
+        rest = &rest[1..];
+    }
+    t
+}
+
+#[total]
+fn begun_total(step: u32, grow: usize, ends: &[(u64, u64)], owners: &[Berth]) -> u64
+    ensures { result ≡ specs.begun_total step grow ends.now 0 owners.now }
+    ensures low { result ≤ specs.top }
+{
+    let mut t = 0;
+    let mut rest = owners;
+    while !rest.is_empty() {
+        if begun(&rest[0]) { t = pile(t, next_cost(step, grow, ends, &rest[0])); }
         rest = &rest[1..];
     }
     t
@@ -83,7 +183,7 @@ fn loose_total(step: u32, start: u64, owners: &[Berth]) -> u64
     let mut t = start;
     let mut rest = owners;
     while !rest.is_empty() {
-        if !begun(&rest[0]) { t = pile(t, cost(step, held(&rest[0]), 0)); }
+        if !begun(&rest[0]) { t = pile(t, few_blocks(step, clip(held(&rest[0])))); }
         rest = &rest[1..];
     }
     t
@@ -109,15 +209,15 @@ fn free(seat: &Seat) -> bool
 }
 
 #[total]
-fn find(step: u32, grow: usize, id: u64, seats: &[Seat], owners: &[Berth]) -> Option<(usize, u64)>
-    ensures { result ≡ specs.find step grow id 0 seats.now owners.now }
+fn find(step: u32, grow: usize, ends: &[(u64, u64)], id: u64, seats: &[Seat], owners: &[Berth]) -> Option<(usize, u64)>
+    ensures { result ≡ specs.find step grow ends.now id 0 seats.now owners.now }
 {
     let mut at = 0;
     let mut rest = seats;
     let mut left = owners;
     while !rest.is_empty() {
         if left.is_empty() { return None; }
-        if is_owner(left[0].owner, id) && held(&left[0]) != 0 && free(&rest[0]) { return Some((at, cost(step, held(&left[0]), grow))); }
+        if is_owner(left[0].owner, id) && held(&left[0]) != 0 && free(&rest[0]) { return Some((at, next_cost(step, grow, ends, &left[0]))); }
         at += 1;
         rest = &rest[1..];
         left = &left[1..];
@@ -126,9 +226,9 @@ fn find(step: u32, grow: usize, id: u64, seats: &[Seat], owners: &[Berth]) -> Op
 }
 
 #[total]
-fn shed(room: u64, step: u32, grow: usize, h: &Flights, start: u64) -> (Vec<usize>, u64)
+fn shed(room: u64, step: u32, grow: usize, ends: &[(u64, u64)], h: &Flights, start: u64) -> (Vec<usize>, u64)
     requires { start ≤ specs.top }
-    ensures { result ≡ specs.shed room step grow h.now (length h.now.turns) start }
+    ensures { result ≡ specs.shed room step grow ends.now h.now (length h.now.turns) start }
     ensures low { result.1 ≤ specs.top }
 {
     let mut out = Vec::new();
@@ -136,7 +236,7 @@ fn shed(room: u64, step: u32, grow: usize, h: &Flights, start: u64) -> (Vec<usiz
     let mut left = h.turns.len();
     while left > 1 && t > room {
         left -= 1;
-        if let Some((slot, less)) = find(step, grow, h.turns[left], &h.seats, &h.owners) {
+        if let Some((slot, less)) = find(step, grow, ends, h.turns[left], &h.seats, &h.owners) {
             out.push(slot);
             t = t.saturating_sub(less);
         }
@@ -145,25 +245,36 @@ fn shed(room: u64, step: u32, grow: usize, h: &Flights, start: u64) -> (Vec<usiz
 }
 
 #[total]
-fn size_of(step: u32, grow: usize, id: u64, waiting: &[Question]) -> u64
-    ensures { result ≡ specs.size_of step grow id waiting.now }
+fn ask_cost(step: u32, percent: u64, grow: usize, q: &Question) -> u64
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.ask_cost step percent grow q.now }
+    ensures low { result ≤ specs.top }
+{
+    few_blocks(step, near(q.text.len(), grow, whole_size(percent, q)))
+}
+
+#[total]
+fn size_of(step: u32, percent: u64, grow: usize, id: u64, waiting: &[Question]) -> u64
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.size_of step percent grow id waiting.now }
     ensures low { result ≤ specs.top }
 {
     let mut rest = waiting;
     while !rest.is_empty() {
-        if rest[0].owner == id { return cost(step, rest[0].text.len(), grow); }
+        if rest[0].owner == id { return ask_cost(step, percent, grow, &rest[0]); }
         rest = &rest[1..];
     }
     0
 }
 
 #[total]
-fn oldest_cost(step: u32, grow: usize, h: &Flights) -> u64
-    ensures { result ≡ specs.oldest_cost step grow h.now }
+fn oldest_cost(step: u32, percent: u64, grow: usize, h: &Flights) -> u64
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.oldest_cost step percent grow h.now }
     ensures low { result ≤ specs.top }
 {
     if h.turns.is_empty() { return 0; }
-    if stands_for(h.turns[0], &h.owners) { 0 } else { size_of(step, grow, h.turns[0], &h.waiting) }
+    if stands_for(h.turns[0], &h.owners) { 0 } else { size_of(step, percent, grow, h.turns[0], &h.waiting) }
 }
 
 #[total]
@@ -186,16 +297,16 @@ fn waits_outside(turns: &[u64], refused: &[u64], owners: &[Berth], id: u64) -> b
 }
 
 #[total]
-fn admit(room: u64, step: u32, grow: usize, refused: &[u64], h: &Flights, start: u64) -> u64
-    requires { start ≤ specs.top }
-    ensures { result ≡ specs.admit room step grow h.now.turns refused.now h.now.owners start h.now.waiting }
+fn admit(room: u64, step: u32, percent: u64, grow: usize, refused: &[u64], h: &Flights, start: u64) -> u64
+    requires { (start ≤ specs.top) × specs.Percent percent }
+    ensures { result ≡ specs.admit room step percent grow h.now.turns refused.now h.now.owners start h.now.waiting }
     ensures low { result ≤ specs.top }
 {
     let mut t = start;
     let mut rest = &h.waiting[..];
     while !rest.is_empty() {
         if !waits_outside(&h.turns, refused, &h.owners, rest[0].owner) {
-            let more = pile(t, cost(step, rest[0].text.len(), grow));
+            let more = pile(t, ask_cost(step, percent, grow, &rest[0]));
             if more > room { return t; }
             t = more;
         }
@@ -217,7 +328,7 @@ fn shed_loose(room: u64, step: u32, start: u64, seats: &[Seat], owners: &[Berth]
         if left.is_empty() || t <= room { return out; }
         if !begun(&left[0]) && held(&left[0]) != 0 && free(&rest[0]) {
             out.push(at);
-            t = t.saturating_sub(cost(step, held(&left[0]), 0));
+            t = t.saturating_sub(few_blocks(step, clip(held(&left[0]))));
         }
         at += 1;
         rest = &rest[1..];
@@ -234,60 +345,98 @@ fn flying(h: &Flights, second: bool) -> bool
 }
 
 #[total]
-fn making_room(memory: &Memory, grow: usize, refused: &[u64], h: &Flights, second: bool) -> Vec<usize>
-    ensures { result ≡ specs.making_room memory.now grow refused.now h.now second }
+fn making_room(memory: &Memory, percent: u64, grow: usize, ends: &[(u64, u64)], refused: &[u64], h: &Flights, second: bool) -> Vec<usize>
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.making_room memory.now percent grow ends.now refused.now h.now second }
 {
     if flying(h, second) { return Vec::new(); }
     let room = room_of(memory);
     let step = memory.step;
-    let (mut out, t) = shed(room, step, grow, h, pile(begun_total(step, grow, &h.owners), oldest_cost(step, grow, h)));
-    let n = admit(room, step, grow, refused, h, t);
+    let (mut out, t) = shed(room, step, grow, ends, h, pile(begun_total(step, grow, ends, &h.owners), oldest_cost(step, percent, grow, h)));
+    let n = admit(room, step, percent, grow, refused, h, t);
     let mut loose = shed_loose(room, step, loose_total(step, n, &h.owners), &h.seats, &h.owners);
     out.append(&mut loose);
     out
 }
 
 #[total]
-fn end_of(id: u64, ends: &[(u64, u64)]) -> u64
-    ensures { result ≡ specs.end_of id ends.now }
+fn waits_for(id: u64, waiting: &[Question]) -> bool
+    ensures { result ≡ specs.waits_for id waiting.now }
 {
-    let mut rest = ends;
+    let mut rest = waiting;
     while !rest.is_empty() {
-        if rest[0].0 == id { return rest[0].1; }
-        rest = &rest[1..];
-    }
-    0
-}
-
-#[total]
-fn known_end(id: u64, ends: &[(u64, u64)]) -> bool
-    ensures { result ≡ specs.known_end id ends.now }
-{
-    let mut rest = ends;
-    while !rest.is_empty() {
-        if rest[0].0 == id { return true; }
+        if rest[0].owner == id { return true; }
         rest = &rest[1..];
     }
     false
 }
 
 #[total]
-fn whole_size(q: &Question) -> u64
-    ensures { result ≡ specs.whole_size q.now }
+fn lead_id(turns: &[u64], waiting: &[Question]) -> Option<u64>
+    ensures { result ≡ specs.lead_id turns.now waiting.now }
 {
-    clip(q.text.len()) + clip(q.left)
+    if !turns.is_empty() && waits_for(turns[0], waiting) { return Some(turns[0]); }
+    if waiting.is_empty() { None } else { Some(waiting[0].owner) }
 }
 
 #[total]
-fn choice_ends(choices: &[Choice]) -> Vec<(u64, u64)>
-    ensures { result ≡ specs.choice_ends choices.now }
+fn whole_waiting(percent: u64, id: u64, waiting: &[Question]) -> u64
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.whole_waiting percent id waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id { return whole_size(percent, &rest[0]); }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn whole_known(percent: u64, ends: &[(u64, u64)], waiting: &[Question], id: u64) -> u64
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.whole_known percent ends.now waiting.now id }
+{
+    if known_end(id, ends) { end_of(id, ends) } else { whole_waiting(percent, id, waiting) }
+}
+
+#[total]
+fn line_total(step: u32, percent: u64, ends: &[(u64, u64)], h: &Flights, id: u64) -> u64
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.line_total step percent ends.now h.now id 0 specs.false h.now.turns }
+{
+    let mut t = 0;
+    let mut past = false;
+    let mut rest = &h.turns[..];
+    while !rest.is_empty() {
+        if !past || stands_for(rest[0], &h.owners) { t = pile(t, small_blocks(step, whole_known(percent, ends, &h.waiting, rest[0]))); }
+        past = past || rest[0] == id;
+        rest = &rest[1..];
+    }
+    t
+}
+
+#[total]
+fn held_out(memory: &Memory, percent: u64, ends: &[(u64, u64)], h: &Flights, on: &[Choice]) -> bool
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.held_out memory.now percent ends.now h.now on.now }
+{
+    if !on.is_empty() { return false; }
+    let Some(id) = lead_id(&h.turns, &h.waiting) else { return false; };
+    !stands_for(id, &h.owners) && line_total(memory.step, percent, ends, h, id) > room_of(memory)
+}
+
+#[total]
+fn choice_ends(percent: u64, choices: &[Choice]) -> Vec<(u64, u64)>
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.choice_ends percent choices.now }
 {
     let mut out = Vec::new();
     let mut rest = choices;
     while !rest.is_empty() {
         match &rest[0] {
-            Choice::Fresh(q, _, _, _, _) => out.push((q.owner, whole_size(q))),
-            Choice::Ahead(r) => out.push((r.question.owner, whole_size(&r.question))),
+            Choice::Fresh(q, _, _, _, _) => out.push((q.owner, whole_size(percent, q))),
+            Choice::Ahead(r) => out.push((r.question.owner, whole_size(percent, &r.question))),
         }
         rest = &rest[1..];
     }
@@ -301,72 +450,54 @@ fn still_ends(owners: &[Berth], now: &[(u64, u64)], ends: &[(u64, u64)]) -> Vec<
     let mut out = Vec::new();
     let mut rest = ends;
     while !rest.is_empty() {
-        if stands_for(rest[0].0, owners) && !known_end(rest[0].0, now) { out.push((rest[0].0, rest[0].1)); }
+        if stands_for(rest[0].0, owners) || known_end(rest[0].0, now) { out.push((rest[0].0, rest[0].1)); }
         rest = &rest[1..];
     }
     out
 }
 
 #[total]
-fn claims_of(owners: &[Berth], ends: &[(u64, u64)]) -> Vec<Claim>
-    ensures { result ≡ specs.claims_of owners.now ends.now }
+fn first_seen(before: &[(u64, u64)], ends: &[(u64, u64)]) -> Vec<(u64, u64)>
+    ensures { result ≡ specs.first_seen before.now ends.now }
 {
     let mut out = Vec::new();
-    let mut rest = owners;
+    let mut rest = ends;
     while !rest.is_empty() {
-        let size = held(&rest[0]);
-        if let Some(id) = rest[0].owner {
-            if size != 0 { out.push(Claim { length: size, cached: size, left: end_of(id, ends).saturating_sub(size as u64) as usize }); }
-        }
+        if !known_end(rest[0].0, before) { out.push((rest[0].0, rest[0].1)); }
         rest = &rest[1..];
     }
     out
 }
 
 #[total]
-fn news_of(step: u32, grow: usize, owners: &[Berth], choices: &[Choice]) -> (Vec<Claim>, Vec<(u64, u64)>)
-    ensures { result ≡ specs.news_of step grow owners.now choices.now }
+fn news_of(step: u32, owners: &[Berth], ends: &[(u64, u64)]) -> Vec<(u64, u64)>
+    ensures { result ≡ specs.news_of step owners.now ends.now }
 {
-    let mut claims = Vec::new();
-    let mut news = Vec::new();
-    let mut rest = choices;
+    let mut out = Vec::new();
+    let mut rest = ends;
     while !rest.is_empty() {
-        if let Choice::Fresh(q, _, _, _, _) = &rest[0] {
-            if !stands_for(q.owner, owners) {
-                claims.push(Claim { length: q.text.len(), cached: 0, left: q.left });
-                news.push((q.owner, cost(step, q.text.len(), grow)));
-            }
-        }
+        if !stands_for(rest[0].0, owners) { out.push((rest[0].0, small_blocks(step, rest[0].1))); }
         rest = &rest[1..];
     }
-    (claims, news)
+    out
 }
 
 #[total]
-fn next_number(says: &[u64]) -> u64
-    ensures { result ≡ specs.next_number says.now }
-{
-    if says.is_empty() { 0 } else { says[0] }
-}
-
-#[total]
-fn turn_away(room: u64, head: bool, start: u64, news: &[(u64, u64)], says: &[u64]) -> Vec<u64>
+fn turn_away(room: u64, head: bool, start: u64, news: &[(u64, u64)]) -> Vec<u64>
     requires { (start ≤ specs.top) × specs.All_low news.now }
-    ensures { result ≡ specs.turn_away room head specs.true start news.now says.now }
+    ensures { result ≡ specs.turn_away room head specs.true start news.now }
 {
     let mut out = Vec::new();
     let mut first = head;
     let mut going = true;
     let mut t = start;
     let mut rest = news;
-    let mut left = says;
     while !rest.is_empty() {
         t = pile(t, rest[0].1);
-        going = first || (going && next_number(left) != 0 && t <= room);
+        going = first || (going && t <= room);
         if !going { out.push(rest[0].0); }
         first = false;
         rest = &rest[1..];
-        left = later(left);
     }
     out
 }
@@ -383,20 +514,15 @@ fn head_is_new(owners: &[Berth], choices: &[Choice]) -> bool
 }
 
 #[total]
-fn book_after(owners: &[Berth], choices: &[Choice], ends: &[(u64, u64)]) -> Vec<(u64, u64)>
-    ensures { result ≡ specs.book_after owners.now choices.now ends.now }
+fn book_after(percent: u64, owners: &[Berth], choices: &[Choice], ends: &[(u64, u64)]) -> Vec<(u64, u64)>
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.book_after percent owners.now choices.now ends.now }
 {
-    let mut out = choice_ends(choices);
-    let mut old = still_ends(owners, &out, ends);
-    out.append(&mut old);
+    let now = choice_ends(percent, choices);
+    let mut out = still_ends(owners, &now, ends);
+    let mut new = first_seen(ends, &now);
+    out.append(&mut new);
     out
-}
-
-#[total]
-fn from_place(count: usize, says: &[u64]) -> &[u64]
-    ensures { result.now ≡ specs.drop count says.now }
-{
-    if count <= says.len() { &says[count..] } else { &says[says.len()..] }
 }
 
 #[total]
@@ -427,49 +553,49 @@ fn gated(refused: &[u64], goes: &[Choice], told: &[Advice]) -> Vec<Advice>
 }
 
 #[derive(Drop)]
-struct Desk<P> {
+struct Desk {
     memory: Memory,
+    percent: u64,
     grow: usize,
-    part: P,
     ends: Vec<(u64, u64)>,
     refused: Vec<u64>,
     ghost handy: { specs.Handy memory },
+    ghost share: { specs.Percent percent },
 }
 
 #[total]
-fn weigh<level l, P: Score<l, Claim>>(it: &mut Desk<P>, owners: &[Berth], choices: &[Choice])
-where
-    l >= 1,
-    logic l
-    ensures same { (it.new.memory ≡ it.old.memory) × (it.new.grow ≡ it.old.grow) }
-    ensures part { P-Score.meaning it.new.part ≡ specs.at (P-Score.meaning it.old.part) (specs.weighed it.old.memory it.old.grow (P-Score.meaning it.old.part) owners.now choices.now it.old.ends).0.0 }
-    ensures ends { it.new.ends ≡ (specs.weighed it.old.memory it.old.grow (P-Score.meaning it.old.part) owners.now choices.now it.old.ends).0.1 }
-    ensures refused { it.new.refused ≡ (specs.weighed it.old.memory it.old.grow (P-Score.meaning it.old.part) owners.now choices.now it.old.ends).1 }
+fn weighed(it: &Desk, owners: &[Berth], choices: &[Choice]) -> (Vec<(u64, u64)>, Vec<u64>)
+    ensures { result ≡ specs.weighed it.now.memory it.now.percent owners.now choices.now it.now.ends }
 {
     let step = it.memory.step;
-    let known = book_after(owners, choices, &it.ends);
-    let mut claims = claims_of(owners, &known);
-    let ran = claims.len();
-    let (mut coming, news) = news_of(step, it.grow, owners, choices);
-    claims.append(&mut coming);
-    let says = it.part.score(&claims);
-    let refused = turn_away(room_of(&it.memory), head_is_new(owners, choices), begun_total(step, it.grow, owners), &news, from_place(ran, &says));
+    let known = book_after(it.percent, owners, choices, &it.ends);
+    let news = news_of(step, owners, &known);
+    let refused = turn_away(room_of(&it.memory), head_is_new(owners, choices), begun_whole(step, &known, owners), &news);
+    (known, refused)
+}
+
+#[total]
+fn weigh(it: &mut Desk, owners: &[Berth], choices: &[Choice])
+    ensures same { (it.new.memory ≡ it.old.memory) × (it.new.percent ≡ it.old.percent) × (it.new.grow ≡ it.old.grow) }
+    ensures book { (it.new.ends, it.new.refused) ≡ specs.weighed it.old.memory it.old.percent owners.now choices.now it.old.ends }
+{
+    let (known, refused) = weighed(it, owners, choices);
     it.ends = known;
     it.refused = refused;
 }
 
 #[derive(Drop)]
-struct GivesWay<P, M> {
+struct GivesWay<M> {
     long: usize,
-    desk: Desk<P>,
+    desk: Desk,
     mind: M,
 }
 
-impl<level l, P: Score<l, Claim>, M: Thinker<l>> Thinker<l> for GivesWay<P, M>
+impl<level l, M: Thinker<l>> Thinker<l> for GivesWay<M>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.gives_way_at it.desk.memory it.desk.grow it.long (P-Score.meaning it.desk.part) (M-Thinker.meaning it.mind) ((M-Thinker.meaning it.mind).first, (((P-Score.meaning it.desk.part).first, it.desk.ends), it.desk.refused)) };
+    ghost meaning = { λ it. specs.gives_way_at it.desk.memory it.desk.percent it.desk.grow it.long (M-Thinker.meaning it.mind) ((M-Thinker.meaning it.mind).first, (it.desk.ends, it.desk.refused)) };
 
     #[total]
     fn gathers(&self, seen: &Crowd) -> bool {
@@ -478,7 +604,7 @@ where
 
     #[total]
     fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
-        self.mind.holds_back(h, on)
+        self.mind.holds_back(h, on) || held_out(&self.desk.memory, self.desk.percent, &self.desk.ends, h, on)
     }
 
     #[total]
@@ -493,7 +619,7 @@ where
 
     #[total]
     fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
-        making_room(&self.desk.memory, self.desk.grow, &self.desk.refused, h, second)
+        making_room(&self.desk.memory, self.desk.percent, self.desk.grow, &self.desk.ends, &self.desk.refused, h, second)
     }
 
     #[total]
@@ -506,12 +632,13 @@ where
 }
 
 #[total]
-pub fn gives_way_open<level l, P: Score<l, Claim> + Drop<l>, M: Thinker<l> + Drop<l>>(memory: Memory, grow: u64, long: u64, part: P, thinker: M) -> impl Thinker<l> + Drop<l>
+pub fn gives_way_open<level l, M: Thinker<l> + Drop<l>>(memory: Memory, percent: u64, grow: u64, long: u64, thinker: M) -> impl Thinker<l> + Drop<l>
 where
     l >= 1,
     logic l
     requires { specs.Handy memory }
-    ensures { result-Thinker.meaning result ≡ specs.gives_way memory grow long (P-Score.meaning part) (M-Thinker.meaning thinker) }
+    requires { specs.Percent percent }
+    ensures { result-Thinker.meaning result ≡ specs.gives_way memory percent grow long (M-Thinker.meaning thinker) }
 {
-    GivesWay { long: long as usize, desk: Desk { memory, grow: grow as usize, part, ends: Vec::new(), refused: Vec::new() }, mind: thinker }
+    GivesWay { long: long as usize, desk: Desk { memory, percent, grow: grow as usize, ends: Vec::new(), refused: Vec::new() }, mind: thinker }
 }
