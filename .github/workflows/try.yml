@@ -71,84 +71,21 @@ jobs:
           mkdir -p "$RUN_RESULTS_DIR"
           if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs"; fi
           framework/tools/lint
-          problems=()
-          for place in framework/first/admits/*/; do
-            problem=$(basename "$place")
-            for file in "$problem" "$problem-log"; do
-              if ! [ -f "framework/first/$file" ]; then
-                echo "::error::$place has no framework/first/$file: every problem there needs its statement and an engine, NAME and NAME-log"
-                exit 1
-              fi
-            done
-            problems+=("$problem")
-          done
-          mapfile -t names < <(git diff --name-only "origin/$HOME_BRANCH...HEAD" -- library/engine ':(exclude)library/engine/*/*.md' | cut -d/ -f3 | sort -u)
-          chosen=()
-          for name in "${names[@]}"; do if [ -f "library/engine/$name/package.evolve" ]; then chosen+=("$name"); fi; done
-          resting=()
-          if [ -n "$EDITED" ]; then
-            mapfile -t resting < <(for file in library/engine/*/package.evolve; do
-              tr '\n' ' ' < "$file" | sed -nE 's/^[^(]*\(package ([a-z0-9_]+) +\(use([^)]*)\).*/\1\2\n/p'
-            done | awk -v edited="$EDITED" -v chosen="${chosen[*]}" '
-              { for (i = 2; i <= NF; ++i) above[$i] = above[$i] " " $1 }
-              END {
-                n = split(edited, queue, " ")
-                m = split(chosen, known, " ")
-                for (i = 1; i <= m; ++i) named[known[i]] = 1
-                for (i = 1; i <= n; ++i) seen[queue[i]] = 1
-                for (i = 1; i <= n; ++i) {
-                  m = split(above[queue[i]], more, " ")
-                  for (k = 1; k <= m; ++k) if (!seen[more[k]]++) queue[++n] = more[k]
-                  if (!(queue[i] in named) && i > split(edited, first, " ")) print queue[i]
-                }
-              }')
-            echo "${#resting[@]} packages rest on $EDITED: ${resting[*]}"
-          fi
-          if ((${#chosen[@]} + ${#resting[@]})); then
-            framework/first/build admit "${chosen[@]}" "${resting[@]}"
-            proved=$(printf ', %s' "${chosen[@]}")
-            proved="proved: ${proved:2}"
-            if [ -n "$EDITED" ]; then proved="proved on $HOME_BRANCH $COMMIT: ${proved:8}, and the ${#resting[@]} packages that rest on $EDITED"; fi
-          elif ! git diff --quiet "origin/$HOME_BRANCH...HEAD" -- library evolve evolve.host ':(exclude)library/engine/*/*.md'; then
-            evolve/evolve check
-            proved='proved: the whole library'
-          else
-            proved="no package changed against $HOME_BRANCH, so none was proved"
-          fi
-          if [[ "$GITHUB_REF_NAME" == try/parts/* ]]; then
-            for problem in "${problems[@]}"; do framework/tools/places "$problem"; done
-          fi
-          git diff --name-only --no-renames "origin/$HOME_BRANCH...HEAD" > "$RUNNER_TEMP/files"
-          printf '%s\n' "${names[@]}" "${resting[@]}" | sed '/^$/d' > "$RUNNER_TEMP/packages"
-          framework/tools/touched-answers
-          built=() left=()
-          mkdir -p "$RUNNER_TEMP/workers"
-          for problem in "${problems[@]}"; do
-            framework/first/build realize -p "$PWD/framework/first/$problem" -l "$PWD/framework/first/$problem-log" selected_engine "$RUNNER_TEMP/engine-$problem"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$problem" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$problem"); continue; fi
-            PROBLEM=$problem RUN_RESULTS_DIR="$RUNNER_TEMP/workers/$problem" framework/first/prove "$RUNNER_TEMP/engine-$problem"
-            built+=("$problem ($why)")
-          done
-          for log in framework/first/*-log framework/first/opened/watched/*/*; do
-            problem=$(basename "$log" -log) name=opened-$problem
-            if [ "$log" = "${log%-log}" ]; then problem=$(basename "$(dirname "$log")"); fi
-            if ! [ -d "framework/first/admits/$problem" ]; then continue; fi
-            made="$RUNNER_TEMP/workers/$name/opened" code=0
-            PYTHONPATH=framework python3 -B -m varying.opened "$log" "$made" 2> "$RUNNER_TEMP/cannot" || code=$?
-            if [ "$code" = 3 ] && [ "$log" != "${log%-log}" ]; then left+=("$name ($(tail -n 1 "$RUNNER_TEMP/cannot"))"); continue; fi
-            if [ "$code" != 0 ]; then cat "$RUNNER_TEMP/cannot"; exit 1; fi
-            framework/first/build realize -p "$made/problem" -l "$made/log" selected_engine "$RUNNER_TEMP/engine-$name"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$name" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$name"); rm -r "${made%/opened}"; continue; fi
-            OPENED=$made PROBLEM=opened RUN_RESULTS_DIR="${made%/opened}" framework/first/prove "$RUNNER_TEMP/engine-$name"
-            framework/first/opened/refusals "${made%/opened}"
-            built+=("$name ($why)")
-          done
-          workers='no worker was built'
-          if ((${#built[@]})); then workers=$(printf ', %s' "${built[@]}"); workers="workers built: ${workers:2}"; fi
-          if ((${#left[@]})); then workers+="; left out, since their engines rest on nothing that changed or for the reason given: ${left[*]}"; fi
-          echo "$proved; $workers" | tee "$RUNNER_TEMP/workers/which" | tee -a "$GITHUB_STEP_SUMMARY"
+          framework/tools/lint
+          say() { echo "WORDS $*"; }
+          G="$PWD/framework/first"; B="$RUNNER_TEMP/try" W="$RUNNER_TEMP/worker"; export EVOLVE_HOST="$PWD"; mkdir -p "$B" "$W"
+          PROBLEM=opened SELECTION="$G/conversing-log" RUN_RESULTS_DIR="$W" framework/first/build > "$B/said" 2>&1 || { say "worker FAILS"; tail -n 30 "$B/said"; exit 1; }
+          rm -rf "$W/engine"; say "worker built, its engine folder removed; opened holds $(ls "$W/opened" | tr '\n' ' ')"
+          framework/first/guard/build_open "$W" > "$B/said" 2>&1 || { say "build_open FAILS"; tail -n 40 "$B/said"; exit 1; }
+          say "guard: $(jq '.numbers | length' "$W/guard.json") numbers, rests on $(jq -c '[.. | strings | select(startswith("library/engine/"))] | length' "$W/guard.json") packages"
+          printf '%s\n' 'import json, sys' 'from pathlib import Path' 'from varying.handed import OpenEngine' 'from varying.forms import write' 'folder, numbers = Path(sys.argv[1]), json.load(open(sys.argv[2]))' 'print(write(("log", ("bind", "engine", OpenEngine(folder / "problem", folder / "log").with_numbers({name: str(value) for name, value in numbers.items()})))))' > "$B/written.py"
+          sed -i 's/said=$(sed 1d "/said=$(cat "/' framework/first/guard/draws; grep -q 'said=$(cat "' framework/first/guard/draws
+          code=0
+          beside() { PYTHONPATH=framework python3 -B "$B/written.py" "$W" "$B/n" > "$B/usual-log"; framework/first/guard/play_open "$W" "$B/n" 1 2 3 4711 > "$B/a" 2>&1 || true; framework/first/guard/play "$B/usual-log" 1 2 3 4711 > "$B/b" 2>&1 || true
+            if [ "$(wc -l < "$B/b")" -gt 20 ] && cmp "$B/a" "$B/b"; then say "$1 $(jq -c '[.[]]' "$B/n"): THE SAME, $(wc -l < "$B/a") lines"; else code=1; say "$1 DIFFERENT"; diff "$B/a" "$B/b" | head -n 20 | cut -c1-300; tail -n 5 "$B/b"; fi; }
+          cp "$W/opened/today.json" "$B/n"; beside "the log's numbers"
+          jq '. as $about | [.numbers | to_entries[] | .key as $k | .value as $n | $about.ranges[$n] as [$least, $most] | {($n): ($least + (($k * 7 + 3) % ([$most - $least + 1, 5000] | min)))}] | add' "$W/guard.json" > "$B/n"; beside "other numbers"
+          exit $code
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: workers
