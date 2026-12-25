@@ -195,7 +195,7 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 * **Served:** `prompt` as one text, `max_tokens` (16 if it isn't given, as in vLLM), `stream`, `stream_options`, one `stop` text, `ignore_eos` and the callable's settings.
 * **Refused, with the field's name:** a list or token IDs as prompt, `echo`, `suffix`, `logprobs`, `best_of` and `n` above 1, `messages` and tools.
 * **Markers are read as tokens.** The model's own markers in a prompt, such as `<|im_start|>`, count as in vLLM. So on this path a client can write any turn, also one of the system. In chat they are refused as before.
-* **Thoughts are part of the text,** tags included, as in vLLM. Only special tokens such as `<|im_end|>` are left out. Chat still leaves the thoughts out: [`as_chat_elsewhere`](../../library/engine/completions_voice/specs/Lib.antt) proves that every other request is written with the model's own description.
+* **Thoughts are part of the text,** tags included, as in vLLM. Only special tokens such as `<|im_end|>` are left out. In chat they are left out unless a client asks for them, as the fifth entry says.
 * **A schema or `json_object` is refused for a model with thinking tags,** so for Qwen3 too, and together with `ignore_eos`. In chat it's served. The callable applies a schema only once the thoughts have ended, and in a completion that may never happen. If the model has no such tags, don't set `thinking_ends` in the callable: the worker can't see that setting, and a completion might then go out without its schema.
 * **The start token stands before the prompt** where the model has one, as the DeepSeek distill does, unless the prompt already begins with it. The worker takes it from the model's template: the first token of its opening, if no turn begins with it. It doesn't look at the tokenizer's `add_bos_token`, so where the two disagree, the prompt differs from vLLM's by that token. It also differs if the client writes the token itself: here it stays at one, and vLLM puts a second in front.
 
@@ -204,11 +204,11 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 * **Shown:** the thoughts come in `reasoning`, in the message and in the stream, as in vLLM. With the DeepSeek distill, which always thinks, a client asks for them with `include_reasoning: true`; without the field they stay hidden. In vLLM they are shown unless a client says otherwise.
 * **Switched on:** Qwen3 thinks if the request says `{"enable_thinking": true}`, and its thoughts are shown unless `include_reasoning` is `false`. Without the switch it doesn't think. In vLLM it thinks unless told otherwise.
 * **`max_tokens`** counts the thoughts and the answer together. Stop texts are only looked for in the answer; vLLM looks in the thoughts too.
-* **With tools** the thoughts end at `</think>` or at `<tool_call>`, whichever comes first. So a call written inside the thoughts is a call, and thoughts that only speak of `<tool_call>` end there, with the rest of them in the answer. By reading, vLLM does the same.
+* **With tools** the thoughts end at `</think>` or at `<tool_call>`, whichever comes first. So a whole call written inside the thoughts reaches the client as a real call, also one that the model only considers, and a client may carry it out. Thoughts that only speak of `<tool_call>` end there, with the rest of them in the answer. By reading, vLLM does the same.
 * **Refused with the reason:** a schema or `json_object` beside thoughts, and any other field in `chat_template_kwargs`.
 * **Not for Qwen4.** Its tokenizer marks the thinking tags as special, so they're left out of the text and nobody could see where the thoughts end. The switch stays refused there.
 
-**The sixth entry is text parts.** A message with two or more of them is read as one text, the parts joined with a line break, whatever the model. A message with a part that isn't text is refused.
+**The sixth entry is text parts.** A message with two or more of them is read as one text, the parts joined with a line break, whatever the model. [`parts_joined`](../../library/engine/parts_joined) says how. A message with a part that isn't text is refused.
 
 **Only for models that write their calls as Qwen3 does.** The worker finds the [markers](../../library/engine/tool_marks) in the model's table, and they don't show how a model uses them: Qwen3-Coder has the same ones and writes its calls another way. So `serve` checks it, by two files:
 
