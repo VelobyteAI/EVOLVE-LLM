@@ -35,6 +35,10 @@ class Reply:
         return not self.matcher.is_terminated()
 
 
+def piece(history, tokens, start, end):
+    return history[start:end] if end <= len(history) else history[start:] + tokens[max(0, start - len(history)) : end - len(history)]
+
+
 class Schemas:
     def __init__(self, settings, vocabulary, config, sequences=0):
         self.most = max(MOST, 2 * sequences)
@@ -47,7 +51,7 @@ class Schemas:
             raise ValueError("this model's template leaves its thinking open: name the token that ends it as thinking_ends, or leave out schemas")
         self.opens = self.opener(tokenizer) if self.after is not None else None
         self.backend = XgrammarBackend(settings, tokenizer=tokenizer, vocab_size=vocabulary)
-        self.pool, self.known, self.replies = ThreadPoolExecutor(config.get("schema_threads", 4)), {}, {}
+        self.pool, self.known, self.replies, self.looked = ThreadPoolExecutor(config.get("schema_threads", 4)), {}, {}, {}
         self.width = -(-vocabulary // 32)
 
     @staticmethod
@@ -62,18 +66,25 @@ class Schemas:
             raise ValueError(f"the token {self.after} given as thinking_ends is {closing!r}, and no token that opens the thinking belongs to it")
         return found
 
-    def thinking(self, history, tokens, begins):
+    def thinking(self, sequence, history, tokens, begins):
         if self.after is None:
             return False
         if begins > len(history) + len(tokens):
             return None
-        for place in range(begins - 1, -1, -1):
-            token = history[place] if place < len(history) else tokens[place - len(history)]
-            if token in (self.after, self.opens):
-                return token == self.opens
-            if token in self.ends:
-                break
-        return None
+        end, start, tail, thinking = self.looked.get(sequence, (None, 0, [], None))
+        if end != begins or piece(history, tokens, start, begins) != tail:
+            prompt = piece(history, tokens, 0, begins)
+            start, thinking = self.look(prompt)
+            self.looked[sequence] = begins, start, prompt[start:], thinking
+        return thinking
+
+    def look(self, prompt):
+        for place in range(len(prompt) - 1, -1, -1):
+            if prompt[place] in (self.after, self.opens):
+                return place, prompt[place] == self.opens
+            if prompt[place] in self.ends:
+                return place, None
+        return 0, None
 
     def bound(self, thinking, text):
         if thinking is False or thinking is None and text[:1] != [self.opens]:
@@ -106,7 +117,7 @@ class Schemas:
             held = self.replies[sequence] = Reply(value, xgrammar.GrammarMatcher(grammar, override_stop_tokens=self.ends))
         return held
 
-    def begin(self, given, history, tokens):
+    def begin(self, sequence, given, history, tokens):
         value, begins = given.get("response_format"), given.get("reply_begins")
         if value is None:
             return None
@@ -115,7 +126,7 @@ class Schemas:
             if grammar and begins is None:
                 raise ValueError("a schema without reply_begins")
             begins = grammar and json.loads(begins)["from"]
-            return grammar and (value, grammar, begins, self.thinking(history, tokens, begins))
+            return grammar and (value, grammar, begins, self.thinking(sequence, history, tokens, begins))
         except Exception:
             traceback.print_exc()
             return UNUSABLE
