@@ -210,10 +210,15 @@ def forms(profile, files, marked):
     form = profile.get("tools")
     if form is None:
         return {} if set(SIGNS) <= set(marked) else {"tools": "none"}
-    template = files["tokenizer_config.json"].get("chat_template")
-    if not isinstance(template, str) or hashlib.sha256(template.encode()).hexdigest() != TOOLS.get(form):
+    if form not in compared(files):
         raise ValueError(f"the model's chat template is not the one that tools {form} was compared with")
     return {"tools": form}
+
+
+def compared(files):
+    template = files["tokenizer_config.json"].get("chat_template")
+    digest = hashlib.sha256(template.encode()).hexdigest() if isinstance(template, str) else None
+    return [form for form, known in TOOLS.items() if known == digest]
 
 
 def settings(part, assets):
@@ -226,7 +231,7 @@ def main(path, out=None):
     run, base, profile, files = load(path)
     facts, tokens, written = build(run, profile, files)
     if out is None:
-        return print(hashlib.sha256(tokens).hexdigest())
+        return print(json.dumps({"table_sha256": hashlib.sha256(tokens).hexdigest(), **{"tools": form for form in compared(files)[:1]}}))
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
         raise ValueError("table digest mismatch")
     assets = (base / Path(run["assets"]).expanduser()).resolve()
