@@ -96,7 +96,9 @@ Each choice was tried in the log with the first numbers for it. Whether two chan
 
 Whole engines aren't offered as choices. Start from the log of another one instead.
 
-The problem is found from the log: its name before `-log`, or the file `problem` beside it. `PROBLEM` says another one.
+The problem is found from the log: its name before `-log`, or the file `problem` beside it, or the folder it lies in if a problem is called that. If nothing names one, it refuses and says which file is missing. `PROBLEM` says another one.
+
+Only the back is varied: the parts and numbers behind the front, which decide how requests are served. The front decides what a client may ask for and gets, so no other front is offered, not even one that EVOLVE would accept too. EVOLVE is asked about the back alone, by the statement that the library asks of it for this problem. What was found of the back goes into the log as a `state` line before the `bind`, with the choice in it, so that EVOLVE can prove the back first and the whole engine from that. Every choice is tried in that log, and one that doesn't stand there is left out with a line that says so.
 
 ## From choices to a worker
 
@@ -166,7 +168,7 @@ framework/first/guard/play framework/first/conversing-log
 framework/first/guard/play OUT/min_srpt_cache_order
 ```
 
-A line that begins with `Fine.` found nothing. Lines that begin with `Stop.`, or with none of these words, tell of a reply that stood still, broke off or was not finished within the game: leave that part out. Of the lines with `Remark.`, look only at what is said of the new log and not of the present one. If prompts were read again and again, or no guess got through any more, leave the part out as well. A new guesser may stay in the last case: the text of the game may not suit it. A line with `Number.` judges nothing. It says how long short questions wait beside long replies, so compare it with the present log's. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
+A line that begins with `Fine.` found nothing. Lines that begin with `Stop.`, or with none of these words, tell of a reply that stood still, broke off or was not finished within the game: leave that part out. Of the lines with `Remark.`, look only at what is said of the new log and not of the present one. If prompts were read again and again, or no guess got through any more, leave the part out as well. A new guesser may stay in the last case: the text of the game may not suit it. A line with `Number.` judges nothing. It says how long short questions wait beside long replies, or what the engine did with a store, so compare it with the present log's. For several cards the engine of one card is played, not the sharing out. [`drawing-log`](drawing-log) can't be played.
 
 If it finds nothing, that is a good sign and no more. The game is small.
 

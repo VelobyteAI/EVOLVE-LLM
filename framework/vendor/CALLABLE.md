@@ -113,6 +113,25 @@ The settings of an entry are words: for each one given, its place in the menu fr
 * A callable that takes `temperature` should also take `top_p`, `top_k`, `min_p` and `seed`.
 * A callable that keeps separate caches for separate clients calls that setting exactly `cache_salt`, with the form `"text"` and the state `"apart"`. A worker starts with an `"apart"` setting only if its engine promises to keep such texts apart. None does yet. Do not make the name configurable: an engine finds the setting by it.
 
+### Schemas
+
+A callable that can hold a reply to a schema has these two settings in its menu, both with the state `"same"`.
+
+| Setting | Form | Value |
+| --- | --- | --- |
+| `response_format` | `"anything"` | What the client wrote. `{"type": "text"}` binds nothing. |
+| `reply_begins` | `[]`, so no client can give it | `{"from": 812}`: the number of tokens before the reply. The worker adds it, since nothing else in an entry says where the prompt ends. |
+
+* **Not ready yet:** if the schema is still being prepared, write `CALLABLE_AGAIN` in all `want` words of the entry. Only that entry waits, the others in the batch get their answers. Any other entry never gets this word. The engine asks again later and sends the whole text with `keep` zero. Reuse what the sequence still holds of it, or a long prompt is computed twice.
+* An entry that names an answer which was not ready is not ready either.
+* Start preparing when you first see a schema, also in an entry with `want` zero.
+* No schema may stay unready for ever. After a time of your choice, answer `CALLABLE_FAILED`. Do the same for a schema that you cannot use.
+* A schema binds only the choice, not what is computed. So an entry whose last token is still to come can be computed at once, and its choice made when that token is known. If a mask is made on the host, an entry that names an answer still to come gets its choice only after that answer has been read.
+* With several answers in an entry, each is chosen under the schema after the tokens before it. After a token that breaks the schema any answer will do.
+* Entries are repeated, cut and moved. So take the state of the schema from the tokens of the reply.
+* When the reply is complete, only an end token may follow.
+* If the model writes its thinking first, the schema must not bind that. The token that ends the thinking belongs to your configuration. Without it, offer no `response_format` for a model whose prompt leaves the thinking open.
+
 ## What the answers depend on
 
 An answer must depend on the history alone. It may not depend on which other entries share the batch, on the mode, or on how the history arrived. The worker's guarantees about which text it returns rest on this.

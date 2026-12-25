@@ -11,7 +11,7 @@ Do steps 1 and 2 of [START.md](../../../START.md) first. They build the default 
 ```bash
 export NAME=smooth SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json
 mkdir "$WORK/$NAME"
-PROBLEM=$(cat "framework/first/selections/$NAME/problem" 2>/dev/null || echo welcoming) SELECTION=framework/first/selections/$NAME/log RUN_RESULTS_DIR=$WORK/$NAME framework/first/build
+PROBLEM=$(cat "framework/first/selections/$NAME/problem") SELECTION=framework/first/selections/$NAME/log RUN_RESULTS_DIR=$WORK/$NAME framework/first/build
 cat workloads/*.jsonl > "$WORK/load.jsonl"
 for engine in image "$NAME"; do ./measure "$WORK/$engine" "$SERVE_CONFIG" "$WORK/load.jsonl"; done
 ```
@@ -52,7 +52,7 @@ To exchange a whole part, [`instead`](../INSTEAD.md) is easier. It opens the nam
 A new folder is all it takes. It holds:
 
 * **`log`**, the engine, as [`candidates` prints it](../README.md#choose-an-engine).
-* **`problem`**, one line with the name of the [problem](..) it is built for. Leave it out for `welcoming`.
+* **`problem`**, one line with the name of the [problem](..) it is built for.
 * **`README.md`**, which answers these questions, in this order:
   1. Which load is it for? One sentence in which a person with that load recognizes it, before any package is named.
   2. What does it do differently from the default?
