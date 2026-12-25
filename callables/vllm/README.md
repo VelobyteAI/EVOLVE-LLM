@@ -90,8 +90,6 @@ vLLM compiles the kernels of its sampler at the first start on a machine, with o
 | `share` | `true` if the sequences share the cache. Otherwise each has a fixed range for a text of full length. |
 | `rows` | The most sequences in one pass, by default all. vLLM's `max_num_seqs`. |
 
-**Take `share` only with an engine that sends one call at a time,** such as [`sharing`](../../framework/first/README.md). With calls in flight a reply can get a wrong token. The default engine keeps calls in flight, and it would start.
-
 With `share`, a sequence takes only the blocks that its text needs, so many more sequences can be open than would fit at full length. That needs an engine that keeps the sum of its texts below the memory. Other engines start only if all sequences fit at full length. The callable tells its number of blocks, less the one that vLLM keeps for itself, and the size of a block.
 
 Sequences with a common beginning share its full blocks, and a last block that is only partly filled is copied before one of them writes to it. vLLM holds state of full length for each row, so set `rows` if there are many sequences. A call with more rows takes several passes. A sequence that has not been used for long loses its row and keeps its blocks.
@@ -104,7 +102,7 @@ Sequences with a common beginning share its full blocks, and a last block that i
 | `thinking_ends` | The token that ends the model's thinking. The schema starts behind it. Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
 | `schema_seconds` | How long a schema may take to compile before its requests fail, 60 by default |
 
-vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. So think twice before you offer this to strangers. An entry has room for 32,000 words of settings, and a schema takes one word a byte.
+vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. But xgrammar accepts some keywords that it does not apply, such as `not` or a misspelt one, and nothing is logged then: the reply may break that part of the schema. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. So think twice before you offer this to strangers. An entry has room for 32,000 words of settings, and a schema takes one word a byte.
 
 The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
 
