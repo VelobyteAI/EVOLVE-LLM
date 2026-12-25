@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from .forms import read_forms
-from .handed import LARGEST_NUMBER
+from .handed import LARGEST_NUMBER, other_steps
 from .judge import NOT_KNOWN
 from .standing import Shelf
 
@@ -134,10 +134,11 @@ class Candidate:
         return "".join(["(log\n", *(f"  {self.filled(step['step'])}\n" for step in self.steps if self.holds(step.get("when", {}))), ")\n"])
 
     def numbers_for(self, engine):
-        steps = [step for step in read_forms(self.log())[0][1:] if step[0] != "state"]
-        if [step[0] for step in steps] != ["bind"]:
+        steps = read_forms(self.log())[0][1:]
+        engines = [step[2] for step in steps if step[0] == "bind"]
+        if len(engines) != 1 or other_steps(steps) != engine.others:
             return None
-        numbers = engine.numbers_of(steps[0][2])
+        numbers = engine.numbers_of(engines[0])
         return numbers if numbers is not None and max(numbers.values()) <= LARGEST_NUMBER else None
 
 
