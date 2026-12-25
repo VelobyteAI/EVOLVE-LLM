@@ -164,6 +164,8 @@ A store pays only if copying a text takes less time than computing it again. Mea
 
 `early_room` in the configuration is 0 by default. With a number, here 4, `model.py` launches the next pass while one with guesses still runs, before the engine has sent anything. The card waits in front of it, by the driver's own `cuStreamWaitValue32`, until the host has written the tokens. Building the inputs then no longer lies between two passes.
 
+**It helps when replies guess and few new questions come in.** When many do, more prepared passes are thrown away, and that can cost more time than the others save, the more so with a large model.
+
 * The prepared pass has the same rows and room for one token and `early_room` guesses in each. It fits a message with these rows or fewer, no more guesses, and nothing else new. Set the engine's guesser to no more than that.
 * If the message brings something else, the prepared pass runs with nothing in it and is thrown away. That costs one pass.
 * A process of its own watches the clock and lets the card go after a second, whatever the host does. A pass that was let go like that is not used. It has a session of its own, so it outlives a host that is killed, and lets the card go then as well. If the clock itself dies, no pass is launched early any more, and a line on standard error says so.
