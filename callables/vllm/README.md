@@ -81,6 +81,21 @@ Without [`share`](#shared-memory) it then says on stderr how many texts of full 
 
 It takes `temperature`, `top_p`, `top_k`, `min_p` and `seed`, and vLLM's own sampler draws the token. vLLM makes its noise from the seed, the position in the text and the token, so the same text under the same settings gives the same token as far as the arithmetic is the same. Without a temperature, or with 0, the reply is the most likely token, chosen as without settings. A value beyond vLLM's limits is moved to the nearest one, and one that is no number counts as not given. With Qwen3-0.6B, a call in which one or all of sixteen sequences have a temperature took no longer than we could tell from one without.
 
+**A client that sends no `temperature` gets another kind of reply here than from vLLM's own server.** Here it is the most likely token. vLLM takes the model's own settings from its `generation_config.json`, for Qwen3-0.6B a temperature of 0.6, `top_p` 0.95 and `top_k` 20, and 1 if the file names no temperature.
+
+| In the configuration | Meaning |
+| --- | --- |
+| `defaults` | `"model"` to do as vLLM does. Without it nothing changes. |
+
+With `"defaults": "model"`, each of `temperature`, `top_p`, `top_k` and `min_p` that a client leaves out comes from the model's file, one by one, so a client that sends only a temperature still gets the file's `top_p` and `top_k`. A temperature of 0 always gives the most likely token.
+
+* Like vLLM, it doesn't look at `do_sample`. It takes `generation_config` and `override_generation_config` in `engine` into account.
+* At the start it says on stderr which settings count, and names what the file asks for beyond the menu, such as a `repetition_penalty`. That is not applied.
+* Replies then vary from request to request, unless the client sends a `seed` or a temperature of 0. Guesses are right less often when tokens are drawn, so replies can take longer.
+* It refuses to open with `"menu": false`, since nobody could then ask for the most likely token.
+
+[defaults_test.py](defaults_test.py) compares the settings with those of vLLM's own server, without a card, given the path of a model. [seeds.py](seeds.py) shows on a card that neighbouring seeds, which the server gives to clients that send none, don't draw alike.
+
 vLLM compiles the kernels of its sampler at the first start on a machine, with or without settings, and keeps them in the user's cache. That start takes longer and loads every core.
 
 ## Shared memory

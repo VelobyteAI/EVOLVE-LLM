@@ -20,6 +20,8 @@ from vllm.v1.kv_cache_interface import is_full_attention_spec
 
 STRIKES = 3
 MENU = dict.fromkeys(("temperature", "top_p", "top_k", "min_p", "seed"), {"form": "number", "state": "same"})
+USUAL = {"temperature": 0, "top_p": 1, "top_k": 0, "min_p": 0, "seed": 0}
+NEUTRAL = {"repetition_penalty": 1, "presence_penalty": 0, "frequency_penalty": 0, "skip_special_tokens": True}
 
 
 SETTINGS = 256
@@ -40,11 +42,19 @@ def sampling(words, vocabulary):
             if MENU[name]["form"] == "number" and float(text) == float(text):
                 given[name] = float(text)
 
-    def within(name, usual, low, high):
-        return min(max(given.get(name, usual), low), high)
+    def within(name, low, high):
+        return min(max(given.get(name, USUAL[name]), low), high)
 
-    return SamplingParams(temperature=within("temperature", 0, 0, 2), top_p=within("top_p", 1, 1e-6, 1), min_p=within("min_p", 0, 0, 1),
-                          top_k=int(within("top_k", 0, -1, vocabulary)), seed=int(within("seed", 0, -(2**53), 2**53)), max_tokens=1)
+    return SamplingParams(temperature=within("temperature", 0, 2), top_p=within("top_p", 1e-6, 1), min_p=within("min_p", 0, 1),
+                          top_k=int(within("top_k", -1, vocabulary)), seed=int(within("seed", -(2**53), 2**53)), max_tokens=1)
+
+
+def follow(model):
+    asked = model.get_diff_sampling_param()
+    USUAL.update({"temperature": 1, **{name: value for name, value in asked.items() if name in USUAL}})
+    print(f"where a client sends nothing, the model's own settings count: {', '.join(f'{name} {value}' for name, value in USUAL.items() if name != 'seed')}", file=sys.stderr, flush=True)
+    left = [f"{name} {value}" for name, value in asked.items() if name not in USUAL and value != NEUTRAL.get(name)]
+    left and print(f"the model also asks for {', '.join(left)}, which this callable does not apply", file=sys.stderr, flush=True)
 
 
 def gated(worker, rows):
@@ -280,6 +290,10 @@ def whole(settings):
 
 def open(config, limits, budget):
     count, length, vocabulary = limits
+    if config.get("defaults") not in (None, "model"):
+        raise ValueError('defaults can only be "model"')
+    if config.get("defaults") and not config.get("menu", True):
+        raise ValueError("defaults needs the menu of settings: without it nobody can ask for the most likely token")
     shared = config.get("share", False)
     most = min(count, config.get("rows", count)) if shared else count
     ours = dict(model=config["model"], dtype=config["dtype"], max_model_len=length, max_num_seqs=most,
@@ -287,6 +301,7 @@ def open(config, limits, budget):
     settings = EngineArgs(**config.get("engine", {}) | ours).create_engine_config()
     if not getattr(settings, "use_v2_model_runner", True) or settings.parallel_config.world_size_across_dp != settings.parallel_config.tensor_parallel_size:
         raise ValueError("this callable needs model runner V2 and tensor parallelism only")
+    config.get("defaults") and follow(settings.model_config)
     early = config.get("early_room", 0)
     if early:
         if settings.parallel_config.world_size > 1 or settings.num_speculative_tokens or any(config.get(other) for other in ("share", "places", "schemas")):
