@@ -17,7 +17,7 @@ The callable writes two offers.
 
 ## Step
 
-`callable_step(mode, batch, batch_words, next, next_words)` carries out one step in a mode below `modes`. `batch` holds entries one after another, each `sequence, source, keep, count, draw, want` followed by `count` tokens. `batch_words` is at most `CALLABLE_WORDS`: 1,048,576 for the entries with their tokens, 393,216 for [texts given back](../../library/engine/shared_memory/README.md#what-a-port-has-to-accept), which no callable gets yet, one for the word before the settings, and 1,048,576 for [the settings and notes](#settings-stores-and-reports).
+`callable_step(mode, batch, batch_words, next, next_words)` carries out one step in a mode below `modes`. `batch` holds entries one after another, each `sequence, source, keep, count, draw, want` followed by `count` tokens. `batch_words` is at most `CALLABLE_WORDS`: 1,048,576 for the entries with their tokens, 393,216 for [texts given back](../../library/engine/shared_memory/README.md#what-a-port-has-to-accept), which only a callable that [shares its memory](#shared-memory) gets, one for the word before the settings, and 1,048,576 for [the settings and notes](#settings-stores-and-reports).
 
 | Word | Meaning |
 | --- | --- |
@@ -74,6 +74,26 @@ A batch may then have more after its entries: the word 4294967295, for each entr
 * The same holds for a sequence. The engine chooses which one to continue by its text alone. Continue its state only if it was computed under settings that give the same state, and compute the text anew otherwise. A temperature or a seed leaves the state as it is, an adapter changes it. Do not offer a setting that changes the state unless you keep to this.
 * `want` may be zero if `draw` is zero. The entry is then computed and answers nothing.
 * A **report** is any words after the answers that `callable_collect` hands back. `count` includes them. `callable_step` has no room for one. If the notes have a `tell`, the connector itself puts `3, microseconds` before the report, for every callable: the time from the call, or from the answer before it if that came later, to the answer. A call that failed has no report. A callable's own report has at most 4,094 words. With a longer one the connector gives the callable up.
+
+### Shared memory
+
+A callable needs none of this. Without it, the memory has to hold every sequence at full length.
+
+`callable_memory(words, room)` says that the sequences share one pool. It is called once, after `callable_open`, `callable_begin` and `callable_extras` and before the first batch. It writes two words and returns how many it wrote. More may follow in later versions, so a reader takes those it knows. Zero means that nothing is shared.
+
+| Word | Meaning |
+| --- | --- |
+| `whole` | How many tokens all texts together may fill. Leave out what the callable needs for itself. |
+| `step` | A text takes whole steps, at least 1 token each |
+
+* An entry's text takes `keep + count + draw` tokens, rounded up to a step, from that batch on, also if its answer fails. It does so until its sequence is given back or replaced. Any set of texts whose sum is at most `whole` has to fit, wherever they lie.
+* **A text is given back** by an entry whose `keep`, `count`, `draw` and `want` are zero. Such entries stand before all others and name no sequence twice. Nothing is answered for them. A later entry of the same batch may use the sequence anew, with `keep` zero.
+* Where notes name an entry by its number, the texts given back count along. If the batch has settings, each of them has its word there too.
+* The sum holds after the whole batch, not in the middle of it. So the order is: `save`, give back, shorten, hand out. Shorten every sequence of the batch before any of them grows. A block that a `save` still reads may be used again only when that copy has read it.
+* The callable never removes a text by itself. If a batch does not fit, its entries fail.
+* A callable that carries out a batch in parts has to keep to this for the whole batch. [`process`](../../callables/process/README.md#failure) asks for a failed batch again in halves, and gives everything back first. Whoever keeps the untouched sequences instead, to save work, has to shorten all of them first, for the whole batch.
+
+An engine that does not share its memory can use such a callable if all its sequences fit at full length.
 
 ### The menu
 

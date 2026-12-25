@@ -17,6 +17,7 @@ uint32_t callable_step(uint32_t mode, const uint32_t *batch, size_t batch_words,
 uint32_t callable_close(void);
 
 uint32_t callable_extras(uint32_t *words, size_t room);
+uint32_t callable_memory(uint32_t *words, size_t room);
 int callable_begin(uint32_t *later);
 uint32_t callable_submit(uint32_t ticket, uint32_t mode, const uint32_t *batch, size_t batch_words, size_t next_words);
 uint32_t callable_collect(uint32_t *ticket, uint32_t *count, uint32_t *next, size_t next_words);
