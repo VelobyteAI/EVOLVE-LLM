@@ -119,9 +119,10 @@ A callable that can hold a reply to a schema has these two settings in its menu,
 
 | Setting | Form | Value |
 | --- | --- | --- |
-| `response_format` | `"anything"` | What the client wrote. `{"type": "text"}` binds nothing. |
+| `response_format` | `"anything"` | What the client wrote, or an engine for it. `{"type": "text"}` binds nothing. |
 | `reply_begins` | `[]`, so no client can give it | `{"from": 812}`: the number of tokens before the reply. The worker adds it, since nothing else in an entry says where the prompt ends. |
 
+* **Types:** `text`, `json_object` and `json_schema` as in OpenAI's API, and `structural_tag`, whose `format` is one of [xgrammar's](https://github.com/mlc-ai/xgrammar/blob/main/docs/structural_tag/structural_tag.md). With it an engine can bind the calls of tools in the model's own form and leave other text free. A callable that cannot use a type answers `CALLABLE_FAILED`.
 * **Not ready yet:** if the schema is still being prepared, write `CALLABLE_AGAIN` in all `want` words of the entry. Only that entry waits, the others in the batch get their answers. Any other entry never gets this word. The engine asks again later and sends the whole text with `keep` zero. Reuse what the sequence still holds of it, or a long prompt is computed twice.
 * An entry that names an answer which was not ready is not ready either.
 * Start preparing when you first see a schema, also in an entry with `want` zero.
