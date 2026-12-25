@@ -84,6 +84,14 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. Thr
 * **The bound:** 20 calls in a row, as in the first load.
 * **What the second load is for:** if the first one is flagged and it isn't, the fault lies in the prompts being the same.
 
+### A crowd with room for two
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. 48 clients come, one every two rounds, and the memory holds about two whole replies. A third send the same prompt of 1,200 tokens, a third one of 20 to 2,400, a third a short one. They may all write far more than they do.
+
+* **The fault:** an engine that takes texts back when memory runs out can take them from replies that are being written, again and again. One counted the text of the oldest question twice and stood still here for up to 51 calls. In the load with long prompts beside short ones that shows less often.
+* **The bound:** 20 calls in a row, as in the first load. A number beside it says the longest wait, so you also see one below the bound.
+* **What it doesn't show:** the fault of the load above, [`room_kept`](../room_kept) with the same prompt from three clients. It needs a load of its own.
+
 ### A long question that waits for memory
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. Three long replies fill the memory but for a small rest. A fourth long question waits. After it, short ones keep coming, one every two rounds.
@@ -125,7 +133,11 @@ The first line is one number, lower is better. It adds up the rounds of all load
 * **`Stop.`** Replies broke off without a failure of their own, stood still for longer than the bound, or weren't finished within the game. If several are true of a load, the first of these is said. Whoever sees it leaves the engine out, whatever another engine does. A reply that isn't finished within the game may still end later.
 * **`Remark.`** A reply took far more calls than it needs, no guess got through, prompts were read again and again, a common beginning was read more than once, or a question waited very long for its first token. Compare it with the engine before the change.
 * **`Fine.`** Nothing was found.
-* **`Number.`** How long the short questions waited beside long replies. It is no judgement.
+* **`Number.`** A count and no judgement:
+  * how long the short questions waited beside long replies
+  * how many tokens were read again in the load with long prompts beside short ones
+  * with shared memory also how many entries went with a message there on average. If that's far lower than with another engine, memory lies idle while questions wait.
+  * the two numbers of the loads for shared memory above
 
 The last line begins with `Over.` and says how many loads were played. If it is missing, or fewer loads were spoken of, the answer is worth nothing. A line that begins with anything else counts as a stop. [`judged`](../../../framework/first/guard/judged) reads the lines that way, so ask it and don't look for sentences.
 
