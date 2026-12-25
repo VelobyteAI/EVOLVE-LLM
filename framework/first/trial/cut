@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -uo pipefail
+work=${RUNNER_TEMP:?}/cut; mkdir "$work"
+gcc -std=gnu11 -O2 -Wall -I framework/vendor -shared -fPIC -o "$work/told.so" framework/first/trial/told.c || exit 1
+url=http://127.0.0.1:$(jq -r .port "$SERVE_CONFIG")/v1
+name=$(jq -r .model "models/$(jq -r .model "$SERVE_CONFIG").json")
+ask() {
+    local what=$1 path=$2 body=$3
+    : > "$work/reply"
+    status=$(curl -s -m 20 -o "$work/reply" -w '%{http_code}' --data-binary "$body" "$url/$path")
+    echo "SHOW   $what: $status $(jq -c '{error: .error.message, text: (.choices[0].message.content // .choices[0].text), why: .choices[0].finish_reason, prompt: .usage.prompt_tokens, tokens: .usage.completion_tokens} | with_entries(select(.value != null))' "$work/reply" 2>/dev/null || head -c 200 "$work/reply")"
+    sleep 0.2
+    grep '^PROMPT' "$work/said" | tail -n +"$((heard + 1))" | head -1 | sed 's/^/SHOW     /'
+    heard=$(grep -c '^PROMPT' "$work/said")
+}
+try() {
+    local what=$1 file=$2 size=$3 code=0 pid image
+    image=$work/$(tr -c 'a-z0-9\n' _ <<< "$what"); mkdir "$image"
+    cp "$RUNNER_TEMP/worker/"{offline.verdict,needs.json,model.bin,tokens.bin,forms.json} "$image/"
+    chmod +x "$image/offline.verdict"
+    printf '%s\n\ntrusted' "$work/told.so" > "$image/callable.conf"
+    if [ "$file" != - ]; then
+        head -c "$size" "$RUNNER_TEMP/worker/$file" > "$image/$file"
+        if [ "$size" -gt "$(stat -c %s "$RUNNER_TEMP/worker/$file")" ]; then printf 'x' >> "$image/$file"; fi
+    fi
+    echo "SHOW $what (model.bin $(stat -c %s "$image/model.bin") bytes, tokens.bin $(stat -c %s "$image/tokens.bin"))"
+    ./serve "$image" "$SERVE_CONFIG" > "$work/ready" 2> "$work/said" & pid=$!
+    for _ in $(seq 100); do if grep -q '^ready' "$work/ready" || ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep 0.1; done
+    if ! grep -q '^ready' "$work/ready"; then wait "$pid" || code=$?; echo "SHOW   not started, exit $code: $(head -2 "$work/said" | tr '\n' ' ')"; return; fi
+    heard=0
+    ask 'one question' chat/completions "{\"model\": \"$name\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"max_tokens\": 20}"
+    ask 'without a model named' chat/completions '{"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 20}'
+    ask 'with an earlier answer' chat/completions '{"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello"}, {"role": "user", "content": "Who?"}], "max_tokens": 20}'
+    ask 'a completion' completions '{"prompt": "Once upon a time", "max_tokens": 20}'
+    kill -INT "$pid"; wait "$pid" || code=$?; echo "SHOW   ended with $code"
+}
+whole=$(stat -c %s "$RUNNER_TEMP/worker/model.bin") tokens=$(stat -c %s "$RUNNER_TEMP/worker/tokens.bin")
+try 'whole' - 0
+try 'model cut at 400' model.bin 400
+try 'model cut at 330' model.bin 330
+try 'model cut at 150' model.bin 150
+try 'model one byte short' model.bin $((whole - 1))
+try 'model one byte too long' model.bin $((whole + 1))
+try 'tokens one byte short' tokens.bin $((tokens - 1))
+try 'tokens one byte too long' tokens.bin $((tokens + 1))
