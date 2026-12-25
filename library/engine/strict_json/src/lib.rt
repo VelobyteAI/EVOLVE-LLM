@@ -1,0 +1,174 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+mod checking;
+
+use checking::{Fault, Shape, shape};
+use conversing::{Menu, Setting};
+use reply::{json_response, push_u64};
+use vetted::{Look, Vet};
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn place_of(settings: &[Setting], name: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.place_of 0 settings.now name.now }
+{
+    let mut at = 0usize;
+    let mut rest = settings;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return Some(at); }
+        at += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn narrow(words: &[u32]) -> Vec<u8>
+    ensures { result ≡ specs.narrow words.now }
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    while !rest.is_empty() {
+        out.push(if rest[0] < 256 { rest[0] as u8 } else { 0 });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn value_at(place: usize, words: &[u32]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.value_at (length words.now) place words.now }
+{
+    let mut left = words.len();
+    let mut rest = words;
+    while left > 0 {
+        if rest.len() < 2 { return None; }
+        let size = rest[1] as usize;
+        let more = &rest[2..];
+        let size = if size < more.len() { size } else { more.len() };
+        if rest[0] as usize == place { return Some(narrow(&more[..size])); }
+        rest = &more[size..];
+        left -= 1;
+    }
+    None
+}
+
+#[total]
+fn told(why: &[u8], code: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.told why.now code.now }
+{
+    let mut out = copied(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":\"response_format\",\"code\":\"");
+    out.extend_from_bytes(code);
+    out.extend_from_bytes(b"\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn bare(name: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.bare name.now }
+{
+    let rest = if name.is_empty() { name } else { &name[1..] };
+    &rest[..name.len().saturating_sub(2)]
+}
+
+#[total]
+fn blamed(fault: Fault) -> Vec<u8>
+    ensures { result ≡ specs.blamed fault }
+{
+    match fault {
+        Fault::Broken => told(b"response_format isn't valid JSON.", b"invalid_value"),
+        Fault::Deep => told(b"response_format is nested more than 64 levels deep.", b"invalid_value"),
+        Fault::Shapeless => told(b"response_format needs a type: text, json_object, or json_schema with an object as its schema.", b"invalid_value"),
+        Fault::Lacks(name) => {
+            let mut why = copied(b"This server can't apply the keyword ");
+            why.extend_from_bytes(bare(&name));
+            why.extend_from_bytes(b" in a schema.");
+            told(&why, b"unsupported_value")
+        }
+    }
+}
+
+#[total]
+fn begins(prompt: usize) -> Vec<u8>
+    ensures { result ≡ specs.begins prompt }
+{
+    let mut out = copied(b"{\"from\": ");
+    push_u64(&mut out, prompt as u64);
+    out.push(b'}');
+    out
+}
+
+#[total]
+fn widened(text: &[u8]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        out.push(rest[0] as u32);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn grown(longest: u32, mut settings: Vec<u32>, place: usize, v: &[u8]) -> Look
+    requires { place < 4294967296 }
+    ensures { result ≡ specs.grown longest settings place v.now }
+{
+    let left = (longest as usize).saturating_sub(settings.len());
+    if left < 2 || v.len() > left - 2 { return Look::Refuses(told(b"response_format is too long for this server.", b"unsupported_value")); }
+    settings.push(place as u32);
+    settings.push(v.len() as u32);
+    settings.append(&mut widened(v));
+    Look::Goes(settings)
+}
+
+#[derive(Drop)]
+struct StrictJson {
+    menu: Menu,
+    ghost ready: { specs.Sensible menu },
+}
+
+impl<level l> Vet<l> for StrictJson
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.strict_json it.menu };
+
+    #[total]
+    fn look(&self, settings: Vec<u32>, prompt: usize) -> Look {
+        let Some(place) = place_of(&self.menu.settings, b"\"response_format\"") else { return Look::Goes(settings); };
+        let Some(value) = value_at(place, &settings) else { return Look::Goes(settings); };
+        match shape(value) {
+            Shape::Free => Look::Goes(settings),
+            Shape::Wrong(fault) => Look::Refuses(blamed(fault)),
+            Shape::Formed => match place_of(&self.menu.settings, b"\"reply_begins\"") {
+                None => Look::Goes(settings),
+                Some(place) => grown(self.menu.longest, settings, place, &begins(prompt)),
+            },
+        }
+    }
+}
+
+#[total]
+pub fn strict_json_open<level l>(menu: Menu) -> impl Vet<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sensible menu }
+    ensures { result-Vet.meaning result ≡ specs.strict_json menu }
+{
+    StrictJson { menu }
+}
