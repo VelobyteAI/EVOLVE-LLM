@@ -1,0 +1,301 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.List use ◌++◌ };
+
+use bytewise::Reader;
+
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Starts,
+    Text,
+    Numbers,
+    Names,
+    Argues,
+    Signs,
+    Past,
+}
+
+#[derive(Clone, Copy)]
+pub struct Json {
+    pub depth: u64,
+    pub string: bool,
+    pub escaped: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Seen {
+    pub mode: Mode,
+    pub json: Json,
+    pub broken: bool,
+}
+
+#[derive(Drop)]
+pub struct Held {
+    pub stream: bool,
+    pub seen: Seen,
+    pub held: Vec<u8>,
+    pub text: Vec<u8>,
+}
+
+#[total]
+fn tick(n: u64) -> u64
+    ensures { result ≡ specs.tick n }
+{
+    if n < 4611686018427387904 { n + 1 } else { n }
+}
+
+#[total]
+fn lexed(json: Json, byte: u8) -> Json
+    ensures { result ≡ specs.lexed json byte }
+{
+    if json.string {
+        if json.escaped { return Json { depth: json.depth, string: true, escaped: false }; }
+        return Json { depth: json.depth, string: byte != 34, escaped: byte == 92 };
+    }
+    if byte == 34 { return Json { depth: json.depth, string: true, escaped: false }; }
+    if byte == 123 || byte == 91 { return Json { depth: tick(json.depth), string: false, escaped: false }; }
+    if byte == 125 || byte == 93 {
+        let depth = if json.depth > 0 { json.depth - 1 } else { 0 };
+        return Json { depth, string: false, escaped: false };
+    }
+    json
+}
+
+#[total]
+fn closes(json: Json, byte: u8) -> bool
+    ensures { result ≡ specs.closes json byte }
+{
+    !json.string && ((byte == 125 || byte == 93) && json.depth <= 1)
+}
+
+#[total]
+fn at_mode(mode: Mode, broken: bool) -> Seen
+    ensures { result ≡ specs.at_mode mode broken }
+{
+    Seen { mode, json: Json { depth: 0, string: false, escaped: false }, broken }
+}
+
+#[total]
+fn outside(broken: bool, byte: u8) -> Seen
+    ensures { result ≡ specs.outside broken byte }
+{
+    if byte == 250 { return at_mode(Mode::Numbers, broken); }
+    if byte == 255 { return at_mode(Mode::Signs, broken); }
+    at_mode(Mode::Text, broken)
+}
+
+#[total]
+fn look(seen: Seen, byte: u8) -> Seen
+    ensures { result ≡ specs.look seen byte }
+{
+    match seen.mode {
+        Mode::Starts => at_mode(if byte == 254 { Mode::Past } else { Mode::Text }, seen.broken),
+        Mode::Text => outside(seen.broken, byte),
+        Mode::Numbers => {
+            if byte < 248 { return at_mode(Mode::Numbers, seen.broken); }
+            if byte == 251 { at_mode(Mode::Names, seen.broken) } else { outside(true, byte) }
+        }
+        Mode::Names => {
+            if byte < 248 { return at_mode(Mode::Names, seen.broken); }
+            if byte == 251 { at_mode(Mode::Argues, seen.broken) } else { outside(true, byte) }
+        }
+        Mode::Argues => {
+            if byte >= 248 { return outside(true, byte); }
+            if closes(seen.json, byte) { return at_mode(Mode::Text, seen.broken); }
+            Seen { mode: Mode::Argues, json: lexed(seen.json, byte), broken: seen.broken }
+        }
+        Mode::Signs => at_mode(Mode::Past, seen.broken),
+        Mode::Past => at_mode(Mode::Past, seen.broken),
+    }
+}
+
+#[total]
+fn inside(mode: Mode) -> bool
+    ensures { result ≡ specs.inside mode }
+{
+    match mode {
+        Mode::Numbers | Mode::Names | Mode::Argues => true,
+        Mode::Starts | Mode::Text | Mode::Signs | Mode::Past => false,
+    }
+}
+
+#[total]
+fn begins(mode: Mode) -> bool
+    ensures { result ≡ specs.begins mode }
+{
+    match mode {
+        Mode::Starts => true,
+        Mode::Numbers | Mode::Names | Mode::Argues | Mode::Text | Mode::Signs | Mode::Past => false,
+    }
+}
+
+#[total]
+fn signs(mode: Mode) -> bool
+    ensures { result ≡ specs.signs mode }
+{
+    match mode {
+        Mode::Signs => true,
+        Mode::Starts | Mode::Numbers | Mode::Names | Mode::Argues | Mode::Text | Mode::Past => false,
+    }
+}
+
+#[total]
+fn breaks_off(mode: Mode, byte: u8) -> bool
+    ensures { result ≡ specs.breaks_off mode byte }
+{
+    match mode {
+        Mode::Numbers | Mode::Names => byte >= 248 && byte != 251,
+        Mode::Argues => byte >= 248,
+        Mode::Starts | Mode::Text | Mode::Signs | Mode::Past => false,
+    }
+}
+
+#[total]
+fn fixed(seen: Seen, byte: u8) -> u8
+    ensures { result ≡ specs.fixed seen byte }
+{
+    if signs(seen.mode) && (seen.broken && byte == 1) { 0 } else { byte }
+}
+
+#[total]
+fn longer(mode: Mode, text: &mut Vec<u8>, byte: u8)
+    ensures { text.new ≡ specs.longer mode text.old byte }
+{
+    match mode {
+        Mode::Names => if byte == 251 { text.extend_from_bytes(b"\", \"arguments\": "); } else { text.push(byte); },
+        Mode::Argues => text.push(byte),
+        Mode::Starts | Mode::Text | Mode::Numbers | Mode::Signs | Mode::Past => {}
+    }
+}
+
+#[total]
+fn flowing(stream: bool, seen: Seen) -> Held
+    ensures { result ≡ specs.flowing stream seen }
+{
+    Held { stream, seen, held: Vec::new(), text: Vec::new() }
+}
+
+#[total]
+fn opened(seen: Seen, byte: u8, out: &mut Vec<u8>) -> Held
+    ensures { result ≡ (specs.opened seen byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.opened seen byte).1 }
+{
+    if inside(seen.mode) {
+        let mut held = Vec::new();
+        held.push(byte);
+        let mut text = Vec::new();
+        text.extend_from_bytes(b"<tool_call>\n{\"name\": \"");
+        return Held { stream: false, seen, held, text };
+    }
+    out.push(byte);
+    flowing(false, seen)
+}
+
+#[total]
+fn holds_on(kept: Held, byte: u8, out: &mut Vec<u8>) -> Held
+    ensures { result ≡ (specs.holds_on kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.holds_on kept byte).1 }
+{
+    let Held { stream: _stream, seen, held, text } = kept;
+    let next = look(seen, byte);
+    let mut held = held;
+    held.push(byte);
+    if inside(next.mode) {
+        let mut text = text;
+        longer(seen.mode, &mut text, byte);
+        return Held { stream: false, seen: next, held, text };
+    }
+    out.extend_from_bytes(&held);
+    flowing(false, next)
+}
+
+#[total]
+fn lets_go(kept: &Held, byte: u8, out: &mut Vec<u8>) -> Held
+    ensures { result ≡ (specs.lets_go kept.now byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.lets_go kept.now byte).1 }
+{
+    out.push(248);
+    out.extend_from_bytes(&kept.text);
+    opened(look(kept.seen, byte), byte, out)
+}
+
+#[total]
+fn step(kept: Held, byte: u8, out: &mut Vec<u8>) -> Held
+    ensures { result ≡ (specs.step kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.step kept byte).1 }
+{
+    let seen = kept.seen;
+    let as_told = fixed(seen, byte);
+    if kept.stream {
+        out.push(as_told);
+        return flowing(true, look(seen, as_told));
+    }
+    if begins(seen.mode) {
+        out.push(byte);
+        return flowing(byte == 1, look(seen, byte));
+    }
+    if inside(seen.mode) {
+        if breaks_off(seen.mode, byte) { return lets_go(&kept, byte, out); }
+        return holds_on(kept, byte, out);
+    }
+    opened(look(seen, as_told), as_told, out)
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[derive(Drop)]
+struct WholeCalls {}
+
+impl<level l> Reader<l> for WholeCalls
+where
+    l >= 1,
+{
+    type Kept = Held;
+    ghost State = { specs.Held };
+    ghost view = { λ x. x };
+    ghost rules = { λ it. specs.rules };
+    ghost meaning = { λ it. specs.whole_calls };
+    ghost whole = { λ it. refl };
+
+    #[total]
+    fn first(&self, id: u64, raw: &[u8]) -> Held {
+        flowing(false, at_mode(Mode::Starts, false))
+    }
+
+    #[total]
+    fn step(&self, kept: Held, byte: u8, out: &mut Vec<u8>) -> Held {
+        step(kept, byte, out)
+    }
+
+    #[total]
+    fn copy(&self, kept: &Held) -> Held {
+        Held { stream: kept.stream, seen: kept.seen, held: copied(&kept.held), text: copied(&kept.text) }
+    }
+
+    #[total]
+    fn rest(&self, kept: &Held) -> Vec<u8> {
+        let mut out = Vec::new();
+        if kept.held.is_empty() { return out; }
+        out.push(248);
+        out.extend_from_bytes(&kept.text);
+        out
+    }
+}
+
+#[total]
+pub fn whole_calls_open<level l>() -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reader.meaning result ≡ specs.whole_calls }
+{
+    WholeCalls {}
+}
