@@ -30,23 +30,21 @@ The engine doesn't weigh this itself. The guesser and the count do:
 
 A question that waited for the check of its guess isn't in any call for a moment, and its sequence is free. So is that of a long prompt between two pieces. A new question could take it. Then the first one would have to be computed again from its beginning, and every shorter question could pass it meanwhile. So the engine settles first who keeps a sequence, and the adviser orders the others:
 
-* **A waiting question keeps a free sequence if all that is stored there is the beginning of its text.** The engine goes by the text alone. So a new question that goes on from a finished one, such as the next turn of a chat, keeps that sequence too. Each question keeps one at most, the one that holds the most of its text. An empty sequence belongs to nobody.
-* **Who keeps one always goes,** as far as the rules for pieces give it tokens. The adviser has no last word about it. So the next turn of a chat goes ahead of older new questions if it keeps the finished reply's sequence, though not of the oldest one.
-* **A new question** gets the sequence that the adviser names, if it is free and nobody keeps it, and otherwise the first such one.
-* **If there is none,** the oldest question makes the next call wait until the one that is out has landed. That is one call at most, however many questions keep a sequence, and then it gets one. If then every free sequence is kept by somebody, one of them has to give it up. That is the last in line whose sequence lacks more than one token of its text: a next turn that hasn't run yet, or a half-read prompt. Only if all of them are replies in the middle of writing, the last of those gives way.
+* **A sequence belongs to the question that last went into it,** until that question ends or its client leaves. What is stored there doesn't matter. If a call fails, the sequence stays with its question, only empty, and the question starts again there. There is one exception: if a reply rides in two calls and the older one fails, it may take a second free sequence while the younger call is out. Then it has both until it ends.
+* **What belongs to somebody is closed to everybody else,** also while its owner is in a call and not choosing. Others may copy from it.
+* **Whoever owns one always goes,** as far as the rules for pieces give it tokens. The adviser has no last word about it.
+* **One sequence is always there for the oldest question:** it owns one, or one belongs to nobody. So if it owns none, it goes first in a call and takes that one before any other new question. If the free ones are busy, the next call waits until the one that is out has landed.
+* **A new question that goes on from a finished one,** such as the next turn of a chat, gets a sequence that belongs to nobody if all that is stored there is the beginning of its text, the longest one first. Then it goes too, ahead of older new questions but not of the oldest one. That is only a preference: if the oldest question has no other place, it gets this one.
+* **Any other new question** gets the sequence that the adviser names, if it is free and belongs to nobody and nobody prefers it, and otherwise the first such one.
 
-A question can still lose its sequence after a failure, because then nobody knows what is stored there.
+These theorems guard this, for any adviser, any guesser and any rules:
 
-Four theorems guard this, for any adviser, any guesser and any rules:
-
-* `keeps_its_own_always`: whoever keeps a free sequence finds it still free when its turn comes, and goes there if it goes.
-* `nobody_yields`: nobody gives up a sequence while another one is busy, or while there is a free one that nobody keeps.
-* `keepers_go`: whoever keeps a sequence is told to go, whatever the adviser says. After that, `feed` may still give it nothing in a call.
+* `house_first` and `house_step`: from the start, and after every step of the engine, the oldest question owns a sequence or one belongs to nobody, and every question owns one or waits.
+* `keeps_its_own_always`: whoever owns or prefers a free sequence finds it still free when its turn comes, and goes there if it goes.
+* `keepers_go`: whoever owns or prefers one is told to go, whatever the adviser says. After that, `feed` may still give it nothing in a call.
 * `writers_go_here`: if it lacks at most one token, it is told to go whatever `feed` says, too. Only the limits of a call's size can still leave it out.
 
-The first one holds for every start of the engine, because of `first_placed`: if another call is out, whoever stands first has a place of its own, or a start waits. Sometimes every reply that could go ahead has a guess and would wait for its check. If nobody else has a place then, the first of them does without its guess once and goes ahead by one token.
-
-A new question that repeats a stored text lacks at most one token as well, so it counts as a reply in the middle of writing.
+If another call is out, whoever stands first has a place of its own, or a start waits. Sometimes every reply that could go ahead has a guess and would wait for its check. If nobody else has a place then, the first of them does without its guess once and goes ahead by one token.
 
 ## One group or two
 
@@ -69,7 +67,9 @@ A question that goes ahead always goes. `feed` can't hold it back or cut it.
 
 **The oldest gets ahead with every piece.** Only a piece that goes further than the one before is sent. If the rules ask for less, for example because the sequence was lost, the oldest goes whole. That way no rule can keep a question waiting for ever, as is proved.
 
-**After a failure a prompt goes whole.** If a question fails, it is asked once more, and that time in one piece. The running replies wait for that call. If a piece fails, the engine notices only at the end of the prompt, because nobody waits for a piece's answer. The pieces behind it still go out and fail too.
+**After a failure a prompt goes whole.** If a question fails that came into the call anew, it is asked once more, and that time in one piece. That holds for every reply that guesses, since it comes in anew after each check. The running replies wait for that call. If a piece fails, the engine notices only at the end of the prompt, because nobody waits for a piece's answer. The pieces behind it still go out and fail too.
+
+**A reply that goes ahead without a guess is given up when its entry fails,** as [the interface](../../../framework/vendor/CALLABLE.md) says of a failed entry. It isn't asked again.
 
 ## Starting from a running reply
 
@@ -81,6 +81,20 @@ The number `reach` says how many tokens a new question may take over from a sequ
 **The gain:** a beginning that a running reply has already computed isn't computed again.
 
 **The price:** the call that the question starts from may fail, and then the question fails with it. The engine can't always tell whose failure it was. So it passes on no failure of a question that was allowed to start this way, and asks it once more. That time it neither starts from a running sequence nor guesses, and what comes then counts. A question that fails for its own reasons costs one more call because of this. After a failure, a long prompt is also computed anew as far as no sequence at rest has it, and the running replies wait for that call.
+
+## Another way to choose
+
+`running_ahead` is one case of `ahead_by ground thinker`. The back keeps the calls, lands what comes and tells the clients. The thinker is asked before each call who goes, where, with which guess and how far a prompt is read. `by_parts` is the thinker made of the seven parts above, and `running_ahead` is `ahead_by` with it.
+
+`ahead_by_does` holds for ANY `Thinker`: every client gets its reply to the end, whatever the thinker wants. It doesn't say that the reply comes without long waits. A thinker can still hold a reply back for many calls, so play a new one in [the guard](../guard_play) as well. So a new way to choose needs no proof about calls, only a program that does what its meaning says. What the back takes from a thinker and what it doesn't:
+
+* The first question always goes, and the order of the others stays the back's own.
+* After the first question of a call, each one is TOLD its own sequence if that one is free. Otherwise it's told a free one that belongs to nobody: the one the thinker names, or else the first. If there's none, it waits for the next call. That's what `told_only_its_own_or_nobodys` says. It speaks of what a question is told and not of where it ends up. The back takes the sequence it's told if that's still free, and otherwise the first free one, whoever owns it. So the same step also sets aside what the first question is going to take. `only_one_gives_way` computes a case of that, and there's no theorem for every case yet.
+* The first question is the one exception, and only if no call is out and every free sequence belongs to somebody (`first_takes_only_when_all_owned`). Then it takes one, because everybody gets an answer. While a call is out, it waits for that one instead. A thinker that never lets more questions begin than there are sequences doesn't get into this.
+* A question that a failure hit waits until its own sequence is free again, unless it's the first: that one goes into a free one of nobody's if there is one. A prompt that's being read in pieces may go on while its last piece is out. The thinker's advice doesn't say which of its sequences are at rest, so a free one is set aside for the prompt in case it can't stay in its own. If there's none to set aside, it waits a call.
+* A reply that goes ahead stays in its sequence, and so does a prompt whose reading has begun. A thinker's wish for another one isn't heard.
+* A reply that would go ahead sits this call out if the thinker has a guess for it.
+* Guesses are cut to the vocabulary, to the number the thinker allows and to what's left of the reply.
 
 ## What it needs
 

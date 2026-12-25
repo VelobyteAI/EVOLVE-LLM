@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+worker=${1:?usage: two WORKER CONFIG CONFIG}
+work=$(mktemp -d)
+server=
+trap '[[ -z $server ]] || kill -INT "$server" 2> /dev/null || true; rm -rf "$work"' EXIT
+gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I "$root/framework/vendor" -shared -fPIC -o "$work/slow.so" "$root/framework/connect/slow.c"
+
+wrong() {
+    echo "FAIL $1"
+    cat "$work/said" "$work/reply"
+    exit 1
+}
+
+serves() {
+    local config=$1 prompt=$2 image=$work/$2 name url
+    name=$(jq -r .model "$root/models/$(jq -r .model "$config").json")
+    url=http://127.0.0.1:$(jq -r .port "$config")/v1
+    PYTHONPATH=$work/python "$root/prepare" "$worker" "$config" "$image"
+    printf '%s\n\ntrusted' "$work/slow.so" > "$image/callable.conf"
+    : > "$work/ready"
+    : > "$work/reply"
+    PYTHONPATH=$work/python "$root/serve" "$image" "$config" > "$work/ready" 2> "$work/said" &
+    server=$!
+    for _ in $(seq 100); do
+        if grep -q '^ready' "$work/ready" || ! kill -0 "$server" 2> /dev/null; then break; fi
+        sleep 0.1
+    done
+    curl -s "$url/models" > "$work/reply" || wrong "$name does not start"
+    [[ $(jq -r '.data[0].id' "$work/reply") == "$name" ]] || wrong "$name does not say its name"
+    curl -s --data-binary "{\"model\": \"$name\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"max_tokens\": 5}" "$url/chat/completions" > "$work/reply"
+    [[ $(jq -c '[.usage.prompt_tokens, .usage.completion_tokens]' "$work/reply") == "[$prompt,5]" ]] || wrong "$name reads another prompt than its template gives"
+    curl -s --data-binary '{"model": "another", "messages": [{"role": "user", "content": "Hi"}]}' "$url/chat/completions" > "$work/reply"
+    [[ $(jq -r .error.code "$work/reply") == model_not_found ]] || wrong "$name answers for another"
+    kill -INT "$server"
+    wait "$server" || wrong "the server of $name ends with $?"
+    server=
+    echo "ok   the worker serves $name"
+}
+
+mkdir "$work/python"
+touch "$work/python/torch.py" "$work/python/transformers.py"
+cat > "$work/python/sitecustomize.py" <<'PY'
+import os
+import signal
+for place, name in (os, "copy_file_range"), (os, "getrandom"), (os, "memfd_create"), (os, "pidfd_open"), (signal, "pidfd_send_signal"):
+    vars(place).pop(name, None)
+PY
+PYTHONPATH=$work/python python3 -c 'import os, sys; print("serve runs under", sys.executable, sys.version.split()[0]); sys.exit(hasattr(os, "memfd_create"))' \
+    || { echo 'FAIL this Python has calls that older ones from uv lack, so the test shows nothing'; exit 1; }
+: > "$work/reply"
+if PYTHONPATH=$work/python "$root/prepare" "$work/none" "$2" "$work/refused" 2> "$work/said"; then wrong 'prepare goes on without a worker'; fi
+grep -qF "there is no file $work/none" "$work/said" && [[ ! -e $work/refused ]] || wrong 'prepare does not say that the worker is missing'
+echo 'ok   prepare says what is missing and leaves nothing behind'
+
+PYTHONPATH=$work/python "$root/prepare" "$worker" "$2" "$work/before" > "$work/said"
+printf '\013' | dd of="$work/before/model.bin" conv=notrunc status=none
+printf '%s\n\ntrusted' "$work/slow.so" > "$work/before/callable.conf"
+code=0
+"$root/serve" "$work/before" "$2" > "$work/ready" 2> "$work/said" || code=$?
+[[ $code == 3 ]] && grep -q 'another version' "$work/said" || wrong "a model.bin from before is not refused, exit $code"
+echo 'ok   a model.bin from before is refused'
+
+serves "$2" 13
+serves "$3" 6

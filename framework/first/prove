@@ -1,31 +1,96 @@
 #!/usr/bin/env bash
 set -euo pipefail
 engine=$(realpath "${1:?name a realized engine}")
+if [ -n "${SELECTION:-}" ]; then SELECTION=$(realpath "$SELECTION"); fi
 root=$(cd "$(dirname "$0")/../.." && pwd)
-profile=$(realpath "${2:-$root/framework/first/profile/sample.json}")
+problem=${PROBLEM:-conversing}
+opened=${OPENED:+$(realpath "$OPENED")}
 source "$root/evolve/framework/toolchain/rattle.sh"
+home=${EVOLVE_HOME:-$root/evolve/.evolve}
 work=$(mktemp -d)
-toolchain_open "${RATTLE_SDK:?}" "$work"
+export RATTLE_SDK=$(realpath "${RATTLE_SDK:?}")
+toolchain_open "$RATTLE_SDK" "$work"
 done=()
-while read -r _ name _; do
+declare -A below=()
+while read -r _ name rest; do
+    below[$name]=$rest
     toolchain_place "$work" "$name" "$engine/crates/$name"
     ln -s "$("$root/evolve/evolve" artifacts "$name")" "$work/$toolchain_out/$name"
     done+=("$name")
 done < "$engine/order"
-mkdir "$work/generated"
-python3 -I -S "$root/framework/first/profile/generate" "$profile" "$work/generated"
 prove() {
     toolchain_place "$work" "$2" "$3"
     toolchain_crate "$1" "$2" "$3" "${done[@]}"
     done+=("$2")
     echo "proved $2"
 }
-prove lib connect "$root/framework/connect"
-prove lib calling "$root/framework/calling"
-prove lib profile "$work/generated"
-prove lib menu "$root/framework/menu"
-prove lib admits "$root/framework/first/admits/${PROBLEM:-welcoming}"
-prove bin worker "$root/framework/first/worker"
+rests_on=$({
+    sha256sum < "$toolchain_sdk/release.json"
+    cd "$root"
+    find library evolve framework/{connect,calling,menu} framework/first/{profile,admits} \( -name .evolve -o -name .git \) -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+} | sha256sum | cut -c1-24)
+named_in() {
+    grep -rhoE 'Rattle\.[a-z0-9_]+|\b[a-z0-9_]+::' "$1" | sed -E 's/^Rattle\.//; s/::$//' | sort -u
+}
+host() {
+    local name=$1 source=$root/framework/$2 used one stamp kept
+    local -A taken=()
+    local -a under=()
+    for used in $(named_in "$source"); do
+        [[ -v below[$used] ]] && [ "$used" != "$name" ] || continue
+        for one in ${below[$used]} $used; do
+            [[ -v taken[$one] ]] || under+=("$one")
+            taken[$one]=1
+        done
+    done
+    below[$name]="${under[*]}"
+    stamp=$(printf '%s ' "$rests_on" "$name" "$2" "${under[@]}" | sha256sum | cut -c1-24)
+    kept=$home/host/$stamp
+    toolchain_place "$work" "$name" "$source"
+    if [ ! -d "$kept" ]; then
+        toolchain_crate lib "$name" "$source" "${under[@]}"
+        mkdir -p "$home/host"
+        cp -r "$work/$toolchain_out/$name" "$kept.$$"
+        mv -T "$kept.$$" "$kept" 2> /dev/null || rm -rf "$kept.$$"
+        echo "proved $name"
+    else
+        cp -r "$kept" "$work/$toolchain_out/$name"
+        echo "kept $name"
+    fi
+    done+=("$name")
+}
+evolve() { EVOLVE_HOST=$root EVOLVE_SDK_DIR=$RATTLE_SDK "$root/evolve/evolve" "$@"; }
+same() {
+    local used one
+    local -a under=("${done[@]}")
+    for used in $(named_in "$1"); do
+        [[ " ${under[*]} " != *" $used "* && -d $root/library/engine/$used ]] || continue
+        evolve admit "$used" > "$work.said" || { cat "$work.said" >&2; exit 1; }
+        for one in $(evolve ask -p "$opened/problem" closure "$used" | tr -d '()' | tr -s ' ' '\n' | grep -vx closure); do
+            [[ " ${under[*]} " != *" $one "* ]] || continue
+            toolchain_place "$work" "$one" "$home/work/$one"
+            ln -s "$(evolve artifacts "$one")" "$work/$toolchain_out/$one"
+            under+=("$one")
+        done
+    done
+    toolchain_place "$work" same "$1"
+    toolchain_crate lib same "$1" "${under[@]}"
+    echo "proved that the opened engine is the one in the log"
+}
+host connect connect
+host calling calling
+host profile first/profile
+host menu menu
+cp -r "$root/framework/first/worker" "$work.worker"
+if [ -n "$opened" ]; then
+    prove lib admits "$opened/admits"
+    same "$opened/same"
+    cp -r "$root/framework/first/opened/worker/." "$opened/worker/." "$work.worker"
+else
+    host admits "first/admits/$problem"
+    if [ -d "$root/framework/first/workers/$problem" ]; then cp -r "$root/framework/first/workers/$problem/." "$work.worker"; fi
+fi
+prove bin worker "$work.worker"
 out=${RUN_RESULTS_DIR:?}
 mkdir -p "$out"
 cd "$work"
@@ -56,5 +121,11 @@ gcc -Wl,-z,now -o image imports.o host.o runner.o -ldl
     --axiom calling::llm_open --axiom calling::llm_submit --axiom calling::llm_collect --axiom calling::llm_close "${linux[@]}" "${bodies[@]}" "${theorems[@]}"
 install -m 0755 offline.verdict "$out/"
 cp offline.verdict.axioms "$out/"
-[[ $profile == "$(realpath "$out")"/* ]] || cp "$profile" "$out/"
-echo "linked $(sha256sum < offline.verdict | cut -c1-16)"
+sum=$(sha256sum < offline.verdict)
+if [ -n "$opened" ]; then
+    jq --arg worker "${sum%% *}" '{$worker} + .' "$opened/numbers.json" > "$out/numbers.json"
+else
+    PROBLEM=$root/framework/first/$problem "$root/framework/tools/domains" --handed "${SELECTION:-$root/framework/first/$problem-log}" > names
+    if [ -s names ]; then jq -Rn --arg worker "${sum%% *}" '{$worker, numbers: [inputs]}' names > "$out/numbers.json"; fi
+fi
+echo "linked ${sum:0:16}"

@@ -18,7 +18,7 @@ A serving engine for language models that is proved, and built from parts you ca
 clients ── connect ── the selected engine ── connect ── calling ── the callable
 ```
 
-[`framework/connect`](framework/connect) moves bytes between sockets and the engine, and [`framework/calling`](framework/calling) between the engine and the callables, each in a process of its own. Neither knows what is inside the engine. EVOLVE joins the engine from the library according to [one selection](framework/first/welcoming-log), and Rattle proves it. To choose other parts, [list the places and what fits them](framework/first/README.md#choose-an-engine).
+[`framework/connect`](framework/connect) moves bytes between sockets and the engine, and [`framework/calling`](framework/calling) between the engine and the callables, each in a process of its own. Neither knows what is inside the engine. EVOLVE joins the engine from the library according to [one selection](framework/first/conversing-log), and Rattle proves it. To choose other parts, [list the places and what fits them](framework/first/README.md#choose-an-engine).
 
 ## Configuration
 
@@ -31,10 +31,13 @@ A model's profile also says how a prompt ends. [`qwen3.json`](models/qwen3.json)
 | `context`, `max_tokens`, `default_tokens` | The longest sequence, and the largest and the usual reply |
 | `capacity` | Requests computed at once. The callable has to offer as many sequences. |
 | `request` | Optional. The largest request body in bytes, 65536 if absent |
-| `always_greedy` | Optional. Answer requests with a `temperature` above 0 as at temperature 0. Without it they are refused. It makes no difference where [the engine passes the temperature on to the callable](framework/first/README.md#an-engine-for-chat-behind-veils). |
+| `address` | Optional. The IPv4 address to listen on, 127.0.0.1 if absent. [Read this first](PROXY.md) |
+| `patience` | Optional. After how many seconds a client is cut who makes no room for the rest of its reply, or whose network is gone. 600 if absent |
+| `always_greedy` | Optional. Answer requests with a `temperature` above 0 as at temperature 0. Without it they are refused, unless the callable takes them. Where [the engine passes a temperature on to the callable](framework/first/README.md#an-engine-for-chat-behind-veils), the worker does not start with it, unless the callable has `"menu": false`. |
+| `numbers` | Only for [a worker that takes numbers of its engine at the start](framework/first/README.md#numbers-handed-over-at-the-start), and then every one of them, by name |
 | `callable` | The library to load and the settings to pass to it. `{root}` is this repository and `{assets}` the tokenizer files. |
 
-The limits, `request` and `always_greedy` are part of what is proved, so a change of these needs a new build.
+The worker reads all of these at the start, so a restart is enough to change them. Its proof holds for whatever limits it reads, and for whatever model: what it has to know of one stands in files that [`profile.py`](framework/tools/profile.py) writes. So one build serves every model that has a [profile](models).
 
 ## Measure
 
@@ -42,9 +45,9 @@ The limits, `request` and `always_greedy` are part of what is proved, so a chang
 
 ## Limits
 
-* With the default engine, replies are the model's most likely tokens, and a `temperature` above 0 is refused by name. An engine for [`conversing`](framework/first/README.md#an-engine-for-chat-behind-veils) passes `temperature`, `seed` and the like on to a callable that takes them.
+* The default engine passes `temperature`, `seed` and the like on [to a callable that takes them](framework/first/README.md#an-engine-for-chat-behind-veils). Without a `temperature`, and with a callable that takes none, replies are the model's most likely tokens. Such a callable's server refuses one above 0 by name.
 * Tools and several replies are refused by name.
-* The worker listens on 127.0.0.1 and has no keys. Put a proxy in front of it.
+* The server has no keys and no TLS. [Put a proxy in front of it](PROXY.md) to let others reach it.
 * Requests wait when all sequences are in use. The library has parts that refuse instead, which the default selection doesn't use.
 * If the callable is lost, the worker exits with 8, so that whatever supervises it can start it again.
 

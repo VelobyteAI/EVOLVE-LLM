@@ -1,0 +1,294 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use core::marker::Model;
+use std::alloc::{Layout, handle_alloc_error};
+use std::rc::Rc;
+
+ghost { from Prim.Native.Nat use ℕ, ◌≤◌ };
+ghost { from native.List use length };
+ghost { from std.List use List, [], ◌∷◌, ◌++◌ };
+
+#[derive(Drop)]
+pub struct Text {
+    past: Rc<Vec<Rc<Vec<u32>>>>,
+    tail: Vec<u32>,
+    size: usize,
+    ghost sound: { size ≡ length (specs.flat past ++ tail) },
+}
+
+impl Model for Text {
+    ghost Value = { List ℕ };
+    ghost Text = { λ past tail size. specs.flat past ++ tail };
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn with_piece(past: &[Rc<Vec<u32>>], piece: Vec<u32>) -> Vec<Rc<Vec<u32>>>
+    ensures { result ≡ past.now ++ [ piece ] }
+{
+    let mut out = Vec::new();
+    let mut rest = past;
+    while !rest.is_empty() {
+        out.push(Rc::clone(&rest[0]));
+        rest = &rest[1..];
+    }
+    out.push(Rc::new(piece));
+    out
+}
+
+#[total]
+fn add_piece(past: &mut Rc<Vec<Rc<Vec<u32>>>>, piece: Vec<u32>)
+    ensures { past.new ≡ past.old ++ [ piece ] }
+{
+    if let Some(own) = Rc::get_mut(past) {
+        own.push(Rc::new(piece));
+        return;
+    }
+    let next = with_piece(past, piece);
+    *past = Rc::new(next);
+}
+
+#[total]
+fn grown(past: &mut Rc<Vec<Rc<Vec<u32>>>>, tail: &mut Vec<u32>, word: u32)
+    ensures { specs.flat past.new ++ tail.new ≡ (specs.flat past.old ++ tail.old) ++ [ word ] }
+{
+    tail.push(word);
+    if tail.len() < 256 { return; }
+    let piece = std::mem::replace(tail, Vec::new());
+    add_piece(past, piece);
+}
+
+#[total]
+fn token_at(past: &[Rc<Vec<u32>>], tail: &[u32], place: usize) -> Option<u32>
+    ensures { result ≡ specs.get_elem? (specs.flat past.now ++ tail.now) place }
+{
+    let mut rest = past;
+    let mut left = place;
+    while !rest.is_empty() {
+        let size = rest[0].len();
+        if left < size { return Some(rest[0][left]); }
+        left -= size;
+        rest = &rest[1..];
+    }
+    if left < tail.len() { Some(tail[left]) } else { None }
+}
+
+#[total]
+fn after(past: &[Rc<Vec<u32>>], tail: &[u32], place: usize) -> Vec<u32>
+    ensures { result ≡ specs.drop place (specs.flat past.now ++ tail.now) }
+{
+    let mut left = place;
+    let mut out = Vec::new();
+    let mut rest = past;
+    while !rest.is_empty() {
+        let size = rest[0].len();
+        if left < size {
+            out.extend_from_slice(&rest[0][left..]);
+            left = 0;
+        } else {
+            left -= size;
+        }
+        rest = &rest[1..];
+    }
+    if left < tail.len() { out.extend_from_slice(&tail[left..]); }
+    out
+}
+
+#[total]
+fn beginning(past: &[Rc<Vec<u32>>], tail: &[u32], count: usize) -> Vec<u32>
+    ensures { result ≡ specs.take count (specs.flat past.now ++ tail.now) }
+{
+    let mut left = count;
+    let mut out = Vec::new();
+    let mut rest = past;
+    while !rest.is_empty() {
+        let size = rest[0].len();
+        if left <= size {
+            out.extend_from_slice(&rest[0][..left]);
+            return out;
+        }
+        out.extend_from_slice(&rest[0]);
+        left -= size;
+        rest = &rest[1..];
+    }
+    if left < tail.len() { out.extend_from_slice(&tail[..left]); } else { out.extend_from_slice(tail); }
+    out
+}
+
+#[total]
+fn kept(past: &[Rc<Vec<u32>>], count: usize) -> Vec<Rc<Vec<u32>>>
+    ensures { specs.flat result ≡ specs.take count (specs.flat past.now) }
+{
+    let mut left = count;
+    let mut out = Vec::new();
+    let mut rest = past;
+    while !rest.is_empty() {
+        let size = rest[0].len();
+        if left < size {
+            out.push(Rc::new(copied(&rest[0][..left])));
+            return out;
+        }
+        out.push(Rc::clone(&rest[0]));
+        left -= size;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn matched(a: &[u32], b: &[u32]) -> usize
+    ensures { result ≡ specs.alike a.now b.now }
+    ensures inside { (result ≤ length a.now) × (result ≤ length b.now) }
+{
+    let mut left = a;
+    let mut right = b;
+    let mut same = 0;
+    while !left.is_empty() {
+        if right.is_empty() || left[0] != right[0] { return same; }
+        left = &left[1..];
+        right = &right[1..];
+        same += 1;
+    }
+    same
+}
+
+#[total]
+fn next_words<'a>(words: &'a [u32], past: &'a [Rc<Vec<u32>>], tail: &'a [u32]) -> (&'a [u32], &'a [Rc<Vec<u32>>], &'a [u32])
+    ensures whole { result.0.now ++ (specs.flat result.1.now ++ result.2.now) ≡ words.now ++ (specs.flat past.now ++ tail.now) }
+    ensures done { result.0.now ≡ [] → specs.flat result.1.now ++ result.2.now ≡ [] }
+{
+    if !words.is_empty() { return (words, past, tail); }
+    let mut rest = past;
+    while !rest.is_empty() {
+        if !rest[0].is_empty() { return (&rest[0], &rest[1..], tail); }
+        rest = &rest[1..];
+    }
+    (tail, rest, &[])
+}
+
+#[total]
+fn met(past: &[Rc<Vec<u32>>], tail: &[u32], others: &[Rc<Vec<u32>>], end: &[u32]) -> usize
+    requires { length (specs.flat past.now ++ tail.now) ≤ 18446744073709551615 }
+    ensures { result ≡ specs.alike (specs.flat past.now ++ tail.now) (specs.flat others.now ++ end.now) }
+    ensures inside { result ≤ length (specs.flat past.now ++ tail.now) }
+{
+    let (mut x, mut xs, mut a) = next_words(&[], past, tail);
+    let (mut y, mut ys, mut b) = next_words(&[], others, end);
+    let mut same: usize = 0;
+    while !x.is_empty() && !y.is_empty() {
+        let more = matched(x, y);
+        same += more;
+        if more < x.len() && more < y.len() { return same; }
+        let (words, rest, last) = next_words(&x[more..], xs, a);
+        x = words;
+        xs = rest;
+        a = last;
+        let (words, rest, last) = next_words(&y[more..], ys, b);
+        y = words;
+        ys = rest;
+        b = last;
+    }
+    same
+}
+
+#[total]
+fn matched_from(past: &[Rc<Vec<u32>>], tail: &[u32], others: &[Rc<Vec<u32>>], end: &[u32]) -> usize
+    requires { length (specs.flat past.now ++ tail.now) ≤ 18446744073709551615 }
+    ensures { result ≡ specs.alike (specs.flat past.now ++ tail.now) (specs.flat others.now ++ end.now) }
+{
+    let mut xs = past;
+    let mut ys = others;
+    let mut same: usize = 0;
+    while !xs.is_empty() && !ys.is_empty() {
+        if !Rc::ptr_eq(&xs[0], &ys[0]) { return same + met(xs, tail, ys, end); }
+        same += xs[0].len();
+        xs = &xs[1..];
+        ys = &ys[1..];
+    }
+    same + met(xs, tail, ys, end)
+}
+
+#[total]
+pub fn text_of(words: Vec<u32>) -> Text
+    ensures { result ≡ words }
+{
+    let size = words.len();
+    let mut past = Vec::new();
+    past.push(Rc::new(words));
+    Text { past: Rc::new(past), tail: Vec::new(), size }
+}
+
+impl Text {
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.size
+    }
+
+    #[total]
+    pub fn at(&self, place: usize) -> Option<u32>
+        ensures { result ≡ specs.get_elem? self.now place }
+    {
+        token_at(&self.past, &self.tail, place)
+    }
+
+    #[total]
+    pub fn share(&self) -> Text
+        ensures { result ≡ self.now }
+    {
+        Text { past: Rc::clone(&self.past), tail: copied(&self.tail), size: self.size }
+    }
+
+    #[total]
+    pub fn push(&mut self, word: u32)
+        ensures { self.new ≡ self.old ++ [ word ] }
+    {
+        if self.size == 18446744073709551615 { handle_alloc_error(Layout::new::<u32>()); }
+        self.size += 1;
+        grown(&mut self.past, &mut self.tail, word);
+    }
+
+    #[total]
+    pub fn cut(&self, count: usize) -> Text
+        ensures { result ≡ specs.take count self.now }
+    {
+        if self.size <= count { return self.share(); }
+        let before = self.size - self.tail.len();
+        if before <= count {
+            return Text { past: Rc::clone(&self.past), tail: copied(&self.tail[..count - before]), size: count };
+        }
+        Text { past: Rc::new(kept(&self.past, count)), tail: Vec::new(), size: count }
+    }
+
+    #[total]
+    pub fn last(&self, count: usize) -> Vec<u32>
+        ensures { result ≡ specs.last count self.now }
+    {
+        let place = if count < self.size { self.size - count } else { 0 };
+        after(&self.past, &self.tail, place)
+    }
+
+    #[total]
+    pub fn first(&self, count: usize) -> Vec<u32>
+        ensures { result ≡ specs.take count self.now }
+    {
+        beginning(&self.past, &self.tail, count)
+    }
+
+    #[total]
+    pub fn alike(&self, other: &Text) -> usize
+        ensures { result ≡ specs.alike self.now other.now }
+    {
+        matched_from(&self.past, &self.tail, &other.past, &other.tail)
+    }
+}

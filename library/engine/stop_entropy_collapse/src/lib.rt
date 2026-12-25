@@ -1,0 +1,197 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ending::Watching;
+
+#[derive(Drop)]
+pub struct EntropyState {
+    pub think: u64,
+    pub total: u64,
+    pub bad_wins: u64,
+    pub win_pos: u32,
+    pub novel: u32,
+    pub c0: u8,
+    pub c1: u8,
+    pub c2: u8,
+    pub c3: u8,
+    pub fill: u8,
+    pub on: bool,
+}
+
+#[derive(Drop)]
+struct StopEntropyCollapse {
+    think_cap: u32,
+    total_cap: u32,
+    win_len: u32,
+    min_novel: u32,
+    bad_cap: u32,
+}
+
+#[total]
+fn bump(cur: u64, cap: u64) -> u64
+    requires { cap < 4294967296 }
+    ensures { result ≡ specs.bump cur cap }
+{
+    if cur <= cap { cur + 1 } else { cur }
+}
+
+#[total]
+fn bump32(cur: u32) -> u32
+    ensures { result ≡ specs.bump32 cur }
+{
+    if cur < 1048576 { cur + 1 } else { 1048576 }
+}
+
+#[total]
+fn mtf_step(c0: u8, c1: u8, c2: u8, c3: u8, fill: u8, byte: u8) -> (bool, (u8, (u8, (u8, (u8, u8)))))
+    ensures { result ≡ specs.mtf_step c0 c1 c2 c3 fill byte }
+{
+    if fill >= 1 && byte == c0 {
+        (false, (c0, (c1, (c2, (c3, fill)))))
+    } else if fill >= 2 && byte == c1 {
+        (false, (c1, (c0, (c2, (c3, fill)))))
+    } else if fill >= 3 && byte == c2 {
+        (false, (c2, (c0, (c1, (c3, fill)))))
+    } else if fill >= 4 && byte == c3 {
+        (false, (c3, (c0, (c1, (c2, fill)))))
+    } else {
+        let nf = if fill < 4 { fill + 1 } else { 4 };
+        (true, (byte, (c0, (c1, (c2, nf)))))
+    }
+}
+
+#[total]
+fn step_byte(win_len: u32, min_novel: u32, bad_cap: u64, next_think: u64, next_total: u64, kept: EntropyState, byte: u8) -> EntropyState
+    requires { bad_cap < 4294967296 }
+    ensures { result ≡ specs.step_byte win_len min_novel bad_cap next_think next_total kept byte }
+{
+    let (is_nov, r1) = mtf_step(kept.c0, kept.c1, kept.c2, kept.c3, kept.fill, byte);
+    let (nc0, r2) = r1;
+    let (nc1, r3) = r2;
+    let (nc2, r4) = r3;
+    let (nc3, nf) = r4;
+    let nn = if is_nov { bump32(kept.novel) } else { kept.novel };
+    let np = bump32(kept.win_pos);
+    if win_len <= np {
+        let nb = if nn < min_novel { bump(kept.bad_wins, bad_cap) } else { 0 };
+        EntropyState {
+            think: next_think,
+            total: next_total,
+            bad_wins: nb,
+            win_pos: 0,
+            novel: 0,
+            c0: nc0,
+            c1: nc1,
+            c2: nc2,
+            c3: nc3,
+            fill: nf,
+            on: kept.on,
+        }
+    } else {
+        EntropyState {
+            think: next_think,
+            total: next_total,
+            bad_wins: kept.bad_wins,
+            win_pos: np,
+            novel: nn,
+            c0: nc0,
+            c1: nc1,
+            c2: nc2,
+            c3: nc3,
+            fill: nf,
+            on: kept.on,
+        }
+    }
+}
+
+impl<level l> Watching<l> for StopEntropyCollapse
+where
+    l >= 1,
+{
+    type Kept = EntropyState;
+    ghost State = { specs.EntropyState };
+    ghost view = { λ x. x };
+    ghost watch = { λ it. specs.watch it.think_cap it.total_cap it.win_len it.min_novel it.bad_cap };
+    ghost meaning = { λ it. specs.stop_entropy_collapse it.think_cap it.total_cap it.win_len it.min_novel it.bad_cap };
+    ghost whole = { λ it. refl };
+
+    #[total]
+    fn first(&self, id: u64, raw: &[u8]) -> EntropyState {
+        EntropyState {
+            think: 0,
+            total: 0,
+            bad_wins: 0,
+            win_pos: 0,
+            novel: 0,
+            c0: 0,
+            c1: 0,
+            c2: 0,
+            c3: 0,
+            fill: 0,
+            on: false,
+        }
+    }
+
+    #[total]
+    fn step(&self, kept: EntropyState, byte: u8) -> EntropyState {
+        if byte >= 248 {
+            return EntropyState {
+                think: kept.think,
+                total: kept.total,
+                bad_wins: 0,
+                win_pos: 0,
+                novel: 0,
+                c0: 0,
+                c1: 0,
+                c2: 0,
+                c3: 0,
+                fill: 0,
+                on: byte == 249,
+            };
+        }
+        let next_think = if kept.on { bump(kept.think, self.think_cap as u64) } else { kept.think };
+        let next_total = bump(kept.total, self.total_cap as u64);
+        step_byte(self.win_len, self.min_novel, self.bad_cap as u64, next_think, next_total, kept, byte)
+    }
+
+    #[total]
+    fn enough(&self, kept: &EntropyState) -> bool {
+        (self.think_cap as u64) < kept.think
+            || (self.total_cap as u64) < kept.total
+            || (self.bad_cap as u64) < kept.bad_wins
+    }
+
+    #[total]
+    fn copy(&self, kept: &EntropyState) -> EntropyState {
+        EntropyState {
+            think: kept.think,
+            total: kept.total,
+            bad_wins: kept.bad_wins,
+            win_pos: kept.win_pos,
+            novel: kept.novel,
+            c0: kept.c0,
+            c1: kept.c1,
+            c2: kept.c2,
+            c3: kept.c3,
+            fill: kept.fill,
+            on: kept.on,
+        }
+    }
+}
+
+#[total]
+pub fn stop_entropy_collapse_open<level l>(th: u64, tot: u64, wl: u64, mn: u64, bc: u64) -> impl Watching<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.ThinkCap th × specs.TotalCap tot × specs.WinLen wl × specs.MinNovel mn × specs.BadCap bc }
+    ensures { result-Watching.meaning result ≡ specs.stop_entropy_collapse th tot wl mn bc }
+{
+    StopEntropyCollapse {
+        think_cap: th as u32,
+        total_cap: tot as u32,
+        win_len: wl as u32,
+        min_novel: mn as u32,
+        bad_cap: bc as u32,
+    }
+}

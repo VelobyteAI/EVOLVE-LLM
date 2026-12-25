@@ -17,7 +17,7 @@ Keep modules small and grouped by the decision they hide. Put rationale in the c
 
 **The boundary is the model.** GPU kernels, layers and anything else inside the model's computation aren't part of this project, and contributions of that kind aren't wanted. The model is supplied through a [callable](framework/vendor/CALLABLE.md). The adapters in `callables` only connect one, and stay thin.
 
-The worker serves whatever [its problem](framework/first/welcoming) asks for. [The contract](CONTRACT.md) says in words what that is. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
+The worker serves whatever [its problem](framework/first/conversing) asks for. [The contract](CONTRACT.md) says in words what that is. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
 
 [EVOLVE says](evolve/README.md#see-it-on-a-program-of-your-own) how to fetch the Rattle toolchain. To check a part you need nothing else:
 
@@ -26,10 +26,10 @@ git submodule update --init evolve
 export RATTLE_SDK=/path/to/toolchain EVOLVE_HOME=/path/to/keep/proofs RUN_RESULTS_DIR=$(mktemp -d)
 framework/first/build format NAME
 framework/first/build admit NAME
-framework/first/build ask -p "$PWD/framework/first/conversing" parts 5
+framework/tools/places conversing
 ```
 
-`format` prints the form that `package.evolve` has to have. `admit` proves the package. `parts` lists each place of an engine with everything that fits it, the new part among them if an engine can use it already. To run an engine with it, [write out its log](framework/first/README.md#choose-an-engine) to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
+`format` prints the form that `package.evolve` has to have. `admit` proves the package. `places` lists each place in the back of an engine with everything that fits it, the new part among them if an engine can use it already. To run an engine with it, [write out its log](framework/first/README.md#choose-an-engine) to a file and set [the other inputs of the build](framework/first/README.md#build-and-run):
 
 ```bash
 callables/build build/callables
@@ -39,7 +39,13 @@ SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/buil
 
 The replies have to have the same digest as those of the present selection.
 
-With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and realizes the present selection. It merges nothing.
+With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and writes the engine for every problem in [`framework/first/admits`](framework/first/admits), as its `NAME-log` selects it. It builds the worker for each engine that rests on a package that changed, and all of them if anything outside the packages did, except pages. Its last line says which workers were built and why, and which were left out. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. The last line then names the commit of `main`, too. It merges nothing into `main`.
+
+**Does an engine find your part?** `try` says whether it's proved, not where it fits. Without a toolchain of your own, call the branch `try/parts/NAME`, and the log also lists what fits at every place of the back, for each problem.
+
+So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection. After that it serves two models with the worker, derives their profiles again and stops it amid long replies. To leave these three out, for example for one of many engines to compare, call the branch `build/short/NAME`.
+
+After a merge, [Graphide](.github/workflows/graphide.yml) proves the packages of `main` again on its own machines and signs the result for the shared library on evocompiler.com. Merges that follow each other quickly share one run. It holds up nothing.
 
 ### Show that a new statement can be met
 
@@ -58,12 +64,49 @@ After the proof, EVOLVE looks for an engine that can't be built without the new 
 
 If that engine holds with the package and not without it, the comment names the case as its use, and the engine is built before the merge. Both files are needed, each at most 256 KiB. If a pull request brings several packages, one case counts for every package it needs. Any other extra file, also a `README.md` in the package, sends the pull request to a person.
 
+### Let a search vary it
+
 Give every argument of a part a premise that names its values, even one that asks nothing of them, as `Guesses` does for guessers. Without it EVOLVE's search can't choose a value for that argument, and it finds no engine that needs the part.
+
+Then say in the same package which values meet the premise. For a number that takes two kinds of lines, shown here for the premise `Total n = n ≤ 65535`.
+
+**First a range, so that any number can be written into a log.** EVOLVE works the condition out for the number it finds there.
+
+```
+(know any_total ((total Nat)) ((le total 65535)) ((Total total)))
+
+pub any_total : (total : ℕ) → total ≤ 65535 → Total total
+any_total _ fits = fits
+```
+
+Give the range the very bounds of the premise. With a lower bound as well it has two conditions, `(le 2 n) (le n 16)`, and the proof is `any_order _ low high = (low, high)`. If the program takes less than a statement allows, the range says the smaller one. Otherwise `check` accepts a number that the program can't take. No wrong engine comes of it: `plan` and the build refuse it with `no-default-realization` before anything is built. But whoever chose the number learns it late.
+
+**Then a few single values, as starting points.** A search doesn't pick a number out of a range by itself: it tries the values that have a line of their own. Three to five are enough, among them the one you'd use and the one that switches the rule off, if there is one.
+
+```
+(know total_64 () () ((Total 64)))
+
+pub total_64 : Total 64
+total_64 = omega
+```
+
+**A name that stands for a whole row of parts needs an equality.** Without it nobody can look inside, and the search finds nothing to vary there. [`live_back`](library/engine/live_back) has one:
+
+```
+(know NAME_is ((ground contract.Ground)) () ((same (NAME ground) TERM)))
+
+pub NAME_is : (ground : Ground) → NAME ground ≡ TERM
+NAME_is ground = refl
+```
+
+`TERM` is the row written out. If only one of the two changes later, the proof fails. [How to open such a name](framework/first/selections/README.md#vary-the-default).
 
 ## Authority
 
 EVOLVE merges a pull request by itself if it only adds new packages to `library/engine` and every one of them is proved. An exact copy of a package under another name is left for a person. Whether an engine can use the package yet is a remark in the comment and no condition, so shared machinery and small contracts merge as well. Speed and usefulness aren't judged: the library is there to offer options. [EVOLVE says](evolve/docs/admission.md#use-it-in-another-repository) how it decides. For an author without write access, someone who has it must start the workflow.
 
 Everything else requires human review: an edit to an existing package, the contract, the submodule, `evolve.host`, the workflow, the build tools, the callables and any other file. A merge adds to the library and selects nothing. It conveys no deployment permission. The framework, caller law, existing library meanings, pins, foreign assumptions, review policy, build logic and verification environment are protected. Do not evaluate untrusted submissions with the research compiler on a shared host.
+
+**Before a person merges a change to a merged package, a log, the guard or the EVOLVE version, it needs a green `try`** on the same files that `main` will have afterwards, and the pull request names the run. `try` proves what rests on the change and [plays every ready engine it touches](framework/first/INSTEAD.md). Nothing enforces this. A pull request that EVOLVE merges by itself only adds packages, and no ready engine rests on those yet.
 
 Future additive admission must use the applicable EVOLVE policy and trusted rechecks for the exact change, with a single 600-second budget across the entire verification path. A timeout, an incomplete check, an unverified dependency or a failed proof cannot authorize a merge. Any later publication also needs the applicable protected review and attestation. A merge, a proof, a measurement or a registry update never changes running traffic.

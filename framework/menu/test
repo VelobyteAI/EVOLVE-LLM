@@ -60,7 +60,7 @@ passes() {
     shift 2
     start "$menu"
     grep -q '^ready' "$work/ready" || wrong "$name" 'it did not start'
-    while (($#)) && [[ ${PROBLEM:-welcoming} == conversing ]]; do
+    while (($#)) && [[ ${PROBLEM:-conversing} == conversing ]]; do
         : > "$work/reply"
         status=$(asks "$1")
         [[ $status == "$2" ]] || wrong "$name" "$1 gives $status, not $2"
@@ -102,6 +102,40 @@ refuses 'a name twice' "{\"a\": $number, \"a\": $number}"
 refuses 'an escape in a name' "{\"\\u0061\": $number}"
 refuses 'a name without quotes' "{a: $number}"
 refuses 'an empty name' "{\"\": $number}"
+with() { jq "$1" "$plain" > "$work/config.json"; }
+plain=$config config=$work/config.json
+stops_with() {
+    with "$2"
+    start ''
+    stop
+    [[ $code == 3 ]] || wrong "$1" "exit $code, not 3"
+    grep -qx "$3" "$work/said" || wrong "$1" "it does not say: $3"
+    echo "ok   $1 is refused"
+}
+gives() {
+    curl -s --data-binary "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]$2}" "$url/v1/chat/completions" > "$work/reply"
+    [[ $(jq -r "$3" "$work/reply") == "$4" ]] || { cat "$work/reply"; wrong 'other limits, the same worker' "$1"; }
+}
+with '.context = 40 | .max_tokens = 30 | .default_tokens = 3 | .capacity = 2 | .request = 200'
+start ''
+gives 'the usual reply' '' .usage.completion_tokens 3
+gives 'the largest reply' ', "max_tokens": 27' .usage.completion_tokens 27
+gives 'above the largest reply' ', "max_tokens": 31' .error.param max_tokens
+gives 'above the context' ', "max_tokens": 28' '.error != null' true
+gives 'above the largest request' ", \"user\": \"$(printf 'x%.0s' $(seq 200))\"" '.error != null' true
+grep -q 'trusted, 2 sequences' "$work/said" || wrong 'other limits, the same worker' 'the callable is not asked for 2 sequences'
+stop
+echo 'ok   the same worker keeps to other limits'
+stops_with 'no sequence' '.capacity = 0' 'capacity is 0: at least 1'
+stops_with 'an empty usual reply' '.default_tokens = 0' 'default_tokens is 0: at least 1'
+stops_with 'a usual reply above the largest' '.default_tokens = 20 | .max_tokens = 10' 'default_tokens is above max_tokens'
+with '.always_greedy = true'
+passes 'always_greedy without a menu' '' '"temperature": 0.7' 200 -
+if [[ ${PROBLEM:-conversing} != welcoming ]]; then
+    refuses 'a temperature beside always_greedy' "{\"seed\": $number, \"temperature\": $number}" 'always_greedy is set, and the callable takes a temperature: leave always_greedy out, or give the callable "menu": false'
+    passes 'always_greedy beside another setting' "{\"seed\": $number}" '"seed": 7' 200 '0 1 55'
+fi
+with .
 few='a callable has too many sequences: at most 65536'
 passes '65536 sequences' '#65536'
 promises_nothing '65537 sequences' '#65537' '' "$few"

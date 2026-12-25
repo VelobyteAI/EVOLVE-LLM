@@ -8,19 +8,22 @@ clients ── connect ── the selected engine ── connect ── calling 
 
 | Path | Holds |
 | --- | --- |
-| [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it. **The worker is built for this one by default.** |
-| [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection |
-| [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers five more kinds of request](#an-engine-that-answers-five-more-kinds-of-request), and its selection |
+| [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it |
+| [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
+| [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers five more kinds of request](#an-engine-that-answers-five-more-kinds-of-request), and its selection. It stands beside the default, and you get it only by asking for it. |
+| [`handed`](handed), [`handed-log`](handed-log) | The engine of `conversing-log` with [its numbers left open](#numbers-handed-over-at-the-start) until the worker starts |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
-| [`build`](build) | The whole worker for one configuration: its facts, the realized selection and `prove`. The workflow for `build/` branches runs it. |
-| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine, for the profile it is given or the sample. The workflow for `try/` branches runs it for [the profile](profile/sample.json) of Qwen3-0.6B with 4 sequences and 1024 tokens, and keeps the workers for `welcoming` (`worker`) and `conversing` (`worker-conversing`) for a week. Put `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
+| [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
+| [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
-| [`worker`](worker) | Loading the files, opening the callable and serving |
-| [`profile`](profile) | The facts of the model and the run. [`generate`](profile/generate) fills them into the files beside it. The only crate that differs between models. |
+| [`worker`](worker) | What every worker does, in `start.rt` and `Start.antt`: loading the files, opening the callable, saying what is wrong. Beside it, what the worker for most problems promises, and its `main`. |
+| [`workers`](workers) | For a problem whose worker promises something else, its own `main` and promise. `prove` lays them over `worker`. |
+| [`guard`](guard) | A problem that takes any back and [plays it against a made-up model](../../library/engine/guard_play), to show replies that stand still and prompts that are read again and again. `log` binds [`live_back`](../../library/engine/live_back/specs/Lib.antt), the back of `conversing-log` and `spreading-log`. `welcoming` binds the back of `welcoming-log`, and `flagged` holds two that have to be flagged. `try` proves and plays them all, `play LOG` plays the back of any log, `build_open` and `play_open` do it for a worker that takes its numbers at the start, and `beside LOG LOG` says at which call two of them part and what each sends there. |
+| [`profile`](profile) | Reading the facts of a model from `model.bin`: its tokenizer's sizes, its template, its name and its end tokens. [`profile.py`](../tools/profile.py) writes that file: lists of words of four bytes, each after its length. The last entry of the first one is the number of the form that `model.bin` and `tokens.bin` have, and a worker refuses any other than its own. Raise `FORM` in both [the reader](profile/src/lib.rt) and `profile.py` whenever a list is added or a value in either file gets another meaning. |
 
 ## What is proved
 
-At every system call, the worker's log is explained by a run of some component that keeps the promise of the problem it was built for (for `welcoming`, that it serves ordinary clients: [`Always_welcomes`](../../library/engine/welcome)) with the dialect it opened, the ground it describes and the book of the configuration, and that dialect states the facts of the profile and the bytes of the table. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
+At every system call, the worker's log is explained by a run of some component that keeps the promise of the problem it was built for (for `conversing`, that it serves chat: [`Always_converses`](../../library/engine/conversing)) with the dialect it opened, the ground it describes and the book of the configuration, and that dialect states the facts of the model, the limits and the table that the worker read. The log shows all three: an opening of `model.bin`, of `/proc/self/fd/5` for the limits and of `tokens.bin`, and the reads that brought exactly these bytes (`Read_in`). So one worker is proved for every model and every limit. [`serve`](../../serve) hands over the limits of the run configuration through a pipe, descriptor 5, six words of four bytes and one more for each [number handed over](#numbers-handed-over-at-the-start). So it writes nothing beside the worker: the directory may be read-only, and several servers can start from it with different limits. If the worker cannot use what it reads, it stops and has served nobody. [`Whole`](worker/specs/Lib.antt) says so without naming the component. EVOLVE writes a function that returns one, and Rattle proves it from the statements in the library.
 
 The promise rests on what the callables offer. A worker starts only if offers exist that satisfy those conditions, and `Whole` carries the proof for the offers that the worker reads off its own callables (`possible`). So the promise isn't empty for want of an offer.
 
@@ -32,19 +35,9 @@ The component may be a different one at each moment, as far as the claim says. F
 
 The four functions of the callable's host are axioms. They say only that the functions return.
 
-## Which problem to take
-
-| You have | Take | Clients get |
-| --- | --- | --- |
-| one card | [`answering`](answering) | the most: chat, with [five kinds of request](#an-engine-that-answers-five-more-kinds-of-request) that the others refuse |
-| several cards or copies of the model | [`spreading`](spreading) | what `conversing` gives |
-| one card, as before | [`welcoming`](welcoming), the default, or [`conversing`](conversing) | less than `answering` |
-
-`answering` is to take the place of `welcoming` and `conversing`, and `spreading` is to make the same promise. Until then each has its own.
-
 ## An engine for ordinary clients
 
-[`welcoming`](welcoming) asks for an engine that `welcome.Always_welcomes`, and [`welcoming-log`](welcoming-log) selects one. The host passes a `welcome::Book` beside the dialect and the ground: the model's name as a quoted JSON string, the most tokens a request may ask for, the largest request, and `greedy`.
+[`welcoming`](welcoming) asks for an engine that `welcome.Always_welcomes`, and [`welcoming-log`](welcoming-log) selects one. Build it with `PROBLEM=welcoming SELECTION=framework/first/welcoming-log`. The host passes a `welcome::Book` beside the dialect and the ground: the model's name as a quoted JSON string, the most tokens a request may ask for, the largest request, and `greedy`.
 
 A request may have any field. What happens depends on its value:
 
@@ -59,14 +52,66 @@ A prompt that is too long for the model still gets the bare error of today's fro
 
 ## An engine for chat behind veils
 
-[`conversing`](conversing) asks for [`Always_converses`](../../library/engine/conversing), the promise that is to take the place of the others. Build it with `PROBLEM=conversing SELECTION=framework/first/conversing-log`. It differs from `welcoming` in this:
+[`conversing`](conversing) asks for [`Always_converses`](../../library/engine/conversing), the promise that is to take the place of the others. It is what the worker is built for if you say nothing. It differs from `welcoming` in this:
 
 * **Any back will do**, also one that names answers still to come, such as [`overlapped`](selections/overlapped).
 * The error for a prompt that doesn't fit names the limit and both sizes.
 * Without `max_tokens`, a reply is only as long as fits into the context.
-* If a port has `later`, the promise holds for a model that answers within the vocabulary. The worker doesn't check that.
+* If a port has `later`, the promise holds for a model that answers within the vocabulary. The worker doesn't check that. [`process`](../../callables/process/README.md#failure) gives a callable up at its first answer outside.
 
-Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. So a `temperature` in the menu is always taken, and `always_greedy` changes nothing about it. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. In `bfloat16` even that doesn't always give the same reply, because another batch rounds differently. A value beyond what the callable can use, such as a temperature of 5, is moved to the nearest that it can, without an error. [vLLM's callable](../../callables/vllm/README.md#settings) does so. HTTP is the only veil. So the approved promise, [`Always_direct`](../../library/engine/conversing/specs/Direct.antt), [follows](../../library/engine/hosting/specs/Keeping.antt). It has served a real model through vLLM, with temperatures and seeds too.
+Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. So a `temperature` in the menu is always taken, and a worker with `always_greedy` does not start beside such a menu (exit 10). To have greedy replies always, give the callable `"menu": false`. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. In `bfloat16` even that doesn't always give the same reply, because another batch rounds differently. A value beyond what the callable can use, such as a temperature of 5, is moved to the nearest that it can, without an error. [vLLM's callable](../../callables/vllm/README.md#settings) does so. HTTP is the only veil. So the approved promise, [`Always_direct`](../../library/engine/conversing/specs/Direct.antt), [follows](../../library/engine/hosting/specs/Keeping.antt). It has served a real model through vLLM, with temperatures and seeds too.
+
+## Numbers handed over at the start
+
+The numbers of an engine are built in, so another value needs another build and another proof. A worker with **open** numbers is proved once for every value in range, and is told at each start which ones to use. It can be made from any log for `conversing` that binds one engine in a single step, and nobody writes a proof for it:
+
+```bash
+PROBLEM=opened SELECTION=framework/first/conversing-log framework/first/build
+```
+
+The run configuration gives every number by its full name:
+
+```json
+"numbers": {"ranking.budget": 4294967295, "ranking.share": 64, "fixed_chunk.tokens": 256, …}
+```
+
+`numbers.json` beside the worker has the names and what each may be, and `opened/today.json` a whole such block with the log's own numbers. There is no value to fall back on. A number that is missing, unknown, of a part that isn't in this engine, or no whole number is refused before the worker starts, and so are `numbers` for a worker that takes none. The worker refuses what is out of range.
+
+| Path | Holds |
+| --- | --- |
+| [`opened/watched`](opened/watched) | Logs whose workers `try` builds with open numbers, as it does for `conversing-log`, when something they rest on has changed. A log put there is all it takes. |
+| [`opened/asked`](opened/asked) | Logs that are built when somebody asks: push a branch called `build/asked/NAME` |
+| [`opened/admits`](opened/admits), [`opened/worker`](opened/worker) | What is written by hand, once for all of them: the promise, the check of the callables, the worker and its proofs |
+| [`opened/refusals`](opened/refusals) | Shows each refusal of a built worker |
+
+**What is promised:** `Always_converses`, word for word, and one more: the engine that explains the worker's log is the one of the selection, with the numbers that the worker read in the places of its own ([`Promised`](opened/admits/specs/Lib.antt)).
+
+**What is made from the selection,** by [`opened.py`](../varying/opened.py), lies in `opened` beside the worker, with a copy of the selection as `made_from`: the problem with the numbers as inputs, their ranges with the check and its words, and the reading of the start frame. Nothing is believed because it is made. The promise stands in the part written by hand. The ranges come from the library's statements, such as `any_gain`, and EVOLVE proves the engine for them, so one that is too wide fails. And a crate of its own, `same`, has to be proved before a worker is linked. It says that the opened engine with the selection's numbers is the selected engine, and that with 1, 2, 3 and so on it is the selected one with its numbers replaced by these one after the other. So no two numbers can change places, not even two with the same value.
+
+A number whose part names a condition without a range in the library is refused by name: one statement there mends it.
+
+**In range means proved, not useful.** The promise says that every reply is right and comes to its end, as long as the callable answers its calls and doesn't fail the same text for ever. It doesn't say when. **Don't serve with `shared_budget.tokens` at 0 or 1**: whoever is first in line takes it all, and a new prompt gets nothing until its turn comes. In the guard's play replies then stood still, and some weren't finished when it was over; played on, they all came to their end. With a budget of a few tokens nothing stood still, but the same requests took several times as many calls. With `self_suffix.min_order` above `max_order` the engine never guesses, so the replies are the same and take far more calls. `fixed_chunk.tokens` at 0 leaves long prompts uncut. So play a choice of numbers in [`guard`](guard) before you serve with it: it flags a budget of 0 or 1 and orders the wrong way round.
+
+When it serves, `serve` prints the numbers in use before the line `ready`, as `numbers {...}`.
+
+`numbers.json` has the names in the order of the start frame, and the worker's SHA-256. `serve` refuses one that was made for another worker, because there the order may be another. Keep the two files together, as `prepare` does.
+
+[`handed`](handed) is the first engine with open numbers, that of `conversing-log`, with everything written by hand. The one made from the log is proved to be as strong. The guard and `candidate` take workers of both kinds.
+
+## Requests that are refused for their form
+
+Some clients send these by themselves, whatever the program asked for. The error for status 400 speaks of `Content-Length` and JSON in each case.
+
+| In the request | Who sends it | Status |
+| --- | --- | --- |
+| `HTTP/1.0` | nginx before 1.29.7 as a proxy, unless told otherwise | 404 |
+| A `Host` with an underscore, or an IPv6 address | Any client, if the server is called so, as `my_llm` with Docker Compose | 400 |
+| `Upgrade: h2c` | Java's own `HttpClient` without TLS, unless set to HTTP/1.1 | 400 |
+| `Expect: 100-continue` | curl up to 7.68 for a body above 1 kB, later ones above 1 MB; .NET Framework | 400 |
+| `Transfer-Encoding: chunked` | Programs that don't say how long the body is, such as Node's `http.request` without a length | 400 |
+| A header name twice, or bytes beyond ASCII in a value | Few | 400 |
+
+curl of today, Python's `openai` and `requests` and Node's `fetch` send none of them. `GET` requests are only refused for `HTTP/1.0`. [nginx with the right lines](../../PROXY.md#nginx) takes care of the first five.
 
 ## An engine that answers five more kinds of request
 
@@ -78,25 +123,28 @@ Requests are otherwise read as above, except for the settings in [the callable's
 * `include_reasoning: true`. No reasoning is shown: the reply is the one without the field.
 * `chat_template_kwargs` with `{"enable_thinking": false}`, or an empty object with white space in it
 
-With several stop texts, the reply ends where the first of them begins, and that text isn't part of it. If two overlap in the reply, the one that begins first counts, even if the other is complete before it.
+With several stop texts, the reply ends at the one that is complete first, and of two that end together at the one listed first, as in vLLM. The stop text isn't part of the reply.
 
 If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Tools are not served, and thinking can't be switched on. Every other refusal is the same as in `conversing`.
 
 The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
+
+Its numbers can't be handed over at the start: `opened.py` writes the promise of `conversing` and no other.
 
 ## When the worker stops
 
 | Exit | Why |
 | --- | --- |
 | 0 | It was asked to |
-| 2, 3 | `tokens.bin` can't be read, or doesn't fit the profile it was built for |
+| 2 | The limits, `model.bin` or `tokens.bin` can't be read |
+| 3 | A limit or [a number handed over](#numbers-handed-over-at-the-start) can't be, or `model.bin` is from another version: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other |
 | 4 | `callable.conf` can't be read |
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
 | 7 | The first callable is untrusted or has fewer sequences than `capacity`, or `capacity` is above 65536 |
 | 8 | The first callable was lost while serving. Start the worker again. |
 | 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
-| 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state, or one has to keep texts apart and the engine doesn't promise that. The line above says which it was. |
+| 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state, or one has to keep texts apart and the engine doesn't promise that, or `always_greedy` stands beside a `temperature` that the engine would pass on. The line above says which it was. |
 | 11 | No callable could keep what the proof assumes of it, so the worker would promise nothing. `context` may be at most 1,048,566 tokens and the vocabulary 2,147,483,648. A callable may have at most 65,536 sequences, an untrusted one too, and has to offer a mode. The line above says which it was. |
 
 ## More than one callable
@@ -117,6 +165,29 @@ What happens to clients when a trusted callable fails, tried with two copies of 
 
 So watch the process of the worker, start it again on exit 8, and give clients a limit on waiting for the first token.
 
+### Search for another one
+
+Asked for a whole engine for several callables, `candidates` finds nothing: the search reaches its limit first. So write the engine out and leave one place open, or two. Here it's the rule that shares out the requests:
+
+```bash
+problem=$PWD/framework/first/spreading
+term=$(tr -s '\n ' ' ' < framework/first/spreading-log | sed -E 's/.*\(bind engine (.*)\)\) ?$/\1/')
+framework/first/build ask -p "$problem" candidates 3 "(engine ${term/(least_loaded.least_loaded 4)/router})"
+```
+
+It prints logs within seconds, 64 at most. `--budget 200` before `candidates` allows more. Most of them differ only in the numbers of one rule, so to see every rule once, ask [`instead`](INSTEAD.md) for `least_loaded`. **Stay at depth 3:** deeper, the search finds nothing and takes minutes.
+
+This works because [`spread_live`](../../library/engine/spread_live) says that `live_back` may run on each callable. For a back of your own the log has to say so, since the search doesn't prove it by itself. [`spread_ahead`](selections/spread_ahead/log) does that for another one: `name` gives the back a name, and the `state` steps show what each callable's back needs. Take all steps but the last as the log to start from:
+
+```bash
+log=framework/first/selections/spread_ahead/log
+term=$(tr -s '\n ' ' ' < "$log" | sed -E 's/.*\(bind engine (.*)\)\) ?$/\1/')
+tr -s '\n ' ' ' < "$log" | sed 's/ (bind engine .*/)/' > steps
+framework/first/build ask -p "$problem" -l steps candidates 3 "(engine ${term/(least_loaded.least_loaded 4)/router})"
+```
+
+If a log is refused as unproved, `lacking` with the fact from the refusal says what is missing.
+
 ## Build and run
 
 ```bash
@@ -135,19 +206,21 @@ framework/first/build admit NAME
 ## Choose an engine
 
 ```bash
-framework/first/build ask -p "$PWD/framework/first/welcoming" parts 4
+framework/tools/places conversing
 ```
 
-1. `parts` lists each open place of an engine once, with everything in the library that fits it. `values` are finished choices. A `fit` is a part with open settings, and `from` says at which place each of them is chosen. Pick one entry for each place and write them as one term.
+1. [`places`](../tools/places) keeps the front that the present selection has, leaves its back open, and lists each place in the back once, with everything in the library that fits it. Asked for a whole engine for `conversing` or `spreading`, EVOLVE reaches its limit before it gets there. For `welcoming` it does get there: `framework/first/build ask -p "$PWD/framework/first/welcoming" parts 4` also lists what fits in the front, such as a rule that refuses requests. `values` are finished choices. A `fit` is a part with open settings, and `from` says at which place each of them is chosen. Pick one entry for each place and write them as one term.
 2. Ask for the selection of that engine:
 
    ```bash
-   framework/first/build ask -p "$PWD/framework/first/welcoming" candidates 4 '(engine TERM)'
+   framework/first/build ask -p "$PWD/framework/first/conversing" candidates 5 '(engine TERM)'
    ```
 
 3. Put the `(log …)` it prints into a file. Build the worker with `SELECTION` set to that file, or let [GitHub](../../START.md) do it.
 
 Without a term, `candidates` lists whole engines. Every setting multiplies that list, and it has a limit and may be cut, so an engine that is missing from it may still exist.
+
+**The easier way is to start from an engine that works** and ask what else could stand in the place of one of its parts. [`framework/tools/instead`](INSTEAD.md) does that, for one card and for several.
 
 To use a part that is proved equal to another one, choose the engine with the other one first and exchange it afterwards. `remembering`, for example, is equal to `front`. The refusal gate is proved around `front`, so an engine that names `remembering` inside the gate from the start is refused. With `front` in the log, one more line exchanges it:
 

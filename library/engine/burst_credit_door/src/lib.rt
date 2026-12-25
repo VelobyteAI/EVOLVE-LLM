@@ -1,0 +1,205 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use refusing::{Door, Seen};
+
+#[total]
+fn cap_u(n: usize) -> u64
+    ensures { result ≡ specs.cap_u n }
+    ensures bound { result ≤ 65535 }
+{
+    if n <= 65535 { n as u64 } else { 65535 }
+}
+
+#[total]
+fn cap_64(n: u64) -> u64
+    ensures { result ≡ specs.cap_u n }
+    ensures bound { result ≤ 65535 }
+{
+    if n <= 65535 { n } else { 65535 }
+}
+
+#[total]
+fn cap_q(n: usize) -> u64
+    ensures { result ≡ specs.cap_q n }
+    ensures bound { result ≤ 4194304 }
+{
+    if n <= 4194304 { n as u64 } else { 4194304 }
+}
+
+#[total]
+fn cap_q64(n: u64) -> u64
+    ensures { result ≡ specs.cap_q n }
+    ensures bound { result ≤ 4194304 }
+{
+    if n <= 4194304 { n } else { 4194304 }
+}
+
+#[total]
+fn quad_work(qd: u64, ow: u64, p: u64, a: u64) -> u64
+    requires { (64 ≤ qd) × (qd ≤ 4096) × (1 ≤ ow) × (ow ≤ 16) × (p ≤ 65535) × (a ≤ 65535) }
+    ensures { result ≡ specs.quad_work qd ow p a }
+    ensures bound { result ≤ 100000000 }
+{
+    p + (p * p) / qd + a * ow
+}
+
+#[total]
+fn blend_ewma(prev: u64, cur: u64, alpha: u64) -> u64
+    requires { (prev ≤ 4194304) × (cur ≤ 4194304) × (1 ≤ alpha) × (alpha ≤ 100) }
+    ensures { result ≡ specs.blend_ewma prev cur alpha }
+    ensures bound { result ≤ 4194304 }
+{
+    let raw = (prev * (100 - alpha) + cur * alpha) / 100;
+    cap_q64(raw)
+}
+
+#[total]
+fn eff_rate(seats: u64, tps: u64) -> u64
+    requires { (seats ≤ 65535) × (16 ≤ tps) × (tps ≤ 16384) }
+    ensures { result ≡ specs.eff_rate seats tps }
+    ensures pos { 1 ≤ result }
+{
+    let c = if seats == 0 { 1 } else { seats };
+    c * tps
+}
+
+#[total]
+fn next_overload(overloaded: bool, streak: u64, trip_streak: u64, trip: bool, clear: bool) -> (bool, u64)
+    requires { (streak ≤ 16) × (1 ≤ trip_streak) × (trip_streak ≤ 16) }
+    ensures { result ≡ specs.next_overload overloaded streak trip_streak trip clear }
+    ensures bound { result.1 ≤ 16 }
+{
+    if overloaded {
+        if clear { (false, 0) } else { (true, 0) }
+    } else if trip {
+        let ns = if streak < 16 { streak + 1 } else { 16 };
+        if trip_streak <= ns { (true, 0) } else { (false, ns) }
+    } else {
+        (false, 0)
+    }
+}
+
+#[total]
+fn next_credits(credits: u64, burst_cap: u64, under: bool, spend: bool) -> u64
+    requires { (credits ≤ 64) × (burst_cap ≤ 64) }
+    ensures { result ≡ specs.next_credits credits burst_cap under spend }
+    ensures bound { result ≤ 64 }
+{
+    if spend {
+        if 0 < credits { credits - 1 } else { 0 }
+    } else if under {
+        if credits < burst_cap { credits + 1 } else { credits }
+    } else {
+        credits
+    }
+}
+
+#[derive(Drop)]
+struct BurstCreditDoor {
+    quad_div: u64,
+    out_weight: u64,
+    tok_per_seat: u64,
+    alpha_pct: u64,
+    trip_eta: u64,
+    clear_eta: u64,
+    trip_streak: u64,
+    fast_work: u64,
+    fast_mul: u64,
+    reserve_slots: u64,
+    burst_cap: u64,
+    high_mul: u64,
+    low_mul: u64,
+    ewma_q: u64,
+    overloaded: bool,
+    streak: u64,
+    credits: u64,
+    ghost small: {
+        (ewma_q ≤ 4194304)
+            × (streak ≤ 16)
+            × (credits ≤ 64)
+            × specs.QuadDiv quad_div
+            × specs.OutWeight out_weight
+            × specs.TokPerSeat tok_per_seat
+            × specs.AlphaPct alpha_pct
+            × specs.TripEta trip_eta
+            × specs.ClearEta clear_eta
+            × specs.TripStreak trip_streak
+            × specs.FastWork fast_work
+            × specs.FastMul fast_mul
+            × specs.ReserveSlots reserve_slots
+            × specs.BurstCap burst_cap
+            × specs.HighMul high_mul
+            × specs.LowMul low_mul
+    },
+}
+
+impl<level l> Door<l> for BurstCreditDoor
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.at (specs.burst_credit_door it.quad_div it.out_weight it.tok_per_seat it.alpha_pct it.trip_eta it.clear_eta it.trip_streak it.fast_work it.fast_mul it.reserve_slots it.burst_cap it.high_mul it.low_mul) (it.ewma_q, (it.overloaded, (it.streak, it.credits))) };
+
+    #[total]
+    fn refuses(&mut self, seen: &Seen) -> bool {
+        let sv = cap_u(seen.serving);
+        let c = cap_u(seen.seats);
+        let p = cap_u(seen.prompt);
+        let a = cap_64(seen.allowance);
+        let q = cap_q(seen.queued);
+        let next_ewma = blend_ewma(self.ewma_q, q, self.alpha_pct);
+        let work = quad_work(self.quad_div, self.out_weight, p, a);
+        let rate = eff_rate(c, self.tok_per_seat);
+        let eta = (next_ewma + work) / rate;
+        let trip = c * self.high_mul <= sv || self.trip_eta <= eta;
+        let clear = sv <= c * self.low_mul && eta <= self.clear_eta;
+        let (now_over, next_st) = next_overload(self.overloaded, self.streak, self.trip_streak, trip, clear);
+        let is_fast = work <= self.fast_work;
+        let fast_room = sv < c * self.fast_mul + self.reserve_slots;
+        let hard_eta = self.trip_eta * 2;
+        let base_refuse = if sv < c {
+            false
+        } else if now_over {
+            !(is_fast && fast_room && eta <= hard_eta)
+        } else {
+            hard_eta < eta
+        };
+        let use_credit = base_refuse && is_fast && 0 < self.credits && eta <= hard_eta + self.trip_eta;
+        let refuse = if use_credit { false } else { base_refuse };
+        let nc = next_credits(self.credits, self.burst_cap, clear, use_credit);
+        self.ewma_q = next_ewma;
+        self.overloaded = now_over;
+        self.streak = next_st;
+        self.credits = nc;
+        refuse
+    }
+}
+
+#[total]
+pub fn burst_credit_door_open<level l>(qd: u64, ow: u64, ts: u64, al: u64, te: u64, ce: u64, tk: u64, fw: u64, fm: u64, rs: u64, bc: u64, hm: u64, lm: u64) -> impl Door<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.QuadDiv qd × specs.OutWeight ow × specs.TokPerSeat ts × specs.AlphaPct al × specs.TripEta te × specs.ClearEta ce × specs.TripStreak tk × specs.FastWork fw × specs.FastMul fm × specs.ReserveSlots rs × specs.BurstCap bc × specs.HighMul hm × specs.LowMul lm }
+    ensures { result-Door.meaning result ≡ specs.burst_credit_door qd ow ts al te ce tk fw fm rs bc hm lm }
+{
+    BurstCreditDoor {
+        quad_div: qd,
+        out_weight: ow,
+        tok_per_seat: ts,
+        alpha_pct: al,
+        trip_eta: te,
+        clear_eta: ce,
+        trip_streak: tk,
+        fast_work: fw,
+        fast_mul: fm,
+        reserve_slots: rs,
+        burst_cap: bc,
+        high_mul: hm,
+        low_mul: lm,
+        ewma_q: 0,
+        overloaded: false,
+        streak: 0,
+        credits: bc,
+    }
+}

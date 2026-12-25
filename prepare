@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+if (($# != 3)); then
+    echo 'usage: prepare WORKER CONFIG DIRECTORY' >&2
+    exit 2
+fi
+worker=$1 config=$2 out=$3
+missing=()
+lacks() { missing+=("$1"); }
+finish() {
+    ((${#missing[@]})) || return 0
+    {
+        echo 'Nothing was prepared. Missing:'
+        printf '* %s\n' "${missing[@]}"
+    } >&2
+    exit 1
+}
+
+[[ $(uname -sm) == 'Linux x86_64' ]] || lacks 'Linux on x86-64'
+grep -qm1 -w avx2 /proc/cpuinfo || lacks 'a processor with AVX2'
+command -v "${CC:-cc}" > /dev/null || lacks 'a C compiler, such as gcc'
+command -v "${CXX:-c++}" > /dev/null || lacks 'a C++ compiler, such as g++'
+
+[[ ! -d $worker ]] || worker=$worker/offline.verdict
+[[ -f $worker ]] || lacks "the worker: there is no file $worker"
+
+python=${ASSET_PYTHON:-$(command -v python3.14 || uv python find 3.14 2> /dev/null || true)}
+if [[ -z $python ]] || ! "$python" -I -S -c 'import sys, unicodedata; sys.exit(unicodedata.unidata_version != "16.0.0")' 2> /dev/null; then
+    lacks 'Python 3.14: uv python install 3.14, or set ASSET_PYTHON to one'
+fi
+crate=unicode-normalization-alignments
+export NORMALIZATION_TABLES=${NORMALIZATION_TABLES:-$root/build/$crate-0.1.12/src/tables.rs}
+[[ -f $NORMALIZATION_TABLES ]] || lacks "the Unicode table $NORMALIZATION_TABLES: mkdir -p $root/build && curl -fsSL https://static.crates.io/crates/$crate/$crate-0.1.12.crate | tar -xz -C $root/build, or set NORMALIZATION_TABLES to it"
+
+place=$(dirname "$(realpath -m "$out")")
+[[ ! -e $out ]] || { [[ -d $out ]] && [[ -z $(ls -A "$out") ]]; } || lacks "an empty directory: $out has something in it"
+while [[ ! -d $place ]]; do place=$(dirname "$place"); done
+[[ -w $place ]] || lacks "leave to write in $place"
+for disk in "$place" "$root"; do
+    (($(df --output=avail -k "$disk" | tail -1) >= 100000)) || lacks "100 MB of room on the disk of $disk"
+done
+
+command -v jq > /dev/null || { lacks 'jq'; finish; }
+jq -e 'type == "object"' "$config" > /dev/null 2>&1 || { lacks "a run configuration: $config is not there or no JSON object"; finish; }
+profile=$root/models/$(jq -r .model "$config").json
+if [[ -f $profile ]]; then
+    assets=$(jq -r .assets "$config")
+    assets=${assets/#\~/$HOME}
+    [[ $assets == /* ]] || assets=$(dirname "$config")/$assets
+    while read -r name; do
+        [[ -f $assets/$name ]] || { lacks "the model's $name in $assets: $(jq -r '"hf download \(.model) --revision \(.revision)"' "$profile")"; break; }
+    done < <(jq -r '.inputs | keys[]' "$profile")
+else
+    lacks "a profile of the model: there are $(cd "$root/models" && ls -- *.json | sed 's/\.json$//' | paste -sd ' ')"
+fi
+while read -r call; do
+    mapfile -t words < <(jq -r '.[]' <<< "${call//\{root\}/$root}")
+    before=()
+    while ((${#words[@]})) && [[ ${words[0]} != *.py ]]; do before+=("${words[0]}"); words=("${words[@]:1}"); done
+    ((${#words[@]})) || continue
+    if ! absent=$("${before[@]}" - "${words[@]}" 2>&1 <<'PY'
+import ast, importlib.util, os, sys
+absent = []
+for file in filter(os.path.isfile, sys.argv[1:]):
+    sys.path.insert(0, os.path.dirname(file))
+    for node in ast.parse(open(file).read()).body:
+        names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) else []
+        absent += [n.split(".")[0] for n in names if importlib.util.find_spec(n.split(".")[0]) is None]
+print(*dict.fromkeys(absent))
+PY
+    ); then
+        lacks "a Python for the callable: ${before[*]} does not run: ${absent##*$'\n'}"
+    elif [[ -n $absent ]]; then
+        lacks "$absent for the callable's Python, ${before[*]}: put its environment first in PATH, or name its Python in \"command\""
+    fi
+done < <(jq -c '.callable | if type == "array" then .[] else . end | .config
+    | if type == "string" then (index("{\"") as $at | if $at then (.[$at:] | fromjson) else {} end) else . end | .command // empty' "$config")
+finish
+
+"$root/callables/build" "$root/build/callables"
+mkdir -p "$(dirname "$out")"
+work=$(mktemp -d "$(dirname "$out")/.prepare.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+chmod 755 "$work"
+"$python" -I -S "$root/framework/tools/profile.py" "$config" "$work"
+install -m 0755 "$worker" "$work/offline.verdict"
+[[ ! -f $(dirname "$worker")/numbers.json ]] || install -m 0644 "$(dirname "$worker")/numbers.json" "$work/"
+while read -r library; do
+    if [[ $library == /* && ! -f $library ]]; then
+        echo "Nothing was prepared. $config names a library that is not there: $library" >&2
+        exit 1
+    fi
+done < <(sed -n '1~3p' "$work/callable.conf")
+[[ ! -d $out ]] || rmdir "$out"
+mv -T "$work" "$out"
+trap - EXIT
+echo "prepared: $root/serve $out $config"

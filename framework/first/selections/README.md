@@ -2,6 +2,8 @@
 
 Each folder here is a whole engine for one kind of load, and the folder's name is the engine's name. `ls framework/first/selections` shows them. Their pages say what each is for.
 
+`fair` was here for a few long documents among many short questions. It could leave replies standing still and read documents again and again, so take [`smooth`](smooth) instead: it lets questions in by order of arrival.
+
 ## Compare one with the default
 
 Do steps 1 and 2 of [START.md](../../../START.md) first. They build the default engine into `$WORK/image`. Then, in the same shell:
@@ -25,6 +27,25 @@ To serve the engine, pass its folder to `serve`:
 ```bash
 ./serve "$WORK/$NAME" "$SERVE_CONFIG"
 ```
+
+## Vary the default
+
+The default's log names its back by one word, `live_back`. A search finds nothing to vary in a name, so open it first. One more line in the log does that, and `state` prints the engine written out:
+
+```bash
+sed '$ s/)$/ (rewrite (yield 1) live_back.live_back_is 0 forth))/' framework/first/conversing-log > "$WORK/opened"
+framework/first/build ask -p "$PWD/framework/first/conversing" -l "$WORK/opened" state
+```
+
+Then take the term that stands after `yield`, put a new name where something shall vary, such as `size` in `(fixed_chunk.fixed_chunk size)`, and ask what fits there:
+
+```bash
+framework/first/build ask -p "$PWD/framework/first/conversing" parts 5 '(engine TERM)'
+```
+
+`values` are the numbers that a search tries. `candidates` in place of `parts` prints a log for each of them. You can also write any other number that meets the part's condition. With every place filled, `candidates` prints the log for that one engine, or none if a number isn't allowed.
+
+To exchange a whole part, [`instead`](../INSTEAD.md) is easier. It opens the name by itself.
 
 ## Add one
 

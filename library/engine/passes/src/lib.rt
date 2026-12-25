@@ -1,0 +1,391 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Seen;
+use guessed::Question;
+use scoring::{Asked, Stored};
+
+#[derive(Drop)]
+pub struct Mark {
+    pub free: bool,
+    pub owner: Option<u64>,
+}
+
+#[derive(Drop)]
+pub struct Ask {
+    pub owner: u64,
+    pub unread: usize,
+    pub shared: Vec<usize>,
+    pub rides: bool,
+}
+
+#[derive(Drop)]
+pub struct View {
+    pub texts: Vec<Vec<u32>>,
+    pub marks: Vec<Mark>,
+    pub asks: Vec<Ask>,
+    pub questions: Vec<Question>,
+    pub asked: Vec<Asked>,
+    pub stored: Vec<Stored>,
+    pub seen: Vec<Seen>,
+}
+
+#[derive(Drop)]
+pub struct Line {
+    pub ask: u64,
+    pub goes: bool,
+    pub seat: usize,
+    pub read: usize,
+    pub guess: Vec<u32>,
+    pub draw: usize,
+    pub at: usize,
+}
+
+#[derive(Drop)]
+pub struct Keep {
+    pub ask: u64,
+    pub least: usize,
+}
+
+#[derive(Drop)]
+pub struct Draft {
+    pub lines: Vec<Line>,
+    pub kept: Vec<Option<Keep>>,
+}
+
+pub trait Pass<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Pass };
+
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft
+        ensures state { meaning self.new ≡ specs.pass_after (meaning self.old) view.now draft }
+        ensures answer { result ≡ specs.pass_says (meaning self.old) view.now draft };
+}
+
+pub trait Floor<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Floor };
+
+    fn claims(&self, view: &View, table: &[Option<Keep>]) -> Vec<Option<Keep>>
+        ensures { result ≡ (meaning self.now).claims view.now table.now };
+}
+
+#[total]
+fn find_place(owner: u64, asks: &[Ask]) -> usize
+    ensures { result ≡ specs.find_place 0 owner asks.now }
+{
+    let mut at = 0;
+    let mut rest = asks;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return at; }
+        at += 1;
+        rest = &rest[1..];
+    }
+    at
+}
+
+#[total]
+fn is_at(owner: u64, at: usize, asks: &[Ask]) -> bool
+    ensures { result ≡ specs.is_at owner at asks.now }
+{
+    at < asks.len() && asks[at].owner == owner
+}
+
+#[total]
+pub fn place_in(asks: &[Ask], line: &Line) -> usize
+    ensures { result ≡ specs.place_in asks.now line.now }
+{
+    if is_at(line.ask, line.at, asks) { line.at } else { find_place(line.ask, asks) }
+}
+
+#[total]
+pub fn copied_keep(keep: &Option<Keep>) -> Option<Keep>
+    ensures { result ≡ keep.now }
+{
+    match keep {
+        None => None,
+        Some(k) => Some(Keep { ask: k.ask, least: k.least }),
+    }
+}
+
+#[total]
+pub fn merged(keep: &Option<Keep>, ask: u64, least: usize) -> Keep
+    ensures { result ≡ specs.merged keep.now ask least }
+{
+    match keep {
+        None => Keep { ask, least },
+        Some(k) => Keep { ask: k.ask, least: if k.least <= least { least } else { k.least } },
+    }
+}
+
+#[total]
+fn copied_words(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn copied_line(line: &Line) -> Line
+    ensures { result ≡ line.now }
+{
+    Line { ask: line.ask, goes: line.goes, seat: line.seat, read: line.read, guess: copied_words(&line.guess), draw: line.draw, at: line.at }
+}
+
+#[total]
+fn copied_table(table: &[Option<Keep>]) -> Vec<Option<Keep>>
+    ensures { result ≡ table.now }
+{
+    let mut out = Vec::new();
+    let mut rest = table;
+    while !rest.is_empty() {
+        out.push(copied_keep(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn blank(marks: &[Mark]) -> Vec<Option<Keep>>
+    ensures { result ≡ specs.blank marks.now }
+{
+    let mut out = Vec::new();
+    let mut rest = marks;
+    while !rest.is_empty() {
+        out.push(None);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn meets(seat: usize, keep: &Keep, line: &Line) -> bool
+    ensures { result ≡ specs.meets seat keep.now line.now }
+{
+    line.goes && line.seat == seat && line.ask == keep.ask && keep.least <= line.read
+}
+
+#[total]
+fn found(seat: usize, keep: &Keep, lines: &[Line]) -> Option<Line>
+    ensures { result ≡ specs.found seat keep.now lines.now }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if meets(seat, keep, &rest[0]) { return Some(copied_line(&rest[0])); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn front_one(lines: &[Line], seat: usize, keep: &Option<Keep>) -> Vec<Line>
+    ensures { result ≡ specs.front_one lines.now seat keep.now }
+{
+    let mut out = Vec::new();
+    let Some(k) = keep else { return out; };
+    match found(seat, k, lines) {
+        Some(line) => out.push(line),
+        None => if k.least != 0 {
+            out.push(Line { ask: k.ask, goes: true, seat, read: k.least, guess: Vec::new(), draw: 0, at: 0 });
+        },
+    }
+    out
+}
+
+#[total]
+fn fronts(lines: &[Line], table: &[Option<Keep>]) -> Vec<Line>
+    ensures { result ≡ specs.fronts lines.now 0 table.now }
+{
+    let mut out = Vec::new();
+    let mut seat = 0;
+    let mut rest = table;
+    while !rest.is_empty() {
+        let mut one = front_one(lines, seat, &rest[0]);
+        out.append(&mut one);
+        seat += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn is_kept(table: &[Option<Keep>], seat: usize) -> bool
+    ensures { result ≡ specs.is_some (specs.at table.now seat) }
+{
+    let mut rest = table;
+    let mut left = seat;
+    while !rest.is_empty() {
+        if left == 0 { return rest[0].is_some(); }
+        left -= 1;
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn others(table: &[Option<Keep>], lines: &[Line]) -> Vec<Line>
+    ensures { result ≡ specs.others table.now lines.now }
+{
+    let mut out = Vec::new();
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if !(rest[0].goes && is_kept(table, rest[0].seat)) { out.push(copied_line(&rest[0])); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn settled(table: &[Option<Keep>], lines: &[Line]) -> Vec<Line>
+    ensures { result ≡ specs.settled table.now lines.now }
+{
+    let mut out = fronts(lines, table);
+    let mut more = others(table, lines);
+    out.append(&mut more);
+    out
+}
+
+#[total]
+fn all_right(seat: usize, keep: &Keep, lines: &[Line]) -> bool
+    ensures { result ≡ specs.all_right seat keep.now lines.now }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if rest[0].goes && rest[0].seat == seat && rest[0].ask != keep.ask { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn is_met(seat: usize, keep: &Keep, lines: &[Line]) -> bool
+    ensures { result ≡ specs.has_line (specs.found seat keep.now lines.now) }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if meets(seat, keep, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn one_obeyed(lines: &[Line], seat: usize, keep: &Option<Keep>) -> bool
+    ensures { result ≡ specs.one_obeyed lines.now seat keep.now }
+{
+    match keep {
+        None => true,
+        Some(k) => all_right(seat, k, lines) && (k.least == 0 || is_met(seat, k, lines)),
+    }
+}
+
+#[total]
+fn obeyed(lines: &[Line], table: &[Option<Keep>]) -> bool
+    ensures { result ≡ specs.obeyed lines.now 0 table.now }
+{
+    let mut seat = 0;
+    let mut rest = table;
+    while !rest.is_empty() {
+        if !one_obeyed(lines, seat, &rest[0]) { return false; }
+        seat += 1;
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn mended(table: &[Option<Keep>], lines: Vec<Line>) -> Vec<Line>
+    ensures { result ≡ specs.mended table.now lines }
+{
+    if obeyed(&lines, table) { lines } else { settled(table, &lines) }
+}
+
+#[derive(Drop)]
+struct Both<F, G> {
+    first: F,
+    second: G,
+}
+
+impl<level l, F: Floor<l>, G: Floor<l>> Floor<l> for Both<F, G>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.both (F-Floor.meaning it.first) (G-Floor.meaning it.second) };
+
+    #[total]
+    fn claims(&self, view: &View, table: &[Option<Keep>]) -> Vec<Option<Keep>> {
+        let mine = self.first.claims(view, table);
+        self.second.claims(view, &mine)
+    }
+}
+
+#[derive(Drop)]
+struct Under<F, P> {
+    floor: F,
+    rest: P,
+}
+
+impl<level l, F: Floor<l>, P: Pass<l>> Pass<l> for Under<F, P>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.under (F-Floor.meaning it.floor) (P-Pass.meaning it.rest) };
+
+    #[total]
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft {
+        let nothing = blank(&view.marks);
+        let table = self.floor.claims(view, &nothing);
+        let made = self.rest.pass(view, Draft { lines: draft.lines, kept: copied_table(&table) });
+        Draft { lines: mended(&table, made.lines), kept: table }
+    }
+}
+
+#[derive(Drop)]
+struct AndThen<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<level l, A: Pass<l>, B: Pass<l>> Pass<l> for AndThen<A, B>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.and_then (A-Pass.meaning it.first) (B-Pass.meaning it.second) };
+
+    #[total]
+    fn pass(&mut self, view: &View, draft: Draft) -> Draft {
+        let kept = copied_table(&draft.kept);
+        let made = self.first.pass(view, draft);
+        self.second.pass(view, Draft { lines: made.lines, kept })
+    }
+}
+
+#[total]
+pub fn and_then_open<level l, A: Pass<l> + Drop<l>, B: Pass<l> + Drop<l>>(first: A, second: B) -> impl Pass<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Pass.meaning result ≡ specs.and_then (A-Pass.meaning first) (B-Pass.meaning second) }
+{
+    AndThen { first, second }
+}
+
+#[total]
+pub fn both_open<level l, F: Floor<l> + Drop<l>, G: Floor<l> + Drop<l>>(first: F, second: G) -> impl Floor<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Floor.meaning result ≡ specs.both (F-Floor.meaning first) (G-Floor.meaning second) }
+{
+    Both { first, second }
+}
+
+#[total]
+pub fn under_open<level l, F: Floor<l> + Drop<l>, P: Pass<l> + Drop<l>>(floor: F, rest: P) -> impl Pass<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Pass.meaning result ≡ specs.under (F-Floor.meaning floor) (P-Pass.meaning rest) }
+{
+    Under { floor, rest }
+}

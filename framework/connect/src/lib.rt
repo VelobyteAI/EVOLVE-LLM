@@ -147,6 +147,17 @@ fn send(line: &mut Line) -> bool
     true
 }
 
+#[total]
+fn shorten(line: &mut Line)
+    ensures { specs.Shortened line.old line.new }
+{
+    if line.sent > 0 && line.out.len() - line.sent <= line.sent {
+        let rest = line.out.split_off(line.sent);
+        line.sent = 0;
+        line.out = rest;
+    }
+}
+
 fn enter(door: u32) -> Option<u32>
     always io { specs.Own (specs.Entering door io.old) io.log }
     ensures io { (x : specs.Entering door io.old io.new) × elim result [ Some fd ↦ x.call.result ≡ pos fd | None ↦ specs.Refused x.call.result ] }
@@ -187,6 +198,15 @@ fn entry(entries: &mut Vec<u8>, fd: u32, low: u8, high: u8)
     entries.extend_from_bytes(&[a, b, c, d, low, high, 0, 0]);
 }
 
+#[total]
+fn yields(lines: &Vec<Line>) -> bool {
+    if lines.len() < MOST { return true; }
+    for line in lines {
+        if let Stage::Quiet = line.stage { return true; }
+    }
+    false
+}
+
 fn watch(lines: &Vec<Line>, door: u32, control: u32, wake: u32, draining: bool, rest: u32) -> (bool, Vec<u8>)
     requires { length lines.now ≤ 512 }
     always io { specs.Own (specs.Looking io.old) io.log }
@@ -194,7 +214,7 @@ fn watch(lines: &Vec<Line>, door: u32, control: u32, wake: u32, draining: bool, 
 {
     let mut entries = Vec::new();
     entry(&mut entries, if draining { u32::MAX } else { control }, 0, 32);
-    entry(&mut entries, if draining || lines.len() >= MOST { u32::MAX } else { door }, 1, 0);
+    entry(&mut entries, if draining || !yields(lines) { u32::MAX } else { door }, 1, 0);
     entry(&mut entries, wake, 1, 0);
     for i in 0..lines.len() {
         let line = &lines[i];
@@ -215,19 +235,55 @@ fn named(entries: &Vec<u8>, at: usize) -> bool
 }
 
 #[total]
+fn knocks(entries: &Vec<u8>) -> bool {
+    entries.len() > 15 && (entries[14] != 0 || entries[15] != 0)
+}
+
+#[total]
+fn silent(lines: &Vec<Line>, entries: &Vec<u8>) -> u64
+    requires { length lines.now ≤ 512 }
+{
+    let mut oldest = 0;
+    for i in 0..lines.len() {
+        if let Stage::Quiet = lines[i].stage {
+            if !named(entries, i) && (oldest == 0 || lines[i].id < oldest) { oldest = lines[i].id; }
+        }
+    }
+    oldest
+}
+
+#[total]
+fn first(lines: &Vec<Line>, id: u64) -> bool {
+    !lines.is_empty() && lines[0].id == id
+}
+
+#[total]
 fn due(line: &Line, draining: bool) -> bool {
     line.sent < line.out.len() || match line.stage { Stage::Quiet => draining, Stage::Open => false, Stage::Ending | Stage::Lost => true }
 }
 
 #[total]
-fn resting(lines: &Vec<Line>, entries: &Vec<u8>, from: usize, most: usize, draining: bool) -> usize
+fn resting(lines: &Vec<Line>, entries: &Vec<u8>, from: usize, most: usize, draining: bool, leaving: u64) -> usize
     requires { from + most ≤ 512 }
     ensures { result ≤ most }
     ensures size { result ≤ length lines.now }
 {
     let mut count = 0;
     while count < most {
-        if count >= lines.len() || due(&lines[count], draining) || named(entries, from + count) { return count; }
+        if count >= lines.len() || due(&lines[count], draining) || lines[count].id == leaving || named(entries, from + count) { return count; }
+        count += 1;
+    }
+    count
+}
+
+#[total]
+fn mute(lines: &Vec<Line>, most: usize) -> usize
+    ensures { result ≤ most }
+    ensures size { result ≤ length lines.now }
+{
+    let mut count = 0;
+    while count < most {
+        if count >= lines.len() || lines[count].sent < lines[count].out.len() { return count; }
         count += 1;
     }
     count
@@ -255,7 +311,7 @@ fn turn<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, event:
 where
     l >= 2,
     logic l
-    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
+    ghost good: { specs.Oath }
     ghost door: { ℕ }
     requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) (Some event) io.old }
     always io { specs.Own (λ _. ⊥) io.log }
@@ -286,7 +342,7 @@ fn settle<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>) -> b
 where
     l >= 2,
     logic l
-    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
+    ghost good: { specs.Oath }
     ghost door: { ℕ }
     requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old }
     always io { specs.Own (specs.Claim good door) io.log }
@@ -312,7 +368,7 @@ fn release<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, lin
 where
     l >= 2,
     logic l
-    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
+    ghost good: { specs.Oath }
     ghost door: { ℕ }
     requires io { specs.Running good door (C-Component.meaning room.old.component) (line ∷ room.old.lines) room.old.count (M-Models.desk room.old.models) None io.old × specs.Done line io.old × specs.since io.old < specs.longest }
     always io { specs.Own (specs.Claim good door) io.log }
@@ -326,7 +382,7 @@ fn lose<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, line: 
 where
     l >= 2,
     logic l
-    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
+    ghost good: { specs.Oath }
     ghost door: { ℕ }
     requires { line.stage ≢ types.Stage.Lost }
     requires io { specs.Running good door (C-Component.meaning room.old.component) (line ∷ room.old.lines) room.old.count (M-Models.desk room.old.models) None io.old × specs.Cut line.fd io.old × specs.since io.old < specs.longest }
@@ -348,7 +404,7 @@ fn visit<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, drain
 where
     l >= 2,
     logic l
-    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
+    ghost good: { specs.Oath }
     ghost door: { ℕ }
     requires { 0 < length room.old.lines }
     requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old × specs.since io.old + 3 ≤ specs.longest }
@@ -399,7 +455,7 @@ fn expel<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, door:
 where
     l >= 2,
     logic l
-    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
+    ghost good: { specs.Oath }
     requires { 0 < length room.old.lines }
     requires desk { (M-Models.desk room.old.models).waiting ≡ [] }
     requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old × specs.since io.old + 3 ≤ specs.longest }
@@ -422,7 +478,7 @@ fn pass<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, count:
 where
     l >= 2,
     logic l
-    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
+    ghost good: { specs.Oath }
     ghost door: { ℕ }
     requires { count ≤ length room.old.lines }
     requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old }
@@ -436,11 +492,59 @@ where
     room.lines = lines;
 }
 
+fn offer<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>)
+where
+    l >= 2,
+    logic l
+    ghost good: { specs.Oath }
+    ghost door: { ℕ }
+    requires { 0 < length room.old.lines }
+    requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old × specs.since io.old < specs.longest }
+    always io { specs.Own (specs.Claim good door) io.log }
+    ensures io { specs.Running good door (C-Component.meaning room.new.component) room.new.lines room.new.count (M-Models.desk room.new.models) None io.new × specs.since io.new ≤ specs.since io.old + 1 }
+    ensures { length room.new.lines ≡ length room.old.lines }
+    ensures count { room.new.count ≡ room.old.count }
+{
+    let mut line = room.lines.remove(0);
+    send(&mut line);
+    shorten(&mut line);
+    room.lines.push(line);
+}
+
+fn flush<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>)
+where
+    l >= 2,
+    logic l
+    ghost good: { specs.Oath }
+    ghost door: { ℕ }
+    requires { length room.old.lines ≤ 512 }
+    requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old × (specs.since io.old ≡ 0) }
+    always io { specs.Own (specs.Claim good door) io.log }
+    ensures io { specs.Running good door (C-Component.meaning room.new.component) room.new.lines room.new.count (M-Models.desk room.new.models) None io.new × (specs.since io.new ≡ 0) }
+    ensures { length room.new.lines ≡ length room.old.lines }
+{
+    let all = room.lines.len();
+    let mut done = 0;
+    let mut wrote = false;
+    while done < all {
+        let count = mute(&room.lines, all - done);
+        if count > 0 {
+            pass(room, count);
+            done += count;
+        } else {
+            offer(room);
+            wrote = true;
+            done += 1;
+        }
+    }
+    if wrote { turn(room, Event::Idle(now())); }
+}
+
 fn admit<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>, door: u32, draining: bool, barred: bool) -> bool
 where
     l >= 2,
     logic l
-    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
+    ghost good: { specs.Oath }
     requires { length room.old.lines ≤ 512 }
     requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old × specs.since io.old < specs.longest }
     always io { specs.Own (specs.Claim good door) io.log }
@@ -465,7 +569,7 @@ fn answer<level l, C: Component<l, Port>, M: Models>(room: &mut Room<C, M>) -> b
 where
     l >= 2,
     logic l
-    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
+    ghost good: { specs.Oath }
     ghost door: { ℕ }
     requires io { specs.Running good door (C-Component.meaning room.old.component) room.old.lines room.old.count (M-Models.desk room.old.models) None io.old }
     always io { specs.Own (λ _. ⊥) io.log }
@@ -489,12 +593,12 @@ pub fn serve<level l, C: Component<l, Port> + Drop<l>, M: Models + Drop>(compone
 where
     l >= 2,
     logic l
-    ghost good: { specs.Component (ℕ ⊎ ℕ) → Type 1 }
-    requires { good (C-Component.meaning component) }
+    ghost good: { specs.Oath }
+    requires { good.good (C-Component.meaning component) }
     requires desk { M-Models.desk models ≡ specs.empty }
-    requires io { specs.Unserved door io.old }
+    requires io { specs.Unserved door io.old × good.before io.old }
     always io { specs.Own (specs.Claim good door) io.log }
-    ensures io { specs.Finished good door io.new }
+    ensures io { specs.Finished good.good door io.new }
 {
     let mut room = Room { component, models, lines: Vec::new(), count: 0, time: 0 };
     let mut draining = false;
@@ -505,6 +609,8 @@ where
     let mut seen = Vec::new();
     while !draining || !room.lines.is_empty() {
         let mut busy = settle(&mut room);
+        flush(&mut room);
+        let leaving = if room.lines.len() >= MOST && knocks(&seen) { silent(&room.lines, &seen) } else { 0 };
         if admit(&mut room, door, draining, barred) { busy = true; }
         barred = draining;
         let left = owing(&room.lines);
@@ -514,7 +620,7 @@ where
         let all = room.lines.len();
         let mut done = 0;
         while done < all && !room.lines.is_empty() {
-            let count = if late { 0 } else { resting(&room.lines, &seen, done, all - done, draining) };
+            let count = if late { 0 } else { resting(&room.lines, &seen, done, all - done, draining, leaving) };
             if count > 0 {
                 pass(&mut room, count);
                 done += count;
@@ -523,8 +629,14 @@ where
                 busy = true;
                 done += 1;
             } else {
-                if visit(&mut room, draining) { busy = true; }
+                let over = draining || first(&room.lines, leaving);
+                if visit(&mut room, over) { busy = true; }
                 done += 1;
+                if answer(&mut room) {
+                    settle(&mut room);
+                    flush(&mut room);
+                    busy = true;
+                }
             }
         }
         if answer(&mut room) { busy = true; }

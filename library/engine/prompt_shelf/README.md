@@ -13,7 +13,7 @@ It gains less when a chat goes back to an earlier line. Say a user asks one ques
 ## The two numbers
 
 * **`less`**, 16 to begin with. For Qwen3's chats 4 would do, the length of the empty thinking block. A message that is sent again with something added parts from the old text earlier, before the tokens that close a message and open the reply, and its last word may be split differently. 16 covers both. More than needed costs only those tokens, computed again. Facts: 0, 4, 16 and 32.
-* **`gain`**, 16 to begin with. Chats that open with the same few words share a little more with a stored text than with the sequence they go to. With 0, a whole load is made for one token. A large number gives up loads that pay: keep it well below the length of a usual message. Facts: 0, 16, 32 and 64.
+* **`gain`**, 16 to begin with. Chats that open with the same few words share a little more with a stored text than with the sequence they go to. With 0, a whole load is made for one token. A large number gives up loads that pay: keep it well below the length of a usual message. It is at most 4294967295, because the rule leaves out a larger number and would then load for a single token. Facts: 0, 16, 32 and 64.
 
 ## Where a prompt ends
 
@@ -25,7 +25,7 @@ While a prompt arrives in pieces, all of it counts. If several questions follow 
 
 ## Selecting it
 
-Take [`welcoming-log`](../../../framework/first/welcoming-log), the default, and put this around its back, the last argument of `joint.together`:
+Take [`conversing-log`](../../../framework/first/conversing-log), the default, and put this around its back, the last argument of `joint.together`:
 
 ```
 (watching.watching BACK (prompt_shelf.prompt_shelf ground write_back.write_back most_wanted.most_wanted 16 16))

@@ -14,7 +14,7 @@ A component is told the time in seconds. A policy that waits for a few milliseco
 
 ## A component does not learn of a connection
 
-It first hears of a client with the client's first bytes. A client that says nothing holds one of the 512 places, and only the connector can let it go, which it does when it is told to stop. An event for a new connection would let the component decide.
+It first hears of a client with the client's first bytes. A client that says nothing holds one of the 512 places, and only the connector can let it go. It does so when it is told to stop, and when all places are taken and somebody else knocks: then the one who has been silent longest gives way. An event for a new connection would let the component decide.
 
 Until then the connector ignores what a component says to a client it has not heard from, `finish` included, and that client may still speak. `Closed` proves that nothing comes from a closed client for a component that `Serves`, since such a component finishes only clients it has heard. For any other component it could be false.
 
@@ -27,6 +27,10 @@ So the front would have to tell the connector of each client whether its request
 ## Why there are at most 512 connections
 
 `MOST` also bounds how many questions wait inside the engine. Several backs do work at each step for every waiting question, some of them more than in proportion. Raising it wants a back first that looks only at the first few hundred.
+
+## Long settings with many sequences
+
+The settings of a request go to the callable again with every step. Numbers cost next to nothing, even with a full house of a few hundred sequences. Long texts, such as a schema, do: if many requests bring one each, every reply slows down, though none breaks off. This matters once a callable takes such settings on a card with many sequences. Where the time goes then is not known yet. [`channel.h`](../vendor/channel.h) moves the rest of a message after each partial write, which is one suspect. Building, sending and reading the messages are the others. A smaller `request` in the run configuration limits it.
 
 ## What is assumed of a callable
 

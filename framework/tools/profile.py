@@ -9,6 +9,15 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from assets import rows, unicode_tables, words
 
+ROLES = ("system", "user", "assistant")
+PLAIN = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+MARKED = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+THREES = PLAIN.replace(r"\p{N}|", r"\p{N}{1,3}|")
+RULES = {PLAIN: {}, MARKED: {"M": 1}, THREES: {"N": 5}}
+FORM = 23
+NEVER = 0xffffffff
+SILENT = {"before": [], "lead": "", "after": [], "next": []}
+
 
 def load(path):
     run = json.loads(path.read_bytes())
@@ -33,54 +42,88 @@ def numbered(ranks):
 def reachable(ranks, token):
     parts = [bytes([b]) for b in token]
     while len(parts) > 1:
-        rank, i = min((ranks.get(a + b, len(ranks)), i)
-                      for i, (a, b) in enumerate(zip(parts, parts[1:])))
-        if rank == len(ranks):
+        rank, i = min((ranks.get(pair, NEVER), i) for i, pair in enumerate(zip(parts, parts[1:])))
+        if rank == NEVER:
             return False
         parts[i:i + 2] = [parts[i] + parts[i + 1]]
     return True
 
 
-def direct(ranks):
-    exceptions = {x: i for x, i in ranks.items() if not reachable(ranks, x)}
+def merging(ids, ranks, whole):
+    merges = rows((ids[a], ids[b], rank, ids[a + b]) for (a, b), rank in ranks.items())
+    exceptions = {x: i for x, i in ids.items() if whole and not reachable(ranks, x)}
     nodes = {b"": 0}
     for x in sorted(exceptions):
         for end in range(1, len(x) + 1):
             nodes.setdefault(x[:end], len(nodes))
-    return rows((nodes[x[:-1]], ranks[x[-1:]], node, exceptions.get(x, 0xffffffff))
-                for x, node in nodes.items() if node)
+    return merges, rows((nodes[x[:-1]], ids[x[-1:]], node, exceptions.get(x, NEVER)) for x, node in nodes.items() if node)
 
 
 def tiktoken(files):
-    ranks = {}
+    kind = files["tokenizer_config.json"]["tokenizer_class"]
+    if kind != "Qwen4Tokenizer":
+        raise ValueError(f"tiktoken.model states no splitting rule, and library/engine/tokens does not know the one of {kind}")
+    ids = {}
     for line in files["tiktoken.model"].splitlines():
         encoded, rank = line.split()
         token = base64.b64decode(encoded, validate=True)
-        if token in ranks:
+        if token in ids:
             raise ValueError("duplicate token")
-        ranks[token] = int(rank)
-    tokens = numbered(ranks)
-    merges = rows((ranks[x[:i]], ranks[x[i:]], rank, rank)
-                  for x, rank in ranks.items() for i in range(1, len(x))
-                  if x[:i] in ranks and x[i:] in ranks)
+        ids[token] = int(rank)
+    ranks = {(x[:i], x[i:]): rank for x, rank in ids.items() for i in range(1, len(x)) if x[:i] in ids and x[i:] in ids}
     added = files["tokenizer_config.json"]["added_tokens_decoder"]
-    return tokens, merges, direct(ranks), sorted((int(i), t) for i, t in added.items())
+    return numbered(ids), *merging(ids, ranks, True), sorted((int(i), t) for i, t in added.items()), False, RULES[MARKED]
 
 
 def byte_level(files):
     config = files["tokenizer.json"]
     model = config["model"]
-    if model["type"] != "BPE" or config["normalizer"] != {"type": "NFC"}:
-        raise ValueError("expected NFC byte-level BPE")
+    normalizer, rule = config.get("normalizer"), config.get("pre_tokenizer")
+    steps = [{k: v for k, v in step.items() if k != "trim_offsets"} for step in (rule or {}).get("pretokenizers", [])]
+    regex = steps[0].get("pattern", {}).get("Regex") if steps else None
+    if normalizer not in (None, {"type": "NFC"}):
+        raise ValueError(f"library/engine/tokens does not know this normalizer: {json.dumps(normalizer)}")
+    if regex not in RULES or steps != [dict(type="Split", pattern={"Regex": regex}, behavior="Isolated", invert=False),
+                                        dict(type="ByteLevel", add_prefix_space=False, use_regex=False)]:
+        raise ValueError(f"library/engine/tokens does not know this splitting rule: {json.dumps(rule)}")
+    odd = {k: v for k, v in model.items() if k not in ("type", "vocab", "merges", "ignore_merges") and v}
+    if model.get("type") != "BPE" or odd:
+        raise ValueError(f"library/engine/tokens does not know this kind of merging: {model.get('type')} {odd}")
     printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
     other = sorted(set(range(256)) - set(printable))
     reverse = {chr(b): b for b in printable}
     reverse.update({chr(256 + i): b for i, b in enumerate(other)})
-    vocab = model["vocab"]
-    tokens = numbered({bytes(reverse[c] for c in word): i for word, i in vocab.items()})
-    pairs = (line.split(" ") if isinstance(line, str) else line for line in model["merges"])
-    merges = rows((vocab[a], vocab[b], rank, vocab[a + b]) for rank, (a, b) in enumerate(pairs))
-    return tokens, merges, b"", [(x["id"], x) for x in config["added_tokens"]]
+    ids = {bytes(reverse[c] for c in word): i for word, i in model["vocab"].items()}
+    pairs = [line.split(" ") if isinstance(line, str) else line for line in model["merges"]]
+    ranks = {tuple(bytes(reverse[c] for c in part) for part in pair): rank for rank, pair in enumerate(pairs)}
+    if len(ranks) != len(pairs):
+        raise ValueError("duplicate merge")
+    return (numbered(ids), *merging(ids, ranks, model.get("ignore_merges")), [(x["id"], x) for x in config["added_tokens"]],
+            normalizer is not None, RULES[regex])
+
+
+def concealed(template, channels):
+    closed = False
+    begin, end = channels
+    turns = [template["roles"][r] for r in ROLES if r in template["roles"]]
+    for token in [*template["open"], *(n for t in turns for n in t["before"] + t["after"]), *template["close"]]:
+        closed = token == begin or (closed and token != end)
+    return closed
+
+
+def stated(profile, sizes, channels, skip, eos):
+    template = profile["template"]
+    if not set(template["roles"]) <= set(ROLES):
+        raise ValueError("unknown role")
+    reasoning = template.get("reasoning", {"end": "", "strip": ""})
+    trimmed = [chr(cp).encode() for cp in range(0x110000) if template.get("trim") and chr(cp).isspace()]
+    lists = [[*sizes, *channels, concealed(template, channels), FORM], template["open"], template["close"], reasoning["end"].encode(), reasoning["strip"].encode(),
+             [n for span in skip for n in span], eos, profile["model"].encode()]
+    for role in ROLES:
+        said = template["roles"].get(role, SILENT)
+        lists += [[role in template["first"], *(r in said["next"] for r in ROLES)], said["before"], said["lead"].encode(), said["after"]]
+    lists += [template.get("open_without_system", template["open"]), [n for text in trimmed for n in (len(text), *text)]]
+    return words([n for part in lists for n in (len(part), *part)])
 
 
 def build(run, profile, files):
@@ -88,8 +131,7 @@ def build(run, profile, files):
     vocab = config.get("text_config", config)["vocab_size"]
     eos = files["generation_config.json"]["eos_token_id"]
     eos = [eos] if isinstance(eos, int) else eos
-    nfc = "tokenizer.json" in files
-    tokens, merges, trie, added = byte_level(files) if nfc else tiktoken(files)
+    tokens, merges, trie, added, nfc, changed = (byte_level if "tokenizer.json" in files else tiktoken)(files)
     ordinary = len(tokens)
     symbols = {x[0]: i for i, x in enumerate(tokens) if len(x) == 1}
     initial = words([symbols[b] for b in range(256)])
@@ -103,7 +145,7 @@ def build(run, profile, files):
                 skip.append([i, i])
             skip[-1][1] += 1
     template = profile["template"]
-    fixed = [*template["open"], *template["close"]]
+    fixed = [*template["open"], *template.get("open_without_system", []), *template["close"]]
     for role in template["roles"].values():
         fixed += role["before"] + role["after"]
     if not template["close"] or not eos or len(tokens) > vocab:
@@ -115,25 +157,19 @@ def build(run, profile, files):
         raw.extend(token)
         ends.append(len(raw))
     classes, expanded, decomposition, composition = unicode_tables()
-    if not nfc:
-        for cp in range(0x110000):
-            if unicodedata.category(chr(cp)).startswith("M"):
-                classes[cp * 2] = 1
+    for cp in range(0x110000 if changed else 0):
+        classes[cp * 2] = changed.get(unicodedata.category(chr(cp))[0], classes[cp * 2])
+    if not set(classes[::2]) <= {0, 1, 2, 3, 5}:
+        raise ValueError("library/engine/tokens does not know this class of characters")
     pieces = [initial, classes, expanded, decomposition, composition, merges + trie, words(ends), raw]
     offsets = [4 * (1 + len(pieces))]
     for piece in pieces:
         offsets.append(offsets[-1] + len(piece))
     if offsets[:6] != [36, 1060, 2229284, 2375368, 2587080, 2780872]:
         raise ValueError("unexpected Unicode layout")
-    layout = dict(model=profile["model"], vocab=vocab, ordinary=ordinary, count=len(tokens),
-                  trie=offsets[5] + len(merges), index=offsets[6], data=offsets[7], size=offsets[8],
-                  scan=max(len(tokens), len(merges) // 16, len(trie) // 16),
-                  nfc=nfc, template=template, eos=eos, skip=skip,
-                  channels=[tokens.index(b"<think>"), tokens.index(b"</think>")],
-                  literal_markers=profile.get("literal_markers", False),
-                  request=run.get("request", 2**16), greedy=run.get("always_greedy", False),
-                  **{key: run[key] for key in ("context", "max_tokens", "default_tokens", "capacity")})
-    return layout, words(offsets) + b"".join(pieces)
+    sizes = [len(tokens) if profile.get("literal_markers") else ordinary, len(tokens), vocab, offsets[5] + len(merges), *offsets[6:9], nfc]
+    facts = stated(profile, sizes, [tokens.index(t) if t in tokens else vocab for t in (b"<think>", b"</think>")], skip, eos)
+    return facts, words(offsets) + b"".join(pieces)
 
 
 def settings(part, assets):
@@ -142,17 +178,18 @@ def settings(part, assets):
     return text.replace("{root}", str(Path(__file__).resolve().parents[2])).replace("{assets}", str(assets))
 
 
-def main(path, out):
+def main(path, out=None):
     run, base, profile, files = load(path)
-    layout, tokens = build(run, profile, files)
+    facts, tokens = build(run, profile, files)
+    if out is None:
+        return print(hashlib.sha256(tokens).hexdigest())
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
         raise ValueError("table digest mismatch")
     assets = (base / Path(run["assets"]).expanduser()).resolve()
     parts = run["callable"] if isinstance(run["callable"], list) else [run["callable"]]
     lines = [line for part in parts for line in (str((base / Path(part["library"]).expanduser()).resolve()), settings(part, assets),
                                                  "trusted" if part.get("trusted", True) else "untrusted")]
-    outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(),
-               "profile.json": (json.dumps(layout, indent=2) + "\n").encode()}
+    outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(), "model.bin": facts}
     for name, data in outputs.items():
         with (out / name).open("xb") as f:
             f.write(data)

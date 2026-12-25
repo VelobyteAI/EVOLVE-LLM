@@ -1,0 +1,422 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use drafting::Guesser;
+use guessed::Question;
+
+#[total]
+fn cand_score(same: usize, dist: usize, near_win: usize, near_bonus: usize) -> usize
+    requires { (same ≤ 64) × (near_bonus ≤ 8) }
+    ensures { result ≡ specs.cand_score same dist near_win near_bonus }
+{
+    if same == 0 {
+        0
+    } else if dist <= near_win {
+        same + near_bonus
+    } else {
+        same
+    }
+}
+
+#[total]
+fn deep_score(same: usize, avail: usize, search_order: usize, min_cont: usize) -> usize
+    requires { (same ≤ 64) × (search_order ≤ 32) × (min_cont ≤ 512) }
+    ensures { result ≡ specs.deep_score same avail search_order min_cont }
+{
+    if same == 0 {
+        0
+    } else {
+        let cs = if same < search_order { same } else { search_order };
+        let ca = if avail < min_cont { avail } else { min_cont };
+        cs * 513 + ca
+    }
+}
+
+#[total]
+fn full_score(search_order: usize, min_cont: usize) -> usize
+    requires { (search_order ≤ 32) × (min_cont ≤ 512) }
+    ensures { result ≡ specs.full_score search_order min_cont }
+{
+    search_order * 513 + min_cont
+}
+
+#[total]
+fn bar_score(self_len: usize, min_order: usize, self_bias: usize, min_cont: usize) -> usize
+    requires { (self_len ≤ 64) × (self_bias ≤ 8) × (min_cont ≤ 512) }
+    ensures { result ≡ specs.bar_score self_len min_order self_bias min_cont }
+{
+    if min_order <= self_len {
+        (self_len + self_bias) * 513 + min_cont
+    } else {
+        0
+    }
+}
+
+#[total]
+fn alike_pair(hay: &[u32], a0: usize, ndl: &[u32], b0: usize, longest: usize) -> usize
+    requires { (a0 < length hay.now) × (b0 < length ndl.now) × (longest ≤ 64) }
+    ensures { result ≡ specs.alike_pair hay.now a0 ndl.now b0 longest }
+    ensures small { result ≤ longest }
+{
+    let mut a = a0;
+    let mut b = b0;
+    let mut left = longest;
+    let mut same: usize = 0;
+    while left > 0 {
+        if hay[a] != ndl[b] { return same; }
+        same += 1;
+        if a == 0 || b == 0 { return same; }
+        a -= 1;
+        b -= 1;
+        left -= 1;
+    }
+    same
+}
+
+#[total]
+fn find_self(text: &[u32], search_order: usize, near_win: usize, near_bonus: usize, window: usize) -> (usize, usize)
+    requires { (search_order ≤ 32) × (near_bonus ≤ 8) }
+    ensures { result ≡ specs.find_self text.now search_order near_win near_bonus window }
+    ensures small { result.0 ≤ search_order }
+{
+    if text.len() < 2 { return (0, 0); }
+    let last = text.len() - 1;
+    let mut left = if window < last { window } else { last };
+    let mut end = last;
+    let mut best: usize = 0;
+    let mut best_sc: usize = 0;
+    let mut pos: usize = last;
+    while left > 0 {
+        if search_order <= best { return (best, pos); }
+        let after = end;
+        end -= 1;
+        left -= 1;
+        let same = alike_pair(text, end, text, last, search_order);
+        let dist = last - end;
+        let sc = cand_score(same, dist, near_win, near_bonus);
+        if best_sc < sc {
+            best = same;
+            best_sc = sc;
+            pos = after;
+        }
+    }
+    (best, pos)
+}
+
+#[total]
+fn find_in(hay: &[u32], ndl: &[u32], search_order: usize, min_cont: usize, window: usize) -> (usize, (usize, usize))
+    requires { (search_order ≤ 32) × (min_cont ≤ 512) }
+    ensures { result ≡ specs.find_in hay.now ndl.now search_order min_cont window }
+{
+    if hay.len() < 2 || ndl.is_empty() { return (0, (0, 0)); }
+    let n = hay.len();
+    let hlast = n - 1;
+    let nlast = ndl.len() - 1;
+    let full = full_score(search_order, min_cont);
+    let mut left = if window < hlast { window } else { hlast };
+    let mut end = hlast;
+    let mut best: usize = 0;
+    let mut best_sc: usize = 0;
+    let mut pos: usize = hlast;
+    while left > 0 {
+        if full <= best_sc { return (best, (best_sc, pos)); }
+        let after = end;
+        end -= 1;
+        left -= 1;
+        let same = alike_pair(hay, end, ndl, nlast, search_order);
+        let avail = n - after;
+        let sc = deep_score(same, avail, search_order, min_cont);
+        if best_sc < sc {
+            best = same;
+            best_sc = sc;
+            pos = after;
+        }
+    }
+    (best, (best_sc, pos))
+}
+
+#[total]
+fn copy_span(xs: &[u32], start: usize, count: usize) -> Vec<u32>
+    ensures { result ≡ specs.copy_span xs.now start count }
+{
+    let mut out = Vec::new();
+    let mut pos = start;
+    let mut left = count;
+    while left > 0 && pos < xs.len() {
+        out.push(xs[pos]);
+        pos += 1;
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn copy_lz(text: &[u32], start: usize, count: usize) -> Vec<u32>
+    ensures { result ≡ specs.copy_lz text.now start count }
+{
+    let mut out = Vec::new();
+    let n = text.len();
+    let mut pos = start;
+    let mut left = count;
+    while left > 0 {
+        if pos < n {
+            out.push(text[pos]);
+        } else {
+            let off = pos - n;
+            if off < out.len() { out.push(out[off]); } else { return out; }
+        }
+        pos += 1;
+        left -= 1;
+    }
+    out
+}
+
+#[total]
+fn tail_copy(xs: &[u32], cap: usize) -> Vec<u32>
+    ensures { result ≡ specs.tail_copy xs.now cap }
+{
+    if xs.len() <= cap { copy_span(xs, 0, xs.len()) } else { copy_span(xs, xs.len() - cap, cap) }
+}
+
+#[total]
+fn find_owner(docs: &[(u64, Vec<u32>)], owner: u64) -> usize
+    ensures { result ≡ specs.find_owner docs.now owner 0 }
+{
+    let n = docs.len();
+    let mut i: usize = 0;
+    while i < n {
+        if docs[i].0 == owner { return i; }
+        i += 1;
+    }
+    n
+}
+
+#[total]
+fn upsert_one(mut docs: Vec<(u64, Vec<u32>)>, owner: u64, text: &[u32], max_docs: usize, window: usize) -> Vec<(u64, Vec<u32>)>
+    ensures { result ≡ specs.upsert_one docs owner text.now max_docs window }
+{
+    if max_docs == 0 || text.is_empty() { return docs; }
+    let idx = find_owner(&docs, owner);
+    if idx < docs.len() {
+        let _ = docs.remove(idx);
+    } else if docs.len() >= max_docs {
+        let _ = docs.remove(0);
+    }
+    docs.push((owner, tail_copy(text, window)));
+    docs
+}
+
+#[total]
+fn ingest_waiting(docs: Vec<(u64, Vec<u32>)>, waiting: &[Question], max_docs: usize, window: usize) -> Vec<(u64, Vec<u32>)>
+    ensures { result ≡ specs.ingest_waiting docs waiting.now max_docs window }
+{
+    let mut buf = docs;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        buf = upsert_one(buf, rest[0].owner, &rest[0].text, max_docs, window);
+        rest = &rest[1..];
+    }
+    buf
+}
+
+#[total]
+fn scan_slots(slots: &[Vec<u32>], ndl: &[u32], search_order: usize, min_cont: usize, window: usize, bl0: usize, bsc0: usize) -> ((usize, usize), (usize, usize))
+    requires { (search_order ≤ 32) × (min_cont ≤ 512) }
+    ensures { result ≡ specs.scan_slots slots.now ndl.now search_order min_cont window 0 bl0 bsc0 (length slots.now) 0 }
+{
+    let k = slots.len();
+    let full = full_score(search_order, min_cont);
+    let mut bl = bl0;
+    let mut bsc = bsc0;
+    let mut bs = k;
+    let mut bp: usize = 0;
+    let mut i: usize = 0;
+    let mut rest = slots;
+    while !rest.is_empty() {
+        if full <= bsc { return ((bl, bsc), (bs, bp)); }
+        let (same, r) = find_in(&rest[0], ndl, search_order, min_cont, window);
+        let (sc, pos) = r;
+        if bsc < sc { bl = same; bsc = sc; bs = i; bp = pos; }
+        rest = &rest[1..];
+        i += 1;
+    }
+    ((bl, bsc), (bs, bp))
+}
+
+#[total]
+fn scan_waiting(waiting: &[Question], owner: u64, ndl: &[u32], search_order: usize, min_cont: usize, window: usize, bl0: usize, bsc0: usize) -> ((usize, usize), (usize, usize))
+    requires { (search_order ≤ 32) × (min_cont ≤ 512) }
+    ensures { result ≡ specs.scan_waiting waiting.now owner ndl.now search_order min_cont window 0 bl0 bsc0 (length waiting.now) 0 }
+{
+    let n = waiting.len();
+    let full = full_score(search_order, min_cont);
+    let mut bl = bl0;
+    let mut bsc = bsc0;
+    let mut bs = n;
+    let mut bp: usize = 0;
+    let mut i: usize = 0;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if full <= bsc { return ((bl, bsc), (bs, bp)); }
+        if rest[0].owner != owner {
+            let (same, r) = find_in(&rest[0].text, ndl, search_order, min_cont, window);
+            let (sc, pos) = r;
+            if bsc < sc { bl = same; bsc = sc; bs = i; bp = pos; }
+        }
+        rest = &rest[1..];
+        i += 1;
+    }
+    ((bl, bsc), (bs, bp))
+}
+
+#[total]
+fn scan_docs(docs: &[(u64, Vec<u32>)], owner: u64, ndl: &[u32], search_order: usize, min_cont: usize, window: usize, bl0: usize, bsc0: usize) -> ((usize, usize), (usize, usize))
+    requires { (search_order ≤ 32) × (min_cont ≤ 512) }
+    ensures { result ≡ specs.scan_docs docs.now owner ndl.now search_order min_cont window 0 bl0 bsc0 (length docs.now) 0 }
+{
+    let m = docs.len();
+    let full = full_score(search_order, min_cont);
+    let mut bl = bl0;
+    let mut bsc = bsc0;
+    let mut bs = m;
+    let mut bp: usize = 0;
+    let mut i: usize = 0;
+    let mut rest = docs;
+    while !rest.is_empty() {
+        if full <= bsc { return ((bl, bsc), (bs, bp)); }
+        if rest[0].0 != owner {
+            let (same, r) = find_in(&rest[0].1, ndl, search_order, min_cont, window);
+            let (sc, pos) = r;
+            if bsc < sc { bl = same; bsc = sc; bs = i; bp = pos; }
+        }
+        rest = &rest[1..];
+        i += 1;
+    }
+    ((bl, bsc), (bs, bp))
+}
+
+#[total]
+fn take_conf(best_len: usize, trust_order: usize, stretch: usize, most: usize) -> usize
+    ensures { result ≡ specs.take_conf best_len trust_order stretch most }
+{
+    if trust_order <= best_len {
+        return most;
+    }
+    let b = if best_len < 64 { best_len } else { 64 };
+    let s = if stretch < 32 { stretch } else { 32 };
+    let scaled = b * s;
+    if scaled < most { scaled } else { most }
+}
+
+#[total]
+fn pick_slot_or_self(slots: &[Vec<u32>], text: &[u32], min_order: usize, trust_order: usize, stretch: usize, most: usize, sl: usize, ss: usize, sp: usize, self_len: usize, self_pos: usize) -> Vec<u32>
+    ensures { result ≡ specs.pick_slot_or_self slots.now text.now min_order trust_order stretch most sl ss sp self_len self_pos }
+{
+    if ss < slots.len() {
+        if min_order <= sl { copy_span(&slots[ss], sp, take_conf(sl, trust_order, stretch, most)) } else { Vec::new() }
+    } else if min_order <= self_len {
+        copy_lz(text, self_pos, take_conf(self_len, trust_order, stretch, most))
+    } else {
+        Vec::new()
+    }
+}
+
+#[total]
+fn guess_one_deep_order(docs: &[(u64, Vec<u32>)], slots: &[Vec<u32>], waiting: &[Question], min_order: usize, trust_order: usize, search_order: usize, stretch: usize, min_cont: usize, self_bias: usize, near_win: usize, near_bonus: usize, window: usize, owner: u64, text: &[u32], most: usize) -> Vec<u32>
+    requires { (search_order ≤ 32) × (min_cont ≤ 512) × (self_bias ≤ 8) × (near_bonus ≤ 8) }
+    ensures { result ≡ specs.guess_one_deep_order docs.now slots.now waiting.now min_order trust_order search_order stretch min_cont self_bias near_win near_bonus window owner text.now most }
+{
+    if most == 0 || text.is_empty() { return Vec::new(); }
+    let full = full_score(search_order, min_cont);
+    let (self_len, self_pos) = find_self(text, search_order, near_win, near_bonus, window);
+    let bsc0 = bar_score(self_len, min_order, self_bias, min_cont);
+    let (s_head, s_tail) = scan_slots(slots, text, search_order, min_cont, window, self_len, bsc0);
+    let (sl, ssc) = s_head;
+    let (ss, sp) = s_tail;
+    if ssc < full {
+        let (w_head, w_tail) = scan_waiting(waiting, owner, text, search_order, min_cont, window, sl, ssc);
+        let (wl, wsc) = w_head;
+        let (ws, wp) = w_tail;
+        if wsc < full {
+            let (d_head, d_tail) = scan_docs(docs, owner, text, search_order, min_cont, window, wl, wsc);
+            let (dl, _) = d_head;
+            let (ds, dp) = d_tail;
+            if ds < docs.len() {
+                if min_order <= dl {
+                    return copy_span(&docs[ds].1, dp, take_conf(dl, trust_order, stretch, most));
+                } else {
+                    return Vec::new();
+                }
+            }
+        }
+        if ws < waiting.len() {
+            if min_order <= wl {
+                return copy_span(&waiting[ws].text, wp, take_conf(wl, trust_order, stretch, most));
+            } else {
+                return Vec::new();
+            }
+        }
+    }
+    pick_slot_or_self(slots, text, min_order, trust_order, stretch, most, sl, ss, sp, self_len, self_pos)
+}
+
+#[derive(Drop)]
+struct DeepOrderCorpus {
+    min_order: usize,
+    trust_order: usize,
+    search_order: usize,
+    stretch: usize,
+    min_cont: usize,
+    self_bias: usize,
+    near_win: usize,
+    near_bonus: usize,
+    max_docs: usize,
+    window: usize,
+    docs: Vec<(u64, Vec<u32>)>,
+    ghost small: { (search_order ≤ 32) × (min_cont ≤ 512) × (self_bias ≤ 8) × (near_bonus ≤ 8) },
+}
+
+impl<level l> Guesser<l> for DeepOrderCorpus
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.guesser_at (specs.deep_order_corpus it.min_order it.trust_order it.search_order it.stretch it.min_cont it.self_bias it.near_win it.near_bonus it.max_docs it.window) it.docs };
+
+    #[total]
+    fn guess(&mut self, slots: &[Vec<u32>], waiting: &[Question], most: &[usize]) -> Vec<Vec<u32>> {
+        let mut out = Vec::new();
+        let mut rest = waiting;
+        let mut caps = most;
+        while !rest.is_empty() && !caps.is_empty() {
+            out.push(guess_one_deep_order(&self.docs, slots, waiting, self.min_order, self.trust_order, self.search_order, self.stretch, self.min_cont, self.self_bias, self.near_win, self.near_bonus, self.window, rest[0].owner, &rest[0].text, caps[0]));
+            rest = &rest[1..];
+            caps = &caps[1..];
+        }
+        let old = std::mem::take(&mut self.docs);
+        self.docs = ingest_waiting(old, waiting, self.max_docs, self.window);
+        out
+    }
+}
+
+#[total]
+pub fn deep_order_corpus_open<level l>(mo: u64, tr: u64, so: u64, st: u64, mc: u64, sb: u64, nw: u64, nb: u64, md: u64, win: u64) -> impl Guesser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.MinOrder mo × specs.TrustOrder tr × specs.SearchOrder so × specs.Stretch st × specs.MinCont mc × specs.SelfBias sb × specs.NearWin nw × specs.NearBonus nb × specs.MaxDocs md × specs.Window win }
+    ensures { result-Guesser.meaning result ≡ specs.deep_order_corpus mo tr so st mc sb nw nb md win }
+{
+    DeepOrderCorpus {
+        min_order: mo as usize,
+        trust_order: tr as usize,
+        search_order: so as usize,
+        stretch: st as usize,
+        min_cont: mc as usize,
+        self_bias: sb as usize,
+        near_win: nw as usize,
+        near_bonus: nb as usize,
+        max_docs: md as usize,
+        window: win as usize,
+        docs: Vec::new(),
+    }
+}
