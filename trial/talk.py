@@ -8,13 +8,18 @@ def ask(question, most):
         said = json.load(r)
     return said["choices"][0]["message"].get("content"), said["usage"]["completion_tokens"]
 alone = [ask(*a) for a in asked]
-together = [None] * len(asked)
-def one(i): together[i] = ask(*asked[i])
+together, ends, turns = [None] * len(asked), [0] * len(asked), []
+def one(i):
+    together[i] = ask(*asked[i])
+    ends[i] = time.time()
 for turn in (1, 2):
     threads = [threading.Thread(target=one, args=(i,)) for i in range(len(asked))]
+    begun = time.time()
     [t.start() for t in threads]; [t.join() for t in threads]
+    turns.append((f"turn {turn}", begun, list(ends)))
     same = sum(a == b for a, b in zip(alone, together))
     print(f"REAL turn {turn}: {same} of {len(asked)} replies are the same together as alone; tokens {[n for _, n in together]}")
     for a, b in zip(alone, together):
         if a != b: print("REAL differs:", json.dumps(a)[:300], "||", json.dumps(b)[:300])
 print("REAL a reply:", json.dumps(alone[0])[:200])
+json.dump(turns, open("/tmp/trial-turns", "w"))
