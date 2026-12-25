@@ -45,9 +45,11 @@ def launch(worker, output, updates, changes, wants, vocabulary, plain, turn):
             if tokens == [-1]:
                 states.prefill_len.np[index] = start
             else:
-                states.all_token_ids.stage_write(index, start, tokens)
+                if shared := getattr(states.all_token_ids, "_uva_buf", None):
+                    shared.np[index, start:end] = tokens
+                else:
+                    states.all_token_ids.stage_write(index, start, tokens)
                 states.prefill_len.np[index] = end
-            states.total_len.stage_write_elem(index, end)
             states.num_computed_tokens.stage_write_elem(index, start)
         if updates and not output.scheduled_new_reqs:
             states.apply_staged_writes()
