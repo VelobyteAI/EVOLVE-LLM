@@ -21,7 +21,7 @@ OPEN = -1
 PAUSE = 0.00002
 TIMER_SLACK = 29
 REPORT, NOTES = 4094, {1: 5, 2: 4, 3: 4, 4: 1}
-OURS = {"command", "budget", "draw", "menu"}
+OURS = {"command", "budget", "draw", "menu", "pass_seconds"}
 
 
 class Gone(Exception):
@@ -208,7 +208,8 @@ def shares(sizes, budget):
 
 
 class Sequences:
-    def __init__(self, forward, limits, budget, tell, stores=(), carry=None, memory=None):
+    def __init__(self, forward, limits, budget, tell, stores=(), carry=None, memory=None, pulse=lambda: None):
+        self.pulse = pulse
         self.forward, self.limits, self.budget, self.tell, self.carry = forward, limits, budget, tell, carry
         self.places, self.shelf = {name: places for name, places, _ in stores}, {}
         self.texts = {}
@@ -218,6 +219,7 @@ class Sequences:
         self.seen = set()
 
     def step(self, mode, batch):
+        self.pulse()
         entries, given, place = [], [], 0
         while place < len(batch) and batch[place] != FAILED:
             sequence, source, keep, count, draw, want = batch[place : place + 6]
@@ -338,6 +340,7 @@ class Sequences:
             results = False
         if results is None:
             return False
+        self.pulse()
         raised = results is False
         guesses = getattr(call, "guesses", {})
         for row, (entry, chosen) in enumerate(zip(now, results or [None] * len(now), strict=True)):
@@ -402,8 +405,20 @@ def session(line, model):
     *limits, size = line.words(4)
     config = json.loads(line.read(size))
     budget = config.get("budget", max(2048, limits[0]))
-    model.open(limits, budget, config)
-    sequences = Sequences(model.forward, limits, budget, line.reply, *model.stores)
+    patience = config.get("pass_seconds", 0)
+
+    def pulse(seconds=patience):
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+
+    if model.asked:
+        pulse()
+    try:
+        model.open(limits, budget, config)
+    finally:
+        pulse(0)
+    sequences = Sequences(model.forward, limits, budget, line.reply, *model.stores, pulse=pulse)
+    pulse()
+    pulse(0)
     menu = json.dumps(model.module.MENU).encode() if config.get("menu", True) and hasattr(model.module, "MENU") else b""
     extras = [limits[0], getattr(model.module, "SETTINGS", 256) if menu else 0, len(menu), *menu, *(word for store in model.stores[:1] for word in sum(store, ()))]
     whole, step = model.stores[2][:2] if model.stores[2:] else (min(limits[0] * limits[1], FAILED), 1)
@@ -412,12 +427,16 @@ def session(line, model):
         while True:
             while sequences.unread and not sequences.look() and not line.waiting(PAUSE):
                 pass
+            if not sequences.unread:
+                pulse(0)
             while not line.waiting():
                 pass
             mode, size = line.words(2)
             sequences.step(mode, line.words(size))
     finally:
+        pulse()
         sequences.leave()
+        pulse(0)
 
 
 def child(model):

@@ -37,7 +37,7 @@ The family's file also says how a prompt ends. [`qwen3.json`](models/families/qw
 | --- | --- |
 | `context`, `max_tokens`, `default_tokens` | The longest sequence, and the largest and the usual reply. `prepare` refuses a context above the `max_position_embeddings` in the model's `config.json`. |
 | `name` | Only with a family in `model`: what the model is called |
-| `capacity` | Requests computed at once. The callable has to offer as many sequences. |
+| `capacity` | Requests computed at once. The callable has to offer as many sequences. [How many to set](START.md#how-many-places) |
 | `request` | Optional. The largest request body in bytes, 65536 if absent |
 | `address` | Optional. The IPv4 address to listen on, 127.0.0.1 if absent. [Read this first](PROXY.md) |
 | `patience` | Optional. After how many seconds a client is cut who makes no room for the rest of its reply, or whose network is gone. 600 if absent |
@@ -50,6 +50,8 @@ The worker reads all of these at the start, so a restart is enough to change the
 ## Measure
 
 `./measure BUILD CONFIG WORKLOAD` runs one of the [workloads](workloads) and prints times and a digest of the replies. If the configuration has the [meter](callables/meter/README.md), it also prints what the callable was asked for. Two engines for the same model and data type give the same digest at `float32`. Use a [configuration with the meter](configs/qwen3-cpu-metered.json).
+
+It stops if a request isn't answered. For an engine that may refuse, `./measure --refusals BUILD CONFIG WORKLOAD` counts those who got status 429, prints how many of how many, and gives its times over the answered only. **Look at both together:** whoever refuses half the load looks fast. Any other status still stops it.
 
 ## Limits
 
