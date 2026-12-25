@@ -10,6 +10,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | --- | --- |
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it |
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
+| [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers five more kinds of request](#an-engine-that-answers-five-more-kinds-of-request), and its selection. It stands beside the default, and you get it only by asking for it. |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
@@ -108,6 +109,24 @@ Some clients send these by themselves, whatever the program asked for. The error
 | A header name twice, or bytes beyond ASCII in a value | Few | 400 |
 
 curl of today, Python's `openai` and `requests` and Node's `fetch` send none of them. `GET` requests are only refused for `HTTP/1.0`. [nginx with the right lines](../../PROXY.md#nginx) takes care of the first five.
+
+## An engine that answers five more kinds of request
+
+[`answering`](answering) asks for [`Always_answers`](../../library/engine/today_first). Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`. What `conversing` accepts gets the same reply here. Of the requests that `conversing` refuses, it answers these:
+
+* `stop` with 2 to 32 texts, each of 1 to 64 bytes
+* `stop` with one text of more than 66 bytes as written, quotes and escapes included, and at most 64 as read
+* `stop` as an empty list with white space in it, which stops nothing
+* `include_reasoning: true`. No reasoning is shown: the reply is the one without the field.
+* `chat_template_kwargs` with `{"enable_thinking": false}`, or an empty object with white space in it
+
+With several stop texts, the reply ends at the one that is complete first, and of two that end together at the one listed first, as in vLLM. The stop text isn't part of the reply.
+
+If the value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` isn't served, the error says why. Tools are not served, and thinking can't be switched on. Every other refusal is the same as in `conversing`.
+
+The five kinds count only where `conversing` refuses. So what it accepts and ignores stays so, such as `stop: false`, or `tool_choice: "required"` without `tools`.
+
+Its numbers can't be handed over at the start: `opened.py` writes the promise of `conversing` and no other.
 
 ## When the worker stops
 
