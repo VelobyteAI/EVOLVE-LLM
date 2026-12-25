@@ -182,6 +182,7 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 
 * **Served:** `tools`, `tool_choice` with `auto` or `none`, tool messages, assistant messages with tool calls, several stop texts, streaming.
 * **Refused with the reason:** `tool_choice` with `required` or a named function, `parallel_tool_calls: false`, and tools together with a schema or `json_object`.
+* **Not looked at:** `strict` in a tool's function, also when it's `true`. The arguments of a call aren't held to the tool's schema, so the client has to check them.
 * **`finish_reason`** is `length` for a reply that breaks off inside a call, also if no tokens ran out.
 * **Text parts** of one message are joined with a line break, as in vLLM, with or without tools in the request. This entry takes every message with two or more of them, so a model without tool markers, such as the DeepSeek distill, refuses such a message with an error 400 on `messages`. `conversing` serves it and joins the parts with nothing between.
 
