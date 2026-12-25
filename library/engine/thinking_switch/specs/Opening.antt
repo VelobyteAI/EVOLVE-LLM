@@ -15,18 +15,15 @@ from Rattle.serving.specs use Dialect
 from Rattle.talk.specs.Dialect use vocabulary
 from Rattle.talk.specs.Speech use empty_choice, fine, typed
 from Rattle.thinking_switch.specs.Asking use ending
-from Rattle.today_first.specs.Serving use explained
-from Rattle.tools_alone.specs.Refusing use Clash, filled
+from Rattle.thinking_switch.specs.Objecting use Reason
+from Rattle.tools_alone.specs.Refusing use filled
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌≤◌
 from native.Bool use leb, ltb
 from native.List use drop, length, lengths, take
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use [], ◌∷◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
-from text.TextBytes use bytes
-
-abbrev pub format_refused : Bytes
-format_refused = explained (bytes "\"response_format\"") (bytes "This server can't hold a reply to a format while the model thinks. Leave out response_format or enable_thinking.")
 
 abbrev pub kept : Bytes → Bytes → Bytes
 kept tail ids = take (length ids - length tail) ids
@@ -34,18 +31,19 @@ kept tail ids = take (length ids - length tail) ids
 abbrev pub opened : Bytes → Bytes → Bytes
 opened tail ids = cond (ltb 0 (length (kept tail ids)) && equal (drop (length ids - length tail) ids) tail) (kept tail ids) ids
 
-abbrev pub settled : Bool → Bytes → Bytes → Request → Heard
-settled formed tail settings q = cond formed (tells format_refused) (wants settings (record q { prompt = opened tail q.prompt }))
+abbrev pub settled : Option Bytes → Bytes → Bytes → Request → Heard
+settled (some wire) _ _ _ = tells wire
+settled none tail settings q = wants settings (record q { prompt = opened tail q.prompt })
 
-abbrev pub judged : Bool → (Bool → Bool) → Bytes → Heard → Heard
+abbrev pub judged : Bool → (Bool → Option Bytes) → Bytes → Heard → Heard
 judged _ _ _ waits = waits
 judged _ _ _ (tells wire) = tells wire
-judged asks clashes tail (wants settings q) = cond asks (settled (clashes (filled q.stop)) tail settings q) (wants settings q)
+judged asks says tail (wants settings q) = cond asks (settled (says (filled q.stop)) tail settings q) (wants settings q)
 
-mod _ (dialect : Dialect) (asked : Wanted) (clash : Clash) (inner : Reader) where
+mod _ (dialect : Dialect) (asked : Wanted) (reason : Reason) (inner : Reader) where
   abbrev pub thinking_open : Reader
   thinking_open = record {
-      hear = λ client raw. judged (asked.wants client raw) (clash.clashes client raw) (ending dialect.template.conceal dialect.template.closing) (inner.hear client raw);
+      hear = λ client raw. judged (asked.wants client raw) (reason.says client raw) (ending dialect.template.conceal dialect.template.closing) (inner.hear client raw);
       notes = inner.notes }
 
 typed_take : (size n : ℕ) (xs : Bytes) → typed size xs ≡ true → typed size (take n xs) ≡ true
@@ -84,41 +82,41 @@ record Behind (h : Heard) (settings : Bytes) (r : Request) : Type 0 where
   before : h ≡ wants settings q
   still_fine : (dialect : Dialect) → fine dialect q ≡ true → fine dialect r ≡ true
 
-through : (settings : Bytes) (q : Request) (asks formed : Bool) (tail more : Bytes) (r : Request) → cond asks (settled formed tail settings q) (wants settings q) ≡ wants more r → Behind (wants settings q) more r
+through : (settings : Bytes) (q : Request) (asks : Bool) (o : Option Bytes) (tail more : Bytes) (r : Request) → cond asks (settled o tail settings q) (wants settings q) ≡ wants more r → Behind (wants settings q) more r
 through settings q false _ _ more r is = record { q = r; before = is; still_fine = λ _ good. good }
-through settings q true true _ _ _ wrong = absurd (cc wrong)
-through settings q true false tail more r is =
+through settings q true (some _) _ _ _ wrong = absurd (cc wrong)
+through settings q true none tail more r is =
     let same : settings ≡ more = cc is in
     let there : record q { prompt = opened tail q.prompt } ≡ r = cc is in
     record { q = q; before = subst (λ s. wants settings q ≡ wants s q) same refl; still_fine = λ dialect good. subst (λ r. fine dialect r ≡ true) there (opened_fine dialect tail q good) }
 
-behind : (asks : Bool) (clashes : Bool → Bool) (tail : Bytes) (h : Heard) (more : Bytes) (r : Request) → judged asks clashes tail h ≡ wants more r → Behind h more r
+behind : (asks : Bool) (says : Bool → Option Bytes) (tail : Bytes) (h : Heard) (more : Bytes) (r : Request) → judged asks says tail h ≡ wants more r → Behind h more r
 behind _ _ _ waits _ _ wrong = absurd (cc wrong)
 behind _ _ _ (tells _) _ _ wrong = absurd (cc wrong)
-behind asks clashes tail (wants settings q) more r is = through settings q asks (clashes (filled q.stop)) tail more r is
+behind asks says tail (wants settings q) more r is = through settings q asks (says (filled q.stop)) tail more r is
 
-done : (settings : Bytes) (q : Request) (asks formed : Bool) (tail : Bytes) → complete (cond asks (settled formed tail settings q) (wants settings q)) ≡ true
+done : (settings : Bytes) (q : Request) (asks : Bool) (o : Option Bytes) (tail : Bytes) → complete (cond asks (settled o tail settings q) (wants settings q)) ≡ true
 done _ _ false _ _ = refl
-done _ _ true true _ = refl
-done _ _ true false _ = refl
+done _ _ true (some _) _ = refl
+done _ _ true none _ = refl
 
-judged_complete : (asks : Bool) (clashes : Bool → Bool) (tail : Bytes) (h : Heard) → complete (judged asks clashes tail h) ≡ complete h
+judged_complete : (asks : Bool) (says : Bool → Option Bytes) (tail : Bytes) (h : Heard) → complete (judged asks says tail h) ≡ complete h
 judged_complete _ _ _ waits = refl
 judged_complete _ _ _ (tells _) = refl
-judged_complete asks clashes tail (wants settings q) = done settings q asks (clashes (filled q.stop)) tail
+judged_complete asks says tail (wants settings q) = done settings q asks (says (filled q.stop)) tail
 
-mod _ (asked : Wanted) (clash : Clash) (dialect : Dialect) (inner : Reader) where
+mod _ (asked : Wanted) (reason : Reason) (dialect : Dialect) (inner : Reader) where
   abbrev new : Reader
-  new = thinking_open dialect asked clash inner
+  new = thinking_open dialect asked reason inner
 
   abbrev T : Bytes
   T = ending dialect.template.conceal dialect.template.closing
 
   as_complete : (client : ℕ) (raw : Bytes) → complete (new.hear client raw) ≡ complete (inner.hear client raw)
-  as_complete client raw = judged_complete (asked.wants client raw) (clash.clashes client raw) T (inner.hear client raw)
+  as_complete client raw = judged_complete (asked.wants client raw) (reason.says client raw) T (inner.hear client raw)
 
   before_it : (client : ℕ) (raw settings : Bytes) (r : Request) → new.hear client raw ≡ wants settings r → Behind (inner.hear client raw) settings r
-  before_it client raw = behind (asked.wants client raw) (clash.clashes client raw) T (inner.hear client raw)
+  before_it client raw = behind (asked.wants client raw) (reason.says client raw) T (inner.hear client raw)
 
   pub open_within : (g : Ground) → Reads_within dialect g inner → Reads_within dialect g new
   open_within g reads = record {
