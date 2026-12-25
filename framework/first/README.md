@@ -145,7 +145,7 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 
 ## An engine that answers more kinds of request
 
-[`answering`](answering) asks for `Always_answers` of [`kinds`](../../library/engine/kinds): a list of what the engine may treat differently from `conversing`, one entry for each kind of request. Another kind is another entry. Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`.
+[`answering`](answering) asks for `Always_answers_by` of [`answers_by`](../../library/engine/answers_by). It has the list of [`kinds`](../../library/engine/kinds): a list of what the engine may treat differently from `conversing`, one entry for each kind of request. Another kind is another entry. Build it with `PROBLEM=answering SELECTION=framework/first/answering-log`.
 
 Such an entry also says when a request has to be treated as before. An entry marked `optional` may be left out by a selection, so one problem can have several.
 
@@ -158,6 +158,7 @@ Such an entry also says when a request has to be treated as before. An entry mar
 | Tools together with a `response_format` other than text | Error 400 | Error 400 that says why |
 | A value of `tools`, `stop`, `include_reasoning` or `chat_template_kwargs` that isn't served | Error 400 that names the field | Error 400 that says why, too |
 | `response_format` with a schema that can't be applied, where the callable offers the field | Whatever the callable does with it | Error 400 that says why |
+| `POST /v1/completions` | Error 404 | Answered |
 | Any other | | The same as by default |
 
 **The first entry is five kinds that `conversing` refuses.** What `conversing` accepts gets the same reply here:
@@ -183,6 +184,15 @@ The five kinds count only where `conversing` refuses. So what it accepts and ign
 * **`finish_reason`** is `length` for a reply that breaks off inside a call, also if no tokens ran out.
 * **Text parts** of one message are joined with a line break in a request with tools, as in vLLM. In other requests they are joined with nothing between.
 
+**The fourth entry is `/v1/completions`:** a prompt that goes to the model as it stands, without the chat template. [`completions_kind`](../../library/engine/completions_kind) says what is promised. This entry can't be left out.
+
+* **Served:** `prompt` as one text, `max_tokens` (16 if it isn't given, as in vLLM), `stream`, `stream_options`, one `stop` text, `ignore_eos` and the callable's settings.
+* **Refused, with the field's name:** a list or token IDs as prompt, `echo`, `suffix`, `logprobs`, `best_of` and `n` above 1, `messages` and tools.
+* **Markers are read as tokens.** The model's own markers in a prompt, such as `<|im_start|>`, count as in vLLM. So on this path a client can write any turn, also one of the system. In chat they are refused as before.
+* **Thoughts are part of the text,** tags included, as in vLLM. Only special tokens such as `<|im_end|>` are left out. Chat still leaves the thoughts out: [`as_chat_elsewhere`](../../library/engine/completions_voice/specs/Lib.antt) proves that every other request is written with the model's own description.
+* **A schema or `json_object` is refused for a model with thinking tags,** and together with `ignore_eos`. The callable applies a schema only once the thoughts have ended, and in a completion that may never happen. If the model has no such tags, don't set `thinking_ends` in the callable: the worker can't see that setting, and a completion might then go out without its schema.
+* **No start token is put before the prompt.** For a model whose tokenizer adds one, such as the DeepSeek distill, the prompt is one token shorter than in vLLM, unless the client writes that marker.
+
 **Only for models that write their calls as Qwen3 does.** The worker finds the [markers](../../library/engine/tool_marks) in the model's table, and they don't show how a model uses them: Qwen3-Coder has the same ones and writes its calls another way. So `serve` checks it, by two files:
 
 | File | Written by | Says |
@@ -194,7 +204,7 @@ If they don't fit, `serve` ends with exit 3 before the worker starts. Nothing of
 
 Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
-**With the first entry alone, it has served a real model,** Qwen3-0.6B in float32, always with the most likely token. Replies with several stop texts, whole, streamed and several at once, were the plain reply cut at the right place. `include_reasoning: true` and `enable_thinking: false` gave the plain reply. With the second and the third entry it has only been tried with made-up callables.
+**With the first entry alone, it has served a real model,** Qwen3-0.6B in float32, always with the most likely token. Replies with several stop texts, whole, streamed and several at once, were the plain reply cut at the right place. `include_reasoning: true` and `enable_thinking: false` gave the plain reply. With the other entries it has only been tried with made-up callables.
 
 ## When the worker stops
 
