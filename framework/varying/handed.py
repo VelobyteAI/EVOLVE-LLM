@@ -35,14 +35,6 @@ class OpenEngine:
     def places(self):
         return Selection([("bind", "engine", self.term)], Library()).left_open
 
-    def with_numbers(self, values):
-        term = self.term
-        for given, name in zip(self.inputs, self.names()):
-            if name not in values:
-                raise SystemExit(f"the log of today has no number {name}")
-            term = swap(term, given, values[name])
-        return term
-
     def numbers_of(self, engine):
         found = self.matched(self.term, engine)
         if found is None:
@@ -61,7 +53,3 @@ class OpenEngine:
             return None
         parts = [self.matched(*pair) for pair in zip(mine, other)]
         return None if None in parts else [entry for part in parts for entry in part]
-
-
-def handed_over(problem, log):
-    return OpenEngine(problem, log).names()

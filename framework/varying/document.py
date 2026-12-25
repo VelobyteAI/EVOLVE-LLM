@@ -1,16 +1,17 @@
 import json
 from collections import Counter
 
+from .direction import meanings
 from .forms import short_name, write
 
 NEEDS_A_WORKER, NEEDS_NONE = {"build": True}, {"build": False}
 
 
-def document(log, parameters, ties, template):
+def document(log, parameters, ties, template, meaning):
     entries = [f"    {json.dumps(name)}: {json.dumps(body)}" for name, body in parameters]
     ties, steps = ([f"    {json.dumps(line)}" for line in lines] for lines in (ties, template))
     return (f'{{"log": {json.dumps(log)},\n "parameters": {{\n' + ",\n".join(entries) + '},\n "ties": [\n'
-            + ",\n".join(ties) + '],\n "template": [\n' + ",\n".join(steps) + "]}")
+            + ",\n".join(ties) + '],\n "template": [\n' + ",\n".join(steps) + f'],\n "meaning": {json.dumps(meaning)}}}')
 
 
 def number_entry(number):
@@ -32,7 +33,7 @@ class Json:
         self.known = {*domains.numbers, *domains.choices, *(number.name for number in own), "here"}
 
     def text(self):
-        return document(self.log, self.parameters(), self.ties(), self.template())
+        return document(self.log, self.parameters(), self.ties(), self.template(), meanings(self.domains.unordered))
 
     def parameters(self):
         found = [entry for hole in self.selection.holes for entry in self.entries(hole)]
