@@ -23,12 +23,15 @@ A store in its `config`. For [vLLM's](../../../../callables/vllm/README.md#texts
 "store_bytes": 20000000000
 ```
 
+**Leave `"draw": 0` there,** as the configurations for vLLM have it. The keeper doesn't know tokens that the callable draws by itself. It may then take a text for too short and not save it.
+
 **Without `places` the engine runs as `never_ahead` and says nothing about it.** What `share` asks of an engine is on [the page of the callable](../../../../callables/vllm/README.md#shared-memory).
 
 ## What it costs
 
 * **Host memory,** pinned from the start. Reckon it as tokens of a text × bytes a token × `places`. The bytes a token are layers × key-value heads × size of a head × 2, for keys and values, × bytes of a number. That is 147,456 for Qwen3-8B in `bfloat16` and 114,688 for Qwen3-0.6B. So 32 texts of 4,000 tokens take about 19 GB with the 8B.
 * **A place for every turn.** What a conversation was at its last turn stays beside what it is now, until places run out. So count turns for `places`, not conversations: 20 people who each come back twice within the time you care about need 60.
+* **A long text can come back later than without a store.** If no older reply is running, this engine reads a prompt in pieces of 256 tokens, and it asks the store for each piece. Each time the text is copied again from its start, in a call of its own. So on long texts much of the gain may be lost, and with few people at once all of it and more. That is reckoned and not measured. Beside older replies the pieces are larger. If the worker takes [open numbers](../../README.md#numbers-handed-over-at-the-start), a larger `fixed_chunk.tokens`, such as 2048, makes fewer pieces. In return a long new text holds up the replies beside it for longer.
 * **A wait for everybody in the call.** A call that takes a text from the store waits for the copy, and so does one that overwrites a sequence that is being saved.
 
 ## What to look at
