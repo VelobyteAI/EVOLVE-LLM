@@ -18,9 +18,9 @@ built room0 answering_sharing $t/room0-log
 callables/build build/callables
 uv venv --quiet --python 3.12 $t/python; uv pip install --quiet --python $t/python/bin/python jinja2 tokenizers==0.23.3
 play() { echo "== $*"; $t/python/bin/python trial/shared.py $t/plenty "$t/$1" "${@:2}" 2>&1 | tail -c 12000 || bad=1; echo "at $((SECONDS-s)) s"; }
-play whole 500 7 idle
-play room0 500 7 middle
-play room0 120 7 middle damage
+play whole 4000 8 idle
+play room0 4000 8 middle
+play room0 500 8 middle damage
 echo "bad $bad"
 echo "#### stop"
 exit $bad

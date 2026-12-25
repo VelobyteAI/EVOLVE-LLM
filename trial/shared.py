@@ -7,6 +7,7 @@ here = Path(__file__).resolve().parent
 _argv, sys.argv = sys.argv, ["tools.py", plenty, tight, str(count), str(seed)]
 exec(compile((here / "tools.py").read_text().split("(A, _), (B, place) = start(")[0], str(here / "tools.py"), "exec"))
 WHOLE, AT_ONCE = 2560, 24
+damage = _argv[6] if len(_argv) > 6 else ""
 scripts = Path(tempfile.mkdtemp())
 
 
