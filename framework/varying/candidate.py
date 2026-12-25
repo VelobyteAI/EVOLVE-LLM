@@ -5,7 +5,8 @@ import sys
 from pathlib import Path
 
 from .forms import read_forms
-from .handed import LARGEST_NUMBER, OpenEngine
+from .handed import LARGEST_NUMBER
+from .standing import Shelf
 
 
 class Refused(Exception):
@@ -118,7 +119,7 @@ class Candidate:
 
 
 def main():
-    given, domains, out, *open_engine = map(Path, sys.argv[1:])
+    given, domains, out, *place = map(Path, sys.argv[1:])
     offered = json.loads(domains.read_text())
     try:
         candidate = Candidate(offered, read_choices(given.read_text()), os.environ.get("ALLOW", "").split())
@@ -127,12 +128,14 @@ def main():
         sys.exit(3)
     (out / "choices").write_text(json.dumps(candidate.choices, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n")
     (out / "log").write_text(candidate.log())
-    if open_engine:
-        engine = OpenEngine(*open_engine)
-        for name, one in (("numbers", candidate), ("numbers_before", Candidate(offered, {}))):
-            numbers = one.numbers_for(engine)
-            if numbers is not None:
-                (out / name).write_text(json.dumps(numbers) + "\n")
+    if place:
+        shelf = Shelf(*place)
+        for end, one in (("", candidate), ("_before", Candidate(offered, {}))):
+            found = shelf.for_candidate(one)
+            if found:
+                standing, numbers = found
+                (out / f"standing{end}").write_text(f"{standing.folder}\n")
+                (out / f"numbers{end}").write_text(json.dumps(numbers) + "\n")
 
 
 if __name__ == "__main__":

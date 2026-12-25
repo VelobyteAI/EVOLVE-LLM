@@ -124,15 +124,17 @@ It ends with 0 if the candidate stands, with 1 if something of ours failed, and 
 
 `ROOM` is the disk space in MB that building may take. Each engine that is built at the same time needs a home of its own there, and there are at most four. The files must be committed, since the name stands for the commit. `SELECTION` starts from another log, `GUARD=no` leaves the game out.
 
-**If only numbers differ**, nothing has to be built. A worker of [`handed`](README.md#numbers-handed-over-at-the-start) takes them at the start, and the guard can take them as well:
+**If only numbers differ**, nothing has to be built. A worker [with open numbers](README.md#numbers-handed-over-at-the-start) takes them at the start, and the guard can take them as well:
 
 ```bash
-PROBLEM=handed SELECTION=framework/first/handed-log RUN_RESULTS_DIR=WORKER framework/first/build
+PROBLEM=opened SELECTION=framework/first/conversing-log RUN_RESULTS_DIR=WORKER framework/first/build
 framework/first/guard/build_open WORKER
 echo '{"second_chance.gain": 200}' | STANDING=WORKER framework/tools/candidate - OUT
 ```
 
-`build_open` puts the guard's program for all these numbers beside the worker. `candidate` then gives that worker if the engine asked for is the one of `handed` with other numbers, and plays the guard with them. `name` stands for the worker alone, and `numbers` holds what to hand over to it. For another order or another worth, build both with a copy of `handed-log` that names it as `SELECTION`, into a folder of its own. Every other engine is answered as before.
+`build_open` puts the guard's program for all these numbers beside the worker. `candidate` then gives that worker if the engine asked for is the worker's with other numbers, and plays the guard with them. `name` stands for the worker alone, and `numbers` holds what to hand over to it. Every other engine is answered as before.
+
+For another order or another guesser, build both from a log that has it, into a folder of its own. `STANDING` may also be the folder that holds several such folders: `candidate` takes the one that has the engine asked for. A worker can be used until something it was made from changes: EVOLVE, a package it rests on, or our own files for it. Then it is passed over, and `candidate` says so.
 
 ## What the answer means
 
