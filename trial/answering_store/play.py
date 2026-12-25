@@ -13,6 +13,7 @@ here = Path(__file__).resolve().parent
 conf = json.loads((repo / "configs/qwen3-gpu-vllm-small.json").read_text())
 words_of = Tokenizer.from_file(str(Path(conf["assets"]).expanduser() / "tokenizer.json"))
 SEATS, PLACES, SHORT, SLACK, BLOCK = 4, 64, 100, 8, 4
+GAIN = 64  # the second number of min_write_back in the selection's back: a text that adds fewer tokens to what is stored isn't saved
 GOOD = [i for i in range(1000, 20000) if (w := words_of.decode([i])).startswith(" ") and w[1:].isascii() and w[1:].isalpha()][:3000]
 assert len(GOOD) > 1000, "too few plain words in the tokenizer"
 wrong, servers = [], []
@@ -61,7 +62,7 @@ class Worker:
             time.sleep(0.02)
         if answer.status != 200: return {"status": answer.status, "said": text[-300:]}
         one = json.loads(text)
-        return {"said": one["choices"][0]["message"].get("content") or "", "why": one["choices"][0]["finish_reason"], "prompt": one["usage"]["prompt_tokens"]}
+        return {"said": one["choices"][0]["message"].get("content") or "", "why": one["choices"][0]["finish_reason"], "prompt": one["usage"]["prompt_tokens"], "given": one["usage"]["completion_tokens"]}
 
     def noted(self):
         """What the model wrote down since the last time, once it has been quiet for a while: a call sent ahead may still be out."""
@@ -128,7 +129,7 @@ def shared(a, b): return len(commonprefix([a, b]))
 
 def one_by_one(server, tell=tell):
     """Three turns of every chat. Returns for each turn what could be found and what was."""
-    chats, before, rows = [Chat(n, kind, "alone") for n, kind in enumerate(ROUND)], {}, []
+    chats, before, held, rows = [Chat(n, kind, "alone") for n, kind in enumerate(ROUND)], {}, {}, []
     server.noted()
     for turn in 1, 2, 3:
         for chat in chats:
@@ -146,9 +147,9 @@ def one_by_one(server, tell=tell):
             prompt = prompts[0]
             tell(len(prompt) == answer["prompt"], f"{server.name}: chat {chat.n}, turn {turn}: the prompt noted is not the one the server counted", len(prompt), answer["prompt"])
             computed = sum(max(0, min(e["start"] + e["count"], len(prompt)) - e["start"]) for e in seen if "row" in e)
-            row |= {"prompt": len(prompt), "found": len(prompt) - computed, "last": len(before.get(chat.n, [])),
+            row |= {"prompt": len(prompt), "found": len(prompt) - computed, "last": len(before.get(chat.n, [])), "held": held.get(chat.n, 0),
                     "own": shared(prompt, before.get(chat.n, [])), "any": max((shared(prompt, p) for p in before.values()), default=0)}
-            before[chat.n] = prompt
+            before[chat.n], held[chat.n] = prompt, len(prompt) + answer["given"]
             chat.goes_on(turn, answer["said"])
     return rows
 
@@ -165,9 +166,12 @@ def judged(rows, store):
         if find == "nothing" and row["own"] > SHORT: bad.append(f"the prompt shares more than the planted change leaves: {what}")
         if find == "part" and not SHORT < row["own"] < row["last"] - 100: bad.append(f"the blank changed something else: {what}")
         if store:
-            least = 0 if find == "nothing" else row["own"] - SLACK
+            # the last text went unsaved only if it added too little to the one that was found instead
+            unsaved = row["found"] < row["own"] - SLACK and row["held"] - row["found"] < GAIN
+            row["unsaved"] = unsaved
+            least = 0 if find == "nothing" or unsaved else row["own"] - SLACK
             if not least <= row["found"] <= row["any"]: bad.append(f"not found what could be found, or more: {what}")
-            if find != "nothing" and row["loaded"] < row["own"] - SLACK: bad.append(f"nothing was loaded: {what}")
+            if find != "nothing" and row["loaded"] < (row["found"] if unsaved else row["own"] - SLACK): bad.append(f"nothing was loaded: {what}")
         elif row["found"] > SHORT or row["loaded"]: bad.append(f"found without a store, so the chat had not lost its sequence: {what}")
     return bad
 
@@ -212,6 +216,7 @@ for row in alone["store"]:
     if row["turn"] > 1 and "found" in row: table[f"turn {row['turn']}, {row['kind'] if row['turn'] == 3 else 'tools' if row['kind'] not in ('plain', 'schema', 'another schema') else 'no tools'}"].append(row)
 for name, rows in sorted(table.items()):
     print(f"  {name}: of {sum(r['prompt'] for r in rows)} tokens of prompts {sum(r['found'] for r in rows)} were found")
+print(f"  {sum(r.get('unsaved', False) for r in alone['store'])} times the last text was not saved, since it added fewer than {GAIN} tokens to an older one that was found instead")
 print(f"  eight at once: {crowd['store'][1]} texts loaded, {len(crowd['store'][0])} replies compared")
 print(f"{len(wrong)} THINGS ARE NOT RIGHT" if wrong else "ALL RIGHT")
 sys.exit(bool(wrong))
