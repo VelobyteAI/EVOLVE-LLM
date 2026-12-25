@@ -96,6 +96,8 @@ The second prints a whole `(log …)`. If it finds none for a long row, try a la
 DEPTH=8 PROBLEM=$WORK/row SELECTION=$WORK/row-log framework/tools/instead shortest_prefill OUT
 ```
 
+**See every row one step from yours.** [`neighbours`](../../../framework/first/INSTEAD.md#one-step-in-a-row-of-passes) takes an engine's log with your row in it and writes a log for each: with a pass put in, one left out, or two that touch exchanged. `instead` exchanges a part, `neighbours` changes the row itself.
+
 **Let the search fill one place.** Put a name of your own where a part would stand, here `order`:
 
 ```bash

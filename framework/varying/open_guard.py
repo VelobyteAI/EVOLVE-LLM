@@ -9,11 +9,11 @@ JOINED = "joint.together"
 DIALECT = "guard_ground.small_dialect"
 SORT = ("component.Component", ("component.Either", "serving.Handle", "packing.Channel"))
 
-SOURCE = """use admits::Numbers;
-use component::{{Component, Either}};
+SOURCE = """use component::{{Component, Either}};
 use guard_ground::ground_with;
 use guard_play::{{SEATS, played_by}};
 use {back}::{back};
+use open_numbers::Numbers;
 use packing::Channel;
 use serving::Handle;
 
