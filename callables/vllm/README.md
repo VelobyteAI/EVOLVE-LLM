@@ -88,6 +88,18 @@ With `share`, a sequence takes only the blocks that its text needs, so many more
 
 Sequences with a common beginning share its full blocks, and a last block that is only partly filled is copied before one of them writes to it. vLLM holds state of full length for each row, so set `rows` if there are many sequences. A call with more rows takes several passes. A sequence that has not been used for long loses its row and keeps its blocks.
 
+## Schemas
+
+| In the configuration | Meaning |
+| --- | --- |
+| `schemas` | `true` if replies can be held to a `response_format` |
+| `thinking_ends` | The token that ends the model's thinking. The schema starts behind it. Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
+| `schema_seconds` | How long a schema may take to compile before its requests fail, 60 by default |
+
+vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. An entry has room for 32,000 words of settings, and a schema takes one word a byte.
+
+The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
+
 ## Texts in host memory
 
 | In the configuration | Meaning |
