@@ -14,5 +14,5 @@ for l in t:
 print('CROWD',name)
 for l,n in says.most_common(): print('CROWD  ',n,l)
 for k,v in nums.items():
-    a=[sum(c)/len(v) for c in zip(*v)]; print('CROWD   %s: %d messages, %.1f entries each, %d held, %.0f%% gave back, %.0f%% sent ahead, %.0f%% both; longest stand %s; read again %s of %s tokens or prompts'%(k,a[0],a[1]/a[0],a[2],100*a[3]/a[0],100*a[4]/a[0],100*a[5]/a[0],max(longest.get(k,[0])),sum(x[0] for x in again[k])/200,sum(x[1] for x in again[k])/200))
+    a=[sum(c)/len(v) for c in zip(*v)]; print('CROWD   %s: %d messages, %.1f entries each, %d held, %.0f%% gave back, %.0f%% sent ahead, %.0f%% both; longest stand %s; read again %s of %s tokens or prompts'%(k,a[0],a[1]/a[0],a[2],100*a[3]/a[0],100*a[4]/a[0],100*a[5]/a[0],max(longest.get(k,[0])),sum(x[0] for x in again[k])/len(again[k]),sum(x[1] for x in again[k])/len(again[k])))
     f=first[k]; print('CROWD      first token: mean %.0f, longest %.0f on average and %d at most; whole game %.0f rounds; draws %d'%(sum(x[0] for x in f)/len(f),sum(x[1] for x in f)/len(f),max(x[1] for x in f),sum(x[2] for x in f)/len(f),len(f)))
