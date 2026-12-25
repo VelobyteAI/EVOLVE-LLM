@@ -4,9 +4,11 @@
 
 ## What it does differently
 
-The default keeps room for a text of full length in every sequence. Here all texts share one memory, so far more can run at once. Otherwise it works as the default does: it sends the next call while the last one is still being computed, guesses tokens from the text, reads long prompts in pieces and starts a question from another one's text.
+The default keeps room for a text of full length in every sequence. Here all texts share one memory, so far more can run at once. Otherwise it works much as the default does: it sends the next call while the last one is still being computed, guesses tokens from the text, reads long prompts in pieces and starts a question from another one's text.
 
 A new question comes in only once its text and its whole reply fit, together with all who have begun and all who came before it. [`gives_way`](../../../../library/engine/gives_way) decides that, and whose text is given back.
+
+Questions are read in the order in which they came, with [`first_come`](../../../../library/engine/first_come). The default reads the shortest first. With a tight memory that wastes it: the short ones take places and tokens, are then turned away because older ones come first, and the older long ones get nothing. With plenty of memory shortest first would be the better order, and replies would come a little sooner on average.
 
 It is built for the problem [`sharing`](../../README.md#an-engine-whose-texts-share-memory). The callable has to tell its memory, and to overlap calls itself.
 
