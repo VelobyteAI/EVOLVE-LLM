@@ -1,4 +1,5 @@
 import json
+import random
 import sys
 from array import array
 from os.path import abspath, dirname
@@ -25,17 +26,18 @@ def words(prompt, warm):
     return out
 
 
-def play(ahead, warm, guesses=0):
-    told, waits, asked = [], 0, 0
+def play(ahead, warm, guesses=0, back=False):
+    told, waits, asked, gone, dice = [], 0, 0, 0, random.Random(ahead)
     lines = serve.Sequences(model.forward, (SEQUENCES, LENGTH, VOCABULARY), 2048, lambda raised, answers: told.append((raised, list(answers))), *model.stores)
     prompts = [tokenizer.apply_chat_template([{"role": "user", "content": f"Invent person number {n}. Say who it is."}], add_generation_prompt=True, enable_thinking=False, tokenize=True, return_dict=False) for n in range(SEQUENCES)]
     settings = [words(prompt, warm) if n % 2 else [] for n, prompt in enumerate(prompts)]
     texts, done = [list(prompt) for prompt in prompts], [False] * SEQUENCES
     keeps = [0] * SEQUENCES
 
-    def send(rows):
-        batch = [word for n, keep, tokens, want in rows for word in (n, n, keep, len(tokens), 0, want, *tokens)]
-        lines.step(0, array("I", batch + [serve.FAILED] + [word for n, *_ in rows for word in (len(settings[n]), *settings[n])]))
+    def send(rows, given=()):
+        batch = [word for n in given for word in (n, n, 0, 0, 0, 0)]
+        batch += [word for n, keep, tokens, want in rows for word in (n, n, keep, len(tokens), 0, want, *tokens)]
+        lines.step(0, array("I", batch + [serve.FAILED] + [0] * len(given) + [word for n, *_ in rows for word in (len(settings[n]), *settings[n])]))
 
     def read(rows):
         while rows and not told:
@@ -47,8 +49,13 @@ def play(ahead, warm, guesses=0):
             answers = answers[want:]
 
     while not all(done):
-        rows = [(n, keeps[n], texts[n][keeps[n] :] + [end] * guesses, 1 + guesses) for n in range(SEQUENCES) if not done[n]]
-        send(rows)
+        given = [n for n in range(SEQUENCES) if back and keeps[n] and dice.random() < 0.3]
+        for n in given:
+            keeps[n] = 0
+        gone += len(given)
+        rested = [n for n in given if dice.random() < 0.5] if any(not done[n] and n not in given for n in range(SEQUENCES)) else []
+        rows = [(n, keeps[n], texts[n][keeps[n] :] + [end] * guesses, 1 + guesses) for n in range(SEQUENCES) if not done[n] and n not in rested]
+        send(rows, given)
         calls = [[(n, len(texts[n]) + step, [serve.LATER + len(texts[n]) + step], 1) for n, *_ in rows] for step in range(ahead)]
         for later in calls:
             send(later)
@@ -72,7 +79,7 @@ def play(ahead, warm, guesses=0):
     for n in range(1, SEQUENCES, 2):
         person = json.loads(tokenizer.decode(replies[n][:-1]))
         assert set(person) == {"name", "age", "city"} and 0 <= person["age"] <= 99 and person["city"] in ("Rome", "Oslo", "Lima"), person
-    print(f"ok   {f'{ahead} ahead' if ahead else 'one at a time'}, {'warm' if warm else 'cold'}, {guesses} guesses: {waits} of {asked} entries had to wait, one reply: {tokenizer.decode(replies[1][:-1])!r}", flush=True)
+    print(f"ok   {f'{ahead} ahead' if ahead else 'one at a time'}, {'warm' if warm else 'cold'}, {guesses} guesses: {waits} of {asked} entries had to wait, {gone} texts were given back, one reply: {tokenizer.decode(replies[1][:-1])!r}", flush=True)
     return replies
 
 
@@ -149,6 +156,9 @@ for warm in (False, True):
     for ahead in (1, 2, 5):
         assert play(ahead, warm) == usual, "going ahead changes a reply"
     assert play(0, warm, 3) == usual, "guesses change a reply"
+    if config.get("share"):
+        for ahead in (0, 1, 2):
+            assert play(ahead, warm, back=True) == usual, "a text given back and taken up again changes a reply"
 for broken in range(2, 7):
     trouble(cold[1], broken)
 print("ok   a choice that was put off and fails gives an error and no old answer")
