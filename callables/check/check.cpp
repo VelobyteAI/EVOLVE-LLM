@@ -71,10 +71,11 @@ struct Supply {
     decltype(&callable_step) step = nullptr;
     decltype(&callable_close) close = nullptr;
     decltype(&callable_extras) extras = nullptr;
+    uint32_t (*memory)(uint32_t *, size_t) = nullptr;
     decltype(&callable_begin) begin = nullptr;
     decltype(&callable_submit) submit = nullptr;
     decltype(&callable_collect) collect = nullptr;
-    uint32_t offers[2] = {unwritten, unwritten};
+    uint32_t offers[2] = {unwritten, unwritten}, told[2] = {0, 1};
     Check form{"form", 0, 0, {}};
     Check answered{"answered", 0, 0, {}};
 
@@ -86,6 +87,7 @@ struct Supply {
         find(step, "callable_step");
         find(close, "callable_close");
         find(extras, "callable_extras");
+        find(memory, "callable_memory");
         find(begin, "callable_begin");
         find(submit, "callable_submit");
         find(collect, "callable_collect");
@@ -96,6 +98,10 @@ struct Supply {
         const uint32_t limits[3] = {sequences, length, vocabulary};
         return !open(reinterpret_cast<const uint8_t *>(config.data()), config.size(), limits, 3, offers, 2);
     }
+
+    size_t takes(size_t tokens) const { return (tokens + told[1] - 1) / told[1] * told[1]; }
+
+    bool roomy() const { return !told[0] || sequences * takes(length) <= told[0]; }
 
     std::vector<Words> call(const std::vector<Entry> &entries, uint32_t mode = 0, bool lawful = true, const Words &notes = {}) {
         Words batch = flat(entries, notes);
@@ -164,7 +170,7 @@ struct Trial : Dice {
     Words wrong(const Text &text, uint32_t from, uint32_t count) {
         Words guesses;
         for (uint32_t i = 0; i < count; ++i) guesses.push_back(below(supply.vocabulary));
-        if (from < text.tokens.size() && guesses[0] == text.tokens[from])
+        if (count && from < text.tokens.size() && guesses[0] == text.tokens[from])
             guesses[0] = (guesses[0] + 1) % supply.vocabulary;
         return guesses;
     }
@@ -176,8 +182,8 @@ struct Trial : Dice {
 
     void reference() {
         uint32_t count = std::min(supply.sequences - 1, 8u);
-        for (uint32_t s = 0; s < count; ++s) {
-            uint32_t size = s ? between(supply.length / 2, supply.length) : supply.length;
+        for (uint32_t n = 0; n < count; ++n) {
+            uint32_t s = supply.roomy() ? n : 0, size = n ? between(supply.length / 2, supply.length) : supply.length;
             Text text;
             text.prompt = between(1, size / 2);
             for (uint32_t i = 0; i < text.prompt; ++i) text.tokens.push_back(below(supply.vocabulary));
@@ -413,6 +419,122 @@ struct Trial : Dice {
             for (size_t n = 0; n < got.size(); ++n)
                 same(check, texts[who[n]], entries[n].appended() - entries[n].want, got[n], "beside notes for a store");
         }
+    }
+
+    void shares() {
+        auto &check = begin("shares");
+        if (!supply.told[0]) return;
+        struct Held {
+            uint32_t text, good, length;
+        };
+        std::vector<Held> held(supply.sequences, {0, 0, 0});
+        std::vector<Entry> given;
+        for (uint32_t s = 0; s < supply.sequences; ++s) given.push_back({s, s, 0, {}});
+        given.push_back(part(texts[0], 0, 0, 1));
+        supply.call(given);
+        held[0] = {0, 1, 1};
+        Words words(8192);
+        auto count = supply.extras ? supply.extras(words.data(), words.size()) : 0;
+        auto first = count < 3 ? count : 3 + size_t{words[2]};
+        bool stores = count >= first + 3 && words[first + 1];
+        size_t full = 0, both = 0;
+        for (int round = 0; round < 400; ++round) {
+            auto next = held;
+            std::vector<Entry> entries;
+            std::vector<uint32_t> who, order(supply.sequences);
+            std::vector<bool> named(supply.sequences), source(supply.sequences);
+            for (uint32_t s = 0; s < supply.sequences; ++s) order[s] = s;
+            std::shuffle(order.begin(), order.end(), random);
+            auto sum = [&] {
+                size_t total = 0;
+                for (uint32_t s = 0; s < supply.sequences; ++s) total += supply.takes(next[s].length);
+                return total;
+            };
+            bool grows = false, cuts = false;
+            for (auto s : order) {
+                if (named[s] || !below(3)) continue;
+                auto from = below(3) ? s : below(supply.sequences);
+                if (!named[from] && !next[from].length) from = s;
+                auto keep = held[from].length ? between(0, held[from].good) : 0;
+                if (keep == size(texts[held[from].text])) --keep;
+                auto text = keep ? held[from].text : below(static_cast<uint32_t>(texts.size()));
+                auto before = next[s];
+                next[s] = {text, keep + 1, keep + 1};
+                named[s] = true;
+                while (sum() > supply.told[0]) {
+                    auto other = below(supply.sequences);
+                    if (!named[other] && !source[other] && other != from) next[other].length = 0;
+                    if (std::none_of(order.begin(), order.end(), [&](auto o) { return !named[o] && !source[o] && o != from && next[o].length; })) break;
+                }
+                if (sum() > supply.told[0]) {
+                    next[s] = before;
+                    named[s] = false;
+                    continue;
+                }
+                while (next[s].length < size(texts[text]) && below(24)) {
+                    ++next[s].length;
+                    if (sum() > supply.told[0]) {
+                        --next[s].length;
+                        break;
+                    }
+                }
+                next[s].good = next[s].length;
+                for (auto more = below(3) ? 0 : between(1, 9); more && next[s].length < supply.length; --more) {
+                    ++next[s].length;
+                    if (sum() > supply.told[0]) {
+                        --next[s].length;
+                        break;
+                    }
+                }
+                source[from] = true;
+                grows |= supply.takes(next[s].length) > supply.takes(held[s].length);
+                cuts |= supply.takes(next[s].length) < supply.takes(held[s].length);
+                auto entry = part(texts[text], s, keep, next[s].good);
+                entry.source = from;
+                auto guesses = wrong(texts[text], next[s].good, next[s].length - next[s].good);
+                entry.tokens.insert(entry.tokens.end(), guesses.begin(), guesses.end());
+                entry.want = between(1, entry.appended());
+                entries.push_back(entry);
+                who.push_back(text);
+            }
+            if (entries.empty()) continue;
+            full += sum() == supply.told[0];
+            both += sum() == supply.told[0] && grows && cuts;
+            std::vector<Entry> all;
+            for (uint32_t s = 0; s < supply.sequences; ++s)
+                if (held[s].length && !next[s].length) all.push_back({s, s, 0, {}});
+            auto gone = static_cast<uint32_t>(all.size());
+            all.insert(all.end(), entries.begin(), entries.end());
+            Words notes;
+            for (uint32_t n = 0; stores && n < 3; ++n) {
+                notes.insert(notes.end(), {1, 0, below(supply.sequences), words[first], below(words[first + 1])});
+                auto query = gone + below(static_cast<uint32_t>(entries.size()));
+                if (!all[query].keep) notes.insert(notes.end(), {2, query, words[first], below(words[first + 1])});
+                notes.insert(notes.end(), {3, gone + below(static_cast<uint32_t>(entries.size())), words[first], below(words[first + 1])});
+            }
+            auto got = supply.call(all, below(supply.offers[0]), true, notes);
+            for (size_t n = 0; n < entries.size(); ++n) {
+                auto &now = next[entries[n].sequence];
+                auto from = now.length - entries[n].want;
+                if (from < now.good) same(check, texts[who[n]], from, slice(got[gone + n], 0, now.good - from), "in shared memory");
+            }
+            held = next;
+        }
+        printf("shares %u tokens in steps of %u: %zu calls left it full, and in %zu of them some texts grew and others shrank\n", supply.told[0], supply.told[1], full, both);
+        if (!supply.roomy()) check.expect(both, "the memory was never full");
+    }
+
+    void apart() {
+        chunks();
+        rollback();
+        reuse();
+        idle();
+        forks();
+        draws();
+        wants();
+        modes();
+        batches();
+        stores();
     }
 
     void settings(const Words &given) {
@@ -694,19 +816,13 @@ int main(int count, char **words) {
     trial.checks.reserve(16);
     if (!open.wrong) {
         printf("offers %u modes and %u drawn tokens\n", supply.offers[0], supply.offers[1]);
+        if (supply.memory && supply.memory(supply.told, 2) < 2) supply.told[0] = 0, supply.told[1] = 1;
         trial.reference();
-        trial.chunks();
-        trial.rollback();
-        trial.reuse();
-        trial.idle();
-        trial.forks();
-        trial.draws();
-        trial.wants();
-        trial.modes();
-        trial.batches();
-        trial.stores();
-        if (!settings.empty()) trial.settings(settings);
-        if (illegal) trial.illegal();
+        trial.shares();
+        if (supply.roomy()) trial.apart();
+        else printf("the memory is too small for the checks at full length\n");
+        if (supply.roomy() && !settings.empty()) trial.settings(settings);
+        if (supply.roomy() && illegal) trial.illegal();
         close.expect(!supply.close(), "it reported a failure");
         close.expect(waitpid(-1, nullptr, WNOHANG) < 0, "it left a child process");
     }
