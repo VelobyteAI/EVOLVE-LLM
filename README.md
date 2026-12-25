@@ -37,7 +37,7 @@ The family's file also says how a prompt ends. [`qwen3.json`](models/families/qw
 | --- | --- |
 | `context`, `max_tokens`, `default_tokens` | The longest sequence, and the largest and the usual reply. `prepare` refuses a context above the `max_position_embeddings` in the model's `config.json`. |
 | `name` | Only with a family in `model`: what the model is called |
-| `capacity` | Requests computed at once. The callable has to offer as many sequences. |
+| `capacity` | Requests computed at once. The callable has to offer as many sequences. [How many to set](START.md#how-many-places) |
 | `request` | Optional. The largest request body in bytes, 65536 if absent |
 | `address` | Optional. The IPv4 address to listen on, 127.0.0.1 if absent. [Read this first](PROXY.md) |
 | `patience` | Optional. After how many seconds a client is cut who makes no room for the rest of its reply, or whose network is gone. 600 if absent |
