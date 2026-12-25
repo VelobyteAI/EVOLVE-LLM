@@ -1,0 +1,168 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.List use [], ◌++◌ };
+
+use bytewise::Reader;
+
+#[derive(Drop)]
+pub struct Cutter {
+    pub mode: u8,
+    pub held: Vec<u8>,
+    pub left: Vec<u8>,
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn empty(mode: u8) -> Cutter
+    ensures { result ≡ specs.at mode [] [] }
+{
+    Cutter { mode, held: Vec::new(), left: Vec::new() }
+}
+
+#[total]
+fn thinking() -> Cutter
+    ensures { result ≡ specs.thinking }
+{
+    Cutter { mode: 1, held: Vec::new(), left: copied(b"<tool_call>") }
+}
+
+#[total]
+fn afresh(kept: Cutter, byte: u8, out: &mut Vec<u8>) -> Cutter
+    ensures { result ≡ (specs.afresh kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.afresh kept byte).1 }
+{
+    out.extend_from_bytes(&kept.held);
+    if byte == 60 { return Cutter { mode: 1, held: copied(b"<"), left: copied(b"tool_call>") }; }
+    out.push(byte);
+    thinking()
+}
+
+#[total]
+fn on(kept: Cutter, byte: u8, out: &mut Vec<u8>) -> Cutter
+    ensures { result ≡ (specs.on kept byte kept.left).0 }
+    ensures told { out.new ≡ out.old ++ (specs.on kept byte kept.left).1 }
+{
+    if kept.left.is_empty() || kept.left[0] != byte { return afresh(kept, byte, out); }
+    if kept.left.len() > 1 {
+        let mut held = kept.held;
+        held.push(byte);
+        return Cutter { mode: 1, held, left: copied(&kept.left[1..]) };
+    }
+    out.push(248);
+    out.extend_from_bytes(b"<tool_call>");
+    empty(2)
+}
+
+#[total]
+fn marked(kept: Cutter, byte: u8, out: &mut Vec<u8>) -> Cutter
+    ensures { result ≡ (specs.marked kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.marked kept byte).1 }
+{
+    if byte == 248 && kept.mode == 2 { return empty(0); }
+    out.extend_from_bytes(&kept.held);
+    out.push(byte);
+    if byte == 249 { return thinking(); }
+    if byte == 254 || byte == 255 { return empty(3); }
+    empty(0)
+}
+
+#[total]
+fn step(kept: Cutter, byte: u8, out: &mut Vec<u8>) -> Cutter
+    ensures { result ≡ (specs.step kept byte).0 }
+    ensures told { out.new ≡ out.old ++ (specs.step kept byte).1 }
+{
+    if kept.mode == 3 {
+        out.push(byte);
+        return kept;
+    }
+    if byte >= 248 { return marked(kept, byte, out); }
+    if kept.mode == 1 { return on(kept, byte, out); }
+    out.push(byte);
+    kept
+}
+
+#[total]
+fn cut_all(kept: Cutter, text: &[u8]) -> (Cutter, Vec<u8>)
+    ensures { result ≡ specs.read specs.rules kept text.now }
+{
+    let mut state = kept;
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let byte = rest[0];
+        state = step(state, byte, &mut out);
+        rest = &rest[1..];
+    }
+    (state, out)
+}
+
+#[total]
+fn again(kept: &Cutter) -> Cutter
+    ensures { result ≡ kept.now }
+{
+    Cutter { mode: kept.mode, held: copied(&kept.held), left: copied(&kept.left) }
+}
+
+#[derive(Drop)]
+struct Until<R> {
+    inner: R,
+}
+
+impl<level l, R: Reader<l>> Reader<l> for Until<R>
+where
+    l >= 1,
+{
+    type Kept = (R::Kept, Cutter);
+    ghost State = { R-Reader.State × specs.Cutter };
+    ghost view = { λ x. (R-Reader.view x.0, x.1) };
+    ghost rules = { λ it. specs.joined (R-Reader.rules it.inner) };
+    ghost meaning = { λ it. specs.until_a_call (R-Reader.meaning it.inner) };
+    ghost whole = { λ it. specs.ap specs.until_a_call (R-Reader.whole it.inner) };
+
+    #[total]
+    fn first(&self, id: u64, raw: &[u8]) -> (R::Kept, Cutter) {
+        (self.inner.first(id, raw), empty(0))
+    }
+
+    #[total]
+    fn step(&self, kept: (R::Kept, Cutter), byte: u8, out: &mut Vec<u8>) -> (R::Kept, Cutter) {
+        let (inner, cutter) = kept;
+        let mut told = Vec::new();
+        let inner = self.inner.step(inner, byte, &mut told);
+        let (cutter, more) = cut_all(cutter, &told);
+        out.extend_from_bytes(&more);
+        (inner, cutter)
+    }
+
+    #[total]
+    fn copy(&self, kept: &(R::Kept, Cutter)) -> (R::Kept, Cutter) {
+        (self.inner.copy(&kept.0), again(&kept.1))
+    }
+
+    #[total]
+    fn rest(&self, kept: &(R::Kept, Cutter)) -> Vec<u8> {
+        let last = self.inner.rest(&kept.0);
+        let (cutter, mut out) = cut_all(again(&kept.1), &last);
+        out.extend_from_bytes(&cutter.held);
+        out
+    }
+}
+
+#[total]
+pub fn until_a_call_open<level l, R: Reader<l> + Drop<l>>(inner: R) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reader.meaning result ≡ specs.until_a_call (R-Reader.meaning inner) }
+{
+    Until { inner }
+}
