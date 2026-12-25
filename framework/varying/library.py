@@ -22,6 +22,21 @@ class Library:
             self.packages[package] = read_forms(path.read_text())[0][2:] if path.is_file() else ()
         return self.packages[package]
 
+    def rules(self):
+        for path in sorted((ROOT / "library/engine").glob("*/package.evolve")):
+            package = path.parent.name
+            own = {entry[1] for entry in self.entries(package) if entry[0] == "mean"}
+            for entry in self.entries(package):
+                if entry[0] == "know":
+                    taken, premises, facts = entry[2:5]
+                    yield ({word: self.qualified(sort, package) for word, sort in taken},
+                           *(self.in_full(terms, package, own) for terms in (premises, facts)))
+
+    def in_full(self, term, package, own):
+        if isinstance(term, str):
+            return f"{package}.{term}" if term in own else term
+        return tuple(self.in_full(part, package, own) for part in term)
+
     def signature(self, part):
         if part not in self.signatures:
             package, _, name = part.partition(".")
