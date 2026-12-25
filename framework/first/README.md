@@ -95,7 +95,7 @@ The run configuration gives every number by its full name:
 | Path | Holds |
 | --- | --- |
 | [`opened/watched`](opened/watched) | Logs whose workers `try` builds with open numbers, in a folder named after their problem. A log put there is all it takes. `try` builds one from each `NAME-log` as well. All of them only when something they rest on has changed. |
-| [`opened/asked`](opened/asked) | Logs that are built when somebody asks, in folders of the same kind: push a branch called `build/asked/PROBLEM/NAME` |
+| [`opened/asked`](opened/asked) | Logs that are built when somebody asks, in folders of the same kind: push a branch called `build/asked/PROBLEM/NAME`. `NAME` may also be a [selection](selections) for that problem. |
 | [`opened/worker`](opened/worker) | What is written by hand, once for all of them: what the worker promises beside its problem, its own half of the worker and its proofs |
 | [`opened/refusals`](opened/refusals) | Shows each refusal of a built worker |
 
