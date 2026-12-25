@@ -194,15 +194,7 @@ If they don't fit, `serve` ends with exit 3 before the worker starts. Nothing of
 
 Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
-**With the first entry alone, it has served a real model,** Qwen3-0.6B in float32, always with the most likely token. Replies with several stop texts, whole, streamed and several at once, were the plain reply cut at the right place. `include_reasoning: true` and `enable_thinking: false` gave the plain reply. With the third entry it has only been tried with made-up callables.
-
-**Replies in JSON have been tried with the same model,** in float32 and with the most likely token too, by a worker with the first two entries and the [vLLM callable](../../callables/vllm) with `"schemas": true`:
-
-* The schemas had objects, nested objects, arrays, fixed choices, patterns and shared definitions, and `json_object` was asked for as well. Every reply that came to its end kept to its schema. One that runs out of tokens is cut off in the middle, and `finish_reason` says `length`.
-* A reply was the same whole and streamed, alone and beside others, and whether or not the callable launched a call before the last one was answered. Plain replies beside them didn't change.
-* Schemas that can't be applied were refused as the table says. One that only the compiler refuses gets an error 500.
-
-Not tried with JSON: a model that thinks first, other settings than the most likely token, and other models.
+**With all three entries it has served a small real model,** Qwen3-0.6B in float32, always with the most likely token, through `serve` and the [vLLM callable](../../callables/vllm) with `"schemas": true`. Replies with several stop texts were the plain reply cut at the right place. Every reply under a schema that came to its end kept to it, whole and streamed: objects, nested objects, arrays, fixed choices, patterns, shared definitions and `json_object`. Every call for a tool had an offered name and a JSON object as its arguments, also with two calls in one reply and in second turns with results. A reply broken off inside a call, by a stop text, by `max_tokens` or by the model's own end, was never marked `tool_calls`; the model didn't end there by itself, so the script put that end in. Requests with tools, with stop texts, with schemas and plain ones, served side by side, each got the reply they get alone. The refusals were as the table says, with the field named, except that a schema only the compiler refuses gets an error 500. Not tried: a larger model, bfloat16, a temperature above 0, and a model that thinks first together with a schema.
 
 ## When the worker stops
 
