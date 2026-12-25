@@ -17,14 +17,14 @@ def spelled(words):
 
 
 class Call:
-    def __init__(self, rows, asked, began):
-        self.rows, self.asked, self.began, self.answers = rows, asked, began, None
+    def __init__(self, rows, asked, lands):
+        self.rows, self.asked, self.lands, self.answers = rows, asked, lands, None
         self.open_end = any(new == [-1] for _, _, new, *_ in rows)
 
 
 def open(config, limits, budget):
     plant, pause, late = config.get("plant", "none"), config.get("pause", 0.002), config.get("late", 0)
-    delayed, lasts, device, seen, before = [], {}, {}, {}, set()
+    delayed, lasts, device, seen, before, busy = [], {}, {}, {}, set(), [0]
     count = {"calls": 0, "ahead": 0, "in a row": 0, "outside": 0}
 
     def free(text):
@@ -69,7 +69,8 @@ def open(config, limits, budget):
     def forward(mode, moves, rows):
         decide()
         rows = [(name, list(past), list(new), want, settings) for name, past, new, want, settings in rows]
-        call = Call(rows, [asks(settings, want) for *_, want, settings in rows], time.monotonic())
+        call = Call(rows, [asks(settings, want) for *_, want, settings in rows], max(time.monotonic(), busy[0]) + pause)
+        busy[0] = call.lands
         ahead = {name for name, _, new, *_ in rows if new == [-1]}
         count["calls"] += 1
         count["ahead"] += len(ahead)
@@ -81,7 +82,7 @@ def open(config, limits, budget):
         def read():
             if plant == "every call" or plant == "open calls" and call.open_end or delayed and delayed[-1] is call:
                 decide()
-            if time.monotonic() - call.began < pause:
+            if time.monotonic() < call.lands:
                 return None
             lasts.update((name, answer[-1]) for (name, *_), answer in zip(call.rows, call.answers) if answer)
             return call.answers
