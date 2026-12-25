@@ -170,8 +170,8 @@ def open(config, limits, budget):
 
     def forward(mode, moves, rows):
         copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
-        held = any(len(history) < leaving.get(sequence, 0) for sequence, history, *_ in rows) or any(target in leaving for _, target, _ in moves)
-        held and leaving.clear()
+        writes = any(len(history) < leaving.get(sequence, 0) for sequence, history, *_ in rows) or any(target in leaving for _, target, _ in moves)
+        writes and leaving.clear()
         arrived.clear()
         finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if s in resident}, [], [], [], {}, {}
         for sequence, history, tokens, want, settings in rows:
@@ -199,7 +199,7 @@ def open(config, limits, budget):
         output.kv_cache_block_copies = [KVCacheBlockCopy(*p) for s, t, k in moves for p in zip(blocks(s, k), blocks(t, k))]
         needs = {**resident, **needs}
         resident.clear()
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, writes))
         resident.update(needs)
         names = list(output.num_scheduled_tokens)
 
