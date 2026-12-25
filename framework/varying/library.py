@@ -36,7 +36,7 @@ class Library:
     def qualified(self, sort, package):
         if not isinstance(sort, str):
             return tuple(self.qualified(part, package) for part in sort)
-        return f"{package}.{sort}" if sort[0].isupper() and sort != "Nat" else sort
+        return f"{package}.{sort}" if sort[0].isupper() and sort not in ("Nat", "Prop") else sort
 
     def takes(self, term):
         signature = self.signature(part_of(term))
