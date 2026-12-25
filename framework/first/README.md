@@ -122,7 +122,7 @@ Some engines promise that a running reply gets a token from at least every secon
 | `not promised with so many sequences at this length: ...` | The engine promises it only where everybody fits, and here they may not. It serves all the same. Fewer sequences or a shorter `context` bring the promise back. |
 | no such line | Nothing of the kind was found for this engine. That doesn't say that replies stand still. |
 
-[`promised`](promised) asks EVOLVE for each selection whether [`Keeps_answering`](../../library/engine/pauses) follows for its back, and `prove` puts the answer beside the worker as `promises.json`. The worker checks at the start whether [everybody fits](../../library/engine/everybody_fits). It is a word and no refusal.
+[`promised`](promised) asks EVOLVE for each selection whether [`Keeps_answering`](../../library/engine/pauses) follows for its back, and `prove` puts the answer beside the worker as `promises.json`. If the question can't be asked, `prove` ends with the reason. The worker checks at the start whether [everybody fits](../../library/engine/everybody_fits). It is a word and no refusal.
 
 It speaks of tokens and calls, not of time, and not of what a client can read: the front [may hold letters back](../../library/engine/pauses/README.md).
 
