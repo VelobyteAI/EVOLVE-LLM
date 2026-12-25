@@ -18,7 +18,7 @@ Here only so many may wait. Whoever comes when that many wait is refused at once
 
 Status 429 with a page in JSON: `too many requests`, of type `rate_limit_error`. Nothing of a reply has been sent by then. It's proved that nobody gets this unless at least `capacity` others were being served when they asked, those who wait included.
 
-* **OpenAI's client for Python tries again by itself,** twice by default and within about two seconds. If the rush lasts longer, the program gets a `RateLimitError`.
+* **With OpenAI's client for Python a refusal mostly reaches the user.** It tries again by itself, but only twice and within some 1.5 seconds, and a rush usually lasts longer. Then the program gets a `RateLimitError`. Whoever wants more tries sets that in the client: `OpenAI(max_retries=5)`.
 * **vLLM and SGLang send 503 instead** if you set a limit there; by default neither has one. A program or a load balancer that looks for 503 has to learn 429.
 * **There is no `Retry-After`,** so nobody is told when to come back.
 
@@ -59,7 +59,7 @@ cp framework/first/selections/gated/{front,problem} THE_OTHER_SELECTION/back "$W
 | `refused`, how many of how many got status 429 | none as long as fewer wait than may |
 | `slowest_first`, the longest wait for a first token among those who were answered | shorter than with `answering` in a rush |
 
-It has been tried with a made-up model and many clients at once, not yet with a real one.
+It has been tried with a made-up model, not yet with a real one. With many more clients at once than places, the last one let in had its reply after about a quarter of the time that the last one waits without a limit.
 
 ## What it doesn't do
 
