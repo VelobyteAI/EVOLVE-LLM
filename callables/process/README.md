@@ -74,6 +74,8 @@ Stores and overlap do not go together yet. A batch with `save`, `find` or `keep`
 
 ## Failure
 
+**What has to be done at the end belongs in `atexit`.** The process runs those functions, writes out what was printed, and leaves. It waits for no thread of your file.
+
 If the child ends or closes its line, `process.so` starts it again. The engine only sees a call that takes long.
 
 * **What is kept.** `process.so` keeps the tokens of every sequence and the choices it has told, 8 bytes a token. It adds to them when a call is answered, so the work of a call depends on the tokens fed. A new child knows no sequence. The first entry that goes on with one, or copies it, is sent with `keep` zero and the whole text. Choices already told do not change.
@@ -89,3 +91,5 @@ The old child's process group is killed and waited for before the next start, be
 While a child starts, every request waits, for as long as the model takes to load. A limit on waiting, such as the one of [`deadline`](../../library/engine/deadline), goes on counting and refuses requests meanwhile. A `find` finds nothing in a store that ended with the child.
 
 A child that is alive but silent blocks the call for as long as it lives, unless `pass_seconds` is set in the configuration. It limits each pass, from the message or the end of the pass before. A long prompt that takes many passes is not cut off by it, and loading the model does not count. `serve.py` sets the kernel's alarm, so the process ends even if Python itself stands still. `process.so` then starts it again as after a crash, and [a host](#a-model-that-stays) ends and has to be started again. The alarm is off by default. Choose a minute or more: the first pass of a new kind can compile card programs, and it does so again after each start. If the limit is so short that no pass gets through, the callable is given up after five starts. With a host the worker does not outlive a strike: its five starts find no host, long before a new one has loaded the model. If a card does not let go of a process that was killed, no limit helps. Close gives a child ten seconds and then kills its group. One that is still starting is killed at once.
+
+**What goes into the log.** An error in the model's file is written to stderr with its kind and the places in the code. Its message is left out, since it could quote a client's text. Messages of errors that only speak of memory or of the card are kept, such as a card that is out of memory, and so are all errors before the callable is ready. To look for a fault, set `CALLABLE_MESSAGES=1` in the environment of the engine: then every message is written.

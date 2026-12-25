@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export CALLABLE_MESSAGES=1
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -13,7 +14,7 @@ mkdir "$work/lives"
 run() {
     local code=0
     printf '%s' "$2" > "$work/config"
-    timeout 120 "$work/check" --illegal "${options[@]}" "$work/$1.so" "$work/config" "${@:3}" > "$work/report" 2> "$work/errors" || code=$?
+    timeout 120 "$here/lived" "$work/check" --illegal "${options[@]}" "$work/$1.so" "$work/config" "${@:3}" > "$work/report" 2> "$work/errors" || code=$?
     echo "$code"
 }
 
@@ -95,7 +96,7 @@ for blocks in 80 20; do
     echo "ok   $(grep -h '^stores: ' "$work/errors")"
 done
 mkdir "$work/leaky"
-cp "$here/../process/serve.py" "$work/leaky/"
+cp "$here"/../process/{serve,errors}.py "$work/leaky/"
 sed 's/^            if not self.users\[block\]:$/            if self.users[block] < 2:/' "$here/../process/blocks.py" > "$work/leaky/blocks.py"
 ! cmp -s "$here/../process/blocks.py" "$work/leaky/blocks.py"
 fails stores process "$(served ', "places": 5, "blocks": 30' | sed "s|[^\"]*serve.py|$work/leaky/serve.py|")" 5 64 1000
@@ -115,7 +116,7 @@ fails form process "$(served ', "again": 7')" 9 64 1000
 options=()
 flight() {
     printf '%s' "$2" > "$work/config"
-    PYTHONHASHSEED=0 "$work/check" --flight "${@:3}" "$work/$1.so" "$work/config" 9 64 1000
+    PYTHONHASHSEED=0 "$here/lived" "$work/check" --flight "${@:3}" "$work/$1.so" "$work/config" 9 64 1000
 }
 flight toy ''
 flight process "$(served '')"
@@ -155,18 +156,18 @@ fi
 echo 'ok   a Python file that raises is asked again in the same process'
 dying() { printf '{"command": ["%s", "%s", "%s", "%s"]}' "$work/dying" "$work/lives" "$1" "$2"; }
 dies() {
-    local ends=$1
+    local least=${1%-*} most=${1#*-}
     dying none 0 > "$work/healthy"
     [[ $2 == token || $2 == raise ]] && dying refuse "$3" > "$work/healthy"
     [[ $2 == seat ]] && dying vacant "$3" > "$work/healthy"
-    if ! flight process "$(dying "$2" "$3")" --against "$work/healthy" --settings '0 1 55' "${@:4}" > "$work/report" 2> "$work/errors"; then
+    if ! ANEW=planted flight process "$(dying "$2" "$3")" --against "$work/healthy" --settings '0 1 55' "${@:4}" > "$work/report" 2> "$work/errors"; then
         echo "FAIL a child ($2 $3) should give the answers of one that lives"
         cat "$work/report" "$work/errors"
         exit 1
     fi
     local said=$(grep -cE '(ended|replaced) \(' "$work/errors")
-    if [[ $said -lt $ends || ( $ends == 0 && $said != 0 ) ]]; then
-        echo "FAIL a child ($2 $3) should be started again $ends times and not $said"
+    if ((said < least || said > most)); then
+        echo "FAIL a child ($2 $3) should be started again $1 times and not $said"
         cat "$work/errors"
         exit 1
     fi
@@ -181,11 +182,47 @@ gone() {
     echo "ok   a child ($1 $2) ends the callable: $3"
 }
 dies 0 none 0
+for wrong in 1 3; do
+    if (dies $wrong before 57) > /dev/null; then echo "FAIL a child that is started again twice is not $wrong times"; exit 1; fi
+done
+stays='trap "" TERM; echo $$ >> "$0"; for n in $(seq 600); do sleep 0.1; done'
+starts='bash -c "$1" "$0" & bash -c "bash -c \"\$1\" \"\$0\" & setsid bash -c \"\$1\" \"\$0\" & wait" "$0" "$1" & while [[ $(wc -l < "$0") != 3 ]]; do sleep 0.1; done 2> /dev/null; echo "$2" >&2; wait'
+left() { while read -r one; do kill -0 "$one" 2> /dev/null && return; done < "$work/pids"; return 1; }
+if ANEW=stops timeout 30 "$here/lived" bash -c "$starts" "$work/pids" "$stays" 'x: ended (signal 6), start 1' > "$work/report" 2> "$work/errors" || ! grep -q '^FAIL lived ' "$work/report"; then
+    echo 'FAIL a run that starts its callable anew should be stopped at once'
+    exit 1
+fi
+if [[ $(wc -l < "$work/pids") != 3 ]] || left; then
+    echo 'FAIL a run that is stopped leaves processes behind'
+    exit 1
+fi
+rm "$work/pids"
+ANEW=stops timeout 5 "$here/lived" bash -c "$starts" "$work/pids" "$stays" 'all is well' > "$work/report" 2> "$work/errors" || true
+if [[ $(wc -l < "$work/pids") != 3 ]] || left; then
+    echo 'FAIL a run that is cut off leaves processes behind'
+    exit 1
+fi
+rm "$work/pids"
+if ANEW=stops GONE=1 timeout 60 "${PYTHON:-python3}" -c 'import ctypes, os, subprocess, sys
+ctypes.CDLL(None).prctl(36, 1)
+done = subprocess.Popen(sys.argv[1:])
+sys.exit(os.waitpid(done.pid, 0)[1] != 0)' "$here/lived" bash -c "$starts" "$work/pids" "$stays" 'x: ended (signal 6), start 1' > "$work/report" 2> "$work/errors" || [[ $(grep -c '^FAIL lived     process [0-9]* does not end' "$work/report") -lt 3 ]] || ! grep -q '^FAIL lived     the callable' "$work/report"; then
+    echo 'FAIL a process that does not end should be named, and the helper should go on'
+    cat "$work/report"
+    exit 1
+fi
+echo 'ok   a run that starts its callable anew is stopped at once'
+if flight process "$(dying before 57)" --against "$work/healthy" --settings '0 1 55' > "$work/report" 2> "$work/errors" || ! grep -q '^FAIL lived ' "$work/report" || grep -q '^FAIL flight' "$work/report"; then
+    echo 'FAIL right answers from a child that was started anew should not pass by themselves'
+    cat "$work/report" "$work/errors"
+    exit 1
+fi
+echo 'ok   a child that is started anew is noticed, though every answer is right'
 for how in before half after killed orphan; do
     for call in 1 2 57 199; do dies 2 "$how" "$call"; done
-    passes process "$(dying "$how" 40)" 9 64 1000
+    ANEW=planted passes process "$(dying "$how" 40)" 9 64 1000
 done
-dies 6 always 60
+dies 6-8 always 60
 dies 8 starts 3
 for call in 1 2 57 199; do dies 0 once $call; done
 for entries in 1 4; do dies 0 large $entries; done
@@ -193,7 +230,7 @@ for token in 5 8; do dies 0 raise $token --failing; done
 for call in 1 57; do dies 2 stuck $call; done
 dies 2 gasp 57
 dies 0 seat 3 --failing
-for token in 5 8; do dies 2 token $token --failing; done
+for token in 5 8; do dies 40-64 token $token --failing; done
 dying none 0 > "$work/healthy"
 gone always 1 'and 5 starts brought no answer, so it is given up'
 gone starts 5 'so it is given up'
@@ -207,7 +244,7 @@ if [[ $(wc -l < "$work/tries") != 1 ]]; then
 fi
 echo 'ok   a child that was never ready is started once'
 printf '%s' "$(dying slow 1)" > "$work/config"
-if ! "$work/check" --leave "$work/process.so" "$work/config" 9 64 1000 2> "$work/errors"; then
+if ! ANEW=planted "$here/lived" "$work/check" --leave "$work/process.so" "$work/config" 9 64 1000 2> "$work/errors"; then
     echo 'FAIL a child that starts slowly should not hold up the end'
     cat "$work/errors"
     exit 1
@@ -228,12 +265,12 @@ for part in host runner check; do
     "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -I "$here/../../framework/vendor" -c -o "$work/$part.o" "$here/../../framework/calling/host/$part.c"
 done
 "${CC:-cc}" -o "$work/hosted" "$work"/{host,runner,check}.o -ldl
-"$work/hosted" "$work/toy.so" '' "$work/ngram.so" 3 "$work/process.so" "$(served ', "places": 5')"
+"$here/lived" "$work/hosted" "$work/toy.so" '' "$work/ngram.so" 3 "$work/process.so" "$(served ', "places": 5')"
 shares() {
     "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -DWHOLE="$1" -DWORDS="$2" -I "$here/../../framework/vendor" -shared -fPIC -o "$work/shares.so" "$here/toy.c"
 }
 shares 4096 2
-WHOLE=4096 STEP=16 "$work/hosted" "$work/shares.so" '' 2> "$work/errors" || { cat "$work/errors"; exit 1; }
+WHOLE=4096 STEP=16 "$here/lived" "$work/hosted" "$work/shares.so" '' 2> "$work/errors" || { cat "$work/errors"; exit 1; }
 grep -q 'memory for 4096 tokens in steps of 16' "$work/errors" || { echo 'FAIL the host says how much memory is shared'; exit 1; }
 for told in '0 2' '4096 1'; do
     shares $told
@@ -243,14 +280,14 @@ for told in '0 2' '4096 1'; do
     fi
 done
 shares 0 0
-WHOLE=0 STEP=0 "$work/hosted" "$work/shares.so" '' 2> "$work/errors" || { cat "$work/errors"; exit 1; }
+WHOLE=0 STEP=0 "$here/lived" "$work/hosted" "$work/shares.so" '' 2> "$work/errors" || { cat "$work/errors"; exit 1; }
 ! grep -q 'memory for' "$work/errors" || { echo 'FAIL the host speaks of memory that nobody shares'; exit 1; }
 echo 'ok   the host hands on how much memory is shared'
 proved() { sed -n "s/^$1 = \([0-9]*\)$/\1/p" "$here/../../library/engine/site/specs/$2.antt"; }
 words=$(proved most_words Place) names=$(proved widest Names)
 export LONGEST=$((3 + words + 6 * names + 1 + words))
-SUM=1 "$work/hosted" "$work/toy.so" sum 2> "$work/errors" || { cat "$work/errors"; exit 1; }
-"$work/hosted" "$work/toy.so" '' "$work/ngram.so" 3 "$work/process.so" "$(served ', "places": 5')" 2> "$work/errors" || { cat "$work/errors"; exit 1; }
+SUM=1 "$here/lived" "$work/hosted" "$work/toy.so" sum 2> "$work/errors" || { cat "$work/errors"; exit 1; }
+"$here/lived" "$work/hosted" "$work/toy.so" '' "$work/ngram.so" 3 "$work/process.so" "$(served ', "places": 5')" 2> "$work/errors" || { cat "$work/errors"; exit 1; }
 if ! grep -q "^callable 0: a message of $((LONGEST + 1)) words that wants 2 answers is refused" "$work/errors"; then
     echo 'FAIL the host says why it refuses a message'
     cat "$work/errors"
@@ -258,21 +295,21 @@ if ! grep -q "^callable 0: a message of $((LONGEST + 1)) words that wants 2 answ
 fi
 echo 'ok   the host says why it refuses a message'
 unset LONGEST
-"$work/hosted" "$work/process.so" "$(served ', "places": 5')" "$work/process.so" "$(served ', "places": 5')" 2> "$work/errors" > "$work/report" || { cat "$work/report" "$work/errors"; exit 1; }
+"$here/lived" "$work/hosted" "$work/process.so" "$(served ', "places": 5')" "$work/process.so" "$(served ', "places": 5')" 2> "$work/errors" > "$work/report" || { cat "$work/report" "$work/errors"; exit 1; }
 if [[ $(grep -o 'store [0-9]*' "$work/errors" | sort -u | wc -l) != 2 ]]; then
     echo 'FAIL two processes give their stores one name'
     cat "$work/errors"
     exit 1
 fi
 echo 'ok   two processes give their stores two names'
-"$work/hosted" "$work/toy.so" '' "$work/ngram.so" 3 2>&1 > "$work/report" | cut -d, -f6- > "$work/errors"
+"$here/lived" "$work/hosted" "$work/toy.so" '' "$work/ngram.so" 3 2>&1 > "$work/report" | cut -d, -f6- > "$work/errors"
 if [[ $(cat "$work/errors") != $' settings {"seed": {"form": "number", "state": "same"}}, no stores\n no settings, no stores' ]]; then
     echo 'FAIL the host tells another menu than the callable gave'
     cat "$work/errors"
     exit 1
 fi
 echo 'ok   the host tells the menu that the callable gave'
-TRUSTED=1 "$work/hosted" "$work/toy.so" '' "$work/toy.so" '' > "$work/report" 2>&1 || { cat "$work/report"; exit 1; }
+TRUSTED=1 "$here/lived" "$work/hosted" "$work/toy.so" '' "$work/toy.so" '' > "$work/report" 2>&1 || { cat "$work/report"; exit 1; }
 echo 'ok   two trusted callables with one menu open'
 if TRUSTED=1 "$work/hosted" "$work/toy.so" '' "$work/ngram.so" 3 > "$work/report" 2>&1 || ! grep -q '^callables 0 and 1 are both trusted, but their menus differ from byte 0 on: {.* and nothing$' "$work/report"; then
     echo 'FAIL two trusted callables with different menus should not open'
@@ -292,7 +329,7 @@ resident() {
 relayed() { printf '{"command": ["%s", "%s", "%s"]%s}' "${PYTHON:-python3}" "$here/../process/relay.py" "$work/model.sock" "$1"; }
 refused() {
     printf '%s' "$1" > "$work/config"
-    if "$work/check" "$work/process.so" "$work/config" "${@:3}" > "$work/report" 2>&1 || ! grep -q "$2" "$work/report"; then
+    if "$here/lived" "$work/check" "$work/process.so" "$work/config" "${@:3}" > "$work/report" 2>&1 || ! grep -q "$2" "$work/report"; then
         echo "FAIL a host should refuse: $2"
         cat "$work/report" "$work/host"
         exit 1
@@ -347,7 +384,7 @@ resident
 refused "$(relayed ', "late": "x", "places": 5')" 'the model fails' 9 64 1000
 if wait $host; then echo 'FAIL a host whose model fails should end'; exit 1; fi
 echo 'ok   a host whose model fails ends'
-passes process "$(served ', "hang": 40, "pass_seconds": 0.5')" 9 64 1000
+ANEW=planted passes process "$(served ', "hang": 40, "pass_seconds": 0.5')" 9 64 1000
 if ! grep -q 'signal 14, a pass took longer than pass_seconds' "$work/errors"; then
     echo 'FAIL a child that stands still is not replaced'
     cat "$work/errors"
@@ -359,33 +396,33 @@ if grep -q 'signal 14' "$work/errors"; then echo 'FAIL a child is replaced that 
 settings=', "late": 3, "hang": 60, "pass_seconds": 0.5'
 resident
 printf '%s' "$(relayed "$settings")" > "$work/config"
-timeout 60 "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || true
+timeout 60 "$here/lived" "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || true
 if wait $host || [[ $? != 142 ]]; then echo 'FAIL a host whose model stands still should end by the alarm'; cat "$work/host"; exit 1; fi
 echo 'ok   a host whose model stands still ends'
 touch "$work/stuck"
 served ', "late": 3' > "$work/healthy"
-flight process "$(served ", \"late\": 3, \"pass_seconds\": 0.5, \"stuck\": \"$work/stuck\"")" --against "$work/healthy" 2> "$work/errors" || { cat "$work/errors"; exit 1; }
+ANEW=planted flight process "$(served ", \"late\": 3, \"pass_seconds\": 0.5, \"stuck\": \"$work/stuck\"")" --against "$work/healthy" 2> "$work/errors" || { cat "$work/errors"; exit 1; }
 if [[ -e $work/stuck ]] || ! grep -q 'signal 14' "$work/errors"; then echo 'FAIL no child stood still with two calls out'; exit 1; fi
 echo 'ok   a child that stands still with two calls out is replaced, and every answer is the same'
 settings=", \"pass_seconds\": 0.5, \"stuck\": \"$work/stuck\""
 resident
 printf '%s' "$(relayed "$settings")" > "$work/config"
-"$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || { cat "$work/report"; exit 1; }
+"$here/lived" "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || { cat "$work/report"; exit 1; }
 printf '%s' "$(relayed "$settings, \"another\": 1")" > "$work/other"
-if timeout 60 "$work/check" "$work/process.so" "$work/other" 9 64 1000 > "$work/report" 2>&1 || ! grep -q 'another 1, open with null' "$work/report" "$work/host"; then
+if timeout 60 "$here/lived" "$work/check" "$work/process.so" "$work/other" 9 64 1000 > "$work/report" 2>&1 || ! grep -q 'another 1, open with null' "$work/report" "$work/host"; then
     echo 'FAIL a worker with another setting should be refused'
     cat "$work/report" "$work/host"
     exit 1
 fi
 sleep 1
-if ! kill -0 $host 2> /dev/null || ! timeout 60 "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1; then
+if ! kill -0 $host 2> /dev/null || ! timeout 60 "$here/lived" "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1; then
     echo 'FAIL a host that refuses a worker should serve the next one'
     cat "$work/report" "$work/host"
     exit 1
 fi
 echo 'ok   a host that refuses a worker serves the next one, also after pass_seconds'
 touch "$work/stuck"
-timeout 60 "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || true
+timeout 60 "$here/lived" "$work/check" "$work/process.so" "$work/config" 9 64 1000 > "$work/report" 2>&1 || true
 if wait $host || [[ $? != 142 ]]; then echo 'FAIL a host that stands still in the check for its second worker should end'; cat "$work/host"; exit 1; fi
 echo 'ok   a host that stands still in the check for its second worker ends'
 for text in '' '{' '[]' '{"command": "false"}' '{"command": ["false"]} x' '{"command": ["fal'; do
@@ -396,7 +433,20 @@ done
 "${PYTHON:-python3}" "$here/later.py"
 "${PYTHON:-python3}" "$here/unready.py" "$work/process.so"
 "${PYTHON:-python3}" "$here/unsplit.py"
+"${PYTHON:-python3}" "$here/quiet.py"
+"${PYTHON:-python3}" "$here/settled.py"
 "${PYTHON:-python3}" "$here/guessed.py"
+"${PYTHON:-python3}" "$here/marks.py"
+sed 's/^            poor.update(gone)$/            pass/' "$here/../vllm/model.py" > "$work/unmarked.py"
+! cmp -s "$here/../vllm/model.py" "$work/unmarked.py"
+if "${PYTHON:-python3}" "$here/marks.py" "$work/unmarked.py" 2> "$work/errors" || ! grep -q 'a drafter that lacks a part of the text' "$work/errors"; then
+    echo 'FAIL copies of a text without guesses that are not marked should be found'
+    cat "$work/errors"
+    exit 1
+fi
+"${PYTHON:-python3}" "$here/filled.py"
+"${PYTHON:-python3}" "$here/late.py"
+"${PYTHON:-python3}" "$here/ended.py"
 cp "$here/../vllm/model.py" "$work/right.py"
 rule=' and (not shared or len(told) <= len(own))'
 grep -qF "$rule" "$work/right.py"
@@ -405,7 +455,7 @@ sed 's/if tokens == \[-1\]:$/if False:/' "$work/guarded.py" > "$work/wrong.py"
 ! cmp -s "$work/guarded.py" "$work/wrong.py"
 ahead() {
     printf '{"command": ["%s", "%s", "%s"], "file": "%s", "blocks": 200, "store": 1%s}' "${PYTHON:-python3}" "$here/../process/serve.py" "$here/engine.py" "$work/$1.py" "$2" > "$work/config"
-    "$work/check" --flight "$work/process.so" "$work/config" "$3" 64 100000 > "$work/report" 2> "$work/errors"
+    "$here/lived" "$work/check" --flight ${block:+--block "$block"} "$work/process.so" "$work/config" "$3" "${4:-64}" 100000 > "$work/report" 2> "$work/errors"
 }
 for more in '' ', "share": true' ', "share": true, "rows": 3' ', "share": true, "places": 3, "store_bytes": 40'; do
     for sequences in 3 4 8; do
@@ -426,12 +476,26 @@ if ahead wrong ', "share": true' 4 || ! grep -q '^FAIL flight .* answers differ'
     cat "$work/report" "$work/errors"
     exit 1
 fi
+block=64
+for more in '' ', "rows": 3'; do
+    if ! ahead right ", \"share\": true, \"size\": 64$more" 16 320 || grep -q Traceback "$work/errors"; then
+        echo "FAIL the vLLM callable goes ahead wrongly at the end of a long block$more"
+        cat "$work/report" "$work/errors"
+        exit 1
+    fi
+done
+if ahead wrong ', "share": true, "size": 64' 16 320 || ! grep -q '^FAIL flight .* answers differ' "$work/report"; then
+    echo 'FAIL a freed long block that stays in the list should give wrong answers'
+    cat "$work/report" "$work/errors"
+    exit 1
+fi
+block=
 echo 'ok   the vLLM callable goes ahead rightly on a made-up vLLM, also with shared memory, and a freed block that stays in its list is found'
 sed 's/^        finished |= named - .*$//' "$work/right.py" > "$work/forgetful.py"
 ! cmp -s "$work/right.py" "$work/forgetful.py"
 troubled() {
     printf '{"command": ["%s", "%s", "%s"], "file": "%s", "blocks": 33, "store": 1, "share": true, "rows": 3, "trouble": 7}' "${PYTHON:-python3}" "$here/../process/serve.py" "$here/engine.py" "$work/$1.py" > "$work/config"
-    "$work/check" "$work/process.so" "$work/config" 8 64 100000 > "$work/report" 2> "$work/errors" && grep -q 'trouble before vLLM' "$work/errors" && grep -q 'trouble halfway through vLLM' "$work/errors" && ! grep -q 'more names than\|replaced' "$work/errors"
+    "$here/lived" "$work/check" "$work/process.so" "$work/config" 8 64 100000 > "$work/report" 2> "$work/errors" && grep -q 'trouble before vLLM' "$work/errors" && grep -q 'trouble halfway through vLLM' "$work/errors" && ! grep -q 'more names than\|replaced' "$work/errors"
 }
 if ! troubled right; then
     echo 'FAIL a launch that fails should leave no names behind in vLLM'
@@ -444,7 +508,7 @@ if troubled forgetful || ! grep -q 'more names than vLLM has room for' "$work/er
 fi
 echo 'ok   a launch that fails leaves no names behind in vLLM, and names left behind are found'
 mkdir "$work/split"
-cp "$here/../process/serve.py" "$work/split/"
+cp "$here"/../process/{serve,errors}.py "$work/split/"
 sed 's/ if length > keep and / if /' "$here/../process/blocks.py" > "$work/split/blocks.py"
 if "${PYTHON:-python3}" "$here/unsplit.py" "$work/split" 2> "$work/errors" || ! grep -q '^FAIL the store has' "$work/errors"; then
     echo 'FAIL a block split for a text that only waits should be found'
