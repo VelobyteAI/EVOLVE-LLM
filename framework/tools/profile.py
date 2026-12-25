@@ -16,6 +16,7 @@ THREES = PLAIN.replace(r"\p{N}|", r"\p{N}{1,3}|")
 RULES = {PLAIN: {}, MARKED: {"M": 1}, THREES: {"N": 5}}
 FORM = 23
 NEVER = 0xffffffff
+SIGNS = {"qwen3": ("<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>", "<think>", "</think>")}
 SILENT = {"before": [], "lead": "", "after": [], "next": []}
 
 
@@ -126,6 +127,12 @@ def stated(profile, sizes, channels, skip, eos):
     return words([n for part in lists for n in (len(part), *part)])
 
 
+def signs(profile, tokens):
+    if "tools" not in profile:
+        return {}
+    return {"tools.bin": words([tokens.index(sign.encode()) for sign in SIGNS[profile["tools"]]])}
+
+
 def build(run, profile, files):
     config = files["config.json"]
     vocab = config.get("text_config", config)["vocab_size"]
@@ -169,7 +176,7 @@ def build(run, profile, files):
         raise ValueError("unexpected Unicode layout")
     sizes = [len(tokens) if profile.get("literal_markers") else ordinary, len(tokens), vocab, offsets[5] + len(merges), *offsets[6:9], nfc]
     facts = stated(profile, sizes, [tokens.index(t) if t in tokens else vocab for t in (b"<think>", b"</think>")], skip, eos)
-    return facts, words(offsets) + b"".join(pieces)
+    return facts, words(offsets) + b"".join(pieces), signs(profile, tokens)
 
 
 def settings(part, assets):
@@ -180,7 +187,7 @@ def settings(part, assets):
 
 def main(path, out=None):
     run, base, profile, files = load(path)
-    facts, tokens = build(run, profile, files)
+    facts, tokens, marked = build(run, profile, files)
     if out is None:
         return print(hashlib.sha256(tokens).hexdigest())
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
@@ -189,7 +196,7 @@ def main(path, out=None):
     parts = run["callable"] if isinstance(run["callable"], list) else [run["callable"]]
     lines = [line for part in parts for line in (str((base / Path(part["library"]).expanduser()).resolve()), settings(part, assets),
                                                  "trusted" if part.get("trusted", True) else "untrusted")]
-    outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(), "model.bin": facts}
+    outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(), "model.bin": facts, **marked}
     for name, data in outputs.items():
         with (out / name).open("xb") as f:
             f.write(data)

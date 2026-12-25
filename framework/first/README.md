@@ -10,11 +10,13 @@ clients ── connect ── the selected engine ── connect ── calling 
 | --- | --- |
 | [`welcoming`](welcoming), [`welcoming-log`](welcoming-log) | What is asked of an engine for [ordinary clients](#an-engine-for-ordinary-clients), and the parts that were selected for it |
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
+| [`tooling`](tooling), [`tooling-log`](tooling-log) | Chat that [serves tool calls](#an-engine-that-serves-tool-calls) for Qwen3, and its selection. It stands beside the default, and you get it only by asking for it. |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
 | [`admits`](admits) | For each problem that a worker is built for: the promise it makes (`Promised`), what it assumes (`Admitted`), and the check of that at the start. Another problem needs a crate of its own; `PROBLEM` names it to `build` and `prove`. |
 | [`worker`](worker) | What every worker does, in `start.rt` and `Start.antt`: loading the files, opening the callable, saying what is wrong. Beside it, what the worker for most problems promises, and its `main`. |
+| [`workers`](workers) | For a problem whose worker reads or promises something else, its own `main` and promise. `prove` lays them over `worker`. |
 | [`opened`](opened) | [Workers with open numbers](#numbers-handed-over-at-the-start): what they promise and their own half of the worker, which `prove` lays over `worker` |
 | [`guard`](guard) | A problem that takes any back and [plays it against a made-up model](../../library/engine/guard_play), to show replies that stand still and prompts that are read again and again. `log` binds [`live_back`](../../library/engine/live_back/specs/Lib.antt), the back of `conversing-log` and `spreading-log`. `welcoming` binds the back of `welcoming-log`, and `flagged` holds two that have to be flagged. `try` proves and plays them all, `play LOG` plays the back of any log, `build_open` and `play_open` do it for a worker that takes its numbers at the start, and `beside LOG LOG` says at which call two of them part and what each sends there. |
 | [`profile`](profile) | Reading the facts of a model from `model.bin`: its tokenizer's sizes, its template, its name and its end tokens. [`profile.py`](../tools/profile.py) writes that file: lists of words of four bytes, each after its length. The last entry of the first one is the number of the form that `model.bin` and `tokens.bin` have, and a worker refuses any other than its own. Raise `FORM` in both [the reader](profile/src/lib.rt) and `profile.py` whenever a list is added or a value in either file gets another meaning. |
@@ -58,6 +60,39 @@ A prompt that is too long for the model still gets the bare error of today's fro
 * If a port has `later`, the promise holds for a model that answers within the vocabulary. The worker doesn't check that. [`process`](../../callables/process/README.md#failure) gives a callable up at its first answer outside.
 
 Requests are otherwise read as above, except for the settings in [the callable's menu](../menu): those reach the callable as the client wrote them. So a `temperature` in the menu is always taken, and a worker with `always_greedy` does not start beside such a menu (exit 10). To have greedy replies always, give the callable `"menu": false`. A callable without a menu leaves `temperature` and the like treated as above. If the menu has `seed` and a request gives none, it gets one of its own: a base picked at random at each start plus the number of the connection. Every reply closes its connection, so the same question asked twice gets two seeds. A client that wants the same reply again sends its own `seed`. In `bfloat16` even that doesn't always give the same reply, because another batch rounds differently. A value beyond what the callable can use, such as a temperature of 5, is moved to the nearest that it can, without an error. [vLLM's callable](../../callables/vllm/README.md#settings) does so. HTTP is the only veil. So the approved promise, [`Always_direct`](../../library/engine/conversing/specs/Direct.antt), [follows](../../library/engine/hosting/specs/Keeping.antt). It has served a real model through vLLM, with temperatures and seeds too.
+
+## An engine that serves tool calls
+
+[`tooling`](tooling) asks for [`Always_tools`](../../library/engine/tools_answered). Build it with `PROBLEM=tooling SELECTION=framework/first/tooling-log`. The server never runs a tool: the model writes a call, the client runs it and sends the result back in the next request.
+
+**The model** has to write calls in Qwen3's form. Other models have the same markers and another form, so the profile says it, with `"tools": "qwen3"` as in [`qwen3.json`](../../models/qwen3.json). Then [`profile.py`](../tools/profile.py) writes the numbers of the markers into `tools.bin`. Without that file this worker doesn't start (exit 3). Other workers don't read it.
+
+| In the request | What happens |
+| --- | --- |
+| `tools`, a list of functions | The model sees them in its prompt |
+| `tool_choice`: missing, `null` or `auto` | The model decides whether it calls one |
+| `tool_choice: "none"` | The model doesn't see the tools |
+| `parallel_tool_calls`: missing, `null` or `true` | The model may write several calls in one reply |
+| Messages with `tool_calls` or the role `tool` | They go into the prompt in Qwen3's form |
+
+[`fields`](../../library/engine/fields#tool-calls) shows how calls come back, in a stream and whole. `finish_reason` is `tool_calls` if the reply ended by itself or at a stop text, and `length` if it ran out of tokens. The arguments are what the model wrote. Nobody checks that they are valid JSON or fit the tool.
+
+**Refused, with an error that says why:**
+
+* `tool_choice` with `required` or a certain function, also without `tools`: the server can't make the model write a call.
+* `parallel_tool_calls: false` with tools: it can't keep the model from writing several.
+* Tools that aren't functions.
+* Messages with one of the model's own markers in them, such as `<tool_call>`. Otherwise a user could forge a call.
+* Function names in earlier calls with other characters than letters, digits, `_` and `-`, or longer than 64.
+* Numbers in a tool's description in a form such as `1e-05`, and very deep or very large objects.
+
+**Where the prompt differs from vLLM's:** [`tooled_json`](../../library/engine/tooled_json#where-the-prompt-can-differ-from-vllms) lists it.
+
+**Other requests** are read as in `conversing`, with three differences:
+
+* Several text parts in a message are joined with a line break, as in vLLM.
+* `stop` may be a list of up to 32 texts of 1 to 64 bytes, `include_reasoning` may be `true`, and `chat_template_kwargs` may hold `enable_thinking: false`. This goes for requests with tools, too.
+* If the value of one of these three fields isn't served, the error says why.
 
 ## Numbers handed over at the start
 
@@ -115,7 +150,7 @@ curl of today, Python's `openai` and `requests` and Node's `fetch` send none of 
 | --- | --- |
 | 0 | It was asked to |
 | 2 | The limits, `model.bin` or `tokens.bin` can't be read |
-| 3 | A limit or [a number handed over](#numbers-handed-over-at-the-start) can't be, or `model.bin` is from another version: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other |
+| 3 | A limit or [a number handed over](#numbers-handed-over-at-the-start) can't be, `model.bin` is from another version, or [`tools.bin`](#an-engine-that-serves-tool-calls) is missing: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other |
 | 4 | `callable.conf` can't be read |
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
