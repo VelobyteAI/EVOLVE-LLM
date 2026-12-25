@@ -1,5 +1,6 @@
 import json
 import random
+import re
 import sys
 import time
 from os.path import abspath, dirname, exists
@@ -13,7 +14,7 @@ from xgrammar.testing import _is_grammar_accept_string as takes
 
 sys.path.insert(0, dirname(abspath(__file__)))
 from keywords import BINDING, FIELDS, KNOWN, NOTES, loose, loose_tag, page
-from patterns import settled
+from patterns import settled, spelt
 
 STRING, INTEGER, OBJECT, ARRAY = ({"type": kind} for kind in ("string", "integer", "object", "array"))
 AB = {"a": INTEGER, "b": INTEGER}
@@ -196,4 +197,43 @@ for _ in range(8000):
             written += 1
             assert judge.is_valid(json.loads(out)), f"the grammar for {json.dumps(schema)} writes {out}"
 assert kept > 800 and written > 5000, (tried, kept, written)
+SIGNS = [*map(chr, range(32, 127)), *"\t\n\x7fàÿþßé价格龥一Гдая😀🙏🚀ü\xa0\u2028\u3000"]
+wide = xgrammar.GrammarCompiler(xgrammar.TokenizerInfo([*SIGNS, "<end>"], stop_token_ids=[len(SIGNS)]), max_threads=1)
+
+
+def replies(form):
+    compiled = wide.compile_structural_tag(json.dumps(form)) if form["type"] == "structural_tag" else wide.compile_json_schema(json.dumps(form))
+    for _ in range(40):
+        matcher, out, bits = xgrammar.GrammarMatcher(compiled), "", torch.zeros((1, -(-(len(SIGNS) + 1) // 32)), dtype=torch.int32)
+        while True:
+            matcher.fill_next_token_bitmask(bits, 0)
+            words = bits[0].numpy().view(np.uint32)
+            free = [n for n in range(len(SIGNS) + 1) if words[n >> 5] >> (n & 31) & 1]
+            if len(SIGNS) in free and dice.random() < 0.5 or free == [len(SIGNS)]:
+                yield out
+                break
+            free = [n for n in free if n < len(SIGNS) and SIGNS[n] != " "] or free
+            token = dice.choice([n for n in free if SIGNS[n] in ('"}' if len(out) > 60 else '"\\\t\n}')] * (dice.random() < 0.6) or free)
+            assert matcher.accept_token(token) and len(out) < 1000
+            out += SIGNS[token]
+
+
+DIGIT, read = {**INTEGER, "minimum": 0, "maximum": 9}, 0
+for pattern in ("^价格.{1,6}$", "^价格.*$", "^[^一-龥]+$", "^\\é.$", "^Grüße, .+$", "^[^😀]{1,5}$", "^\xa0.{1,3}$", "^\x7f?.{1,3}$"):
+    word = {**STRING, "pattern": pattern}
+    for schema in (word, {**OBJECT, "properties": {"a": word}, "required": ["a"], "additionalProperties": False}, {**OBJECT, "patternProperties": {pattern: DIGIT}, "additionalProperties": False}, {**OBJECT, "propertyNames": word, "additionalProperties": DIGIT}):
+        for form in (schema, {"type": "structural_tag", "format": {"type": "tag", "begin": "<a>", "content": {"type": "json_schema", "json_schema": schema}, "end": "</a>"}}):
+            for text in replies(settled(form, STRING_SUPPORTED_FORMATS)):
+                try:
+                    reply = json.loads(text.removeprefix("<a>").removesuffix("</a>"))
+                except ValueError as error:
+                    raise AssertionError(f"a reply under {pattern!r} in {form} cannot be read: {text!r}") from error
+                for part in [reply] if isinstance(reply, str) else [reply["a"]] if "required" in schema else reply:
+                    read += 1
+                    assert re.search(pattern.replace("\\é", "é"), part), f"{part!r} is no text of {pattern!r}"
+assert read > 1500, read
+for pattern in ("^[à-ÿ]$", "^[^à-ÿ]$", "^[^一-龥]$", "^[а-я]$", "^[😀-🙏]$", "^[^😀-🙏]$", "^[\\é价]$", "^(?:价|[a-cß])$", "^\\é$", "^\\\\?é$", "^.\xa0?$", "^[^\u2028]$", "^[\t\x7fa]$"):
+    before, after = grammar({**STRING, "pattern": pattern}), grammar({**STRING, "pattern": spelt(pattern)})
+    for sign in SIGNS:
+        assert takes(after, f'"{sign}"') == (takes(before, f'"{sign}"') and sign not in '"\\\t\n'), f"{pattern!r} takes {sign!r} otherwise than before"
 print(f"ok   {len(BINDING)} keywords bind, {len(LOOSE)} schemas have something named that does not, and all {written} texts that vLLM's grammar wrote for {kept} random schemas are valid")

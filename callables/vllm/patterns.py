@@ -1,3 +1,5 @@
+import re
+
 from zod import PAIRS
 
 DATA = {"enum", "const", "default", "examples"}
@@ -8,6 +10,8 @@ SPANS = {
     "relative-json-pointer": (1, None), "time": (9, None), "uri": (2, None), "uri-reference": (0, None), "uri-template": (0, None), "uuid": (36, 36),
 }
 ESCAPES = set("dDwWsSnrtfv/.^$*+?()[]{}|\\-")
+LONG = re.compile(r"u\{[0-9a-fA-F]{1,6}\}")
+SPELT = re.compile(r"(\\[ -~])|\\?([^ -~\0\ud800-\udfff])")
 
 
 def held(pattern):
@@ -17,6 +21,10 @@ def held(pattern):
     while at < len(pattern):
         sign, follows = pattern[at], pattern[at + 1 : at + 2]
         if sign == "\\":
+            long = LONG.match(pattern, at + 1)
+            if long:
+                at, starts = long.end(), False
+                continue
             size = {"x": 2, "u": 4}.get(follows, 0)
             digits = pattern[at + 2 : at + 2 + size]
             if follows not in ESCAPES and not (size and len(digits) == size and all(digit in "0123456789abcdefABCDEF" for digit in digits)):
@@ -52,6 +60,19 @@ def without(schema, *names):
     return {name: value for name, value in schema.items() if name not in names}
 
 
+def spelt(pattern):
+    return SPELT.sub(lambda found: found[1] or (f"\\u{ord(found[2]):04x}" if ord(found[2]) < 0x10000 else f"\\u{{{ord(found[2]):x}}}"), pattern)
+
+
+def guarded(schema):
+    pattern, table = schema.get("pattern"), schema.get("patternProperties")
+    if isinstance(pattern, str) and schema.get("type") != "regex":
+        schema = {**schema, "pattern": spelt(pattern)}
+    if isinstance(table, dict) and len(names := {spelt(name): part for name, part in table.items()}) == len(table):
+        schema = {**schema, "patternProperties": names}
+    return schema
+
+
 def implied(schema):
     least, most = SPANS.get(schema["format"], (0, None))
     low, high = schema.get("minLength"), schema.get("maxLength")
@@ -71,4 +92,4 @@ def settled(schema, formats, lengths=False, lost=None):
             lost.add("a format that vLLM does not know")
         return without(schema, "format")
 
-    return walk(schema, mend)
+    return walk(schema, lambda schema: guarded(mend(schema)))
