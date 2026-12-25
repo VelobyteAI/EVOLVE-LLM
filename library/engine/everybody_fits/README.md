@@ -14,4 +14,4 @@ It counts each entry as if its whole text had to be read anew. So it holds whoev
 | 131,072 | up to 131,077 | 7 sequences |
 
 * **`Everybody_fits dialect ground`** is the condition for a proof. The sequences are those of the first port. [`goes_next`](../goes_next) rests on it.
-* **`all_fit(sequences, context, settings)`** is the same as a program, for a line at the start of a worker. `said_yes` proves that its yes means the condition, and `whenever_all_fit` that it never says no by mistake. No worker calls it yet.
+* **`all_fit(sequences, context, settings)`** is the same as a program, for a line at the start of a worker. `said_yes` proves that its yes means the condition, and `whenever_all_fit` that it never says no by mistake. The [first engine's worker](../../../framework/first/README.md#how-often-a-running-reply-gets-a-token) asks it.
