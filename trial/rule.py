@@ -34,26 +34,27 @@ def goes(text, reply):
 
 
 A, B, X = call("get_time", '{"zone": "Asia/Tokyo"}'), call("f", '{"a": [1, {"b": "}"}], "c": "큰"}'), call("g", "{}")
-bad = 0
-for name, text, reply, want in (
-    ("required: one call", rule(MUST, False, ["get_time", "f"]), A, "ends"),
-    ("required: two calls", rule(MUST, False, ["get_time", "f"]), A + "\n" + B, "ends"),
-    ("required: no arguments", rule(MUST, False, ["get_time", "f"]), call("f", "{}"), "ends"),
-    ("required: text", rule(MUST, False, ["get_time", "f"]), "Sure, I can", "stops"),
-    ("required: nothing", rule(MUST, False, ["get_time", "f"]), "", "goes on"),
-    ("required: a tool that isn't there", rule(MUST, False, ["get_time", "f"]), X, "stops"),
-    ("required: arguments that are no object", rule(MUST, False, ["get_time", "f"]), call("f", '"x"'), "stops"),
-    ("required: half a call", rule(MUST, False, ["get_time", "f"]), A[:-20], "goes on"),
-    ("required, one at most: two", rule(MUST, True, ["get_time", "f"]), A + "\n" + B, "stops"),
-    ("named: that one", rule(MUST, True, ["f"]), B, "ends"),
-    ("named: another", rule(MUST, True, ["f"]), A, "stops"),
-    ("one at most: text", rule(MAY, True, ["get_time", "f"]), "Hello there, 한국어.", "ends"),
-    ("one at most: text and a call", rule(MAY, True, ["get_time", "f"]), "I'll look.\n" + A, "ends"),
-    ("one at most: two calls", rule(MAY, True, ["get_time", "f"]), A + "\n" + B, "stops"),
-    ("one at most: a tool that isn't there", rule(MAY, True, ["get_time", "f"]), X, "stops"),
-):
-    got = goes(text, reply)
-    ok = got.startswith(want)
-    bad += not ok
-    print("ok  " if ok else "BAD ", name, "->", got)
-print("bad", bad)
+if __name__ == "__main__":
+    bad = 0
+    for name, text, reply, want in (
+        ("required: one call", rule(MUST, False, ["get_time", "f"]), A, "ends"),
+        ("required: two calls", rule(MUST, False, ["get_time", "f"]), A + "\n" + B, "ends"),
+        ("required: no arguments", rule(MUST, False, ["get_time", "f"]), call("f", "{}"), "ends"),
+        ("required: text", rule(MUST, False, ["get_time", "f"]), "Sure, I can", "stops"),
+        ("required: nothing", rule(MUST, False, ["get_time", "f"]), "", "goes on"),
+        ("required: a tool that isn't there", rule(MUST, False, ["get_time", "f"]), X, "stops"),
+        ("required: arguments that are no object", rule(MUST, False, ["get_time", "f"]), call("f", '"x"'), "stops"),
+        ("required: half a call", rule(MUST, False, ["get_time", "f"]), A[:-20], "goes on"),
+        ("required, one at most: two", rule(MUST, True, ["get_time", "f"]), A + "\n" + B, "stops"),
+        ("named: that one", rule(MUST, True, ["f"]), B, "ends"),
+        ("named: another", rule(MUST, True, ["f"]), A, "stops"),
+        ("one at most: text", rule(MAY, True, ["get_time", "f"]), "Hello there, 한국어.", "ends"),
+        ("one at most: text and a call", rule(MAY, True, ["get_time", "f"]), "I'll look.\n" + A, "ends"),
+        ("one at most: two calls", rule(MAY, True, ["get_time", "f"]), A + "\n" + B, "stops"),
+        ("one at most: a tool that isn't there", rule(MAY, True, ["get_time", "f"]), X, "stops"),
+    ):
+        got = goes(text, reply)
+        ok = got.startswith(want)
+        bad += not ok
+        print("ok  " if ok else "BAD ", name, "->", got)
+    print("bad", bad)
