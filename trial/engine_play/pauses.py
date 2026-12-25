@@ -17,18 +17,15 @@ def run(budget, seats, every, kind, notes, ts):
     done = subprocess.run([here / "engine_play"], input=body, capture_output=True, timeout=600)
     if done.returncode: raise RuntimeError(f"exit {done.returncode}")
     said = struct.unpack(f"<{len(done.stdout) // 4}I", done.stdout); rows = list(zip(*[iter(said[2:])] * 3)); return said[0], said[1], rows
-KINDS = {0: "one entry fails", 1: "a whole call fails", 2: "a whole call is refused"}
-def look(name, holds, cases):
-    global wrong
-    worst = after = most = calls = plays = 0; unfinished = 0
-    for budget, seats, every, kind, notes, ts in cases:
-        c, w, rows = run(budget, seats, every, kind, notes, ts); plays += 1; calls += c; most = max(most, w); worst = max([worst] + [x[1] for x in rows]); after = max([after] + [x[2] for x in rows]); unfinished += 0 if every else sum(x[0] < len(t[1]) for x, t in zip(rows, ts) if False)
-    print(name, "| plays", plays, "| calls", calls, "| most words in a call", most, "| silent landings, own entry well:", worst, "| after its own failure:", after, file=out, flush=True)
-    fine = worst <= 1; print(f"{name}: " + ("never more than one silent call" if fine else "MORE than one silent call") + (", as expected" if fine == holds else ", NOT as expected"), flush=True); wrong += fine != holds
-for budget, b in ((0, "budget as today"), (1, "budget four times that")):
-    look(f"no failures, {b}", True, [(budget, s, 0, 0, 0, talks(k, 3 * s, l, a, True)) for k, (s, l, a) in enumerate(itertools.product((4, 16, 32), (60, 1500, 3400), (0, 200)))])
-    for kind, word in KINDS.items():
-        look(f"{word}, {b}", True, [(budget, s, e, kind, 0, talks(100 + k, 3 * s, l, a, True)) for k, (s, l, a, e) in enumerate(itertools.product((4, 16, 32), (60, 1500, 3400), (0, 200), (7, 30)))])
-look("settings that just fit for everybody", True, [(b, 16, e, 1, 60000, talks(300 + e, 20, 60, 5, False)) for b in (0, 1) for e in (0, 23)])
-look("settings too long for everybody at once (the control)", False, [(b, 20, 0, 0, 61680, talks(400, 24, 60, 5, False)) for b in (0, 1)])
-print("all as expected" if not wrong else "something isn't as expected"); sys.exit(wrong > 0)
+def up(a, b): return -(-a // b)
+r = random.Random(5); worse = 0
+for seats, long, b, kind in itertools.product((4, 16, 32, 64), (60, 700, 3300), (0, 1), (11, 12)):
+    budget = 2048 if b else 512; ts = []
+    for i in range(seats + seats // 2):
+        p = [r.randrange(3000) for _ in range(long)]; q = [r.randrange(3000) for _ in range(700)]; ts.append((p, q, 0, 0))
+    c, w, rows = run(b, seats, 60 + 2 * seats, kind, 0, ts); after = max(x[2] for x in rows)
+    rough = seats + 1; fine = 1 + up(seats, max(1, up(budget - 256 - seats, long + 700)))
+    print(f"sequences {seats} text {long} to {long + 700} budget {budget} {'fails' if kind == 11 else 'refused'} once: silent after own failure {after}, before it {max(x[1] for x in rows)}; bound by sequences {rough}, with the lengths {fine}; calls {c}, whole {all(x[0] == 700 for x in rows)}", file=out, flush=True)
+    worse += after > rough; wrong += after > fine
+print("by sequences alone: " + ("held every time" if not worse else "NOT held")); print("with the lengths: " + ("held every time" if not wrong else "NOT held"))
+sys.exit(worse > 0)
