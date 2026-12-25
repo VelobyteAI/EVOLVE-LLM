@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .forms import read_forms
 from .handed import LARGEST_NUMBER
+from .judge import NOT_KNOWN
 from .standing import Shelf
 
 
@@ -40,6 +41,7 @@ def read_choices(text):
 class Candidate:
     def __init__(self, domains, given, allowed=()):
         self.entries, self.ties, self.steps = domains["parameters"], domains["ties"], domains["template"]
+        self.meaning = domains.get("meaning", {})
         self.given, self.allowed = given, allowed
         reasons = [(name, why) for name in given for why in [self.against(name)] if why]
         reasons += [(name, "has no default and has to be named") for name, entry in self.entries.items()
@@ -96,6 +98,27 @@ class Candidate:
         first = next((name for name in names if name in self.given), names[0])
         return first, f"{', '.join(names)} go only together, as {' or '.join(' '.join(map(str, row)) for row in rows)}"
 
+    def remarks(self):
+        for place, value in self.choices.items():
+            entry = self.entries[place]
+            if entry["kind"] == "str" and value != entry["default"]:
+                yield from self.without_order(f"{place}={value}", entry.get("unordered", {}).get(value, []))
+                yield from self.filled_in(f"{place}={value}")
+
+    def without_order(self, choice, lacking):
+        if lacking == NOT_KNOWN:
+            yield f"{choice}: not known whom it puts first, since EVOLVE did not answer"
+            return
+        for meaning in dict.fromkeys(self.meaning.get(name, "") for name in lacking):
+            names = ", ".join(name for name in lacking if self.meaning.get(name, "") == meaning)
+            yield f"{choice}: {meaning} (it lacks {names})" if meaning else f"{choice} lacks {names}"
+
+    def filled_in(self, choice):
+        unnamed = [f"{name.removeprefix(choice + '.')} {value}" for name, value in self.choices.items()
+                   if name.startswith(choice + ".") and name not in self.given]
+        if unnamed:
+            yield f"{choice}: these were not named and are only the first values listed for it, which nobody recommends: {', '.join(unnamed)}"
+
     def term(self, name):
         entry, value = self.entries[name], self.choices[name]
         if "terms" not in entry:
@@ -128,6 +151,7 @@ def main():
         sys.exit(3)
     (out / "choices").write_text(json.dumps(candidate.choices, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n")
     (out / "log").write_text(candidate.log())
+    (out / "remarks").write_text(json.dumps(list(candidate.remarks()), ensure_ascii=False) + "\n")
     if place:
         shelf = Shelf(*place)
         for end, one in (("", candidate), ("_before", Candidate(offered, {}))):
