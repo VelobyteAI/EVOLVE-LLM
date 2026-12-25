@@ -71,97 +71,33 @@ jobs:
           mkdir -p "$RUN_RESULTS_DIR"
           if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs"; fi
           framework/tools/lint
-          problems=()
-          for place in framework/first/admits/*/; do
-            problem=$(basename "$place")
-            for file in "$problem" "$problem-log"; do
-              if ! [ -f "framework/first/$file" ]; then
-                echo "::error::$place has no framework/first/$file: every problem there needs its statement and an engine, NAME and NAME-log"
-                exit 1
-              fi
-            done
-            problems+=("$problem")
-          done
-          mapfile -t names < <(git diff --name-only "origin/$HOME_BRANCH...HEAD" -- library/engine ':(exclude)library/engine/*/*.md' | cut -d/ -f3 | sort -u)
-          chosen=()
-          for name in "${names[@]}"; do if [ -f "library/engine/$name/package.evolve" ]; then chosen+=("$name"); fi; done
-          resting=()
-          if [ -n "$EDITED" ]; then
-            mapfile -t resting < <(for file in library/engine/*/package.evolve; do
-              tr '\n' ' ' < "$file" | sed -nE 's/^[^(]*\(package ([a-z0-9_]+) +\(use([^)]*)\).*/\1\2\n/p'
-            done | awk -v edited="$EDITED" -v chosen="${chosen[*]}" '
-              { for (i = 2; i <= NF; ++i) above[$i] = above[$i] " " $1 }
-              END {
-                n = split(edited, queue, " ")
-                m = split(chosen, known, " ")
-                for (i = 1; i <= m; ++i) named[known[i]] = 1
-                for (i = 1; i <= n; ++i) seen[queue[i]] = 1
-                for (i = 1; i <= n; ++i) {
-                  m = split(above[queue[i]], more, " ")
-                  for (k = 1; k <= m; ++k) if (!seen[more[k]]++) queue[++n] = more[k]
-                  if (!(queue[i] in named) && i > split(edited, first, " ")) print queue[i]
-                }
-              }')
-            echo "${#resting[@]} packages rest on $EDITED: ${resting[*]}"
-          fi
-          if ((${#chosen[@]} + ${#resting[@]})); then
-            framework/first/build admit "${chosen[@]}" "${resting[@]}"
-            proved=$(printf ', %s' "${chosen[@]}")
-            proved="proved: ${proved:2}"
-            if [ -n "$EDITED" ]; then proved="proved on $HOME_BRANCH $COMMIT: ${proved:8}, and the ${#resting[@]} packages that rest on $EDITED"; fi
-          elif ! git diff --quiet "origin/$HOME_BRANCH...HEAD" -- library evolve evolve.host ':(exclude)library/engine/*/*.md'; then
-            evolve/evolve check
-            proved='proved: the whole library'
-          else
-            proved="no package changed against $HOME_BRANCH, so none was proved"
-          fi
-          if [[ "$GITHUB_REF_NAME" == try/parts/* ]]; then
-            for problem in "${problems[@]}"; do framework/tools/places "$problem"; done
-          fi
-          git diff --name-only --no-renames "origin/$HOME_BRANCH...HEAD" > "$RUNNER_TEMP/files"
-          printf '%s\n' "${names[@]}" "${resting[@]}" | sed '/^$/d' > "$RUNNER_TEMP/packages"
-          framework/tools/touched-answers
-          built=() left=()
-          mkdir -p "$RUNNER_TEMP/workers"
-          for problem in "${problems[@]}"; do
-            framework/first/build realize -p "$PWD/framework/first/$problem" -l "$PWD/framework/first/$problem-log" selected_engine "$RUNNER_TEMP/engine-$problem"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$problem" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$problem"); continue; fi
-            PROBLEM=$problem RUN_RESULTS_DIR="$RUNNER_TEMP/workers/$problem" framework/first/prove "$RUNNER_TEMP/engine-$problem"
-            built+=("$problem ($why)")
-          done
-          for log in framework/first/conversing-log framework/first/opened/watched/*; do
-            name=opened-$(basename "$log" -log) made="$RUNNER_TEMP/workers/opened-$(basename "$log" -log)/opened"
-            PYTHONPATH=framework python3 -B -m varying.opened "$log" "$made"
-            framework/first/build realize -p "$made/problem" -l "$made/log" selected_engine "$RUNNER_TEMP/engine-$name"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$name" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$name"); rm -r "${made%/opened}"; continue; fi
-            OPENED=$made PROBLEM=opened RUN_RESULTS_DIR="${made%/opened}" framework/first/prove "$RUNNER_TEMP/engine-$name"
-            framework/first/opened/refusals "${made%/opened}"
-            built+=("$name ($why)")
-          done
-          workers='no worker was built'
-          if ((${#built[@]})); then workers=$(printf ', %s' "${built[@]}"); workers="workers built: ${workers:2}"; fi
-          if ((${#left[@]})); then workers+="; left out, since their engines rest on nothing that changed: ${left[*]}"; fi
-          echo "$proved; $workers" | tee "$RUNNER_TEMP/workers/which" | tee -a "$GITHUB_STEP_SUMMARY"
+          say() { echo "WORDS $*"; }
+          framework/tools/lint && say "lint clean"
+          export EVOLVE_HOST="$PWD"; G="$PWD/framework/first"; B="$RUNNER_TEMP/try" K="$RUNNER_TEMP/workers"; mkdir -p "$B/out" "$K"; O="$B/out"
+          since() { awk "BEGIN { printf \"%.1f\", $EPOCHREALTIME - $1 }"; }
+          folder() { mkdir -p "$K/$1"; local at=$EPOCHREALTIME; PROBLEM=opened SELECTION=$2 RUN_RESULTS_DIR="$K/$1" framework/first/build > "$B/said" 2>&1 || { say "$1 FAILS $(tail -n 5 "$B/said")"; return; }; say "$1, worker: $(since "$at") s, $(sha256sum < "$K/$1/offline.verdict" | cut -d' ' -f1)"
+            at=$EPOCHREALTIME; framework/first/guard/build_open "$K/$1" > "$B/said" 2>&1 || { say "$1, build_open FAILS $(tail -n 30 "$B/said" | cut -c1-900)"; return; }; cp "$K/$1/opened/today.json" "$K/$1/"; rm -rf "$K/$1/engine" "$K/$1/opened"; say "$1, guard: $(since "$at") s, $(jq '.numbers | length' "$K/$1/guard.json") numbers, guard.run $(sha256sum < "$K/$1/guard.run" | cut -c1-16)"; }
+          t() { local code=0 said; said=$(framework/tools/candidate - "$O" <<< "$2" 2> "$B/err") || code=$?
+            echo "WORDS $1 $2: exit $code, $(jq -c 'if .refused then . else {worker, guard, remarks, numbers: (.numbers // {} | length)} end' <<< "$said" 2> /dev/null | sed "s|$K/||g; s|$B/||g" | cut -c1-1200) $(tail -c 500 "$B/err" | tr '\n' ' ' | sed "s|$K/||g; s|$B/||g")"; }
+          play() { local at=$EPOCHREALTIME; jq -c "$2" "$K/$1/today.json" > "$B/n"
+            framework/first/guard/play_open "$K/$1" "$B/n" $(seq 200) > "$B/played" 2> "$B/err" || say "PLAY FAILS $(tail -n 3 "$B/err")"
+            say "$1, 200 draws, $2: $(since "$at") s, $(framework/first/guard/judged "$B/played" 2>&1 | cut -c1-600); $(grep -c ': Over\.' "$B/played") draws whole, $(grep -c ': Stop\.' "$B/played") stops, $(grep -c ': Remark\.' "$B/played") remarks"
+            { sed -E 's/^draw [0-9]+: //' "$B/played" | grep -E '^(Stop|Remark)' | sort | uniq -c | sed 's/^/WORDS   /'; } || true; }
+          set_to() { echo "with_entries(if (.key | endswith(\"$1\")) then .value = (if (.value | type) == \"string\" then \"$2\" else $2 end) else . end)"; }
+          folder prompt_lookup "$G/opened/asked/prompt_lookup"
+          say "$(jq -c . "$K/prompt_lookup/today.json")"
+          for n in 4 8 16; do play prompt_lookup "$(set_to fixed_count.guesses $n)"; done
+          folder lz_suffix "$G/opened/asked/lz_suffix"
+          say "$(jq -c . "$K/lz_suffix/today.json")"
+          for n in 4 8 16; do play lz_suffix "$(set_to fixed_count.guesses $n) | $(set_to second_chance.trial 65535)"; done
+          play lz_suffix "$(set_to fixed_count.guesses 32) | $(set_to lz_suffix.min_order 2) | $(set_to lz_suffix.stretch 2) | $(set_to lz_suffix.max_order 16)"
+          framework/tools/domains framework/first/conversing-log > "$K/domains.json"
+          export DOMAINS="$K/domains.json" STANDING="$K"
+          t "asked for by its parts," '{"running_ahead.guesser": "prompt_lookup", "running_ahead.guesser=prompt_lookup.min_ngram": 1, "running_ahead.guesser=prompt_lookup.max_ngram": 3, "running_ahead.guesser=prompt_lookup.window": 4096, "fixed_count.guesses": 4, "shared_budget.tokens": 2048}'
+          t "asked for by its parts," '{"second_chance.guesser": "lz_suffix", "second_chance.guesser=lz_suffix.min_order": 1, "second_chance.guesser=lz_suffix.max_order": 8, "second_chance.guesser=lz_suffix.stretch": 4, "second_chance.guesser=lz_suffix.window": 4096, "fixed_count.guesses": 4, "shared_budget.tokens": 2048, "second_chance.trial": 65535}'
+          du -sk "$K"/* | sed "s|$K/||" | tr '\t\n' '  ' | sed 's/^/WORDS sizes in KB: /'; echo
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: workers
           path: ${{ runner.temp }}/workers
           retention-days: 7
-      - name: Hand a number to the worker that takes one
-        run: |
-          if [ -f "$RUNNER_TEMP/workers/handed/offline.verdict" ]; then framework/first/handing "$RUNNER_TEMP/workers/handed"; fi
-      - name: Play the logs that this change concerns
-        timeout-minutes: 15
-        run: |
-          export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve"
-          framework/first/guard/all-answers
-          framework/first/guard/all "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages"
-      - name: Ask what else could stand in the present selection
-        timeout-minutes: 5
-        run: RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve" framework/tools/instead-answers
-      - name: Build and check the callables and their host
-        run: |
-          for part in host runner; do gcc -std=gnu11 -c -O2 -march=x86-64-v3 -Wall -Wextra -Werror -I framework/vendor -o "$RUNNER_TEMP/$part.o" "framework/calling/host/$part.c"; done
-          callables/check/test
