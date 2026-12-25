@@ -31,7 +31,7 @@ def play(ahead, warm, guesses=0):
     prompts = [tokenizer.apply_chat_template([{"role": "user", "content": f"Invent person number {n}. Say who it is."}], add_generation_prompt=True, enable_thinking=False, tokenize=True, return_dict=False) for n in range(SEQUENCES)]
     settings = [words(prompt, warm) if n % 2 else [] for n, prompt in enumerate(prompts)]
     texts, done = [list(prompt) for prompt in prompts], [False] * SEQUENCES
-    keeps = [0] * SEQUENCES
+    keeps, heard, right = [0] * SEQUENCES, {}, 0
 
     def send(rows):
         batch = [word for n, keep, tokens, want in rows for word in (n, n, keep, len(tokens), 0, want, *tokens)]
@@ -45,9 +45,15 @@ def play(ahead, warm, guesses=0):
         for n, _, _, want in rows:
             yield n, answers[:want]
             answers = answers[want:]
+        while answers:
+            kind, query, start, count, *answers = answers
+            assert kind == 5 and rows[query][3], "a report that nobody can read"
+            heard[rows[query][0]], answers = (start, answers[:count]), answers[count:]
 
     while not all(done):
-        rows = [(n, keeps[n], texts[n][keeps[n] :] + [end] * guesses, 1 + guesses) for n in range(SEQUENCES) if not done[n]]
+        own = {n: tokens if start == len(texts[n]) else [] for n, (start, tokens) in heard.items()} if guesses == "the drafter's" else dict.fromkeys(range(SEQUENCES), [end] * (guesses or 0))
+        heard.clear()
+        rows = [(n, keeps[n], texts[n][keeps[n] :] + own.get(n, []), 1 + len(own.get(n, []))) for n in range(SEQUENCES) if not done[n]]
         send(rows)
         calls = [[(n, len(texts[n]) + step, [serve.LATER + len(texts[n]) + step], 1) for n, *_ in rows] for step in range(ahead)]
         for later in calls:
@@ -58,10 +64,14 @@ def play(ahead, warm, guesses=0):
             assert serve.FAILED not in first[n], "an entry fails"
             if first[n][0] == serve.AGAIN:
                 assert settings[n], "an entry without a schema has to wait"
+                assert n not in heard, "an entry that waits has guesses"
                 waits, keeps[n] = waits + 1, 0
                 continue
             keeps[n] = len(texts[n])
-            for answer in [first[n][0], *(answers[n][0] for answers in others)]:
+            kept = own.get(n, []) if guesses == "the drafter's" else []
+            count = next((at for at, guess in enumerate(kept) if first[n][at] != guess), len(kept))
+            right += count
+            for answer in [*first[n][: count + 1], *(answers[n][0] for answers in others)]:
                 if not done[n]:
                     texts[n].append(answer)
                     done[n] = answer == end or len(texts[n]) - len(prompts[n]) >= 90
@@ -72,7 +82,7 @@ def play(ahead, warm, guesses=0):
     for n in range(1, SEQUENCES, 2):
         person = json.loads(tokenizer.decode(replies[n][:-1]))
         assert set(person) == {"name", "age", "city"} and 0 <= person["age"] <= 99 and person["city"] in ("Rome", "Oslo", "Lima"), person
-    print(f"ok   {f'{ahead} ahead' if ahead else 'one at a time'}, {'warm' if warm else 'cold'}, {guesses} guesses: {waits} of {asked} entries had to wait, one reply: {tokenizer.decode(replies[1][:-1])!r}", flush=True)
+    print(f"ok   {f'{ahead} ahead' if ahead else 'one at a time'}, {'warm' if warm else 'cold'}, {guesses} guesses: {waits} of {asked} entries had to wait, {right} guesses were right, one reply: {tokenizer.decode(replies[1][:-1])!r}", flush=True)
     return replies
 
 
@@ -101,7 +111,7 @@ def trouble(reply, broken):
     lines.finish()
     model.module.choose = real
     lines.leave()
-    answers = [(raised, *got) for raised, got in told[2:]]
+    answers = [(raised, *got[:1]) for raised, got in told[2:]]
     assert any(raised for raised, *_ in answers), "the planted fault did not happen"
     for step, (raised, *got) in enumerate(answers, 2):
         assert raised or got in ([reply[step]], [serve.FAILED]), f"after a failed choice, call {step} answers {got} and not {reply[step]}, without an error"
@@ -149,6 +159,8 @@ for warm in (False, True):
     for ahead in (1, 2, 5):
         assert play(ahead, warm) == usual, "going ahead changes a reply"
     assert play(0, warm, 3) == usual, "guesses change a reply"
+    if (config.get("engine", {}).get("speculative_config") or {}).get("model"):
+        assert play(0, warm, "the drafter's") == usual, "the drafter's guesses change a reply"
 for broken in range(2, 7):
     trouble(cold[1], broken)
 print("ok   a choice that was put off and fails gives an error and no old answer")
