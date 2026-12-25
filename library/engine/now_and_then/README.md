@@ -17,6 +17,6 @@ For example, `(now_and_then.now_and_then 7 shortest_prefill.shortest_prefill fir
 
 ## What it doesn't promise
 
-**An end to long waits.** It is a share of the asks. A question gets in only if a sequence is free in just the ask that `rare` answers. If many more questions keep coming than the engine can take, it is a weak limit, and a long prompt may still wait for a long time.
+**An end to long waits.** It is a share of the asks. A question gets in only if a sequence is free in just the ask that `rare` answers. If many more questions keep coming than the engine can take, it is a weak limit, and a long prompt may still wait for a long time. [`owed_turn`](../owed_turn) keeps the turn until the first in line has gone in. That is a much stronger limit, and it costs the short questions more.
 
 It was tried on a made-up model, not on a card.
