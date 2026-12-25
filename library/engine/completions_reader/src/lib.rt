@@ -1,0 +1,380 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use chat::check_markers;
+use conversing::{Book, Meant, Menu, Reader, Wanted, Wishes, bounded, ignored, refused, wishes};
+use field_parts::{Found, found};
+use http::{Body, body};
+use json::{Request, text as whole_text};
+use ordinary::{Order, Piece, Reading, fields, malformed, pieces, stranger};
+use reply::{json_response, push_u64};
+use talk::Dialect;
+use tokens::encode;
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+pub fn completions_line_open() -> Vec<u8>
+    ensures { result ≡ specs.completions_line }
+{
+    copied(b"POST /v1/completions HTTP/1.1\r\n")
+}
+
+#[total]
+fn as_chat(raw: &[u8]) -> Vec<u8>
+    requires { 31 ≤ length raw.now }
+    ensures { result ≡ specs.as_chat raw.now }
+{
+    let mut out = copied(b"POST /v1/chat/completions HTTP/1.1\r\n");
+    out.extend_from_bytes(&raw[31..]);
+    out
+}
+
+#[total]
+fn wire_of(reading: Reading) -> Vec<u8>
+    ensures { result ≡ specs.wire_of reading }
+{
+    match reading {
+        Reading::Tells(wire) => wire,
+        _ => Vec::new(),
+    }
+}
+
+#[total]
+fn unknown_path() -> Vec<u8>
+    ensures { result ≡ specs.unknown_path }
+{
+    json_response(b"HTTP/1.1 404 Not Found\r\n", b"{\"error\":{\"message\":\"this server has /v1/chat/completions, /v1/models and /health\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}")
+}
+
+#[total]
+fn explained(why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.explained specs.prompt_name why.now }
+{
+    let mut out = copied(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(b"\"prompt\"");
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn hidden_thoughts() -> Vec<u8>
+    ensures { result ≡ specs.hidden_thoughts }
+{
+    explained(b"This model begins every reply with thoughts that this server doesn't show, so its completions would be empty. Use /v1/chat/completions.")
+}
+
+#[total]
+fn unwritable() -> Vec<u8>
+    ensures { result ≡ specs.unwritable }
+{
+    explained(b"The prompt contains one of the model's own markers, which this server doesn't read from a text.")
+}
+
+#[total]
+fn too_long(context: u64, prompt: u64, budget: u64) -> Vec<u8>
+    ensures { result ≡ specs.too_long context prompt budget }
+{
+    let mut out = copied(b"{\"error\":{\"message\":\"This model's maximum context length is ");
+    push_u64(&mut out, context);
+    out.extend_from_bytes(b" tokens. The prompt takes ");
+    push_u64(&mut out, prompt);
+    out.extend_from_bytes(b" and the reply needs ");
+    push_u64(&mut out, if budget == 0 { 1 } else { budget });
+    out.extend_from_bytes(b".\",\"type\":\"invalid_request_error\",\"param\":\"prompt\",\"code\":\"context_length_exceeded\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn foreign(name: &[u8]) -> bool
+    ensures { result ≡ specs.any name.now specs.foreign }
+{
+    name == b"\"messages\"" || (name == b"\"max_completion_tokens\"" || (name == b"\"logprobs\"" || (name == b"\"top_logprobs\"" || (name == b"\"tool_choice\"" || name == b"\"parallel_tool_calls\""))))
+}
+
+#[total]
+fn native(all: &[Piece]) -> Result<(), Vec<u8>>
+    ensures { result ≡ specs.native (specs.foreign_in all.now) }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if foreign(&rest[0].name) && rest[0].value.as_slice() != b"null" { return Err(refused(&rest[0].name)); }
+        rest = &rest[1..];
+    }
+    Ok(())
+}
+
+#[total]
+fn without(name: &[u8], value: &[u8]) -> bool
+    ensures { result ≡ specs.without name.now value.now }
+{
+    name == b"\"prompt\"" || (foreign(name) || (name == b"\"best_of\"" && value == b"1"))
+}
+
+#[total]
+fn plainly(all: &[Piece]) -> Vec<Piece>
+    ensures { result ≡ specs.plainly all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        let one = &rest[0];
+        if !without(&one.name, &one.value) { out.push(Piece { name: copied(&one.name), value: copied(&one.value) }); }
+        rest = &rest[1..];
+    }
+    out.push(Piece { name: copied(b"\"messages\""), value: copied(b"[{\"role\":\"user\",\"content\":\"a\"}]") });
+    out
+}
+
+#[total]
+fn declares(menu: &Menu, name: &[u8]) -> bool
+    ensures { result ≡ specs.declares menu.now.settings name.now }
+{
+    let mut rest = menu.settings.as_slice();
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn left_over(menu: &Menu, all: &[Piece]) -> Vec<Piece>
+    ensures { result ≡ specs.others menu.now.settings all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        let one = &rest[0];
+        if !declares(menu, &one.name) { out.push(Piece { name: copied(&one.name), value: copied(&one.value) }); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn granted(wished: Wishes) -> Result<Vec<u32>, Vec<u8>>
+    ensures { result ≡ specs.granted wished }
+{
+    match wished {
+        Wishes::Denied(name) => Err(refused(&name)),
+        Wishes::Unlisted => Err(wire_of(stranger())),
+        Wishes::Granted(settings) => Ok(settings),
+    }
+}
+
+#[total]
+fn settings_in(missed: Option<Vec<u8>>, wished: Wishes) -> Result<Vec<u32>, Vec<u8>>
+    ensures { result ≡ specs.settings_in missed wished }
+{
+    match missed {
+        Some(name) => Err(refused(&name)),
+        None => granted(wished),
+    }
+}
+
+#[total]
+fn text_of(text: Option<String>) -> Result<String, Vec<u8>>
+    ensures { result ≡ specs.text_of text }
+{
+    match text {
+        None => Err(explained(b"The prompt must be one text.")),
+        Some(text) => Ok(text),
+    }
+}
+
+#[total]
+fn text_in(given: Found) -> Result<String, Vec<u8>>
+    ensures { result ≡ specs.text_in given }
+{
+    match given {
+        Found::Missing => Err(refused(b"\"prompt\"")),
+        Found::Twice => Err(refused(b"\"prompt\"")),
+        Found::One(v) => text_of(whole_text(&v)),
+    }
+}
+
+#[total]
+fn read_so(dialect: &Dialect, body: &[u8]) -> Result<Request, Vec<u8>>
+    requires { specs.Ready dialect.now }
+    ensures { result ≡ specs.read_so (specs.read_json dialect.now.terms body.now) }
+{
+    match json::parse(dialect.terms(), body) {
+        None => Err(wire_of(malformed())),
+        Some(request) => Ok(request),
+    }
+}
+
+#[total]
+fn ordered(dialect: &Dialect, order: Order) -> Result<Request, Vec<u8>>
+    requires { specs.Ready dialect.now }
+    ensures { result ≡ specs.ordered dialect.now order }
+{
+    match order {
+        Order::Bad => Err(wire_of(malformed())),
+        Order::Refused(name) => Err(refused(&name)),
+        Order::Stranger => Err(wire_of(stranger())),
+        Order::Plain(body) => read_so(dialect, &body),
+    }
+}
+
+#[total]
+fn tokens_of(dialect: &Dialect, text: &[u8]) -> Option<Vec<u32>>
+    requires { specs.Ready dialect.now }
+    ensures { result ≡ specs.tokens_of dialect.now.tables.table text.now }
+    ensures words { elim result [ Some ids ↦ specs.Valid (specs.vocabulary dialect.now) ids | None ↦ ⊤ ] }
+{
+    match check_markers(dialect.tables(), text) {
+        None => None,
+        Some(_) => encode(dialect.tables(), text),
+    }
+}
+
+#[total]
+fn allowance(context: usize, limited: bool, wanted: usize, size: usize) -> usize
+    ensures { result ≡ specs.allowance context limited (specs.least_of limited wanted) size }
+{
+    if limited { return wanted; }
+    let most = if 16 <= wanted { 16 } else { wanted };
+    let left = context.saturating_sub(size);
+    if most <= left { most } else { left }
+}
+
+#[total]
+fn fitted(dialect: &Dialect, settings: Vec<u32>, limited: bool, wanted: usize, stream: bool, stop: String, text: Vec<u32>) -> Result<Wanted, Vec<u8>>
+    requires { specs.Valid (specs.vocabulary dialect.now) text }
+    ensures { specs.Judges (specs.fitted dialect.now settings stream stop text (specs.allowance dialect.now.context limited (specs.least_of limited wanted) (length text))) result }
+{
+    let _ = stop.as_bytes();
+    let context = dialect.context() as usize;
+    let size = text.len();
+    let budget = allowance(context, limited, wanted, size);
+    if budget == 0 || size > context || budget > context - size {
+        return Err(too_long(context as u64, size as u64, budget as u64));
+    }
+    if size == 0 { return Err(refused(b"\"prompt\"")); }
+    Ok(Wanted { settings, notes: Vec::new(), text, budget, stream, stop })
+}
+
+#[total]
+fn finished(dialect: &Dialect, settings: Vec<u32>, limited: bool, request: Request, text: Option<Vec<u32>>) -> Result<Wanted, Vec<u8>>
+    requires { elim text [ Some ids ↦ specs.Valid (specs.vocabulary dialect.now) ids | None ↦ ⊤ ] }
+    ensures { specs.Judges (specs.finished dialect.now settings limited request text) result }
+{
+    match text {
+        None => Err(unwritable()),
+        Some(ids) => {
+            let Request { messages: _messages, budget, stream, stop } = request;
+            fitted(dialect, settings, limited, budget, stream, stop, ids)
+        }
+    }
+}
+
+#[total]
+fn asked(dialect: &Dialect, book: &Book, settings: Vec<u32>, limited: bool, rest: &[Piece]) -> Result<Wanted, Vec<u8>>
+    requires { specs.Ready dialect.now }
+    ensures { specs.Judges (specs.asked dialect.now book.now settings limited rest.now) result }
+{
+    match native(rest) {
+        Err(wire) => return Err(wire),
+        Ok(()) => (),
+    }
+    let text = match text_in(found(b"\"prompt\"", rest)) {
+        Err(wire) => return Err(wire),
+        Ok(text) => text,
+    };
+    match ordered(dialect, fields(book, plainly(rest))) {
+        Err(wire) => Err(wire),
+        Ok(request) => finished(dialect, settings, limited, request, tokens_of(dialect, text.as_bytes())),
+    }
+}
+
+#[total]
+fn taken(dialect: &Dialect, book: &Book, menu: &Menu, id: u64, all: Vec<Piece>) -> Result<Wanted, Vec<u8>>
+    requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) }
+    ensures { specs.Judges (specs.taken dialect.now book.now menu.now id all) result }
+{
+    let rest = left_over(menu, &all);
+    match settings_in(ignored(&menu.settings, &rest), wishes(menu, id, &all)) {
+        Err(wire) => Err(wire),
+        Ok(settings) => asked(dialect, book, settings, bounded(&all), &rest),
+    }
+}
+
+#[total]
+fn opened(dialect: &Dialect, book: &Book, menu: &Menu, id: u64, text: &[u8]) -> Result<Wanted, Vec<u8>>
+    requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) }
+    ensures { specs.Judges (specs.opened dialect.now book.now menu.now id (specs.pieces true text.now)) result }
+{
+    let Some(all) = pieces(true, text) else { return Err(wire_of(malformed())); };
+    if dialect.template().concealed { return Err(hidden_thoughts()); }
+    taken(dialect, book, menu, id, all)
+}
+
+#[derive(Drop)]
+struct Completions {
+    dialect: Dialect,
+    book: Book,
+    menu: Menu,
+    ghost ready: { specs.Ready dialect × specs.Sensible menu },
+}
+
+#[total]
+fn posted(dialect: &Dialect, book: &Book, menu: &Menu, id: u64, raw: &[u8]) -> Meant
+    requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) × (specs.led specs.completions_line raw.now ≡ true) }
+    ensures { specs.Means (specs.completions_reader dialect.now book.now menu.now) id raw.now result }
+{
+    let whole = as_chat(raw);
+    match body(book.request, &whole) {
+        Ok(Body::Wait(need)) => Meant::Waits(need.saturating_sub(5)),
+        Err(()) => Meant::Tells(wire_of(malformed())),
+        Ok(Body::Whole(text)) => match opened(dialect, book, menu, id, text) {
+            Ok(wanted) => Meant::Wants(wanted),
+            Err(wire) => Meant::Tells(wire),
+        },
+    }
+}
+
+#[total]
+fn read(dialect: &Dialect, book: &Book, menu: &Menu, id: u64, raw: &[u8]) -> Meant
+    requires { specs.Ready dialect.now × (length menu.now.settings ≤ 4294967296) }
+    ensures { specs.Means (specs.completions_reader dialect.now book.now menu.now) id raw.now result }
+{
+    if raw.starts_with(b"POST /v1/completions HTTP/1.1\r\n") {
+        posted(dialect, book, menu, id, raw)
+    } else {
+        if raw.len() < 31 { Meant::Waits(raw.len() + 1) } else { Meant::Tells(unknown_path()) }
+    }
+}
+
+impl<level l> Reader<l> for Completions
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.completions_reader it.dialect it.book it.menu };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        read(&self.dialect, &self.book, &self.menu, id, raw)
+    }
+}
+
+#[total]
+pub fn completions_reader_open<level l>(dialect: Dialect, book: Book, menu: Menu) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Ready dialect × specs.Sensible menu }
+    ensures { result-Reader.meaning result ≡ specs.completions_reader dialect book menu }
+{
+    Completions { dialect, book, menu }
+}
