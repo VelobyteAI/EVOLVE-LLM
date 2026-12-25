@@ -40,12 +40,6 @@ class Evolve:
         said = self.run(["ask", "-p", problem, *given, "--budget", 1, "candidates", depth, write(engine)])
         return [term for answer in read_forms(said) for term in answer if term[0] == "log"]
 
-    def a_log_for(self, problem, depth, engine, log=None):
-        logs = self.logs_for(problem, depth, engine, log)
-        if not logs:
-            raise SystemExit("EVOLVE finds no log for the engine written out")
-        return logs[0][1:]
-
     def standing(self, problem, logs):
         return set(self.answers(problem, [("ask", "standing", *logs)])[0][1:])
 
