@@ -9,7 +9,7 @@ sys.path.insert(0, f"{dirname(abspath(__file__))}/../vllm")
 import filling
 from filling import FAILED, LATE, Fillings
 
-QUICK, LONG = 0.5, 20
+QUICK, LONG, breaks = 0.5, 20, [8, 8]
 held, running, busy, guard = {}, {}, {}, threading.Lock()
 together = []
 
@@ -40,6 +40,9 @@ class Matcher:
         begun, work = time.thread_time(), 1.5 * filling.SLOW if self.schema.startswith("dear") else busy.get(self.schema, 0)
         while time.thread_time() - begun < work:
             pass
+        if self.tokens == breaks:
+            self.tokens.append("lost")
+            raise ValueError("planted")
         if self.schema.startswith("broken"):
             raise ValueError("a word of the client")
         with guard:
@@ -143,11 +146,13 @@ made = pool()
 passes(made, "a", "b", "c")
 usual, filling.MORE, filling.CALL = (filling.MORE, filling.CALL), LONG, LONG
 held["x"] = threading.Event()
-threading.Timer(1, held["x"].set).start()
+timer = threading.Timer(1, held["x"].set)
+timer.start()
 begun, got = time.monotonic(), []
 quick = Matcher.fill_next_token_bitmask
 Matcher.fill_next_token_bitmask = lambda self, *given: (got.append((self.schema, time.monotonic() - begun)), quick(self, *given))[1]
 ask(made, row(1, "x", [1]), row(2, "a", [1]))
+timer.join()
 Matcher.fill_next_token_bitmask = quick
 assert [schema for schema, _ in got] == ["a", "x"], "a new schema goes before one that is known"
 filling.MORE, filling.CALL = usual[0], 1
@@ -223,6 +228,24 @@ assert set(ask(made, row(3, "young", [1]), others=True)) <= {LATE} and not waits
 held["old"] = threading.Event()
 assert ask(made, row(4, "old", [1])) == [LATE] and {"old"} in waits, "a call in which nothing can go on comes back at once"
 held["old"].set()
+for schema in ("alone", "beside", "first", "second"):
+    held[schema] = threading.Event()
+filling.ALONE, usual = LONG, filling.ALONE
+timer = threading.Timer(0.5, held["alone"].set)
+timer.start()
+assert right(row(5, "alone", [1]), ask(made, row(5, "alone", [1]))[0]), "a call that is alone does not wait for a mask that comes a little later"
+begun = time.monotonic()
+assert ask(made, row(6, "beside", [1]), others=True) == [LATE] and time.monotonic() - begun < QUICK, "a call with other rows waits as long as one that is alone"
+held["beside"].set()
+until(made, row(6, "beside", [1]))
+filling.CALL, before = 0.2, filling.CALL
+timer = threading.Timer(0.1, held["first"].set)
+timer.start()
+begun = time.monotonic()
+got = ask(made, row(7, "first", [1]), row(8, "second", [1]))
+assert right(row(7, "first", [1]), got[0]) and got[1] is LATE and time.monotonic() - begun < 2, "a call that has a mask goes on waiting as if it had none"
+filling.ALONE, filling.CALL = usual, before
+held["second"].set()
 
 most = 4 * filling.CALL
 for n in range(5):
@@ -244,7 +267,53 @@ del busy["once"]
 until(made, row(0, "once", [1, 2]))
 waits.clear()
 ask(made, *(row(20 + n, "once", [n]) for n in range(200)), others=True)
-assert not waits, "a schema that was very slow once is trusted again"
+assert not waits, "a schema that was very slow once is trusted at once"
+passes(made)
+soon(lambda: not made.passed and not made.trials and not made.running)
+filling.SLOW, usual = LONG, filling.SLOW
+made.known["once"] = filling.AGAIN, 0
+text = [1, 2]
+
+
+def fill(count, work=0):
+    busy["once"] = work
+    for _ in range(count):
+        text.append(3)
+        assert right(row(0, "once", text), until(made, row(0, "once", text))[0])
+
+
+fill(filling.AGAIN - 1)
+assert not made.quick("once"), "a schema that was very slow is trusted too soon"
+fill(1, 3 * filling.CALL)
+fill(filling.AGAIN - 1)
+assert not made.quick("once"), "fillings that were not quick count for a schema that was very slow"
+fill(1)
+assert made.quick("once"), "a schema that was very slow once is on trial for good"
+filling.SLOW = usual
+
+made = pool()
+passes(made, "a")
+assert right(row(1, "a", [8]), until(made, row(1, "a", [8]))[0])
+gate = held["a", (8, 8)] = threading.Event()
+assert ask(made, row(1, "a", [8, 8]))[0] is LATE
+gate.set()
+soon(lambda: not made.running)
+assert right(row(1, "a", [8, 8, 9]), until(made, row(1, "a", [8, 8, 9]))[0]), "a matcher is used again after an error, and its mask is a wrong one"
+
+made = pool()
+passes(made, "a", "middling")
+made.known.update(marked=(filling.AGAIN, 0), middling=(0, LONG))
+order, quick = [], Matcher.fill_next_token_bitmask
+Matcher.fill_next_token_bitmask = lambda self, *given: (order.append(self.schema), quick(self, *given))[1]
+held["blocks"] = threading.Event()
+ask(made, row(1, "blocks", [1]))
+soon(lambda: running.get("blocks"))
+asked = [row(2, "marked", [2]), row(3, "middling", [2]), row(4, "young", [2])]
+ask(made, *asked)
+held["blocks"].set()
+until(made, *asked)
+Matcher.fill_next_token_bitmask = quick
+assert order == ["blocks", "young", "middling", "marked"], f"the schemas on trial come in a wrong order: {order}"
 
 made, said = pool(seconds=0.3), io.StringIO()
 gate = held["b"] = threading.Event()

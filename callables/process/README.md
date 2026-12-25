@@ -74,6 +74,8 @@ Stores and overlap do not go together yet. A batch with `save`, `find` or `keep`
 
 ## Failure
 
+**What has to be done at the end belongs in `atexit`.** The process runs those functions, writes out what was printed, and leaves. It waits for no thread of your file.
+
 If the child ends or closes its line, `process.so` starts it again. The engine only sees a call that takes long.
 
 * **What is kept.** `process.so` keeps the tokens of every sequence and the choices it has told, 8 bytes a token. It adds to them when a call is answered, so the work of a call depends on the tokens fed. A new child knows no sequence. The first entry that goes on with one, or copies it, is sent with `keep` zero and the whole text. Choices already told do not change.

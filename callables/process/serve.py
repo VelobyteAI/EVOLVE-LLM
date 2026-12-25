@@ -509,5 +509,22 @@ def main(path, place=None, follows=None):
         child(Model(path, os.getppid()))
 
 
+def end(code):
+    atexit._run_exitfuncs()
+    for stream in (sys.stdout, sys.stderr):
+        with suppress(Exception):
+            stream.flush()
+    ctypes.CDLL(None).fflush(None)
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    try:
+        main(*sys.argv[1:])
+    except SystemExit as left:
+        isinstance(left.code, str) and print(left.code, file=sys.stderr)
+        end(left.code if isinstance(left.code, int) else int(left.code is not None))
+    except BaseException:
+        traceback.print_exc()
+        end(1)
+    end(0)
