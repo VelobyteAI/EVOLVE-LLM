@@ -27,6 +27,17 @@ def piece(history, tokens, start, end):
     return history[start:end] if end <= len(history) else history[start:] + tokens[max(0, start - len(history)) : end - len(history)]
 
 
+class Bare:
+    def __init__(self, guesses):
+        self.guesses = guesses
+
+    def judge(self, answer):
+        if answer is None or answer[: len(self.guesses)] != self.guesses:
+            return answer
+        print("a request with a schema fails, no token is left that its reply could go on with", file=sys.stderr, flush=True)
+        return None
+
+
 class Request:
     def __init__(self, value, begins, start, tail, thinking):
         self.value, self.begins, self.start, self.tail, self.thinking = value, begins, start, tail, thinking
@@ -161,9 +172,12 @@ class Schemas:
                 own[:] = made.numpy().view(np.uint32)
                 if sequence in whole:
                     own[[text is not None for text in texts]] &= self.readable
-                if not own.any(axis=1).all():
-                    print("a request with a schema fails, no token is left that its reply could go on with", file=sys.stderr, flush=True)
-                    verdicts[sequence] = None
         for place in opening:
             words[place, self.opens >> 5] |= np.uint32(1 << (self.opens & 31))
+        for sequence, _, _, tokens, want in rows:
+            own = words[firsts[sequence] : firsts[sequence] + want]
+            bare = np.flatnonzero(~own.any(axis=1))
+            if len(bare):
+                own[bare] = 2**32 - 1
+                verdicts.setdefault(sequence, Bare(tokens[len(tokens) - want + 1 :][: bare[0]]))
         return bits, firsts, verdicts

@@ -147,7 +147,20 @@ begun, first = ready(made, json.dumps({"type": "json_schema", "json_schema": {"n
 with contextlib.redirect_stderr(io.StringIO()) as said:
     while False in (late := made.mask([(5100, begun, 0, first, 1)])[2]).values():
         pass
-assert late == {5100: None} and said.getvalue() == "a request with a schema fails, no token is left that its reply could go on with\n", "a row without a token goes to the card, or nobody says why it does not"
+    assert late[5100].judge([7]) is None
+assert said.getvalue() == "a request with a schema fails, no token is left that its reply could go on with\n", "a row without a token goes to the card, or nobody says why it does not"
+QUOTE, A, B = (tokenizer.encode(sign)[0] for sign in '"ab')
+begun = ready(made, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "^(a\t|b)$"}}}).encode(), 0)
+while False in (given := made.mask([(5101, begun, 0, [QUOTE, A, 7], 3), (5102, begun, 0, [QUOTE, B], 2)]))[2].values():
+    pass
+bits, firsts, late = given
+assert set(late) == {5101} and {A, B} <= set(allowed(bits, firsts[5101])) and len(allowed(bits, firsts[5101] + 1)) == VOCABULARY, "a guess after which no token is left is not found, or its row goes to the card empty"
+with contextlib.redirect_stderr(io.StringIO()) as said:
+    assert late[5101].judge([B, 3, 4]) == [B, 3, 4] and late[5101].judge(None) is None and not said.getvalue(), "a wrong guess changes a reply"
+    assert late[5101].judge([A, 3, 4]) is None and said.getvalue(), "a right guess gives a token that was chosen without a rule"
+begun, usual, thinking.readable = ready(thinking, VALUE, 2, [1, 2]), thinking.readable, np.zeros_like(thinking.readable)
+assert allowed(masks(thinking, [(5103, begun, 2, [], 1)])[0], 0) == [OPENS], "a prompt that may still think fails although a thought may begin"
+thinking.readable = usual
 TAG = {"type": "structural_tag", "structures": [{"begin": "<call>", "schema": LIMITED, "end": "</call>"}], "triggers": ["<call>"]}
 begun = ready(made, json.dumps(TAG).encode(), 0)
 assert TAB in allowed(masks(made, [(5200, begun, 0, tokenizer.encode("so"), 1)])[0], 0), "free text beside a call has lost its tabs"

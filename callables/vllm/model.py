@@ -379,9 +379,11 @@ def open(config, limits, budget):
                 decide()
             answers, guesses = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), (None, None))
             if answers:
-                lasts.update((int(name), None if name in verdicts else answer[-1]) for name, answer in answers.items() if answer)
+                told = {name: verdicts.get(name, answers[name]) for name in names}
+                told.update((name, verdict.judge(answers[name])) for name, verdict in told.items() if hasattr(verdict, "judge"))
+                lasts.update((int(name), told[name][-1] if told[name] else None) for name, answer in answers.items() if answer)
                 read.guesses = {row: (ends[row] - gone + 1, tokens) for row, name in enumerate(names) if name in guesses for gone, *tokens in [guesses[name]]}
-                return [verdicts.get(name, answers[name]) for name in names]
+                return [told[name] for name in names]
 
         return read
 

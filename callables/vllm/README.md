@@ -110,8 +110,7 @@ The mask is applied before the choice. Four threads fill the masks. A call waits
 
 **A reply under a schema can be read as JSON.** xgrammar would let raw tabs and other control characters into a text that has a `minLength` or `maxLength`, and no strict reader takes those. The callable leaves out every token that holds one, except line breaks. Between the calls of a `structural_tag` tabs are still allowed. If no token is left, as under a `pattern` that asks for a tab, the request fails and the log says so.
 
-* **Still open:** under the formats `json-pointer` and `relative-json-pointer`, and under a `pattern` that asks for a line break, a raw line break can get into a text.
-* Under a `minLength` or `maxLength` xgrammar allows no backslash. Such a text can't hold a quote or a line break, not even an escaped one.
+**Still open:** under the formats `json-pointer` and `relative-json-pointer`, and under a `pattern` that asks for a line break, a raw line break can get into a text.
 
 ### Thoughts and schemas
 
