@@ -1,6 +1,8 @@
 import atexit
 import os
 
+from blocks import Blocks
+
 MENU = {"seed": {"form": "number", "state": "same"}}
 
 
@@ -30,5 +32,18 @@ def open(config, limits, budget):
         text = text[: len(text) - config.get("lost", 0)]
         shelf.update({target: text}) if target[0] else state.update({target[1]: text})
 
+    host, content = Blocks(range(config.get("blocks", 0)), 4), {}
+
+    def packed(source, target, length):
+        if target[0] and source[0]:
+            host.share(source, target, length)
+        elif target[0]:
+            blocks = host.take(target, length)
+            if blocks is None:
+                return False
+            content.update((block, state[source[1]][4 * n : 4 * n + 4]) for n, block in enumerate(blocks))
+        else:
+            state[target[1]] = [token for block in host.held[source] for token in content[block]][:length]
+
     atexit.register(lambda: print(len(seen), "open tokens", flush=True))
-    return forward, 1, [(os.getppid(), config.get("places", 0), 0)], carry
+    return forward, 1, [(os.getppid(), config.get("places", 0), 0)], packed if "blocks" in config else carry

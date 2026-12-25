@@ -50,7 +50,7 @@ vLLM usually keeps the cache of each layer in one piece and copies blocks layer 
 
 ## How it runs
 
-It builds vLLM's `EngineCore`, which loads the model, sizes the cache and compiles, and then never uses its scheduler. Each sequence owns a fixed range of cache blocks, so a kept history stays resident without vLLM's prefix cache, and a fork uses vLLM's own block copies. Sequences that go on or roll back stay in vLLM's worker state and update incrementally via `CachedRequestData` and staged token writes; fresh starts and fork targets recreate their `NewRequestData`.
+It builds vLLM's `EngineCore`, which loads the model, sizes the cache and compiles, and then never uses its scheduler. Without `share`, each sequence owns a fixed set of cache blocks, so a kept history stays resident without vLLM's prefix cache, and a fork uses vLLM's own block copies. Sequences that go on or roll back stay in vLLM's worker state and update incrementally via `CachedRequestData` and staged token writes; fresh starts and fork targets recreate their `NewRequestData`.
 
 A function sent to the workers runs the forward pass and takes the hidden states before vLLM samples. When every scheduled token in the batch needs a logit (true for decode and drafted verification batches), it slices `state.hidden_states[: total_num_scheduled_tokens]` directly without building index tensors or copying hidden states; otherwise it reuses GPU `batch.logits_indices` when `scheduled_spec_decode_tokens` covers each row's extra answers or selects the wanted positions from the same hidden states. Non-finite checks and argmax indices are transferred in a single fused device-to-host pass.
 
@@ -76,6 +76,30 @@ It refuses to open with a model that has more than one kind of cache or a window
 It takes `temperature`, `top_p`, `top_k`, `min_p` and `seed`, and vLLM's own sampler draws the token. vLLM makes its noise from the seed, the position in the text and the token, so the same text under the same settings gives the same token as far as the arithmetic is the same. Without a temperature, or with 0, the reply is the most likely token, chosen as without settings. A value beyond vLLM's limits is moved to the nearest one, and one that is no number counts as not given. With Qwen3-0.6B, a call in which one or all of sixteen sequences have a temperature took no longer than we could tell from one without.
 
 vLLM compiles the kernels of its sampler at the first start on a machine, with or without settings, and keeps them in the user's cache. That start takes longer and loads every core.
+
+## Shared memory
+
+| In the configuration | Meaning |
+| --- | --- |
+| `share` | `true` if the sequences share the cache. Otherwise each has a fixed range for a text of full length. |
+| `rows` | The most sequences in one pass, by default all. vLLM's `max_num_seqs`. |
+
+With `share`, a sequence takes only the blocks that its text needs, so many more sequences can be open than would fit at full length. That needs an engine that keeps the sum of its texts below the memory. Other engines start only if all sequences fit at full length. The callable tells its number of blocks, less the one that vLLM keeps for itself, and the size of a block.
+
+Sequences with a common beginning share its full blocks, and a last block that is only partly filled is copied before one of them writes to it. vLLM holds state of full length for each row, so set `rows` if there are many sequences. A call with more rows takes several passes. A sequence that has not been used for long loses its row and keeps its blocks.
+
+## Texts in host memory
+
+| In the configuration | Meaning |
+| --- | --- |
+| `places` | How many texts may be kept in host memory at once, 0 by default |
+| `store_bytes` | How much host memory they share, over all cards. Required with `places`. |
+
+`places` is only a number of names. Each text takes as many blocks as its tokens need: Qwen3-0.6B in `bfloat16` needs 114,688 bytes a token, so 1,000 tokens take about 115 MB. The memory is taken and pinned when the callable opens. A copy that does not fit is not made, and no other text gives way to it, since the engine decides what is kept. At its end the callable prints how often that happened. If it did, raise `store_bytes` or lower `places`.
+
+vLLM's own code (`simple_kv_offload`) lays out the memory and copies the blocks. The copies run on a stream of their own, in the order in which they were asked for. The host does not wait for them. The card does in two cases: a call waits for the texts it takes from the store, and a call that overwrites a sequence waits until that sequence has been copied. A call with notes for the store still waits for the call before it and is finished before the next, so it never overlaps another.
+
+A store pays only if copying a text takes less time than computing it again. Measure that with your model, card and lengths.
 
 ## What to expect
 
