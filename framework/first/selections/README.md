@@ -51,7 +51,7 @@ To exchange a whole part, [`instead`](../INSTEAD.md) is easier. It opens the nam
 
 A new folder is all it takes. It holds:
 
-* **`log`**, the engine, as [`candidates` prints it](../README.md#choose-an-engine). Or **`back`**, if only the back is different, never both.
+* **`log`**, the engine, as [`candidates` prints it](../README.md#choose-an-engine). Or **`back`**, if only the back is different, or **`front`**, if something stands around the front. A folder may hold both of these, but neither beside a `log`.
 * **`problem`**, one line with the name of the [problem](..) it is built for.
 * **`README.md`**, which answers these questions, in this order:
   1. Which load is it for? One sentence in which a person with that load recognizes it, before any package is named.
@@ -67,6 +67,14 @@ A new folder is all it takes. It holds:
   (storing.storing ...))
 ```
 
-`SELECTION` takes the folder, whichever of the two it holds, and the problem is then the one named in it. The whole log that was built lies with the worker as `made_from`. A [standing worker](../INSTEAD.md) made from it is no longer taken once the problem's log has changed.
+**A `front` stands around the problem's own front.** It reads `(front STEPS PART)`, and the word `front` in it means the front in `NAME-log`. It has to stand in `PART` exactly once:
 
-Every build proves the engine anew, so what runs is always proved. `try` builds every `back` that a change concerns. Nothing checks yet that every `log` here still builds, for example after a new version of EVOLVE.
+```
+(front (refusing.gated (refusing.seats dialect) front (waiting_limit.waiting_limit 64)))
+```
+
+The back is then the one in `NAME-log`, or the one in the folder's own `back`. So to put a front before another selection's back, copy both files into one folder with `problem`; the back has to fit that problem.
+
+`SELECTION` takes the folder, whichever of these it holds, and the problem is then the one named in it. The whole log that was built lies with the worker as `made_from`. A [standing worker](../INSTEAD.md) made from it is no longer taken once the problem's log has changed.
+
+Every build proves the engine anew, so what runs is always proved. `try` builds every `back` and `front` that a change concerns. Nothing checks yet that every `log` here still builds, for example after a new version of EVOLVE.
