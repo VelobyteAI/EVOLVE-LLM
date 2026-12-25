@@ -482,7 +482,7 @@ struct Trial : Dice {
                     named[s] = false;
                     continue;
                 }
-                while (next[s].length < size(texts[text]) && !cutting && (growing || below(24))) {
+                while (next[s].length < size(texts[text]) && !cutting && (growing || below(std::max(24u, 2 * supply.told[1])))) {
                     ++next[s].length;
                     if (sum() > supply.told[0]) {
                         --next[s].length;
