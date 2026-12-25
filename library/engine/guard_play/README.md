@@ -80,7 +80,7 @@ Six groups of eight questions, one group after the other. The eight arrive in th
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. Three clients send the same long prompt almost at once, and the memory holds two whole replies. A second load beside it has three different prompts of one length.
 
-* **The fault:** [`room_kept`](../room_kept) took a question for begun if its text was stored already, and let it in without checking for room. The third client's reply began and then stood still until the first one was done. [`whole_replies`](../whole_replies) lets it wait before it begins.
+* **The fault:** [`room_kept`](../room_kept) took a question for begun if its text was stored already, and let it in without checking for room. The third client's reply began and then stood still until the first one was done. [`whole_replies`](../whole_replies) lets it wait before it begins. No percentage helps: `room_kept` was stopped here in every draw with 25, 50, 75, 90 and 100.
 * **The bound:** 20 calls in a row, as in the first load.
 * **What the second load is for:** if the first one is flagged and it isn't, the fault lies in the prompts being the same.
 
