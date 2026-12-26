@@ -86,8 +86,9 @@ class Line:
 
 
 class Text:
-    def __init__(self, tokens, chosen, waited=None):
+    def __init__(self, tokens, chosen, waited=None, kind=None):
         self.tokens, self.chosen, self.unread, self.lost, self.waited = tokens, chosen, 0, False, waited
+        self.kind = kind
 
     def known(self):
         return [] if self.lost else self.tokens
@@ -106,16 +107,36 @@ class Entry:
         self.sequence, self.source, self.base, self.keep = sequence, source, base, keep
         self.tokens, self.draw, self.want = tokens, draw, want
         self.skip, self.answer, self.finds, self.text = len(tokens) + draw - want, [], [], None
-        self.early, self.left, self.guess = False, EMPTY, None
+        self.early, self.left, self.guess, self.settings, self.kind = False, EMPTY, None, [], None
 
     def ready(self):
+        if self.keep and self.base.kind != self.kind:
+            return False
         last = self.source == self.sequence and self.keep == len(self.base.tokens)
         plain = (last or not self.keep) and max(self.tokens, default=0) < LATER
         return not self.base.unread or plain or (last and self.tokens == [LATER + self.keep])
 
+    def told(self):
+        return [self.base.choice(token) if LATER <= token < AGAIN else token for token in self.tokens]
+
+    def turn(self, texts):
+        base = self.base
+        if not self.keep or base.kind == self.kind or base.lost or self.keep > len(base.tokens):
+            return
+        tokens = self.told()
+        if max(tokens, default=LATER) >= LATER:
+            return
+        whole = base.tokens[: self.keep] + tokens
+        most = len(whole) - max(1, self.want - self.draw)
+        found = ((len(os.path.commonprefix([whole[:most], text.tokens])), sequence) for sequence, text in texts.items() if text.kind == self.kind and not text.lost)
+        keep, source = max(found, default=(0, 0))
+        self.skip += self.keep - keep
+        self.source, self.base = (source, texts[source]) if keep else (self.sequence, EMPTY)
+        self.keep, self.tokens = keep, whole[keep:]
+
     def start(self, count, length, vocabulary):
         base = self.base = EMPTY if self.base.lost else self.base
-        self.tokens = [base.choice(token) if LATER <= token < AGAIN else token for token in self.tokens]
+        self.tokens = self.told()
         fed = len(self.tokens) + self.draw
         self.early = AGAIN in self.tokens
         if self.early:
@@ -123,7 +144,7 @@ class Entry:
         legal = self.tokens and self.sequence < count and self.keep <= len(base.tokens) and self.keep + fed <= length
         if legal and (self.draw < self.want <= fed or self.want == self.draw == 0) and max(self.tokens) < vocabulary:
             own = self.keep and self.source == self.sequence
-            self.text = base if own else Text(base.tokens[: self.keep], base.chosen[: self.keep + 1])
+            self.text = base if own else Text(base.tokens[: self.keep], base.chosen[: self.keep + 1], kind=self.kind)
 
     def resume(self, old):
         if not self.keep and old.waited == self.settings and not old.unread:
@@ -208,9 +229,13 @@ def shares(sizes, budget):
     return result
 
 
+def compared(menu):
+    return {place: json.dumps(setting["form"][0]).encode() if isinstance(setting["form"], list) and setting["form"] else None for place, setting in enumerate(menu.values()) if setting.get("state") == "compared"}
+
+
 class Sequences:
-    def __init__(self, forward, limits, budget, tell, stores=(), carry=None, memory=None, pulse=lambda: None):
-        self.pulse = pulse
+    def __init__(self, forward, limits, budget, tell, stores=(), carry=None, memory=None, pulse=lambda: None, kinds=None):
+        self.pulse, self.kinds = pulse, kinds or {}
         self.forward, self.limits, self.budget, self.tell, self.carry = forward, limits, budget, tell, carry
         self.places, self.shelf = {name: places for name, places, _ in stores}, {}
         self.texts = {}
@@ -218,6 +243,17 @@ class Sequences:
         *_, self.rows, self.hold = memory or (None, None)
         self.made = self.full = 0
         self.seen = set()
+
+    def kind(self, words):
+        if not self.kinds:
+            return None
+        found = dict(self.kinds)
+        while words:
+            place, size = words[:2]
+            if place in found:
+                found[place] = bytes(words[2 : 2 + size])
+            words = words[2 + size :]
+        return found
 
     def step(self, mode, batch):
         self.pulse()
@@ -236,7 +272,7 @@ class Sequences:
             size = words[0] if words else 0
             own, words = words[1 : 1 + size], words[1 + size :]
             if entry:
-                entry.settings = own
+                entry.settings, entry.kind = own, self.kind(own)
         notes = list(asked(words))
         once = not notes and not any(e.draw for e in entries) and sum(len(e.tokens) for e in entries) <= self.budget
         once = once and len(entries) <= (self.rows or len(entries))
@@ -245,6 +281,8 @@ class Sequences:
         keeps = self.read(notes, named)
         for sequence in given:
             self.texts.pop(sequence, None)
+        for entry in entries:
+            entry.turn(self.texts)
         for entry in entries:
             if all(other.source != entry.sequence or other is entry for other in entries):
                 entry.resume(self.texts.get(entry.sequence, EMPTY))
@@ -291,15 +329,15 @@ class Sequences:
         for kind, *words, store, place in notes:
             if kind == 1:
                 source = tuple(words)
-                text = self.shelf.get(source, []) if words[0] else self.texts.get(words[1], EMPTY).known()
-                self.store(source, text, (store, place))
+                self.store(source, self.shelf.get(source, EMPTY) if words[0] else self.texts.get(words[1], EMPTY), (store, place))
             elif words[0] < len(entries) and (entry := entries[words[0]]):
                 keeps.append((entry.sequence, (store, place))) if kind == 3 else entry.finds.append((store, place))
         return keeps
 
     def store(self, source, text, target):
-        if text and target[1] < self.places.get(target[0], 0) and self.carried(source, target, len(text)):
-            self.shelf[target] = list(text)
+        tokens = text.known()
+        if tokens and target[1] < self.places.get(target[0], 0) and self.carried(source, target, len(tokens)):
+            self.shelf[target] = Text(list(tokens), [], kind=text.kind)
             self.made += 1
 
     def carried(self, source, target, length):
@@ -315,8 +353,8 @@ class Sequences:
     def longest(self, entry):
         whole = entry.text.tokens + entry.tokens
         most = len(whole) - max(1, entry.want - entry.draw)
-        texts = ((os.path.commonprefix([whole, self.shelf.get(spot, [])]), spot) for spot in entry.finds)
-        return max((min(most, len(text)), spot) for text, spot in texts)
+        texts = ((self.shelf.get(spot, EMPTY), spot) for spot in entry.finds)
+        return max((min(most, len(os.path.commonprefix([whole, text.tokens]))) if text.kind == entry.kind else 0, spot) for text, spot in texts)
 
     def launch(self, mode, moves, pending, fits=True):
         now, rest = pending[: self.rows], pending[self.rows or len(pending) :]
@@ -353,7 +391,7 @@ class Sequences:
         self.unread = (mode, entries, given, keeps, *self.launch(mode, [], pending)) if pending else None
         if not pending:
             for sequence, spot in keeps:
-                self.store((0, sequence), self.texts[sequence].known(), spot)
+                self.store((0, sequence), self.texts[sequence], spot)
             self.tell(raised, [] if raised else [word for entry in entries for word in entry.words()] + guessed(entries, given))
         return True
 
@@ -426,7 +464,8 @@ def session(line, model):
         model.open(limits, budget, config)
     finally:
         pulse(0)
-    sequences = Sequences(model.forward, limits, budget, line.reply, *model.stores, pulse=pulse)
+    chosen = config.get("menu", True) and getattr(model.module, "MENU", None) or {}
+    sequences = Sequences(model.forward, limits, budget, line.reply, *model.stores, pulse=pulse, kinds=compared(chosen))
     pulse()
     pulse(0)
     menu = json.dumps(model.module.MENU).encode() if config.get("menu", True) and hasattr(model.module, "MENU") else b""

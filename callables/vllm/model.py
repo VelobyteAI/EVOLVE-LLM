@@ -50,6 +50,8 @@ def sampling(words, vocabulary):
 
 
 def needs_menu(config):
+    if config.get("adapters"):
+        return "without it nobody could ask for an adapter"
     return "with defaults nobody could ask for the most likely token without it" if config.get("defaults") else None
 
 
@@ -295,13 +297,20 @@ def whole(settings):
 
 def open(config, limits, budget):
     count, length, vocabulary = limits
+    adapters = None
+    if config.get("adapters"):
+        from adapters import Adapters
+
+        adapters = Adapters(config)
     if config.get("defaults") not in (None, "model"):
         raise ValueError('defaults can only be "model"')
     shared = config.get("share", False)
     most = min(count, config.get("rows", count)) if shared else count
     ours = dict(model=config["model"], dtype=config["dtype"], max_model_len=length, max_num_seqs=most,
                 max_num_batched_tokens=budget, enable_prefix_caching=False, async_scheduling=False)
-    settings = EngineArgs(**config.get("engine", {}) | ours).create_engine_config()
+    settings = EngineArgs(**config.get("engine", {}) | ours | (adapters.wanted if adapters else {})).create_engine_config()
+    if adapters:
+        adapters.suits(settings.model_config.dtype)
     if not getattr(settings, "use_v2_model_runner", True) or settings.parallel_config.world_size_across_dp != settings.parallel_config.tensor_parallel_size:
         raise ValueError("this callable needs model runner V2 and tensor parallelism only")
     config.get("defaults") and follow(settings.model_config, vocabulary)
@@ -322,6 +331,9 @@ def open(config, limits, budget):
     if learned and not all(engine.model_executor.collective_rpc(drafting)):
         raise ValueError("vLLM runs no drafter, though one is configured")
     learned and whole(settings)
+    if adapters:
+        adapters.load(engine.model_executor)
+        MENU.update(adapters.menu)
     cache = engine.scheduler.kv_cache_config
     specs = [group.kv_cache_spec for group in cache.kv_cache_groups]
     if len(specs) != 1 or not is_full_attention_spec(specs[0]):
@@ -389,10 +401,13 @@ def open(config, limits, budget):
             gone.discard(target[1])
             engine.model_executor.collective_rpc(transfer, args=(True, host.held[source][: host.cover(length)], blocks(target[1], length)))
 
+    def worn(settings):
+        return adapters and adapters.of(spelled(settings))
+
     def request(sequence, history, tokens, settings):
         whole = history + tokens
         return NewRequestData(req_id=str(sequence), block_ids=(blocks(sequence, min(length, len(whole) + ahead)),), mm_features=[],
-                              sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=None,
+                              sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=worn(settings),
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
 
     prepared, tally, stalls = [], [0, 0], []
@@ -535,7 +550,7 @@ def open(config, limits, budget):
         for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
             own, (told, under) = blocks(sequence, min(length, end + ahead)), resident.pop(sequence, ([], []))
-            if told and start and all(map(eq, told, own)) and (not shared or len(told) <= len(own)):
+            if told and start and all(map(eq, told, own)) and (not shared or len(told) <= len(own)) and worn(under) == worn(settings):
                 cached.append((name, (own[len(told) :],) if len(own) > len(told) else None, start, 0))
                 updates.append((name, start, tokens))
                 if under != settings:

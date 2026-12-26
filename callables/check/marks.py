@@ -70,7 +70,7 @@ def play(seed, file, faults, enough=10**9, slow=0):
             if keep + len(tokens) > LENGTH:
                 keep, tokens = 0, [1, 2, 3]
             if lines.shelf and dice.random() < 0.3:
-                spot, text = dice.choice(list(lines.shelf.items()))
+                spot, text = dice.choice([(spot, stored.tokens) for spot, stored in lines.shelf.items()])
                 source, keep, tokens = name, 0, [*(token for token in text if token >= 0), 7][:LENGTH]
                 late += [2, at, *spot]
             entries += [name, source, keep, len(tokens), 0, 1, *tokens]
