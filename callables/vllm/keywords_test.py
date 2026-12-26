@@ -1,3 +1,4 @@
+import itertools
 import json
 import random
 import re
@@ -13,8 +14,9 @@ from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS,
 from xgrammar.testing import _is_grammar_accept_string as takes
 
 sys.path.insert(0, dirname(abspath(__file__)))
-from keywords import BINDING, FIELDS, KNOWN, NOTES, loose, loose_tag, page
-from patterns import settled, spelt
+from keywords import BINDING, FIELDS, KNOWN, NOTES, UNREADABLE, loose, loose_tag, page
+from patterns import held as simple, readable, settled, spelt
+from zod import PAIRS
 
 STRING, INTEGER, OBJECT, ARRAY = ({"type": kind} for kind in ("string", "integer", "object", "array"))
 AB = {"a": INTEGER, "b": INTEGER}
@@ -197,6 +199,35 @@ for _ in range(8000):
             written += 1
             assert judge.is_valid(json.loads(out)), f"the grammar for {json.dumps(schema)} writes {out}"
 assert kept > 800 and written > 5000, (tried, kept, written)
+ATOMS = ['"', "\\\\", '\\"', r"\x22", r"\u0022", r"\u{5c}", "a", "b", '["a]', '["]', '[^"]', '["\\\\]', "[!-#]", '["-"]', ".", r"\d", r"\n", '["\\n]', r"[\\-\]]", "é", '[a-c"]', r"[\x5c]", r'[\s"]']
+SHORT = ["".join(parts) for count in range(4) for parts in itertools.product('ab"\\\n!#5cné[] ', repeat=count)]
+
+
+def drawn(depth):
+    ways = []
+    for _ in range(dice.choice([1, 1, 1, 2])):
+        ways.append("".join((dice.choice(ATOMS) if not depth or dice.random() < 0.7 else f"{dice.choice(['(', '(?:'])}{drawn(depth - 1)})") + dice.choice([""] * 5 + ["?", "*", "+", "{0}", "{1,2}", "{0,1}", "+?", "{2}?", "??"]) for _ in range(dice.randrange(1, 4))))
+    return "|".join(ways)
+
+
+found = {True: 0, False: 0}
+for _ in range(200):
+    pattern = spelt(f"^(?:{drawn(2)})$")
+    if not simple(pattern):
+        continue
+    try:
+        made = grammar({**STRING, "pattern": pattern})
+    except Exception:
+        continue
+    texts = [text for text in SHORT if takes(made, f'"{text}"')]
+    if set(texts) - {""}:
+        found[readable(pattern)] += 1
+        assert readable(pattern) != any(set(text) & set('"\\\n') for text in texts), f"{pattern!r} is judged wrongly, it takes {texts[:3]}"
+assert min(found.values()) > 40, found
+assert all(readable(pattern) for _, pattern in PAIRS), "a pattern of zod's is taken to ask for a quote"
+for schema in ({**STRING, "pattern": '^a"b$'}, {**OBJECT, "patternProperties": {r"^\\$": INTEGER}}, {**OBJECT, "propertyNames": {"pattern": r"^\t$"}}, {**OBJECT, "properties": {"a": {**STRING, "pattern": r"^\n$"}}}):
+    assert loose(schema) == [UNREADABLE], f"{schema}: {loose(schema)}"
+    assert loose_tag({"type": "structural_tag", "format": {"type": "tag", "begin": "<a>", "content": {"type": "json_schema", "json_schema": schema}, "end": "</a>"}}) == [UNREADABLE]
 SIGNS = [*map(chr, range(32, 127)), *"\t\n\x7fàÿþßé价格龥一Гдая😀🙏🚀ü\xa0\u2028\u3000"]
 wide = xgrammar.GrammarCompiler(xgrammar.TokenizerInfo([*SIGNS, "<end>"], stop_token_ids=[len(SIGNS)]), max_threads=1)
 
