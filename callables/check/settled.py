@@ -52,8 +52,9 @@ for given, wanted in [
 assert spelt(r"\[^]") == r"\[^]", "an escaped bracket is taken for a set"
 TEXT = {"type": "string"}
 for pattern in ("^[^]*$", "[^]*", r"^[\s\S]*$", r"[\S\s]*$"):
-    assert settled({"properties": {"a": {**TEXT, "pattern": pattern, "title": "b"}}}, FORMATS) == {"properties": {"a": {**TEXT, "title": "b"}}}, f"{pattern} allows any text and stays"
-for given in ({**TEXT, "pattern": r"^[\s\S]*a$"}, {**TEXT, "pattern": r"^[\s\S]+$"}, {**TEXT, "pattern": r"[\s\S]"}, {"type": "regex", "pattern": "^[^]*$"}):
+    for kind in ("string", ["string", "null"], ["null", "string"]):
+        assert settled({"properties": {"a": {"type": kind, "pattern": pattern, "title": "b"}}}, FORMATS) == {"properties": {"a": {"type": kind, "title": "b"}}}, f"{pattern} allows any text and stays, with the type {kind}"
+for given in ({**TEXT, "pattern": r"^[\s\S]*a$"}, {**TEXT, "pattern": r"^[\s\S]+$"}, {**TEXT, "pattern": r"[\s\S]"}, {"type": ["integer", "null"], "pattern": r"[\s\S]*"}, {"type": "regex", "pattern": "^[^]*$"}):
     assert settled(given, FORMATS) == given, f"{given} becomes {settled(given, FORMATS)}"
 begun = time.monotonic()
 assert spelt("[a" * 100_000) and time.monotonic() - begun < 5, "an open set is searched again and again"
