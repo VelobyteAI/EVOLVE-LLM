@@ -9,6 +9,7 @@ from itertools import accumulate, cycle
 from blocks import Blocks
 from errors import tell
 from known import Known
+from unanswered import Unanswered
 from vllm.engine.arg_utils import EngineArgs
 from vllm.sampling_params import SamplingParams
 from vllm.utils.torch_utils import async_tensor_h2d
@@ -343,7 +344,7 @@ def open(config, limits, budget):
     if cache.num_blocks <= least:
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {least + 1} are needed")
     ahead, strikes, poor, origins = spec_limit if learned else 0, 0, set(), deque()
-    card, renewed, gone = Blocks(range(1, cache.num_blocks), size), [], set()
+    card, renewed = Blocks(range(1, cache.num_blocks), size), []
     if not shared:
         card.arrange([(sequence, sequence, 0, length) for sequence in range(count)])
 
@@ -352,19 +353,20 @@ def open(config, limits, budget):
 
     def hold(texts):
         renewed.extend(card.arrange(texts))
-        gone.difference_update(sequence for sequence, source, keep, _ in texts if source != sequence or not keep)
+        unanswered.anew(sequence for sequence, source, keep, _ in texts if source != sequence or not keep)
 
     places, room = config.get("places", 0), config.get("store_bytes", 0) // settings.parallel_config.world_size
     if places and not room:
         raise ValueError("places needs store_bytes, the host memory that all stored texts share")
     host = Blocks(range(engine.model_executor.collective_rpc(shelve, args=(room,))[0] if places else 0), size)
-    leaving, arrived, lasts, delayed, schemas = {}, set(), {}, [], None
+    leaving, arrived, schemas, unusable = {}, set(), None, None
     if config.get("schemas"):
-        from schemas import MENU as FIELDS, UNUSABLE, Schemas
+        from schemas import MENU as FIELDS, UNUSABLE as unusable, Schemas
 
         global SETTINGS
         schemas, SETTINGS = Schemas(settings, vocabulary, config, count), 32000
         MENU.update(FIELDS)
+    unanswered = Unanswered(schemas, unusable, spelled, lambda *masks: engine.model_executor.collective_rpc(choose, args=masks))
 
     def judge(call, guesses, names):
         nonlocal strikes
@@ -397,7 +399,7 @@ def open(config, limits, budget):
             engine.model_executor.collective_rpc(transfer, args=(False, blocks(source[1], length), taken))
         else:
             arrived.add(target[1])
-            gone.discard(target[1])
+            unanswered.anew([target[1]])
             engine.model_executor.collective_rpc(transfer, args=(True, host.held[source][: host.cover(length)], blocks(target[1], length)))
 
     def worn(settings):
@@ -423,20 +425,17 @@ def open(config, limits, budget):
         atexit.register(lambda: engine.model_executor.collective_rpc(shut))
         atexit.register(lambda: print(f"early passes: {tally[1]} used, {tally[0]} for nothing, {engine.model_executor.collective_rpc(freed)[0]} let go by the clock", flush=True))
 
-    def reader(turn, parts, shaped=None, verdicts={}, ends=(), mine=None):
+    def reader(turn, parts, asked, ends=(), mine=None):
         def read():
-            if delayed and delayed[-1][0] is shaped:
-                decide()
+            asked.settle()
             answers, guesses = next(filter(None, engine.model_executor.collective_rpc(look, args=(turn,))), (None, None))
             if answers:
                 used = {name: answers[name][:fed][-max(1, want) :] for name, fed, want in parts}
                 own = {name: None if -1 in used[name] else used[name][:want] for name, _, want in parts}
-                told = {name: verdicts.get(name, answer) for name, answer in own.items()}
-                told.update((name, verdict.judge(own[name])) for name, verdict in told.items() if hasattr(verdict, "judge"))
-                lasts.update((int(name), told[name][-1] if told[name] else None) for name, answer in own.items() if answer)
+                told = asked.told(own)
                 guesses = judge(mine, guesses, list(own)) if mine else {}
                 read.guesses = {row: (ends[row] - gone + 1, tokens) for row, name in enumerate(own) if name in guesses for gone, *tokens in [guesses[name]]}
-                return list(told.values())
+                return told
 
         return read
 
@@ -471,39 +470,6 @@ def open(config, limits, budget):
             stalls.append(turn)
             print(f"launching a pass early held up the host, for the {len(stalls)}. time of 3", flush=True)
 
-    def shapes(rows):
-        verdicts, shaped = {}, []
-        for sequence, history, tokens, want, words in rows if schemas else ():
-            begun = schemas.begin(sequence, dict(spelled(words)), history, tokens) if words else None
-            if want and begun in (False, UNUSABLE):
-                verdicts[str(sequence)] = None if begun is UNUSABLE else False
-            elif want and begun:
-                start = min(begun[1].begins, len(history))
-                shaped.append((sequence, begun, start, history[start:] + tokens, want))
-        return verdicts, shaped
-
-    def masked(shaped, verdicts, others):
-        ready = [(s, begun, start, tokens[:-1] + [lasts[s]] if tokens[-1] == -1 else tokens, want) for s, begun, start, tokens, want in shaped
-                 if tokens[-1] != -1 or lasts.get(s) is not None]
-        bits, firsts, late = schemas.mask(ready, others) if ready else (None, {}, {})
-        verdicts.update({str(s): False for s, *_ in shaped if s not in firsts}, **{str(s): verdict for s, verdict in late.items()})
-        return bits, {str(sequence): first for sequence, first in firsts.items()}
-
-    def decide():
-        while delayed:
-            engine.model_executor.collective_rpc(choose, args=masked(*delayed.pop()))
-
-    def beside(call, kept, count):
-        def read():
-            answers = call()
-            if answers is not None:
-                read.guesses, whole = {kept[row]: guess for row, guess in call.guesses.items()}, [None] * count
-                for place, answer in zip(kept, answers, strict=True):
-                    whole[place] = answer
-                return whole
-
-        return read
-
     def forward(mode, moves, rows):
         if prepared:
             ends, turn = prepared.pop()
@@ -511,30 +477,23 @@ def open(config, limits, budget):
             good = all(engine.model_executor.collective_rpc(release, args=(fills,)))
             tally[good] += 1
             if good:
-                call = reader(turn, [(str(sequence), len(tokens), want) for sequence, _, tokens, want, _ in rows])
+                call = reader(turn, [(str(sequence), len(tokens), want) for sequence, _, tokens, want, _ in rows], unanswered.call(rows, []))
                 prepare(mode, moves, rows)
                 return call
         try:
-            decide()
+            unanswered.settle()
         except Exception:
             renewed.clear()
             raise
-        (verdicts, shaped), count, kept = shapes(rows), len(rows), None
-        gone.difference_update([target for _, target, _ in moves], [sequence for sequence, history, *_ in rows if not history])
-        verdicts.update((str(sequence), None) for sequence, *_ in rows if sequence in gone)
-        lost = {int(name) for name, verdict in verdicts.items() if verdict is None}
-        if lost:
-            gone.update(lost)
-            spoilt = {block for sequence in lost for block in blocks(sequence, length)}
+        asked = unanswered.call(rows, [target for _, target, _ in moves])
+        if asked.lost:
+            spoilt = {block for sequence in asked.lost for block in blocks(sequence, length)}
             renewed[:] = [pair for pair in renewed if pair[1] not in spoilt]
-            kept, moves = [place for place, row in enumerate(rows) if row[0] not in lost], [move for move in moves if move[1] not in lost]
-            if not kept:
-                return [None] * count
-            rows, shaped = [rows[place] for place in kept], [row for row in shaped if row[0] not in lost]
-            verdicts = {name: verdict for name, verdict in verdicts.items() if verdict is not None}
+            rows, moves = asked.rows, [move for move in moves if move[1] not in asked.lost]
+            if not rows:
+                return [None] * asked.count
         pairs = [pair for source, target, keep in moves for pair in zip(blocks(source, keep), blocks(target, keep))] + renewed
         renewed.clear()
-        open_end, others = any(tokens[-1] == -1 for *_, tokens, _ in shaped), len(shaped) + len(verdicts) < len(rows)
         copied, turn = {target for _, target, _ in moves} | arrived, next(turns)
         held = bool(leaving) and (any(target in leaving for _, target in pairs) or any(
             offset < leaving.get(block, 0) for name, past, new, *_ in rows for block, offset in card.spots(name, len(past), len(past) + len(new))))
@@ -546,14 +505,13 @@ def open(config, limits, budget):
         if drafts:
             origins.append((None, {(0, target): (0, source) for source, target, _ in moves}))
             origins.append((mine, {(0, sequence): None for sequence, history, *_ in rows if not history}))
-        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped, verdicts, others), False, ahead if drafts else None))
+        engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if asked.open else asked.masks(), False, ahead if drafts else None))
         held and leaving.clear()
-        open_end and delayed.append((shaped, verdicts, others))
+        asked.open and asked.wait()
         known.launched()
         if early:
             prepare(mode, moves, rows)
-        call = reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows], shaped, verdicts, [len(history) + len(tokens) for _, history, tokens, *_ in rows], mine if drafts else None)
-        return beside(call, kept, count) if kept else call
+        return asked.whole(reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows], asked, [len(history) + len(tokens) for _, history, tokens, *_ in rows], mine if drafts else None))
 
     alone = [(0, [], [0] * min(length, budget), 1, [0, 3, *b"0.5", 1, 3, *b"0.5"])]
     pair = [(sequence, [], [0] * min(length, budget // 2, captured // 2 + 1, (cache.num_blocks - 1) // 2 * size), 1, []) for sequence in range(2)]
