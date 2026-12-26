@@ -84,4 +84,32 @@ for guesses, wanted in ((right, None), ([right[0] + 1], "kept"), ([], None)):
     answers = settled(forward(0, [], [(0, [], tokens, 2, words)]))
     late.clear()
     assert plain[0][:1] == right and answers == ([None] if wanted is None else plain), f"after the guesses {guesses} an entry answers {answers}"
+usual, copies = engine.Engine.choose, []
+launch = engine.Engine.launch
+engine.Engine.launch = lambda self, output, *rest: (copies.append(list(output.kv_cache_block_copies)), launch(self, output, *rest))[1]
+forward, _, *stores = engine.open({"file": f"{here}/../vllm/model.py", "blocks": 200, "schemas": True, "share": True}, [4, 64, 1000], 64)
+hold, text = stores[2][-1], [1, 2, 3, 4, 5, 6]
+
+
+def fails(self, *_):
+    self.open = None
+    raise MemoryError("planted")
+
+
+for planted in (False, True):
+    hold([(0, 0, 0, 6)])
+    settled(forward(0, [], [(0, [], text, 1, words)]))
+    hold([(0, 0, 6, 7)])
+    forward(0, [], [(0, text, [-1], 1, words)])
+    engine.Engine.choose = fails if planted else usual
+    hold([(1, 0, 5, 6)])
+    try:
+        settled(forward(0, [], [(1, text[:5], [9], 1, [])]))
+        assert not planted and copies[-1], "the texts share no block that has to be copied, or the planted fault did not happen"
+    except MemoryError:
+        assert planted
+    engine.Engine.choose = usual
+    hold([(1, 1, 0, 6)])
+    settled(forward(0, [], [(1, [], text, 1, [])]))
+    assert not copies[-1], f"a call whose choice fails leaves its copies {copies[-1]} to the next one"
 print("ok   an entry whose mask takes long is not ready, nor is what rests on it, and all others go on")

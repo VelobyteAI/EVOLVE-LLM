@@ -29,7 +29,11 @@ def shaped(_, vocabulary, config, count):
 
 
 class Engine(engine.Engine):
+    sizes = []
+
     def launch(self, output, updates, changes, wants, vocabulary, plain, turn, held, masks, *rest):
+        for name, size in output.num_scheduled_tokens.items():
+            name == "0" and Engine.sizes.append(size)
         super().launch(output, updates, changes, wants, vocabulary, plain, turn, held, masks, *rest)
         self.turn, self.wants = turn, wants
         masks and self.choose(*masks)
@@ -56,22 +60,19 @@ def words(value, begins):
 
 
 def play(prompt, value, compiled_after):
-    gate, compile, told, calls = threading.Event(), Schemas.compile, [], []
+    gate, compile, told = threading.Event(), Schemas.compile, []
     made[0].compile = lambda asked: (gate.wait(60), compile(made[0], asked))[1]
 
-    def seen(mode, moves, rows):
-        calls.append({sequence: len(tokens) for sequence, _, tokens, *_ in rows})
-        return forward(mode, moves, rows)
-
-    lines = serve.Sequences(seen, (OTHERS + 1, LENGTH, VOCABULARY), LENGTH, lambda raised, answers: told.append((raised, list(answers))), *stores)
+    Engine.sizes = []
+    lines = serve.Sequences(forward, (OTHERS + 1, LENGTH, VOCABULARY), LENGTH, lambda raised, answers: told.append((raised, list(answers))), *stores)
     texts = {n: [100 + n] * 5 for n in range(1, OTHERS + 1)}
-    keeps, whole, text, keep, failed, settings = dict.fromkeys(texts, 0), False, list(prompt), 0, False, words(value, len(prompt)) if value else []
+    keeps, whole, text, keep, failed, settings = dict.fromkeys(texts, 0), False, list(prompt), 0, 0, words(value, len(prompt)) if value else []
     compiled_after or gate.set()
     for step in range(60):
         step == compiled_after and gate.set()
         gate.is_set() and value and made[0].known.get(value) and made[0].known[value][0].exception()
         rows = [(n, keeps[n], texts[n][keeps[n] :], []) for n in texts]
-        if value and step > 3 and not failed:
+        if value and step > 3 and failed < 2:
             rows.append((0, keep, text[keep:] if whole else text[keep : keep + PIECE], settings))
         lines.step(0, array("I", [word for n, at, tokens, _ in rows for word in (n, n, at, len(tokens), 0, 1, *tokens)] + [serve.FAILED] + [word for *_, given in rows for word in (len(given), *given)]))
         lines.finish()
@@ -81,7 +82,7 @@ def play(prompt, value, compiled_after):
             if n:
                 keeps[n], texts[n] = len(texts[n]), [*texts[n], answer]
             elif answer == serve.FAILED:
-                failed = True
+                whole, keep, failed = True, 0, failed + 1
             elif answer == serve.AGAIN:
                 whole, keep = True, 0
             else:
@@ -90,7 +91,7 @@ def play(prompt, value, compiled_after):
                     text.append(answer)
     lines.leave()
     made[0].compile = compile.__get__(made[0])
-    return {n: text[5:] for n, text in texts.items()}, text[len(prompt) :], [call[0] for call in calls if 0 in call], failed
+    return {n: text[5:] for n, text in texts.items()}, text[len(prompt) :], list(Engine.sizes), failed
 
 
 usual, *_ = play([], None, 0)
@@ -113,6 +114,6 @@ for after in (0, 8, 40):
     turns += 1
     broken = {"type": "json_schema", "json_schema": {"name": str(turns), "schema": {"type": "string", "pattern": "("}}}
     others, _, sizes, failed = play([7] * LONG, json.dumps(broken).encode(), after)
-    assert failed and others == usual and max(sizes) <= PIECE, "a schema that cannot be used does not fail, or holds up the others"
+    assert failed == 2 and others == usual and max(sizes, default=0) <= PIECE, "a schema that cannot be used does not fail, or holds up the others"
     assert after == 40 or sum(sizes) < LONG / 2, f"a prompt is read on, {sum(sizes)} tokens of it, though its schema cannot be used"
 print(f"ok   a prompt of {LONG} tokens under a new schema is read in pieces of {PIECE}, and the replies beside it stay the same")
