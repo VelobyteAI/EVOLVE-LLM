@@ -401,10 +401,13 @@ def open(config, limits, budget):
             gone.discard(target[1])
             engine.model_executor.collective_rpc(transfer, args=(True, host.held[source][: host.cover(length)], blocks(target[1], length)))
 
+    def worn(settings):
+        return adapters and adapters.of(spelled(settings))
+
     def request(sequence, history, tokens, settings):
         whole = history + tokens
         return NewRequestData(req_id=str(sequence), block_ids=(blocks(sequence, min(length, len(whole) + ahead)),), mm_features=[],
-                              sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=adapters and adapters.of(spelled(settings)),
+                              sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=worn(settings),
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
 
     prepared, tally, stalls = [], [0, 0], []
@@ -547,7 +550,7 @@ def open(config, limits, budget):
         for sequence, history, tokens, want, settings in rows:
             name, start, end = str(sequence), len(history), len(history) + len(tokens)
             own, (told, under) = blocks(sequence, min(length, end + ahead)), resident.pop(sequence, ([], []))
-            if told and start and all(map(eq, told, own)) and (not shared or len(told) <= len(own)):
+            if told and start and all(map(eq, told, own)) and (not shared or len(told) <= len(own)) and worn(under) == worn(settings):
                 cached.append((name, (own[len(told) :],) if len(own) > len(told) else None, start, 0))
                 updates.append((name, start, tokens))
                 if under != settings:

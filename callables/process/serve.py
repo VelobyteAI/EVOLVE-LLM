@@ -88,7 +88,7 @@ class Line:
 class Text:
     def __init__(self, tokens, chosen, waited=None, kind=None):
         self.tokens, self.chosen, self.unread, self.lost, self.waited = tokens, chosen, 0, False, waited
-        self.kind, self.doubtful = kind, False
+        self.kind = kind
 
     def known(self):
         return [] if self.lost else self.tokens
@@ -125,7 +125,7 @@ class Entry:
             return
         whole = base.tokens[: self.keep] + tokens
         most = len(whole) - max(1, self.want - self.draw)
-        found = ((len(os.path.commonprefix([whole[:most], text.tokens])), sequence) for sequence, text in texts.items() if text.kind == self.kind and not text.lost and not text.doubtful)
+        found = ((len(os.path.commonprefix([whole[:most], text.tokens])), sequence) for sequence, text in texts.items() if text.kind == self.kind and not text.lost)
         keep, source = max(found, default=(0, 0))
         self.skip += self.keep - keep
         self.source, self.base = (source, texts[source]) if keep else (self.sequence, EMPTY)
@@ -144,7 +144,7 @@ class Entry:
             self.text = base if own else Text(base.tokens[: self.keep], base.chosen[: self.keep + 1], kind=self.kind)
 
     def resume(self, old):
-        if not self.keep and old.waited == self.settings and not old.unread and not old.doubtful:
+        if not self.keep and old.waited == self.settings and not old.unread:
             most = len(self.tokens) - max(1, self.want - self.draw)
             self.keep = len(os.path.commonprefix([old.tokens, self.tokens[:most]]))
             if self.keep:
@@ -378,8 +378,6 @@ class Sequences:
             return False
         self.pulse()
         raised = results is False
-        for text in self.texts.values() if raised else ():
-            text.doubtful = True
         guesses = getattr(call, "guesses", {})
         for row, (entry, chosen) in enumerate(zip(now, results or [None] * len(now), strict=True)):
             entry.take(chosen)

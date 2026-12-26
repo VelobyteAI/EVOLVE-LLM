@@ -106,6 +106,7 @@ def play(config, seed):
                 tally["failed"] += fails
             texts.update(news)
 
+    broken = False
     for _ in range(260):
         lines.finish() if dice.random() < 0.4 else None
         judge()
@@ -115,7 +116,12 @@ def play(config, seed):
             lines.finish()
             judge()
             open_calls = 0
-        given = [] if open_calls or dice.random() < 0.8 else [dice.randrange(COUNT)]
+        given = [*range(COUNT)] if broken else [] if open_calls or dice.random() < 0.8 else [dice.randrange(COUNT)]
+        if broken:
+            lines.step(0, array("I", [word for sequence in given for word in (sequence, sequence, 0, 0, 0, 0)]))
+            lines.finish()
+            told.clear()
+            given, broken = [], False
         for sequence in dice.sample(sorted({*range(COUNT)} - {*given}), dice.randrange(1, 5)):
             name = dice.choice([None, "base", "poet", "poet", "cook"])
             source = sequence if dice.random() < 0.5 or open_calls else dice.choice(sorted({*range(COUNT)} - {*given}))
@@ -159,6 +165,7 @@ def play(config, seed):
         turned.clear()
         if late or failed:
             lines.finish()
+            broken = any(raised for raised, _ in told)
         Schemas.ready, Engine.fails = True, False
     lines.finish()
     judge()

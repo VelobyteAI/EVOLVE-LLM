@@ -28,7 +28,7 @@ A file whose sequences share one memory returns a third value more: `(whole, ste
 
 A file that shares nothing is offered with room for all sequences at full length. An engine may then give its texts back, and `serve.py` forgets them.
 
-If an entry goes on from a text under another value of a `"compared"` setting, `serve.py` first reads the call before. Then it starts from the longest beginning that any of its sequences has under the right value, and computes the rest, however long that is. After an error in a call it takes no text it held before for this.
+If an entry goes on from a text under another value of a `"compared"` setting, `serve.py` first reads the call before. Then it starts from the longest beginning that any of its sequences has under the right value, and computes the rest, however long that is.
 
 `serve.py` keeps the histories, refuses unlawful entries, splits long ones so that no call has more than `budget` tokens (2048 by default), and draws by feeding choices back. `draw` in the configuration is its offer, 16 by default. Drawing saves trips between processes. It still launches every token from Python.
 
