@@ -14,9 +14,12 @@ Each card runs [the default's back](../../../../library/engine/live_back).
 
 ## What it was tried with
 
-**With a real model:** two copies of a small one, Qwen3-0.6B, on one card, and eight talks of four turns. Every reply was the same as with one talk at a time.
+**With a real model:** two copies of a small one, Qwen3-0.6B, on one card, in two plays. Every reply was the same as with one talk at a time.
 
-It read hardly fewer tokens there than the default's rule for several cards. These talks asked again as soon as they had their answer. Then the card they came from is usually the emptier one, so the default's rule brings them home too. **The saving needs talks with pauses,** as people make them, and it hasn't been shown with a real model yet.
+* **Talks with pauses and a shared beginning:** it read clearly fewer tokens than `spread_ahead`'s rule, in one play with each.
+* **Talks that ask on at once:** it read hardly fewer. The card such a talk came from is usually the emptier one then, so `spread_ahead`'s rule brings it home too.
+
+So it helps people, who pause between their questions, and not a program that asks on at once.
 
 **With made-up models:** two of them in processes of their own, and twenty talks of six turns with pauses.
 
@@ -24,7 +27,7 @@ It read hardly fewer tokens there than the default's rule for several cards. The
 * With one card half as fast as the other it did no worse. **With cards of very different speed, take `spread_ahead`:** this rule counts requests and doesn't see that a card is slow, so talks stay on the slow one.
 * When a card was lost, the other one took over its talks, and every reply was the same.
 
-**Whether it saves time on real cards, nobody has measured.** Nobody has measured the 512 there either. The larger the model, the more it should bring, since reading takes longer.
+**Whether it saves time, nobody has measured.** Nobody has compared the 512 with other numbers on a real model either. The larger the model, the more it should bring, since reading takes longer.
 
 ## What to look at
 
