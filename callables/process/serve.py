@@ -120,8 +120,11 @@ class Entry:
         return [self.base.choice(token) if LATER <= token < AGAIN else token for token in self.tokens]
 
     def turn(self, texts):
-        base, tokens = self.base, self.told()
-        if not self.keep or base.kind == self.kind or base.lost or self.keep > len(base.tokens) or max(tokens, default=LATER) >= LATER:
+        base = self.base
+        if not self.keep or base.kind == self.kind or base.lost or self.keep > len(base.tokens):
+            return
+        tokens = self.told()
+        if max(tokens, default=LATER) >= LATER:
             return
         whole = base.tokens[: self.keep] + tokens
         most = len(whole) - max(1, self.want - self.draw)

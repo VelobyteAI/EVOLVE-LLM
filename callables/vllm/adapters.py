@@ -1,4 +1,5 @@
 import json
+import sys
 from contextlib import contextmanager
 from os.path import isfile
 
@@ -25,7 +26,9 @@ def layers(path):
     other = sorted({name.rpartition(".")[0] for name in shapes if ".lora_" not in name} | parts & OUTSIDE | {"lora_embedding" for name in shapes if ".lora_embedding" in name})
     if other or not parts:
         raise ValueError(f"it changes {', '.join(other) or 'nothing'}, and only adapters for the layers between the embeddings and the output work here")
-    return parts, max(shape[0] for name, shape in shapes.items() if ".lora_A" in name)
+    with open(f"{path}/adapter_config.json") as file:
+        made = json.load(file).get("base_model_name_or_path")
+    return parts, max(shape[0] for name, shape in shapes.items() if ".lora_A" in name), made
 
 
 def missing(worker):
@@ -38,12 +41,16 @@ class Adapters:
         named, base = config["adapters"], config.get("base")
         if not isinstance(base, str) or base in named:
             raise ValueError("adapters needs base, the name by which clients ask for the model without one")
+        odd = [name for name in (base, *named) if not (name and name.isascii() and name.isprintable()) or json.dumps(name) != f'"{name}"']
+        if odd:
+            raise ValueError(f"the name {ascii(odd[0])} cannot be used: only letters, digits and signs of ASCII without quotes and backslashes, since a client may write others in two ways")
         if config.get("early_room") or config.get("engine", {}).get("speculative_config"):
             raise ValueError("adapters do not work with early_room or a speculative_config yet")
         self.paths, parts, rank = named, set(), 1
         for name, path in named.items():
             with blaming(name):
-                own, size = layers(path)
+                own, size, made = layers(path)
+            print(f"the adapter {name} was made for {made or 'a model it does not name'}, and the model is {config['model']}", file=sys.stderr, flush=True)
             parts, rank = parts | own, max(rank, size)
         if rank > RANKS[-1]:
             raise ValueError(f"an adapter has the rank {rank}, and vLLM takes {RANKS[-1]} at most")

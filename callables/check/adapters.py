@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import random
 import sys
@@ -73,7 +75,7 @@ def play(config, seed):
     sys.modules["schemas"] = engine.ModuleType("schemas")
     vars(sys.modules["schemas"]).update(MENU={"response_format": {"form": "anything", "state": "same"}, "reply_begins": {"form": [], "state": "same"}}, UNUSABLE=UNUSABLE, Schemas=Schemas)
     engine.put("vllm.lora.request", LoRARequest=lambda name, number, path: name)
-    sys.modules["adapters"].layers = lambda path: ({"q_proj"}, 8)
+    sys.modules["adapters"].layers = lambda path: ({"q_proj"}, 8, "another model")
     engine.Engine, Engine.fails, Engine.worn, Schemas.ready = Engine, False, {}, True
     forward, _, *stores = engine.open({"file": file, "blocks": 98 if config.get("share") else 200, "schemas": True, "late": 2, "store": 1, "dtype": "torch.bfloat16", "base": "base", "adapters": {"poet": "a", "cook": "b"}, **config}, [COUNT, LENGTH, VOCABULARY], 128)
     dice, told, sent, texts, stored = random.Random(seed), [], [], {n: Text([], None) for n in range(COUNT)}, {}
@@ -175,6 +177,18 @@ def play(config, seed):
 spec = importlib.util.spec_from_file_location("adapters", f"{here}/../vllm/adapters.py")
 sys.modules["adapters"] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sys.modules["adapters"])
+sys.modules["adapters"].layers = lambda path: ({"q_proj"}, 8, path)
+for names, wanted in (({"poet": "sea/one", "cook": None}, ["the adapter poet was made for sea/one, and the model is sea/two", "the adapter cook was made for a model it does not name, and the model is sea/two"]),
+                      *(({"poet": "a", name: "b"}, None) for name in ("köch", 'a"b', "a\\b", "a\nb", ""))):
+    with contextlib.redirect_stderr(io.StringIO()) as said:
+        try:
+            sys.modules["adapters"].Adapters({"adapters": names, "base": "base", "model": "sea/two"})
+            assert said.getvalue().splitlines() == wanted, said.getvalue()
+        except ValueError as error:
+            assert wanted is None and "cannot be used" in str(error), error
+entry = serve.Entry(0, 0, serve.Text([1], [2], kind="a"), 1, [LATER + 1], 0, 1)
+entry.kind, entry.told = "a", lambda: sys.exit("FAIL an entry under the same adapter is worked on")
+entry.turn({})
 for config in ({}, {"share": True}, {"share": True, "rows": 3}, {"places": 3, "store_bytes": 40}, {"share": True, "places": 3, "store_bytes": 40}):
     for seed in range(8):
         play(config, seed)
