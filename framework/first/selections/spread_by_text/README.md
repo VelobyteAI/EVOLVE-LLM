@@ -14,13 +14,20 @@ Each card runs [the default's back](../../../../library/engine/live_back).
 
 ## What it was tried with
 
-Only with made-up models: two of them in processes of their own, and twenty talks of six turns.
+**With a real model:** two copies of a small one, Qwen3-0.6B, on one card, in two plays. Every reply was the same as with one talk at a time.
+
+* **Talks with pauses and a shared beginning:** it read clearly fewer tokens than `spread_ahead`'s rule, in one play with each.
+* **Talks that ask on at once:** it read hardly fewer. The card such a talk came from is usually the emptier one then, so `spread_ahead`'s rule brings it home too.
+
+So it helps people, who pause between their questions, and not a program that asks on at once.
+
+**With made-up models:** two of them in processes of their own, and twenty talks of six turns with pauses.
 
 * Later turns went back to their card far more often than with the default's rule for several cards, [`least_loaded`](../../../../library/engine/least_loaded), and fewer tokens were read. This showed most with a long beginning that everybody shares.
 * With one card half as fast as the other it did no worse. **With cards of very different speed, take `spread_ahead`:** this rule counts requests and doesn't see that a card is slow, so talks stay on the slow one.
 * When a card was lost, the other one took over its talks, and every reply was the same.
 
-**Whether it pays on real cards, nobody has measured.** Nobody has measured the 512 there either. The larger the model, the more it should bring, since reading takes longer.
+**Whether it saves time, nobody has measured.** Nobody has compared the 512 with other numbers on a real model either. The larger the model, the more it should bring, since reading takes longer.
 
 ## What to look at
 
@@ -42,4 +49,4 @@ The 512 in the [back](back) goes from 0 to 1,048,576. A smaller one keeps talks 
 * It doesn't move a text from one card to another.
 * It knows what it has sent to a card, and not what the card still keeps. If a card has given a text away since, it is read anew there.
 * If the first callable is lost for good, the server ends once the replies under way are finished. [The table under "More than one callable"](../../README.md#more-than-one-callable) says what clients see.
-* It has not served a model yet.
+* It hasn't been tried with a model on two cards yet.
