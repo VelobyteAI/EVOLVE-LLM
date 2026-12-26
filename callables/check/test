@@ -462,9 +462,10 @@ fi
 "${PYTHON:-python3}" "$here/settled.py"
 "${PYTHON:-python3}" "$here/guessed.py"
 "${PYTHON:-python3}" "$here/marks.py"
-sed 's/^            poor.update(gone)$/            pass/' "$here/../vllm/model.py" > "$work/unmarked.py"
-! cmp -s "$here/../vllm/model.py" "$work/unmarked.py"
-if "${PYTHON:-python3}" "$here/marks.py" "$work/unmarked.py" 2> "$work/errors" || ! grep -q 'a drafter that lacks a part of the text' "$work/errors"; then
+cp -r "$here/../vllm" "$work/unmarked"
+sed 's/^            poor.update(gone)$/            pass/' "$here/../vllm/model.py" > "$work/unmarked/model.py"
+! cmp -s "$here/../vllm/model.py" "$work/unmarked/model.py"
+if "${PYTHON:-python3}" "$here/marks.py" "$work/unmarked/model.py" 2> "$work/errors" || ! grep -q 'a drafter that lacks a part of the text' "$work/errors"; then
     echo 'FAIL copies of a text without guesses that are not marked should be found'
     cat "$work/errors"
     exit 1
@@ -485,54 +486,51 @@ if "${PYTHON:-python3}" "$here/same.py" "$here/.." "$work/other" 2 > /dev/null 2
     exit 1
 fi
 echo 'ok   blocks handed out in another order are seen'
-cp "$here/../vllm/model.py" "$work/right.py"
-rule=' and (not shared or len(told) <= len(own))'
-grep -qF "$rule" "$work/right.py"
-sed "s/$rule//" "$work/right.py" > "$work/guarded.py"
-sed 's/if tokens == \[-1\]:$/if False:/' "$work/guarded.py" > "$work/wrong.py"
-! cmp -s "$work/guarded.py" "$work/wrong.py"
+vllm=$(cd "$here/../vllm" && pwd)
 ahead() {
-    printf '{"command": ["%s", "%s", "%s"], "file": "%s", "blocks": 200, "store": 1%s}' "${PYTHON:-python3}" "$here/../process/serve.py" "$here/engine.py" "$work/$1.py" "$2" > "$work/config"
-    "$here/lived" "$work/check" --flight ${block:+--block "$block"} "$work/process.so" "$work/config" "$3" "${4:-64}" 100000 > "$work/report" 2> "$work/errors"
+    local file=planted
+    [[ $1 == model ]] && file=model
+    printf '{"command": ["%s", "%s", "%s"], "file": "%s", "blocks": 200, "store": 1%s}' "${PYTHON:-python3}" "$here/../process/serve.py" "$here/engine.py" "$vllm/$file.py" "$2" > "$work/config"
+    PLANTED=$1 "$here/lived" "$work/check" --flight ${block:+--block "$block"} "$work/process.so" "$work/config" "$3" "${4:-64}" 100000 > "$work/report" 2> "$work/errors"
 }
 for more in '' ', "share": true' ', "share": true, "rows": 3' ', "share": true, "places": 3, "store_bytes": 40'; do
     for sequences in 3 4 8; do
-        if ! ahead right "$more" $sequences || grep -q Traceback "$work/errors"; then
+        if ! ahead model "$more" $sequences || grep -q Traceback "$work/errors"; then
             echo "FAIL the vLLM callable with $sequences sequences and '$more' goes ahead wrongly"
             cat "$work/report" "$work/errors"
             exit 1
         fi
     done
 done
-if ! ahead right ', "head": 3' 4 || grep -q Traceback "$work/errors"; then
+if ! ahead model ', "head": 3' 4 || grep -q Traceback "$work/errors"; then
     echo 'FAIL a callable that reports guesses goes ahead wrongly'
     cat "$work/report" "$work/errors"
     exit 1
 fi
-if ahead right ', "head": 3, "planted": "misplaced"' 4 || ! grep -q 'guesses that nobody can use' "$work/errors"; then
+if ahead model ', "head": 3, "planted": "misplaced"' 4 || ! grep -q 'guesses that nobody can use' "$work/errors"; then
     echo 'FAIL guesses for another place should be found'
     cat "$work/report" "$work/errors"
     exit 1
 fi
-if ! FAILED='the text before a token still to come' ahead guarded ', "share": true' 4 || ! grep -q 'the text before a token still to come' "$work/errors"; then
+if ! FAILED='the text before a token still to come' ahead kept ', "share": true' 4 || ! grep -q 'the text before a token still to come' "$work/errors"; then
     echo 'FAIL a token still to come after an unknown text should fail its call'
     cat "$work/report" "$work/errors"
     exit 1
 fi
-if ahead wrong ', "share": true' 4 || ! grep -q '^FAIL flight .* answers differ' "$work/report"; then
+if ahead kept+unguarded ', "share": true' 4 || ! grep -q '^FAIL flight .* answers differ' "$work/report"; then
     echo 'FAIL a freed block that stays in the list should give wrong answers'
     cat "$work/report" "$work/errors"
     exit 1
 fi
 block=64
 for more in '' ', "rows": 3'; do
-    if ! ahead right ", \"share\": true, \"size\": 64$more" 16 320 || grep -q Traceback "$work/errors"; then
+    if ! ahead model ", \"share\": true, \"size\": 64$more" 16 320 || grep -q Traceback "$work/errors"; then
         echo "FAIL the vLLM callable goes ahead wrongly at the end of a long block$more"
         cat "$work/report" "$work/errors"
         exit 1
     fi
 done
-if ahead wrong ', "share": true, "size": 64' 16 320 || ! grep -q '^FAIL flight .* answers differ' "$work/report"; then
+if ahead kept+unguarded ', "share": true, "size": 64' 16 320 || ! grep -q '^FAIL flight .* answers differ' "$work/report"; then
     echo 'FAIL a freed long block that stays in the list should give wrong answers'
     cat "$work/report" "$work/errors"
     exit 1
@@ -540,7 +538,7 @@ fi
 block=
 echo 'ok   the vLLM callable goes ahead rightly on a made-up vLLM, also with shared memory, and a freed block that stays in its list is found'
 troubled() {
-    printf '{"command": ["%s", "%s", "%s"], "file": "%s", "blocks": 33, "store": 1, "share": true, "rows": 3, "trouble": 7, "planted": "%s"}' "${PYTHON:-python3}" "$here/../process/serve.py" "$here/engine.py" "$work/right.py" "${1:-}" > "$work/config"
+    printf '{"command": ["%s", "%s", "%s"], "file": "%s", "blocks": 33, "store": 1, "share": true, "rows": 3, "trouble": 7, "planted": "%s"}' "${PYTHON:-python3}" "$here/../process/serve.py" "$here/engine.py" "$vllm/model.py" "${1:-}" > "$work/config"
     FAILED='trouble (before|halfway through) vLLM' "$here/lived" "$work/check" "$work/process.so" "$work/config" 8 64 100000 > "$work/report" 2> "$work/errors" && grep -q 'trouble before vLLM' "$work/errors" && grep -q 'trouble halfway through vLLM' "$work/errors" && ! grep -q 'more names than\|replaced' "$work/errors"
 }
 if ! troubled; then

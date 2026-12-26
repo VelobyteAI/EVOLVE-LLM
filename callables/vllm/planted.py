@@ -3,15 +3,8 @@ from functools import wraps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAULTS = os.environ["PLANTED"].split("+")
-RULE, GUARD = " and (not shared or len(told) <= len(own))", 'raise RuntimeError("the text before a token still to come is not there any more")'
-TEXTS = {"kept": {RULE: "", GUARD: "pass"}, "unguarded": {GUARD: "pass"}}
 with open(f"{HERE}/model.py") as file:
     source = file.read()
-for fault in FAULTS:
-    for old, new in TEXTS.get(fault, {}).items():
-        if source.count(old) != 1:
-            raise SystemExit(f"the fault {fault} does not fit model.py any more: {old}")
-        source = source.replace(old, new)
 exec(compile(source, f"{HERE}/model.py", "exec"))
 PLANTS = {}
 
@@ -143,16 +136,28 @@ def put(function, fault):
     globals()[function] = wraps(real)(lambda *args: fault(real, *args))
 
 
-def uncopied(real, blocks, texts):
-    real(blocks, texts)
-    return []
+def uncopied():
+    real = Blocks.arrange
+    Blocks.arrange = lambda blocks, texts: real(blocks, texts) and []
+
+
+def kept():
+    import known
+
+    real = known.continues
+    known.continues = lambda told, own, shared: real(told, own, False)
+
+
+def unguarded():
+    import known
+
+    known.complete = lambda tokens: None
 
 
 for fault in FAULTS:
     if fault in PLANTS:
         put(*PLANTS[fault])
-    elif fault == "uncopied":
-        arrange = Blocks.arrange
-        Blocks.arrange = lambda blocks, texts: uncopied(arrange, blocks, texts)
-    elif fault not in TEXTS:
+    elif fault in ("uncopied", "kept", "unguarded"):
+        globals()[fault]()
+    else:
         raise SystemExit(f"nobody knows the fault {fault}")

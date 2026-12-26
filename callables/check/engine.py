@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import sys
 from types import ModuleType
 from types import SimpleNamespace as Made
@@ -124,6 +125,7 @@ def open(config, limits, budget):
     put("vllm.v1.engine.core", EngineCore=Engine)
     put("vllm.v1.executor.abstract", Executor=Made(get_class=lambda _: None))
     put("vllm.v1.kv_cache_interface", is_full_attention_spec=lambda _: True)
+    sys.path.append(os.path.dirname(os.path.abspath(config["file"])))
     spec = importlib.util.spec_from_file_location("callable", config["file"])
     model = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(model)
