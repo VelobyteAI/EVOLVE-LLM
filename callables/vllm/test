@@ -6,24 +6,18 @@ build=${1:?usage: test BUILD CONFIG [SEQUENCES LENGTH VOCABULARY]} config=$2 lim
 ((${#limits[@]})) || limits=(16 128 151936)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-once='if updates and not output.scheduled_new_reqs:'
-clear='staged.clear_staged_writes()'
-copies='worker.model_runner.kv_caches, worker.model_runner.kv_cache_config.num_blocks'
-begin='    for staged in (states'
 settings='0 3 48 46 56 1 3 48 46 57 4 2 52 50'
-load='[torch.rand(4096, 4096, device="cuda") @ torch.rand(4096, 4096, device="cuda") for _ in range(4)]'
 
-change() {
-    if [[ $(grep -cF "$3" "$work/$1.py") != 1 ]]; then
-        echo "FAIL the test does not fit model.py: $3"
-        exit 1
-    fi
-    awk -v old="$3" -v new="$4" 'at = index($0, old) { $0 = substr($0, 1, at - 1) new substr($0, at + length(old)) } { print }' "$work/$1.py" > "$work/$2.py"
+placed() {
+    local file=planted
+    [[ $1 == model ]] && file=model
+    sed "s|[^\"]*callables/vllm/model.py|$here/$file.py|; ${2:-}" "$config" > "$work/config"
+    grep -qF "$here/$file.py" "$work/config"
+    export PLANTED=$1
 }
 
 flight() {
-    sed "s|[^\"]*callables/vllm/model.py|$work/$1.py|" "$config" > "$work/config"
-    grep -qF "$work/$1.py" "$work/config"
+    placed "$1"
     "$here/../check/lived" "$build/check" --flight "${@:2}" "$build/process.so" "$work/config" "${limits[@]}" 2> "$work/errors" | tee "$work/report"
 }
 
@@ -43,41 +37,27 @@ fails() {
     echo "ok   $1 gives wrong answers"
 }
 
-cp "$here/model.py" "$here/schemas.py" "$here/filling.py" "$here/keywords.py" "$here/patterns.py" "$here/zod.py" "$work/"
-sed "s|[^\"]*callables/vllm/model.py|$work/model.py|" "$config" > "$work/good"
-change model loaded 'for name, start, tokens in updates:' "$load\n        for name, start, tokens in updates:"
-change loaded applied-twice "$once" 'if updates:'
-change model copied-in-turn "$begin" "    from vllm.v1.worker.utils import copy_kv_cache_blocks_inplace\n    for pair in output.kv_cache_block_copies:\n        copy_kv_cache_blocks_inplace($copies, [pair])\n    output.kv_cache_block_copies = []\n$begin"
-change loaded settings-twice 'if changes and not output.scheduled_new_reqs:' 'if changes:'
-change loaded new-text-direct "$begin" "    for new in output.scheduled_new_reqs:\n        if (row := states.req_id_to_index.get(new.req_id)) is not None:\n            states.all_token_ids._uva_buf.np[row, : len(new.prefill_token_ids)] = new.prefill_token_ids\n$begin"
+sed "s|[^\"]*callables/vllm/model.py|$here/model.py|" "$config" > "$work/good"
 passes loaded
-fails applied-twice
-fails new-text-direct
+fails loaded+applied-twice
+fails loaded+new-text-direct
 fails copied-in-turn --against "$work/good"
 passes model --settings "$settings"
 passes loaded --settings "$settings"
-fails settings-twice --settings "$settings"
+fails loaded+settings-twice --settings "$settings"
 
-change model counted "$begin" "    worker.calls = getattr(worker, 'calls', -1) + 1\n    bad, alone = worker.calls % 13 == 7 and len(wants) > 1, getattr(worker, 'told', 1 - turn) == 1 - turn\n    if bad and alone:\n        raise RuntimeError('before vLLM')\n$begin"
-change counted told 'chosen = copy.tolist()' 'chosen, worker.told = copy.tolist(), turn'
-change told raising 'runner.execute_model(output, is_profile=plain)' "if bad:\n            raise RuntimeError('after staging')\n        runner.execute_model(output, is_profile=plain)"
-change raising leftovers-kept "$clear" 'pass'
-FAILED='before vLLM|after staging' passes raising
+FAILED='before vLLM|after staging' passes raising+told
 if ! grep -q 'RuntimeError: after staging' "$work/errors"; then
     echo 'FAIL no call failed after staging'
     exit 1
 fi
-fails leftovers-kept
+fails raising+told+leftovers-kept
 
 stores() {
-    sed "s|[^\"]*callables/vllm/model.py|$work/$1.py|; 0,/{/s|{|{\"places\": 5, \"store_bytes\": $2, |" "$config" > "$work/config"
-    grep -qF "$work/$1.py" "$work/config"
+    placed "$1" "0,/{/s|{|{\"places\": 5, \"store_bytes\": $2, |"
     "$here/../check/lived" "$build/check" "$build/process.so" "$work/config" "${limits[@]}" 2> "$work/errors" | tee "$work/report"
 }
 
-change model slow 'copy_blocks(sources, targets, ways[back])' "with torch.cuda.stream(stream):\n        $load\n    copy_blocks(sources, targets, ways[back])"
-change slow unheld '    if held:' '    if False:'
-change slow early 'if back:' 'if False:'
 for try in 'model 1000000000' 'slow 1000000000' 'slow 60000000'; do
     if ! stores $try; then
         tail -n 20 "$work/errors"
@@ -90,7 +70,7 @@ for try in 'model 1000000000' 'slow 1000000000' 'slow 60000000'; do
     fi
     echo "ok   $try, $(grep -h '^stores: ' "$work/errors")"
 done
-for name in unheld early; do
+for name in slow+unheld slow+early; do
     if stores "$name" 1000000000 || ! grep -q '^FAIL stores' "$work/report"; then
         echo "FAIL $name should give wrong answers from the store"
         tail -n 20 "$work/errors"
@@ -99,17 +79,14 @@ for name in unheld early; do
     echo "ok   $name gives wrong answers from the store"
 done
 
-change model forgotten '        arrived.clear()' '        held and leaving.clear()\n        arrived.clear()'
-if "${PYTHON:-python3}" "$here/leaving.py" "$config" "$work/forgotten.py" > "$work/report" 2> "$work/errors" || ! grep -q '^FAIL .* came back changed from the store' "$work/report"; then
+if "${PYTHON:-python3}" "$here/leaving.py" "$config" forgotten > "$work/report" 2> "$work/errors" || ! grep -q '^FAIL .* came back changed from the store' "$work/report"; then
     echo 'FAIL forgotten should change texts on their way to the store'
     tail -n 20 "$work/errors"
     exit 1
 fi
 "${PYTHON:-python3}" "$here/leaving.py" "$config" 2> "$work/errors" || { tail -n 20 "$work/errors"; exit 1; }
 
-change model unguarded 'raise RuntimeError("the text before a token still to come is not there any more")' 'pass'
-change unguarded kept ' and (not shared or len(told) <= len(own))' ''
-if "${PYTHON:-python3}" "$here/freed.py" "$config" "$work/kept.py" > "$work/report" 2> "$work/errors" || ! grep -q '^FAIL of .* texts\|device-side assert' "$work/report" "$work/errors"; then
+if PLANTED=kept "${PYTHON:-python3}" "$here/freed.py" "$config" "$here/planted.py" > "$work/report" 2> "$work/errors" || ! grep -q '^FAIL of .* texts\|device-side assert' "$work/report" "$work/errors"; then
     echo 'FAIL kept should take a token still to come for a real one'
     tail -n 20 "$work/errors"
     exit 1
@@ -117,16 +94,14 @@ fi
 "${PYTHON:-python3}" "$here/freed.py" "$config" 2> "$work/errors" || { tail -n 20 "$work/errors"; exit 1; }
 
 shares() {
-    sed "s|[^\"]*callables/vllm/model.py|$work/$1.py|; s/\"kv_cache_memory_bytes\": *[0-9]*/\"kv_cache_memory_bytes\": $2/; 0,/{/s|{|{\"share\": true$3, |" "$config" > "$work/config"
-    grep -qF "$work/$1.py" "$work/config"
+    placed "$1" "s/\"kv_cache_memory_bytes\": *[0-9]*/\"kv_cache_memory_bytes\": $2/; 0,/{/s|{|{\"share\": true$3, |"
     grep -q '"kv_cache_memory_bytes"' "$work/config"
     "$here/../check/lived" "$build/check" "$build/process.so" "$work/config" "${limits[@]}" 2> "$work/errors" | tee "$work/report"
 }
 
 block=${BLOCK:-64}
 ends() {
-    sed "0,/{/s|{|{\"share\": true$2, |; s|[^\"]*callables/vllm/model.py|$work/$1.py|; s/\"kv_cache_memory_bytes\": *[0-9]*/\"kv_cache_memory_bytes\": ${ROOMY:-1300000000}/" "$config" > "$work/config"
-    grep -qF "$work/$1.py" "$work/config"
+    placed "$1" "0,/{/s|{|{\"share\": true$2, |; s/\"kv_cache_memory_bytes\": *[0-9]*/\"kv_cache_memory_bytes\": ${ROOMY:-1300000000}/"
     "$here/../check/lived" "$build/check" --flight --block "$block" "$build/process.so" "$work/config" "${limits[0]}" $((5 * block)) "${limits[2]}" 2> "$work/errors" | tee "$work/report"
 }
 for more in '' ', "rows": 3'; do
@@ -144,8 +119,6 @@ if ANEW=stops ends kept '' || ! grep -q '^FAIL \(flight\|lived\)' "$work/report"
 fi
 echo 'ok   kept is noticed at the end of a block'
 tight=${TIGHT:-150000000} stored=', "places": 5, "store_bytes": 200000000'
-change model uncopied ' + renewed' ''
-change slow slowless '    if held:' '    if False:'
 for more in '' ', "rows": 3' "$stored" "$stored, \"rows\": 3"; do
     name=model
     [[ $more == *places* ]] && name=slow
@@ -156,9 +129,9 @@ for more in '' ', "rows": 3' "$stored" "$stored, \"rows\": 3"; do
     fi
     echo "ok   $name in shared memory$more"
 done
-for name in uncopied slowless; do
+for name in uncopied slow+unheld; do
     more=
-    [[ $name == slowless ]] && more=$stored
+    [[ $name == slow+unheld ]] && more=$stored
     if shares "$name" "$tight" "$more" || ! grep -q '^FAIL shares' "$work/report"; then
         echo "FAIL $name should give wrong answers in shared memory"
         tail -n 30 "$work/errors"
