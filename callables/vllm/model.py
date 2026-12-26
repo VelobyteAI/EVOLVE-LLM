@@ -332,7 +332,7 @@ def open(config, limits, budget):
     if cache.num_blocks <= least:
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {least + 1} are needed")
     ahead, strikes, poor, origins = spec_limit if learned else 0, 0, set(), deque()
-    card, renewed = Blocks(range(1, cache.num_blocks), size), []
+    card, renewed, gone = Blocks(range(1, cache.num_blocks), size), [], set()
     if not shared:
         card.arrange([(sequence, sequence, 0, length) for sequence in range(count)])
 
@@ -341,6 +341,7 @@ def open(config, limits, budget):
 
     def hold(texts):
         renewed.extend(card.arrange(texts))
+        gone.difference_update(sequence for sequence, source, keep, _ in texts if source != sequence or not keep)
 
     places, room = config.get("places", 0), config.get("store_bytes", 0) // settings.parallel_config.world_size
     if places and not room:
@@ -385,6 +386,7 @@ def open(config, limits, budget):
             engine.model_executor.collective_rpc(transfer, args=(False, blocks(source[1], length), taken))
         else:
             arrived.add(target[1])
+            gone.discard(target[1])
             engine.model_executor.collective_rpc(transfer, args=(True, host.held[source][: host.cover(length)], blocks(target[1], length)))
 
     def request(sequence, history, tokens, settings):
@@ -483,6 +485,17 @@ def open(config, limits, budget):
         while delayed:
             engine.model_executor.collective_rpc(choose, args=masked(*delayed.pop()))
 
+    def beside(call, kept, count):
+        def read():
+            answers = call()
+            if answers is not None:
+                read.guesses, whole = {kept[row]: guess for row, guess in call.guesses.items()}, [None] * count
+                for place, answer in zip(kept, answers, strict=True):
+                    whole[place] = answer
+                return whole
+
+        return read
+
     def forward(mode, moves, rows):
         if prepared:
             ends, turn = prepared.pop()
@@ -493,10 +506,26 @@ def open(config, limits, budget):
                 call = reader(turn, [(str(sequence), len(tokens), want) for sequence, _, tokens, want, _ in rows])
                 prepare(mode, moves, rows)
                 return call
+        try:
+            decide()
+        except Exception:
+            renewed.clear()
+            raise
+        (verdicts, shaped), count, kept = shapes(rows), len(rows), None
+        gone.difference_update([target for _, target, _ in moves], [sequence for sequence, history, *_ in rows if not history])
+        verdicts.update((str(sequence), None) for sequence, *_ in rows if sequence in gone)
+        lost = {int(name) for name, verdict in verdicts.items() if verdict is None}
+        if lost:
+            gone.update(lost)
+            spoilt = {block for sequence in lost for block in blocks(sequence, length)}
+            renewed[:] = [pair for pair in renewed if pair[1] not in spoilt]
+            kept, moves = [place for place, row in enumerate(rows) if row[0] not in lost], [move for move in moves if move[1] not in lost]
+            if not kept:
+                return [None] * count
+            rows, shaped = [rows[place] for place in kept], [row for row in shaped if row[0] not in lost]
+            verdicts = {name: verdict for name, verdict in verdicts.items() if verdict is not None}
         pairs = [pair for source, target, keep in moves for pair in zip(blocks(source, keep), blocks(target, keep))] + renewed
         renewed.clear()
-        decide()
-        verdicts, shaped = shapes(rows)
         open_end, others = any(tokens[-1] == -1 for *_, tokens, _ in shaped), len(shaped) + len(verdicts) < len(rows)
         copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
         held = bool(leaving) and (any(target in leaving for _, target in pairs) or any(
@@ -547,7 +576,8 @@ def open(config, limits, budget):
         named.intersection_update(map(str, needs))
         if early:
             prepare(mode, moves, rows)
-        return reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows], shaped, verdicts, [len(history) + len(tokens) for _, history, tokens, *_ in rows], mine if drafts else None)
+        call = reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows], shaped, verdicts, [len(history) + len(tokens) for _, history, tokens, *_ in rows], mine if drafts else None)
+        return beside(call, kept, count) if kept else call
 
     alone = [(0, [], [0] * min(length, budget), 1, [0, 3, *b"0.5", 1, 3, *b"0.5"])]
     pair = [(sequence, [], [0] * min(length, budget // 2, captured // 2 + 1, (cache.num_blocks - 1) // 2 * size), 1, []) for sequence in range(2)]
