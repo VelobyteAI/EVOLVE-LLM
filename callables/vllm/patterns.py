@@ -11,6 +11,10 @@ SPANS = {
 }
 ESCAPES = set("dDwWsSnrtfv/.^$*+?()[]{}|\\-")
 LONG = re.compile(r"u\{[0-9a-fA-F]{1,6}\}")
+ONE = r"\\u\{[0-9a-fA-F]+\}|\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\."
+SIGNS = re.compile(rf"{ONE}|.", re.S)
+TOKENS = re.compile(rf"\[\^?(?:\\.|[^\]\\])*\]|{ONE}|\(\?:|\{{\s*\d+\s*(?:,\s*\d*\s*)?\}}|.", re.S)
+REPEATS = re.compile(r"[*+?]|\{\s*(\d+).*\}", re.S)
 SPELT = re.compile(r"(\\[ -~])|\\?([^ -~\0\ud800-\udfff])")
 
 
@@ -58,6 +62,55 @@ def walk(schema, mend, named=False):
 
 def without(schema, *names):
     return {name: value for name, value in schema.items() if name not in names}
+
+
+def sign(spelling):
+    code = spelling[1:].strip("ux{}")
+    return chr(int(code, 16)) if spelling[0] == "\\" and spelling[1] in "ux" else {"n": "\n", "t": "\t", "r": "\r", "f": "\f", "v": "\v"}.get(spelling[1:], spelling[-1])
+
+
+def plain(first, last):
+    return any(chr(code) not in '"\\' for code in range(max(32, ord(first)), min(ord(last), max(32, ord(first)) + 2) + 1))
+
+
+def roomy(inside):
+    parts = SIGNS.findall(inside)[::-1]
+    while parts:
+        first = last = parts.pop()
+        if first[0] == "\\" and first[1] in "dDwWsS":
+            return True
+        if parts[-1:] == ["-"] and parts[:-1] and not (parts[-2][0] == "\\" and parts[-2][1] in "dDwWsS"):
+            parts.pop()
+            last = parts.pop()
+        if plain(sign(first), sign(last)):
+            return True
+    return False
+
+
+def readable(pattern):
+    groups, last, repeated = [[False, True]], True, False
+    for part in TOKENS.findall(pattern):
+        least = REPEATS.fullmatch(part)
+        if least:
+            last, repeated = last or not repeated and (part in "*?" or part[0] == "{" and int(least[1]) == 0), not repeated
+            continue
+        repeated = False
+        if part[0] == "(":
+            groups[-1][1] &= last
+            groups.append([False, True])
+            last = True
+        elif part in ")|":
+            some, all_so_far = groups.pop()
+            some, last = some or all_so_far and last, True
+            if part == "|":
+                groups.append([some, True])
+            else:
+                last = some
+        elif part not in "^$":
+            groups[-1][1] &= last
+            last = part[:2] == "[^" or roomy(part[1:-1]) if part[0] == "[" else part[0] == "\\" and part[1:] in set("dDwWsS") or part == "." or plain(sign(part), sign(part))
+    some, all_so_far = groups[0]
+    return some or all_so_far and last
 
 
 def spelt(pattern):
