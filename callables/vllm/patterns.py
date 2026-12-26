@@ -15,6 +15,8 @@ ONE = r"\\u\{[0-9a-fA-F]+\}|\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\."
 SIGNS = re.compile(rf"{ONE}|.", re.S)
 TOKENS = re.compile(rf"\[\^?(?:\\.|[^\]\\])*\]|{ONE}|\(\?:|\{{\s*\d+\s*(?:,\s*\d*\s*)?\}}|.", re.S)
 REPEATS = re.compile(r"[*+?]|\{\s*(\d+).*\}", re.S)
+SETS = re.compile(r"\\.|\[\^\]|\[(?:\\.|[^\]\\])*+\]?", re.S)
+ANYTHING = re.compile(r"\^?(?:\[\^\]|\[\\s\\S\]|\[\\S\\s\])\*\$?")
 SPELT = re.compile(r"(\\[ -~])|\\?([^ -~\0\ud800-\udfff])")
 
 
@@ -79,7 +81,7 @@ def roomy(inside):
         first = last = parts.pop()
         if first[0] == "\\" and first[1] in "dDwWsS":
             return True
-        if parts[-1:] == ["-"] and parts[:-1] and not (parts[-2][0] == "\\" and parts[-2][1] in "dDwWsS"):
+        if parts[-1:] == ["-"] and len(parts) > 1 and not (parts[-2][0] == "\\" and parts[-2][1] in "dDwWsS"):
             parts.pop()
             last = parts.pop()
         if plain(sign(first), sign(last)):
@@ -114,12 +116,15 @@ def readable(pattern):
 
 
 def spelt(pattern):
+    pattern = SETS.sub(lambda found: r"[\s\S]" if found[0] == "[^]" else found[0], pattern)
     return SPELT.sub(lambda found: found[1] or (f"\\u{ord(found[2]):04x}" if ord(found[2]) < 0x10000 else f"\\u{{{ord(found[2]):x}}}"), pattern)
 
 
 def guarded(schema):
     pattern, table = schema.get("pattern"), schema.get("patternProperties")
-    if isinstance(pattern, str) and schema.get("type") != "regex":
+    if isinstance(pattern, str) and schema.get("type") == "string" and ANYTHING.fullmatch(pattern):
+        schema = without(schema, "pattern")
+    elif isinstance(pattern, str) and schema.get("type") != "regex":
         schema = {**schema, "pattern": spelt(pattern)}
     if isinstance(table, dict) and len(names := {spelt(name): part for name, part in table.items()}) == len(table):
         schema = {**schema, "patternProperties": names}

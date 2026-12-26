@@ -250,7 +250,7 @@ def replies(form):
 
 
 DIGIT, read = {**INTEGER, "minimum": 0, "maximum": 9}, 0
-for pattern in ("^价格.{1,6}$", "^价格.*$", "^[^一-龥]+$", "^\\é.$", "^Grüße, .+$", "^[^😀]{1,5}$", "^\xa0.{1,3}$", "^\x7f?.{1,3}$"):
+for pattern in ("^a[^]{1,6}b$", "^[^]+$", "^[^]*$", "^价格.{1,6}$", "^价格.*$", "^[^一-龥]+$", "^\\é.$", "^Grüße, .+$", "^[^😀]{1,5}$", "^\xa0.{1,3}$", "^\x7f?.{1,3}$"):
     word = {**STRING, "pattern": pattern}
     for schema in (word, {**OBJECT, "properties": {"a": word}, "required": ["a"], "additionalProperties": False}, {**OBJECT, "patternProperties": {pattern: DIGIT}, "additionalProperties": False}, {**OBJECT, "propertyNames": word, "additionalProperties": DIGIT}):
         for form in (schema, {"type": "structural_tag", "format": {"type": "tag", "begin": "<a>", "content": {"type": "json_schema", "json_schema": schema}, "end": "</a>"}}):
@@ -261,7 +261,7 @@ for pattern in ("^价格.{1,6}$", "^价格.*$", "^[^一-龥]+$", "^\\é.$", "^Gr
                     raise AssertionError(f"a reply under {pattern!r} in {form} cannot be read: {text!r}") from error
                 for part in [reply] if isinstance(reply, str) else [reply["a"]] if "required" in schema else reply:
                     read += 1
-                    assert re.search(pattern.replace("\\é", "é"), part), f"{part!r} is no text of {pattern!r}"
+                    assert re.search(pattern.replace("\\é", "é").replace("[^]", r"[\s\S]"), part), f"{part!r} is no text of {pattern!r}"
 assert read > 1500, read
 for pattern in ("^[à-ÿ]$", "^[^à-ÿ]$", "^[^一-龥]$", "^[а-я]$", "^[😀-🙏]$", "^[^😀-🙏]$", "^[\\é价]$", "^(?:价|[a-cß])$", "^\\é$", "^\\\\?é$", "^.\xa0?$", "^[^\u2028]$", "^[\t\x7fa]$"):
     before, after = grammar({**STRING, "pattern": pattern}), grammar({**STRING, "pattern": spelt(pattern)})
