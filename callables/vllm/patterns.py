@@ -120,9 +120,14 @@ def spelt(pattern):
     return SPELT.sub(lambda found: found[1] or (f"\\u{ord(found[2]):04x}" if ord(found[2]) < 0x10000 else f"\\u{{{ord(found[2]):x}}}"), pattern)
 
 
+def textual(schema):
+    kinds = schema.get("type")
+    return kinds == "string" or isinstance(kinds, list) and "string" in kinds
+
+
 def guarded(schema):
     pattern, table = schema.get("pattern"), schema.get("patternProperties")
-    if isinstance(pattern, str) and schema.get("type") == "string" and ANYTHING.fullmatch(pattern):
+    if isinstance(pattern, str) and textual(schema) and ANYTHING.fullmatch(pattern):
         schema = without(schema, "pattern")
     elif isinstance(pattern, str) and schema.get("type") != "regex":
         schema = {**schema, "pattern": spelt(pattern)}
@@ -139,8 +144,8 @@ def implied(schema):
 
 def settled(schema, formats, lengths=False, lost=None):
     def mend(schema):
-        kinds, form, pattern = schema.get("type"), schema.get("format"), schema.get("pattern")
-        if not (kinds == "string" or isinstance(kinds, list) and "string" in kinds) or not isinstance(form, str) or not INSTEAD.isdisjoint(schema):
+        form, pattern = schema.get("format"), schema.get("pattern")
+        if not textual(schema) or not isinstance(form, str) or not INSTEAD.isdisjoint(schema):
             return schema
         if lengths:
             schema = without(schema, *implied(schema))
