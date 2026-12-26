@@ -38,7 +38,7 @@ for given, wanted in (({**SLUG, "pattern": "^a$"}, 1), (SLUG, 0), (BOTH, 0), ({*
     lost = set()
     settled(given, FORMATS, True, lost)
     assert len(lost) == wanted and "slug" not in "".join(lost), f"{given}: {lost} is named"
-for given, wanted in (("^价.$", r"^\u4ef7.$"), ("[à-ÿ]", r"[\u00e0-\u00ff]"), ("😀{2}", r"\u{1f600}{2}"), ("^\\é.$", r"^\u00e9.$"), (r"\\" + "é", r"\\\u00e9"), (r"\\" + "\\é", r"\\\u00e9"), ("\t\n\x7f\xa0\u2028", r"\u0009\u000a\u007f\u00a0\u2028"), (r"^[ -~]\d\\$", r"^[ -~]\d\\$"), ("\0", "\0"), ("\ud83d", "\ud83d")):
+for given, wanted in (("^价.$", r"^\u4ef7.$"), ("[à-ÿ]", r"[\u00e0-\u00ff]"), ("😀{2}", r"\u{1f600}{2}"), ("^\\é.$", r"^\u00e9.$"), (r"\\" + "é", r"\\\u00e9"), (r"\\" + "\\é", r"\\\u00e9"), ("\t\n\x7f\xa0\u2028", r"\u0009\u000a\u007f\u00a0\u2028"), (r"^[ -~]\d\\$", r"^[ -~]\d\\$"), ("^a[^]*[^][^]b", r"^a[\s\S]*[\s\S][\s\S]b"), (r"[a[^]", r"[a[^]"), (r"[\][^]", r"[\][^]"), (r"\\[^]", r"\\[\s\S]"), ("\0", "\0"), ("\ud83d", "\ud83d")):
     assert spelt(given) == wanted and spelt(wanted) == wanted and held(wanted), f"{given!a} is written as {spelt(given)!a}"
 WORD, SAFE = {"type": "string", "pattern": "é"}, {"type": "string", "pattern": r"\u00e9"}
 for given, wanted in [
@@ -49,6 +49,15 @@ for given, wanted in [
     ({**BOTH, "patternProperties": {"é": True}}, {**ALONE, "patternProperties": {r"\u00e9": True}}),
 ]:
     assert settled(given, FORMATS) == wanted, f"{given} becomes {settled(given, FORMATS)}"
+assert spelt(r"\[^]") == r"\[^]", "an escaped bracket is taken for a set"
+TEXT = {"type": "string"}
+for pattern in ("^[^]*$", "[^]*", r"^[\s\S]*$", r"[\S\s]*$"):
+    for kind in ("string", ["string", "null"], ["null", "string"]):
+        assert settled({"properties": {"a": {"type": kind, "pattern": pattern, "title": "b"}}}, FORMATS) == {"properties": {"a": {"type": kind, "title": "b"}}}, f"{pattern} allows any text and stays, with the type {kind}"
+for given in ({**TEXT, "pattern": r"^[\s\S]*a$"}, {**TEXT, "pattern": r"^[\s\S]+$"}, {**TEXT, "pattern": r"[\s\S]"}, {"type": ["integer", "null"], "pattern": r"[\s\S]*"}, {"type": "regex", "pattern": "^[^]*$"}):
+    assert settled(given, FORMATS) == given, f"{given} becomes {settled(given, FORMATS)}"
+begun = time.monotonic()
+assert spelt("[a" * 100_000) and time.monotonic() - begun < 5, "an open set is searched again and again"
 assert not held(r"\u{}") and not held(r"\u{12") and not held(r"\u{g}")
 begun = time.monotonic()
 assert held("a" * 1_000_000) and time.monotonic() - begun < 10, "the time to read a pattern grows faster than its length"
