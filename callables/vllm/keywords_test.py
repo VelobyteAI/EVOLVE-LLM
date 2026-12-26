@@ -112,11 +112,12 @@ shared = f"{dirname(abspath(__file__))}/../../library/engine/strict_schema/share
 if exists(f"{shared}/sent.json"):
     rule, sent = (json.load(open(f"{shared}/{name}.json")) for name in ("rule", "sent"))
     let = {name: one["json_schema"]["schema"] for name, one in sent["sent"].items() if one["refused_for"] is None and "schema" in one["json_schema"]}
-    served = {name: made for name, schema in let.items() if not has_xgrammar_unsupported_json_features(made := settled(schema, STRING_SUPPORTED_FORMATS))}
+    served = {name: made for name, schema in let.items() if not has_xgrammar_unsupported_json_features(made := settled(schema, STRING_SUPPORTED_FORMATS, True))}
     named = {name: loose(schema) for name, schema in served.items()}
     assert len(served) > 100 and not any(named.values()), f"the engine lets through what does not hold a reply here: { {name: found for name, found in named.items() if found} }"
     assert set(rule["describes"]) <= NOTES | {"$defs", "definitions"} and {*rule["stands_alone"], *rule["needs_a_type"], *rule["stands_for_a_type"]} <= BINDING, "the engine's list has other keywords"
-    print(f"ok   {len(served)} schemas that the engine lets through hold a reply here")
+    refused = sorted(set(let) - set(served))
+    print(f"ok   {len(served)} schemas that the engine lets through hold a reply here, and {len(refused)} are refused: {', '.join(refused)}")
 else:
     print("skip the engine's own list is not there yet: library/engine/strict_schema/shared")
 content = {"type": "json_schema", "json_schema": {**OBJECT, "properties": AB}}
