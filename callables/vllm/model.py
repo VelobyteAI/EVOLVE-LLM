@@ -5,15 +5,14 @@ import time
 from collections import deque
 from contextlib import suppress
 from itertools import accumulate, cycle
-from operator import eq
 
 from blocks import Blocks
 from errors import tell
+from known import Known
 from vllm.engine.arg_utils import EngineArgs
 from vllm.sampling_params import SamplingParams
 from vllm.utils.torch_utils import async_tensor_h2d
-from vllm.v1.core.kv_cache_utils import KVCacheBlockCopy
-from vllm.v1.core.sched.output import CachedRequestData, NewRequestData, SchedulerOutput
+from vllm.v1.core.sched.output import NewRequestData
 from vllm.v1.engine.core import EngineCore
 from vllm.v1.executor.abstract import Executor
 from vllm.v1.kv_cache_interface import is_full_attention_spec
@@ -339,7 +338,7 @@ def open(config, limits, budget):
     if len(specs) != 1 or not is_full_attention_spec(specs[0]):
         raise ValueError("this callable needs a model with one kind of full attention")
     size = specs[0].block_size
-    each, spec_limit, resident, turns = -(-length // size), settings.num_speculative_tokens, {}, cycle(range(4 if early else 2))
+    each, spec_limit, turns = -(-length // size), settings.num_speculative_tokens, cycle(range(4 if early else 2))
     least = each if shared else count * each
     if cache.num_blocks <= least:
         raise ValueError(f"the cache has {cache.num_blocks} blocks and {least + 1} are needed")
@@ -359,7 +358,7 @@ def open(config, limits, budget):
     if places and not room:
         raise ValueError("places needs store_bytes, the host memory that all stored texts share")
     host = Blocks(range(engine.model_executor.collective_rpc(shelve, args=(room,))[0] if places else 0), size)
-    leaving, arrived, named, lasts, delayed, schemas = {}, set(), set(), {}, [], None
+    leaving, arrived, lasts, delayed, schemas = {}, set(), {}, [], None
     if config.get("schemas"):
         from schemas import MENU as FIELDS, UNUSABLE, Schemas
 
@@ -404,12 +403,16 @@ def open(config, limits, budget):
     def worn(settings):
         return adapters and adapters.of(spelled(settings))
 
+    def room_for(sequence, end):
+        return blocks(sequence, min(length, end + ahead))
+
     def request(sequence, history, tokens, settings):
         whole = history + tokens
-        return NewRequestData(req_id=str(sequence), block_ids=(blocks(sequence, min(length, len(whole) + ahead)),), mm_features=[],
+        return NewRequestData(req_id=str(sequence), block_ids=(room_for(sequence, len(whole)),), mm_features=[],
                               sampling_params=sampling(settings, vocabulary), pooling_params=None, lora_request=worn(settings),
                               prompt_token_ids=whole, prefill_token_ids=whole, num_computed_tokens=len(history))
 
+    known = Known(most, shared, room_for, request, lambda under, settings: worn(under) == worn(settings))
     prepared, tally, stalls = [], [0, 0], []
     compiled = settings.compilation_config
     captured = max(compiled.prefill_cudagraph_capture_token_sizes or [0]) or compiled.max_prefill_cudagraph_capture_tokens or compiled.max_cudagraph_capture_size or 0
@@ -439,7 +442,7 @@ def open(config, limits, budget):
 
     def fits(ends, mode, moves, rows):
         return not mode and not moves and all(
-            sequence in ends and 0 < len(history) <= ends[sequence] and len(tokens) <= 1 + early and tokens[-1] != -1 and resident[sequence][1] == settings
+            sequence in ends and 0 < len(history) <= ends[sequence] and len(tokens) <= 1 + early and tokens[-1] != -1 and known.settings(sequence) == settings
             for sequence, history, tokens, _, settings in rows)
 
     def prepare(mode, moves, rows):
@@ -454,23 +457,13 @@ def open(config, limits, budget):
             print("the clock that lets the card go is dead, so no pass is launched early any more", flush=True)
             return
         begun = time.monotonic()
-        output, updates, turn, cached = SchedulerOutput.make_empty(), [], next(turns), []
-        for sequence, end in ends.items():
-            told, under = resident[sequence]
-            own = max(told, blocks(sequence, end + 1 + early), key=len)
-            cached.append((str(sequence), (own[len(told) :],) if len(own) > len(told) else None, end, 0))
-            updates.append((str(sequence), end, [0] * (1 + early)))
-            resident[sequence] = own, under
-        ids, new_blocks, computed, outs = map(list, zip(*cached))
-        output.scheduled_cached_reqs = CachedRequestData(ids, [], new_blocks, computed, outs)
-        output.num_scheduled_tokens = dict.fromkeys(ids, 1 + early)
-        output.total_num_scheduled_tokens, output.num_common_prefix_blocks = len(ids) * (1 + early), [0]
+        (output, updates), turn = known.lengthen(ends, 1 + early), next(turns)
         try:
-            engine.model_executor.collective_rpc(launch, args=(output, updates, {}, dict.fromkeys(ids, 1 + early), vocabulary, False, turn, False, (None, {}), True))
+            engine.model_executor.collective_rpc(launch, args=(output, updates, {}, output.num_scheduled_tokens, vocabulary, False, turn, False, (None, {}), True))
         except Exception as error:
             tell(error)
             engine.model_executor.collective_rpc(release, args=(None,))
-            resident.clear()
+            known.forget()
             stalls.append(turn)
             return
         prepared.append((ends, turn))
@@ -490,9 +483,9 @@ def open(config, limits, budget):
         return verdicts, shaped
 
     def masked(shaped, verdicts, others):
-        known = [(s, begun, start, tokens[:-1] + [lasts[s]] if tokens[-1] == -1 else tokens, want) for s, begun, start, tokens, want in shaped
+        ready = [(s, begun, start, tokens[:-1] + [lasts[s]] if tokens[-1] == -1 else tokens, want) for s, begun, start, tokens, want in shaped
                  if tokens[-1] != -1 or lasts.get(s) is not None]
-        bits, firsts, late = schemas.mask(known, others) if known else (None, {}, {})
+        bits, firsts, late = schemas.mask(ready, others) if ready else (None, {}, {})
         verdicts.update({str(s): False for s, *_ in shaped if s not in firsts}, **{str(s): verdict for s, verdict in late.items()})
         return bits, {str(sequence): first for sequence, first in firsts.items()}
 
@@ -542,44 +535,13 @@ def open(config, limits, budget):
         pairs = [pair for source, target, keep in moves for pair in zip(blocks(source, keep), blocks(target, keep))] + renewed
         renewed.clear()
         open_end, others = any(tokens[-1] == -1 for *_, tokens, _ in shaped), len(shaped) + len(verdicts) < len(rows)
-        copied, needs, turn = {target for _, target, _ in moves} | arrived, {}, next(turns)
+        copied, turn = {target for _, target, _ in moves} | arrived, next(turns)
         held = bool(leaving) and (any(target in leaving for _, target in pairs) or any(
             offset < leaving.get(block, 0) for name, past, new, *_ in rows for block, offset in card.spots(name, len(past), len(past) + len(new))))
         arrived.clear()
-        finished, new_reqs, cached, updates, changes, spec = {str(s) for s in copied if resident.pop(s, None)}, [], [], [], {}, {}
-        for sequence, history, tokens, want, settings in rows:
-            name, start, end = str(sequence), len(history), len(history) + len(tokens)
-            own, (told, under) = blocks(sequence, min(length, end + ahead)), resident.pop(sequence, ([], []))
-            if told and start and all(map(eq, told, own)) and (not shared or len(told) <= len(own)) and worn(under) == worn(settings):
-                cached.append((name, (own[len(told) :],) if len(own) > len(told) else None, start, 0))
-                updates.append((name, start, tokens))
-                if under != settings:
-                    changes[name] = sampling(settings, vocabulary)
-                own = max(told, own, key=len)
-            else:
-                if tokens == [-1]:
-                    raise RuntimeError("the text before a token still to come is not there any more")
-                told and finished.add(name)
-                new_reqs.append(request(sequence, history, tokens, settings))
-            needs[sequence] = own, settings
-            if spec_limit and 1 < want <= len(tokens) and want - 1 <= spec_limit:
-                spec[name] = tokens[-(want - 1) :]
-        while len(resident) + len(rows) > most:
-            oldest = next(iter(resident))
-            finished.add(str(oldest))
-            del resident[oldest]
-        output = SchedulerOutput.make_empty()
-        output.finished_req_ids, output.scheduled_new_reqs, output.scheduled_spec_decode_tokens = finished, new_reqs, spec
-        if cached:
-            ids, new_blocks, computed, outs = map(list, zip(*cached))
-            output.scheduled_cached_reqs = CachedRequestData(ids, [], new_blocks, computed, outs)
-        output.num_scheduled_tokens = {str(sequence): len(tokens) for sequence, _, tokens, *_ in rows}
-        output.total_num_scheduled_tokens, output.num_common_prefix_blocks = sum(output.num_scheduled_tokens.values()), [0]
-        output.kv_cache_block_copies = [KVCacheBlockCopy(*pair) for pair in pairs]
-        needs = {**resident, **needs}
-        finished |= named - set(map(str, needs))
-        named.update(map(str, needs))
-        resident.clear()
+        spec = {str(sequence): tokens[-(want - 1) :] for sequence, _, tokens, want, _ in rows if spec_limit and 1 < want <= len(tokens) and want - 1 <= spec_limit}
+        output, updates, changes = known.order(rows, copied, pairs, spec)
+        changes = {name: sampling(settings, vocabulary) for name, settings in changes.items()}
         drafts, mine = learned and strikes < STRIKES, object()
         if drafts:
             origins.append((None, {(0, target): (0, source) for source, target, _ in moves}))
@@ -587,8 +549,7 @@ def open(config, limits, budget):
         engine.model_executor.collective_rpc(launch, args=(output, updates, changes, {str(r[0]): r[3] for r in rows}, vocabulary, bool(mode), turn, held, None if open_end else masked(shaped, verdicts, others), False, ahead if drafts else None))
         held and leaving.clear()
         open_end and delayed.append((shaped, verdicts, others))
-        resident.update(needs)
-        named.intersection_update(map(str, needs))
+        known.launched()
         if early:
             prepare(mode, moves, rows)
         call = reader(turn, [(str(sequence), max(1, want), want) for sequence, _, _, want, _ in rows], shaped, verdicts, [len(history) + len(tokens) for _, history, tokens, *_ in rows], mine if drafts else None)
