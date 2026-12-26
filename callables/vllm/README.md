@@ -93,6 +93,8 @@ With `"defaults": "model"`, each of `temperature`, `top_p`, `top_k` and `min_p` 
 * At the start it says on stderr which settings count, and names what the file asks for beyond the menu, such as a `repetition_penalty`. That is not applied.
 * Replies then vary from request to request, unless the client sends a `seed` or a temperature of 0. Guesses are right less often when tokens are drawn, so replies can take longer.
 * A worker with `"menu": false` is refused, since nobody could then ask for the most likely token.
+* **Not with an engine for `welcoming`, such as `smooth`:** it passes no settings on, so every reply would be drawn, also for a client that sends 0.
+* With several cards, set `defaults` the same for all: the worker compares the menus, and `defaults` doesn't show in one.
 
 [defaults_test.py](defaults_test.py) compares the settings with those of vLLM's own server, without a card, given the path of a model. [seeds.py](seeds.py) shows on a card that neighbouring seeds, which the server gives to clients that send none, don't draw alike.
 
