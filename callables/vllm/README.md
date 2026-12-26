@@ -100,6 +100,23 @@ With `"defaults": "model"`, each of `temperature`, `top_p`, `top_k` and `min_p` 
 
 vLLM compiles the kernels of its sampler at the first start on a machine, with or without settings, and keeps them in the user's cache. That start takes longer and loads every core.
 
+## Adapters
+
+**While one row of a call uses an adapter, the whole call takes longer, also for the others.** With Qwen3-0.6B, an adapter of rank 16 and 32 rows of one token each, it was 22 %. A call without such a row takes no longer than without adapters.
+
+| In the configuration | Meaning |
+| --- | --- |
+| `adapters` | The LoRA adapters by name, each with its folder: `{"poet": "/models/poet"}`. The folder has `adapter_config.json` and `adapter_model.safetensors`. |
+| `base` | The name by which clients ask for the model without an adapter. It has to be the model's name in the worker. |
+
+A client names the adapter as `model`. Without `model`, or with the name in `base`, it gets the model as it is, and an unknown name gets a 404. All adapters are loaded at the start and stay on the card, each with room for the largest rank of any. One that can't be used stops the start with its name.
+
+* **A text is never continued under another adapter.** The engine doesn't look at the adapter when it picks a text to go on from. If it picks one of another, the beginning is taken from a sequence under the right one, or else computed anew in one call, for which all others wait. That happens with the first question of an adapter that shares a long beginning with others.
+* **`/v1/models` and the replies show only the model's own name.**
+* **Refused:** a model in `float32`, which vLLM's kernels for adapters don't take, adapters that change the embeddings, the output layer or whole layers, `"menu": false`, `early_room` and a `speculative_config`.
+
+[adapted.py](adapted.py) compares the next token with that of vLLM's own engine on a card, after each token of 24 replies, with adapters of random numbers.
+
 ## Shared memory
 
 | In the configuration | Meaning |

@@ -46,7 +46,7 @@ with contextlib.redirect_stderr(io.StringIO()):
     for entries, count, notes in (([0, 0, 0, len(TEXT), 0, 1, *TEXT], 1, []), (again + other, 2, []), (again, 1, save)):
         lines.step(0, array("I", [*entries, serve.FAILED, *[0] * count, *notes]))
 assert len(passes) == 2, "the pass that fails did not run"
-stored = lines.shelf.get((1, 0))
+stored = lines.shelf[1, 0].tokens
 found = [kept.get(spot) for spot in spots(host, (1, 0), len(TEXT))]
 if stored != TEXT or found != TEXT:
     sys.exit(f"FAIL the store has {found} under the text {stored}")
