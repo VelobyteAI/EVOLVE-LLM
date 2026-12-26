@@ -9,7 +9,7 @@ import torch
 
 LENGTH, VOCABULARY = 512, 151936
 config = {**json.load(open(sys.argv[1])), "places": 2, "store_bytes": 1_000_000_000, "store": 1}
-model = serve.Model(sys.argv[2] if sys.argv[2:] else f"{here}/model.py", 1)
+model = serve.Model(f"{here}/model.py", 1)
 model.open([4, LENGTH, VOCABULARY], 2048, config)
 _, carry = model.stores[:2]
 transfer, launch = model.module.transfer, model.module.launch
@@ -23,8 +23,12 @@ def slow(worker, *rest):
     transfer(worker, *rest)
 
 
+def unheld(worker, output, updates, changes, wants, vocabulary, plain, turn, held, *rest):
+    launch(worker, output, updates, changes, wants, vocabulary, plain, turn, False, *rest)
+
+
 def once(worker, *rest):
-    model.module.launch = launch
+    model.module.launch = unheld if sys.argv[2:] == ["forgotten"] else launch
     raise MemoryError("planted: a launch fails before it waits for the copy")
 
 
