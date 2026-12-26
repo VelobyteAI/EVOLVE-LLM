@@ -102,7 +102,7 @@ vLLM compiles the kernels of its sampler at the first start on a machine, with o
 
 ## Adapters
 
-**While one row of a call uses an adapter, the whole call takes longer, also for the others.** With Qwen3-0.6B, an adapter of rank 16 and 32 rows of one token each, it was 22 %. A call without such a row takes no longer than without adapters.
+**While one row of a call uses an adapter, the whole call takes longer, also for the others.** One row is enough for that, so measure it with your model before you offer adapters beside a busy base model. A call without such a row takes no longer than without adapters.
 
 | In the configuration | Meaning |
 | --- | --- |
