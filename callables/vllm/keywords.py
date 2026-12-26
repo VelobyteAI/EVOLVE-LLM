@@ -1,6 +1,6 @@
 import inspect
 
-from patterns import INSTEAD, held
+from patterns import INSTEAD, held, readable
 from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS
 from xgrammar import structural_tag
 
@@ -19,6 +19,7 @@ ALONE = ("$ref", "anyOf", "oneOf", "allOf")
 TABLES = ("$defs", "definitions")
 IMPLIED = {("object",): {"properties", "required", "additionalProperties"}, ("array",): {"items"}}
 STEPS = 20_000
+UNREADABLE = "JSON that can be read, because a pattern asks for a quote, a backslash or a control character"
 COUNTS = {"minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"}
 BINDING = set().union(*(shape for shapes in SHAPES.values() for shape in shapes), ALONE, TABLES, ("type", "enum", "const"))
 KNOWN = BINDING | NOTES | {"$id", "$anchor", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor", "$vocabulary", "id", "not", "if", "then", "else", "multipleOf", "uniqueItems", "contains", "minContains", "maxContains", "additionalItems",
@@ -211,6 +212,8 @@ class Reading:
                 isinstance(value, dict) and len(value) == 1 and all(map(held, value)) if key == "patternProperties" else isinstance(value, dict) and set(value) - NOTES <= {"type", "pattern"} and value.get("type", "string") == "string" and held(value.get("pattern", "")) if key == "propertyNames" else
                 isinstance(value, dict) if key == "properties" else key != "format")
             right or self.miss(f"{key} as it is written here")
+            asked = [value] if key == "pattern" else value if key == "patternProperties" else [value.get("pattern", "")] if key == "propertyNames" else []
+            right and not all(map(readable, asked)) and self.miss(UNREADABLE)
 
 
 def schemas(part):

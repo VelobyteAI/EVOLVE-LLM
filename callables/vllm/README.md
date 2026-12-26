@@ -150,7 +150,7 @@ The mask is applied before the choice. Four threads fill the masks. A call waits
 
 A character outside the printable ASCII range in a `pattern`, such as `é`, would switch off what keeps bare quotes and backslashes out of the whole text. So the callable writes it as `\u00e9` before xgrammar reads the pattern, also in the names of `patternProperties` and inside a `structural_tag`. The pattern takes the same texts as before, except those that couldn't be read. If two names of `patternProperties` would become the same, both stay as they are. vLLM refuses such a schema, and inside a `structural_tag` the log names it.
 
-**Still open:** under the formats `json-pointer` and `relative-json-pointer`, and under a `pattern` that asks for a line break, a raw line break can get into a text. A `pattern` that asks for a quote or a backslash, such as `^a"b$`, gets it without the backslash that JSON wants before it, so the reply can't be read.
+**Still open:** under the formats `json-pointer` and `relative-json-pointer`, and under a `pattern` that asks for a line break, a raw line break can get into a text. A `pattern` that asks for a quote or a backslash, such as `^a"b$`, gets it without the backslash that JSON wants before it, so the reply can't be read. The log says so.
 
 **What a client can still do on purpose:** keep new schemas waiting, other clients' too, until some of them fail with a reason in the log. Replies that are being written go on, and so do requests without a schema. A limit on how much each client may send belongs [in front of the server](../../PROXY.md).
 
