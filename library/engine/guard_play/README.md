@@ -162,6 +162,13 @@ Twelve groups of six questions share a long beginning. The first two clients of 
 * **It is a remark** if the prompts are read more than twice over.
 * An engine that never sends a prompt without asking for a token passes without having shown anything. The count of such entries says so.
 
+### Chats that all come back at once
+
+Ten chats rest and fill about half of the memory. Then all of them come back in the same round, and twenty new questions with them. All together they wouldn't fit, but a call can't start them all anyway.
+
+* **It is a remark** if a text is given back that a waiting question goes on from, while more than a quarter of the memory is free and no other sequence holds as much of it. The question has to read all of it again.
+* No reply is wrong because of it, so nothing else shows it.
+
 ### More chats than the memory holds
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. 16 chats with four turns each on 16 sequences. Every chat has a sequence, but the memory holds only about two thirds of them at their full length. Between two turns a client is silent for a while.
