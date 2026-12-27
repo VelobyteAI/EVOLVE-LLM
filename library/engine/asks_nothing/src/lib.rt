@@ -43,25 +43,80 @@ fn whole_if(size: usize, shared: usize) -> usize
     if shared < size && size - shared > 1 { size } else { 0 }
 }
 
+#[derive(Drop)]
+pub struct Mark {
+    pub owner: u64,
+    pub size: usize,
+    pub sent: bool,
+}
+
 #[total]
-fn cut_one(choice: &Choice, shared: usize) -> usize
-    ensures { result ≡ specs.cut_one choice.now shared }
+fn owned_by(who: Option<u64>, owner: u64) -> bool
+    ensures { result ≡ specs.owned_by who owner }
+{
+    match who {
+        Some(i) => i == owner,
+        None => false,
+    }
+}
+
+#[total]
+fn loaded(owner: u64, size: usize, berths: &[Berth]) -> bool
+    ensures { result ≡ specs.loaded owner size berths.now }
+{
+    let mut rest = berths;
+    while !rest.is_empty() {
+        if owned_by(rest[0].owner, owner) && rest[0].size == size { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn is_for(owner: u64, size: usize, mark: &Mark) -> bool
+    ensures { result ≡ specs.is_for owner size mark.now }
+{
+    mark.owner == owner && mark.size == size
+}
+
+#[total]
+fn went(owner: u64, size: usize, marks: &[Mark]) -> bool
+    ensures { result ≡ specs.went owner size marks.now }
+{
+    let mut rest = marks;
+    while !rest.is_empty() {
+        if rest[0].sent && is_for(owner, size, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn had_its_turn(owner: u64, size: usize, berths: &[Berth], marks: &[Mark]) -> bool
+    ensures { result ≡ specs.had_its_turn owner size berths.now marks.now }
+{
+    went(owner, size, marks) || loaded(owner, size, berths)
+}
+
+#[total]
+fn cut_one(berths: &[Berth], marks: &[Mark], choice: &Choice, shared: usize) -> usize
+    ensures { result ≡ specs.cut_one berths.now marks.now choice.now shared }
 {
     match choice {
-        Choice::Fresh(q, _, _, _, _) => whole_if(q.text.len(), shared),
+        Choice::Fresh(q, _, _, _, _) => if had_its_turn(q.owner, q.text.len(), berths, marks) { 0 } else { whole_if(q.text.len(), shared) },
         Choice::Ahead(_) => 0,
     }
 }
 
 #[total]
-fn cut_all(choices: &[Choice], rows: &[Vec<usize>]) -> Vec<usize>
-    ensures { result ≡ specs.cut_all choices.now rows.now }
+fn cut_all(berths: &[Berth], marks: &[Mark], choices: &[Choice], rows: &[Vec<usize>]) -> Vec<usize>
+    ensures { result ≡ specs.cut_all berths.now marks.now choices.now rows.now }
 {
     let mut out = Vec::new();
     let mut rest = choices;
     let mut shares = rows;
     while !rest.is_empty() {
-        out.push(cut_one(&rest[0], first_shared(shares)));
+        out.push(cut_one(berths, marks, &rest[0], first_shared(shares)));
         rest = &rest[1..];
         shares = later(shares);
     }
@@ -69,10 +124,10 @@ fn cut_all(choices: &[Choice], rows: &[Vec<usize>]) -> Vec<usize>
 }
 
 #[total]
-fn recut(on: usize, choices: &[Choice], rows: &[Vec<usize>], cuts: Vec<usize>) -> Vec<usize>
-    ensures { result ≡ specs.recut on choices.now rows.now cuts }
+fn recut(on: usize, berths: &[Berth], marks: &[Mark], choices: &[Choice], rows: &[Vec<usize>], cuts: Vec<usize>) -> Vec<usize>
+    ensures { result ≡ specs.recut on berths.now marks.now choices.now rows.now cuts }
 {
-    if on == 0 { cuts } else { cut_all(choices, rows) }
+    if on == 0 { cuts } else { cut_all(berths, marks, choices, rows) }
 }
 
 #[derive(Drop)]
@@ -281,10 +336,75 @@ fn gives_too(least: usize, notes: &[Note], waiting: &[Question], seats: &[Seat],
     gives
 }
 
+#[total]
+fn stands(berths: &[Berth], choices: &[Choice], mark: &Mark) -> bool
+    ensures { result ≡ specs.stands berths.now choices.now mark.now }
+{
+    !grown(mark.owner, mark.size, choices) && (mark.sent || loaded(mark.owner, mark.size, berths))
+}
+
+#[total]
+fn settled(berths: &[Berth], choices: &[Choice], marks: Vec<Mark>) -> Vec<Mark>
+    ensures { result ≡ specs.settled berths.now choices.now marks }
+{
+    let mut out = Vec::new();
+    for mark in marks {
+        if stands(berths, choices, &mark) { out.push(Mark { owner: mark.owner, size: mark.size, sent: true }); }
+    }
+    out
+}
+
+#[total]
+fn fresh_one(marks: Vec<Mark>, choice: &Choice, cut: usize) -> Vec<Mark>
+    ensures { result ≡ specs.fresh_one marks choice.now cut }
+{
+    let mut marks = marks;
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => {
+            if cut != 0 { marks.push(Mark { owner: q.owner, size: cut, sent: false }); }
+        }
+        Choice::Ahead(_) => {}
+    }
+    marks
+}
+
+#[total]
+fn freshly_marked(marks: Vec<Mark>, choices: &[Choice], cuts: &[usize]) -> Vec<Mark>
+    ensures { result ≡ specs.freshly_marked marks choices.now cuts.now }
+{
+    let mut marks = marks;
+    let mut rest = choices;
+    let mut left = cuts;
+    while !rest.is_empty() {
+        marks = fresh_one(marks, &rest[0], next_cut(left));
+        rest = &rest[1..];
+        left = later(left);
+    }
+    marks
+}
+
+#[total]
+fn newest(marks: Vec<Mark>) -> Vec<Mark>
+    ensures { result ≡ specs.newest marks }
+{
+    let mut marks = marks;
+    let count = marks.len();
+    if count <= 4096 { return marks; }
+    marks.split_off(count - 4096)
+}
+
+#[total]
+fn marks_now(on: usize, berths: &[Berth], choices: &[Choice], cuts: &[usize], marks: Vec<Mark>) -> Vec<Mark>
+    ensures { result ≡ specs.marks_now on berths.now choices.now cuts.now marks }
+{
+    if on == 0 { marks } else { newest(freshly_marked(settled(berths, choices, marks), choices, cuts)) }
+}
+
 #[derive(Drop)]
 struct AsksNothing<M> {
     on: usize,
     notes: Vec<Note>,
+    marks: Vec<Mark>,
     mind: M,
 }
 
@@ -292,7 +412,7 @@ impl<level l, M: Thinker<l>> Thinker<l> for AsksNothing<M>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.doubting it.on it.notes (M-Thinker.meaning it.mind) };
+    ghost meaning = { λ it. specs.doubting it.on it.notes it.marks (M-Thinker.meaning it.mind) };
 
     #[total]
     fn gathers(&self, seen: &Crowd) -> bool {
@@ -332,8 +452,9 @@ where
     #[total]
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
         let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
-        let cuts = recut(self.on, &goes, &rows, cuts);
+        let cuts = recut(self.on, owners, &self.marks, &goes, &rows, cuts);
         self.notes = notes_now(self.on, seats, &goes, &cuts, std::mem::take(&mut self.notes));
+        self.marks = marks_now(self.on, owners, &goes, &cuts, std::mem::take(&mut self.marks));
         Considered { goes, rows, told, cuts }
     }
 }
@@ -346,5 +467,5 @@ where
     requires { specs.Switch on }
     ensures { result-Thinker.meaning result ≡ specs.asks_nothing (M-Thinker.meaning thinker) on }
 {
-    AsksNothing { on: on as usize, notes: Vec::new(), mind: thinker }
+    AsksNothing { on: on as usize, notes: Vec::new(), marks: Vec::new(), mind: thinker }
 }
