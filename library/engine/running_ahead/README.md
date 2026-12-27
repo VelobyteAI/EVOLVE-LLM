@@ -109,7 +109,7 @@ Every promise here holds whatever your thinker does, so a proof won't tell you t
 
 These are conditions for one thinker. No theorem says yet that an engine whose thinkers all keep to them has no long waits, so play it in [the guard](../guard_play), also with more clients than places.
 
-**If the callable reports guesses, a reply that goes ahead can miss them.** It is in one call, goes into the next by naming the token to come, and gets one token there. When the first call is answered with guesses for it, it stays out of the next call, rests when its own is answered, and goes on with guesses. But if an answer brings none for it, it goes ahead again, and so on until one does. So if your callable leaves out replies that go on by a name, put [`rides_apart`](../rides_apart) around your thinker, with 1. Then those under way stay out as soon as a question that isn't goes, and rest when their call is answered. With a callable that reports guesses in every good answer, no reply gets stuck without it.
+**If the callable reports guesses, [`rides_apart`](../rides_apart) around your thinker saves calls.** A reply that is in one call can go into the next by naming the token to come. It gets one token there, and the guesses that the callable has ready for it stay unused in that call. It doesn't get stuck that way: as soon as an answer brings guesses for it, it stays out of the next call, rests when its own is answered, and goes on with guesses. With `rides_apart` at 1, it doesn't ride by a name at all while a question that isn't under way goes.
 
 Pass on every method that you don't change, `hears` too: it brings the guesses that the callable reports to the guesser inside. Notes of your own stay as they are then, since nothing was asked.
 
