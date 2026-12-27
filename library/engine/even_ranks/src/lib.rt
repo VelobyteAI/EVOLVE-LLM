@@ -1,0 +1,301 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, Adviser, later};
+use coalesced::{Question, make_used};
+
+#[derive(Drop)]
+pub struct Choice {
+    pub rank: usize,
+    pub seat: usize,
+    pub fresh: u64,
+    pub cost: u64,
+}
+
+#[total]
+fn clip(n: u64) -> u64
+    ensures { result ≡ specs.clip n }
+    ensures small { result ≤ 4294967295 }
+{
+    if n < 4294967295 { n } else { 4294967295 }
+}
+
+#[total]
+fn plus(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.plus a b }
+{
+    clip(clip(a) + clip(b))
+}
+
+#[total]
+fn nearest(seats: usize, rank: usize, row: &[usize]) -> usize
+    requires { 1 ≤ seats }
+    ensures { result ≡ specs.nearest seats rank row.now 0 0 }
+{
+    let mut best = 0;
+    let mut at: usize = 0;
+    let mut rest = row;
+    while !rest.is_empty() {
+        if at / seats == rank && best < rest[0] { best = rest[0]; }
+        at += 1;
+        rest = &rest[1..];
+    }
+    best
+}
+
+#[total]
+fn unread(seats: usize, rank: usize, row: &[usize], size: usize) -> u64
+    requires { 1 ≤ seats }
+    ensures { result ≡ specs.unread seats rank row.now size }
+{
+    let near = nearest(seats, rank, row);
+    if near < size { clip((size - near) as u64) } else { clip(0) }
+}
+
+#[total]
+fn shorter(best: Option<(usize, usize)>, at: usize, size: usize) -> Option<(usize, usize)>
+    ensures { result ≡ specs.shorter best at size }
+{
+    let Some((seat, least)) = best else { return Some((at, size)); };
+    if size < least { Some((at, size)) } else { Some((seat, least)) }
+}
+
+#[total]
+fn taken(used: &[bool]) -> bool
+    ensures { result ≡ specs.get_or used.now 0 specs.true }
+{
+    if used.is_empty() { true } else { used[0] }
+}
+
+#[total]
+fn vacant(seats: usize, rank: usize, slots: &[Vec<u32>], used: &[bool]) -> Option<(usize, usize)>
+    requires { 1 ≤ seats }
+    ensures { result ≡ specs.vacant seats rank slots.now used.now 0 specs.none }
+{
+    let mut best = None;
+    let mut at: usize = 0;
+    let mut rest = slots;
+    let mut marks = used;
+    while !rest.is_empty() {
+        if at / seats == rank && !taken(marks) { best = shorter(best, at, rest[0].len()); }
+        at += 1;
+        rest = &rest[1..];
+        marks = later(marks);
+    }
+    best
+}
+
+#[total]
+fn lighter(best: Choice, rank: usize, free: Option<(usize, usize)>, fresh: u64, cost: u64) -> Choice
+    ensures { result ≡ specs.lighter best rank free fresh cost }
+{
+    let Some((seat, _)) = free else { return best; };
+    if cost < best.cost { Choice { rank, seat, fresh, cost } } else { best }
+}
+
+#[total]
+fn lightest(seats: usize, slack: u64, slots: &[Vec<u32>], used: &[bool], row: &[usize], size: usize, loads: &[u64], home: Choice) -> Choice
+    requires { 1 ≤ seats }
+    ensures { result ≡ specs.lightest seats slack slots.now used.now row.now size loads.now 0 home }
+{
+    let mut best = home;
+    let mut rank: usize = 0;
+    let mut rest = loads;
+    while !rest.is_empty() {
+        let fresh = unread(seats, rank, row, size);
+        let free = vacant(seats, rank, slots, used);
+        best = lighter(best, rank, free, fresh, plus(plus(rest[0], fresh), slack));
+        rank += 1;
+        rest = &rest[1..];
+    }
+    best
+}
+
+#[total]
+fn load_at(loads: &[u64], rank: usize) -> u64
+    ensures { result ≡ specs.get_or loads.now rank 0 }
+{
+    if rank < loads.len() { loads[rank] } else { 0 }
+}
+
+#[total]
+fn chosen(seats: usize, slack: u64, slots: &[Vec<u32>], used: &[bool], loads: &[u64], row: &[usize], size: usize, seat: usize) -> Choice
+    requires { 1 ≤ seats }
+    ensures { result ≡ specs.chosen seats slack slots.now used.now loads.now row.now size seat }
+{
+    let rank = seat / seats;
+    let fresh = unread(seats, rank, row, size);
+    let home = Choice { rank, seat, fresh, cost: plus(load_at(loads, rank), fresh) };
+    if fresh <= 1 { return home; }
+    lightest(seats, slack, slots, used, row, size, loads, home)
+}
+
+#[total]
+fn marked(at: usize, used: &[bool]) -> Vec<bool>
+    ensures { result ≡ specs.written at specs.true used.now 0 }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    let mut rest = used;
+    while !rest.is_empty() {
+        out.push(if i == at { true } else { rest[0] });
+        i += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn loaded(at: usize, load: u64, loads: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.written at load loads.now 0 }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    let mut rest = loads;
+    while !rest.is_empty() {
+        out.push(if i == at { load } else { rest[0] });
+        i += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn named(advice: &[Advice], count: usize, used: Vec<bool>) -> Vec<bool>
+    ensures { result ≡ specs.named advice.now count used }
+{
+    let mut used = used;
+    let mut rest = advice;
+    while !rest.is_empty() {
+        if rest[0].go && rest[0].seat < count { used = marked(rest[0].seat, &used); }
+        rest = &rest[1..];
+    }
+    used
+}
+
+#[total]
+fn settled(budget: u64, first: bool, loads: Vec<u64>, used: Vec<bool>, c: Choice, draw: usize) -> (Vec<u64>, Vec<bool>, Advice)
+    ensures { result ≡ specs.settled budget first loads used c draw }
+{
+    let total = plus(load_at(&loads, c.rank), c.fresh);
+    if first || c.fresh <= 1 || total <= budget {
+        return (loaded(c.rank, total, &loads), marked(c.seat, &used), Advice { go: true, seat: c.seat, draw });
+    }
+    (loads, used, Advice { go: false, seat: c.seat, draw })
+}
+
+#[total]
+fn next_advice(told: &[Advice]) -> Advice
+    ensures { result ≡ specs.next_advice told.now }
+{
+    if told.is_empty() {
+        Advice { go: false, seat: 0, draw: 0 }
+    } else {
+        Advice { go: told[0].go, seat: told[0].seat, draw: told[0].draw }
+    }
+}
+
+#[total]
+fn choice_for(seats: usize, slack: u64, slots: &[Vec<u32>], used: &[bool], loads: &[u64], rows: &[Vec<usize>], size: usize, seat: usize) -> Choice
+    requires { 1 ≤ seats }
+    ensures { result ≡ specs.chosen seats slack slots.now used.now loads.now (specs.next_row rows.now) size seat }
+{
+    if rows.is_empty() { chosen(seats, slack, slots, used, loads, &[], size, seat) } else { chosen(seats, slack, slots, used, loads, &rows[0], size, seat) }
+}
+
+#[total]
+fn placed_one(seats: usize, budget: u64, slack: u64, slots: &[Vec<u32>], first: bool, loads: Vec<u64>, used: Vec<bool>, size: usize, rows: &[Vec<usize>], a: Advice) -> (Vec<u64>, Vec<bool>, Advice)
+    requires { 1 ≤ seats }
+    ensures { result ≡ specs.placed_one seats budget slack slots.now first loads used size (specs.next_row rows.now) a }
+{
+    if !a.go { return (loads, used, a); }
+    if a.seat >= slots.len() { return (loads, used, a); }
+    let c = choice_for(seats, slack, slots, &used, &loads, rows, size, a.seat);
+    settled(budget, first, loads, used, c, a.draw)
+}
+
+#[total]
+fn placed(seats: usize, budget: u64, slack: u64, slots: &[Vec<u32>], loads: Vec<u64>, used: Vec<bool>, waiting: &[Question], shares: &[Vec<usize>], advice: &[Advice]) -> Vec<Advice>
+    requires { 1 ≤ seats }
+    ensures { result ≡ specs.placed seats budget slack slots.now specs.true loads used waiting.now shares.now advice.now }
+{
+    let mut out = Vec::new();
+    let mut first = true;
+    let mut loads = loads;
+    let mut used = used;
+    let mut rest = waiting;
+    let mut rows = shares;
+    let mut told = advice;
+    while !rest.is_empty() {
+        let (more, marks, said) = placed_one(seats, budget, slack, slots, first, loads, used, rest[0].text.len(), rows, next_advice(told));
+        loads = more;
+        used = marks;
+        out.push(said);
+        first = false;
+        rest = &rest[1..];
+        rows = later(rows);
+        told = later(told);
+    }
+    out
+}
+
+#[total]
+fn no_loads(n: usize) -> Vec<u64>
+    ensures { result ≡ specs.replicate n 0 }
+{
+    let mut out = Vec::new();
+    while out.len() < n {
+        out.push(0);
+    }
+    out
+}
+
+#[total]
+fn width(seats: usize) -> usize
+    ensures { result ≡ specs.width seats }
+    ensures some { 1 ≤ result }
+{
+    if seats == 0 { 1 } else { seats }
+}
+
+#[total]
+fn even(seats: usize, budget: u64, slack: u64, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>], advice: &[Advice]) -> Vec<Advice>
+    ensures { result ≡ specs.even seats budget slack slots.now waiting.now shares.now advice.now }
+{
+    let count = slots.len();
+    let wide = width(seats);
+    let used = named(advice, count, make_used(count));
+    placed(wide, budget, slack, slots, no_loads(count / wide + 1), used, waiting, shares, advice)
+}
+
+#[derive(Drop)]
+struct Even<A> {
+    seats: usize,
+    budget: u64,
+    slack: u64,
+    adviser: A,
+}
+
+impl<level l, A: Adviser<l>> Adviser<l> for Even<A>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.even_ranks it.seats it.budget it.slack (A-Adviser.meaning it.adviser) };
+
+    #[total]
+    fn advise(&mut self, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Advice> {
+        let told = self.adviser.advise(slots, waiting, shares);
+        even(self.seats, self.budget, self.slack, slots, waiting, shares, &told)
+    }
+}
+
+#[total]
+pub fn even_ranks_open<level l, A: Adviser<l> + Drop<l>>(seats: u64, budget: u64, slack: u64, adviser: A) -> impl Adviser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Seats seats × specs.Budget budget × specs.Slack slack }
+    ensures { result-Adviser.meaning result ≡ specs.even_ranks seats budget slack (A-Adviser.meaning adviser) }
+{
+    Even { seats: seats as usize, budget, slack, adviser }
+}
