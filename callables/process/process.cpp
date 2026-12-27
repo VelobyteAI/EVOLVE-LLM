@@ -5,6 +5,7 @@
 #include <csignal>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <poll.h>
 #include <cstdio>
 #include <spawn.h>
@@ -12,16 +13,21 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#ifndef PAUSES
+#define PAUSES 0, 2, 8, 30, 60
+#endif
+
 extern char **environ;
 
 namespace {
-constexpr int patience = 10000, moment = 200, most_starts = 5;
+constexpr int patience = 10000, moment = 200, pauses[] = {PAUSES}, most_starts = std::size(pauses);
 constexpr size_t header = 6, most_offers = 8192;
 
 struct Reader {
@@ -270,7 +276,7 @@ std::unordered_map<uint32_t, Text> texts;
 std::unordered_map<uint32_t, bool> held;
 std::unordered_set<uint32_t> unready;
 bool starting, begun, over, probing;
-int starts;
+int starts, pause_line = -1;
 size_t stale;
 
 bool ranged(const uint32_t *next, size_t count) {
@@ -474,6 +480,36 @@ void raised(Call &call) {
     if (size) probe();
 }
 
+bool pause(int seconds) {
+    pause_line = seconds ? timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC) : -1;
+    itimerspec end{{}, {seconds, 0}};
+    epoll_event event{};
+    event.events = EPOLLIN;
+    if (pause_line < 0) return false;
+    if (!timerfd_settime(pause_line, 0, &end, nullptr) && !epoll_ctl(flight.watch, EPOLL_CTL_ADD, pause_line, &event)) return true;
+    ::close(pause_line);
+    pause_line = -1;
+    return false;
+}
+
+bool rests() {
+    pollfd end = {pause_line, POLLIN, 0};
+    return pause_line >= 0 && poll(&end, 1, 0) <= 0;
+}
+
+bool launch() {
+    if (pause_line >= 0) ::close(pause_line);
+    pause_line = -1;
+    if (!child.start(command)) return true;
+    open_line();
+    auto room = store_room(&flight.out, opening.size());
+    if (!room) return false;
+    std::copy(opening.begin(), opening.end(), room);
+    flight.out.size = opening.size();
+    channel_listen(&flight, EPOLL_CTL_MOD);
+    return true;
+}
+
 bool again(const char *reason) {
     int watch = flight.watch;
     channel_close(&flight);
@@ -490,17 +526,10 @@ bool again(const char *reason) {
         fprintf(stderr, "%s: %s (%s), and %d starts brought no answer, so it is given up\n", command.back().c_str(), reason ? "replaced" : "ended", why.c_str(), starts);
         return false;
     }
-    fprintf(stderr, "%s: %s (%s), start %d of at most %d in a row, %zu calls to ask\n", command.back().c_str(), reason ? "replaced" : "ended", why.c_str(), ++starts,
-            most_starts, static_cast<size_t>(left));
+    fprintf(stderr, "%s: %s (%s), start %d of at most %d in a row, in %d seconds, %zu calls to ask\n", command.back().c_str(), reason ? "replaced" : "ended", why.c_str(), starts + 1,
+            most_starts, pauses[starts], static_cast<size_t>(left));
     starting = true;
-    if (!child.start(command)) return true;
-    open_line();
-    auto room = store_room(&flight.out, opening.size());
-    if (!room) return false;
-    std::copy(opening.begin(), opening.end(), room);
-    flight.out.size = opening.size();
-    channel_listen(&flight, EPOLL_CTL_MOD);
-    return true;
+    return pause(pauses[starts++]) || launch();
 }
 
 enum class Heard { nothing, reply, broken, wrong };
@@ -577,6 +606,8 @@ bool collect(bool &found) {
     if (over) return false;
     for (found = false;;) {
         if (!calls.empty() && calls[0].done) return found = true;
+        if (rests()) return true;
+        if (pause_line >= 0 && !launch()) return lost();
         pollfd end = {child.watch, POLLIN, 0};
         bool ended = child.watch >= 0 && poll(&end, 1, 0) > 0;
         if (!flight.closed) channel_move(&flight);
@@ -688,6 +719,8 @@ extern "C" uint32_t callable_close() {
     channel_close(&flight);
     child.stop(starting ? 0 : patience);
     if (watch > 0) ::close(watch);
+    if (pause_line >= 0) ::close(pause_line);
+    pause_line = -1;
     flight.watch = 0;
     over = true;
     return 0;
