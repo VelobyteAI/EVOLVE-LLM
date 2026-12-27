@@ -7,6 +7,7 @@ from .handed import OpenEngine
 BACK = "open_back"
 JOINED = "joint.together"
 DIALECT = "guard_ground.small_dialect"
+GROUND = "ground"
 SORT = ("component.Component", ("component.Either", "serving.Handle", "packing.Channel"))
 
 SOURCE = """use component::{{Component, Either}};
@@ -68,18 +69,18 @@ class OpenBack:
         if engine.term[0] != JOINED:
             raise SystemExit(f"the engine is not a front and a back put together by {JOINED}")
         self.back = engine.term[-1]
-        self.steps = [step for step in engine.steps if step[0] == "state" and self.is_about_numbers(step)]
+        self.steps = [step for step in engine.steps if step[0] == "state" and self.is_about_numbers(step, {GROUND})]
 
-    def is_about_numbers(self, fact):
+    def is_about_numbers(self, fact, known=frozenset()):
         named = {term for term in subterms(fact) if isinstance(term, str)}
-        return bool(named & set(self.numbers)) and not named & self.others
+        return bool(named & set(self.numbers)) and not named & (self.others - known)
 
     def problem(self):
         return ("problem",
-                ("inputs", ("ground", "contract.Ground"), *((name, "Nat") for name in self.numbers)),
-                ("assume", ("contract.Told", DIALECT, "ground"), ("guessing.Alone", "ground"), *self.assumed),
+                ("inputs", (GROUND, "contract.Ground"), *((name, "Nat") for name in self.numbers)),
+                ("assume", ("contract.Told", DIALECT, GROUND), ("guessing.Alone", GROUND), *self.assumed),
                 ("params", ("back", SORT)),
-                ("require", ("contract.Always_backs_within", DIALECT, "ground", "back")),
+                ("require", ("contract.Always_backs_within", DIALECT, GROUND, "back")),
                 ("yield", "back", SORT),
                 ("promise", "total"))
 
