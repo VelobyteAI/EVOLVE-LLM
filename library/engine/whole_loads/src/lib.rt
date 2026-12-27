@@ -1,0 +1,260 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{best_row, later};
+use coalesced::{common, lesser};
+use contract::{Ground, Store};
+use gathering::Crowd;
+use overlapped::Seat;
+use running_ahead::{Berth, Choice, Considered, Thinker};
+
+#[derive(Drop)]
+pub struct Known {
+    pub held: Vec<Vec<u32>>,
+    pub gone: Vec<Vec<u32>>,
+}
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn window(from: usize, to: usize, text: &[u32]) -> &[u32]
+    requires { from ≤ to }
+    ensures { result.now ≡ specs.window from to text.now }
+{
+    if to <= text.len() {
+        let back = &text[from..];
+        &back[..to - from]
+    } else {
+        &text[..0]
+    }
+}
+
+#[total]
+fn stays(least: usize, old: &[u32], new: &[u32]) -> bool
+    ensures { result ≡ specs.stays least old.now new.now }
+{
+    let to = old.len().saturating_sub(least);
+    let from = to.saturating_sub(least);
+    common(window(from, to, old), window(from, to, new)) == to - from
+}
+
+#[total]
+fn tail(from: usize, text: &[u32]) -> &[u32]
+    ensures { result.now ≡ specs.tail from text.now }
+{
+    if from <= text.len() { &text[from..] } else { &text[..0] }
+}
+
+#[total]
+fn renewed(least: usize, old: Vec<u32>, new: &[u32]) -> Vec<u32>
+    ensures { result ≡ specs.renewed least old new.now }
+{
+    let from = old.len().saturating_sub(least);
+    let mut out = old;
+    let _ = out.split_off(from);
+    out.extend_from_slice(tail(from, new));
+    out
+}
+
+#[total]
+fn followed(least: usize, held: Vec<Vec<u32>>, seats: &[Seat]) -> (Vec<Vec<u32>>, Vec<Vec<u32>>)
+    ensures now { result.0 ≡ specs.holds least held seats.now }
+    ensures left { result.1 ≡ specs.leaves least held seats.now }
+{
+    let mut now = Vec::new();
+    let mut left = Vec::new();
+    let mut rest = seats;
+    for old in held {
+        if !rest.is_empty() {
+            if stays(least, &old, &rest[0].text) {
+                now.push(renewed(least, old, &rest[0].text));
+            } else {
+                now.push(copied(&rest[0].text));
+                left.push(old);
+            }
+            rest = &rest[1..];
+        }
+    }
+    while !rest.is_empty() {
+        now.push(copied(&rest[0].text));
+        rest = &rest[1..];
+    }
+    (now, left)
+}
+
+#[total]
+fn beside(new: &[u32], gone: Vec<Vec<u32>>) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.beside new.now gone }
+{
+    let mut out = Vec::new();
+    for old in gone {
+        if common(&old, new) < old.len() { out.push(old); }
+    }
+    out
+}
+
+#[total]
+fn latest(most: usize, all: Vec<Vec<u32>>) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.latest most all }
+{
+    let mut all = all;
+    if most < all.len() { all.split_off(all.len() - most) } else { all }
+}
+
+#[total]
+fn put_all(most: usize, gone: Vec<Vec<u32>>, left: Vec<Vec<u32>>) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.put_all most gone left }
+{
+    let mut gone = gone;
+    for new in left {
+        let mut all = beside(&new, gone);
+        all.push(new);
+        gone = latest(most, all);
+    }
+    gone
+}
+
+#[total]
+fn learned(texts: usize, least: usize, known: Known, seats: &[Seat]) -> Known
+    ensures { result ≡ specs.learned texts least known seats.now }
+{
+    if texts == 0 { return known; }
+    let Known { held, gone } = known;
+    let (now, left) = followed(least, held, seats);
+    Known { held: now, gone: put_all(texts, gone, left) }
+}
+
+#[total]
+fn believed(gone: &[Vec<u32>], text: &[u32]) -> usize
+    ensures { result ≡ specs.believed gone.now text.now 0 }
+{
+    let mut found = 0;
+    let mut rest = gone;
+    while !rest.is_empty() {
+        let share = common(&rest[0], text);
+        if found < share { found = share; }
+        rest = &rest[1..];
+    }
+    found
+}
+
+#[total]
+fn longer(least: usize, far: usize, more: usize, shared: usize, there: usize, size: usize, cut: usize) -> usize
+    ensures { result ≡ specs.longer least far more shared there size cut }
+{
+    let gain = there.saturating_sub(shared);
+    if gain < least || gain == 0 { return cut; }
+    let base = shared + lesser(gain, far);
+    let extra = lesser(cut.saturating_sub(shared), more);
+    if size.saturating_sub(base) <= extra { return 0; }
+    if cut < base + extra { base + extra } else { cut }
+}
+
+#[total]
+fn one_cut(least: usize, far: usize, more: usize, gone: &[Vec<u32>], choice: &Choice, shares: &[usize], cut: usize) -> usize
+    ensures { result ≡ specs.one_cut least far more gone.now choice.now shares.now cut }
+{
+    if cut == 0 { return 0; }
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => {
+            let (_, shared) = best_row(shares);
+            longer(least, far, more, shared, believed(gone, &q.text), q.text.len(), cut)
+        }
+        Choice::Ahead(_) => cut,
+    }
+}
+
+#[total]
+fn next_shared(rows: &[Vec<usize>]) -> &[usize]
+    requires { 0 < specs.length rows.now }
+    ensures { result.now ≡ specs.next_row rows.now }
+{
+    &rows[0]
+}
+
+#[total]
+fn all_cuts(least: usize, far: usize, more: usize, gone: &[Vec<u32>], goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.all_cuts least far more gone.now goes.now rows.now cuts.now }
+{
+    let mut out = Vec::new();
+    let mut rest = goes;
+    let mut shares = rows;
+    let mut sizes = cuts;
+    while !rest.is_empty() {
+        let cut = if sizes.is_empty() { 0 } else { sizes[0] };
+        if shares.is_empty() {
+            out.push(one_cut(least, far, more, gone, &rest[0], &[], cut));
+        } else {
+            out.push(one_cut(least, far, more, gone, &rest[0], next_shared(shares), cut));
+        }
+        rest = &rest[1..];
+        shares = later(shares);
+        sizes = later(sizes);
+    }
+    out
+}
+
+#[total]
+fn recut(texts: usize, least: usize, far: usize, more: usize, gone: &[Vec<u32>], goes: &[Choice], rows: &[Vec<usize>], cuts: Vec<usize>) -> Vec<usize>
+    ensures { result ≡ specs.recut texts least far more gone.now goes.now rows.now cuts }
+{
+    if texts == 0 { return cuts; }
+    all_cuts(least, far, more, gone, goes, rows, &cuts)
+}
+
+#[derive(Drop)]
+struct Loads<M> {
+    texts: usize,
+    least: usize,
+    far: usize,
+    more: usize,
+    mind: M,
+    known: Known,
+}
+
+impl<level l, M: Thinker<l>> Thinker<l> for Loads<M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.loads_at it.texts it.least it.far it.more (M-Thinker.meaning it.mind) it.known };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
+        let before = std::mem::replace(&mut self.known, Known { held: Vec::new(), gone: Vec::new() });
+        self.known = learned(self.texts, self.least, before, seats);
+        let cuts = recut(self.texts, self.least, self.far, self.more, &self.known.gone, &goes, &rows, cuts);
+        Considered { goes, rows, told, cuts }
+    }
+}
+
+#[total]
+fn places_in(stores: &[Store]) -> usize
+    ensures { result ≡ specs.places_in stores.now }
+{
+    if stores.is_empty() { 0 } else { stores[0].places as usize }
+}
+
+#[total]
+pub fn whole_loads_open<level l, M: Thinker<l> + Drop<l>>(ground: Ground, thinker: M, texts: u64, least: u64, far: u64, more: u64) -> impl Thinker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Texts texts × specs.Least least × specs.Far far × specs.More more }
+    ensures { result-Thinker.meaning result ≡ specs.whole_loads ground (M-Thinker.meaning thinker) texts least far more }
+{
+    let texts = lesser(texts as usize, places_in(&ground.first.stores));
+    Loads { texts, least: least as usize, far: far as usize, more: more as usize, mind: thinker, known: Known { held: Vec::new(), gone: Vec::new() } }
+}
