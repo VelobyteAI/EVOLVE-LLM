@@ -290,14 +290,14 @@ fn seats_open(owners: &[Berth]) -> usize
 }
 
 #[total]
-fn admit(room: u64, step: u32, grow: usize, refused: &[u64], h: &Flights, open_seats: usize, start: u64) -> u64
+fn admit(room: u64, step: u32, grow: usize, refused: &[u64], h: &Flights, waiting: &[Question], open_seats: usize, start: u64) -> u64
     requires { start ≤ specs.top }
-    ensures { result ≡ specs.admit room step grow h.now.turns refused.now h.now.owners open_seats start h.now.waiting }
+    ensures { result ≡ specs.admit room step grow h.now.turns refused.now h.now.owners open_seats start waiting.now }
     ensures low { result ≤ specs.top }
 {
     let mut t = start;
     let mut seats = open_seats;
-    let mut rest = &h.waiting[..];
+    let mut rest = waiting;
     while !rest.is_empty() {
         if !waits_outside(&h.turns, &h.owners, rest[0].owner) {
             if seats == 0 || among(rest[0].owner, refused) { return t; }
@@ -808,12 +808,11 @@ fn homes(over: u64, least: u64, owners: &[Berth], places: Vec<Spot>, rows: &[Vec
 }
 
 #[total]
-fn homes_here(over: u64, least: u64, seats: &[Seat], owners: &[Berth], waiting: &[Question]) -> Vec<Option<usize>>
+fn homes_from(over: u64, least: u64, seats: &[Seat], owners: &[Berth], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<Option<usize>>
     requires { least ≤ 100 }
-    ensures { result ≡ specs.homes_here over least seats.now owners.now waiting.now }
+    ensures { result ≡ specs.homes_from over least seats.now owners.now rows.now waiting.now }
 {
-    let rows = rows_here(seats, owners, waiting);
-    homes(over, least, owners, spots(seats, owners), &own_rows(&tops(owners, &rows, waiting), &rows), waiting)
+    homes(over, least, owners, spots(seats, owners), &own_rows(&tops(owners, rows, waiting), rows), waiting)
 }
 
 #[total]
@@ -824,14 +823,14 @@ fn is_first(turns: &[u64], id: u64) -> bool
 }
 
 #[total]
-fn costs_let_in(room: u64, step: u32, grow: usize, refused: &[u64], h: &Flights, open_seats: usize, start: u64) -> Vec<u64>
+fn costs_let_in(room: u64, step: u32, grow: usize, refused: &[u64], h: &Flights, waiting: &[Question], open_seats: usize, start: u64) -> Vec<u64>
     requires { start ≤ specs.top }
-    ensures { result ≡ specs.costs_let_in room step grow h.now.turns refused.now h.now.owners open_seats start h.now.waiting }
+    ensures { result ≡ specs.costs_let_in room step grow h.now.turns refused.now h.now.owners open_seats start waiting.now }
 {
     let mut out = Vec::new();
     let mut t = start;
     let mut seats = open_seats;
-    let mut rest = &h.waiting[..];
+    let mut rest = waiting;
     while !rest.is_empty() {
         if stands_for(rest[0].owner, &h.owners) {
             out.push(0);
@@ -965,18 +964,52 @@ pub struct Count {
 }
 
 #[total]
-fn counted(memory: &Memory, over: u64, least: u64, grow: usize, ends: &[(u64, u64)], refused: &[u64], h: &Flights) -> Count
+fn unread(rows: &[Vec<usize>], q: &Question) -> usize
+    ensures { result ≡ specs.unread (specs.next_row rows.now) q.now }
+{
+    let known = if rows.is_empty() { 0 } else { most(&rows[0]) };
+    q.text.len().saturating_sub(known)
+}
+
+#[total]
+fn starting(reads: usize, owners: &[Berth], rows: &[Vec<usize>], waiting: &[Question]) -> usize
+    ensures { result ≡ specs.starting owners.now rows.now specs.false reads waiting.now }
+    ensures low { result ≤ length waiting.now }
+{
+    let mut n = 0;
+    let mut any = false;
+    let mut left = reads;
+    let mut lines = rows;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if !stands_for(rest[0].owner, owners) {
+            let new = unread(lines, &rest[0]);
+            if any && left < new { return n; }
+            any = true;
+            left = left.saturating_sub(new);
+        }
+        n += 1;
+        lines = later(lines);
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
+fn counted(memory: &Memory, over: u64, least: u64, grow: usize, reads: usize, ends: &[(u64, u64)], refused: &[u64], h: &Flights) -> Count
     requires { least ≤ 100 }
-    ensures { result ≡ specs.counted memory.now over least grow ends.now refused.now h.now }
+    ensures { result ≡ specs.counted memory.now over least grow reads ends.now refused.now h.now }
 {
     let room = room_of(memory);
     let step = memory.step;
-    let homes = homes_here(over, least, &h.seats, &h.owners, &h.waiting);
+    let rows = rows_here(&h.seats, &h.owners, &h.waiting);
+    let homes = homes_from(over, least, &h.seats, &h.owners, &rows, &h.waiting);
+    let news = &h.waiting[..starting(reads, &h.owners, &rows, &h.waiting)];
     let (yields, t) = shed(room, step, grow, ends, h, pile(begun_total(step, grow, ends, &h.waiting, &h.owners), oldest_cost(step, grow, h)));
     let open_seats = seats_open(&h.owners);
-    let costs = paid_for(leads_alone(h), &h.waiting, &costs_let_in(room, step, grow, refused, h, open_seats, t));
+    let costs = paid_for(leads_alone(h), &h.waiting, &costs_let_in(room, step, grow, refused, h, news, open_seats, t));
     let weights = weights_of(step, &homes, &costs, &h.owners);
-    let total = loose_beside(step, &homes, &costs, admit(room, step, grow, refused, h, open_seats, t), &h.owners);
+    let total = loose_beside(step, &homes, &costs, admit(room, step, grow, refused, h, news, open_seats, t), &h.owners);
     Count { yields, homes_kept: homes, weights, total }
 }
 
@@ -1075,13 +1108,13 @@ fn loose_given(room: u64, worths: &[u64], seats: &[Seat], owners: &[Berth], coun
 }
 
 #[total]
-fn giving(memory: &Memory, over: u64, least: u64, grow: usize, marks: &[Mark], worths: &[u64], refused: &[u64], h: &Flights, second: bool) -> Vec<usize>
+fn giving(memory: &Memory, over: u64, least: u64, grow: usize, reads: usize, marks: &[Mark], worths: &[u64], refused: &[u64], h: &Flights, second: bool) -> Vec<usize>
     requires { least ≤ 100 }
-    ensures { result ≡ specs.giving memory.now over least grow marks.now worths.now refused.now h.now second }
+    ensures { result ≡ specs.giving memory.now over least grow reads marks.now worths.now refused.now h.now second }
 {
     if flying(h, second) { return Vec::new(); }
     let ends = ends_of(h);
-    let count = counted(memory, over, least, grow, &ends, refused, h);
+    let count = counted(memory, over, least, grow, reads, &ends, refused, h);
     let mut loose = loose_given(room_of(memory), &worths_now(marks, worths, &h.seats), &h.seats, &h.owners, &count);
     let mut out = count.yields;
     out.append(&mut loose);
@@ -1094,6 +1127,7 @@ struct Ordered<W, M> {
     over: u64,
     least: u64,
     grow: usize,
+    reads: usize,
     marks: Vec<Mark>,
     worths: Vec<u64>,
     mind: M,
@@ -1104,7 +1138,7 @@ impl<level l, W: Score<l, Stored>, M: Thinker<l>> Thinker<l> for Ordered<W, M>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.ordered (W-Score.meaning it.worth) it.over it.least it.grow it.marks it.worths (M-Thinker.meaning it.mind) };
+    ghost meaning = { λ it. specs.ordered (W-Score.meaning it.worth) it.over it.least it.grow it.reads it.marks it.worths (M-Thinker.meaning it.mind) };
 
     #[total]
     fn gathers(&self, seen: &Crowd) -> bool {
@@ -1130,7 +1164,7 @@ where
     fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
         let memory = self.mind.memory();
         let refused = self.mind.stays_out(h, second);
-        giving(&memory, self.over, self.least, self.grow, &self.marks, &self.worths, &refused, h, second)
+        giving(&memory, self.over, self.least, self.grow, self.reads, &self.marks, &self.worths, &refused, h, second)
     }
 
     #[total]
@@ -1153,12 +1187,12 @@ where
 }
 
 #[total]
-pub fn gives_by_worth_open<level l, R: Coming<l> + Drop<l>, W: Score<l, Stored> + Drop<l>, M: Thinker<l> + Drop<l>>(memory: Memory, rule: R, worth: W, over: u64, least: u64, grow: u64, long: u64, thinker: M) -> impl Thinker<l> + Drop<l>
+pub fn gives_by_worth_open<level l, R: Coming<l> + Drop<l>, W: Score<l, Stored> + Drop<l>, M: Thinker<l> + Drop<l>>(memory: Memory, rule: R, worth: W, over: u64, least: u64, grow: u64, long: u64, reads: u64, thinker: M) -> impl Thinker<l> + Drop<l>
 where
     l >= 1,
     logic l
     requires { specs.Over over × specs.Least least }
-    ensures { result-Thinker.meaning result ≡ specs.gives_by_worth memory (R-Coming.meaning rule) (W-Score.meaning worth) over least grow long (M-Thinker.meaning thinker) }
+    ensures { result-Thinker.meaning result ≡ specs.gives_by_worth memory (R-Coming.meaning rule) (W-Score.meaning worth) over least grow long reads (M-Thinker.meaning thinker) }
 {
-    Ordered { worth, over, least, grow: grow as usize, marks: Vec::new(), worths: Vec::new(), mind: comes_home_open(gives_way_open(memory, rule, grow, long, thinker), over, least) }
+    Ordered { worth, over, least, grow: grow as usize, reads: reads as usize, marks: Vec::new(), worths: Vec::new(), mind: comes_home_open(gives_way_open(memory, rule, grow, long, thinker), over, least) }
 }
