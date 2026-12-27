@@ -12,6 +12,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
 | [`sharing`](sharing), [`sharing-log`](sharing-log) | The same for a callable whose sequences [share one memory](#an-engine-whose-texts-share-memory) |
 | [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers more kinds of request](#an-engine-that-answers-more-kinds-of-request), and its selection. It stands beside the default, and you get it only by asking for it. |
+| [`answering_spread`](answering_spread), [`answering_spread-log`](answering_spread-log) | The same kinds of request [on several cards, each with a memory that its texts share](#several-cards-that-each-share-a-memory), and its selection |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
@@ -75,6 +76,18 @@ Today's other engines keep room for a text of full length in every sequence. If 
 * **Why it is so careful:** without this part, everybody comes in whose text fits now. All of them grow, and the younger ones have to stop until older ones are done. In [the guard](guard)'s play, with a memory of two and a half full texts, replies then stood still for a long time in half of the draws. With `room_kept` at `100` it still happened when several clients sent the same long prompt at once. The part that `sharing-log` takes ends that.
 
 **When not to take it:** if all texts fit at full length, take `conversing`. This engine sends one call at a time, guesses no tokens, and doesn't start a question from another one's text. It's for more texts at once than would fit otherwise. With a real small model and a memory that was nearly full, all replies came out the same as one at a time, on a processor and on a card with vLLM's callable. On that card it was compared once with the default, with the same memory for both and a load made to fill it: many questions at once, all different. It wrote more tokens a second, and the first token of a reply came sooner. With a load that leaves memory free, or with a larger model, nothing has been measured.
+
+## Several cards that each share a memory
+
+**You have several cards with the same model, and on each more texts than would fit at full length.** [`answering_spread`](answering_spread) asks for the replies of [`answering`](#an-engine-that-answers-more-kinds-of-request) from several callables, each with a memory of its own that its texts share. Build it with `PROBLEM=answering_spread SELECTION=framework/first/answering_spread-log framework/first/build`.
+
+* **What it needs:** a list of [callables](#more-than-one-callable), all trusted. Each has a sequence for every client and [tells its memory](../vendor/CALLABLE.md#shared-memory).
+* **If the memories differ in size,** the worker uses as much on each card as the smallest has. A callable may have more than the engine counts on, never less. The rest of the larger ones stays idle.
+* **If their steps differ,** the worker ends with exit 11 and says so. A text rounded to another step can seem smaller than it is to the card. It also ends with 11 if one of them shares no memory or has no room for a text of full length, and with 9 if one is untrusted.
+* **Where a request goes:** [`home_or_free`](../../library/engine/home_or_free) in `answering_spread-log` counts the tokens that a card would have to read, and 512 for each request that the card has open. So a long chat stays on the card that has its text, and a short one goes where less is to do. It doesn't see how full a card's memory is.
+* **If a card is lost,** it's as with [any engine for several](#more-than-one-callable).
+
+**It has served a made-up model only,** two copies on one machine with a memory each. Every reply was the one that the model gives, also with memory for only four texts of full length, with two sizes, and after a copy was lost. No real model and no card has been tried, and no speed was measured. The numbers can't be [handed over at the start](#numbers-handed-over-at-the-start) yet.
 
 ## Numbers handed over at the start
 
