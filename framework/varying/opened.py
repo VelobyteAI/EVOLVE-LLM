@@ -334,7 +334,7 @@ fn outside_{name}(n: &Numbers) -> &'static [u8]
 pub record In_range (n : Numbers) : Type 0 where
 {ranges}
 
-pub opened : Dialect → Ground → Book → Menu → Numbers → Component (Either Client Handle)
+unfoldable pub opened : Dialect → Ground → Book → Menu → Numbers → Component (Either Client Handle)
 opened dialect ground book menu n = {write(term)}
 """
 
