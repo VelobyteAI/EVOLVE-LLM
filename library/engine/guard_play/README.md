@@ -102,7 +102,7 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. Thr
 
 ### A long wait for the first token
 
-This is looked at in every load but the one with a single client, the crowd, the one with guesses of the callable's own, and the two that only give a number. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
+This is looked at in every load but the one with a single client, the crowd, the one with guesses of the callable's own, the one with more chats than the memory holds, and the two that only give a number. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
 
 * **The fault:** with a budget of 8 tokens a call, [`shared_budget`](../shared_budget) lets no reply stand still, so nothing else showed it. But questions wait and wait, and everything takes several times the calls.
 * **The bound:** twice the rounds that the whole load needs if every sequence is busy and each call writes one token for each reply. All selections stay below that in every load. The one that comes nearest is [`welcoming-log`](../../../framework/first/welcoming-log), whose order prefers short questions.
@@ -144,6 +144,14 @@ The load with long prompts beside short ones once more. This time the callable e
 * **What it counts:** how many guesses went out, how many were right, and how many tokens and calls the replies took. The text doesn't repeat itself, so hardly any other guesser is right here.
 * **How to read it:** an engine that hears these guesses gets most of its tokens from them. Next to none means that it doesn't hear them or drops them. Both are allowed, so this is a number and no judgement.
 * **It is a remark if most guesses that went out were wrong.** The callable reports no wrong one, so they went to the wrong reply or came from another guesser.
+
+### More chats than the memory holds
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. 16 chats with four turns each on 16 sequences. Every chat has a sequence, but the memory holds only about two thirds of them at their full length. Between two turns a client is silent for a while.
+
+* **What it shows:** whose text is given back when the memory is full. If it's that of a chat that comes back soon, its whole text is read again.
+* **The numbers:** how many tokens of prompts were read, and how many would do if every chat found its text again. Then the longest wait for a first token and the rounds that everything took.
+* **They are no judgement.** Not all chats fit, so something is read again with every rule. Compare two rules in the same back.
 
 ### Two more loads, only side by side
 
