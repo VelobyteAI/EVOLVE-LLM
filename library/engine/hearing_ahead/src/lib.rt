@@ -1,0 +1,223 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesced::{Port, lesser};
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use hearing_guesser::Draft;
+use hearing_parts::tell;
+use overlapped::Seat;
+use packing::{Limits, unpack_four};
+use running_ahead::{Flights, Keeping, Ride, Thinker, bare_berths, take_event};
+use told_drafts::{Told, read};
+
+#[derive(Drop)]
+pub struct Backs {
+    pub one: usize,
+    pub two: usize,
+}
+
+#[total]
+fn after(words: &[u32], count: usize) -> &[u32]
+    ensures { result.now ≡ specs.drop count words.now }
+{
+    if count <= words.len() { &words[count..] } else { &words[..0] }
+}
+
+#[total]
+fn word(words: &[u32], place: usize, other: usize) -> usize
+    ensures { result ≡ specs.get_or words.now place other }
+{
+    if place < words.len() { words[place] as usize } else { other }
+}
+
+#[total]
+fn is_back(entry: &[u32]) -> bool
+    ensures { result ≡ specs.is_back entry.now }
+{
+    word(entry, 5, 1) == 0 && word(entry, 4, 1) == 0 && word(entry, 3, 1) == 0 && word(entry, 2, 1) == 0
+}
+
+#[total]
+fn backs_in(entries: &[u32]) -> usize
+    ensures { result ≡ specs.backs_in entries.now }
+{
+    let mut rest = entries;
+    let mut count = 0;
+    while !rest.is_empty() {
+        if !is_back(rest) { return count; }
+        count += 1;
+        rest = after(rest, 6);
+    }
+    count
+}
+
+#[total]
+fn note(words: &[u32], backs: &mut Backs)
+    ensures { backs.new ≡ specs.note words.now backs.old }
+{
+    let count = backs_in(after(words, 3));
+    if word(words, 0, 0) == 0 { backs.one = count; } else { backs.two = count; }
+}
+
+#[total]
+fn noted(acts: &[Act<Port>], backs: &mut Backs)
+    ensures { backs.new ≡ specs.noted acts.now backs.old }
+{
+    let mut rest = acts;
+    while !rest.is_empty() {
+        if let Act::Say(Either::Left(_), message) = &rest[0] { note(&unpack_four(message), backs); }
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn rider(rides: &[Ride], place: usize) -> Option<u64>
+    ensures { result ≡ specs.rider rides.now place }
+{
+    let mut rest = rides;
+    let mut left = place;
+    while !rest.is_empty() {
+        if left == 0 { return Some(rest[0].question.owner); }
+        left -= 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn whose(backs: usize, rides: &[Ride], query: usize) -> Option<u64>
+    ensures { result ≡ specs.whose backs rides.now query }
+{
+    if query < backs { return None; }
+    rider(rides, query - backs)
+}
+
+#[total]
+fn after_one(words: &[u32], draw: usize) -> &[u32]
+    ensures { result.now ≡ specs.drop (suc draw) words.now }
+{
+    if words.is_empty() { return words; }
+    after(&words[1..], draw)
+}
+
+#[total]
+fn past<'a>(rides: &[Ride], payload: &'a [u32]) -> &'a [u32]
+    ensures { result.now ≡ specs.past rides.now payload.now }
+{
+    let mut left = rides;
+    let mut rest = payload;
+    while !left.is_empty() {
+        rest = after(after_one(rest, left[0].draw), left[0].guess.len());
+        left = &left[1..];
+    }
+    rest
+}
+
+#[total]
+fn named(backs: usize, rides: &[Ride], told: Vec<Told>) -> Vec<Draft>
+    ensures { result ≡ specs.named backs rides.now told }
+{
+    let mut out = Vec::new();
+    for one in told {
+        let Told { query, from, tokens } = one;
+        if let Some(owner) = whose(backs, rides, query) { out.push(Draft { owner, from, tokens }); }
+    }
+    out
+}
+
+#[total]
+fn drafts_in(backs: usize, rides: &[Ride], words: &[u32]) -> Vec<Draft>
+    ensures { result ≡ specs.drafts_in backs rides.now words.now }
+{
+    if word(words, 1, 1) != 0 { return Vec::new(); }
+    named(backs, rides, read(past(rides, after(words, 2))))
+}
+
+#[total]
+fn reported(backs: &Backs, h: &Flights, words: &[u32]) -> Vec<Draft>
+    ensures { result ≡ specs.reported backs.now h.now words.now }
+{
+    let ticket = word(words, 0, 2);
+    if ticket == 0 { return drafts_in(backs.one, &h.one, words); }
+    if ticket == 1 { return drafts_in(backs.two, &h.two, words); }
+    Vec::new()
+}
+
+#[total]
+fn heard_now(backs: &Backs, h: &Flights, event: &Event<Port>) -> Vec<Draft>
+    ensures { result ≡ specs.heard_now backs.now h.now event.now }
+{
+    if let Event::Heard(Either::Left(0), message) = event { return reported(backs, h, &unpack_four(message)); }
+    Vec::new()
+}
+
+#[derive(Drop)]
+struct Listener<M> {
+    limits: Limits,
+    most: usize,
+    later: bool,
+    hands: Flights,
+    mind: M,
+    backs: Backs,
+    ghost steady: { specs.Steady hands },
+}
+
+impl<level l, M: Thinker<l>> Component<l, Port> for Listener<M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.listening_at it.limits it.most it.later (M-Thinker.meaning it.mind) it.hands it.backs };
+
+    #[total]
+    fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
+        tell(self.limits.vocabulary, &mut self.mind, heard_now(&self.backs, &self.hands, &event));
+        let acts = take_event(&self.limits, &mut self.hands, &mut self.mind, self.most, self.later, event);
+        noted(&acts, &mut self.backs);
+        acts
+    }
+}
+
+#[total]
+fn listening_open<level l, M: Thinker<l> + Drop<l>>(ground: Ground, thinker: M) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.hearing_at ground (M-Thinker.meaning thinker) }
+{
+    let Ground { limits, settings: _, clients: _, first: port, rest: _ } = ground;
+    let places = lesser(port.seats, 65536);
+    let mut seats = Vec::new();
+    while seats.len() < places {
+        seats.push(Seat { text: Vec::new(), owed: Vec::new(), last: None });
+    }
+    let owners = bare_berths(seats.len());
+    Listener {
+        limits,
+        most: port.draws,
+        later: port.later,
+        hands: Flights { seats, one: Vec::new(), two: Vec::new(), waiting: Vec::new(), turns: Vec::new(), gone: false, led: 0, led_for: 0, owners },
+        mind: thinker,
+        backs: Backs { one: 0, two: 0 },
+    }
+}
+
+#[total]
+pub fn sharing_hearing_open<level l, M: Thinker<l> + Drop<l>>(ground: Ground, thinker: M) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.sharing_hearing ground (M-Thinker.meaning thinker) }
+{
+    listening_open(ground, Keeping { shares: true, mind: thinker })
+}
+
+#[total]
+pub fn ahead_hearing_open<level l, M: Thinker<l> + Drop<l>>(ground: Ground, thinker: M) -> impl Component<l, Port> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Component.meaning result ≡ specs.ahead_hearing ground (M-Thinker.meaning thinker) }
+{
+    listening_open(ground, Keeping { shares: false, mind: thinker })
+}
