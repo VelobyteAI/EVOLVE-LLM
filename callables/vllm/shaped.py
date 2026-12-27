@@ -1,4 +1,5 @@
 import json
+import random
 import sys
 from array import array
 from os.path import abspath, dirname
@@ -15,12 +16,17 @@ config = json.load(open(sys.argv[1]))
 tokenizer = AutoTokenizer.from_pretrained(config["model"], revision=config.get("engine", {}).get("revision"))
 model = serve.Model(f"{dirname(abspath(__file__))}/model.py", 1)
 model.open([SEQUENCES, LENGTH, VOCABULARY], 2048, {**config, "schemas": True})
+from filling import LATE, Fillings
+
 end, menu = tokenizer.convert_tokens_to_ids("<|im_end|>"), list(model.module.MENU)
+
+
+WARM = {False: (), True: (("temperature", b"1"), ("seed", b"7")), "model": (("seed", b"7"),), "other": (("seed", b"8"),), "zero": (("temperature", b"0"), ("seed", b"7")), "null": (("temperature", b"0"), ("seed", b"8"))}
 
 
 def words(prompt, warm):
     begins, out = json.dumps({"from": len(prompt)}).encode(), []
-    for name, value in (("response_format", VALUE), ("reply_begins", begins), *((("temperature", b"1"), ("seed", b"7")) if warm else ())):
+    for name, value in (("response_format", VALUE), ("reply_begins", begins), *WARM[warm]):
         out += [menu.index(name), len(value), *value]
     return out
 
@@ -72,6 +78,9 @@ def play(ahead, warm, guesses=0):
             count = next((at for at, guess in enumerate(kept) if first[n][at] != guess), len(kept))
             right += count
             for answer in [*first[n][: count + 1], *(answers[n][0] for answers in others)]:
+                if answer == serve.AGAIN:
+                    waits += 1
+                    break
                 if not done[n]:
                     texts[n].append(answer)
                     done[n] = answer == end or len(texts[n]) - len(prompts[n]) >= 90
@@ -82,8 +91,35 @@ def play(ahead, warm, guesses=0):
     for n in range(1, SEQUENCES, 2):
         person = json.loads(tokenizer.decode(replies[n][:-1]))
         assert set(person) == {"name", "age", "city"} and 0 <= person["age"] <= 99 and person["city"] in ("Rome", "Oslo", "Lima"), person
-    print(f"ok   {f'{ahead} ahead' if ahead else 'one at a time'}, {'warm' if warm else 'cold'}, {guesses} guesses: {waits} of {asked} entries had to wait, {right} guesses were right, one reply: {tokenizer.decode(replies[1][:-1])!r}", flush=True)
+    print(f"ok   {f'{ahead} ahead' if ahead else 'one at a time'}, {'cold' if not warm else 'warm' if warm is True else warm}, {guesses} guesses: {waits} of {asked} entries had to wait, {right} guesses were right, one reply: {tokenizer.decode(replies[1][:-1])!r}", flush=True)
     return replies
+
+
+def patient():
+    masks = Fillings.masks
+
+    def wait(self, *asked):
+        made = masks(self, *asked)
+        while any(got is LATE for got in made):
+            made = masks(self, *asked)
+        return made
+
+    Fillings.masks = wait
+
+
+def late(warm, usual):
+    told, dice, planted = Fillings.told, random.Random(4), []
+
+    def now_and_then(self, sequence, job):
+        got = told(self, sequence, job)
+        planted.append(got is LATE or dice.random() < 0.2)
+        return LATE if planted[-1] else got
+
+    Fillings.told = now_and_then
+    for ahead, guesses in ((0, 0), (0, 3), (1, 0), (4, 0)):
+        assert play(ahead, warm, guesses) == usual, "a filling that takes long changes a reply"
+    Fillings.told = told
+    assert sum(planted) > 20, "no filling took long"
 
 
 def trouble(reply, broken):
@@ -153,7 +189,7 @@ def leftover():
     hold([(n, n, 0, 0) for n in range(2)])
 
 
-for warm in (False, True):
+for warm in (False, True, *["model"] * bool(config.get("defaults"))):
     usual = play(0, warm)
     cold = cold if warm else usual
     for ahead in (1, 2, 5):
@@ -161,6 +197,12 @@ for warm in (False, True):
     assert play(0, warm, 3) == usual, "guesses change a reply"
     if (config.get("engine", {}).get("speculative_config") or {}).get("model"):
         assert play(0, warm, "the drafter's") == usual, "the drafter's guesses change a reply"
+    late(warm, usual)
+if config.get("defaults"):
+    drawn, other, zero, null = (play(0, warm) for warm in ("model", "other", "zero", "null"))
+    assert zero[1::2] == null[1::2] != drawn[1::2] != other[1::2] and zero[1::2] != other[1::2], "a temperature of 0 is drawn, or nothing sent is not"
+    print("ok   the model's own temperature counts where none is sent, and 0 gives the most likely token")
+patient()
 for broken in range(2, 7):
     trouble(cold[1], broken)
 print("ok   a choice that was put off and fails gives an error and no old answer")
