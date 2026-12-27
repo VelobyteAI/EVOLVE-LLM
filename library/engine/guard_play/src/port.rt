@@ -92,6 +92,9 @@ pub struct Desk {
     pub spread: usize,
     pub pieces: usize,
     pub silently: usize,
+    pub given_back: usize,
+    pub missed_later: usize,
+    pub missed_tokens: usize,
     pub late_entries: usize,
     pub late_guesses: usize,
     pub other_entries: usize,
@@ -122,7 +125,7 @@ pub fn empty_desk(seats: usize, places: usize, memory: Memory, rule: Rule, fault
     for _ in 0..seats {
         held.push(Held { text: Vec::new(), lost: false, waits: false });
     }
-    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, memory, shelf: empty_shelf(places), rule, faults, tells, calls: 0, read: 0, again: 0, guessed: 0, right: 0, mixed: 0, with_prompts: 0, spread: 0, pieces: 0, silently: 0, late_entries: 0, late_guesses: 0, other_entries: 0, other_guesses: 0 }
+    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, memory, shelf: empty_shelf(places), rule, faults, tells, calls: 0, read: 0, again: 0, guessed: 0, right: 0, mixed: 0, with_prompts: 0, spread: 0, pieces: 0, silently: 0, given_back: 0, missed_later: 0, missed_tokens: 0, late_entries: 0, late_guesses: 0, other_entries: 0, other_guesses: 0 }
 }
 
 #[total]
@@ -556,6 +559,61 @@ fn put_off(want: usize, out: &mut Vec<u32>) {
 }
 
 #[total]
+fn has_plenty(held: &[Held], memory: &Memory) -> bool {
+    if memory.whole == 0 || memory.step == 0 { return false; }
+    let mut taken = 0usize;
+    for i in 0..held.len() {
+        taken = taken.saturating_add((held[i].text.len().saturating_add(memory.step - 1) / memory.step).saturating_mul(memory.step));
+    }
+    taken.saturating_mul(4) < memory.whole.saturating_mul(3)
+}
+
+#[total]
+fn held_beside(held: &[Held], slot: usize, text: &[u32]) -> usize {
+    let mut most = 0usize;
+    for i in 0..held.len() {
+        if i != slot {
+            let here = common(&held[i].text, text);
+            if here > most { most = here; }
+        }
+    }
+    most
+}
+
+#[total]
+fn missed_by_waiting(desk: &Desk, slot: usize) -> usize {
+    if slot >= desk.held.len() { return 0; }
+    let given = &desk.held[slot].text;
+    let mut most = 0usize;
+    for i in 0..desk.questions.len() {
+        if desk.questions[i].begun.is_none() {
+            let shared = common(given, &desk.questions[i].text);
+            if shared.saturating_mul(2) > given.len() {
+                let gone = shared.saturating_sub(held_beside(&desk.held, slot, &desk.questions[i].text));
+                if gone > most { most = gone; }
+            }
+        }
+    }
+    most
+}
+
+#[total]
+fn count_given_back(desk: &mut Desk, asked: &[Query]) {
+    let plenty = has_plenty(&desk.held, &desk.memory);
+    for i in 0..asked.len() {
+        let slot = asked[i].slot;
+        if asked[i].rest.is_empty() && slot < desk.held.len() && !desk.held[slot].text.is_empty() {
+            desk.given_back = desk.given_back.saturating_add(1);
+            let gone = if plenty { missed_by_waiting(desk, slot) } else { 0usize };
+            if gone > 0 {
+                desk.missed_later = desk.missed_later.saturating_add(1);
+                desk.missed_tokens = desk.missed_tokens.saturating_add(gone);
+            }
+        }
+    }
+}
+
+#[total]
 pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     let words = unpack_four(message);
     if words.len() < 3 { return; }
@@ -573,6 +631,7 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     if prompts { desk.with_prompts = desk.with_prompts.saturating_add(1); }
     if prompts && running { desk.mixed = desk.mixed.saturating_add(1); }
     let refused = too_large(&desk.held, &desk.memory, &asked);
+    count_given_back(desk, &asked);
     let notes = notes_of(&desk.shelf, &words[3..]);
     let copied_before = desk.shelf.copied;
     save_all(desk, &notes);
