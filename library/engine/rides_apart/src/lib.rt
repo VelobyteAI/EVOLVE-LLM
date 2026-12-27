@@ -1,0 +1,131 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, later};
+use gathering::Crowd;
+use hearing_guesser::Draft;
+use overlapped::Seat;
+use running_ahead::{Berth, Choice, Considered, Flights, Thinker};
+use shared_memory::Memory;
+
+#[total]
+fn next_advice(told: &[Advice]) -> Advice
+    ensures { result ≡ specs.next_advice told.now }
+{
+    if told.is_empty() { Advice { go: false, seat: 0, draw: 0 } } else { Advice { go: told[0].go, seat: told[0].seat, draw: told[0].draw } }
+}
+
+#[total]
+fn new_ones(choices: &[Choice]) -> usize
+    ensures { result ≡ specs.new_ones 0 choices.now }
+{
+    let mut count: usize = 0;
+    let mut rest = choices;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Choice::Fresh(_, _, _, _, _) => { count += 1; }
+            Choice::Ahead(_) => {}
+        }
+        rest = &rest[1..];
+    }
+    count
+}
+
+#[total]
+fn told_one(choice: &Choice, a: Advice) -> Advice
+    ensures { result ≡ specs.told_one choice.now a }
+{
+    match choice {
+        Choice::Fresh(_, _, _, _, _) => a,
+        Choice::Ahead(_) => Advice { go: false, seat: a.seat, draw: a.draw },
+    }
+}
+
+#[total]
+fn told_all(choices: &[Choice], told: &[Advice]) -> Vec<Advice>
+    ensures { result ≡ specs.told_all choices.now told.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut left = told;
+    while !rest.is_empty() {
+        out.push(told_one(&rest[0], next_advice(left)));
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn retold(news: usize, choices: &[Choice], told: Vec<Advice>) -> Vec<Advice>
+    ensures { result ≡ specs.retold news choices.now told }
+{
+    if news == 0 { return told; }
+    if news <= new_ones(choices) { told_all(choices, &told) } else { told }
+}
+
+#[derive(Drop)]
+struct RidesApart<M> {
+    news: u64,
+    mind: M,
+}
+
+impl<level l, M: Thinker<l>> Thinker<l> for RidesApart<M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.rides_apart (M-Thinker.meaning it.mind) it.news };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
+        self.mind.holds_back(h, on)
+    }
+
+    #[total]
+    fn memory(&self) -> Memory {
+        self.mind.memory()
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        self.mind.longest()
+    }
+
+    #[total]
+    fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
+        self.mind.gives(h, second)
+    }
+
+    #[total]
+    fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
+        self.mind.stays_out(h, second)
+    }
+
+    #[total]
+    fn hears(&mut self, drafts: &[Draft]) {
+        self.mind.hears(drafts);
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
+        let told = retold(self.news as usize, &goes, told);
+        Considered { goes, rows, told, cuts }
+    }
+}
+
+#[total]
+pub fn rides_apart_open<level l, M: Thinker<l> + Drop<l>>(thinker: M, news: u64) -> impl Thinker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.News news }
+    ensures { result-Thinker.meaning result ≡ specs.rides_apart (M-Thinker.meaning thinker) news }
+{
+    RidesApart { news, mind: thinker }
+}
