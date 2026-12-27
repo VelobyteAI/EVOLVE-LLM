@@ -4,4 +4,4 @@
 
 `comes_home` stands inside `gives_by_worth`, so its two numbers stand there too.
 
-[`rides_apart`](../../../../library/engine/rides_apart) stands around the thinker with 1, as on the other page. A reply that is still in one call can go into the next by naming the token to come, and gets one token there. If the callable has no guesses ready for such a reply, this goes on, call after call. So as soon as a question that isn't under way goes, those under way stay out. They rest when their call is answered, and go into the next with their guesses. A callable that reports guesses in every good answer doesn't need it.
+[`rides_apart`](../../../../library/engine/rides_apart) stands around the thinker with 1, as on the other page. A reply that is still in one call can go into the next by naming the token to come. It gets one token there, and what the callable has ready for it stays unused in that call. So while a question that isn't under way goes, those under way stay out. They rest when their call is answered, and go into the next with their guesses.
