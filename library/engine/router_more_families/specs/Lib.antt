@@ -1,0 +1,384 @@
+use Rattle.by_length.specs as BL
+use Rattle.by_part.specs as BP
+use Rattle.free_first.specs as FF
+use Rattle.ordering.specs as ORD
+use Rattle.pd_cache_router.specs as PC
+use Rattle.pd_offload_router.specs as PO
+use Rattle.pd_pool_router.specs as PP
+use Rattle.phase_split_router.specs as PS
+use Rattle.prefix_first.specs as PF
+use Rattle.prefix_ring_router.specs as PR
+use Rattle.pressed_load.specs as PL
+use Rattle.quad_burst_router.specs as QB
+use Rattle.rank_router.specs as RK
+use Rattle.round_robin.specs as RR
+use Rattle.routing.specs as RT
+use Rattle.tail_guard_router.specs as TG
+from Rattle.ordering.types use Rank
+from Rattle.routing.specs use Question, Router, Side
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+abbrev mk_router : (S : Type 0) → S → (S → Question → List Side → S × ℕ) → Router
+mk_router S fst stp = record { State = S; first = fst; step = stp }
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+cond_same : {A : Type 0} → (b : Bool) → (x : A) → cond b x x ≡ x
+cond_same true _ = refl
+cond_same false _ = refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+pl_load_zero : (s : Side) → PL.load 0 s ≡ 0
+pl_load_zero s =
+    let ho : PL.over 0 s.held ≡ 0 = grind in
+    rw ho omega
+
+RelRR : Option (ℕ × Rank) → Option (ℕ × ℕ) → Type 0
+RelRR none none = Unit {0}
+RelRR (some (p1, r1)) (some (p2, v2)) = (p1 ≡ p2) × (r1.first ≡ 0) × (r1.second ≡ v2) × (r1.third ≡ 0)
+RelRR _ _ = ⊥
+
+rr_search_rel : (q : Question) (at : ℕ) (b1 : Option (ℕ × Rank)) (b2 : Option (ℕ × ℕ)) (ss : List Side) →
+    RelRR b1 b2 → RelRR (ORD.search (PL.pressed 0 q) at b1 ss) (RT.search (λ s. ORD.turn s) at b2 ss)
+rr_search_rel _ _ _ _ [] hr = hr
+rr_search_rel q at b1 b2 (s ∷ ss) hr =
+    bool_cases s.lost
+      (λ hl. rw hl (rr_search_rel q (suc at) b1 b2 ss hr))
+      (λ hl. rw hl (rr_search_rel q (suc at) (ORD.better at (PL.pressed 0 q at s) b1) (RT.better at (ORD.turn s) b2) ss (step_rel b1 b2 hr)))
+  where
+    step_rel : (x1 : Option (ℕ × Rank)) (x2 : Option (ℕ × ℕ)) → RelRR x1 x2 →
+        RelRR (ORD.better at (PL.pressed 0 q at s) x1) (RT.better at (ORD.turn s) x2)
+    step_rel none none _ = (refl, pl_load_zero s, refl, refl)
+    step_rel (some (p1, r1)) (some (p2, v2)) (hp, hf, hs, ht) =
+        let hld : PL.load 0 s ≡ 0 = pl_load_zero s in
+        let hlt : ORD.below (record { first = PL.load 0 s; second = ORD.turn s; third = 0 }) r1 ≡ ltb (ORD.turn s) v2 =
+          rw (hld, hf, hs, ht) (go (ORD.turn s) v2) in
+        rw hlt
+          (bool_cases (ltb (ORD.turn s) v2)
+            (λ hb. rw hb (refl, hld, refl, refl))
+            (λ hb. rw hb (hp, hf, hs, ht)))
+      where
+        go : (a b : ℕ) → cond (eqb a b) false (ltb a b) ≡ ltb a b
+        go a b = grind
+    step_rel none (some _) h = absurd h
+    step_rel (some _) none h = absurd h
+
+rr_place_eq : (b1 : Option (ℕ × Rank)) (b2 : Option (ℕ × ℕ)) → RelRR b1 b2 → ORD.or_first (ORD.place_of b1) ≡ RT.place_in b2
+rr_place_eq none none _ = refl
+rr_place_eq (some (_, _)) (some (_, _)) (hp, _, _, _) = hp
+rr_place_eq none (some _) h = absurd h
+rr_place_eq (some _) none h = absurd h
+
+pub pressed_zero_is_round_robin : PL.pressed_load 0 ≡ RR.round_robin
+pressed_zero_is_round_robin =
+    ap (mk_router (Unit {0}) tt) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss.
+      ap (λ n. (m, n)) (rr_place_eq _ _ (rr_search_rel q 0 none none ss tt))))))
+
+ff_hidden_idem : (s : Side) → FF.hidden (FF.hidden s) ≡ FF.hidden s
+ff_hidden_idem s =
+    bool_cases s.lost
+      (λ hl. rw hl refl)
+      (λ hl.
+        bool_cases (FF.is_full s)
+          (λ hf. rw (hl, hf) refl)
+          (λ hf. rw (hl, hf) refl))
+
+ff_hide_idem : (ss : List Side) → FF.hide_full (FF.hide_full ss) ≡ FF.hide_full ss
+ff_hide_idem [] = refl
+ff_hide_idem (s ∷ ss) =
+    let h1 = ff_hidden_idem s in
+    let h2 = ff_hide_idem ss in
+    rw (h1, h2) refl
+
+ff_any_free_hide : (ss : List Side) → FF.any_free ss ≡ true → FF.any_free (FF.hide_full ss) ≡ true
+ff_any_free_hide [] h = absurd (cc h)
+ff_any_free_hide (s ∷ ss) h =
+    bool_cases s.lost
+      (λ hl. rw hl (ff_any_free_hide ss (rw hl at h)))
+      (λ hl.
+        bool_cases (FF.is_full s)
+          (λ hf. rw (hl, hf) (ff_any_free_hide ss (rw (hl, hf) at h)))
+          (λ hf. rw (hl, hf) refl))
+
+ff_shown_idem : (ss : List Side) → FF.shown_sides (FF.shown_sides ss) ≡ FF.shown_sides ss
+ff_shown_idem ss =
+    bool_cases (FF.any_free ss)
+      (λ hf.
+        let h2 = ff_any_free_hide ss hf in
+        let hi = ff_hide_idem ss in
+        rw (hf, h2, hi) refl)
+      (λ hf. rw hf refl)
+
+pub free_first_idempotent : (r : Router) → FF.free_first (FF.free_first r) ≡ FF.free_first r
+free_first_idempotent r =
+    ap (mk_router r.State r.first) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss.
+      ap (r.step m q) (ff_shown_idem ss)))))
+
+mod_one : (n : ℕ) → n % 1 ≡ 0
+mod_one n = grind
+
+pub by_part_1_0_id : (r : Router) → BP.by_part 1 0 r ≡ r
+by_part_1_0_id r =
+    ap (mk_router r.State r.first) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss.
+      let hm : BP.part_of 1 q.text ≡ 0 = mod_one _ in
+      rw hm refl))))
+
+pub by_part_idempotent : (parts which : ℕ) (r : Router) →
+    BP.by_part parts which (BP.by_part parts which r) ≡ BP.by_part parts which r
+by_part_idempotent parts which r =
+    ap (mk_router r.State r.first) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss.
+      bool_cases (eqb (BP.part_of parts q.text) which)
+        (λ h. rw h refl)
+        (λ h. rw h refl)))))
+
+RelBL : ℕ → ℕ → Option (ℕ × Rank) → Option (ℕ × Rank) → Type 0
+RelBL _ _ none none = Unit {0}
+RelBL c1 c2 (some (p1, r1)) (some (p2, r2)) =
+    (p1 ≡ p2) × (r1.first ≡ c1) × (r2.first ≡ c2) × (r1.second ≡ r2.second) × (r1.third ≡ r2.third)
+RelBL _ _ _ _ = ⊥
+
+bl_const : (most sz pl : ℕ) → BL.other_group most 0 sz pl ≡ cond (leb sz most) 1 0
+bl_const most sz pl =
+    let h0 : ltb pl 0 ≡ false = grind in
+    rw h0 refl
+
+bl_search_rel : (most : ℕ) (q : Question) (at : ℕ) (b1 b2 : Option (ℕ × Rank)) (ss : List Side) →
+    RelBL (cond (leb (length q.text) most) 1 0) (cond (leb (length q.text) 0) 1 0) b1 b2 →
+    RelBL (cond (leb (length q.text) most) 1 0) (cond (leb (length q.text) 0) 1 0)
+      (ORD.search (BL.group most 0 q) at b1 ss) (ORD.search (BL.group 0 0 q) at b2 ss)
+bl_search_rel _ _ _ _ _ [] hr = hr
+bl_search_rel most q at b1 b2 (s ∷ ss) hr =
+    bool_cases s.lost
+      (λ hl. rw hl (bl_search_rel most q (suc at) b1 b2 ss hr))
+      (λ hl. rw hl (bl_search_rel most q (suc at) (ORD.better at (BL.group most 0 q at s) b1) (ORD.better at (BL.group 0 0 q at s) b2) ss (step_rel b1 b2 hr)))
+  where
+    c1 : ℕ
+    c1 = cond (leb (length q.text) most) 1 0
+    c2 : ℕ
+    c2 = cond (leb (length q.text) 0) 1 0
+    step_rel : (x1 x2 : Option (ℕ × Rank)) → RelBL c1 c2 x1 x2 →
+        RelBL c1 c2 (ORD.better at (BL.group most 0 q at s) x1) (ORD.better at (BL.group 0 0 q at s) x2)
+    step_rel none none _ = (refl, bl_const most (length q.text) at, bl_const 0 (length q.text) at, refl, refl)
+    step_rel (some (p1, r1)) (some (p2, r2)) (hp, hf1, hf2, hs, ht) =
+        let hg1 = bl_const most (length q.text) at in
+        let hg2 = bl_const 0 (length q.text) at in
+        let he1 : eqb c1 c1 ≡ true = grind in
+        let he2 : eqb c2 c2 ≡ true = grind in
+        let hcmp : ORD.below (record { first = BL.other_group most 0 (length q.text) at; second = ORD.requests s; third = ORD.turn s }) r1 ≡
+                   ORD.below (record { first = BL.other_group 0 0 (length q.text) at; second = ORD.requests s; third = ORD.turn s }) r2 =
+          rw (hg1, hg2, hf1, hf2, hs, ht, he1, he2) refl in
+        rw hcmp
+          (bool_cases (ORD.below (record { first = BL.other_group 0 0 (length q.text) at; second = ORD.requests s; third = ORD.turn s }) r2)
+            (λ hb. rw hb (refl, hg1, hg2, refl, refl))
+            (λ hb. rw hb (hp, hf1, hf2, hs, ht)))
+    step_rel none (some _) h = absurd h
+    step_rel (some _) none h = absurd h
+
+bl_place_eq : (c1 c2 : ℕ) (b1 b2 : Option (ℕ × Rank)) → RelBL c1 c2 b1 b2 → ORD.or_first (ORD.place_of b1) ≡ ORD.or_first (ORD.place_of b2)
+bl_place_eq _ _ none none _ = refl
+bl_place_eq _ _ (some (_, _)) (some (_, _)) (hp, _, _, _, _) = hp
+bl_place_eq _ _ none (some _) h = absurd h
+bl_place_eq _ _ (some _) none h = absurd h
+
+pub by_length_zero_short : (most : ℕ) → BL.by_length most 0 ≡ BL.by_length 0 0
+by_length_zero_short most =
+    ap (mk_router (Unit {0}) tt) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss.
+      ap (λ n. (m, n)) (bl_place_eq _ _ _ _ (bl_search_rel most q 0 none none ss tt))))))
+
+pub prefix_first_zero_is_one : (gap factor : ℕ) → PF.prefix_first 0 gap factor ≡ PF.prefix_first 1 gap factor
+prefix_first_zero_is_one gap factor =
+    ap (mk_router (Unit {0}) tt) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss.
+      let ho : PF.owner 0 q ≡ PF.owner 1 q =
+        fun_ext (λ at. fun_ext (λ s.
+          let h : (eqb s.cached 0 || ltb s.cached 0) ≡ (eqb s.cached 0 || ltb s.cached 1) = grind in
+          rw h refl)) in
+      rw ho refl))))
+
+pub pd_offload_zero_wait : (mp mq mr : ℕ) → PO.pd_offload_router mp 0 mq mr ≡ PO.pd_offload_router 0 0 0 0
+pd_offload_zero_wait mp mq mr =
+    ap (mk_router (Unit {0}) tt) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss.
+      ap (λ n. (tt, n)) (go q ss)))))
+  where
+    go : (q : Question) (ss : List Side) → PO.choose_offload mp 0 mq mr q ss ≡ PO.choose_offload 0 0 0 0 q ss
+    go _ [] = refl
+    go _ (_ ∷ []) = refl
+    go q (_ ∷ pf ∷ _) =
+        let h0 : ltb pf.waiting 0 ≡ false = grind in
+        bool_cases (pf.lost || ltb 0 pf.failed)
+          (λ hb. rw hb refl)
+          (λ hb.
+            let c1 = leb mp (PO.clip (length q.text) - (PO.clip pf.cached + PO.clip pf.remembered / 2)) in
+            let c2 = eqb mr 0 || leb (PO.clip (length q.text) * mr) ((PO.clip (length q.text) - (PO.clip pf.cached + PO.clip pf.remembered / 2)) * 100) in
+            let c3 = leb 0 (PO.clip (length q.text) - (PO.clip pf.cached + PO.clip pf.remembered / 2)) in
+            let c4 = eqb 0 0 || leb (PO.clip (length q.text) * 0) ((PO.clip (length q.text) - (PO.clip pf.cached + PO.clip pf.remembered / 2)) * 100) in
+            let h1 : (c1 && c2 && false) ≡ false = grind in
+            let h2 : (c3 && c4 && false) ≡ false = grind in
+            rw (hb, h0, h1, h2) refl)
+
+pub pd_offload_high_prompt : (mp mw mq mr : ℕ) → 1048577 ≤ mp → PO.pd_offload_router mp mw mq mr ≡ PO.pd_offload_router 0 0 0 0
+pd_offload_high_prompt mp mw mq mr hmp =
+    ap (mk_router (Unit {0}) tt) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss.
+      ap (λ n. (tt, n)) (go q ss)))))
+  where
+    go : (q : Question) (ss : List Side) → PO.choose_offload mp mw mq mr q ss ≡ PO.choose_offload 0 0 0 0 q ss
+    go _ [] = refl
+    go _ (_ ∷ []) = refl
+    go q (_ ∷ pf ∷ _) =
+        bool_cases (pf.lost || ltb 0 pf.failed)
+          (λ hb. rw hb refl)
+          (λ hb.
+            let qlen = PO.clip (length q.text) in
+            let hq : qlen ≤ 1048576 = grind in
+            let hit = PO.clip pf.cached + PO.clip pf.remembered / 2 in
+            let hlen : leb mp (qlen - hit) ≡ false = grind only (hq, hmp) in
+            let h0 : ltb pf.waiting 0 ≡ false = grind in
+            let c3 = leb 0 (qlen - hit) in
+            let c4 = eqb 0 0 || leb (qlen * 0) ((qlen - hit) * 100) in
+            let h2 : (c3 && c4 && false) ≡ false = grind in
+            rw (hb, hlen, h0, h2) refl)
+
+pub pd_offload_high_ratio : (mp mw mq mr : ℕ) → 1 ≤ mp → 101 ≤ mr → PO.pd_offload_router mp mw mq mr ≡ PO.pd_offload_router 0 0 0 0
+pd_offload_high_ratio mp mw mq mr hmp hmr =
+    ap (mk_router (Unit {0}) tt) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss.
+      ap (λ n. (tt, n)) (go q ss)))))
+  where
+    go : (q : Question) (ss : List Side) → PO.choose_offload mp mw mq mr q ss ≡ PO.choose_offload 0 0 0 0 q ss
+    go _ [] = refl
+    go _ (_ ∷ []) = refl
+    go q (_ ∷ pf ∷ _) =
+        bool_cases (pf.lost || ltb 0 pf.failed)
+          (λ hb. rw hb refl)
+          (λ hb.
+            let qlen = PO.clip (length q.text) in
+            let hit = PO.clip pf.cached + PO.clip pf.remembered / 2 in
+            let unc = qlen - hit in
+            let hboth : (leb mp unc && (eqb mr 0 || leb (qlen * mr) (unc * 100))) ≡ false =
+              bool_cases (leb mp unc)
+                (λ hl.
+                  let hu : 1 ≤ unc = grind only (hmp, hl) in
+                  let hq : 1 ≤ qlen = omega only hu in
+                  let hle : unc ≤ qlen = omega in
+                  let hm1 : qlen * 101 ≤ qlen * mr =
+                    let t1 : 101 * qlen ≤ mr * qlen = mul_le_left 101 mr qlen hmr in
+                    omega only t1 in
+                  let hm2 : unc * 100 ≤ qlen * 100 = mul_le_left unc qlen 100 hle in
+                  let hlt : unc * 100 < qlen * mr = omega only (hq, hm1, hm2) in
+                  let hr : leb (qlen * mr) (unc * 100) ≡ false = grind only hlt in
+                  let hz : eqb mr 0 ≡ false = grind only hmr in
+                  rw (hl, hz, hr) refl)
+                (λ hl. rw hl refl) in
+            let h0 : ltb pf.waiting 0 ≡ false = grind in
+            let c3 = leb 0 unc in
+            let c4 = eqb 0 0 || leb (qlen * 0) (unc * 100) in
+            let h2 : (c3 && c4 && false) ≡ false = grind in
+            rw (hb, hboth, h0, h2) refl)
+
+pub pd_cache_pw_one : (sc pc fw : ℕ) → PC.pd_cache_router sc pc 1 fw ≡ PC.pd_cache_router sc 0 1 fw
+pd_cache_pw_one sc pc fw =
+    ap ORD.ordered (fun_ext (λ q. fun_ext (λ at. fun_ext (λ s.
+      let seats = ORD.clip s.seats in
+      let cap = cond (eqb seats 0) 1 seats in
+      let q_avg = ORD.clip s.queued / cap in
+      let o_avg = ORD.clip s.owed / cap in
+      let qc = cond (ltb q_avg 4294967295) q_avg 4294967295 in
+      let oc = cond (ltb o_avg 4294967295) o_avg 4294967295 in
+      let h1 : oc * 1 + qc ≡ qc + oc = omega in
+      let h2 : qc * 1 + oc ≡ qc + oc = omega in
+      let hp1 : cond (ltb pc (PC.miss_of q s)) (oc * 1 + qc) (qc * 1 + oc) ≡ qc + oc = rw (h1, h2) (cond_same (ltb pc (PC.miss_of q s)) (qc + oc)) in
+      let hp2 : cond (ltb 0 (PC.miss_of q s)) (oc * 1 + qc) (qc * 1 + oc) ≡ qc + oc = rw (h1, h2) (cond_same (ltb 0 (PC.miss_of q s)) (qc + oc)) in
+      rw (hp1, hp2) refl))))
+
+pub pd_cache_high_pc : (sc pc pw fw : ℕ) → 4294967295 ≤ pc → PC.pd_cache_router sc pc pw fw ≡ PC.pd_cache_router sc 4294967295 pw fw
+pd_cache_high_pc sc pc pw fw hpc =
+    ap ORD.ordered (fun_ext (λ q. fun_ext (λ at. fun_ext (λ s.
+      let hm : PC.miss_of q s ≤ 4294967295 = grind in
+      let h1 : ltb pc (PC.miss_of q s) ≡ false = grind only (hm, hpc) in
+      let h2 : ltb 4294967295 (PC.miss_of q s) ≡ false = grind only hm in
+      rw (h1, h2) refl))))
+
+pub pd_pool_zero_dp : (sp rp ow : ℕ) → PP.pd_pool_router sp 0 rp ow ≡ PP.pd_pool_router 0 0 rp ow
+pd_pool_zero_dp sp rp ow =
+    ap ORD.ordered (fun_ext (λ q. fun_ext (λ at. fun_ext (λ s.
+      let run = PP.cap_m s.running in
+      let denom = cond (eqb run 0) 1 run in
+      let hz : (PP.cap_m s.owed / denom) * 0 ≡ 0 = omega in
+      let h1 : PP.pd_pen sp 0 q s ≡ 0 = rw hz (cond_same {A = ℕ} (ltb 0 q.given || leb (length q.text) sp) 0) in
+      let h2 : PP.pd_pen 0 0 q s ≡ 0 = rw hz (cond_same {A = ℕ} (ltb 0 q.given || leb (length q.text) 0) 0) in
+      rw (h1, h2) refl))))
+
+pub phase_split_zero_ratio : (ds : ℕ) → PS.phase_split_router 0 ds ≡ PS.phase_split_router 0 0
+phase_split_zero_ratio ds =
+    ap ORD.ordered (fun_ext (λ q. fun_ext (λ at. fun_ext (λ s.
+      let hz : ORD.clip q.allowance * 0 ≡ 0 = omega in
+      let hle : leb 0 (ORD.clip (length q.text)) ≡ true = grind in
+      let hph : PS.prefill_heavy 0 q ≡ true = rw (hz, hle) (go (eqb (ORD.clip q.allowance) 0)) in
+      rw hph refl))))
+  where
+    go : (b : Bool) → (b || true) ≡ true
+    go true = refl
+    go false = refl
+
+pub quad_burst_zero_dp : (sp ow rp kw qw fw tr : ℕ) →
+    QB.quad_burst_router sp 0 ow rp kw qw fw tr ≡ QB.quad_burst_router 0 0 ow rp kw qw fw tr
+quad_burst_zero_dp sp ow rp kw qw fw tr =
+    ap ORD.ordered (fun_ext (λ q. fun_ext (λ at. fun_ext (λ s.
+      let run = QB.cap_m s.running in
+      let denom = cond (eqb run 0) 1 run in
+      let hz : (QB.cap_m s.owed / denom) * 0 ≡ 0 = omega in
+      let h1 : QB.pd_pen sp 0 q s ≡ 0 = rw hz (cond_same {A = ℕ} (ltb 0 q.given || leb (length q.text) sp) 0) in
+      let h2 : QB.pd_pen 0 0 q s ≡ 0 = rw hz (cond_same {A = ℕ} (ltb 0 q.given || leb (length q.text) 0) 0) in
+      rw (h1, h2) refl))))
+
+pub rank_router_zero_lanes : (usual pen uw fw : ℕ) →
+    RK.rank_router usual 0 pen uw fw ≡ RK.rank_router usual 0 0 uw fw
+rank_router_zero_lanes usual pen uw fw =
+    ap ORD.ordered (fun_ext (λ q. fun_ext (λ at. fun_ext (λ s.
+      let h0 : ltb at 0 ≡ false = grind in
+      rw h0 refl))))
+
+pub rank_router_zero_pen : (usual lanes uw fw : ℕ) →
+    RK.rank_router usual lanes 0 uw fw ≡ RK.rank_router usual 0 0 uw fw
+rank_router_zero_pen usual lanes uw fw =
+    ap ORD.ordered (fun_ext (λ q. fun_ext (λ at. fun_ext (λ s.
+      let h1 : ◌≡◌ {A = ℕ} (cond (ltb at lanes) 0 0) 0 = cond_same {A = ℕ} (ltb at lanes) 0 in
+      let h2 : ◌≡◌ {A = ℕ} (cond (ltb at 0) 0 0) 0 = cond_same {A = ℕ} (ltb at 0) 0 in
+      rw (h1, h2) refl))))
+
+pub tail_guard_zero_sp : (so sd qw sc fw : ℕ) →
+    TG.tail_guard_router so sd 0 qw sc fw ≡ TG.tail_guard_router 0 0 0 qw sc fw
+tail_guard_zero_sp so sd qw sc fw =
+    ap ORD.ordered (fun_ext (λ q. fun_ext (λ at. fun_ext (λ s.
+      let h1 : TG.straggler_cost so sd 0 q s ≡ 0 = go so sd q s in
+      let h2 : TG.straggler_cost 0 0 0 q s ≡ 0 = go 0 0 q s in
+      rw (h1, h2) refl))))
+  where
+    go : (a b : ℕ) (q : Question) (s : Side) → TG.straggler_cost a b 0 q s ≡ 0
+    go a b q s =
+        let run = ORD.clip s.running in
+        let denom = cond (eqb run 0) 1 run in
+        let avg = ORD.clip s.owed / denom in
+        let excess = avg - b in
+        let capped = cond (ltb excess 4096) excess 4096 in
+        let hz : capped * 0 ≡ 0 = omega in
+        let h1 : ◌≡◌ {A = ℕ} (cond (leb avg b) 0 (capped * 0)) 0 = rw hz (cond_same {A = ℕ} (leb avg b) 0) in
+        let h2 : ◌≡◌ {A = ℕ} (cond (ltb a q.allowance) 0 0) 0 = cond_same {A = ℕ} (ltb a q.allowance) 0 in
+        rw (h1, h2) refl
+
+pub prefix_ring_zero_pl : (dc ic mu ow : ℕ) →
+    PR.prefix_ring_router 0 dc ic mu ow ≡ PR.prefix_ring_router 0 0 ic mu ow
+prefix_ring_zero_pl dc ic mu ow =
+    ap (mk_router (List (ℕ × ℕ)) []) (fun_ext (λ dir. fun_ext (λ q. fun_ext (λ ss.
+      let hor : (eqb dc 0 || true) ≡ true = grind in
+      rw hor refl))))
