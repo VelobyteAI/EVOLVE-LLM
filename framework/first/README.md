@@ -210,9 +210,9 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 | 2 | The limits, `model.bin` or `tokens.bin` can't be read |
 | 3 | A limit or [a number handed over](#numbers-handed-over-at-the-start) can't be, or `model.bin` is from another version: the line above says so. Without a line, `tokens.bin` and `model.bin` don't fit each other. `serve` ends with 3 as well if the folder [isn't whole](#is-the-folder-whole). |
 | 4 | `callable.conf` can't be read |
-| 5 | A callable did not open. Its own message is above. |
+| 5 | A callable did not open that isn't [`optional`](#start-without-a-card-that-is-gone), or none opened. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
-| 7 | The first callable is untrusted or has fewer sequences than `capacity`, or `capacity` is above 65536 |
+| 7 | The first callable that opened is untrusted or has fewer sequences than `capacity`, or `capacity` is above 65536 |
 | 8 | Every trusted callable was lost while serving. Start the worker again. |
 | 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
 | 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state, or one has to keep texts apart and the engine doesn't promise that, or `always_greedy` stands beside a `temperature` that the engine would pass on. The line above says which it was. |
@@ -242,6 +242,21 @@ What happens to clients when a trusted callable fails, tried with two copies of 
 | The last copy, for good | The replies under way end with an error. Then the worker ends with exit 8. A new client is refused at once. |
 
 So watch the process of the worker, start it again on exit 8, and give clients a limit on waiting for the first token.
+
+### Start without a card that is gone
+
+If one callable doesn't open, the worker doesn't start. Two settings beside `library` change that, each for its own callable:
+
+| Setting | What it does |
+| --- | --- |
+| `"optional": true` | If this callable doesn't open, the worker starts with the others. |
+| `"open_seconds": 600` | If it hasn't opened after 600 seconds, it counts as one that doesn't. Its processes are ended. Without it the worker waits for as long as opening takes. |
+
+* **Set `open_seconds` well above the time that your model takes to load.** All callables start together, and the time counts from there.
+* **Look at what the worker prints at the start.** It names the line of `callable.conf` on which the missing one stands, and there are three lines for each. Those behind it count one lower. A path with a typing error looks the same as a card that is gone: the message above says that a file is not there.
+* **Fewer cards take the same clients.** The missing one comes back only when the worker is started again.
+* **At least one trusted callable has to open,** and before the first untrusted one in the list. So put the trusted ones first. If all are gone, the worker ends with exit 5, and with 7 if an untrusted one is then the first.
+* **An engine that needs a second callable has to do without it.** [`drafted`](../../library/engine/drafted) then guesses nothing, and its replies are the same.
 
 ### Search for another one
 

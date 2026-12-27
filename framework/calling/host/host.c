@@ -7,13 +7,14 @@
 #include <stdio.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { patience = 10000, nothing = 0, answered = 1, over = 2, names = 1 << 16 };
 
 static struct port {
     pid_t pid;
-    uint32_t trusted;
+    uint32_t trusted, optional, seconds, line, late;
     struct channel channel;
     struct store refused;
     uint8_t unknown[names];
@@ -23,6 +24,7 @@ static uint32_t ports;
 
 static int wake = -1;
 static uint32_t turn;
+static struct timespec began;
 
 struct text {
     const uint8_t *data;
@@ -38,8 +40,13 @@ static struct text next_line(struct text *rest) {
     return head;
 }
 
-static int is(struct text line, const char *word) {
-    return line.size == strlen(word) && !memcmp(line.data, word, line.size);
+static int terms(struct text line, struct port *p) {
+    char text[64], trust[10] = "", need[9] = "required", more;
+    snprintf(text, sizeof text, "%.*s", (int)line.size, (const char *)line.data);
+    int words = sscanf(text, "%9s %8s %6u %c", trust, need, &p->seconds, &more);
+    p->trusted = !strcmp(trust, "trusted");
+    p->optional = !strcmp(need, "optional");
+    return (words == 1 || words == 3) && (p->trusted || !strcmp(trust, "untrusted")) && (p->optional || !strcmp(need, "required"));
 }
 
 static int start(uint32_t i, struct text name, struct text config, const uint32_t *limits, size_t count) {
@@ -66,8 +73,19 @@ static int start(uint32_t i, struct text name, struct text config, const uint32_
     return 1;
 }
 
+static int left(uint32_t i) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int64_t more = 1000 * (int64_t)(began.tv_sec + port[i].seconds - now.tv_sec) + (began.tv_nsec - now.tv_nsec) / 1000000;
+    return !port[i].seconds ? -1 : more > 0 ? (int)more : 0;
+}
+
 static int get(uint32_t i, void *data, size_t bytes) {
     for (char *at = data; bytes;) {
+        int some = poll(&(struct pollfd){port[i].channel.line, POLLIN, 0}, 1, left(i));
+        if (some < 0 && errno == EINTR) continue;
+        port[i].late = !some;
+        if (some <= 0) return 0;
         ssize_t count = recv(port[i].channel.line, at, bytes, 0);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) return 0;
@@ -87,8 +105,8 @@ static size_t ready(uint32_t i, uint32_t *said, size_t room) {
 
 static void tell(uint32_t i, struct text name, const uint32_t *said) {
     const uint32_t *offer = said + 2;
-    fprintf(stderr, "callable %u: %.*s, %s, %u sequences, draws up to %u tokens, %s name answers early, ", i, (int)name.size,
-            (const char *)name.data, said[1] ? "trusted" : "untrusted", offer[offer_sequences], offer[offer_draw], offer[offer_later] ? "can" : "can't");
+    fprintf(stderr, "callable %u: %.*s, from line %u, %s, %u sequences, draws up to %u tokens, %s name answers early, ", i, (int)name.size,
+            (const char *)name.data, port[i].line, said[1] ? "trusted" : "untrusted", offer[offer_sequences], offer[offer_draw], offer[offer_later] ? "can" : "can't");
     if (offer[offer_whole]) fprintf(stderr, "memory for %u tokens in steps of %u, ", offer[offer_whole], offer[offer_step]);
     const uint32_t *menu = offer + offer_menu, *store = menu + offer[offer_bytes], *end = said + 1 + said[0];
     fputs(offer[offer_bytes] ? "settings " : "no settings, ", stderr);
@@ -123,6 +141,16 @@ static int alike(const uint32_t *one, uint32_t i, const uint32_t *other, uint32_
     return 0;
 }
 
+static void end_children(pid_t pid) {
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/task/%d/children", (int)pid, (int)pid);
+    kill(pid, SIGSTOP);
+    FILE *file = fopen(path, "r");
+    for (int child; file && fscanf(file, "%d", &child) == 1;)
+        if (kill(-child, SIGKILL)) kill(child, SIGKILL);
+    if (file) fclose(file);
+}
+
 static void stop(uint32_t i, int grace) {
     if (port[i].pid <= 0) return;
     close(port[i].channel.line);
@@ -135,6 +163,7 @@ static void stop(uint32_t i, int grace) {
         while (poll(&event, 1, grace) < 0 && errno == EINTR) {}
         close(watch);
     }
+    end_children(port[i].pid);
     kill(-port[i].pid, SIGKILL);
     kill(port[i].pid, SIGKILL);
     while (waitpid(port[i].pid, NULL, 0) < 0 && errno == EINTR) {}
@@ -158,31 +187,39 @@ uint32_t llm_open(const uint8_t *config, size_t size, const uint32_t *limits, si
     uint32_t first = 0;
     const uint32_t *menu = NULL;
     if (room < used || port || (wake = epoll_create1(EPOLL_CLOEXEC)) < 0) return 1;
-    for (;;) {
+    clock_gettime(CLOCK_MONOTONIC, &began);
+    for (uint32_t line = 1;; line += 3) {
         struct text name = next_line(&rest), settings = next_line(&rest), trust = next_line(&rest);
         if (!name.size) break;
-        if (!is(trust, "trusted") && !is(trust, "untrusted")) {
-            fprintf(stderr, "%.*s is neither trusted nor untrusted\n", (int)name.size, (const char *)name.data);
-            goto failed;
-        }
         struct port *more = realloc(port, (ports + 1) * sizeof *port);
         if (!more) goto failed;
         port = more;
         memset(port + ports, 0, sizeof *port);
-        port[ports].trusted = is(trust, "trusted");
+        port[ports].line = line;
+        if (!terms(trust, port + ports)) {
+            fprintf(stderr, "line %u of callable.conf has to be trusted or untrusted, and behind it nothing, or optional or required and a number of seconds: %.*s\n", line + 2,
+                    (int)trust.size, (const char *)trust.data);
+            goto failed;
+        }
         if (!start(ports, name, settings, limits, count)) goto failed;
         ++ports;
     }
     said[0] = (uint32_t)wake;
     rest = (struct text){config, size};
-    said[1] = ports;
     if (getentropy(said + 2, sizeof *said)) goto failed;
-    for (uint32_t i = 0; i < ports; ++i) {
+    for (uint32_t i = 0; i < ports;) {
         size_t more = ready(i, said + used, room - used);
-        if (!more) goto failed;
         struct text name = next_line(&rest);
         next_line(&rest);
         next_line(&rest);
+        if (!more) {
+            fprintf(stderr, "line %u of callable.conf: %.*s did not open%s", port[i].line, (int)name.size, (const char *)name.data, port[i].late ? " in time" : "");
+            fprintf(stderr, port[i].optional ? ". It is optional, so the worker does without it. The next to open, if any, is callable %u\n" : ", and callable %u is not optional\n", i);
+            if (!port[i].optional) goto failed;
+            stop(i, 0);
+            memmove(port + i, port + i + 1, (--ports - i) * sizeof *port);
+            continue;
+        }
         tell(i, name, said + used);
         if (port[i].trusted && menu && !alike(menu, first, said + used, i)) goto failed;
         if (port[i].trusted && !menu) {
@@ -190,7 +227,9 @@ uint32_t llm_open(const uint8_t *config, size_t size, const uint32_t *limits, si
             first = i;
         }
         used += more;
+        ++i;
     }
+    said[1] = ports;
     if (ports) return 0;
 failed:
     for (uint32_t i = 0; i < ports; ++i) stop(i, 0);

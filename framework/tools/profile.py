@@ -230,6 +230,16 @@ def settings(part, assets):
     return text.replace("{root}", str(Path(__file__).resolve().parents[2])).replace("{assets}", str(assets))
 
 
+def terms(part):
+    seconds, optional = part.get("open_seconds", 0), part.get("optional", False)
+    if type(optional) is not bool:
+        raise ValueError("a callable's \"optional\" has to be true or false")
+    if type(seconds) is not int or not 0 <= seconds <= 999999:
+        raise ValueError("a callable's \"open_seconds\" has to be a whole number up to 999999; 0 sets no limit")
+    trust = "trusted" if part.get("trusted", True) else "untrusted"
+    return f"{trust} {'optional' if optional else 'required'} {seconds}" if optional or seconds else trust
+
+
 def main(path, out=None):
     run, base, profile, files = load(path)
     facts, tokens, written = build(run, profile, files)
@@ -240,7 +250,7 @@ def main(path, out=None):
     assets = (base / Path(run["assets"]).expanduser()).resolve()
     parts = run["callable"] if isinstance(run["callable"], list) else [run["callable"]]
     lines = [line for part in parts for line in (str((base / Path(part["library"]).expanduser()).resolve()), settings(part, assets),
-                                                 "trusted" if part.get("trusted", True) else "untrusted")]
+                                                 terms(part))]
     outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(), "model.bin": facts,
                "forms.json": json.dumps(written).encode()}
     outputs["whole.json"] = json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in outputs.items() if name != "callable.conf"}).encode()

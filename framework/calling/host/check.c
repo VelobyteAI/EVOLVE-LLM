@@ -87,8 +87,8 @@ int main(int count, char **words) {
     const uint32_t strange[] = {9, 0, 2, 0, 0, 0, 2, 0, 2, 11, 12, UINT32_MAX, 0, 9, 4};
     size_t size = 0;
     for (int i = 1; i < count; ++i)
-        size += (size_t)snprintf((char *)config + size, sizeof config - size, "%s\n%s", words[i], i % 2 ? "" : i > 2 && !getenv("TRUSTED") ? "untrusted\n" : "trusted\n");
-    uint32_t ports = (uint32_t)(count - 1) / 2;
+        size += (size_t)snprintf((char *)config + size, sizeof config - size, "%s%s%s\n", words[i], i % 2 ? "" : i > 2 && !getenv("TRUSTED") ? "\nuntrusted" : "\ntrusted", !(i % 2) && getenv("TERMS") ? getenv("TERMS") : "");
+    uint32_t ports = getenv("OPEN") ? (uint32_t)strtoul(getenv("OPEN"), NULL, 10) : (uint32_t)(count - 1) / 2;
     expect(size < sizeof config && !llm_open(config, size, limits, 3, said, 4096), "opens every callable");
     expect(said[1] == ports, "counts them");
     const uint32_t *offer = said + 3;
