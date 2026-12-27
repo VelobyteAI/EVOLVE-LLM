@@ -205,7 +205,7 @@ class Opened:
         if isinstance(term, str) or not part_of(term):
             return None
         signature = self.library.signature(part_of(term))
-        found = [at for at, name in enumerate(signature.names, 1) if (PICK, name) in signature.premises]
+        found = [at for at, name in enumerate(signature.names, 1) if (PICK, name) in signature.premises] if signature else []
         return found[0] if found else None
 
     def renumbered(self):
