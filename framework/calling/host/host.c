@@ -105,7 +105,7 @@ static size_t ready(uint32_t i, uint32_t *said, size_t room) {
 
 static void tell(uint32_t i, struct text name, const uint32_t *said) {
     const uint32_t *offer = said + 2;
-    fprintf(stderr, "callable %u: %.*s, from line %u, %s, %u sequences, draws up to %u tokens, %s name answers early, ", i, (int)name.size,
+    fprintf(stderr, "callable %u: %.*s on line %u, %s, %u sequences, draws up to %u tokens, %s name answers early, ", i, (int)name.size,
             (const char *)name.data, port[i].line, said[1] ? "trusted" : "untrusted", offer[offer_sequences], offer[offer_draw], offer[offer_later] ? "can" : "can't");
     if (offer[offer_whole]) fprintf(stderr, "memory for %u tokens in steps of %u, ", offer[offer_whole], offer[offer_step]);
     const uint32_t *menu = offer + offer_menu, *store = menu + offer[offer_bytes], *end = said + 1 + said[0];
