@@ -1,4 +1,5 @@
 import atexit
+from array import array
 from itertools import accumulate, cycle
 
 from vllm.engine.arg_utils import EngineArgs
@@ -6,9 +7,9 @@ from vllm.sampling_params import SamplingParams
 from vllm.utils.torch_utils import async_tensor_h2d
 from vllm.v1.core.kv_cache_utils import KVCacheBlockCopy
 from vllm.v1.core.sched.output import CachedRequestData, NewRequestData, SchedulerOutput
+from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
 from vllm.v1.engine.core import EngineCore
 from vllm.v1.executor.abstract import Executor
-from vllm.v1.kv_cache_interface import is_full_attention_spec
 
 LATER = [-1]
 CALLS = 2
@@ -28,7 +29,19 @@ def feed(states, grown):
         states.num_computed_tokens.stage_write_elem(index, start)
 
 
-def launch(worker, output, grown, wants, vocabulary, plain, call):
+def copied(runner, pairs):
+    import torch
+
+    seen, whole = set(), runner.kv_cache_config.num_blocks
+    for cache in runner.kv_caches:
+        if cache.data_ptr() not in seen:
+            seen.add(cache.data_ptr())
+            source, target = torch.tensor(pairs, device=cache.device).T
+            blocks = cache.unflatten(0, (whole, -1))
+            blocks[target] = blocks[source]
+
+
+def launch(worker, output, grown, wants, vocabulary, plain, call, crossing):
     import torch
 
     runner = worker.model_runner
@@ -36,6 +49,8 @@ def launch(worker, output, grown, wants, vocabulary, plain, call):
     for staged in (states.all_token_ids, states.total_len, states.num_computed_tokens, *runner.block_tables.block_tables):
         staged.clear_staged_writes()
     with torch.inference_mode():
+        if crossing:
+            copied(runner, crossing)
         feed(states, grown)
         if grown and not output.scheduled_new_reqs:
             states.apply_staged_writes()
@@ -76,13 +91,13 @@ def started(config, limits, budget):
     parallel = settings.parallel_config
     if parallel.world_size_across_dp != parallel.tensor_parallel_size:
         raise ValueError("this callable needs tensor parallelism only")
-    engine = EngineCore(settings, Executor.get_class(settings), log_stats=False)
+    engine = EngineCore(settings, Executor.get_class(settings), collect_stats=False)
     atexit.register(engine.shutdown)
     cache = engine.scheduler.kv_cache_config
-    specs = [group.kv_cache_spec for group in cache.kv_cache_groups]
-    if len(specs) != 1 or not is_full_attention_spec(specs[0]):
+    groups = cache.kv_cache_groups
+    if len(groups) != 1 or groups[0].manager_cls is not FullAttentionManager:
         raise ValueError("this callable needs a model with one kind of full attention")
-    return engine.model_executor.collective_rpc, settings.compilation_config, cache.num_blocks, specs[0].block_size
+    return engine.model_executor.collective_rpc, settings.compilation_config, cache.num_blocks, groups[0].block_size
 
 
 def open(config, limits, budget):
@@ -100,7 +115,7 @@ def open(config, limits, budget):
 
     def begun(sequence, history, tokens):
         text = history + tokens
-        return NewRequestData(req_id=str(sequence), block_ids=(blocks(sequence, len(text)),), mm_features=[], sampling_params=greedy,
+        return NewRequestData(req_id=str(sequence), packed_block_ids=(array("i", blocks(sequence, len(text))),), mm_features=[], sampling_params=greedy,
                               pooling_params=None, lora_request=None, prompt_token_ids=text, prefill_token_ids=text,
                               num_computed_tokens=len(history))
 
@@ -124,10 +139,12 @@ def open(config, limits, budget):
         if grown:
             output.scheduled_cached_reqs = CachedRequestData([name for name, *_ in grown], [], more, [start for _, start, _ in grown], [0] * len(grown))
         output.num_scheduled_tokens = {str(sequence): len(tokens) for sequence, _, tokens, *_ in rows}
-        output.total_num_scheduled_tokens, output.num_common_prefix_blocks = sum(output.num_scheduled_tokens.values()), [0]
-        output.kv_cache_block_copies = [KVCacheBlockCopy(*pair) for source, target, keep in moves for pair in zip(blocks(source, keep), blocks(target, keep))]
+        output.total_num_scheduled_tokens = sum(output.num_scheduled_tokens.values())
+        pairs = [pair for source, target, keep in moves if source != target for pair in zip(blocks(source, keep), blocks(target, keep))]
+        crossing = pairs if {source for source, *_ in moves} & {target for _, target, _ in moves} else []
+        output.kv_cache_block_copies = [] if crossing else [KVCacheBlockCopy(*pair) for pair in pairs]
         named, call, wants = set(kept), next(calls), {str(sequence): want for sequence, _, _, want, _ in rows}
-        ask(launch, args=(output, grown, wants, vocabulary, bool(mode), call))
+        ask(launch, args=(output, grown, wants, vocabulary, bool(mode), call, crossing))
         resident = kept
 
         def read():
