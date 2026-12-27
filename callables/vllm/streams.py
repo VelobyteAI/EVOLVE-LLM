@@ -196,7 +196,7 @@ def shared(settings, cache, most, beyond):
 def open(config, limits, budget):
     most, length, vocabulary = limits
     ours = dict(model=config["model"], dtype=config["dtype"], max_model_len=length + 1, max_num_seqs=2 * most + 1, max_num_batched_tokens=budget)
-    settings = EngineArgs(**dict(enable_prefix_caching=True, **config.get("engine", {})) | ours).create_engine_config()
+    settings = EngineArgs(**{"enable_prefix_caching": True} | config.get("engine", {}) | ours).create_engine_config()
     if settings.model_config.get_vocab_size() < vocabulary:
         raise ValueError(f"the model has {settings.model_config.get_vocab_size()} tokens and the worker expects {vocabulary}")
     engine = EngineCore(settings, Executor.get_class(settings), collect_stats=False)
