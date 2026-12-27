@@ -11,9 +11,11 @@ from .evolve import ROOT, Evolve
 from .forms import is_number, part_of, put_at, read_forms, subterms, write
 from .handed import LARGEST_NUMBER
 from .library import Library
-from .selection import Selection
+from .selection import Selection, short_name
 
 HANDED = ("dialect", "ground", "book", "menu")
+GROUP = 32
+PICK = "picking.Pick"
 LIMITS = int(re.search(r"^limits_size = (\d+)$", (FIRST / "worker/specs/Start.antt").read_text(), re.M)[1])
 
 SORTS = """from Rattle.component.specs use Component, Either
@@ -98,7 +100,7 @@ class Ranges:
                 most, below = min((int(high) - strict, strict), (LARGEST_NUMBER, False) if most is None else (most, below))
             else:
                 return None
-        return None if most is None else Range(least, most, above, below)
+        return Range(least, LARGEST_NUMBER if most is None else most, above, below)
 
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
@@ -139,6 +141,7 @@ class Opened:
             raise CannotOpen("only a log that writes one engine out in a single step can be opened")
         self.engine = next(step for step in steps if step[0] == "bind")[2]
         ranges, selection = Ranges(library), Selection([("bind", "engine", self.engine)], library)
+        self.library, self.places = library, [hole for hole in selection.holes if not hole.is_number]
         self.numbers = [self.number(hole, ranges) for hole in selection.holes if hole.is_number]
         words = [number.word for number in self.numbers]
         if not words or len(set(words)) != len(words):
@@ -169,6 +172,41 @@ class Opened:
         for number, value in zip(self.numbers, values):
             term = put_at(term, number.path, value)
         return term
+
+    def choices(self):
+        picks = {number.path: number.name for number in self.numbers}
+        inside = {hole.path[1:] for hole in self.places if self.pick_of(self.at(hole.path[1:-1])) is not None}
+        return {hole.name: self.leaves(hole.path[1:], picks) for hole in self.places
+                if hole.path[1:] not in inside and self.pick_of(self.at(hole.path[1:])) is not None}
+
+    def leaves(self, path, picks):
+        term = self.at(path)
+        at = self.pick_of(term)
+        if at is None:
+            within = [name for where, name in picks.items() if where[:len(path)] == path]
+            places = [hole.name for hole in self.places if len(hole.path) - 1 > len(path) and hole.path[1:len(path) + 1] == path
+                      and self.pick_of(self.at(hole.path[1:])) is not None and self.pick_of(self.at(hole.path[1:-1])) is None]
+            return {short_name(term): {"picks": {}, "numbers": within, "places": places}}
+        found, sides = {}, [side for side in range(1, len(term)) if side != at]
+        for value, side in enumerate(sides):
+            for name, leaf in self.leaves((*path, side), picks).items():
+                if name in found:
+                    raise CannotOpen(f"a choice holds {name} twice")
+                found[name] = dict(leaf, picks={picks[(*path, at)]: value, **leaf["picks"]})
+        return found
+
+    def at(self, path):
+        term = self.engine
+        for step in path:
+            term = term[step]
+        return term
+
+    def pick_of(self, term):
+        if isinstance(term, str) or not part_of(term):
+            return None
+        signature = self.library.signature(part_of(term))
+        found = [at for at, name in enumerate(signature.names, 1) if (PICK, name) in signature.premises]
+        return found[0] if found else None
 
     def renumbered(self):
         count = iter(range(1, len(self.numbers) + 1))
@@ -220,7 +258,16 @@ class Written:
         return between.join(form.format(n=number, place=at + 1, bytes=LIMITS + 4 * at) for at, number in enumerate(self.numbers))
 
     def numbers_source(self):
-        checks = "".join(self.check(number) for number in self.numbers)
+        groups = list(self.groups())
+        checked = "".join(f"""
+#[total]
+fn outside_{{at}}(n: &Numbers) -> &'static [u8]
+    ensures {{{{ length result.now ≡ 0 → specs.In_range_{{at}} n.now }}}}
+{{{{
+{{checks}}    b""
+}}}}
+""".format(at=at, checks="".join(map(self.check, group))) for at, group in groups)
+        asked = "".join(f"    let said = outside_{at}(n);\n    if !said.is_empty() {{ return said; }}\n" for at, _ in groups)
         return f"""#![targets("x86_64-linux")]
 #![never_panics]
 
@@ -230,12 +277,12 @@ ghost {{ from native.List use length }};
 pub struct Numbers {{
 {self.lines("    pub {n.word}: u32,")}
 }}
-
+{checked}
 #[total]
 pub fn outside(n: &Numbers) -> &'static [u8]
     ensures {{ length result.now ≡ 0 → specs.In_range n.now }}
 {{
-{checks}    b""
+{asked}    b""
 }}
 
 #[total]
@@ -245,6 +292,10 @@ pub fn in_range(n: &Numbers) -> bool
     outside(n).is_empty()
 }}
 """
+
+    def groups(self):
+        bound = [number for number in self.numbers if number.condition]
+        return enumerate(bound[at:at + GROUP] for at in range(0, len(bound), GROUP))
 
     def check(self, number):
         wrong = [f"n.{number.word} < {number.range.least}"] if number.range.least else []
@@ -258,10 +309,13 @@ pub fn in_range(n: &Numbers) -> bool
 
     def numbers_statement(self):
         term = self.opened.with_each([f"n.{number.word}" for number in self.numbers])
-        ranges = "\n".join(f"  pub {number.word} : {self.within(number)}" for number in self.numbers if number.condition)
+        ranges = "\n".join(f"  pub group_{at} : In_range_{at} n" for at, _ in self.groups())
+        parts = "\n".join(f"pub record In_range_{at} (n : Numbers) : Type 0 where\n"
+                          + "".join(f"  pub {number.word} : {self.within(number)}\n" for number in group) for at, group in self.groups())
         return f"""{self.uses(self.opened.engine)}from Rattle.open_numbers.types use Numbers
 {SORTS}from Prim.Native.Nat use ℕ, ◌≤◌
 
+{parts}
 pub record In_range (n : Numbers) : Type 0 where
 {ranges}
 
@@ -350,7 +404,8 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             "made_for": f"{self.asked.name}\n",
             "log": write(("log", *steps)) + "\n",
             "numbers.json": json.dumps({"numbers": [number.name for number in self.numbers],
-                                        "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers}}, indent=1) + "\n",
+                                        "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers},
+                                        "choices": self.opened.choices()}, indent=1) + "\n",
             "today.json": json.dumps({number.name: int(number.today) for number in self.numbers}, indent=1) + "\n",
             "numbers/src/lib.rt": self.numbers_source(),
             "numbers/specs/Lib.antt": self.numbers_statement(),

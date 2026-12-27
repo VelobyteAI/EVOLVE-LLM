@@ -21,7 +21,7 @@ pub const BYTES: usize = {size};
 
 #[total]
 fn word(bytes: &Vec<u8>, i: usize) -> u32 {{
-    if i > 1024 || bytes.len() < i + 4 {{ return 0; }}
+    if i > 65536 || bytes.len() < i + 4 {{ return 0; }}
     u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
 }}
 
@@ -68,6 +68,7 @@ class OpenBack:
         if engine.term[0] != JOINED:
             raise SystemExit(f"the engine is not a front and a back put together by {JOINED}")
         self.back = engine.term[-1]
+        self.steps = [step for step in engine.steps if step[0] == "state" and self.is_about_numbers(step)]
 
     def is_about_numbers(self, fact):
         named = {term for term in subterms(fact) if isinstance(term, str)}
@@ -77,8 +78,9 @@ class OpenBack:
         return ("problem",
                 ("inputs", ("ground", "contract.Ground"), *((name, "Nat") for name in self.numbers)),
                 ("assume", ("contract.Told", DIALECT, "ground"), ("guessing.Alone", "ground"), *self.assumed),
-                ("require", ("contract.Always_backs_within", DIALECT, "ground", self.back)),
-                ("yield", self.back, SORT),
+                ("params", ("back", SORT)),
+                ("require", ("contract.Always_backs_within", DIALECT, "ground", "back")),
+                ("yield", "back", SORT),
                 ("promise", "total"))
 
     def source(self):
@@ -91,6 +93,7 @@ def main():
     problem, log, out = map(Path, sys.argv[1:])
     found = OpenBack(problem, log)
     (out / "problem").write_text(write(found.problem()) + "\n")
+    (out / "log").write_text(write(("log", *found.steps, ("bind", "back", found.back))) + "\n")
     (out / "numbers.rt").write_text(found.source())
 
 
