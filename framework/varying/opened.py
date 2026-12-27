@@ -76,7 +76,7 @@ class Number:
 
 class Ranges:
     def __init__(self, library):
-        self.library, self.found = library, {}
+        self.library, self.asks, self.found = library, Asks(library), {}
         for package, names, taken, premises, facts in rules(library):
             if len(taken) == 1 and taken[0][1] == "Nat":
                 self.read(package, names[0], premises, facts)
@@ -104,16 +104,27 @@ class Ranges:
                 return None
         return Range(least, LARGEST_NUMBER if most is None else most, above, below)
 
+    def said_of(self, part, number):
+        at = self.library.signature(part).names.index(number) + 1
+        return [condition for place, condition in self.asks.found.get(part, ()) if place == at]
+
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
         if not premises:
-            return Range(0, LARGEST_NUMBER), None
+            every = Range(0, LARGEST_NUMBER)
+            return every, next((condition for condition in self.said_of(part, number) if self.found.get(condition) == every), None)
         if len(premises) > 1 or len(premises[0]) != 2:
             raise CannotOpen(f"{name} is bound to more than a range of its own: {' '.join(map(write, premises))}")
         condition = whole(premises[0][0], part.partition(".")[0])
         if condition not in self.found:
             raise CannotOpen(f"{name} has no range: no line in the library says for which numbers ({condition} {number}) holds")
         return self.found[condition], condition
+
+
+def with_names(term, named):
+    if isinstance(term, str):
+        return term
+    return named[term] if term in named else tuple(with_names(part, named) for part in term)
 
 
 class Asks:
@@ -156,10 +167,21 @@ class Opened:
         self.conditions = [("state", (number.condition, number.word)) for number in self.numbers if number.condition]
         self.kept = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
                      if step[0] in ("bind", "pick") or not any(map(is_number, subterms(step)))]
-        self.parts = list(dict.fromkeys(Asks(library).of(self.term, {*words, *fixed})))
+        self.parts = list(dict.fromkeys([*Asks(library).of(self.term, {*words, *fixed}), *self.stated(steps)]))
         built_in = [term for term in subterms(self.term) if is_number(term) and term not in fixed]
         if built_in:
             raise CannotOpen(f"some numbers of the engine have no name: {' '.join(built_in)}")
+
+    def stated(self, steps):
+        named = dict(self.renamed(self.engine, self.term))
+        return [with_names(step, named) for step in steps if step[0] == "state" and any(map(is_number, subterms(step)))]
+
+    def renamed(self, today, opened):
+        if isinstance(today, str) or today == opened:
+            return
+        yield today, opened
+        for one, other in zip(today, opened):
+            yield from self.renamed(one, other)
 
     def steps(self, evolve, problem):
         said = evolve.verdicts(problem, [*self.conditions, *self.parts])[len(self.conditions):]
