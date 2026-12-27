@@ -1,0 +1,516 @@
+use Rattle.adaptive_patience.specs as AP
+use Rattle.burst_quad_patience.specs as BQ
+use Rattle.deficit_patience.specs as DF
+use Rattle.fair_slo_patience.specs as FS
+use Rattle.heavy_shed_patience.specs as HS
+use Rattle.laxity_patience.specs as LX
+use Rattle.prefill_cost_patience.specs as PC
+use Rattle.sla_burst_patience.specs as SL
+use Rattle.sla_tier_patience.specs as ST
+use Rattle.slo_burst_patience.specs as SB
+from Rattle.expiring.specs use Asker, Patience
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, not, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+abbrev mk_pat : (S : Type 0) → S → (S → ℕ × List Asker → S × Option ℕ) → Patience
+mk_pat S fst stp = record { State = S; first = fst; step = stp }
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+cond_same : {A : Type 0} → (b : Bool) → (x : A) → cond b x x ≡ x
+cond_same true _ = refl
+cond_same false _ = refl
+
+cond_eq : {A : Type 0} → (b : Bool) → {t1 t2 f1 f2 : A} → t1 ≡ t2 → f1 ≡ f2 → cond b t1 f1 ≡ cond b t2 f2
+cond_eq true ht _ = ht
+cond_eq false _ hf = hf
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+mul_le_both : (a b c d : ℕ) → a ≤ b → c ≤ d → a * c ≤ b * d
+mul_le_both a b c d hab hcd =
+    let p1 : a * c ≤ b * c = mul_le_left a b c hab in
+    let p2 : c * b ≤ d * b = mul_le_left c d b hcd in
+    omega only (p1, p2)
+
+div_zero : (a : ℕ) → a / 0 ≡ 0
+div_zero _ = grind
+
+div_lt_zero : (a b : ℕ) → a < b → a / b ≡ 0
+div_lt_zero a b lt =
+    let bpos : 1 ≤ b = omega only lt in
+    let q = a / b in
+    let p : q * b ≤ a = grind only bpos in
+    bool_cases (eqb q 0)
+      (λ h. grind only h)
+      (λ h.
+        let q1 : 1 ≤ q = grind only h in
+        let lb : 1 * b ≤ q * b = mul_le_left 1 q b q1 in
+        absurd (omega only (lt, p, lb)))
+
+sq_div_zero : (n qd : ℕ) → n ≤ 65535 → 4294836226 ≤ qd → (n * n) / qd ≡ (n * n) / 0
+sq_div_zero n qd hn hqd =
+    let hsq : n * n ≤ 4294836225 = mul_le_both n 65535 n 65535 hn hn in
+    let h1 : (n * n) / qd ≡ 0 = div_lt_zero (n * n) qd (omega only (hsq, hqd)) in
+    let h2 : (n * n) / 0 ≡ 0 = div_zero (n * n) in
+    rw (h1, h2) refl
+
+pub adaptive_same_sec : (s hq1 hq2 tps : ℕ) → AP.adaptive_patience s s hq1 tps ≡ AP.adaptive_patience s s hq2 tps
+adaptive_same_sec s hq1 hq2 tps =
+    ap (mk_pat (Unit {0}) tt) (fun_ext (λ st. fun_ext (λ seen.
+      let h1 : cond (leb hq1 (length seen.1)) s s ≡ s = cond_same (leb hq1 (length seen.1)) s in
+      let h2 : cond (leb hq2 (length seen.1)) s s ≡ s = cond_same (leb hq2 (length seen.1)) s in
+      rw (h1, h2) refl)))
+
+pub adaptive_zero_hq : (bs1 bs2 ts tps : ℕ) → AP.adaptive_patience bs1 ts 0 tps ≡ AP.adaptive_patience bs2 ts 0 tps
+adaptive_zero_hq bs1 bs2 ts tps =
+    ap (mk_pat (Unit {0}) tt) (fun_ext (λ st. fun_ext (λ seen.
+      let h : leb 0 (length seen.1) ≡ true = grind in
+      rw h refl)))
+
+ap_pick_high_tps : (base tps now : ℕ) (has : Bool) (bi bo pl : ℕ) (l : List Asker) → 65536 ≤ tps →
+    AP.pick_worst base tps now has bi bo pl l ≡ AP.pick_worst base 0 now has bi bo pl l
+ap_pick_high_tps _ _ _ _ _ _ _ [] _ = refl
+ap_pick_high_tps base tps now has bi bo pl (a ∷ l) htps =
+    let hp : AP.cap_p a.prompt ≤ 65535 = grind in
+    let hd1 : AP.cap_p a.prompt / tps ≡ 0 = div_lt_zero (AP.cap_p a.prompt) tps (omega only (hp, htps)) in
+    let hd2 : AP.cap_p a.prompt / 0 ≡ 0 = div_zero (AP.cap_p a.prompt) in
+    let hbd : AP.budget_of base tps a.prompt ≡ AP.budget_of base 0 a.prompt = rw (hd1, hd2) refl in
+    let w = AP.waited_of now a.since in
+    let b = AP.budget_of base 0 a.prompt in
+    rw hbd
+      (cond_eq (a.free && leb b w)
+        (cond_eq (not has || ltb bo (w - b))
+          (ap_pick_high_tps base tps now true pl (w - b) (suc pl) l htps)
+          (ap_pick_high_tps base tps now has bi bo (suc pl) l htps))
+        (ap_pick_high_tps base tps now has bi bo (suc pl) l htps))
+
+pub adaptive_high_tps : (bs ts hq tps : ℕ) → 65536 ≤ tps → AP.adaptive_patience bs ts hq tps ≡ AP.adaptive_patience bs ts hq 0
+adaptive_high_tps bs ts hq tps htps =
+    ap (mk_pat (Unit {0}) tt) (fun_ext (λ st. fun_ext (λ seen.
+      let eff = cond (leb hq (length seen.1)) ts bs in
+      ap (λ r. (st, r)) (ap_pick_high_tps eff tps seen.0 false 0 0 0 seen.1 htps))))
+
+st_pick_same_sec : (s sc1 sc2 est now bt bi bo pl : ℕ) (l : List Asker) →
+    ST.pick_victim s s sc1 est now bt bi bo pl l ≡ ST.pick_victim s s sc2 est now bt bi bo pl l
+st_pick_same_sec _ _ _ _ _ _ _ _ _ [] = refl
+st_pick_same_sec s sc1 sc2 est now bt bi bo pl (a ∷ l) =
+    let h1 : ST.sla_of s s sc1 a.prompt ≡ s = cond_same (leb a.prompt sc1) s in
+    let h2 : ST.sla_of s s sc2 a.prompt ≡ s = cond_same (leb a.prompt sc2) s in
+    let w = ST.waited_of now a.since in
+    let pred = ST.cap_sec w + est in
+    let tier = cond (leb s w) 2 (cond (ltb s pred) 1 0) in
+    let over = cond (leb s w) (w - s) (cond (ltb s pred) (pred - s) 0) in
+    let better = ltb 0 tier && (ltb bt tier || (eqb bt tier && ltb bo over)) in
+    rw (h1, h2)
+      (cond_eq a.free
+        (cond_eq better
+          (st_pick_same_sec s sc1 sc2 est now tier pl over (suc pl) l)
+          (st_pick_same_sec s sc1 sc2 est now bt bi bo (suc pl) l))
+        (st_pick_same_sec s sc1 sc2 est now bt bi bo (suc pl) l))
+
+pub sla_tier_same_sec : (s sc1 sc2 tps : ℕ) → ST.sla_tier_patience s s sc1 tps ≡ ST.sla_tier_patience s s sc2 tps
+sla_tier_same_sec s sc1 sc2 tps =
+    ap (mk_pat (Unit {0}) tt) (fun_ext (λ st. fun_ext (λ seen.
+      let est = ST.cap_sec (ST.queued_tokens 0 seen.1 / tps) in
+      ap (λ r. (st, r)) (st_pick_same_sec s sc1 sc2 est seen.0 0 0 0 0 seen.1))))
+
+st_qtok_le : (acc : ℕ) (l : List Asker) → acc ≤ 1073741824 → ST.queued_tokens acc l ≤ 1073741824
+st_qtok_le acc [] h = h
+st_qtok_le acc (a ∷ l) h =
+    let hnext : cond a.free (ST.add_cap acc (ST.cap_p a.prompt)) acc ≤ 1073741824 =
+      bool_cases a.free (λ hf. rw hf grind) (λ hf. rw hf h) in
+    st_qtok_le (cond a.free (ST.add_cap acc (ST.cap_p a.prompt)) acc) l hnext
+
+pub sla_tier_high_tps : (ssec lsec scut tps : ℕ) → 1073741825 ≤ tps →
+    ST.sla_tier_patience ssec lsec scut tps ≡ ST.sla_tier_patience ssec lsec scut 0
+sla_tier_high_tps ssec lsec scut tps htps =
+    ap (mk_pat (Unit {0}) tt) (fun_ext (λ st. fun_ext (λ seen.
+      let hq : ST.queued_tokens 0 seen.1 ≤ 1073741824 = st_qtok_le 0 seen.1 omega in
+      let h1 : ST.queued_tokens 0 seen.1 / tps ≡ 0 = div_lt_zero (ST.queued_tokens 0 seen.1) tps (omega only (hq, htps)) in
+      let h2 : ST.queued_tokens 0 seen.1 / 0 ≡ 0 = div_zero (ST.queued_tokens 0 seen.1) in
+      rw (h1, h2) refl)))
+
+hs_sum_le : (ow acc : ℕ) (l : List Asker) → acc ≤ 16777216 → HS.sum_work ow acc l ≤ 16777216
+hs_sum_le _ acc [] h = h
+hs_sum_le ow acc (a ∷ l) _ =
+    let hnext : HS.add_cap acc (HS.work_of ow a) ≤ 16777216 = grind in
+    hs_sum_le ow (HS.add_cap acc (HS.work_of ow a)) l hnext
+
+hs_pick_eq : (ov1 ov2 : Bool) (hs mw1 mw2 ow1 ow2 now : ℕ) (has : Bool) (bi bs pl : ℕ) (l : List Asker) →
+    ((a : Asker) → HS.score_of ov1 hs mw1 ow1 now a ≡ HS.score_of ov2 hs mw2 ow2 now a) →
+    HS.pick_heavy ov1 hs mw1 ow1 now has bi bs pl l ≡ HS.pick_heavy ov2 hs mw2 ow2 now has bi bs pl l
+hs_pick_eq _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+hs_pick_eq ov1 ov2 hs mw1 mw2 ow1 ow2 now has bi bs pl (a ∷ l) hsc =
+    let hs1 = hsc a in
+    let s = HS.score_of ov2 hs mw2 ow2 now a in
+    rw hs1
+      (cond_eq (ltb 0 s && (not has || ltb bs s))
+        (hs_pick_eq ov1 ov2 hs mw1 mw2 ow1 ow2 now true pl s (suc pl) l hsc)
+        (hs_pick_eq ov1 ov2 hs mw1 mw2 ow1 ow2 now has bi bs (suc pl) l hsc))
+
+pub heavy_shed_mw_ge_hs : (hs mw tc ow : ℕ) → hs ≤ mw →
+    HS.heavy_shed_patience hs mw tc ow ≡ HS.heavy_shed_patience hs 0 16777217 0
+heavy_shed_mw_ge_hs hs mw tc ow hle =
+    ap (mk_pat (Unit {0}) tt) (fun_ext (λ st. fun_ext (λ seen.
+      let ov1 = leb tc (HS.sum_work ow 0 seen.1) in
+      let hsum : HS.sum_work 0 0 seen.1 ≤ 16777216 = hs_sum_le 0 0 seen.1 omega in
+      let hov2 : leb 16777217 (HS.sum_work 0 0 seen.1) ≡ false = grind only hsum in
+      let hpk : HS.pick_heavy ov1 hs mw ow seen.0 false 0 0 0 seen.1 ≡
+                HS.pick_heavy false hs 0 0 seen.0 false 0 0 0 seen.1 =
+        hs_pick_eq ov1 false hs mw 0 ow 0 seen.0 false 0 0 0 seen.1
+          (λ a. go ov1 a.free (HS.waited_of seen.0 a.since) (HS.cap_m (HS.waited_of seen.0 a.since)) (HS.work_of ow a) (HS.work_of 0 a)) in
+      rw (hov2, hpk) refl)))
+  where
+    go : (ov fr : Bool) (w cw wk1 wk2 : ℕ) →
+        cond (not fr) 0 (cond (leb hs w) (16777216 + cw) (cond (ov && leb mw w) (1 + wk1) 0)) ≡
+        cond (not fr) 0 (cond (leb hs w) (16777216 + cw) (cond (false && leb 0 w) (1 + wk2) 0))
+    go ov fr w cw wk1 wk2 = grind only hle
+
+pub heavy_shed_high_tc : (hs mw tc ow : ℕ) → 16777217 ≤ tc →
+    HS.heavy_shed_patience hs mw tc ow ≡ HS.heavy_shed_patience hs 0 16777217 0
+heavy_shed_high_tc hs mw tc ow htc =
+    ap (mk_pat (Unit {0}) tt) (fun_ext (λ st. fun_ext (λ seen.
+      let hsum1 : HS.sum_work ow 0 seen.1 ≤ 16777216 = hs_sum_le ow 0 seen.1 omega in
+      let hsum2 : HS.sum_work 0 0 seen.1 ≤ 16777216 = hs_sum_le 0 0 seen.1 omega in
+      let hov1 : leb tc (HS.sum_work ow 0 seen.1) ≡ false = grind only (hsum1, htc) in
+      let hov2 : leb 16777217 (HS.sum_work 0 0 seen.1) ≡ false = grind only hsum2 in
+      let hpk : HS.pick_heavy false hs mw ow seen.0 false 0 0 0 seen.1 ≡
+                HS.pick_heavy false hs 0 0 seen.0 false 0 0 0 seen.1 =
+        hs_pick_eq false false hs mw 0 ow 0 seen.0 false 0 0 0 seen.1 (λ a. refl) in
+      rw (hov1, hov2, hpk) refl)))
+
+lx_pick_same_sec : (s sc1 sc2 ts ow est now bt bi bk pl : ℕ) (l : List Asker) →
+    LX.pick_laxity s s sc1 ts ow est now bt bi bk pl l ≡ LX.pick_laxity s s sc2 ts ow est now bt bi bk pl l
+lx_pick_same_sec _ _ _ _ _ _ _ _ _ _ _ [] = refl
+lx_pick_same_sec s sc1 sc2 ts ow est now bt bi bk pl (a ∷ l) =
+    let h1 : LX.sla_of s s sc1 a.prompt ≡ s = cond_same (leb a.prompt sc1) s in
+    let h2 : LX.sla_of s s sc2 a.prompt ≡ s = cond_same (leb a.prompt sc2) s in
+    let w = LX.waited_of now a.since in
+    let wk = LX.work_of ow a in
+    let pred = LX.cap_sec w + est + LX.cap_sec (wk / ts) in
+    let tier = cond (leb s w) 2 (cond (ltb s pred) 1 0) in
+    let key = cond (leb s w) (w - s) (cond (ltb s pred) wk 0) in
+    let better = ltb 0 tier && (ltb bt tier || (eqb bt tier && ltb bk key)) in
+    rw (h1, h2)
+      (cond_eq a.free
+        (cond_eq better
+          (lx_pick_same_sec s sc1 sc2 ts ow est now tier pl key (suc pl) l)
+          (lx_pick_same_sec s sc1 sc2 ts ow est now bt bi bk (suc pl) l))
+        (lx_pick_same_sec s sc1 sc2 ts ow est now bt bi bk (suc pl) l))
+
+pub laxity_same_sec : (s sc1 sc2 ts ow : ℕ) → LX.laxity_patience s s sc1 ts ow ≡ LX.laxity_patience s s sc2 ts ow
+laxity_same_sec s sc1 sc2 ts ow =
+    ap (mk_pat (Unit {0}) tt) (fun_ext (λ st. fun_ext (λ seen.
+      let ql = LX.queue_load ow 0 0 seen.1 in
+      let eff = cond (eqb ql.0 0) 1 ql.0 * ts in
+      let est = LX.cap_sec (ql.1 / eff) in
+      ap (λ r. (st, r)) (lx_pick_same_sec s sc1 sc2 ts ow est seen.0 0 0 0 0 seen.1))))
+
+pc_pick_same_sec : (s sc1 sc2 qd ts ow est now bt bi bk pl : ℕ) (l : List Asker) →
+    PC.pick_victim s s sc1 qd ts ow est now bt bi bk pl l ≡ PC.pick_victim s s sc2 qd ts ow est now bt bi bk pl l
+pc_pick_same_sec _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+pc_pick_same_sec s sc1 sc2 qd ts ow est now bt bi bk pl (a ∷ l) =
+    let h1 : PC.sla_of s s sc1 a.prompt ≡ s = cond_same (leb a.prompt sc1) s in
+    let h2 : PC.sla_of s s sc2 a.prompt ≡ s = cond_same (leb a.prompt sc2) s in
+    let w = PC.waited_of now a.since in
+    let wk = PC.work_of qd ow a in
+    let pred = PC.cap_sec w + est + PC.cap_sec (wk / ts) in
+    let tier = cond (leb s w) 2 (cond (ltb s pred) 1 0) in
+    let key = cond (leb s w) (w - s) (cond (ltb s pred) wk 0) in
+    let better = ltb 0 tier && (ltb bt tier || (eqb bt tier && ltb bk key)) in
+    rw (h1, h2)
+      (cond_eq a.free
+        (cond_eq better
+          (pc_pick_same_sec s sc1 sc2 qd ts ow est now tier pl key (suc pl) l)
+          (pc_pick_same_sec s sc1 sc2 qd ts ow est now bt bi bk (suc pl) l))
+        (pc_pick_same_sec s sc1 sc2 qd ts ow est now bt bi bk (suc pl) l))
+
+pub prefill_cost_same_sec : (s sc1 sc2 qd ts ow : ℕ) →
+    PC.prefill_cost_patience s s sc1 qd ts ow ≡ PC.prefill_cost_patience s s sc2 qd ts ow
+prefill_cost_same_sec s sc1 sc2 qd ts ow =
+    ap (mk_pat (Unit {0}) tt) (fun_ext (λ st. fun_ext (λ seen.
+      let ql = PC.queue_load qd ow 0 0 seen.1 in
+      let eff = cond (eqb ql.0 0) 1 ql.0 * ts in
+      let est = PC.cap_sec (ql.1 / eff) in
+      ap (λ r. (st, r)) (pc_pick_same_sec s sc1 sc2 qd ts ow est seen.0 0 0 0 0 seen.1))))
+
+bq_qstats_le : (now cnt mw : ℕ) (l : List Asker) → cnt ≤ 1048576 → (BQ.queue_stats now cnt mw l).0 ≤ 1048576
+bq_qstats_le _ cnt _ [] h = h
+bq_qstats_le now cnt mw (a ∷ l) h =
+    bool_cases a.free
+      (λ hf.
+        let hnc : cond (ltb cnt 1048576) (suc cnt) cnt ≤ 1048576 = grind only h in
+        rw hf (bq_qstats_le now (cond (ltb cnt 1048576) (suc cnt) cnt) (cond (ltb mw (BQ.waited_of now a.since)) (BQ.waited_of now a.since) mw) l hnc))
+      (λ hf. rw hf (bq_qstats_le now cnt mw l h))
+
+bq_pick_high_qd : (qd ow : ℕ) (has : Bool) (idx bw pl : ℕ) (l : List Asker) → 4294836226 ≤ qd →
+    BQ.pick_heaviest qd ow has idx bw pl l ≡ BQ.pick_heaviest 0 ow has idx bw pl l
+bq_pick_high_qd _ _ _ _ _ _ [] _ = refl
+bq_pick_high_qd qd ow has idx bw pl (a ∷ l) hqd =
+    let hp : BQ.cap_p a.prompt ≤ 65535 = grind in
+    let hwk : BQ.work_of qd ow a ≡ BQ.work_of 0 ow a =
+      let hd = sq_div_zero (BQ.cap_p a.prompt) qd hp hqd in
+      rw hd refl in
+    let wk = BQ.work_of 0 ow a in
+    rw hwk
+      (cond_eq a.free
+        (cond_eq (not has || ltb bw wk)
+          (bq_pick_high_qd qd ow true pl wk (suc pl) l hqd)
+          (bq_pick_high_qd qd ow has idx bw (suc pl) l hqd))
+        (bq_pick_high_qd qd ow has idx bw (suc pl) l hqd))
+
+pub burst_quad_high_qd : (hs ts iv qt qd ow : ℕ) → 4294836226 ≤ qd →
+    BQ.burst_quad_patience hs ts iv qt qd ow ≡ BQ.burst_quad_patience hs ts iv qt 0 ow
+burst_quad_high_qd hs ts iv qt qd ow hqd =
+    ap (mk_pat BQ.CodelState BQ.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let hpk = bq_pick_high_qd qd ow false 0 0 0 seen.1 hqd in
+      rw hpk refl)))
+
+pub burst_quad_high_qt : (hs ts iv qt qd ow : ℕ) → 1048577 ≤ qt →
+    BQ.burst_quad_patience hs ts iv qt qd ow ≡ BQ.burst_quad_patience hs 0 0 1048577 0 0
+burst_quad_high_qt hs ts iv qt qd ow hqt =
+    ap (mk_pat BQ.CodelState BQ.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let hq : (BQ.queue_stats seen.0 0 0 seen.1).0 ≤ 1048576 = bq_qstats_le seen.0 0 0 seen.1 omega in
+      let h1 : leb qt (BQ.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only (hq, hqt) in
+      let h2 : leb 1048577 (BQ.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only hq in
+      rw (h1, h2) refl)))
+
+df_qstats_le : (now cnt mw : ℕ) (l : List Asker) → cnt ≤ 1048576 → (DF.queue_stats now cnt mw l).0 ≤ 1048576
+df_qstats_le _ cnt _ [] h = h
+df_qstats_le now cnt mw (a ∷ l) h =
+    bool_cases a.free
+      (λ hf.
+        let hnc : cond (ltb cnt 1048576) (suc cnt) cnt ≤ 1048576 = grind only h in
+        rw hf (df_qstats_le now (cond (ltb cnt 1048576) (suc cnt) cnt) (cond (ltb mw (DF.waited_of now a.since)) (DF.waited_of now a.since) mw) l hnc))
+      (λ hf. rw hf (df_qstats_le now cnt mw l h))
+
+pub deficit_high_qt : (hs ts iv qt ow : ℕ) → 1048577 ≤ qt →
+    DF.deficit_patience hs ts iv qt ow ≡ DF.deficit_patience hs 0 0 1048577 0
+deficit_high_qt hs ts iv qt ow hqt =
+    ap (mk_pat DF.CodelState DF.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let hq : (DF.queue_stats seen.0 0 0 seen.1).0 ≤ 1048576 = df_qstats_le seen.0 0 0 seen.1 omega in
+      let h1 : leb qt (DF.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only (hq, hqt) in
+      let h2 : leb 1048577 (DF.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only hq in
+      rw (h1, h2) refl)))
+
+sb_qstats_le : (now cnt mw : ℕ) (l : List Asker) → cnt ≤ 1048576 → (SB.queue_stats now cnt mw l).0 ≤ 1048576
+sb_qstats_le _ cnt _ [] h = h
+sb_qstats_le now cnt mw (a ∷ l) h =
+    bool_cases a.free
+      (λ hf.
+        let hnc : cond (ltb cnt 1048576) (suc cnt) cnt ≤ 1048576 = grind only h in
+        rw hf (sb_qstats_le now (cond (ltb cnt 1048576) (suc cnt) cnt) (cond (ltb mw (SB.waited_of now a.since)) (SB.waited_of now a.since) mw) l hnc))
+      (λ hf. rw hf (sb_qstats_le now cnt mw l h))
+
+sb_overdue_same_sec : (s sc1 sc2 now : ℕ) (has : Bool) (idx bo pl : ℕ) (l : List Asker) →
+    SB.pick_overdue s s sc1 now has idx bo pl l ≡ SB.pick_overdue s s sc2 now has idx bo pl l
+sb_overdue_same_sec _ _ _ _ _ _ _ _ [] = refl
+sb_overdue_same_sec s sc1 sc2 now has idx bo pl (a ∷ l) =
+    let h1 : SB.deadline_of s s sc1 a ≡ s = cond_same (leb a.prompt sc1) s in
+    let h2 : SB.deadline_of s s sc2 a ≡ s = cond_same (leb a.prompt sc2) s in
+    let w = SB.waited_of now a.since in
+    rw (h1, h2)
+      (cond_eq a.free
+        (cond_eq (leb s w)
+          (cond_eq (not has || ltb bo (w - s))
+            (sb_overdue_same_sec s sc1 sc2 now true pl (w - s) (suc pl) l)
+            (sb_overdue_same_sec s sc1 sc2 now has idx bo (suc pl) l))
+          (sb_overdue_same_sec s sc1 sc2 now has idx bo (suc pl) l))
+        (sb_overdue_same_sec s sc1 sc2 now has idx bo (suc pl) l))
+
+sb_pick_high_qd : (qd ow : ℕ) (has : Bool) (idx bw pl : ℕ) (l : List Asker) → 4294836226 ≤ qd →
+    SB.pick_heaviest qd ow has idx bw pl l ≡ SB.pick_heaviest 0 ow has idx bw pl l
+sb_pick_high_qd _ _ _ _ _ _ [] _ = refl
+sb_pick_high_qd qd ow has idx bw pl (a ∷ l) hqd =
+    let hp : SB.cap_p a.prompt ≤ 65535 = grind in
+    let hwk : SB.work_of qd ow a ≡ SB.work_of 0 ow a =
+      let hd = sq_div_zero (SB.cap_p a.prompt) qd hp hqd in
+      rw hd refl in
+    let wk = SB.work_of 0 ow a in
+    rw hwk
+      (cond_eq a.free
+        (cond_eq (not has || ltb bw wk)
+          (sb_pick_high_qd qd ow true pl wk (suc pl) l hqd)
+          (sb_pick_high_qd qd ow has idx bw (suc pl) l hqd))
+        (sb_pick_high_qd qd ow has idx bw (suc pl) l hqd))
+
+pub slo_burst_same_sec : (s sc1 sc2 ts iv qt qd ow : ℕ) →
+    SB.slo_burst_patience s s sc1 ts iv qt qd ow ≡ SB.slo_burst_patience s s sc2 ts iv qt qd ow
+slo_burst_same_sec s sc1 sc2 ts iv qt qd ow =
+    ap (mk_pat SB.CodelState SB.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let hpk = sb_overdue_same_sec s sc1 sc2 seen.0 false 0 0 0 seen.1 in
+      rw hpk refl)))
+
+pub slo_burst_high_qd : (ss ls sc ts iv qt qd ow : ℕ) → 4294836226 ≤ qd →
+    SB.slo_burst_patience ss ls sc ts iv qt qd ow ≡ SB.slo_burst_patience ss ls sc ts iv qt 0 ow
+slo_burst_high_qd ss ls sc ts iv qt qd ow hqd =
+    ap (mk_pat SB.CodelState SB.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let hpk = sb_pick_high_qd qd ow false 0 0 0 seen.1 hqd in
+      rw hpk refl)))
+
+pub slo_burst_high_qt : (ss ls sc ts iv qt qd ow : ℕ) → 1048577 ≤ qt →
+    SB.slo_burst_patience ss ls sc ts iv qt qd ow ≡ SB.slo_burst_patience ss ls sc 0 0 1048577 0 0
+slo_burst_high_qt ss ls sc ts iv qt qd ow hqt =
+    ap (mk_pat SB.CodelState SB.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let hq : (SB.queue_stats seen.0 0 0 seen.1).0 ≤ 1048576 = sb_qstats_le seen.0 0 0 seen.1 omega in
+      let h1 : leb qt (SB.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only (hq, hqt) in
+      let h2 : leb 1048577 (SB.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only hq in
+      rw (h1, h2) refl)))
+
+fs_qstats_le : (now cnt mw : ℕ) (l : List Asker) → cnt ≤ 1048576 → (FS.queue_stats now cnt mw l).0 ≤ 1048576
+fs_qstats_le _ cnt _ [] h = h
+fs_qstats_le now cnt mw (a ∷ l) h =
+    bool_cases a.free
+      (λ hf.
+        let hnc : cond (ltb cnt 1048576) (suc cnt) cnt ≤ 1048576 = grind only h in
+        rw hf (fs_qstats_le now (cond (ltb cnt 1048576) (suc cnt) cnt) (cond (ltb mw (FS.waited_of now a.since)) (FS.waited_of now a.since) mw) l hnc))
+      (λ hf. rw hf (fs_qstats_le now cnt mw l h))
+
+fs_overdue_same_sec : (s sc1 sc2 now : ℕ) (has : Bool) (idx bo pl : ℕ) (l : List Asker) →
+    FS.pick_overdue s s sc1 now has idx bo pl l ≡ FS.pick_overdue s s sc2 now has idx bo pl l
+fs_overdue_same_sec _ _ _ _ _ _ _ _ [] = refl
+fs_overdue_same_sec s sc1 sc2 now has idx bo pl (a ∷ l) =
+    let h1 : FS.deadline_of s s sc1 a ≡ s = cond_same (leb a.prompt sc1) s in
+    let h2 : FS.deadline_of s s sc2 a ≡ s = cond_same (leb a.prompt sc2) s in
+    let w = FS.waited_of now a.since in
+    rw (h1, h2)
+      (cond_eq a.free
+        (cond_eq (leb s w)
+          (cond_eq (not has || ltb bo (w - s))
+            (fs_overdue_same_sec s sc1 sc2 now true pl (w - s) (suc pl) l)
+            (fs_overdue_same_sec s sc1 sc2 now has idx bo (suc pl) l))
+          (fs_overdue_same_sec s sc1 sc2 now has idx bo (suc pl) l))
+        (fs_overdue_same_sec s sc1 sc2 now has idx bo (suc pl) l))
+
+fs_aged_high_qd : (ma qd ow now : ℕ) (has : Bool) (idx bw pl : ℕ) (l : List Asker) → 4294836226 ≤ qd →
+    FS.pick_aged_heaviest ma qd ow now has idx bw pl l ≡ FS.pick_aged_heaviest ma 0 ow now has idx bw pl l
+fs_aged_high_qd _ _ _ _ _ _ _ _ [] _ = refl
+fs_aged_high_qd ma qd ow now has idx bw pl (a ∷ l) hqd =
+    let hp : FS.cap_p a.prompt ≤ 65535 = grind in
+    let hwk : FS.work_of qd ow a ≡ FS.work_of 0 ow a =
+      let hd = sq_div_zero (FS.cap_p a.prompt) qd hp hqd in
+      rw hd refl in
+    let w = FS.waited_of now a.since in
+    let wk = FS.work_of 0 ow a in
+    rw hwk
+      (cond_eq a.free
+        (cond_eq (leb ma w)
+          (cond_eq (not has || ltb bw wk)
+            (fs_aged_high_qd ma qd ow now true pl wk (suc pl) l hqd)
+            (fs_aged_high_qd ma qd ow now has idx bw (suc pl) l hqd))
+          (fs_aged_high_qd ma qd ow now has idx bw (suc pl) l hqd))
+        (fs_aged_high_qd ma qd ow now has idx bw (suc pl) l hqd))
+
+fs_pick_high_qd : (qd ow : ℕ) (has : Bool) (idx bw pl : ℕ) (l : List Asker) → 4294836226 ≤ qd →
+    FS.pick_heaviest qd ow has idx bw pl l ≡ FS.pick_heaviest 0 ow has idx bw pl l
+fs_pick_high_qd _ _ _ _ _ _ [] _ = refl
+fs_pick_high_qd qd ow has idx bw pl (a ∷ l) hqd =
+    let hp : FS.cap_p a.prompt ≤ 65535 = grind in
+    let hwk : FS.work_of qd ow a ≡ FS.work_of 0 ow a =
+      let hd = sq_div_zero (FS.cap_p a.prompt) qd hp hqd in
+      rw hd refl in
+    let wk = FS.work_of 0 ow a in
+    rw hwk
+      (cond_eq a.free
+        (cond_eq (not has || ltb bw wk)
+          (fs_pick_high_qd qd ow true pl wk (suc pl) l hqd)
+          (fs_pick_high_qd qd ow has idx bw (suc pl) l hqd))
+        (fs_pick_high_qd qd ow has idx bw (suc pl) l hqd))
+
+pub fair_slo_same_sec : (s sc1 sc2 ts iv qt ma qd ow : ℕ) →
+    FS.fair_slo_patience s s sc1 ts iv qt ma qd ow ≡ FS.fair_slo_patience s s sc2 ts iv qt ma qd ow
+fair_slo_same_sec s sc1 sc2 ts iv qt ma qd ow =
+    ap (mk_pat FS.FairCodelState FS.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let hpk = fs_overdue_same_sec s sc1 sc2 seen.0 false 0 0 0 seen.1 in
+      rw hpk refl)))
+
+pub fair_slo_high_qd : (ss ls sc ts iv qt ma qd ow : ℕ) → 4294836226 ≤ qd →
+    FS.fair_slo_patience ss ls sc ts iv qt ma qd ow ≡ FS.fair_slo_patience ss ls sc ts iv qt ma 0 ow
+fair_slo_high_qd ss ls sc ts iv qt ma qd ow hqd =
+    ap (mk_pat FS.FairCodelState FS.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let h1 = fs_aged_high_qd ma qd ow seen.0 false 0 0 0 seen.1 hqd in
+      let h2 = fs_pick_high_qd qd ow false 0 0 0 seen.1 hqd in
+      rw (h1, h2) refl)))
+
+pub fair_slo_high_qt : (ss ls sc ts iv qt ma qd ow : ℕ) → 1048577 ≤ qt →
+    FS.fair_slo_patience ss ls sc ts iv qt ma qd ow ≡ FS.fair_slo_patience ss ls sc 0 0 1048577 0 0 0
+fair_slo_high_qt ss ls sc ts iv qt ma qd ow hqt =
+    ap (mk_pat FS.FairCodelState FS.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let hq : (FS.queue_stats seen.0 0 0 seen.1).0 ≤ 1048576 = fs_qstats_le seen.0 0 0 seen.1 omega in
+      let h1 : leb qt (FS.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only (hq, hqt) in
+      let h2 : leb 1048577 (FS.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only hq in
+      rw (h1, h2) refl)))
+
+sl_qstats_le : (now cnt mw : ℕ) (l : List Asker) → cnt ≤ 1048576 → (SL.queue_stats now cnt mw l).0 ≤ 1048576
+sl_qstats_le _ cnt _ [] h = h
+sl_qstats_le now cnt mw (a ∷ l) h =
+    bool_cases a.free
+      (λ hf.
+        let hnc : cond (ltb cnt 1048576) (suc cnt) cnt ≤ 1048576 = grind only h in
+        rw hf (sl_qstats_le now (cond (ltb cnt 1048576) (suc cnt) cnt) (cond (ltb mw (SL.waited_of now a.since)) (SL.waited_of now a.since) mw) l hnc))
+      (λ hf. rw hf (sl_qstats_le now cnt mw l h))
+
+sl_victim_high_qd : (ol : Bool) (sc ma qd ow now : ℕ) (has : Bool) (idx bw pl : ℕ) (l : List Asker) → 4294836226 ≤ qd →
+    SL.pick_victim ol sc ma qd ow now has idx bw pl l ≡ SL.pick_victim ol sc ma 0 ow now has idx bw pl l
+sl_victim_high_qd _ _ _ _ _ _ _ _ _ _ [] _ = refl
+sl_victim_high_qd ol sc ma qd ow now has idx bw pl (a ∷ l) hqd =
+    let hp : SL.cap_p a.prompt ≤ 65535 = grind in
+    let hwk : SL.work_of qd ow a ≡ SL.work_of 0 ow a =
+      let hd = sq_div_zero (SL.cap_p a.prompt) qd hp hqd in
+      rw hd refl in
+    let ok_len = not ol || ltb sc a.prompt in
+    let w = SL.waited_of now a.since in
+    let wk = SL.work_of 0 ow a in
+    rw hwk
+      (cond_eq a.free
+        (cond_eq (ok_len && leb ma w)
+          (cond_eq (not has || ltb bw wk)
+            (sl_victim_high_qd ol sc ma qd ow now true pl wk (suc pl) l hqd)
+            (sl_victim_high_qd ol sc ma qd ow now has idx bw (suc pl) l hqd))
+          (sl_victim_high_qd ol sc ma qd ow now has idx bw (suc pl) l hqd))
+        (sl_victim_high_qd ol sc ma qd ow now has idx bw (suc pl) l hqd))
+
+sl_overdue_no_drop : (ss ls sc tp1 tp2 now : ℕ) (has : Bool) (idx bo pl : ℕ) (l : List Asker) →
+    SL.pick_overdue ss ls sc tp1 false now has idx bo pl l ≡ SL.pick_overdue ss ls sc tp2 false now has idx bo pl l
+sl_overdue_no_drop _ _ _ _ _ _ _ _ _ _ [] = refl
+sl_overdue_no_drop ss ls sc tp1 tp2 now has idx bo pl (a ∷ l) =
+    let w = SL.waited_of now a.since in
+    let dl = cond (leb a.prompt sc) ss ls in
+    cond_eq a.free
+      (cond_eq (leb dl w)
+        (cond_eq (not has || ltb bo (w - dl))
+          (sl_overdue_no_drop ss ls sc tp1 tp2 now true pl (w - dl) (suc pl) l)
+          (sl_overdue_no_drop ss ls sc tp1 tp2 now has idx bo (suc pl) l))
+        (sl_overdue_no_drop ss ls sc tp1 tp2 now has idx bo (suc pl) l))
+      (sl_overdue_no_drop ss ls sc tp1 tp2 now has idx bo (suc pl) l)
+
+pub sla_burst_high_qd : (ss ls sc tp ts iv qt ma qd ow : ℕ) → 4294836226 ≤ qd →
+    SL.sla_burst_patience ss ls sc tp ts iv qt ma qd ow ≡ SL.sla_burst_patience ss ls sc tp ts iv qt ma 0 ow
+sla_burst_high_qd ss ls sc tp ts iv qt ma qd ow hqd =
+    ap (mk_pat SL.BurstCodelState SL.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let h1 = sl_victim_high_qd true sc ma qd ow seen.0 false 0 0 0 seen.1 hqd in
+      let h2 = sl_victim_high_qd true sc 0 qd ow seen.0 false 0 0 0 seen.1 hqd in
+      let h3 = sl_victim_high_qd false sc ma qd ow seen.0 false 0 0 0 seen.1 hqd in
+      let h4 = sl_victim_high_qd false sc 0 qd ow seen.0 false 0 0 0 seen.1 hqd in
+      rw (h1, h2, h3, h4) refl)))
+
+pub sla_burst_high_qt : (ss ls sc tp ts iv qt ma qd ow : ℕ) → 1048577 ≤ qt →
+    SL.sla_burst_patience ss ls sc tp ts iv qt ma qd ow ≡ SL.sla_burst_patience ss ls sc 0 0 0 1048577 0 0 0
+sla_burst_high_qt ss ls sc tp ts iv qt ma qd ow hqt =
+    ap (mk_pat SL.BurstCodelState SL.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let hq : (SL.queue_stats seen.0 0 0 seen.1).0 ≤ 1048576 = sl_qstats_le seen.0 0 0 seen.1 omega in
+      let h1 : leb qt (SL.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only (hq, hqt) in
+      let h2 : leb 1048577 (SL.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only hq in
+      let hpk = sl_overdue_no_drop ss ls sc tp 0 seen.0 false 0 0 0 seen.1 in
+      rw (h1, h2, hpk) refl)))
