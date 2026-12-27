@@ -1,0 +1,143 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, Adviser, later};
+use coalesced::Question;
+
+#[derive(Drop)]
+pub struct Note {
+    pub owner: u64,
+    pub seat: usize,
+}
+
+#[total]
+fn seat_in(owner: u64, notes: &[Note]) -> Option<usize>
+    ensures { result ≡ specs.seat_in owner notes.now }
+{
+    let mut rest = notes;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return Some(rest[0].seat); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn was_in(owner: u64, now: &[Note], last: &[Note]) -> Option<usize>
+    ensures { result ≡ specs.was_in owner now.now last.now }
+{
+    if let Some(seat) = seat_in(owner, now) { return Some(seat); }
+    seat_in(owner, last)
+}
+
+#[total]
+fn size_at(slots: &[Vec<u32>], seat: usize) -> usize
+    ensures { result ≡ specs.size_at slots.now seat }
+{
+    if seat < slots.len() { slots[seat].len() } else { 0 }
+}
+
+#[total]
+fn share_at(rows: &[Vec<usize>], seat: usize) -> usize
+    ensures { result ≡ specs.get_or (specs.next_row rows.now) seat 0 }
+{
+    if rows.is_empty() || seat >= rows[0].len() { 0 } else { rows[0][seat] }
+}
+
+#[total]
+fn goes_on_there(slots: &[Vec<u32>], rows: &[Vec<usize>], seat: usize) -> bool
+    ensures { result ≡ specs.goes_on_there slots.now (specs.next_row rows.now) seat }
+{
+    let size = size_at(slots, seat);
+    size > 0 && size <= share_at(rows, seat)
+}
+
+#[total]
+fn next_advice(told: &[Advice]) -> Advice
+    ensures { result ≡ specs.next_advice told.now }
+{
+    if told.is_empty() { return Advice { go: false, seat: 0, draw: 0 }; }
+    Advice { go: told[0].go, seat: told[0].seat, draw: told[0].draw }
+}
+
+#[total]
+fn seat_for(slots: &[Vec<u32>], rows: &[Vec<usize>], was: Option<usize>, seat: usize) -> usize
+    ensures { result ≡ specs.seat_for slots.now (specs.next_row rows.now) was seat }
+{
+    let Some(old) = was else { return seat; };
+    if goes_on_there(slots, rows, seat) || size_at(slots, old) > 0 { seat } else { old }
+}
+
+#[total]
+fn sent_back(slots: &[Vec<u32>], now: &[Note], last: &[Note], waiting: &[Question], shares: &[Vec<usize>], told: &[Advice]) -> Vec<Advice>
+    ensures { result ≡ specs.sent_back slots.now now.now last.now waiting.now shares.now told.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    let mut rows = shares;
+    let mut left = told;
+    while !rest.is_empty() {
+        let a = next_advice(left);
+        out.push(Advice { go: a.go, seat: seat_for(slots, rows, was_in(rest[0].owner, now, last), a.seat), draw: a.draw });
+        rest = &rest[1..];
+        rows = later(rows);
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn place_of(was: Option<usize>, a: &Advice) -> Option<usize>
+    ensures { result ≡ specs.place_of was a.now }
+{
+    if a.go { Some(a.seat) } else { was }
+}
+
+#[total]
+fn noted(now: &[Note], last: &[Note], waiting: &[Question], told: &[Advice]) -> Vec<Note>
+    ensures { result ≡ specs.noted now.now last.now waiting.now told.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    let mut left = told;
+    while !rest.is_empty() {
+        let owner = rest[0].owner;
+        if let Some(seat) = place_of(was_in(owner, now, last), &next_advice(left)) { out.push(Note { owner, seat }); }
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[derive(Drop)]
+struct SameSeat<A> {
+    adviser: A,
+    now: Vec<Note>,
+    last: Vec<Note>,
+}
+
+impl<level l, A: Adviser<l>> Adviser<l> for SameSeat<A>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.same_seat_from (A-Adviser.meaning it.adviser) it.now it.last };
+
+    #[total]
+    fn advise(&mut self, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Advice> {
+        let told = self.adviser.advise(slots, waiting, shares);
+        let out = sent_back(slots, &self.now, &self.last, waiting, shares, &told);
+        let notes = noted(&self.now, &self.last, waiting, &out);
+        self.last = std::mem::replace(&mut self.now, notes);
+        out
+    }
+}
+
+#[total]
+pub fn same_seat_open<level l, A: Adviser<l> + Drop<l>>(adviser: A) -> impl Adviser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Adviser.meaning result ≡ specs.same_seat (A-Adviser.meaning adviser) }
+{
+    SameSeat { adviser, now: Vec::new(), last: Vec::new() }
+}
