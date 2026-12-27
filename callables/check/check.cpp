@@ -649,11 +649,13 @@ struct Flight : Dice {
     const std::string &config, &reference;
     const Words &settings;
     Supply supply;
-    std::vector<std::vector<Planned>> calls;
+    uint32_t block = 0;
+    std::vector<std::vector<Planned>> calls = {};
     std::vector<size_t> starts{0};
 
     void plan(bool failing) {
-        constexpr uint32_t longest = 12, drawn = 3;
+        constexpr uint32_t drawn = 3;
+        const uint32_t longest = block + 12;
         const uint32_t sizes[] = {1, 1, 2, 3, longest};
         std::vector<std::vector<bool>> held(supply.sequences);
         Words order(supply.sequences);
@@ -661,11 +663,21 @@ struct Flight : Dice {
         for (int call = 0; call < 200; ++call) {
             std::vector<Planned> entries;
             const auto before = held;
-            const bool draws = !below(4);
+            const bool ahead = block && below(2), draws = !ahead && !below(4);
             for (uint32_t i = supply.sequences; i > 1; --i) std::swap(order[i - 1], order[below(i)]);
             for (uint32_t i = 0, count = between(1, supply.sequences); i < count; ++i) {
                 Planned entry;
                 entry.sequence = order[i];
+                if (auto &own = before[order[i]]; ahead && !own.empty() && own.back() && own.size() < supply.length) {
+                    entry.source = order[i];
+                    entry.keep = static_cast<uint32_t>(own.size());
+                    entry.tokens = {0};
+                    entry.want = 1;
+                    entry.named = true;
+                    held[order[i]].push_back(true);
+                    entries.push_back(entry);
+                }
+                if (ahead) continue;
                 entry.source = below(4) ? order[i] : below(supply.sequences);
                 auto &asked = before[entry.source];
                 auto whole = static_cast<uint32_t>(asked.size());
@@ -674,6 +686,10 @@ struct Flight : Dice {
                 if (entry.keep + longest + drawn > supply.length) entry.keep = 0;
                 for (auto n = sizes[below(5)]; n; --n) entry.tokens.push_back(below(supply.vocabulary));
                 if (draws && below(2)) entry.draw = between(1, drawn);
+                if (block && below(2)) {
+                    auto end = (entry.keep + entry.appended()) / block * block;
+                    if (end >= entry.appended() && end - entry.appended() <= whole) entry.keep = end - entry.appended();
+                }
                 if (!below(4)) entry.want = between(entry.draw + 1, entry.appended());
                 entry.named = entry.keep && (failing || asked[entry.keep - 1]) && below(2);
                 if (below(2)) entry.settings = settings;
@@ -683,6 +699,7 @@ struct Flight : Dice {
                 held[entry.sequence] = now;
                 entries.push_back(entry);
             }
+            if (entries.empty()) continue;
             starts.push_back(starts.back() + total(entries));
             calls.push_back(entries);
         }
@@ -804,7 +821,7 @@ struct Flight : Dice {
 
 int usage() {
     fprintf(stderr, "check [--allow COUNT] [--illegal] [--settings WORDS [--waits]] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
-                    "check --flight [--failing] [--settings WORDS] [--against CONFIG] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
+                    "check --flight [--failing] [--block TOKENS] [--settings WORDS] [--against CONFIG] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
                     "check --leave LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n");
     return 2;
 }
@@ -812,6 +829,7 @@ int usage() {
 
 int main(int count, char **words) {
     size_t allowed = 0;
+    uint32_t block = 0;
     Words settings;
     bool illegal = false, waits = false, flight = false, failing = false, leave = false;
     const char *against = nullptr;
@@ -827,6 +845,7 @@ int main(int count, char **words) {
             settings.assign(std::istream_iterator<uint32_t>(text), {});
         }
         else if (!strcmp(words[at], "--against") && at + 1 < count) against = words[++at];
+        else if (!strcmp(words[at], "--block") && at + 1 < count) block = static_cast<uint32_t>(strtoul(words[++at], nullptr, 10));
         else if (!strcmp(words[at], "--allow") && at + 1 < count) allowed = strtoul(words[++at], nullptr, 10);
         else return usage();
     }
@@ -845,8 +864,8 @@ int main(int count, char **words) {
     }
     Supply supply{limits[0], limits[1], limits[2]};
     supply.waits = waits;
-    if (flight) return Flight{{}, words[at], config, reference, settings, supply, {}}.agrees(failing) ? 0 : 1;
-    if (leave) return Flight{{}, words[at], config, reference, settings, supply, {}}.leaves() ? 0 : 1;
+    if (flight) return Flight{{}, words[at], config, reference, settings, supply, block}.agrees(failing) ? 0 : 1;
+    if (leave) return Flight{{}, words[at], config, reference, settings, supply}.leaves() ? 0 : 1;
     if (auto why = supply.load(words[at])) {
         fprintf(stderr, "%s\n", why);
         return 2;

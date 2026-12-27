@@ -32,6 +32,8 @@ build/callables/check LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY
 
 The checker sees only choices. It cannot tell whether they are the right ones for the model, whether ties go to the lowest index, or whether a hang will end. Compare a model with another implementation for the first.
 
+`check --flight --block TOKENS` is for a callable that gives out its memory in blocks of that size. Half of its calls go ahead with every entry, and texts are cut so that they end at the end of a block. Use at least five blocks as the length: with random calls alone, a call hardly ever goes ahead just there.
+
 `check --flight` takes the same library, configuration and limits, and checks only [work in flight](../../framework/vendor/CALLABLE.md#work-in-flight). It makes 200 random calls one at a time, then sends them all before it reads an answer, then keeps at most two unanswered, each time in a new process. Half of the entries that go on from a text name a token still to come. All answers have to agree. The library has to offer both ways. With `--failing`, some entry has to fail, and the same ones each time. The [toy](toy.py) can answer late, as a device does.
 
 [later.py](later.py) keeps several calls out under a schema and plants two faults, in which a choice is made before the answer it rests on has been read. [ahead](ahead) does the same through a built worker that takes schemas, given its folder and a run configuration.
