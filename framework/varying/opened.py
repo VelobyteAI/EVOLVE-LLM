@@ -443,6 +443,18 @@ unfoldable pub handed : List ℕ → Numbers
 handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
 """
 
+    def reading_proof(self):
+        read = ["word", *(f"word-{at}" for at in range(2, len(self.numbers) + 1))]
+        each = "; ".join(f"{number.word} = h.{word}.ensures.value i" for number, word in zip(self.numbers, read))
+        return f"""mod Reading where
+from Rattle.worker.specs use handed
+use Rattle.worker.crate.needs as needs
+
+pub opened-handed-returns {{𝓁}} : needs.opened-handed-returns-goal {{𝓁}}
+unfolding handed
+opened-handed-returns h = λ i. record {{ {each} }}
+"""
+
     def write_to(self, out, steps):
         for name, text in {
             "problem": write(self.problem()) + "\n",
@@ -459,6 +471,7 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             "same/specs/Lib.antt": self.same_statement(),
             "worker/src/opened.rt": self.frame_source(),
             "worker/specs/Opened.antt": self.frame_statement(),
+            "worker/proofs/Reading.antt": self.reading_proof(),
         }.items():
             path = out / name
             path.parent.mkdir(parents=True, exist_ok=True)
