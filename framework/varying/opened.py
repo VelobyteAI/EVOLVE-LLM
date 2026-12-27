@@ -116,6 +116,12 @@ class Ranges:
         return self.found[condition], condition
 
 
+def with_names(term, named):
+    if isinstance(term, str):
+        return term
+    return named[term] if term in named else tuple(with_names(part, named) for part in term)
+
+
 class Asks:
     def __init__(self, library):
         self.found = {}
@@ -156,10 +162,21 @@ class Opened:
         self.conditions = [("state", (number.condition, number.word)) for number in self.numbers if number.condition]
         self.kept = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
                      if step[0] in ("bind", "pick") or not any(map(is_number, subterms(step)))]
-        self.parts = list(dict.fromkeys(Asks(library).of(self.term, {*words, *fixed})))
+        self.parts = list(dict.fromkeys([*Asks(library).of(self.term, {*words, *fixed}), *self.stated(steps)]))
         built_in = [term for term in subterms(self.term) if is_number(term) and term not in fixed]
         if built_in:
             raise CannotOpen(f"some numbers of the engine have no name: {' '.join(built_in)}")
+
+    def stated(self, steps):
+        named = dict(self.renamed(self.engine, self.term))
+        return [with_names(step, named) for step in steps if step[0] == "state" and any(map(is_number, subterms(step)))]
+
+    def renamed(self, today, opened):
+        if isinstance(today, str) or today == opened:
+            return
+        yield today, opened
+        for one, other in zip(today, opened):
+            yield from self.renamed(one, other)
 
     def steps(self, evolve, problem):
         said = evolve.verdicts(problem, [*self.conditions, *self.parts])[len(self.conditions):]
