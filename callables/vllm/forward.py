@@ -110,8 +110,8 @@ def open(config, limits, budget):
         resident, output, grown, more, sizes = {}, SchedulerOutput.make_empty(), [], [], {}
         for sequence, history, tokens, *_ in rows:
             name, own = str(sequence), blocks(sequence, len(history) + len(tokens))
-            held = kept.pop(name, 0)
-            if held and history:
+            held = kept.pop(name, 0) if history else 0
+            if held:
                 grown.append((name, len(history), tokens))
                 more.append((own[held:],) if len(own) > held else None)
             elif tokens == LATER:
@@ -119,8 +119,8 @@ def open(config, limits, budget):
             else:
                 output.scheduled_new_reqs.append(begun(sequence, history, tokens))
             sizes[name] = max(held, len(own))
-        output.finished_req_ids = named - set(kept) - {name for name, *_ in grown}
         kept.update(sizes)
+        output.finished_req_ids = named - (set(kept) - {request.req_id for request in output.scheduled_new_reqs})
         if grown:
             output.scheduled_cached_reqs = CachedRequestData([name for name, *_ in grown], [], more, [start for _, start, _ in grown], [0] * len(grown))
         output.num_scheduled_tokens = {str(sequence): len(tokens) for sequence, _, tokens, *_ in rows}
