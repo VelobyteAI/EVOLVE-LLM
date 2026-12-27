@@ -102,7 +102,7 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. Thr
 
 ### A long wait for the first token
 
-This is looked at in every load but the one with a single client, the crowd, and the two that only give a number. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
+This is looked at in every load but the one with a single client, the crowd, the one with guesses of the callable's own, and the two that only give a number. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
 
 * **The fault:** with a budget of 8 tokens a call, [`shared_budget`](../shared_budget) lets no reply stand still, so nothing else showed it. But questions wait and wait, and everything takes several times the calls.
 * **The bound:** twice the rounds that the whole load needs if every sequence is busy and each call writes one token for each reply. All selections stay below that in every load. The one that comes nearest is [`welcoming-log`](../../../framework/first/welcoming-log), whose order prefers short questions.
@@ -135,6 +135,15 @@ The rest are numbers and no judgement. Compare them with the same engine before 
 * **How many texts were saved.** An engine without a keeper saved nothing.
 * **How many tokens were computed though the store had them.**
 * **The longest pause within a reply, in rounds.** The other loads count calls, so a call that takes long because it saves much doesn't show there. No bound is set.
+
+### A callable with guesses of its own
+
+The load with long prompts beside short ones once more. This time the callable ends its report with [guesses of its own](../../../framework/vendor/CALLABLE.md#settings-stores-and-reports), as one with a trained guesser does. For each entry with an answer it names the 16 tokens that will follow. They are always right.
+
+* **The fault:** an engine can hear such guesses and give them to the wrong reply, for example because it leaves out the texts given back when it counts the entries. Every reply stays right and none stands still. It's only slow, so no other load shows it.
+* **What it counts:** how many guesses went out, how many were right, and how many tokens and calls the replies took. The text doesn't repeat itself, so hardly any other guesser is right here.
+* **How to read it:** an engine that hears these guesses gets most of its tokens from them. Next to none means that it doesn't hear them or drops them. Both are allowed, so this is a number and no judgement.
+* **It is a remark if most guesses that went out were wrong.** The callable reports no wrong one, so they went to the wrong reply or came from another guesser.
 
 ### Two more loads, only side by side
 
