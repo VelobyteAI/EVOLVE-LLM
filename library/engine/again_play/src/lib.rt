@@ -47,6 +47,12 @@ struct Desk {
     whole: usize,
     errors: usize,
     marks: Vec<usize>,
+    budget: usize,
+    tokens: Vec<usize>,
+    backs: Vec<usize>,
+    again_read: Vec<usize>,
+    again_tokens: usize,
+    note: Vec<u8>,
 }
 
 #[derive(Drop)]
@@ -197,8 +203,29 @@ fn asked(desk: &mut Desk, message: &[u8]) {
     let mut slots: Vec<usize> = Vec::new();
     for query in asked {
         let old = held_in(&desk.held, query.source);
+        if query.rest.is_empty() && query.want == 0 {
+            let gone = held_in(&desk.held, query.slot);
+            let whose = owner_of(&gone.text);
+            let far = at(&desk.tokens, whose);
+            if far > 0 && far < desk.budget {
+                let n = at(&desk.backs, whose).saturating_add(1);
+                put_at(&mut desk.backs, whose, n);
+                say(&mut desk.note, b" BACK-RUNNING ", whose);
+            } else {
+                say(&mut desk.note, b" back ", whose);
+            }
+            say(&mut desk.note, b"/", gone.text.len());
+        }
         let text = written(&old.text, &query);
         let who = owner_of(&text);
+        let far = at(&desk.tokens, who);
+        if far > 0 && far < desk.budget && query.rest.len() > text.len() / 2 {
+            let n = at(&desk.again_read, who).saturating_add(1);
+            put_at(&mut desk.again_read, who, n);
+            desk.again_tokens = desk.again_tokens.saturating_add(query.rest.len());
+            say(&mut desk.note, b" READ-AGAIN ", who);
+            say(&mut desk.note, b"/", query.rest.len());
+        }
         let left = at(&desk.left, who);
         let mut unready = old.unready && leans(&query);
         if !unready && query.want > 0 && left > 0 {
@@ -306,6 +333,7 @@ fn finished(words: &[u64], got: &mut Vec<usize>, desk: &mut Desk) {
     let who = words[0] as usize;
     let now = at(got, who).saturating_add(words.len() - 1);
     put_at(got, who, now);
+    put_at(&mut desk.tokens, who, now);
     if words.len() == 1 { desk.errors = desk.errors.saturating_add(1); }
     for i in 1..words.len() {
         let mark = at(&desk.marks, who).wrapping_mul(31).wrapping_add(words[i] as usize) % 1000003;
@@ -319,6 +347,8 @@ fn took(acts: Vec<Act<Port>>, hands: &Flights, desk: &mut Desk, got: &mut Vec<us
         match act {
             Act::Say(Either::Left(_), message) => {
                 asked(desk, &message);
+                let note = std::mem::take(&mut desk.note);
+                out.extend_from_slice(&note);
                 let ticket = ticket_of(&message);
                 say(out, b"; goes in ", ticket);
                 out.extend_from_slice(b":");
@@ -401,6 +431,11 @@ where
     let prompts = asked_for / 10 % 10;
     let wrong = asked_for % 10 == 1;
     let leave = asked_for / 10000000 % 10 == 1;
+    let short = asked_for / 100000000 % 10;
+    let budget = if short > 0 { 400usize } else if crowd { 400 } else { 900 };
+    let crowd = crowd && short == 0;
+    let replies = if short > 0 { 0 } else { replies };
+    let limit = if short > 0 { 1200usize } else { 320 };
     let fails = asked_for / 100000 % 10;
     let shared = if asked_for / 1000000 % 10 == 1 { 200usize } else { 0usize };
     let mut back = watched_open(here_open(), thinker);
@@ -413,24 +448,36 @@ where
     let mut got = Vec::new();
     let mut to_fail = Vec::new();
     let mut marks = Vec::new();
+    let mut tokens0 = Vec::new();
+    let mut backs0 = Vec::new();
+    let mut read0 = Vec::new();
     for i in 0..100usize {
+        tokens0.push(0usize);
+        backs0.push(0usize);
+        read0.push(0usize);
         to_fail.push(fails);
         marks.push(0usize);
         left.push(if i >= 50 { again } else { 0usize });
         from.push(0usize);
         got.push(0usize);
     }
-    let mut desk = Desk { held, left, from, due: Vec::new(), wrong, again: 0, fails: to_fail, silent: 0, said_so: 0, whole: 0, errors: 0, marks };
+    let mut desk = Desk { held, left, from, due: Vec::new(), wrong, again: 0, fails: to_fail, silent: 0, said_so: 0, whole: 0, errors: 0, marks, budget, tokens: tokens0, backs: backs0, again_read: read0, again_tokens: 0, note: Vec::new() };
     let mut out = Vec::new();
     out.push(48);
     out.push(10);
     let mut seen = no_sums();
     let mut came = 0usize;
-    for now in 0..320usize {
+    for now in 0..limit {
         say(&mut out, b"", now);
         if now < replies {
             say(&mut out, b" comes ", now);
             let acts = back.step(Event::Heard(Either::Right(()), letter(now, 30, 900, 0, 0)));
+            took(acts, &back.hands, &mut desk, &mut got, &mut seen, &mut out);
+        }
+        if short > 0 && now % 2 == 0 && now < 32 {
+            let who = (now / 2).saturating_add(10);
+            say(&mut out, b" comes ", who);
+            let acts = back.step(Event::Heard(Either::Right(()), letter(who, if short == 1 { 500 } else if short == 2 { 300 } else { 800 }, 400, 0, 0)));
             took(acts, &back.hands, &mut desk, &mut got, &mut seen, &mut out);
         }
         if crowd && now % 2 == 0 && now < 24 {
@@ -477,11 +524,25 @@ where
     say(&mut out, b" silent ", desk.silent);
     say(&mut out, b" said-so ", desk.said_so);
     say(&mut out, b" errors ", desk.errors);
+    let mut backs = 0usize;
+    let mut reads = 0usize;
+    let mut hit = 0usize;
+    for i in 0..got.len() {
+        backs = backs.saturating_add(at(&desk.backs, i));
+        reads = reads.saturating_add(at(&desk.again_read, i));
+        if at(&desk.again_read, i) > 0 { hit = hit.saturating_add(1); }
+    }
+    say(&mut out, b" running-rows-given-back ", backs);
+    say(&mut out, b" read-again ", reads);
+    say(&mut out, b" by-replies ", hit);
+    say(&mut out, b" tokens-read-again ", desk.again_tokens);
     for i in 0..got.len() {
         if got[i] > 0 {
             say(&mut out, b"\nEND ", i);
             say(&mut out, b" tokens ", got[i]);
             say(&mut out, b" mark ", at(&desk.marks, i));
+            say(&mut out, b" back ", at(&desk.backs, i));
+            say(&mut out, b" read-again ", at(&desk.again_read, i));
         }
     }
     out.push(10);
