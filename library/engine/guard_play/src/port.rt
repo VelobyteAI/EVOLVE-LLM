@@ -81,6 +81,12 @@ pub struct Desk {
     pub right: usize,
     pub mixed: usize,
     pub with_prompts: usize,
+    pub given: usize,
+    pub given_tokens: usize,
+    pub over: usize,
+    pub over_tokens: usize,
+    pub emptied: usize,
+    pub trace: Vec<u8>,
 }
 
 #[total]
@@ -107,7 +113,7 @@ pub fn empty_desk(seats: usize, places: usize, memory: Memory, rule: Rule, fault
     for _ in 0..seats {
         held.push(Held { text: Vec::new(), lost: false });
     }
-    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, memory, shelf: empty_shelf(places), rule, faults, tells, calls: 0, read: 0, again: 0, guessed: 0, right: 0, mixed: 0, with_prompts: 0 }
+    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, memory, shelf: empty_shelf(places), rule, faults, tells, calls: 0, read: 0, again: 0, guessed: 0, right: 0, mixed: 0, with_prompts: 0, given: 0, given_tokens: 0, over: 0, over_tokens: 0, emptied: 0, trace: Vec::new() }
 }
 
 #[total]
@@ -441,6 +447,30 @@ fn sorts(asked: &[Query]) -> (bool, bool) {
 }
 
 #[total]
+fn noted(out: &mut Vec<u8>, words: &[u8], value: usize) {
+    out.extend_from_slice(words);
+    out.extend_from_slice(&number(value as u64));
+}
+
+#[total]
+fn chat_of(questions: &[Question], text: &[u32]) -> usize {
+    let (which, _) = nearest(questions, text);
+    if which < questions.len() { questions[which].client } else { 999 }
+}
+
+#[total]
+fn held_line(held: &[Held], questions: &[Question]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for i in 0..held.len() {
+        if held[i].text.is_empty() { out.extend_from_slice(b" -"); } else {
+            noted(&mut out, b" ", chat_of(questions, &held[i].text));
+            noted(&mut out, b":", held[i].text.len());
+        }
+    }
+    out
+}
+
+#[total]
 pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     let words = unpack_four(message);
     if words.len() < 3 { return; }
@@ -466,6 +496,31 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
         let text = written(&old.text, &query, &desk.rule);
         let lost = refused || old.lost && leans(&query) || fails(&desk.faults, desk.calls, entry, entries);
         let mut spared = 0usize;
+        let resting = held_in(&desk.held, query.slot);
+        if desk.trace.len() < 400000 && (query.rest.len() > 1 || text.is_empty()) {
+            noted(&mut desk.trace, b"\nT round ", now);
+            noted(&mut desk.trace, b" call ", desk.calls);
+            noted(&mut desk.trace, b" place ", query.slot);
+            noted(&mut desk.trace, b" from ", query.source);
+            noted(&mut desk.trace, b" keeps ", query.keep);
+            noted(&mut desk.trace, b" reads ", query.rest.len());
+            noted(&mut desk.trace, b" for ", if text.is_empty() { 999 } else { chat_of(&desk.questions, &text) });
+            noted(&mut desk.trace, b" lay ", if resting.text.is_empty() { 999 } else { chat_of(&desk.questions, &resting.text) });
+            noted(&mut desk.trace, b":", resting.text.len());
+            desk.trace.extend_from_slice(b" |");
+            let all = held_line(&desk.held, &desk.questions);
+            desk.trace.extend_from_slice(&all);
+        }
+        let agree = common(&resting.text, &text);
+        if resting.text.len() > 0 && text.len() == 0 {
+            desk.given = desk.given.saturating_add(1);
+            desk.given_tokens = desk.given_tokens.saturating_add(resting.text.len());
+        } else if resting.text.len() > agree.saturating_add(20) {
+            desk.over = desk.over.saturating_add(1);
+            desk.over_tokens = desk.over_tokens.saturating_add(resting.text.len() - agree);
+        } else if resting.text.len() == 0 {
+            desk.emptied = desk.emptied.saturating_add(1);
+        }
         if refused {
             no_answer(query.want, &mut out);
         } else if lost {
