@@ -22,6 +22,11 @@ It needs partners in the thinker of [`running_ahead`](../running_ahead): `ends_a
 | Order | `ends_at` stands around `whole_loads`. |
 | Places | One for each chat that may come back, and two if the plan keeps both kinds. A newer text of a chat takes the place of its older one of the same kind only. |
 
+## Alone or in `keeps_prompts`
+
+* **Prompts are to be found again:** take `keeps_prompts`, or `keeps_prompts_sharing` if the texts share one memory. It puts `ends_at` and this package around `running_ahead` and takes `less` once for both, so the two numbers can't differ. `less` is at least 1 there, because `ends_at` with 0 ends no piece early. Its `thinker` comes without `ends_at`. `behind` and `over` still have to be set alike by hand.
+* **Only the ends of replies are kept:** take `turn_states` alone. Then `less` doesn't matter, and `ends_at` would only add a piece to each prompt.
+
 ## Which plan
 
 | Chat template | Plan |
