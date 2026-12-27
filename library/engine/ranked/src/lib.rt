@@ -4,7 +4,7 @@
 use advised::{Advice, Adviser, advised_open, best_row, later};
 use coalesced::{Port, Question, common, lesser};
 use component::Component;
-use own_seat::{home_seat, source_for};
+use own_seat::home_seat;
 use scoring::{Asked, Score, Stored};
 use serving::Room;
 
@@ -21,6 +21,8 @@ struct Notes {
     ages: Vec<usize>,
     uses: Vec<usize>,
     waits: Vec<Wait>,
+    lengths: Vec<usize>,
+    planned: Vec<bool>,
 }
 
 #[total]
@@ -238,8 +240,8 @@ fn go_home(slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>], pick
 }
 
 #[total]
-fn find_seats(seats: usize, worths: &[u64], picked: &[usize], free: &mut Vec<bool>, seated: &mut Vec<usize>, uses: &mut Vec<usize>, ages: &mut Vec<usize>)
-    ensures { (free.new, seated.new, uses.new, ages.new) ≡ specs.find_seats seats worths.now picked.now (free.old, seated.old, uses.old, ages.old) }
+fn find_seats(seats: usize, worths: &[u64], picked: &[usize], free: &mut Vec<bool>, seated: &mut Vec<usize>, planned: &mut Vec<bool>)
+    ensures { (free.new, seated.new, planned.new) ≡ specs.find_seats seats worths.now picked.now (free.old, seated.old, planned.old) }
 {
     let mut rest = picked;
     while !rest.is_empty() {
@@ -248,26 +250,9 @@ fn find_seats(seats: usize, worths: &[u64], picked: &[usize], free: &mut Vec<boo
             if let Some(seat) = lowest(worths, free) {
                 mark(free, seat, false);
                 put(seated, j, seat);
-                put(uses, seat, 0);
-                put(ages, seat, 0);
+                mark(planned, seat, true);
             }
         }
-        rest = &rest[1..];
-    }
-}
-
-#[total]
-fn touch(waiting: &[Question], shares: &[Vec<usize>], seated: &[usize], picked: &[usize], marks: &mut Vec<bool>)
-    ensures { marks.new ≡ specs.touch waiting.now shares.now seated.now picked.now marks.old }
-{
-    let mut rest = picked;
-    while !rest.is_empty() {
-        let j = rest[0];
-        let (source, shared) = source_of(shares, j);
-        let seat = nth(seated, j, 0);
-        let mine = if j < shares.len() { nth(&shares[j], seat, 0) } else { 0 };
-        mark(marks, seat, true);
-        if 0 < shared { mark(marks, source_for(keep_of(waiting, shares, j), mine, seat, source), true); }
         rest = &rest[1..];
     }
 }
@@ -325,6 +310,66 @@ fn counted(marks: &[bool], uses: &[usize]) -> Vec<usize>
 }
 
 #[total]
+fn moved(slots: &[Vec<u32>], lengths: &[usize]) -> Vec<bool>
+    ensures { result ≡ specs.moved slots.now lengths.now }
+{
+    let mut out = Vec::new();
+    let mut left = slots;
+    let mut right = lengths;
+    while !left.is_empty() {
+        out.push(left[0].len() != nth(right, 0, 0));
+        left = &left[1..];
+        right = later(right);
+    }
+    out
+}
+
+#[total]
+fn both(marks: &[bool], planned: &[bool]) -> Vec<bool>
+    ensures { result ≡ specs.both marks.now planned.now }
+{
+    let mut out = Vec::new();
+    let mut left = marks;
+    let mut right = planned;
+    while !left.is_empty() {
+        if right.is_empty() { return out; }
+        out.push(if left[0] { right[0] } else { false });
+        left = &left[1..];
+        right = &right[1..];
+    }
+    out
+}
+
+#[total]
+fn cleared(marks: &[bool], counts: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.cleared marks.now counts.now }
+{
+    let mut out = Vec::new();
+    let mut left = marks;
+    let mut right = counts;
+    while !left.is_empty() {
+        if right.is_empty() { return out; }
+        out.push(if left[0] { 0 } else { right[0] });
+        left = &left[1..];
+        right = &right[1..];
+    }
+    out
+}
+
+#[total]
+fn sizes(slots: &[Vec<u32>]) -> Vec<usize>
+    ensures { result ≡ specs.sizes slots.now }
+{
+    let mut out = Vec::new();
+    let mut rest = slots;
+    while !rest.is_empty() {
+        out.push(rest[0].len());
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
 fn advise_all(seats: usize, seated: &[usize]) -> Vec<Advice>
     ensures { result ≡ specs.advise_all seats seated.now }
 {
@@ -377,6 +422,21 @@ fn filled(n: usize, x: usize) -> Vec<usize>
 }
 
 #[total]
+fn notice(slots: &[Vec<u32>], notes: &mut Notes)
+    ensures { notes.new ≡ specs.noticed slots.now notes.old }
+{
+    let marks = moved(slots, &notes.lengths);
+    let taken = both(&marks, &notes.planned);
+    let ages = cleared(&taken, &notes.ages);
+    let uses = cleared(&taken, &notes.uses);
+    notes.idle = aged(&marks, &notes.idle);
+    notes.ages = grown(&ages);
+    notes.uses = counted(&marks, &uses);
+    notes.lengths = sizes(slots);
+    notes.planned = flags(slots.len(), false);
+}
+
+#[total]
 fn decide(budget: usize, share: usize, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>], asked: &[Asked], notes: &mut Notes, scores: &[u64], worths: &[u64]) -> Vec<Advice>
     requires { specs.Budget budget × (asked.now ≡ specs.asked_from 0 waiting.now shares.now notes.old.waits) }
     ensures { (notes.new, result) ≡ specs.decide budget share slots.now waiting.now shares.now notes.old scores.now worths.now }
@@ -386,12 +446,7 @@ fn decide(budget: usize, share: usize, slots: &[Vec<u32>], waiting: &[Question],
     let mut free = flags(seats, true);
     let mut seated = filled(waiting.len(), seats);
     go_home(slots, waiting, shares, &picked, &mut free, &mut seated);
-    find_seats(seats, worths, &picked, &mut free, &mut seated, &mut notes.uses, &mut notes.ages);
-    let mut marks = flags(seats, false);
-    touch(waiting, shares, &seated, &picked, &mut marks);
-    notes.idle = aged(&marks, &notes.idle);
-    notes.ages = grown(&notes.ages);
-    notes.uses = counted(&marks, &notes.uses);
+    find_seats(seats, worths, &picked, &mut free, &mut seated, &mut notes.planned);
     notes.waits = waits_from(seats, waiting, &seated, &notes.waits);
     advise_all(seats, &seated)
 }
@@ -414,6 +469,7 @@ where
 
     #[total]
     fn advise(&mut self, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Advice> {
+        notice(slots, &mut self.notes);
         let asked = ask_all(waiting, shares, &self.notes.waits);
         let scores = self.order.score(&asked);
         let stored = store_all(slots, shares, &self.notes.idle, &self.notes.ages, &self.notes.uses);
@@ -430,7 +486,7 @@ where
     requires { specs.Budget budget × specs.Share share }
     ensures { result-Adviser.meaning result ≡ specs.ranker (A-Score.meaning order) (B-Score.meaning worth) budget share (specs.blank_notes seats) }
 {
-    let notes = Notes { idle: filled(seats, 4294967295), ages: filled(seats, 4294967295), uses: filled(seats, 0), waits: Vec::new() };
+    let notes = Notes { idle: filled(seats, 4294967295), ages: filled(seats, 4294967295), uses: filled(seats, 0), waits: Vec::new(), lengths: filled(seats, 0), planned: flags(seats, false) };
     Ranker { order, worth, budget: budget as usize, share: share as usize, notes }
 }
 
