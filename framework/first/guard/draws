@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
-set -euo pipefail
-[ $# -ge 2 ] || { echo 'draws PROGRAM HANDED_OVER [DRAW...]' >&2; exit 2; }
-program=$1 handed=$2
-shift 2
-[ $# -gt 0 ] || set -- 1 2 3
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-play_one() {
-    local code=0 at=$3/$4
-    { cat "$2"; printf %s "$4"; } | timeout 60 "$1" > "$at.said" || code=$?
-    echo "$code" > "$at.code"
-}
-export -f play_one
-printf '%s\n' "$@" | xargs -P "$(nproc)" -I{} bash -c 'play_one "$@"' play_one "$program" "$handed" "$work" {}
-for draw in "$@"; do
-    code=$(cat "$work/$draw.code")
-    if [ "$code" -eq 124 ]; then echo "draw $draw: Stop. The game did not end."; continue; fi
-    [ "$code" -eq 0 ] || { echo "draw $draw: the game ended with $code" >&2; exit 1; }
-    said=$(sed 1d "$work/$draw.said")
-    [ -n "$said" ] || { echo "draw $draw: the game said nothing" >&2; exit 1; }
-    sed "s/^/draw $draw: /" <<< "$said"
-done
+set -uo pipefail
+program=$1
+at=$(mktemp -d)
+trap 'rm -rf "$at"' EXIT
+nm "$program" 2>&1 | wc -l
+for seats in 64; do for shared in 0 1280 3000; do
+    for rounds in 1 100000; do
+        least=
+        for _ in 1 2 3; do
+            begun=$(date +%s%N)
+            timeout 100 "$program" <<< "$seats 128 $shared 3 $rounds" > "$at/said"; code=$?
+            took=$((($(date +%s%N) - begun) / 1000))
+            [ -n "$least" ] && [ "$least" -le "$took" ] || least=$took
+        done
+        echo "seats $seats shared $shared rounds $rounds: least $least us, code $code: $(tail -n 1 "$at/said")"
+    done
+done; done
+if command -v perf > /dev/null; then
+    for shared in 0 3000; do
+        perf stat -e instructions:u "$program" <<< "64 128 $shared 3 100000" 2>&1 | grep instr
+        perf record -o "$at/perf" "$program" <<< "64 128 $shared 3 100000" > /dev/null 2>&1 && perf report -i "$at/perf" --stdio 2> /dev/null | grep -v '^#' | head -25
+    done
+fi
