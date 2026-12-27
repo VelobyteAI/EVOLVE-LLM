@@ -1,7 +1,8 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use advised::later;
+use advised::{best_row, later};
+use coalesced::{common, lesser};
 use gathering::Crowd;
 use guessed::Question;
 use overlapped::Seat;
@@ -157,13 +158,6 @@ fn same_text(a: &[u32], b: &[u32]) -> bool
 }
 
 #[total]
-fn same_front(a: &[u32], b: &[u32]) -> bool
-    ensures { result ≡ specs.same_front a.now b.now }
-{
-    if a.is_empty() || b.is_empty() { false } else { a[0] == b[0] }
-}
-
-#[total]
 fn held_in(text: &[u32], seats: &[Seat]) -> bool
     ensures { result ≡ specs.held_in text.now seats.now }
 {
@@ -292,18 +286,6 @@ fn unsure(notes: &[Note], text: &[u32]) -> bool
 }
 
 #[total]
-fn asked_again(waiting: &[Question], text: &[u32]) -> bool
-    ensures { result ≡ specs.asked_again waiting.now text.now }
-{
-    let mut rest = waiting;
-    while !rest.is_empty() {
-        if rest[0].careful && same_front(&rest[0].text, text) { return true; }
-        rest = &rest[1..];
-    }
-    false
-}
-
-#[total]
 fn free(seat: &Seat) -> bool
     ensures { result ≡ specs.is_free seat.now }
 {
@@ -311,14 +293,50 @@ fn free(seat: &Seat) -> bool
 }
 
 #[total]
-fn doubted(notes: &[Note], waiting: &[Question], seats: &[Seat]) -> Vec<usize>
-    ensures { result ≡ specs.doubted notes.now waiting.now 0 seats.now }
+fn next_owner(owners: &[Berth]) -> Option<u64>
+    ensures { result ≡ specs.next_owner owners.now }
+{
+    if owners.is_empty() { None } else { owners[0].owner }
+}
+
+#[total]
+fn may_sit(who: Option<u64>, owner: u64) -> bool
+    ensures { result ≡ specs.may_sit who owner }
+{
+    match who {
+        None => true,
+        Some(i) => i == owner,
+    }
+}
+
+#[total]
+fn among(place: usize, places: &[usize]) -> bool
+    ensures { result ≡ specs.among place places.now }
+{
+    let mut rest = places;
+    while !rest.is_empty() {
+        if place == rest[0] { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn firm(notes: &[Note], gives: &[usize], at: usize, seat: &Seat) -> bool
+    ensures { result ≡ specs.firm notes.now gives.now at seat.now }
+{
+    free(seat) && !among(at, gives) && !unsure(notes, &seat.text)
+}
+
+#[total]
+fn firm_row(notes: &[Note], gives: &[usize], text: &[u32], seats: &[Seat]) -> Vec<usize>
+    ensures { result ≡ specs.firm_row notes.now gives.now text.now 0 seats.now }
 {
     let mut out = Vec::new();
     let mut at = 0;
     let mut rest = seats;
     while !rest.is_empty() {
-        if free(&rest[0]) && asked_again(waiting, &rest[0].text) && unsure(notes, &rest[0].text) { out.push(at); }
+        out.push(if firm(notes, gives, at, &rest[0]) { common(&rest[0].text, text) } else { 0 });
         at += 1;
         rest = &rest[1..];
     }
@@ -326,12 +344,64 @@ fn doubted(notes: &[Note], waiting: &[Question], seats: &[Seat]) -> Vec<usize>
 }
 
 #[total]
-fn gives_too(least: usize, notes: &[Note], waiting: &[Question], seats: &[Seat], gives: Vec<usize>) -> Vec<usize>
-    ensures { result ≡ specs.gives_too least notes.now waiting.now seats.now gives }
+fn less_one(size: usize) -> usize
+    ensures { result ≡ size - 1 }
 {
-    if least == 0 { return gives; }
+    if size == 0 { 0 } else { size - 1 }
+}
+
+#[total]
+fn leans_at(best: (usize, usize), size: usize, at: usize, own: bool, shared: usize) -> bool
+    ensures { result ≡ specs.leans_at best size at own shared }
+{
+    0 < shared && (best.1 < shared || (shared == best.1 && at < best.0 || own && lesser(best.1, less_one(size)) <= shared))
+}
+
+#[total]
+fn could_lean(notes: &[Note], gives: &[usize], all: &[Seat], at: usize, who: Option<u64>, text: &[u32], q: &Question) -> bool
+    ensures { result ≡ specs.could_lean notes.now gives.now all.now at who text.now q.now }
+{
+    if !q.careful { return false; }
+    leans_at(best_row(&firm_row(notes, gives, &q.text, all)), q.text.len(), at, may_sit(who, q.owner), common(text, &q.text))
+}
+
+#[total]
+fn asked_again(notes: &[Note], gives: &[usize], all: &[Seat], at: usize, who: Option<u64>, text: &[u32], waiting: &[Question]) -> bool
+    ensures { result ≡ specs.asked_again notes.now gives.now all.now at who text.now waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if could_lean(notes, gives, all, at, who, text, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn doubted(notes: &[Note], gives: &[usize], waiting: &[Question], seats: &[Seat], owners: &[Berth]) -> Vec<usize>
+    ensures { result ≡ specs.doubted notes.now gives.now waiting.now seats.now 0 seats.now owners.now }
+{
+    let mut out = Vec::new();
+    let mut at = 0;
+    let mut rest = seats;
+    let mut whose = owners;
+    while !rest.is_empty() {
+        if free(&rest[0]) && unsure(notes, &rest[0].text) && asked_again(notes, gives, seats, at, next_owner(whose), &rest[0].text, waiting) { out.push(at); }
+        at += 1;
+        rest = &rest[1..];
+        whose = later(whose);
+    }
+    out
+}
+
+#[total]
+fn gives_too(on: usize, notes: &[Note], waiting: &[Question], seats: &[Seat], owners: &[Berth], gives: Vec<usize>) -> Vec<usize>
+    ensures { result ≡ specs.gives_too on notes.now waiting.now seats.now owners.now gives }
+{
+    if on == 0 { return gives; }
+    let more = doubted(notes, &gives, waiting, seats, owners);
     let mut gives = gives;
-    gives.extend_from_slice(&doubted(notes, waiting, seats));
+    gives.extend_from_slice(&more);
     gives
 }
 
@@ -435,7 +505,7 @@ where
 
     #[total]
     fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
-        gives_too(self.on, &self.notes, &h.waiting, &h.seats, self.mind.gives(h, second))
+        gives_too(self.on, &self.notes, &h.waiting, &h.seats, &h.owners, self.mind.gives(h, second))
     }
 
     #[total]
