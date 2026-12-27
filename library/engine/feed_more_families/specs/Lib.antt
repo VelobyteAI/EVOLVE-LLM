@@ -1,0 +1,529 @@
+use Rattle.adaptive_chunk_cuts.specs as AC
+use Rattle.decode_aware_chunk.specs as DA
+use Rattle.lead_bucket_cuts.specs as LB
+use Rattle.sarathi_feed.specs as SF
+use Rattle.shared_budget.specs as SB
+use Rattle.stall_free_cuts.specs as ST
+from Rattle.feeding.specs use Portion
+from Rattle.scoring.specs use Score
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, not, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+abbrev mk_score : (Unit {0} → List Portion → Unit {0} × List ℕ) → Score Portion
+mk_score stp = record { State = Unit {0}; first = tt; step = stp }
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+cond_same : {A : Type 0} → (b : Bool) → (x : A) → cond b x x ≡ x
+cond_same true _ = refl
+cond_same false _ = refl
+
+cond_eq : {A : Type 0} → (b : Bool) → {t1 t2 f1 f2 : A} → t1 ≡ t2 → f1 ≡ f2 → cond b t1 f1 ≡ cond b t2 f2
+cond_eq true ht _ = ht
+cond_eq false _ hf = hf
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+div_zero : (a : ℕ) → a / 0 ≡ 0
+div_zero _ = grind
+
+div_lt_zero : (a b : ℕ) → a < b → a / b ≡ 0
+div_lt_zero a b lt =
+    let bpos : 1 ≤ b = omega only lt in
+    let q = a / b in
+    let p : q * b ≤ a = grind only bpos in
+    bool_cases (eqb q 0)
+      (λ h. grind only h)
+      (λ h.
+        let q1 : 1 ≤ q = grind only h in
+        let lb : 1 * b ≤ q * b = mul_le_left 1 q b q1 in
+        absurd (omega only (lt, p, lb)))
+
+sb_rem_zero : (vs : List Portion) → SB.remaining 0 vs ≡ 0
+sb_rem_zero [] = refl
+sb_rem_zero (v ∷ vs) =
+    let h0 : 0 - v.fresh ≡ 0 = omega in
+    let hc : cond (SB.first_served v) (0 - v.fresh) 0 ≡ 0 = rw h0 (cond_same (SB.first_served v) 0) in
+    rw hc (sb_rem_zero vs)
+
+sf_alloc_zero_sb : (vs : List Portion) → SF.alloc_all 0 0 1 vs ≡ SB.hand_out 0 vs
+sf_alloc_zero_sb [] = refl
+sf_alloc_zero_sb (v ∷ vs) =
+    let ih = sf_alloc_zero_sb vs in
+    bool_cases (SB.first_served v)
+      (λ hf. rw hf (ap (λ tl. v.fresh ∷ tl) ih))
+      (λ hf.
+        rw hf
+          (bool_cases v.goes
+            (λ hg.
+              let hs : SB.smaller v.fresh 0 ≡ 0 = grind in
+              rw (hg, hs)
+                (bool_cases (leb v.fresh 0)
+                  (λ hv.
+                    let hv0 : v.fresh ≡ 0 = grind only hv in
+                    let hs0 : 0 - v.fresh ≡ 0 = omega in
+                    rw (hv, hv0, hs0) (ap (λ tl. 0 ∷ tl) ih))
+                  (λ hv. rw hv (ap (λ tl. 0 ∷ tl) ih))))
+            (λ hg. rw hg (ap (λ tl. 0 ∷ tl) ih))))
+
+pub sarathi_zero_is_shared_zero : SF.sarathi_feed 0 0 1 ≡ SB.shared_budget 0
+sarathi_zero_is_shared_zero =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let hlt : ltb (SF.prio_tokens_acc 1 0 seen) 0 ≡ false = grind in
+      let hrem : SB.remaining 0 seen ≡ 0 = sb_rem_zero seen in
+      let hall = sf_alloc_zero_sb seen in
+      rw (hlt, hrem, hall) refl)))
+
+sf_alloc_zero_mc : (mc sc : ℕ) (vs : List Portion) → SF.alloc_all 0 mc sc vs ≡ SF.alloc_all 0 0 sc vs
+sf_alloc_zero_mc _ _ [] = refl
+sf_alloc_zero_mc mc sc (v ∷ vs) =
+    let ih = sf_alloc_zero_mc mc sc vs in
+    bool_cases (SF.is_prio sc v)
+      (λ hp. rw hp (ap (λ tl. v.fresh ∷ tl) ih))
+      (λ hp.
+        rw hp
+          (bool_cases v.goes
+            (λ hg.
+              rw hg
+                (bool_cases (leb v.fresh 0)
+                  (λ hv.
+                    let hs0 : 0 - v.fresh ≡ 0 = omega in
+                    rw (hv, hs0) (ap (λ tl. v.fresh ∷ tl) ih))
+                  (λ hv.
+                    let h1 : cond (leb mc 0) (0 ∷ SF.alloc_all 0 mc sc vs) (0 ∷ SF.alloc_all 0 mc sc vs) ≡ 0 ∷ SF.alloc_all 0 mc sc vs =
+                      cond_same (leb mc 0) (0 ∷ SF.alloc_all 0 mc sc vs) in
+                    rw (hv, h1) (ap (λ tl. 0 ∷ tl) ih))))
+            (λ hg. rw hg (ap (λ tl. 0 ∷ tl) ih))))
+
+pub sarathi_zero_mc : (mc sc : ℕ) → SF.sarathi_feed 0 mc sc ≡ SF.sarathi_feed 0 0 sc
+sarathi_zero_mc mc sc =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let hlt : ltb (SF.prio_tokens_acc sc 0 seen) 0 ≡ false = grind in
+      let hall = sf_alloc_zero_mc mc sc seen in
+      rw (hlt, hall) refl)))
+
+sf_alloc_high_mc : (b rem mc sc : ℕ) (vs : List Portion) → rem ≤ b → b + 1 ≤ mc →
+    SF.alloc_all rem mc sc vs ≡ SF.alloc_all rem (b + 1) sc vs
+sf_alloc_high_mc _ _ _ _ [] _ _ = refl
+sf_alloc_high_mc b rem mc sc (v ∷ vs) hrem hmc =
+    bool_cases (SF.is_prio sc v)
+      (λ hp. rw hp (ap (λ tl. v.fresh ∷ tl) (sf_alloc_high_mc b rem mc sc vs hrem hmc)))
+      (λ hp.
+        rw hp
+          (bool_cases v.goes
+            (λ hg.
+              rw hg
+                (bool_cases (leb v.fresh rem)
+                  (λ hv. rw hv (ap (λ tl. v.fresh ∷ tl) (sf_alloc_high_mc b (rem - v.fresh) mc sc vs (omega only hrem) hmc)))
+                  (λ hv.
+                    let h1 : leb mc rem ≡ false = grind only (hrem, hmc) in
+                    let h2 : leb (b + 1) rem ≡ false = grind only hrem in
+                    rw (hv, h1, h2) (ap (λ tl. 0 ∷ tl) (sf_alloc_high_mc b rem mc sc vs hrem hmc)))))
+            (λ hg. rw hg (ap (λ tl. 0 ∷ tl) (sf_alloc_high_mc b rem mc sc vs hrem hmc)))))
+
+pub sarathi_high_mc : (b mc sc : ℕ) → b + 1 ≤ mc → SF.sarathi_feed b mc sc ≡ SF.sarathi_feed b (b + 1) sc
+sarathi_high_mc b mc sc hmc =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let used = SF.prio_tokens_acc sc 0 seen in
+      let rem = cond (ltb used b) (b - used) 0 in
+      let hrem : rem ≤ b = grind in
+      ap (λ r. (s, r)) (sf_alloc_high_mc b rem mc sc seen hrem hmc))))
+
+ac_bucket_snap_zero : (used bk mg mn : ℕ) → AC.bucket_snap used 0 bk mg mn ≡ 0
+ac_bucket_snap_zero used bk mg mn =
+    let k = (used + 0 + mg) / bk in
+    let bound = k * bk - mg in
+    go k bound
+  where
+    go : (k bound : ℕ) →
+        cond (eqb k 0) 0 (cond (ltb used bound) (cond (leb mn (bound - used) && leb (bound - used) 0) (bound - used) 0) 0) ≡ 0
+    go k bound = grind
+
+ac_assign_zero_sf : (used sc mn eff bk mg : ℕ) (vs : List Portion) →
+    AC.assign_all 0 used sc mn eff bk mg vs ≡ SF.alloc_all 0 0 sc vs
+ac_assign_zero_sf _ _ _ _ _ _ [] = refl
+ac_assign_zero_sf used sc mn eff bk mg (v ∷ vs) =
+    bool_cases (AC.is_decode sc v)
+      (λ hd.
+        let hp : SF.is_prio sc v ≡ true = grind only hd in
+        rw (hd, hp) (ap (λ tl. v.fresh ∷ tl) (ac_assign_zero_sf used sc mn eff bk mg vs)))
+      (λ hd.
+        bool_cases (eqb v.place 0)
+          (λ hpl.
+            let hp : SF.is_prio sc v ≡ true = grind only hpl in
+            rw (hd, hpl, hp) (ap (λ tl. v.fresh ∷ tl) (ac_assign_zero_sf (AC.add_cap used v.fresh) sc mn eff bk mg vs)))
+          (λ hpl.
+            let hp : SF.is_prio sc v ≡ false = grind only (hd, hpl) in
+            rw (hd, hpl, hp)
+              (bool_cases v.goes
+                (λ hg.
+                  let hcap : AC.lesser 0 eff ≡ 0 = grind in
+                  rw (hg, hcap)
+                    (bool_cases (leb v.fresh 0)
+                      (λ hv.
+                        let hs0 : 0 - v.fresh ≡ 0 = omega in
+                        rw (hv, hs0) (ap (λ tl. v.fresh ∷ tl) (ac_assign_zero_sf (AC.add_cap used v.fresh) sc mn eff bk mg vs)))
+                      (λ hv.
+                        rw hv
+                          (bool_cases (ltb 0 mn)
+                            (λ hm. rw hm (ap (λ tl. 0 ∷ tl) (ac_assign_zero_sf used sc mn eff bk mg vs)))
+                            (λ hm.
+                              let htk : AC.bucket_snap used 0 bk mg mn ≡ 0 = ac_bucket_snap_zero used bk mg mn in
+                              rw (hm, htk) (ap (λ tl. 0 ∷ tl) (ac_assign_zero_sf (AC.add_cap used 0) sc mn eff bk mg vs)))))))
+                (λ hg. rw hg (ap (λ tl. 0 ∷ tl) (ac_assign_zero_sf used sc mn eff bk mg vs))))))
+
+pub adaptive_zero_is_sarathi : (dm dc sc mn mx hc bk mg : ℕ) →
+    AC.adaptive_chunk_cuts 0 dm dc sc mn mx hc bk mg ≡ SF.sarathi_feed 0 0 sc
+adaptive_zero_is_sarathi dm dc sc mn mx hc bk mg =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let st = AC.decode_stats sc 0 0 seen in
+      let hrem : 0 - st.0 * dm ≡ 0 = omega in
+      let hlt : ltb (SF.prio_tokens_acc sc 0 seen) 0 ≡ false = grind in
+      let eff = cond (leb dc st.1) (AC.lesser mx hc) mx in
+      let hall = ac_assign_zero_sf st.0 sc mn eff bk mg seen in
+      rw (hrem, hlt, hall) refl)))
+
+st_assign_zero_sf : (sc mn mx al : ℕ) (vs : List Portion) →
+    ST.assign_all 0 sc mn mx al vs ≡ SF.alloc_all 0 0 sc vs
+st_assign_zero_sf _ _ _ _ [] = refl
+st_assign_zero_sf sc mn mx al (v ∷ vs) =
+    let ih = st_assign_zero_sf sc mn mx al vs in
+    bool_cases (SF.is_prio sc v)
+      (λ hp. rw hp (ap (λ tl. v.fresh ∷ tl) ih))
+      (λ hp.
+        rw hp
+          (bool_cases v.goes
+            (λ hg.
+              let hcap : ST.lesser 0 mx ≡ 0 = grind in
+              rw (hg, hcap)
+                (bool_cases (leb v.fresh 0)
+                  (λ hv.
+                    let hs0 : 0 - v.fresh ≡ 0 = omega in
+                    rw (hv, hs0) (ap (λ tl. v.fresh ∷ tl) ih))
+                  (λ hv.
+                    rw hv
+                      (bool_cases (ltb 0 mn)
+                        (λ hm. rw hm (ap (λ tl. 0 ∷ tl) ih))
+                        (λ hm.
+                          let snapped = ST.snap_down 0 al in
+                          let take = cond (ltb snapped mn) mn snapped in
+                          let hft : ST.lesser take 0 ≡ 0 = grind in
+                          rw (hm, hft) (ap (λ tl. 0 ∷ tl) ih))))))
+            (λ hg. rw hg (ap (λ tl. 0 ∷ tl) ih))))
+
+pub stall_free_zero_is_sarathi : (dm sc mn mx al : ℕ) →
+    ST.stall_free_cuts 0 dm sc mn mx al ≡ SF.sarathi_feed 0 0 sc
+stall_free_zero_is_sarathi dm sc mn mx al =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let hrem : 0 - ST.sum_decode_toks sc 0 seen * dm ≡ 0 = omega in
+      let hlt : ltb (SF.prio_tokens_acc sc 0 seen) 0 ≡ false = grind in
+      let hall = st_assign_zero_sf sc mn mx al seen in
+      rw (hrem, hlt, hall) refl)))
+
+ac_stats_le : (sc toks cnt : ℕ) (vs : List Portion) → cnt ≤ 1024 → (AC.decode_stats sc toks cnt vs).1 ≤ 1024
+ac_stats_le _ _ cnt [] h = h
+ac_stats_le sc toks cnt (v ∷ vs) h =
+    bool_cases (AC.is_decode sc v)
+      (λ hd.
+        let hnc : AC.bump_cnt cnt ≤ 1024 = grind only h in
+        rw hd (ac_stats_le sc (AC.add_cap toks v.fresh) (AC.bump_cnt cnt) vs hnc))
+      (λ hd. rw hd (ac_stats_le sc toks cnt vs h))
+
+pub adaptive_hc_ge_mx : (sb dm dc sc mn mx hc bk mg : ℕ) → mx ≤ hc →
+    AC.adaptive_chunk_cuts sb dm dc sc mn mx hc bk mg ≡ AC.adaptive_chunk_cuts sb dm 0 sc mn mx mx bk mg
+adaptive_hc_ge_mx sb dm dc sc mn mx hc bk mg hle =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let st = AC.decode_stats sc 0 0 seen in
+      let h1 : cond (leb dc st.1) (AC.lesser mx hc) mx ≡ mx = grind only hle in
+      let h2 : cond (leb 0 st.1) (AC.lesser mx mx) mx ≡ mx = grind in
+      rw (h1, h2) refl)))
+
+pub adaptive_high_dc : (sb dm dc sc mn mx hc bk mg : ℕ) → 1025 ≤ dc →
+    AC.adaptive_chunk_cuts sb dm dc sc mn mx hc bk mg ≡ AC.adaptive_chunk_cuts sb dm 0 sc mn mx mx bk mg
+adaptive_high_dc sb dm dc sc mn mx hc bk mg hdc =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let st = AC.decode_stats sc 0 0 seen in
+      let hcnt : st.1 ≤ 1024 = ac_stats_le sc 0 0 seen omega in
+      let h1 : cond (leb dc st.1) (AC.lesser mx hc) mx ≡ mx = grind only (hcnt, hdc) in
+      let h2 : cond (leb 0 st.1) (AC.lesser mx mx) mx ≡ mx = grind in
+      rw (h1, h2) refl)))
+
+ac_assign_high_cap : (sb rem used sc mn e1 e2 bk mg : ℕ) (vs : List Portion) → rem ≤ sb → sb ≤ e1 → sb ≤ e2 →
+    AC.assign_all rem used sc mn e1 bk mg vs ≡ AC.assign_all rem used sc mn e2 bk mg vs
+ac_assign_high_cap _ _ _ _ _ _ _ _ _ [] _ _ _ = refl
+ac_assign_high_cap sb rem used sc mn e1 e2 bk mg (v ∷ vs) hrem he1 he2 =
+    let hcap1 : AC.lesser rem e1 ≡ rem = grind only (hrem, he1) in
+    let hcap2 : AC.lesser rem e2 ≡ rem = grind only (hrem, he2) in
+    rw (hcap1, hcap2)
+      (cond_eq (AC.is_decode sc v)
+        (ap (λ tl. v.fresh ∷ tl) (ac_assign_high_cap sb rem used sc mn e1 e2 bk mg vs hrem he1 he2))
+        (cond_eq (eqb v.place 0)
+          (ap (λ tl. v.fresh ∷ tl) (ac_assign_high_cap sb rem (AC.add_cap used v.fresh) sc mn e1 e2 bk mg vs hrem he1 he2))
+          (cond_eq (not v.goes)
+            (ap (λ tl. 0 ∷ tl) (ac_assign_high_cap sb rem used sc mn e1 e2 bk mg vs hrem he1 he2))
+            (cond_eq (leb v.fresh rem)
+              (ap (λ tl. v.fresh ∷ tl) (ac_assign_high_cap sb (rem - v.fresh) (AC.add_cap used v.fresh) sc mn e1 e2 bk mg vs (omega only hrem) he1 he2))
+              (cond_eq (ltb rem mn)
+                (ap (λ tl. 0 ∷ tl) (ac_assign_high_cap sb rem used sc mn e1 e2 bk mg vs hrem he1 he2))
+                (let tk = AC.bucket_snap used rem bk mg mn in
+                 ap (λ tl. tk ∷ tl) (ac_assign_high_cap sb (rem - tk) (AC.add_cap used tk) sc mn e1 e2 bk mg vs (omega only hrem) he1 he2)))))))
+
+pub adaptive_high_caps : (sb dm dc sc mn mx hc bk mg : ℕ) → sb ≤ mx → sb ≤ hc →
+    AC.adaptive_chunk_cuts sb dm dc sc mn mx hc bk mg ≡ AC.adaptive_chunk_cuts sb dm 0 sc mn sb sb bk mg
+adaptive_high_caps sb dm dc sc mn mx hc bk mg hmx hhc =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let st = AC.decode_stats sc 0 0 seen in
+      let rem = sb - st.0 * dm in
+      let eff1 = cond (leb dc st.1) (AC.lesser mx hc) mx in
+      let eff2 = cond (leb 0 st.1) (AC.lesser sb sb) sb in
+      let he1 : sb ≤ eff1 = grind only (hmx, hhc) in
+      let he2 : sb ≤ eff2 = grind in
+      ap (λ r. (s, r)) (ac_assign_high_cap sb rem st.0 sc mn eff1 eff2 bk mg seen omega he1 he2))))
+
+ac_assign_zero_bk : (rem used sc mn eff mg : ℕ) (vs : List Portion) →
+    AC.assign_all rem used sc mn eff 0 mg vs ≡ AC.assign_all rem used sc mn eff 0 0 vs
+ac_assign_zero_bk _ _ _ _ _ _ [] = refl
+ac_assign_zero_bk rem used sc mn eff mg (v ∷ vs) =
+    let cap = AC.lesser rem eff in
+    let hd1 : (used + cap + mg) / 0 ≡ 0 = div_zero (used + cap + mg) in
+    let hd2 : (used + cap + 0) / 0 ≡ 0 = div_zero (used + cap + 0) in
+    let hbs : AC.bucket_snap used cap 0 mg mn ≡ cap = rw hd1 refl in
+    let hbs0 : AC.bucket_snap used cap 0 0 mn ≡ cap = rw hd2 refl in
+    rw (hbs, hbs0)
+      (cond_eq (AC.is_decode sc v)
+        (ap (λ tl. v.fresh ∷ tl) (ac_assign_zero_bk rem used sc mn eff mg vs))
+        (cond_eq (eqb v.place 0)
+          (ap (λ tl. v.fresh ∷ tl) (ac_assign_zero_bk rem (AC.add_cap used v.fresh) sc mn eff mg vs))
+          (cond_eq (not v.goes)
+            (ap (λ tl. 0 ∷ tl) (ac_assign_zero_bk rem used sc mn eff mg vs))
+            (cond_eq (leb v.fresh cap)
+              (ap (λ tl. v.fresh ∷ tl) (ac_assign_zero_bk (rem - v.fresh) (AC.add_cap used v.fresh) sc mn eff mg vs))
+              (cond_eq (ltb cap mn)
+                (ap (λ tl. 0 ∷ tl) (ac_assign_zero_bk rem used sc mn eff mg vs))
+                (ap (λ tl. cap ∷ tl) (ac_assign_zero_bk (rem - cap) (AC.add_cap used cap) sc mn eff mg vs)))))))
+
+pub adaptive_zero_bucket : (sb dm dc sc mn mx hc mg : ℕ) →
+    AC.adaptive_chunk_cuts sb dm dc sc mn mx hc 0 mg ≡ AC.adaptive_chunk_cuts sb dm dc sc mn mx hc 0 0
+adaptive_zero_bucket sb dm dc sc mn mx hc mg =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let st = AC.decode_stats sc 0 0 seen in
+      let rem = sb - st.0 * dm in
+      let eff = cond (leb dc st.1) (AC.lesser mx hc) mx in
+      ap (λ r. (s, r)) (ac_assign_zero_bk rem st.0 sc mn eff mg seen))))
+
+lb_stats_le : (sc toks cnt : ℕ) (vs : List Portion) → cnt ≤ 1024 → (LB.decode_stats sc toks cnt vs).1 ≤ 1024
+lb_stats_le _ _ cnt [] h = h
+lb_stats_le sc toks cnt (v ∷ vs) h =
+    bool_cases (LB.is_decode sc v)
+      (λ hd.
+        let hnc : LB.bump_cnt cnt ≤ 1024 = grind only h in
+        rw hd (lb_stats_le sc (LB.add_cap toks v.fresh) (LB.bump_cnt cnt) vs hnc))
+      (λ hd. rw hd (lb_stats_le sc toks cnt vs h))
+
+pub lead_hc_ge_mx : (sb lc dm dc sc mn mx hc bk mg : ℕ) → mx ≤ hc →
+    LB.lead_bucket_cuts sb lc dm dc sc mn mx hc bk mg ≡ LB.lead_bucket_cuts sb lc dm 0 sc mn mx mx bk mg
+lead_hc_ge_mx sb lc dm dc sc mn mx hc bk mg hle =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let st = LB.decode_stats sc 0 0 seen in
+      let h1 : cond (leb dc st.1) (LB.lesser mx hc) mx ≡ mx = grind only hle in
+      let h2 : cond (leb 0 st.1) (LB.lesser mx mx) mx ≡ mx = grind in
+      rw (h1, h2) refl)))
+
+pub lead_high_dc : (sb lc dm dc sc mn mx hc bk mg : ℕ) → 1025 ≤ dc →
+    LB.lead_bucket_cuts sb lc dm dc sc mn mx hc bk mg ≡ LB.lead_bucket_cuts sb lc dm 0 sc mn mx mx bk mg
+lead_high_dc sb lc dm dc sc mn mx hc bk mg hdc =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let st = LB.decode_stats sc 0 0 seen in
+      let hcnt : st.1 ≤ 1024 = lb_stats_le sc 0 0 seen omega in
+      let h1 : cond (leb dc st.1) (LB.lesser mx hc) mx ≡ mx = grind only (hcnt, hdc) in
+      let h2 : cond (leb 0 st.1) (LB.lesser mx mx) mx ≡ mx = grind in
+      rw (h1, h2) refl)))
+
+lb_assign_high_cap : (sb rem used lc sc mn e1 e2 bk mg : ℕ) (vs : List Portion) → rem ≤ sb → sb ≤ e1 → sb ≤ e2 →
+    LB.assign_all rem used lc sc mn e1 bk mg vs ≡ LB.assign_all rem used lc sc mn e2 bk mg vs
+lb_assign_high_cap _ _ _ _ _ _ _ _ _ _ [] _ _ _ = refl
+lb_assign_high_cap sb rem used lc sc mn e1 e2 bk mg (v ∷ vs) hrem he1 he2 =
+    let hcap1 : LB.lesser rem e1 ≡ rem = grind only (hrem, he1) in
+    let hcap2 : LB.lesser rem e2 ≡ rem = grind only (hrem, he2) in
+    let ltk = cond (leb v.fresh lc) v.fresh (LB.bucket_snap used lc bk mg mn) in
+    rw (hcap1, hcap2)
+      (cond_eq (LB.is_decode sc v)
+        (ap (λ tl. v.fresh ∷ tl) (lb_assign_high_cap sb rem used lc sc mn e1 e2 bk mg vs hrem he1 he2))
+        (cond_eq (eqb v.place 0)
+          (ap (λ tl. ltk ∷ tl) (lb_assign_high_cap sb (rem - ltk) (LB.add_cap used ltk) lc sc mn e1 e2 bk mg vs (omega only hrem) he1 he2))
+          (cond_eq (not v.goes)
+            (ap (λ tl. 0 ∷ tl) (lb_assign_high_cap sb rem used lc sc mn e1 e2 bk mg vs hrem he1 he2))
+            (cond_eq (leb v.fresh rem)
+              (ap (λ tl. v.fresh ∷ tl) (lb_assign_high_cap sb (rem - v.fresh) (LB.add_cap used v.fresh) lc sc mn e1 e2 bk mg vs (omega only hrem) he1 he2))
+              (cond_eq (ltb rem mn)
+                (ap (λ tl. 0 ∷ tl) (lb_assign_high_cap sb rem used lc sc mn e1 e2 bk mg vs hrem he1 he2))
+                (let tk = LB.bucket_snap used rem bk mg mn in
+                 ap (λ tl. tk ∷ tl) (lb_assign_high_cap sb (rem - tk) (LB.add_cap used tk) lc sc mn e1 e2 bk mg vs (omega only hrem) he1 he2)))))))
+
+pub lead_high_caps : (sb lc dm dc sc mn mx hc bk mg : ℕ) → sb ≤ mx → sb ≤ hc →
+    LB.lead_bucket_cuts sb lc dm dc sc mn mx hc bk mg ≡ LB.lead_bucket_cuts sb lc dm 0 sc mn sb sb bk mg
+lead_high_caps sb lc dm dc sc mn mx hc bk mg hmx hhc =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let st = LB.decode_stats sc 0 0 seen in
+      let rem = sb - st.0 * dm in
+      let eff1 = cond (leb dc st.1) (LB.lesser mx hc) mx in
+      let eff2 = cond (leb 0 st.1) (LB.lesser sb sb) sb in
+      let he1 : sb ≤ eff1 = grind only (hmx, hhc) in
+      let he2 : sb ≤ eff2 = grind in
+      ap (λ r. (s, r)) (lb_assign_high_cap sb rem st.0 lc sc mn eff1 eff2 bk mg seen omega he1 he2))))
+
+lb_assign_zero_bk : (rem used lc sc mn eff mg : ℕ) (vs : List Portion) →
+    LB.assign_all rem used lc sc mn eff 0 mg vs ≡ LB.assign_all rem used lc sc mn eff 0 0 vs
+lb_assign_zero_bk _ _ _ _ _ _ _ [] = refl
+lb_assign_zero_bk rem used lc sc mn eff mg (v ∷ vs) =
+    let cap = LB.lesser rem eff in
+    let hdl1 : (used + lc + mg) / 0 ≡ 0 = div_zero (used + lc + mg) in
+    let hdl2 : (used + lc + 0) / 0 ≡ 0 = div_zero (used + lc + 0) in
+    let hbsl : LB.bucket_snap used lc 0 mg mn ≡ lc = rw hdl1 refl in
+    let hbsl0 : LB.bucket_snap used lc 0 0 mn ≡ lc = rw hdl2 refl in
+    let hd1 : (used + cap + mg) / 0 ≡ 0 = div_zero (used + cap + mg) in
+    let hd2 : (used + cap + 0) / 0 ≡ 0 = div_zero (used + cap + 0) in
+    let hbs : LB.bucket_snap used cap 0 mg mn ≡ cap = rw hd1 refl in
+    let hbs0 : LB.bucket_snap used cap 0 0 mn ≡ cap = rw hd2 refl in
+    let ltk = cond (leb v.fresh lc) v.fresh lc in
+    rw (hbsl, hbsl0, hbs, hbs0)
+      (cond_eq (LB.is_decode sc v)
+        (ap (λ tl. v.fresh ∷ tl) (lb_assign_zero_bk rem used lc sc mn eff mg vs))
+        (cond_eq (eqb v.place 0)
+          (ap (λ tl. ltk ∷ tl) (lb_assign_zero_bk (rem - ltk) (LB.add_cap used ltk) lc sc mn eff mg vs))
+          (cond_eq (not v.goes)
+            (ap (λ tl. 0 ∷ tl) (lb_assign_zero_bk rem used lc sc mn eff mg vs))
+            (cond_eq (leb v.fresh cap)
+              (ap (λ tl. v.fresh ∷ tl) (lb_assign_zero_bk (rem - v.fresh) (LB.add_cap used v.fresh) lc sc mn eff mg vs))
+              (cond_eq (ltb cap mn)
+                (ap (λ tl. 0 ∷ tl) (lb_assign_zero_bk rem used lc sc mn eff mg vs))
+                (ap (λ tl. cap ∷ tl) (lb_assign_zero_bk (rem - cap) (LB.add_cap used cap) lc sc mn eff mg vs)))))))
+
+pub lead_zero_bucket : (sb lc dm dc sc mn mx hc mg : ℕ) →
+    LB.lead_bucket_cuts sb lc dm dc sc mn mx hc 0 mg ≡ LB.lead_bucket_cuts sb lc dm dc sc mn mx hc 0 0
+lead_zero_bucket sb lc dm dc sc mn mx hc mg =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let st = LB.decode_stats sc 0 0 seen in
+      let rem = sb - st.0 * dm in
+      let eff = cond (leb dc st.1) (LB.lesser mx hc) mx in
+      ap (λ r. (s, r)) (lb_assign_zero_bk rem st.0 lc sc mn eff mg seen))))
+
+st_assign_high_mx : (sb rem sc mn mx al : ℕ) (vs : List Portion) → rem ≤ sb → sb ≤ mx →
+    ST.assign_all rem sc mn mx al vs ≡ ST.assign_all rem sc mn sb al vs
+st_assign_high_mx _ _ _ _ _ _ [] _ _ = refl
+st_assign_high_mx sb rem sc mn mx al (v ∷ vs) hrem hmx =
+    let hcap1 : ST.lesser rem mx ≡ rem = grind only (hrem, hmx) in
+    let hcap2 : ST.lesser rem sb ≡ rem = grind only hrem in
+    let snapped = ST.snap_down rem al in
+    let take = cond (ltb snapped mn) mn snapped in
+    let ft = ST.lesser take rem in
+    rw (hcap1, hcap2)
+      (cond_eq (eqb v.place 0 || ST.is_decode sc v)
+        (ap (λ tl. v.fresh ∷ tl) (st_assign_high_mx sb rem sc mn mx al vs hrem hmx))
+        (cond_eq (not v.goes)
+          (ap (λ tl. 0 ∷ tl) (st_assign_high_mx sb rem sc mn mx al vs hrem hmx))
+          (cond_eq (leb v.fresh rem)
+            (ap (λ tl. v.fresh ∷ tl) (st_assign_high_mx sb (rem - v.fresh) sc mn mx al vs (omega only hrem) hmx))
+            (cond_eq (ltb rem mn)
+              (ap (λ tl. 0 ∷ tl) (st_assign_high_mx sb rem sc mn mx al vs hrem hmx))
+              (ap (λ tl. ft ∷ tl) (st_assign_high_mx sb (rem - ft) sc mn mx al vs (omega only hrem) hmx))))))
+
+pub stall_free_high_mx : (sb dm sc mn mx al : ℕ) → sb ≤ mx →
+    ST.stall_free_cuts sb dm sc mn mx al ≡ ST.stall_free_cuts sb dm sc mn sb al
+stall_free_high_mx sb dm sc mn mx al hmx =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let rem = sb - ST.sum_decode_toks sc 0 seen * dm in
+      ap (λ r. (s, r)) (st_assign_high_mx sb rem sc mn mx al seen omega hmx))))
+
+st_snap_le : (v al : ℕ) → ST.snap_down v al ≤ v
+st_snap_le v al = go (v / al * al)
+  where
+    go : (sn : ℕ) → cond (leb sn v) sn v ≤ v
+    go sn = grind
+
+st_assign_mx_le_mn : (rem sc mn mx al : ℕ) (vs : List Portion) → mx ≤ mn →
+    ST.assign_all rem sc mn mx al vs ≡ ST.assign_all rem sc mn mx 0 vs
+st_assign_mx_le_mn _ _ _ _ _ [] _ = refl
+st_assign_mx_le_mn rem sc mn mx al (v ∷ vs) hle =
+    let cap = ST.lesser rem mx in
+    cond_eq (eqb v.place 0 || ST.is_decode sc v)
+      (ap (λ tl. v.fresh ∷ tl) (st_assign_mx_le_mn rem sc mn mx al vs hle))
+      (cond_eq (not v.goes)
+        (ap (λ tl. 0 ∷ tl) (st_assign_mx_le_mn rem sc mn mx al vs hle))
+        (cond_eq (leb v.fresh cap)
+          (ap (λ tl. v.fresh ∷ tl) (st_assign_mx_le_mn (rem - v.fresh) sc mn mx al vs hle))
+          (bool_cases (ltb cap mn)
+            (λ hlt. rw hlt (ap (λ tl. 0 ∷ tl) (st_assign_mx_le_mn rem sc mn mx al vs hle)))
+            (λ hlt.
+              let hcm : cap ≤ mn = grind only hle in
+              let hsn1 : ST.snap_down cap al ≤ cap = st_snap_le cap al in
+              let hsn2 : ST.snap_down cap 0 ≤ cap = st_snap_le cap 0 in
+              let ht1 : cond (ltb (ST.snap_down cap al) mn) mn (ST.snap_down cap al) ≡ mn = grind only (hcm, hsn1) in
+              let ht2 : cond (ltb (ST.snap_down cap 0) mn) mn (ST.snap_down cap 0) ≡ mn = grind only (hcm, hsn2) in
+              let ft = ST.lesser mn rem in
+              rw (hlt, ht1, ht2) (ap (λ tl. ft ∷ tl) (st_assign_mx_le_mn (rem - ft) sc mn mx al vs hle))))))
+
+pub stall_free_mx_le_mn : (sb dm sc mn mx al : ℕ) → mx ≤ mn →
+    ST.stall_free_cuts sb dm sc mn mx al ≡ ST.stall_free_cuts sb dm sc mn mx 0
+stall_free_mx_le_mn sb dm sc mn mx al hle =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let rem = sb - ST.sum_decode_toks sc 0 seen * dm in
+      ap (λ r. (s, r)) (st_assign_mx_le_mn rem sc mn mx al seen hle))))
+
+st_assign_high_al : (rem sc mn mx al : ℕ) (vs : List Portion) → mx + 1 ≤ al →
+    ST.assign_all rem sc mn mx al vs ≡ ST.assign_all rem sc mn mx 0 vs
+st_assign_high_al _ _ _ _ _ [] _ = refl
+st_assign_high_al rem sc mn mx al (v ∷ vs) hal =
+    let cap = ST.lesser rem mx in
+    let hcm : cap ≤ mx = grind in
+    let hd1 : cap / al ≡ 0 = div_lt_zero cap al (omega only (hcm, hal)) in
+    let hd2 : cap / 0 ≡ 0 = div_zero cap in
+    let hz1 : 0 * al ≡ 0 = omega in
+    let hsn : ST.snap_down cap al ≡ ST.snap_down cap 0 = rw (hd1, hd2, hz1) refl in
+    let take = cond (ltb (ST.snap_down cap 0) mn) mn (ST.snap_down cap 0) in
+    let ft = ST.lesser take rem in
+    rw hsn
+      (cond_eq (eqb v.place 0 || ST.is_decode sc v)
+        (ap (λ tl. v.fresh ∷ tl) (st_assign_high_al rem sc mn mx al vs hal))
+        (cond_eq (not v.goes)
+          (ap (λ tl. 0 ∷ tl) (st_assign_high_al rem sc mn mx al vs hal))
+          (cond_eq (leb v.fresh cap)
+            (ap (λ tl. v.fresh ∷ tl) (st_assign_high_al (rem - v.fresh) sc mn mx al vs hal))
+            (cond_eq (ltb cap mn)
+              (ap (λ tl. 0 ∷ tl) (st_assign_high_al rem sc mn mx al vs hal))
+              (ap (λ tl. ft ∷ tl) (st_assign_high_al (rem - ft) sc mn mx al vs hal))))))
+
+pub stall_free_high_al : (sb dm sc mn mx al : ℕ) → mx + 1 ≤ al →
+    ST.stall_free_cuts sb dm sc mn mx al ≡ ST.stall_free_cuts sb dm sc mn mx 0
+stall_free_high_al sb dm sc mn mx al hal =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let rem = sb - ST.sum_decode_toks sc 0 seen * dm in
+      ap (λ r. (s, r)) (st_assign_high_al rem sc mn mx al seen hal))))
+
+da_per_chunk_0_1 : (d : ℕ) → DA.per_chunk 0 d ≡ DA.per_chunk 1 d
+da_per_chunk_0_1 zero = grind
+da_per_chunk_0_1 (suc d) =
+    let h0 : 0 / (1 + suc d) ≡ 0 = div_lt_zero 0 (1 + suc d) omega in
+    let h1 : 1 / (1 + suc d) ≡ 0 = div_lt_zero 1 (1 + suc d) omega in
+    rw (h0, h1) refl
+
+pub decode_aware_zero_is_one : (sc : ℕ) → DA.decode_aware_chunk 0 sc ≡ DA.decode_aware_chunk 1 sc
+decode_aware_zero_is_one sc =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let hp = da_per_chunk_0_1 (DA.count_decodes_acc sc 0 seen) in
+      rw hp refl)))
+
+pub decode_aware_high_toks : (toks sc : ℕ) → 4294967295 ≤ toks →
+    DA.decode_aware_chunk toks sc ≡ DA.decode_aware_chunk 4294967295 sc
+decode_aware_high_toks toks sc htoks =
+    ap mk_score (fun_ext (λ s. fun_ext (λ seen.
+      let h1 : cond (ltb toks 4294967295) toks 4294967295 ≡ 4294967295 = grind only htoks in
+      rw h1 refl)))
