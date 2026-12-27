@@ -10,9 +10,9 @@ use beside::{beside, ending};
 use component::{Act, Component, Either, Event};
 use contract::Ground;
 use guard_ground::{ground_storing, ground_with};
-use loads::{Load, OLDER, Wish, chats_come_back, common_beginning, crowd, failing, failing_long, long_beside_short, mixed_lengths, one_alone, passed_over, same_long_prompt, same_question, second_turn, two_for_one};
+use loads::{Load, OLDER, Wish, chats_come_back, common_beginning, crowd, failing, failing_long, long_beside_short, mixed_lengths, one_alone, passed_over, same_long_prompt, same_question, second_turn, two_for_one, told_ahead, chats_fill_memory, crowd_told_ahead, same_question_told_ahead, chats_return_alone, LATE_IN, not_ready_at_first, not_ready_then_guesses, fails_unseen, all_come_back};
 use packing::{Channel, pack, unpack};
-use port::{Desk, Due, Memory, answered, asked, begun_at, empty_desk, follow};
+use port::{Desk, Due, Memory, answered, asked, begun_at, empty_desk, follow, never_guessed};
 pub use port::number;
 use serving::Handle;
 use untold::Untold;
@@ -23,6 +23,8 @@ pub const SEATS: usize = 16;
 const SITS_OUT: usize = 20;
 const AGAIN_IN_100: usize = 5;
 const READ_FOR_100: usize = 125;
+const READ_ALONE_FOR_100: usize = 150;
+const HELD_BY_ONE: usize = 2;
 const WAITS_FOR_ONE: usize = 2;
 const READ_IN_A_ROUND: usize = 256;
 const SHORT: usize = 40;
@@ -60,6 +62,7 @@ struct Tally {
     guessed: usize,
     right: usize,
     read: usize,
+    got: usize,
     least_read: usize,
     waited: usize,
     short_waited: usize,
@@ -179,6 +182,16 @@ fn sit_out(clients: &mut Vec<Client>) {
 }
 
 #[total]
+fn tires(clients: &mut Vec<Client>, which: usize, now: usize) {
+    if which >= clients.len() { return; }
+    if !clients[which].asked || clients[which].over || clients[which].wish.ends > 0 { return; }
+    if now <= clients[which].came.saturating_add(which % 5) { return; }
+    clients[which].over = true;
+    clients[which].leaves = true;
+    clients[which].ended = now;
+}
+
+#[total]
 fn leaving(clients: &mut Vec<Client>, which: usize) -> bool {
     if which >= clients.len() { return false; }
     let leaves = clients[which].leaves;
@@ -229,7 +242,7 @@ fn tally(clients: &[Client], desk: &Desk, rounds: usize, most_calls: usize, leas
         if clients[i].pause > pause { pause = clients[i].pause; }
         if clients[i].longest > longest { longest = clients[i].longest; }
     }
-    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right, read: desk.read.saturating_sub(got), least_read, waited, short_waited: if short > 0 { short_waited / short } else { 0 }, work: work.saturating_add(prompts / READ_IN_A_ROUND), seats, pause, saved: desk.shelf.saved, unsaved: desk.shelf.unsaved, over: desk.shelf.over, missed: desk.shelf.missed }
+    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right, read: desk.read.saturating_sub(got), got, least_read, waited, short_waited: if short > 0 { short_waited / short } else { 0 }, work: work.saturating_add(prompts / READ_IN_A_ROUND), seats, pause, saved: desk.shelf.saved, unsaved: desk.shelf.unsaved, over: desk.shelf.over, missed: desk.shelf.missed }
 }
 
 #[total]
@@ -248,9 +261,9 @@ where
     l >= 1,
     logic l
 {
-    let Load { rule, faults, places, wishes, rounds, most_calls, least_read } = load;
+    let Load { rule, faults, places, wishes, rounds, most_calls, least_read, tells } = load;
     let mut clients = clients_of(wishes);
-    let mut desk = empty_desk(seats, places, Memory { whole, step }, rule, faults);
+    let mut desk = empty_desk(seats, places, Memory { whole, step }, rule, faults, tells);
     for now in 0..rounds {
         if all_over(&clients) { return (tally(&clients, &desk, now, most_calls, least_read, seats), clients, desk); }
         if let Some(due) = answered(&mut desk, now) {
@@ -262,6 +275,7 @@ where
         }
         let there = clients.len();
         for which in 0..there {
+            tires(&mut clients, which, now);
             if leaving(&mut clients, which) {
                 let mut words: Vec<u64> = Vec::new();
                 words.push(which as u64);
@@ -366,6 +380,21 @@ fn say_guesses(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
 }
 
 #[total]
+fn say_told(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
+    if told.right.saturating_mul(2) < told.guessed { remark(out, name, b"most guesses were wrong. They came from another guesser, or went to the wrong reply."); }
+    out.extend_from_slice(b"\nNumber. ");
+    out.extend_from_slice(name);
+    out.extend_from_slice(&number(told.guessed as u64));
+    out.extend_from_slice(b" guesses went out and ");
+    out.extend_from_slice(&number(told.right as u64));
+    out.extend_from_slice(b" were right, beside ");
+    out.extend_from_slice(&number(told.got as u64));
+    out.extend_from_slice(b" tokens of replies in ");
+    out.extend_from_slice(&number(told.calls as u64));
+    out.extend_from_slice(b" calls.");
+}
+
+#[total]
 fn say_again(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
     if told.again.saturating_mul(100) > told.prompts.saturating_mul(AGAIN_IN_100) {
         remark(out, name, b"prompts were read again and again.");
@@ -430,16 +459,19 @@ fn say_kept(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
 }
 
 #[total]
-pub fn played_by<level l, C: Component<l, Port> + Drop<l>, K: Component<l, Port> + Drop<l>>(mut same: C, mut alone: C, mut single: C, mut whole: C, mut long: C, mut common: C, mut mixed: C, mut chats: K, input: &Vec<u8>) -> Vec<u8>
+pub fn played_by<level l, C: Component<l, Port> + Drop<l>, K: Component<l, Port> + Drop<l>>(mut same: C, mut alone: C, mut single: C, mut whole: C, mut long: C, mut common: C, mut mixed: C, mut told: C, mut unready: C, mut late: C, mut unseen: C, mut chats: K, input: &Vec<u8>) -> Vec<u8>
 where
     l >= 1,
     logic l
 {
     let mut text = played_with(&mut same, &mut alone, &mut single, &mut whole, &mut long, &mut common, 0, 1, input);
     text.extend_from_slice(&played_chats(&mut chats, input));
+    text.extend_from_slice(&played_told(&mut told, 0, 1, input));
+    text.extend_from_slice(&played_not_ready(&mut unready, &mut late, 0, 1, input));
+    text.extend_from_slice(&played_unseen(&mut unseen, 0, 1, input));
     text.push(10);
     text.extend_from_slice(&played_mixed(&mut mixed, 0, 1, input));
-    text.extend_from_slice(b"Over. 8 loads were played.\n");
+    text.extend_from_slice(b"Over. 12 loads were played.\n");
     text
 }
 
@@ -512,6 +544,232 @@ where
     say(&mut text, name, &told, false);
     say_wait(&mut text, name, &told);
     say_kept(&mut text, name, &told);
+    text
+}
+
+#[total]
+pub fn played_told<level l, C: Component<l, Port>>(back: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let told = play(back, told_ahead(drawn(input)), SEATS, memory, step);
+    let name = b"A callable with guesses of its own: " as &[u8];
+    let mut text = Vec::new();
+    say(&mut text, name, &told, false);
+    say_told(&mut text, name, &told);
+    text
+}
+
+#[total]
+pub fn played_full<level l, C: Component<l, Port>>(back: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let told = play(back, chats_fill_memory(drawn(input)), SEATS, memory, step);
+    let name = b"More chats than the memory holds: " as &[u8];
+    let mut text = Vec::new();
+    say(&mut text, name, &told, false);
+    text.extend_from_slice(b"\nNumber. ");
+    text.extend_from_slice(name);
+    text.extend_from_slice(&number(told.read as u64));
+    text.extend_from_slice(b" tokens of prompts were read, and ");
+    text.extend_from_slice(&number(told.least_read as u64));
+    text.extend_from_slice(b" would do. The longest wait for a first token was ");
+    text.extend_from_slice(&number(told.waited as u64));
+    text.extend_from_slice(b" rounds, and all took ");
+    text.extend_from_slice(&number(told.rounds as u64));
+    text.extend_from_slice(b".");
+    text
+}
+
+#[total]
+pub fn played_crowd_told<level l, C: Component<l, Port>>(back: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let (told, _clients, desk) = played_out(back, crowd_told_ahead(drawn(input)), SEATS, memory, step);
+    let name = b"A crowd whose callable has guesses of its own: " as &[u8];
+    let mut text = Vec::new();
+    say(&mut text, name, &told, false);
+    text.extend_from_slice(b"\nNumber. ");
+    text.extend_from_slice(name);
+    text.extend_from_slice(&number(desk.with_prompts as u64));
+    text.extend_from_slice(b" of ");
+    text.extend_from_slice(&number(told.calls as u64));
+    text.extend_from_slice(b" calls read prompts, and ");
+    text.extend_from_slice(&number(desk.mixed as u64));
+    text.extend_from_slice(b" of those had running replies in them. No reply sat out more than ");
+    text.extend_from_slice(&number(told.longest as u64));
+    text.extend_from_slice(b" calls in a row, and the longest pause within one was ");
+    text.extend_from_slice(&number(told.pause as u64));
+    text.extend_from_slice(b" rounds. ");
+    text.extend_from_slice(&number(told.guessed as u64));
+    text.extend_from_slice(b" guesses went out and ");
+    text.extend_from_slice(&number(told.right as u64));
+    text.extend_from_slice(b" were right.");
+    text
+}
+
+#[total]
+pub fn played_same_told<level l, C: Component<l, Port>>(back: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let told = play(back, same_question_told_ahead(drawn(input)), SEATS, memory, step);
+    let name = b"More clients than places, and guesses of its own: " as &[u8];
+    let mut text = Vec::new();
+    say(&mut text, name, &told, false);
+    text.extend_from_slice(b"\nNumber. ");
+    text.extend_from_slice(name);
+    text.extend_from_slice(b"no reply sat out more than ");
+    text.extend_from_slice(&number(told.longest as u64));
+    text.extend_from_slice(b" calls in a row, ");
+    text.extend_from_slice(&number(told.again as u64));
+    text.extend_from_slice(b" tokens were read again, and ");
+    text.extend_from_slice(&number(told.right as u64));
+    text.extend_from_slice(b" of ");
+    text.extend_from_slice(&number(told.guessed as u64));
+    text.extend_from_slice(b" guesses were right, in ");
+    text.extend_from_slice(&number(told.calls as u64));
+    text.extend_from_slice(b" calls.");
+    text
+}
+
+#[total]
+pub fn played_alone<level l, C: Component<l, Port>>(back: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let told = play(back, chats_return_alone(drawn(input)), SEATS, memory, step);
+    let name = b"Chats that come back alone to a full memory: " as &[u8];
+    let mut text = Vec::new();
+    say(&mut text, name, &told, false);
+    if told.read.saturating_mul(100) > told.least_read.saturating_mul(READ_ALONE_FOR_100) {
+        remark(&mut text, name, b"far more was given back than one question needs.");
+    }
+    text.extend_from_slice(b"\nNumber. ");
+    text.extend_from_slice(name);
+    text.extend_from_slice(&number(told.read as u64));
+    text.extend_from_slice(b" tokens of prompts were read, and ");
+    text.extend_from_slice(&number(told.least_read as u64));
+    text.extend_from_slice(b" would do.");
+    text
+}
+
+#[total]
+fn others_waited(clients: &[Client]) -> usize {
+    let mut sum = 0usize;
+    let mut count = 0usize;
+    for i in 0..clients.len() {
+        if i % LATE_IN != 0 && clients[i].got > 0 {
+            sum = sum.saturating_add(clients[i].waited);
+            count = count.saturating_add(1);
+        }
+    }
+    if count > 0 { sum / count } else { 0 }
+}
+
+#[total]
+fn say_part(out: &mut Vec<u8>, some: usize, all: usize) {
+    out.extend_from_slice(&number(some as u64));
+    out.extend_from_slice(b" of ");
+    out.extend_from_slice(&number(all as u64));
+}
+
+#[total]
+fn say_not_ready(out: &mut Vec<u8>, name: &[u8], told: &Tally, clients: &[Client], desk: &Desk) {
+    say(out, name, told, false);
+    if desk.spread > HELD_BY_ONE { remark(out, name, b"one question that wasn't ready lay in many sequences at once."); }
+    let (late_never, late_all) = never_guessed(desk, true);
+    let (others_never, others_all) = never_guessed(desk, false);
+    if others_never.saturating_mul(10) < others_all && late_never.saturating_mul(4) > late_all {
+        remark(out, name, b"a reply that wasn't ready at first hardly guesses any more.");
+    }
+    out.extend_from_slice(b"\nNumber. ");
+    out.extend_from_slice(name);
+    out.extend_from_slice(b"one question lay in ");
+    out.extend_from_slice(&number(desk.spread as u64));
+    out.extend_from_slice(b" sequences at most. The others waited ");
+    out.extend_from_slice(&number(others_waited(clients) as u64));
+    out.extend_from_slice(b" rounds on average for their first token. ");
+    say_part(out, desk.late_guesses, desk.late_entries);
+    out.extend_from_slice(b" entries of such replies went with a guess, and ");
+    say_part(out, desk.other_guesses, desk.other_entries);
+    out.extend_from_slice(b" of the others. ");
+    say_part(out, late_never, late_all);
+    out.extend_from_slice(b" of such replies never guessed, and ");
+    say_part(out, others_never, others_all);
+    out.extend_from_slice(b" of the others. ");
+    out.extend_from_slice(&number(told.read.saturating_add(told.right) as u64));
+    out.extend_from_slice(b" tokens of prompts were read, and all took ");
+    out.extend_from_slice(&number(told.rounds as u64));
+    out.extend_from_slice(b" rounds.");
+}
+
+#[total]
+pub fn played_not_ready<level l, C: Component<l, Port>>(plain: &mut C, guessing: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let mut text = Vec::new();
+    let (told, clients, desk) = played_out(plain, not_ready_at_first(drawn(input)), SEATS, memory, step);
+    say_not_ready(&mut text, b"Questions that aren't ready at first: ", &told, &clients, &desk);
+    let (told, clients, desk) = played_out(guessing, not_ready_then_guesses(drawn(input)), SEATS, memory, step);
+    say_not_ready(&mut text, b"Questions that aren't ready at first, with guesses: ", &told, &clients, &desk);
+    text
+}
+
+#[total]
+pub fn played_come_back<level l, C: Component<l, Port>>(back: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let name = b"Chats that all come back at once: " as &[u8];
+    let mut text = Vec::new();
+    let (told, _clients, desk) = played_out(back, all_come_back(drawn(input)), SEATS, memory, step);
+    say(&mut text, name, &told, false);
+    if desk.missed_later > 0 { remark(&mut text, name, b"texts were given back that a waiting question goes on from, though a quarter of the memory was free."); }
+    text.extend_from_slice(b"\nNumber. ");
+    text.extend_from_slice(name);
+    say_part(&mut text, desk.missed_later, desk.given_back);
+    text.extend_from_slice(b" texts given back were missed so, with ");
+    text.extend_from_slice(&number(desk.missed_tokens as u64));
+    text.extend_from_slice(b" tokens. ");
+    text.extend_from_slice(&number(told.read as u64));
+    text.extend_from_slice(b" tokens of prompts were read, and ");
+    text.extend_from_slice(&number(told.least_read as u64));
+    text.extend_from_slice(b" are new.");
+    text
+}
+
+#[total]
+pub fn played_unseen<level l, C: Component<l, Port>>(back: &mut C, memory: usize, step: usize, input: &Vec<u8>) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let name = b"Prompts whose failure nobody is told: " as &[u8];
+    let mut text = Vec::new();
+    let (told, _clients, desk) = played_out(back, fails_unseen(drawn(input)), SEATS, memory, step);
+    say(&mut text, name, &told, false);
+    if told.read > told.prompts.saturating_mul(2) { remark(&mut text, name, b"the prompts were read more than twice over."); }
+    text.extend_from_slice(b"\nNumber. ");
+    text.extend_from_slice(name);
+    say_part(&mut text, desk.silently, desk.pieces);
+    text.extend_from_slice(b" pieces that were asked nothing failed. ");
+    text.extend_from_slice(&number(told.failed as u64));
+    text.extend_from_slice(b" replies broke off. ");
+    text.extend_from_slice(&number(told.read as u64));
+    text.extend_from_slice(b" tokens of prompts were read, and the prompts have ");
+    text.extend_from_slice(&number(told.prompts as u64));
+    text.extend_from_slice(b".");
     text
 }
 
@@ -599,7 +857,7 @@ where
     requires back_for_sound { (ground : specs.Ground) (made : C) → F-Fn.post back_for ground made → C-Component.meaning made ≡ back_for_meant ground }
     ensures { result-Untold.meaning result ≡ specs.played back_for_meant input }
 {
-    untold::keep(played_by(back_for(ground_with(SEATS)), back_for(ground_with(1)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_storing(SEATS)), &input))
+    untold::keep(played_by(back_for(ground_with(SEATS)), back_for(ground_with(1)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_storing(SEATS)), &input))
 }
 
 #[total]
