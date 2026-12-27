@@ -1313,12 +1313,49 @@ fn settled_with(still: bool, used: Vec<bool>, held: Vec<Option<usize>>, stocks: 
 }
 
 #[total]
+fn own_shut(used: &[bool], stocks: &[Stock], owner: u64) -> bool
+    ensures { result ≡ specs.own_shut used.now stocks.now owner }
+{
+    match berth_of(owner, stocks) {
+        None => false,
+        Some(place) => if_free(used, place).is_none(),
+    }
+}
+
+#[total]
+fn waits_own(used: &[bool], stocks: &[Stock], choice: &Choice) -> bool
+    ensures { result ≡ specs.waits_own used.now stocks.now choice.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, None) => q.careful && own_shut(used, stocks, q.owner),
+        _ => false,
+    }
+}
+
+#[total]
+fn hushed(used: &[bool], stocks: &[Stock], told: &[Advice], choices: &[Choice]) -> Vec<Advice>
+    ensures { result ≡ specs.hushed used.now stocks.now told.now choices.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut left = told;
+    while !rest.is_empty() {
+        let a = next_advice(left);
+        out.push(Advice { go: a.go && !waits_own(used, stocks, &rest[0]), seat: a.seat, draw: a.draw });
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[total]
 fn spared(seats: &[Seat], owners: &[Berth], rows: &[Vec<usize>], told: Vec<Advice>, choices: &[Choice]) -> Vec<Advice>
     ensures { result ≡ specs.spared seats.now owners.now rows.now told choices.now }
 {
     let busy = used_in(seats);
     let still = none_used(&busy);
     let stocks = stocks(seats, owners);
+    let told = hushed(&busy, &stocks, &told, choices);
     let (held, used) = claims(busy, &stocks, rows, choices);
     let used = closed(&stocks, &used);
     settled_with(still, used, held, &stocks, &told, choices)
@@ -2454,13 +2491,32 @@ where
 }
 
 #[total]
+fn asks_again(owner: u64, waiting: &[Question]) -> bool
+    ensures { result ≡ specs.asks_again owner waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return rest[0].careful; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn own_busy(owner: u64, seats: &[Seat], owners: &[Berth], waiting: &[Question]) -> bool
+    ensures { result ≡ specs.own_busy owner seats.now owners.now waiting.now }
+{
+    own_shut(&used_in(seats), &stocks(seats, owners), owner) && asks_again(owner, waiting)
+}
+
+#[total]
 fn stuck(later: bool, second: bool, h: &Flights, on: &[Choice]) -> bool
     requires { specs.Steady h.now × (on.now ≡ specs.going_on later second h.now) }
     ensures { result ≡ specs.stuck later second h.now }
 {
     let Some(owner) = lead_waiting(on, &h.turns, &h.waiting) else { return false; };
     if home_for(!second, &h.seats, flight_of(h, !second), &slots_ahead(on), owner).is_some() { return false; }
-    no_place(owner, &h.seats, &h.owners, &h.waiting)
+    own_busy(owner, &h.seats, &h.owners, &h.waiting) || no_place(owner, &h.seats, &h.owners, &h.waiting)
 }
 
 #[total]
@@ -3042,6 +3098,7 @@ fn ride_after(second: bool, heard: &[Heard], ride: Ride) -> Ride
     let size = text.len();
     let before = filled(second, heard, &mut text, &before);
     let left = less(left, less(text.len(), size));
+    let careful = if size < text.len() { false } else { careful };
     Ride { slot, draw, before, guess, leans, wanted, question: Question { owner, text, left, settings, tried, right, careful } }
 }
 
