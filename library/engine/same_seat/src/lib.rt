@@ -8,26 +8,35 @@ use coalesced::Question;
 pub struct Note {
     pub owner: u64,
     pub seat: usize,
+    pub other: Option<usize>,
+    pub ahead: bool,
 }
 
 #[total]
-fn seat_in(owner: u64, notes: &[Note]) -> Option<usize>
-    ensures { result ≡ specs.seat_in owner notes.now }
+fn copied(note: &Note) -> Note
+    ensures { result ≡ note.now }
+{
+    Note { owner: note.owner, seat: note.seat, other: note.other, ahead: note.ahead }
+}
+
+#[total]
+fn note_in(owner: u64, notes: &[Note]) -> Option<Note>
+    ensures { result ≡ specs.note_in owner notes.now }
 {
     let mut rest = notes;
     while !rest.is_empty() {
-        if rest[0].owner == owner { return Some(rest[0].seat); }
+        if rest[0].owner == owner { return Some(copied(&rest[0])); }
         rest = &rest[1..];
     }
     None
 }
 
 #[total]
-fn was_in(owner: u64, now: &[Note], last: &[Note]) -> Option<usize>
+fn was_in(owner: u64, now: &[Note], last: &[Note]) -> Option<Note>
     ensures { result ≡ specs.was_in owner now.now last.now }
 {
-    if let Some(seat) = seat_in(owner, now) { return Some(seat); }
-    seat_in(owner, last)
+    if let Some(note) = note_in(owner, now) { return Some(note); }
+    note_in(owner, last)
 }
 
 #[total]
@@ -61,52 +70,68 @@ fn next_advice(told: &[Advice]) -> Advice
 }
 
 #[total]
-fn seat_for(slots: &[Vec<u32>], rows: &[Vec<usize>], was: Option<usize>, seat: usize) -> usize
-    ensures { result ≡ specs.seat_for slots.now (specs.next_row rows.now) was seat }
+fn names_later(text: &[u32]) -> bool
+    ensures { result ≡ specs.names_later text.now }
 {
-    let Some(old) = was else { return seat; };
-    if goes_on_there(slots, rows, seat) || size_at(slots, old) > 0 { seat } else { old }
+    let mut last: u32 = 0;
+    let mut rest = text;
+    while !rest.is_empty() {
+        last = rest[0];
+        rest = &rest[1..];
+    }
+    last >= 2147483648
 }
 
 #[total]
-fn sent_back(slots: &[Vec<u32>], now: &[Note], last: &[Note], waiting: &[Question], shares: &[Vec<usize>], told: &[Advice]) -> Vec<Advice>
-    ensures { result ≡ specs.sent_back slots.now now.now last.now waiting.now shares.now told.now }
+fn if_empty(slots: &[Vec<u32>], place: Option<usize>, seat: usize) -> usize
+    ensures { result ≡ specs.if_empty slots.now place seat }
 {
+    let Some(old) = place else { return seat; };
+    if size_at(slots, old) > 0 { seat } else { old }
+}
+
+#[total]
+fn placed(slots: &[Vec<u32>], rows: &[Vec<usize>], was: Option<Note>, owner: u64, ahead: bool, seat: usize) -> Note
+    ensures { result ≡ specs.placed slots.now (specs.next_row rows.now) was owner ahead seat }
+{
+    let Some(old) = was else { return Note { owner, seat, other: None, ahead }; };
+    if ahead { return Note { owner, seat: if goes_on_there(slots, rows, seat) { seat } else { old.seat }, other: old.other, ahead: true }; }
+    if goes_on_there(slots, rows, seat) { return Note { owner, seat, other: None, ahead: false }; }
+    if old.ahead { return Note { owner, seat: if_empty(slots, old.other, seat), other: Some(old.seat), ahead: false }; }
+    Note { owner, seat: if_empty(slots, Some(old.seat), seat), other: old.other, ahead: false }
+}
+
+#[total]
+fn noted(out: &mut Vec<Note>, goes: bool, was: Option<Note>, one: Note)
+    ensures { out.new ≡ out.old ++ specs.note_kept goes was one }
+{
+    if goes {
+        out.push(one);
+    } else if let Some(old) = was {
+        out.push(old);
+    }
+}
+
+#[total]
+fn sent_back(slots: &[Vec<u32>], now: &[Note], last: &[Note], waiting: &[Question], shares: &[Vec<usize>], told: &[Advice]) -> (Vec<Note>, Vec<Advice>)
+    ensures { result ≡ (specs.all_noted slots.now now.now last.now waiting.now shares.now told.now, specs.all_told slots.now now.now last.now waiting.now shares.now told.now) }
+{
+    let mut notes = Vec::new();
     let mut out = Vec::new();
     let mut rest = waiting;
     let mut rows = shares;
     let mut left = told;
     while !rest.is_empty() {
         let a = next_advice(left);
-        out.push(Advice { go: a.go, seat: seat_for(slots, rows, was_in(rest[0].owner, now, last), a.seat), draw: a.draw });
+        let owner = rest[0].owner;
+        let one = placed(slots, rows, was_in(owner, now, last), owner, names_later(&rest[0].text), a.seat);
+        out.push(Advice { go: a.go, seat: one.seat, draw: a.draw });
+        noted(&mut notes, a.go, was_in(owner, now, last), one);
         rest = &rest[1..];
         rows = later(rows);
         left = later(left);
     }
-    out
-}
-
-#[total]
-fn place_of(was: Option<usize>, a: &Advice) -> Option<usize>
-    ensures { result ≡ specs.place_of was a.now }
-{
-    if a.go { Some(a.seat) } else { was }
-}
-
-#[total]
-fn noted(now: &[Note], last: &[Note], waiting: &[Question], told: &[Advice]) -> Vec<Note>
-    ensures { result ≡ specs.noted now.now last.now waiting.now told.now }
-{
-    let mut out = Vec::new();
-    let mut rest = waiting;
-    let mut left = told;
-    while !rest.is_empty() {
-        let owner = rest[0].owner;
-        if let Some(seat) = place_of(was_in(owner, now, last), &next_advice(left)) { out.push(Note { owner, seat }); }
-        rest = &rest[1..];
-        left = later(left);
-    }
-    out
+    (notes, out)
 }
 
 #[derive(Drop)]
@@ -125,8 +150,7 @@ where
     #[total]
     fn advise(&mut self, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Advice> {
         let told = self.adviser.advise(slots, waiting, shares);
-        let out = sent_back(slots, &self.now, &self.last, waiting, shares, &told);
-        let notes = noted(&self.now, &self.last, waiting, &out);
+        let (notes, out) = sent_back(slots, &self.now, &self.last, waiting, shares, &told);
         self.last = std::mem::replace(&mut self.now, notes);
         out
     }
