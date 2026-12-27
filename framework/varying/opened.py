@@ -15,6 +15,7 @@ from .selection import Selection, short_name
 
 HANDED = ("dialect", "ground", "book", "menu")
 GROUP = 32
+BRANCH = 8
 PICK = "picking.Pick"
 LIMITS = int(re.search(r"^limits_size = (\d+)$", (FIRST / "worker/specs/Start.antt").read_text(), re.M)[1])
 
@@ -258,16 +259,8 @@ class Written:
         return between.join(form.format(n=number, place=at + 1, bytes=LIMITS + 4 * at) for at, number in enumerate(self.numbers))
 
     def numbers_source(self):
-        groups = list(self.groups())
-        checked = "".join(f"""
-#[total]
-fn outside_{{at}}(n: &Numbers) -> &'static [u8]
-    ensures {{{{ length result.now ≡ 0 → specs.In_range_{{at}} n.now }}}}
-{{{{
-{{checks}}    b""
-}}}}
-""".format(at=at, checks="".join(map(self.check, group))) for at, group in groups)
-        asked = "".join(f"    let said = outside_{at}(n);\n    if !said.is_empty() {{ return said; }}\n" for at, _ in groups)
+        *inner, (_, numbers, below) = self.groups()
+        checked, asked = "".join(self.group_source(*group) for group in inner), self.checks(numbers, below)
         return f"""#![targets("x86_64-linux")]
 #![never_panics]
 
@@ -295,7 +288,29 @@ pub fn in_range(n: &Numbers) -> bool
 
     def groups(self):
         bound = [number for number in self.numbers if number.condition]
-        return enumerate(bound[at:at + GROUP] for at in range(0, len(bound), GROUP))
+        made = [(str(at // GROUP), bound[at:at + GROUP], []) for at in range(0, len(bound), GROUP)]
+        level = [name for name, _, _ in made]
+        while len(level) > BRANCH:
+            above = [(f"{level[at]}_to_{level[min(at + BRANCH, len(level)) - 1]}", [], level[at:at + BRANCH]) for at in range(0, len(level), BRANCH)]
+            made, level = made + above, [name for name, _, _ in above]
+        return [*made, ("", [], level)]
+
+    def group_source(self, name, numbers, below):
+        return f"""
+#[total]
+fn outside_{name}(n: &Numbers) -> &'static [u8]
+    ensures {{ length result.now ≡ 0 → specs.In_range_{name} n.now }}
+{{
+{self.checks(numbers, below)}    b""
+}}
+"""
+
+    def checks(self, numbers, below):
+        return "".join(map(self.check, numbers)) + "".join(f"    let said = outside_{name}(n);\n    if !said.is_empty() {{ return said; }}\n" for name in below)
+
+    def fields(self, numbers, below):
+        return "".join([*(f"  pub {number.word} : {self.within(number)}\n" for number in numbers),
+                        *(f"  pub group_{name} : In_range_{name} n\n" for name in below)])
 
     def check(self, number):
         wrong = [f"n.{number.word} < {number.range.least}"] if number.range.least else []
@@ -309,9 +324,9 @@ pub fn in_range(n: &Numbers) -> bool
 
     def numbers_statement(self):
         term = self.opened.with_each([f"n.{number.word}" for number in self.numbers])
-        ranges = "\n".join(f"  pub group_{at} : In_range_{at} n" for at, _ in self.groups())
-        parts = "\n".join(f"pub record In_range_{at} (n : Numbers) : Type 0 where\n"
-                          + "".join(f"  pub {number.word} : {self.within(number)}\n" for number in group) for at, group in self.groups())
+        *inner, (_, numbers, below) = self.groups()
+        ranges = self.fields(numbers, below)
+        parts = "\n".join(f"pub record In_range_{name} (n : Numbers) : Type 0 where\n{self.fields(numbers, below)}" for name, numbers, below in inner)
         return f"""{self.uses(self.opened.engine)}from Rattle.open_numbers.types use Numbers
 {SORTS}from Prim.Native.Nat use ℕ, ◌≤◌
 
