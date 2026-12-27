@@ -4,6 +4,7 @@ use packing::{pack_four, unpack_four};
 const LATER: u32 = 2147483648;
 const NOTES: u32 = 4294967295;
 const FAILED: u32 = 4294967295;
+const AGAIN: u32 = 4294967294;
 const OWN_GUESSES: u32 = 5;
 const READ_IN_A_ROUND: usize = 256;
 const COPIED_IN_A_ROUND: usize = 2048;
@@ -21,6 +22,7 @@ struct Query {
 struct Held {
     text: Vec<u32>,
     lost: bool,
+    waits: bool,
 }
 
 #[derive(Drop)]
@@ -47,6 +49,8 @@ pub struct Faults {
     pub first: usize,
     pub every: usize,
     pub whole: bool,
+    pub late_in: usize,
+    pub late_for: usize,
 }
 
 #[derive(Drop)]
@@ -55,6 +59,9 @@ struct Question {
     text: Vec<u32>,
     stored: usize,
     begun: Option<usize>,
+    first: Option<usize>,
+    entries: usize,
+    guesses: usize,
 }
 
 #[derive(Drop)]
@@ -81,6 +88,11 @@ pub struct Desk {
     pub right: usize,
     pub mixed: usize,
     pub with_prompts: usize,
+    pub spread: usize,
+    pub late_entries: usize,
+    pub late_guesses: usize,
+    pub other_entries: usize,
+    pub other_guesses: usize,
 }
 
 #[total]
@@ -105,9 +117,9 @@ pub fn number(value: u64) -> Vec<u8> {
 pub fn empty_desk(seats: usize, places: usize, memory: Memory, rule: Rule, faults: Faults, tells: usize) -> Desk {
     let mut held = Vec::new();
     for _ in 0..seats {
-        held.push(Held { text: Vec::new(), lost: false });
+        held.push(Held { text: Vec::new(), lost: false, waits: false });
     }
-    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, memory, shelf: empty_shelf(places), rule, faults, tells, calls: 0, read: 0, again: 0, guessed: 0, right: 0, mixed: 0, with_prompts: 0 }
+    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, memory, shelf: empty_shelf(places), rule, faults, tells, calls: 0, read: 0, again: 0, guessed: 0, right: 0, mixed: 0, with_prompts: 0, spread: 0, late_entries: 0, late_guesses: 0, other_entries: 0, other_guesses: 0 }
 }
 
 #[total]
@@ -171,7 +183,7 @@ fn queries(words: &[u32]) -> Vec<Query> {
 
 #[total]
 fn held_in(held: &[Held], slot: usize) -> Held {
-    if slot < held.len() { Held { text: held[slot].text.to_vec(), lost: held[slot].lost } } else { Held { text: Vec::new(), lost: false } }
+    if slot < held.len() { Held { text: held[slot].text.to_vec(), lost: held[slot].lost, waits: held[slot].waits } } else { Held { text: Vec::new(), lost: false, waits: false } }
 }
 
 #[total]
@@ -300,7 +312,7 @@ pub fn yardstick(prompt: &[u32], budget: usize, rule: &Rule) -> usize {
 #[total]
 pub fn follow(desk: &mut Desk, client: usize, prompt: &[u32], budget: usize) {
     let text = whole_text(prompt, budget, &desk.rule);
-    desk.questions.push(Question { client, text, stored: 0, begun: None });
+    desk.questions.push(Question { client, text, stored: 0, begun: None, first: None, entries: 0, guesses: 0 });
 }
 
 #[total]
@@ -398,7 +410,7 @@ fn save_all(desk: &mut Desk, notes: &[Note]) {
     for i in 0..notes.len() {
         if let Kind::Save(from) = &notes[i].kind {
             let text = if *from == 0 {
-                let Held { text, lost } = held_in(&desk.held, notes[i].which);
+                let Held { text, lost, waits: _ } = held_in(&desk.held, notes[i].which);
                 if lost { Vec::new() } else { text }
             } else {
                 in_place(&desk.shelf, *from, notes[i].which)
@@ -441,6 +453,90 @@ fn sorts(asked: &[Query]) -> (bool, bool) {
 }
 
 #[total]
+fn names_a_token(query: &Query) -> bool {
+    for i in 0..query.rest.len() {
+        if query.rest[i] >= LATER { return true; }
+    }
+    false
+}
+
+#[total]
+fn is_late(client: usize, faults: &Faults) -> bool {
+    faults.late_in > 0 && client % faults.late_in == 0
+}
+
+#[total]
+fn not_ready(questions: &mut Vec<Question>, calls: usize, text: &[u32], faults: &Faults) -> bool {
+    if faults.late_in == 0 { return false; }
+    let (which, _) = nearest(questions, text);
+    if which >= questions.len() { return false; }
+    if !is_late(questions[which].client, faults) { return false; }
+    match questions[which].first {
+        None => {
+            questions[which].first = Some(calls);
+            true
+        }
+        Some(call) => calls < call.saturating_add(faults.late_for),
+    }
+}
+
+#[total]
+fn count_guess(desk: &mut Desk, query: &Query, text: &[u32]) {
+    if desk.faults.late_in == 0 || !writes(query) { return; }
+    let (which, _) = nearest(&desk.questions, text);
+    if which >= desk.questions.len() { return; }
+    let guessed = if query.want > 1 { 1usize } else { 0 };
+    desk.questions[which].entries = desk.questions[which].entries.saturating_add(1);
+    desk.questions[which].guesses = desk.questions[which].guesses.saturating_add(guessed);
+    if is_late(desk.questions[which].client, &desk.faults) {
+        desk.late_entries = desk.late_entries.saturating_add(1);
+        desk.late_guesses = desk.late_guesses.saturating_add(guessed);
+    } else {
+        desk.other_entries = desk.other_entries.saturating_add(1);
+        desk.other_guesses = desk.other_guesses.saturating_add(guessed);
+    }
+}
+
+#[total]
+fn count_spread(desk: &mut Desk) {
+    if desk.faults.late_in == 0 { return; }
+    let mut names: Vec<usize> = Vec::new();
+    for i in 0..desk.held.len() {
+        if desk.held[i].waits {
+            let (which, _) = nearest(&desk.questions, &desk.held[i].text);
+            names.push(which);
+        }
+    }
+    for i in 0..names.len() {
+        let mut same = 0usize;
+        for j in 0..names.len() {
+            if names[j] == names[i] { same = same.saturating_add(1); }
+        }
+        if same > desk.spread { desk.spread = same; }
+    }
+}
+
+#[total]
+pub fn never_guessed(desk: &Desk, late: bool) -> (usize, usize) {
+    let mut never = 0usize;
+    let mut all = 0usize;
+    for i in 0..desk.questions.len() {
+        if is_late(desk.questions[i].client, &desk.faults) == late && desk.questions[i].entries > 0 {
+            all = all.saturating_add(1);
+            if desk.questions[i].guesses == 0 { never = never.saturating_add(1); }
+        }
+    }
+    (never, all)
+}
+
+#[total]
+fn put_off(want: usize, out: &mut Vec<u32>) {
+    for _ in 0..want {
+        out.push(AGAIN);
+    }
+}
+
+#[total]
 pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     let words = unpack_four(message);
     if words.len() < 3 { return; }
@@ -466,6 +562,20 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
         let text = written(&old.text, &query, &desk.rule);
         let lost = refused || old.lost && leans(&query) || fails(&desk.faults, desk.calls, entry, entries);
         let mut spared = 0usize;
+        let put = !refused && !lost && query.want > 0 && (old.waits && names_a_token(&query) || not_ready(&mut desk.questions, desk.calls, &text, &desk.faults));
+        let resting = held_in(&desk.held, query.slot);
+        let here = if resting.waits { common(&resting.text, &text) } else { 0usize };
+        let known = here.saturating_sub(query.keep);
+        let known = if known < query.rest.len() { known } else { query.rest.len().saturating_sub(1) };
+        if put {
+            put_off(query.want, &mut out);
+            read = read.saturating_add(query.rest.len().saturating_sub(known));
+            desk.read = desk.read.saturating_add(query.rest.len().saturating_sub(known));
+            entry = entry.saturating_add(1);
+            let left = if names_a_token(&query) { old.text.to_vec() } else { text };
+            made.push(Written { slot: query.slot, held: Held { text: left, lost: false, waits: true } });
+            continue;
+        }
         if refused {
             no_answer(query.want, &mut out);
         } else if lost {
@@ -481,6 +591,8 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
             let there = if query.keep < old.text.len() { query.keep } else { old.text.len() };
             let stored = loaded(&mut desk.shelf, &notes, entry, &text, query.want);
             let kept = if stored > there { stored } else { there };
+            let kept = if known > 0 && kept < query.keep.saturating_add(known) { query.keep.saturating_add(known) } else { kept };
+            count_guess(desk, &query, &text);
             if stored > there { desk.shelf.copied = desk.shelf.copied.saturating_add(stored); }
             miss(&mut desk.shelf, &text, query.want, kept);
             spared = kept.saturating_sub(there);
@@ -490,13 +602,14 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
         read = read.saturating_add(query.rest.len().saturating_sub(spared));
         desk.read = desk.read.saturating_add(query.rest.len().saturating_sub(spared).saturating_sub(query.want.saturating_sub(1)));
         entry = entry.saturating_add(1);
-        made.push(Written { slot: query.slot, held: Held { text, lost } });
+        made.push(Written { slot: query.slot, held: Held { text, lost, waits: false } });
     }
     out.append(&mut report);
     keep_all(&mut desk.shelf, &notes, &made);
     for one in made {
         put(&mut desk.held, one.slot, one.held);
     }
+    count_spread(desk);
     let begin = if desk.busy_until > now { desk.busy_until } else { now };
     let copied = desk.shelf.copied.saturating_sub(copied_before);
     let alone = if notes.is_empty() { 0usize } else { 1usize };

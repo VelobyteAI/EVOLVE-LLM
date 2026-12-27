@@ -1,9 +1,7 @@
 # answering_sharing_worth
 
-**[`answering_sharing_lines`](../answering_sharing_lines) for chats that come back to a full memory.** There the texts at rest are given back in the order of their sequences. Here a rule says how much each is worth, and the least worthy goes first ([`gives_by_worth`](../../../../library/engine/gives_by_worth)). The rule is `least_recent`: the text that has rested longest. The text that a waiting question goes on from is given back last.
+**[`answering_sharing_hearing`](../answering_sharing_hearing) for chats that come back to a full memory.** There the texts at rest are given back in the order of their sequences. Here a rule says how much each is worth, and the least worthy goes first ([`gives_by_worth`](../../../../library/engine/gives_by_worth)). The rule is `least_recent`: the text that has rested longest. The text that a waiting question goes on from is given back last.
 
 `comes_home` stands inside `gives_by_worth`, so its two numbers stand there too.
 
-[`two_lines`](../../../../library/engine/two_lines) is in its place but switched off by its number, 0. With 1 or more, prompts are read in one call and replies are written in the other, as on the other page.
-
-It has not served a real model yet.
+[`rides_apart`](../../../../library/engine/rides_apart) stands around the thinker with 1, as on the other page. A reply that is still in one call can go into the next by naming the token to come. It gets one token there, and what the callable has ready for it stays unused in that call. So while a question that isn't under way goes, those under way stay out. They rest when their call is answered, and go into the next with their guesses.

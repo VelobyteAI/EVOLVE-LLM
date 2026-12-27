@@ -145,6 +145,14 @@ The load with long prompts beside short ones once more. This time the callable e
 * **How to read it:** an engine that hears these guesses gets most of its tokens from them. Next to none means that it doesn't hear them or drops them. Both are allowed, so this is a number and no judgement.
 * **It is a remark if most guesses that went out were wrong.** The callable reports no wrong one, so they went to the wrong reply or came from another guesser.
 
+### Questions that aren't ready at first
+
+New questions keep coming to 16 sequences. For every fifth one the callable answers [not ready yet](../../../framework/vendor/CALLABLE.md#schemas) for 60 calls, as one does that still prepares a schema. It keeps what it has read, so asking again in the same sequence costs little. The load is played twice: with a text that nobody can guess, so that many replies run, and with a callable that reports guesses, to a text that repeats itself.
+
+* **The faults:** the question is asked again in another sequence each time and takes one free place after another, so new questions stand still. Or its reply never goes with a guess again once it has begun. All replies stay right.
+* **What it counts:** in how many sequences one such question lay at once, how long the other questions waited for their first token, and for those questions and the others apart, how many entries of a running reply went with a guess and how many replies never did.
+* **It is a remark** if one question lay in more than two sequences, or if more than a quarter of such replies never went with a guess while nearly all the others did. An engine that never guesses gets no remark for the second.
+
 ### More chats than the memory holds
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. 16 chats with four turns each on 16 sequences. Every chat has a sequence, but the memory holds only about two thirds of them at their full length. Between two turns a client is silent for a while.
