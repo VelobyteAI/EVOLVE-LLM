@@ -1,0 +1,1158 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::later;
+use coalesced::common;
+use comes_home::{Spot, comes_home_open};
+use coming_in::Coming;
+use gathering::Crowd;
+use gives_way::gives_way_open;
+use guessed::Question;
+use overlapped::Seat;
+use running_ahead::{Berth, Choice, Considered, Flights, Ride, Thinker};
+use scoring::{Score, Stored, clip};
+use shared_memory::Memory;
+
+#[derive(Drop)]
+pub struct Mark {
+    pub size: usize,
+    pub idle: usize,
+    pub age: usize,
+    pub uses: usize,
+}
+
+#[total]
+fn pile(a: u64, b: u64) -> u64
+    requires { (a ≤ specs.top) × (b ≤ specs.top) }
+    ensures { result ≡ specs.pile a b }
+    ensures low { result ≤ specs.top }
+{
+    if a + b <= 1099511627776 { a + b } else { 1099511627776 }
+}
+
+#[total]
+fn block_count(step: u32, n: u64) -> u64
+    requires { n ≤ specs.top }
+    ensures { result ≡ specs.block_count step n }
+{
+    if step == 0 { return n; }
+    let wide = step as u64;
+    n / wide + if n % wide == 0 { 0 } else { 1 }
+}
+
+#[total]
+fn near_end(size: usize, grow: usize, end: u64) -> u64
+    ensures { result ≡ specs.near_end size grow end }
+    ensures low { result ≤ 8589934590 }
+{
+    let size = clip(size);
+    let next = size + clip(grow);
+    let last = if size <= end { end } else { size };
+    if next <= last { next } else { last }
+}
+
+#[total]
+fn few_blocks(step: u32, n: u64) -> u64
+    requires { n ≤ 8589934590 }
+    ensures { result ≡ specs.block_count step n }
+    ensures low { result ≤ specs.top }
+{
+    block_count(step, n)
+}
+
+#[total]
+fn end_of(id: u64, ends: &[(u64, u64)]) -> u64
+    ensures { result ≡ specs.end_of id ends.now }
+{
+    let mut rest = ends;
+    while !rest.is_empty() {
+        if rest[0].0 == id { return rest[0].1; }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn owner_end(who: Option<u64>, ends: &[(u64, u64)]) -> u64
+    ensures { result ≡ specs.owner_end who ends.now }
+{
+    match who {
+        Some(i) => end_of(i, ends),
+        None => 0,
+    }
+}
+
+#[total]
+fn whole_size(q: &Question) -> u64
+    ensures { result ≡ specs.whole_size q.now }
+{
+    clip(q.text.len()) + clip(q.left)
+}
+
+#[total]
+fn room_of(memory: &Memory) -> u64
+    ensures { result ≡ specs.room_of memory.now }
+{
+    if memory.step == 0 { memory.whole as u64 } else { memory.whole as u64 / memory.step as u64 }
+}
+
+#[total]
+fn held(berth: &Berth) -> usize
+    ensures { result ≡ specs.held berth.now }
+{
+    if berth.leaving { 0 } else { berth.size }
+}
+
+#[total]
+fn begun(berth: &Berth) -> bool
+    ensures { result ≡ specs.begun berth.now }
+{
+    berth.owner.is_some() && held(berth) != 0
+}
+
+#[total]
+fn is_owner(who: Option<u64>, id: u64) -> bool
+    ensures { result ≡ specs.is_owner who id }
+{
+    match who {
+        Some(i) => i == id,
+        None => false,
+    }
+}
+
+#[total]
+fn text_in(id: u64, waiting: &[Question]) -> usize
+    ensures { result ≡ specs.text_in id waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id { return rest[0].text.len(); }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn owner_text(who: Option<u64>, waiting: &[Question]) -> usize
+    ensures { result ≡ specs.owner_text who waiting.now }
+{
+    match who {
+        Some(i) => text_in(i, waiting),
+        None => 0,
+    }
+}
+
+#[total]
+fn greater(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.greater a b }
+{
+    if a <= b { b } else { a }
+}
+
+#[total]
+fn next_cost(step: u32, grow: usize, ends: &[(u64, u64)], waiting: &[Question], berth: &Berth) -> u64
+    ensures { result ≡ specs.next_cost step grow ends.now waiting.now berth.now }
+    ensures low { result ≤ specs.top }
+{
+    few_blocks(step, near_end(greater(held(berth), owner_text(berth.owner, waiting)), grow, owner_end(berth.owner, ends)))
+}
+
+#[total]
+fn begun_total(step: u32, grow: usize, ends: &[(u64, u64)], waiting: &[Question], owners: &[Berth]) -> u64
+    ensures { result ≡ specs.begun_total step grow ends.now waiting.now 0 owners.now }
+    ensures low { result ≤ specs.top }
+{
+    let mut t = 0;
+    let mut rest = owners;
+    while !rest.is_empty() {
+        if begun(&rest[0]) { t = pile(t, next_cost(step, grow, ends, waiting, &rest[0])); }
+        rest = &rest[1..];
+    }
+    t
+}
+
+#[total]
+fn stands_for(id: u64, owners: &[Berth]) -> bool
+    ensures { result ≡ specs.stands_for id owners.now }
+{
+    let mut rest = owners;
+    while !rest.is_empty() {
+        if is_owner(rest[0].owner, id) && held(&rest[0]) != 0 { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn free(seat: &Seat) -> bool
+    ensures { result ≡ specs.is_free seat.now }
+{
+    seat.last.is_none() && seat.owed.is_empty()
+}
+
+#[total]
+fn find(step: u32, grow: usize, ends: &[(u64, u64)], waiting: &[Question], id: u64, seats: &[Seat], owners: &[Berth]) -> Option<(usize, u64)>
+    ensures { result ≡ specs.find step grow ends.now waiting.now id 0 seats.now owners.now }
+{
+    let mut at = 0;
+    let mut rest = seats;
+    let mut left = owners;
+    while !rest.is_empty() {
+        if left.is_empty() { return None; }
+        if is_owner(left[0].owner, id) && held(&left[0]) != 0 && free(&rest[0]) { return Some((at, next_cost(step, grow, ends, waiting, &left[0]))); }
+        at += 1;
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    None
+}
+
+#[total]
+fn shed(room: u64, step: u32, grow: usize, ends: &[(u64, u64)], h: &Flights, start: u64) -> (Vec<usize>, u64)
+    requires { start ≤ specs.top }
+    ensures { result ≡ specs.shed room step grow ends.now h.now (length h.now.turns) start }
+    ensures low { result.1 ≤ specs.top }
+{
+    let mut out = Vec::new();
+    let mut t = start;
+    let mut left = h.turns.len();
+    while left > 1 && t > room {
+        left -= 1;
+        if let Some((slot, less)) = find(step, grow, ends, &h.waiting, h.turns[left], &h.seats, &h.owners) {
+            out.push(slot);
+            t = t.saturating_sub(less);
+        }
+    }
+    (out, t)
+}
+
+#[total]
+fn ask_cost(step: u32, grow: usize, q: &Question) -> u64
+    ensures { result ≡ specs.ask_cost step grow q.now }
+    ensures low { result ≤ specs.top }
+{
+    few_blocks(step, near_end(q.text.len(), grow, whole_size(q)))
+}
+
+#[total]
+fn size_of(step: u32, grow: usize, id: u64, waiting: &[Question]) -> u64
+    ensures { result ≡ specs.size_of step grow id waiting.now }
+    ensures low { result ≤ specs.top }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id { return ask_cost(step, grow, &rest[0]); }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn oldest_cost(step: u32, grow: usize, h: &Flights) -> u64
+    ensures { result ≡ specs.oldest_cost step grow h.now }
+    ensures low { result ≤ specs.top }
+{
+    if h.turns.is_empty() { return 0; }
+    if stands_for(h.turns[0], &h.owners) { 0 } else { size_of(step, grow, h.turns[0], &h.waiting) }
+}
+
+#[total]
+fn among(id: u64, ids: &[u64]) -> bool
+    ensures { result ≡ specs.among id ids.now }
+{
+    let mut rest = ids;
+    while !rest.is_empty() {
+        if id == rest[0] { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn waits_outside(turns: &[u64], owners: &[Berth], id: u64) -> bool
+    ensures { result ≡ specs.waits_outside turns.now owners.now id }
+{
+    stands_for(id, owners) || (!turns.is_empty() && turns[0] == id)
+}
+
+#[total]
+fn seats_open(owners: &[Berth]) -> usize
+    ensures { result ≡ specs.seats_open 0 owners.now }
+{
+    let mut n = 0;
+    let mut rest = owners;
+    while !rest.is_empty() {
+        if !begun(&rest[0]) { n += 1; }
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
+fn admit(room: u64, step: u32, grow: usize, refused: &[u64], h: &Flights, open_seats: usize, start: u64) -> u64
+    requires { start ≤ specs.top }
+    ensures { result ≡ specs.admit room step grow h.now.turns refused.now h.now.owners open_seats start h.now.waiting }
+    ensures low { result ≤ specs.top }
+{
+    let mut t = start;
+    let mut seats = open_seats;
+    let mut rest = &h.waiting[..];
+    while !rest.is_empty() {
+        if !waits_outside(&h.turns, &h.owners, rest[0].owner) {
+            if seats == 0 || among(rest[0].owner, refused) { return t; }
+            let more = pile(t, ask_cost(step, grow, &rest[0]));
+            if more > room { return t; }
+            seats -= 1;
+            t = more;
+        }
+        rest = &rest[1..];
+    }
+    t
+}
+
+#[total]
+fn flying(h: &Flights, second: bool) -> bool
+    ensures { result ≡ specs.flying second h.now }
+{
+    if second { !h.two.is_empty() } else { !h.one.is_empty() }
+}
+
+#[total]
+fn question_ends(waiting: &[Question]) -> Vec<(u64, u64)>
+    ensures { result ≡ specs.question_ends waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push((rest[0].owner, whole_size(&rest[0])));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn ride_ends(rides: &[Ride]) -> Vec<(u64, u64)>
+    ensures { result ≡ specs.ride_ends rides.now }
+{
+    let mut out = Vec::new();
+    let mut rest = rides;
+    while !rest.is_empty() {
+        if rest[0].wanted { out.push((rest[0].question.owner, whole_size(&rest[0].question))); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn ends_of(h: &Flights) -> Vec<(u64, u64)>
+    ensures { result ≡ specs.ends_of h.now }
+{
+    let mut out = ride_ends(&h.one);
+    let mut two = ride_ends(&h.two);
+    let mut waiting = question_ends(&h.waiting);
+    out.append(&mut two);
+    out.append(&mut waiting);
+    out
+}
+
+#[total]
+fn nth(list: &[usize], i: usize, other: usize) -> usize
+    ensures { result ≡ specs.get_or list.now i other }
+{
+    if i < list.len() { list[i] } else { other }
+}
+
+#[total]
+fn mark(list: &mut Vec<bool>, i: usize, value: bool)
+    ensures { list.new ≡ specs.set list.old i value }
+{
+    if i < list.len() { list[i] = value; }
+}
+
+#[total]
+fn lowest(scores: &[u64], free: &[bool]) -> Option<usize>
+    ensures { result ≡ elim (specs.lowest scores.now free.now 0 specs.none) [ | specs.none ↦ specs.none | specs.some b ↦ specs.some b.0 ] }
+{
+    let mut found: Option<(usize, u64)> = None;
+    let mut i = 0;
+    let mut rest = free;
+    while !rest.is_empty() {
+        if rest[0] {
+            let score = if i < scores.len() { scores[i] } else { 0 };
+            let better = match &found {
+                None => true,
+                Some(b) => score < b.1,
+            };
+            if better { found = Some((i, score)); }
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    match found {
+        None => None,
+        Some(b) => Some(b.0),
+    }
+}
+
+#[total]
+fn wanted_in(seat: usize, shares: &[Vec<usize>]) -> usize
+    ensures { result ≡ specs.wanted_in seat shares.now 0 }
+{
+    let mut most = 0;
+    let mut rest = shares;
+    while !rest.is_empty() {
+        let share = nth(&rest[0], seat, 0);
+        if most < share { most = share; }
+        rest = &rest[1..];
+    }
+    most
+}
+
+#[total]
+fn tick(n: usize) -> usize
+    ensures { result ≡ specs.tick n }
+{
+    if n < 4294967295 { n + 1 } else { n }
+}
+
+#[total]
+fn longer(at: usize, shared: usize, best: Option<(usize, usize)>) -> Option<(usize, usize)>
+    ensures { result ≡ specs.longer at shared best }
+{
+    match best {
+        None => Some((at, shared)),
+        Some(b) => if b.1 < shared { Some((at, shared)) } else { Some(b) },
+    }
+}
+
+#[total]
+fn renewed_one(mark: &Mark, seat: &Seat, has_owner: bool) -> Mark
+    ensures { result ≡ specs.renewed_one mark.now seat.now has_owner }
+{
+    let size = seat.text.len();
+    let changed = mark.size != size;
+    let busy = changed || !free(seat) || has_owner;
+    Mark {
+        size,
+        idle: if busy { 0 } else { tick(mark.idle) },
+        age: if changed { 0 } else { tick(mark.age) },
+        uses: if changed { tick(mark.uses) } else { mark.uses },
+    }
+}
+
+#[total]
+fn renewed(marks: &[Mark], seats: &[Seat], owners: &[Berth]) -> Vec<Mark>
+    ensures { result ≡ specs.renewed marks.now seats.now owners.now }
+{
+    let mut out = Vec::new();
+    let mut left = marks;
+    let mut rest = seats;
+    let mut whose = owners;
+    while !rest.is_empty() {
+        let blank = Mark { size: 0, idle: 0, age: 0, uses: 0 };
+        out.push(if left.is_empty() { renewed_one(&blank, &rest[0], owned(whose)) } else { renewed_one(&left[0], &rest[0], owned(whose)) });
+        left = later(left);
+        rest = &rest[1..];
+        whose = later(whose);
+    }
+    out
+}
+
+#[total]
+fn stored(marks: &[Mark], rows: &[Vec<usize>]) -> Vec<Stored>
+    ensures { result ≡ specs.stored 0 marks.now rows.now }
+{
+    let mut out = Vec::new();
+    let mut at = 0;
+    let mut rest = marks;
+    while !rest.is_empty() {
+        out.push(Stored { length: rest[0].size, idle: rest[0].idle, age: rest[0].age, uses: rest[0].uses, wanted: wanted_in(at, rows) });
+        at += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn marked_size(marks: &[Mark]) -> usize
+    ensures { result ≡ (specs.next_mark marks.now).size }
+{
+    if marks.is_empty() { 0 } else { marks[0].size }
+}
+
+#[total]
+fn next_worth(worths: &[u64]) -> u64
+    ensures { result ≡ specs.next_worth worths.now }
+{
+    if worths.is_empty() { 0 } else { worths[0] }
+}
+
+#[total]
+fn worths_now(marks: &[Mark], worths: &[u64], seats: &[Seat]) -> Vec<u64>
+    ensures { result ≡ specs.worths_now marks.now worths.now seats.now }
+{
+    let mut out = Vec::new();
+    let mut left = marks;
+    let mut scores = worths;
+    let mut rest = seats;
+    while !rest.is_empty() {
+        out.push(if marked_size(left) == rest[0].text.len() { next_worth(scores) } else { 18446744073709551615 });
+        left = later(left);
+        scores = later(scores);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn loose(seat: &Seat, berth: &Berth) -> bool
+    ensures { result ≡ specs.loose seat.now berth.now }
+{
+    !begun(berth) && held(berth) != 0 && free(seat)
+}
+
+#[total]
+fn owned(owners: &[Berth]) -> bool
+    ensures { result ≡ specs.owned owners.now }
+{
+    if owners.is_empty() { return false; }
+    match owners[0].owner {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+#[total]
+fn is_its(owner: u64, berth: &Berth) -> bool
+    ensures { result ≡ specs.is_its owner berth.now }
+{
+    match berth.owner {
+        Some(i) => i == owner,
+        None => false,
+    }
+}
+
+#[total]
+fn has_place(owner: u64, owners: &[Berth]) -> bool
+    ensures { result ≡ specs.has_place owner owners.now }
+{
+    let mut rest = owners;
+    while !rest.is_empty() {
+        if is_its(owner, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn spots(seats: &[Seat], owners: &[Berth]) -> Vec<Spot>
+    ensures { result ≡ specs.spots seats.now owners.now }
+{
+    let mut out = Vec::new();
+    let mut rest = seats;
+    let mut whose = owners;
+    while !rest.is_empty() {
+        out.push(Spot { shut: !free(&rest[0]) || owned(whose), size: rest[0].text.len() });
+        rest = &rest[1..];
+        whose = later(whose);
+    }
+    out
+}
+
+#[total]
+fn next_size(sizes: &[usize]) -> usize
+    ensures { result ≡ specs.next_size sizes.now }
+{
+    if sizes.is_empty() { 0 } else { sizes[0] }
+}
+
+#[total]
+fn near(over: u64, least: u64, size: usize, shared: usize) -> bool
+    requires { least ≤ 100 }
+    ensures { result ≡ specs.near over least size shared }
+{
+    if shared == 0 { return false; }
+    let outside = size.saturating_sub(shared);
+    if outside as u64 > over { return false; }
+    clip(size) * least <= clip(shared) * 100
+}
+
+#[total]
+fn nearest(over: u64, least: u64, places: &[Spot], shares: &[usize]) -> Option<(usize, usize)>
+    requires { least ≤ 100 }
+    ensures { result ≡ specs.nearest over least 0 places.now shares.now specs.none }
+{
+    let mut best = None;
+    let mut at: usize = 0;
+    let mut rest = places;
+    let mut left = shares;
+    while !rest.is_empty() {
+        let shared = next_size(left);
+        if !rest[0].shut && near(over, least, rest[0].size, shared) { best = longer(at, shared, best); }
+        at += 1;
+        rest = &rest[1..];
+        left = later(left);
+    }
+    best
+}
+
+#[total]
+fn place_of(best: Option<(usize, usize)>) -> Option<usize>
+    ensures { result ≡ specs.place_of best }
+{
+    match best {
+        None => None,
+        Some(b) => Some(b.0),
+    }
+}
+
+#[total]
+fn shut_at(place: usize, places: &[Spot]) -> Vec<Spot>
+    ensures { result ≡ specs.shut_at place 0 places.now }
+{
+    let mut out = Vec::new();
+    let mut at: usize = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        out.push(Spot { shut: at == place || rest[0].shut, size: rest[0].size });
+        at += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn shut_for(home: Option<usize>, places: Vec<Spot>) -> Vec<Spot>
+    ensures { result ≡ specs.shut_for home places }
+{
+    match home {
+        None => places,
+        Some(p) => shut_at(p, &places),
+    }
+}
+
+#[total]
+fn most(row: &[usize]) -> usize
+    ensures { result ≡ specs.most 0 row.now }
+{
+    let mut best: usize = 0;
+    let mut rest = row;
+    while !rest.is_empty() {
+        if best < rest[0] { best = rest[0]; }
+        rest = &rest[1..];
+    }
+    best
+}
+
+#[total]
+fn alone(best: usize, row: &[usize]) -> bool
+    ensures { result ≡ specs.alone best specs.false row.now }
+{
+    let mut seen = false;
+    let mut rest = row;
+    while !rest.is_empty() {
+        if rest[0] == best {
+            if seen { return false; }
+            seen = true;
+        }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn only_best(best: usize, row: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.only_best best row.now }
+{
+    let mut out = Vec::new();
+    let mut rest = row;
+    while !rest.is_empty() {
+        out.push(if rest[0] == best { rest[0] } else { 0 });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn lone_best(row: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.lone_best row.now }
+{
+    let best = most(row);
+    if alone(best, row) { only_best(best, row) } else { Vec::new() }
+}
+
+#[total]
+fn tallest(row: &[usize], highest: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.tallest row.now highest.now }
+{
+    let mut out = Vec::new();
+    let mut rest = row;
+    let mut left = highest;
+    while !rest.is_empty() {
+        let old = next_size(left);
+        out.push(if rest[0] < old { old } else { rest[0] });
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn at_top(highest: &[usize], row: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.at_top highest.now row.now }
+{
+    let mut out = Vec::new();
+    let mut rest = row;
+    let mut left = highest;
+    while !rest.is_empty() {
+        out.push(if rest[0] < next_size(left) { 0 } else { rest[0] });
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn own_rows(highest: &[usize], rows: &[Vec<usize>]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.own_rows highest.now rows.now }
+{
+    let mut out = Vec::new();
+    let mut rest = rows;
+    while !rest.is_empty() {
+        out.push(at_top(highest, &lone_best(&rest[0])));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn is_at(place: usize, home: Option<usize>) -> bool
+    ensures { result ≡ specs.is_at place home }
+{
+    match home {
+        None => false,
+        Some(h) => h == place,
+    }
+}
+
+#[total]
+fn shares_of(text: &[u32], seats: &[Seat]) -> Vec<usize>
+    ensures { result ≡ specs.shares_of text.now seats.now }
+{
+    let mut out = Vec::new();
+    let mut rest = seats;
+    while !rest.is_empty() {
+        out.push(common(&rest[0].text, text));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn rows_here(seats: &[Seat], owners: &[Berth], waiting: &[Question]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.rows_here seats.now owners.now waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push(if has_place(rest[0].owner, owners) { Vec::new() } else { shares_of(&rest[0].text, seats) });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn tops(owners: &[Berth], rows: &[Vec<usize>], waiting: &[Question]) -> Vec<usize>
+    ensures { result ≡ specs.tops owners.now specs.no_sizes rows.now (specs.freshly waiting.now) }
+{
+    let mut best = Vec::new();
+    let mut left = rows;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if !has_place(rest[0].owner, owners) {
+            best = if left.is_empty() { tallest(&[], &best) } else { tallest(&left[0], &best) };
+        }
+        left = later(left);
+        rest = &rest[1..];
+    }
+    best
+}
+
+#[total]
+fn home_of(over: u64, least: u64, owners: &[Berth], places: &[Spot], rows: &[Vec<usize>], owner: u64) -> Option<usize>
+    requires { least ≤ 100 }
+    ensures { result ≡ specs.cond (specs.has_place owner owners.now) specs.none (specs.place_of (specs.nearest over least 0 places.now (specs.next_row rows.now) specs.none)) }
+{
+    if has_place(owner, owners) { return None; }
+    if rows.is_empty() { place_of(nearest(over, least, places, &[])) } else { place_of(nearest(over, least, places, &rows[0])) }
+}
+
+#[total]
+fn homes(over: u64, least: u64, owners: &[Berth], places: Vec<Spot>, rows: &[Vec<usize>], waiting: &[Question]) -> Vec<Option<usize>>
+    requires { least ≤ 100 }
+    ensures { result ≡ specs.homes over least owners.now places rows.now (specs.freshly waiting.now) }
+{
+    let mut out = Vec::new();
+    let mut free = places;
+    let mut left = rows;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        let home = home_of(over, least, owners, &free, left, rest[0].owner);
+        out.push(home);
+        free = shut_for(home, free);
+        left = later(left);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn homes_here(over: u64, least: u64, seats: &[Seat], owners: &[Berth], waiting: &[Question]) -> Vec<Option<usize>>
+    requires { least ≤ 100 }
+    ensures { result ≡ specs.homes_here over least seats.now owners.now waiting.now }
+{
+    let rows = rows_here(seats, owners, waiting);
+    homes(over, least, owners, spots(seats, owners), &own_rows(&tops(owners, &rows, waiting), &rows), waiting)
+}
+
+#[total]
+fn is_first(turns: &[u64], id: u64) -> bool
+    ensures { result ≡ specs.is_first turns.now id }
+{
+    !turns.is_empty() && turns[0] == id
+}
+
+#[total]
+fn costs_let_in(room: u64, step: u32, grow: usize, refused: &[u64], h: &Flights, open_seats: usize, start: u64) -> Vec<u64>
+    requires { start ≤ specs.top }
+    ensures { result ≡ specs.costs_let_in room step grow h.now.turns refused.now h.now.owners open_seats start h.now.waiting }
+{
+    let mut out = Vec::new();
+    let mut t = start;
+    let mut seats = open_seats;
+    let mut rest = &h.waiting[..];
+    while !rest.is_empty() {
+        if stands_for(rest[0].owner, &h.owners) {
+            out.push(0);
+        } else {
+            let cost = ask_cost(step, grow, &rest[0]);
+            if !is_first(&h.turns, rest[0].owner) {
+                if seats == 0 || among(rest[0].owner, refused) { return out; }
+                let more = pile(t, cost);
+                if more > room { return out; }
+                seats -= 1;
+                t = more;
+            }
+            out.push(cost);
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn next_weight(weights: &[u64]) -> u64
+    ensures { result ≡ specs.next_weight weights.now }
+{
+    if weights.is_empty() { 0 } else { weights[0] }
+}
+
+#[total]
+fn paid_at(p: usize, homes: &[Option<usize>], costs: &[u64]) -> u64
+    ensures { result ≡ specs.paid_at p homes.now costs.now }
+{
+    let mut rest = homes;
+    let mut left = costs;
+    while !rest.is_empty() {
+        if is_at(p, rest[0]) { return next_weight(left); }
+        rest = &rest[1..];
+        left = later(left);
+    }
+    0
+}
+
+#[total]
+fn waits_there(id: u64, waiting: &[Question]) -> bool
+    ensures { result ≡ specs.waits_there id waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn first_waiting(waiting: &[Question]) -> Option<u64>
+    ensures { result ≡ specs.first_waiting waiting.now }
+{
+    if waiting.is_empty() { None } else { Some(waiting[0].owner) }
+}
+
+#[total]
+fn leads_alone(h: &Flights) -> Option<u64>
+    ensures { result ≡ specs.leads_alone h.now }
+{
+    if !h.one.is_empty() || !h.two.is_empty() { return None; }
+    if h.turns.is_empty() { return first_waiting(&h.waiting); }
+    if waits_there(h.turns[0], &h.waiting) { Some(h.turns[0]) } else { first_waiting(&h.waiting) }
+}
+
+#[total]
+fn paid_for(lead: Option<u64>, waiting: &[Question], costs: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.paid_for lead waiting.now costs.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    let mut left = costs;
+    while !rest.is_empty() {
+        out.push(if is_owner(lead, rest[0].owner) { 0 } else { next_weight(left) });
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn weigh(step: u32, homes: &[Option<usize>], costs: &[u64], at: usize, berth: &Berth) -> u64
+    ensures { result ≡ specs.weigh step homes.now costs.now at berth.now }
+    ensures low { result ≤ specs.top }
+{
+    if begun(berth) { return 0; }
+    let whole = few_blocks(step, clip(held(berth)));
+    whole.saturating_sub(paid_at(at, homes, costs))
+}
+
+#[total]
+fn weights_of(step: u32, homes: &[Option<usize>], costs: &[u64], owners: &[Berth]) -> Vec<u64>
+    ensures { result ≡ specs.weights_of step homes.now costs.now 0 owners.now }
+{
+    let mut out = Vec::new();
+    let mut at: usize = 0;
+    let mut rest = owners;
+    while !rest.is_empty() {
+        out.push(weigh(step, homes, costs, at, &rest[0]));
+        at += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn loose_beside(step: u32, homes: &[Option<usize>], costs: &[u64], start: u64, owners: &[Berth]) -> u64
+    requires { start ≤ specs.top }
+    ensures { result ≡ specs.loose_beside step homes.now costs.now 0 start owners.now }
+{
+    let mut t = start;
+    let mut at: usize = 0;
+    let mut rest = owners;
+    while !rest.is_empty() {
+        t = pile(t, weigh(step, homes, costs, at, &rest[0]));
+        at += 1;
+        rest = &rest[1..];
+    }
+    t
+}
+
+#[derive(Drop)]
+pub struct Count {
+    pub yields: Vec<usize>,
+    pub homes_kept: Vec<Option<usize>>,
+    pub weights: Vec<u64>,
+    pub total: u64,
+}
+
+#[total]
+fn counted(memory: &Memory, over: u64, least: u64, grow: usize, ends: &[(u64, u64)], refused: &[u64], h: &Flights) -> Count
+    requires { least ≤ 100 }
+    ensures { result ≡ specs.counted memory.now over least grow ends.now refused.now h.now }
+{
+    let room = room_of(memory);
+    let step = memory.step;
+    let homes = homes_here(over, least, &h.seats, &h.owners, &h.waiting);
+    let (yields, t) = shed(room, step, grow, ends, h, pile(begun_total(step, grow, ends, &h.waiting, &h.owners), oldest_cost(step, grow, h)));
+    let open_seats = seats_open(&h.owners);
+    let costs = paid_for(leads_alone(h), &h.waiting, &costs_let_in(room, step, grow, refused, h, open_seats, t));
+    let weights = weights_of(step, &homes, &costs, &h.owners);
+    let total = loose_beside(step, &homes, &costs, admit(room, step, grow, refused, h, open_seats, t), &h.owners);
+    Count { yields, homes_kept: homes, weights, total }
+}
+
+#[total]
+fn is_home(p: usize, homes: &[Option<usize>]) -> bool
+    ensures { result ≡ specs.is_home p homes.now }
+{
+    let mut rest = homes;
+    while !rest.is_empty() {
+        if is_at(p, rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn open_now(homely: bool, homes: &[Option<usize>], seats: &[Seat], owners: &[Berth], weights: &[u64]) -> Vec<bool>
+    ensures { result ≡ specs.open_now homely homes.now 0 seats.now owners.now weights.now }
+{
+    let mut out = Vec::new();
+    let mut at: usize = 0;
+    let mut rest = seats;
+    let mut left = owners;
+    let mut heavy = weights;
+    while !rest.is_empty() {
+        if left.is_empty() { return out; }
+        let home = is_home(at, homes);
+        let counts = if homely { home } else { !home };
+        out.push(0 < next_weight(heavy) && loose(&rest[0], &left[0]) && counts);
+        at += 1;
+        rest = &rest[1..];
+        left = &left[1..];
+        heavy = later(heavy);
+    }
+    out
+}
+
+#[total]
+fn weight_at(weights: &[u64], p: usize) -> u64
+    ensures { result ≡ specs.get_or weights.now p 0 }
+{
+    if p < weights.len() { weights[p] } else { 0 }
+}
+
+#[total]
+fn go_on(weights: &[u64], worths: &[u64], ready: Vec<bool>, taken: (Vec<usize>, u64, u64)) -> (Vec<usize>, u64, u64)
+    ensures { result ≡ specs.go_on weights.now worths.now (length ready) ready taken }
+{
+    let mut turns = ready.len();
+    let mut free = ready;
+    let (mut out, mut need, mut over) = taken;
+    while turns > 0 {
+        if need == 0 { return (out, need, over); }
+        let Some(p) = lowest(worths, &free) else { return (out, need, over); };
+        let weight = weight_at(weights, p);
+        mark(&mut free, p, false);
+        out.push(p);
+        over = weight.saturating_sub(need);
+        need = need.saturating_sub(weight);
+        turns -= 1;
+    }
+    (out, need, over)
+}
+
+#[total]
+fn trimmed(weights: &[u64], taken: &[usize], over: u64) -> Vec<usize>
+    ensures { result ≡ specs.trimmed weights.now (length taken.now) taken.now over }
+{
+    let mut out = Vec::new();
+    let mut spare = over;
+    let mut left = taken.len();
+    while left > 0 {
+        left -= 1;
+        let p = taken[left];
+        let weight = weight_at(weights, p);
+        if 0 < spare && weight <= spare { spare -= weight; } else { out.push(p); }
+    }
+    out
+}
+
+#[total]
+fn chosen(weights: &[u64], worths: &[u64], homes: &[Option<usize>], seats: &[Seat], owners: &[Berth], need: u64) -> Vec<usize>
+    ensures { result ≡ specs.chosen weights.now worths.now homes.now seats.now owners.now need }
+{
+    let first = go_on(weights, worths, open_now(false, homes, seats, owners, weights), (Vec::new(), need, 0));
+    let (all, _, over) = go_on(weights, worths, open_now(true, homes, seats, owners, weights), first);
+    if over == 0 { all } else { trimmed(weights, &all, over) }
+}
+
+#[total]
+fn loose_given(room: u64, worths: &[u64], seats: &[Seat], owners: &[Berth], count: &Count) -> Vec<usize>
+    ensures { result ≡ specs.loose_given room worths.now seats.now owners.now count.now }
+{
+    if count.total <= room { return Vec::new(); }
+    chosen(&count.weights, worths, &count.homes_kept, seats, owners, count.total - room)
+}
+
+#[total]
+fn giving(memory: &Memory, over: u64, least: u64, grow: usize, marks: &[Mark], worths: &[u64], refused: &[u64], h: &Flights, second: bool) -> Vec<usize>
+    requires { least ≤ 100 }
+    ensures { result ≡ specs.giving memory.now over least grow marks.now worths.now refused.now h.now second }
+{
+    if flying(h, second) { return Vec::new(); }
+    let ends = ends_of(h);
+    let count = counted(memory, over, least, grow, &ends, refused, h);
+    let mut loose = loose_given(room_of(memory), &worths_now(marks, worths, &h.seats), &h.seats, &h.owners, &count);
+    let mut out = count.yields;
+    out.append(&mut loose);
+    out
+}
+
+#[derive(Drop)]
+struct Ordered<W, M> {
+    worth: W,
+    over: u64,
+    least: u64,
+    grow: usize,
+    marks: Vec<Mark>,
+    worths: Vec<u64>,
+    mind: M,
+    ghost small: { least ≤ 100 },
+}
+
+impl<level l, W: Score<l, Stored>, M: Thinker<l>> Thinker<l> for Ordered<W, M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.ordered (W-Score.meaning it.worth) it.over it.least it.grow it.marks it.worths (M-Thinker.meaning it.mind) };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
+        self.mind.holds_back(h, on)
+    }
+
+    #[total]
+    fn memory(&self) -> Memory {
+        self.mind.memory()
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        self.mind.longest()
+    }
+
+    #[total]
+    fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
+        let memory = self.mind.memory();
+        let refused = self.mind.stays_out(h, second);
+        giving(&memory, self.over, self.least, self.grow, &self.marks, &self.worths, &refused, h, second)
+    }
+
+    #[total]
+    fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
+        self.mind.stays_out(h, second)
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let seen = self.mind.think(small, seats, owners, choices);
+        self.marks = renewed(&self.marks, seats, owners);
+        self.worths = self.worth.score(&stored(&self.marks, &seen.rows));
+        seen
+    }
+}
+
+#[total]
+pub fn gives_by_worth_open<level l, R: Coming<l> + Drop<l>, W: Score<l, Stored> + Drop<l>, M: Thinker<l> + Drop<l>>(memory: Memory, rule: R, worth: W, over: u64, least: u64, grow: u64, long: u64, thinker: M) -> impl Thinker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Over over × specs.Least least }
+    ensures { result-Thinker.meaning result ≡ specs.gives_by_worth memory (R-Coming.meaning rule) (W-Score.meaning worth) over least grow long (M-Thinker.meaning thinker) }
+{
+    Ordered { worth, over, least, grow: grow as usize, marks: Vec::new(), worths: Vec::new(), mind: comes_home_open(gives_way_open(memory, rule, grow, long, thinker), over, least) }
+}
