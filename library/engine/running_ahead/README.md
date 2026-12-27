@@ -108,6 +108,8 @@ Every promise here holds whatever your thinker does, so a proof won't tell you t
 
 These are conditions for one thinker. No theorem says yet that an engine whose thinkers all keep to them has no long waits, so play it in [the guard](../guard_play), also with more clients than places.
 
+**If the callable reports guesses, put [`rides_apart`](../rides_apart) around your thinker.** A reply that is in one call can go into the next by naming the token to come. It gets one token there, and the guesses that come with the first call are too late: they fit the text without that token. When that call is answered, it's in the other one again, so this goes on, and it never uses what the callable has ready. With `rides_apart` at 1, those under way stay out as soon as a question that isn't goes. They rest when their call is answered, and go into the next with their guesses.
+
 Pass on every method that you don't change, `hears` too: it brings the guesses that the callable reports to the guesser inside. Notes of your own stay as they are then, since nothing was asked.
 
 ## What it needs
