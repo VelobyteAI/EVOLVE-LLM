@@ -1,0 +1,226 @@
+use Rattle.apex_adviser.specs as A
+use Rattle.smart_apex_adviser.specs as S
+use Rattle.cache_wave_adviser.specs as C
+use Rattle.adaptive_wave_adviser.specs as W
+from Rattle.advised.specs use Adviser, Advice, Question, common, lesser, no_used
+from Rattle.law.specs.Callable use Bytes
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, get_or, set
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+abbrev mk_adviser : (S : Type 0) → S → (S → List Bytes → List Question → List (List ℕ) → S × List Advice) → Adviser
+mk_adviser St fst stp = record { State = St; first = fst; step = stp }
+
+align_idle_go_eq : (idle : List ℕ) (k j : ℕ) → A.align_idle_go idle k j ≡ S.align_idle_go idle k j
+align_idle_go_eq _ zero _ = refl
+align_idle_go_eq idle (suc k) j = ap (cond (ltb j (length idle)) (A.bump_cap (get_or idle j 0)) 0 ∷ ◌) (align_idle_go_eq idle k (suc j))
+
+align_uses_go_eq : (uses : List ℕ) (k j : ℕ) → A.align_uses_go uses k j ≡ S.align_uses_go uses k j
+align_uses_go_eq _ zero _ = refl
+align_uses_go_eq uses (suc k) j = ap (cond (ltb j (length uses)) (get_or uses j 0) 0 ∷ ◌) (align_uses_go_eq uses k (suc j))
+
+zeros_eq : (k : ℕ) → A.zeros k ≡ S.zeros k
+zeros_eq zero = refl
+zeros_eq (suc k) = ap (0 ∷ ◌) (zeros_eq k)
+
+lookup_wait_go : (k : ℕ) (owners waits : List ℕ) (owner i : ℕ) → length owners - i ≡ k → A.lookup_wait owners waits owner i ≡ S.lookup_wait owners waits owner i
+lookup_wait_go zero owners waits owner i h = rw h refl
+lookup_wait_go (suc k) owners waits owner i h =
+    let step : length owners - suc i ≡ k = omega only h in
+    rw h (ap (cond (eqb (get_or owners i 0) owner) (get_or waits i 0)) (rw step at (lookup_wait_go k owners waits owner (suc i) step)))
+
+is_wanted_slot_go : (k : ℕ) (sources shareds : List ℕ) (s i : ℕ) → length sources - i ≡ k → A.is_wanted_slot sources shareds s i ≡ S.is_wanted_slot sources shareds s i
+is_wanted_slot_go zero sources shareds s i h = rw h refl
+is_wanted_slot_go (suc k) sources shareds s i h =
+    let step : length sources - suc i ≡ k = omega only h in
+    rw h (ap (cond (eqb (get_or sources i 0) s && ltb 0 (get_or shareds i 0)) true) (rw step at (is_wanted_slot_go k sources shareds s (suc i) step)))
+
+evict_score_eq : (slots : List Bytes) (idle uses sources shareds : List ℕ) (i : ℕ) → A.evict_score slots idle uses sources shareds i ≡ S.evict_score slots idle uses sources shareds i
+evict_score_eq slots idle uses sources shareds i =
+    let w_eq : A.is_wanted_slot sources shareds i 0 ≡ S.is_wanted_slot sources shareds i 0 = is_wanted_slot_go (length sources - 0) sources shareds i 0 refl in
+    rw w_eq refl
+
+scan_seat_go : (k : ℕ) (slots : List Bytes) (used : List Bool) (idle uses sources shareds : List ℕ) (i n bs bsc : ℕ) (f : Bool) → n - i ≡ k → A.scan_seat slots used idle uses sources shareds i n bs bsc f ≡ S.scan_seat slots used idle uses sources shareds i n bs bsc f
+scan_seat_go zero slots used idle uses sources shareds i n bs bsc f h = rw h refl
+scan_seat_go (suc k) slots used idle uses sources shareds i n bs bsc f h =
+    let step : n - suc i ≡ k = omega only h in
+    let ev = evict_score_eq slots idle uses sources shareds i in
+    let sc = S.evict_score slots idle uses sources shareds i in
+    let tk = not f || ltb bsc sc in
+    let ih1 = rw step at (scan_seat_go k slots used idle uses sources shareds (suc i) n (cond tk i bs) (cond tk sc bsc) true step) in
+    let ih2 = rw step at (scan_seat_go k slots used idle uses sources shareds (suc i) n bs bsc f step) in
+    rw (h, ev) (elim (not (get_or used i true)) [ | true ↦ ih1 | false ↦ ih2 ])
+
+pick_apex_seat_eq : (slots : List Bytes) (used : List Bool) (idle uses sources shareds : List ℕ) (source shared : ℕ) → A.pick_apex_seat slots used idle uses sources shareds source shared ≡ S.pick_smart_apex_seat slots used idle uses sources shareds source shared
+pick_apex_seat_eq slots used idle uses sources shareds source shared =
+    let sc = scan_seat_go (length slots - 0) slots used idle uses sources shareds 0 (length slots) 0 0 false refl in
+    rw sc refl
+
+shares_with_chosen_go : (k : ℕ) (waiting : List Question) (chosen : List Bool) (text : Bytes) (dup_share i : ℕ) → length waiting - i ≡ k → A.shares_with_chosen waiting chosen text dup_share i ≡ S.shares_with_chosen waiting chosen text dup_share i
+shares_with_chosen_go zero waiting chosen text dup_share i h = rw h refl
+shares_with_chosen_go (suc k) waiting chosen text dup_share i h =
+    let step : length waiting - suc i ≡ k = omega only h in
+    let q = get_or waiting i (record { owner = 0; text = []; left = 0 }) in
+    rw h (ap (cond (get_or chosen i false && leb dup_share (common q.text text)) true) (rw step at (shares_with_chosen_go k waiting chosen text dup_share (suc i) step)))
+
+cand_ok_eq : (waiting : List Question) (keeps rest_lens : List ℕ) (chosen : List Bool) (pf_tok prefill_budget dup_share j : ℕ) → A.cand_ok waiting keeps rest_lens chosen pf_tok prefill_budget dup_share j ≡ S.cand_ok waiting keeps rest_lens chosen pf_tok prefill_budget dup_share j
+cand_ok_eq waiting keeps rest_lens chosen pf_tok prefill_budget dup_share j =
+    let q = get_or waiting j (record { owner = 0; text = []; left = 0 }) in
+    let sh = shares_with_chosen_go (length waiting - 0) waiting chosen q.text dup_share 0 refl in
+    rw sh refl
+
+pick_best_next_go : (k : ℕ) (waiting : List Question) (scores keeps rest_lens : List ℕ) (chosen : List Bool) (pf_tok prefill_budget dup_share i n bi bsc : ℕ) (f : Bool) → n - i ≡ k → A.pick_best_next waiting scores keeps rest_lens chosen pf_tok prefill_budget dup_share i n bi bsc f ≡ S.pick_best_next waiting scores keeps rest_lens chosen pf_tok prefill_budget dup_share i n bi bsc f
+pick_best_next_go zero waiting scores keeps rest_lens chosen pf_tok prefill_budget dup_share i n bi bsc f h = rw h refl
+pick_best_next_go (suc k) waiting scores keeps rest_lens chosen pf_tok prefill_budget dup_share i n bi bsc f h =
+    let step : n - suc i ≡ k = omega only h in
+    let ok = cand_ok_eq waiting keeps rest_lens chosen pf_tok prefill_budget dup_share i in
+    let cur = get_or scores i 0 in
+    let tk = not f || ltb bsc cur in
+    let ih1 = rw step at (pick_best_next_go k waiting scores keeps rest_lens chosen pf_tok prefill_budget dup_share (suc i) n (cond tk i bi) (cond tk cur bsc) true step) in
+    let ih2 = rw step at (pick_best_next_go k waiting scores keeps rest_lens chosen pf_tok prefill_budget dup_share (suc i) n bi bsc f step) in
+    rw (h, ok) (elim (S.cand_ok waiting keeps rest_lens chosen pf_tok prefill_budget dup_share i) [ | true ↦ ih1 | false ↦ ih2 ])
+
+prep_one_eq : (waiting : List Question) (shares : List (List ℕ)) (owners waits : List ℕ) (finish_cut i : ℕ) → A.prep_one waiting shares owners waits finish_cut i ≡ S.prep_one waiting shares owners waits finish_cut 16 i
+prep_one_eq waiting shares owners waits finish_cut i =
+    let q = get_or waiting i (record { owner = 0; text = []; left = 0 }) in
+    let lw = lookup_wait_go (length owners - 0) owners waits q.owner 0 refl in
+    rw lw refl
+
+prep_all_go : (k : ℕ) (waiting : List Question) (shares : List (List ℕ)) (owners waits : List ℕ) (finish_cut i n : ℕ) → n - i ≡ k → A.prep_all waiting shares owners waits finish_cut i n ≡ S.prep_all waiting shares owners waits finish_cut 16 i n
+prep_all_go zero waiting shares owners waits finish_cut i n h = rw h refl
+prep_all_go (suc k) waiting shares owners waits finish_cut i n h =
+    let step : n - suc i ≡ k = omega only h in
+    let p_eq = prep_one_eq waiting shares owners waits finish_cut i in
+    let r_eq = rw step at (prep_all_go k waiting shares owners waits finish_cut (suc i) n step) in
+    rw (h, p_eq, r_eq) refl
+
+seed_first_eq : (slots : List Bytes) (sources shareds rest_lens : List ℕ) (used : List Bool) (idle uses : List ℕ) (chosen : List Bool) (seats nwaits : List ℕ) → A.seed_first slots sources shareds rest_lens used idle uses chosen seats nwaits ≡ S.seed_first slots sources shareds rest_lens used idle uses chosen seats nwaits
+seed_first_eq slots sources shareds rest_lens used idle uses chosen seats nwaits =
+    let ps = pick_apex_seat_eq slots used idle uses sources shareds (get_or sources 0 0) (get_or shareds 0 0) in
+    rw ps refl
+
+greedy_one_eq : (slots : List Bytes) (waiting : List Question) (sources shareds keeps rest_lens scores : List ℕ) (prefill_budget dup_share : ℕ) (used : List Bool) (idle uses : List ℕ) (chosen : List Bool) (seats nwaits : List ℕ) (pf_tok : ℕ) → A.greedy_one slots waiting sources shareds keeps rest_lens scores prefill_budget dup_share used idle uses chosen seats nwaits pf_tok ≡ S.greedy_one slots waiting sources shareds keeps rest_lens scores prefill_budget dup_share used idle uses chosen seats nwaits pf_tok
+greedy_one_eq slots waiting sources shareds keeps rest_lens scores prefill_budget dup_share used idle uses chosen seats nwaits pf_tok =
+    let pb = pick_best_next_go (length waiting - 1) waiting scores keeps rest_lens chosen pf_tok prefill_budget dup_share 1 (length waiting) 0 0 false refl in
+    rw pb (elim (S.pick_best_next waiting scores keeps rest_lens chosen pf_tok prefill_budget dup_share 1 (length waiting) 0 0 false) [
+      | none ↦ refl
+      | some idx ↦
+          let ps = pick_apex_seat_eq slots used idle uses sources shareds (get_or sources idx 0) (get_or shareds idx 0) in
+          rw ps refl ])
+
+greedy_loop_eq : (slots : List Bytes) (waiting : List Question) (sources shareds keeps rest_lens scores : List ℕ) (prefill_budget dup_share : ℕ) (used : List Bool) (idle uses : List ℕ) (chosen : List Bool) (seats nwaits : List ℕ) (pf_tok rem : ℕ) → A.greedy_loop slots waiting sources shareds keeps rest_lens scores prefill_budget dup_share used idle uses chosen seats nwaits pf_tok rem ≡ S.greedy_loop slots waiting sources shareds keeps rest_lens scores prefill_budget dup_share used idle uses chosen seats nwaits pf_tok rem
+greedy_loop_eq _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero = refl
+greedy_loop_eq slots waiting sources shareds keeps rest_lens scores prefill_budget dup_share used idle uses chosen seats nwaits pf_tok (suc rem) =
+    let g1 = greedy_one_eq slots waiting sources shareds keeps rest_lens scores prefill_budget dup_share used idle uses chosen seats nwaits pf_tok in
+    let st = S.greedy_one slots waiting sources shareds keeps rest_lens scores prefill_budget dup_share used idle uses chosen seats nwaits pf_tok in
+    let ih = greedy_loop_eq slots waiting sources shareds keeps rest_lens scores prefill_budget dup_share st.0 st.1 st.2 st.3 st.4 st.5 st.7 rem in
+    rw g1 (elim st.6 [ | true ↦ ih | false ↦ refl ])
+
+build_advice_go : (k : ℕ) (chosen : List Bool) (seats draws : List ℕ) (i n : ℕ) → n - i ≡ k → A.build_advice chosen seats draws i n ≡ S.build_advice chosen seats draws i n
+build_advice_go zero chosen seats draws i n h = rw h refl
+build_advice_go (suc k) chosen seats draws i n h =
+    let step : n - suc i ≡ k = omega only h in
+    rw h (ap (record { go = get_or chosen i false; seat = get_or seats i 0; draw = get_or draws i 0 } ∷ ◌) (rw step at (build_advice_go k chosen seats draws (suc i) n step)))
+
+pub apex_is_smart_apex : (prefill_budget finish_cut dup_share : ℕ) → A.apex_adviser prefill_budget finish_cut dup_share ≡ S.smart_apex_adviser prefill_budget finish_cut 16 dup_share
+apex_is_smart_apex prefill_budget finish_cut dup_share =
+    ap (mk_adviser A.ApexState ([], [], [], []))
+      (fun_ext (λ st. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ shares.
+        let n = length slots in
+        let m = length waiting in
+        let id_eq = align_idle_go_eq st.0 (n - 0) 0 in
+        let us_eq = align_uses_go_eq st.1 (n - 0) 0 in
+        let pr_eq = prep_all_go (m - 0) waiting shares st.2 st.3 finish_cut 0 m refl in
+        let pr = S.prep_all waiting shares st.2 st.3 finish_cut 16 0 m in
+        let z_eq = zeros_eq m in
+        let sd_eq = seed_first_eq slots pr.0 pr.1 pr.3 (no_used n) (S.align_idle_from st.0 0 n) (S.align_uses_from st.1 0 n) (no_used m) (S.zeros m) pr.7 in
+        let sd = S.seed_first slots pr.0 pr.1 pr.3 (no_used n) (S.align_idle_from st.0 0 n) (S.align_uses_from st.1 0 n) (no_used m) (S.zeros m) pr.7 in
+        let rem = cond (ltb 0 m && ltb 0 n) (lesser (m - 1) (n - 1)) 0 in
+        let gl_eq = greedy_loop_eq slots waiting pr.0 pr.1 pr.2 pr.3 pr.5 prefill_budget dup_share sd.0 sd.1 sd.2 sd.3 sd.4 sd.5 sd.6 rem in
+        let gl = S.greedy_loop slots waiting pr.0 pr.1 pr.2 pr.3 pr.5 prefill_budget dup_share sd.0 sd.1 sd.2 sd.3 sd.4 sd.5 sd.6 rem in
+        let ba_eq = build_advice_go (m - 0) gl.2 gl.3 pr.4 0 m refl in
+        rw (id_eq, us_eq, pr_eq, z_eq, sd_eq, gl_eq, ba_eq) refl)))))
+
+cw_align_idle_eq : (idle : List ℕ) (i k : ℕ) → C.align_idle_from idle i k ≡ W.align_idle_from idle i k
+cw_align_idle_eq _ _ zero = refl
+cw_align_idle_eq idle i (suc k) = ap (cond (ltb i (length idle)) (C.bump_cap (get_or idle i 0)) 0 ∷ ◌) (cw_align_idle_eq idle (suc i) k)
+
+cw_has_peer_eq : (slots : List Bytes) (idx warm_min j k : ℕ) → C.has_peer_from slots idx warm_min j k ≡ W.has_peer_from slots idx warm_min j k
+cw_has_peer_eq _ _ _ _ zero = refl
+cw_has_peer_eq slots idx warm_min j (suc k) = ap (cond (not (eqb j idx) && leb warm_min (common (get_or slots idx []) (get_or slots j []))) true) (cw_has_peer_eq slots idx warm_min (suc j) k)
+
+cw_slot_score_eq : (slots : List Bytes) (idle : List ℕ) (i warm_min : ℕ) → C.slot_score slots idle i warm_min ≡ W.slot_score slots idle i warm_min
+cw_slot_score_eq slots idle i warm_min =
+    let hp = cw_has_peer_eq slots i warm_min 0 (length slots) in
+    rw hp refl
+
+cw_scan_lru_eq : (slots : List Bytes) (used : List Bool) (idle : List ℕ) (warm_min i k bs bsc : ℕ) (found : Bool) → C.scan_lru slots used idle warm_min i k bs bsc found ≡ W.scan_lru slots used idle warm_min i k bs bsc found
+cw_scan_lru_eq _ _ _ _ _ zero _ _ _ = refl
+cw_scan_lru_eq slots used idle warm_min i (suc k) bs bsc found =
+    let ss = cw_slot_score_eq slots idle i warm_min in
+    let sc = W.slot_score slots idle i warm_min in
+    let ih_u = cw_scan_lru_eq slots used idle warm_min (i + 1) k bs bsc found in
+    let ih_t = cw_scan_lru_eq slots used idle warm_min (i + 1) k i sc true in
+    let ih_f = cw_scan_lru_eq slots used idle warm_min (i + 1) k bs bsc found in
+    rw ss (elim (get_or used i true) [ | true ↦ ih_u | false ↦ elim (not found || ltb bsc sc) [ | true ↦ ih_t | false ↦ ih_f ] ])
+
+cw_pick_seat_eq : (slots : List Bytes) (used : List Bool) (idle : List ℕ) (source shared warm_min : ℕ) → C.pick_seat_lru slots used idle source shared warm_min ≡ W.pick_seat_lru slots used idle source shared warm_min
+cw_pick_seat_eq slots used idle source shared warm_min =
+    let sl = cw_scan_lru_eq slots used idle warm_min 0 (length slots) 0 0 false in
+    rw sl refl
+
+cw_shares_go : (k : ℕ) (waiting : List Question) (chosen : List Bool) (text : Bytes) (warm_min j : ℕ) → length chosen - j ≡ k → C.shares_with_chosen waiting chosen text warm_min j ≡ W.shares_with_chosen waiting chosen text warm_min j
+cw_shares_go zero waiting chosen text warm_min j h = rw h refl
+cw_shares_go (suc k) waiting chosen text warm_min j h =
+    let step : length chosen - suc j ≡ k = omega only h in
+    rw h (ap (cond (get_or chosen j false && leb warm_min (common (get_or waiting j C.empty_q).text text)) true) (rw step at (cw_shares_go k waiting chosen text warm_min (suc j) step)))
+
+cw_decide_one_eq : (pw : Bool) (tb sc wm : ℕ) (waiting : List Question) (shares : List (List ℕ)) (chosen : List Bool) (bu i : ℕ) → C.decide_one pw tb sc wm waiting shares chosen bu i ≡ W.decide_one pw tb sc wm waiting shares chosen bu i
+cw_decide_one_eq pw tb sc wm waiting shares chosen bu i =
+    let txt = (get_or waiting i C.empty_q).text in
+    let sh = cw_shares_go (length chosen - 0) waiting chosen txt wm 0 refl in
+    rw sh refl
+
+cw_step_one_eq : (pw : Bool) (tb sc wm : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (bu i : ℕ) → C.step_one pw tb sc wm slots waiting shares used idle chosen bu i ≡ W.step_one pw tb sc wm slots waiting shares used idle chosen bu i
+cw_step_one_eq pw tb sc wm slots waiting shares used idle chosen bu i =
+    let d_eq = cw_decide_one_eq pw tb sc wm waiting shares chosen bu i in
+    let d = W.decide_one pw tb sc wm waiting shares chosen bu i in
+    let ps = cw_pick_seat_eq slots used idle d.1.1.1.0 d.1.1.1.1 wm in
+    rw (d_eq, ps) refl
+
+cw_step_loop_eq : (pw : Bool) (tb sc wm : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (bu i k : ℕ) → C.step_loop pw tb sc wm slots waiting shares used idle chosen bu i k ≡ W.step_loop pw tb sc wm slots waiting shares used idle chosen bu i k
+cw_step_loop_eq _ _ _ _ _ _ _ _ _ _ _ _ zero = refl
+cw_step_loop_eq pw tb sc wm slots waiting shares used idle chosen bu i (suc k) =
+    let s1 = cw_step_one_eq pw tb sc wm slots waiting shares used idle chosen bu i in
+    let r = W.step_one pw tb sc wm slots waiting shares used idle chosen bu i in
+    let ih = cw_step_loop_eq pw tb sc wm slots waiting shares r.0 r.1.0 r.1.1.0 r.1.1.1.0 (i + 1) k in
+    rw (s1, ih) refl
+
+cond_same : (b : Bool) (x : ℕ) → cond b x x ≡ x
+cond_same b x = elim b [ | true ↦ refl | false ↦ refl ]
+
+pub cache_wave_is_adaptive_wave : (decode_waves token_budget short_cut warm_min : ℕ) → C.cache_wave_adviser decode_waves token_budget short_cut warm_min ≡ W.adaptive_wave_adviser decode_waves decode_waves token_budget short_cut warm_min
+cache_wave_is_adaptive_wave decode_waves token_budget short_cut warm_min =
+    ap (mk_adviser (ℕ × List ℕ) (0, []))
+      (fun_ext (λ st. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ shares.
+        let n = length slots in
+        let eff = cond_same (leb (length waiting) n) decode_waves in
+        let id_eq = cw_align_idle_eq st.1 0 n in
+        let sl_eq = cw_step_loop_eq (leb decode_waves st.0) token_budget short_cut warm_min slots waiting shares (no_used n) (W.align_idle_from st.1 0 n) [] 0 0 (length waiting) in
+        rw (eff, id_eq, sl_eq) refl)))))
+
+pub cache_wave_decode_waves : (n : ℕ) → C.DecodeWaves n → W.LowWaves n × W.HighWaves n
+cache_wave_decode_waves _ h = (h.1, h)
+
+pub cache_wave_token_budget : (n : ℕ) → C.TokenBudget n → W.TokenBudget n
+cache_wave_token_budget _ h = h
+
+pub cache_wave_short_cut : (n : ℕ) → C.ShortCut n → W.ShortCut n
+cache_wave_short_cut _ h = h
+
+pub cache_wave_warm_min : (n : ℕ) → C.WarmMin n → W.WarmMin n
+cache_wave_warm_min _ h = h
