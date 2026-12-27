@@ -1,0 +1,462 @@
+use Rattle.bucket_door.specs as BK
+use Rattle.burst_credit_door.specs as BC
+use Rattle.credit_door.specs as CR
+use Rattle.drain_sla_door.specs as DS
+use Rattle.ewma_door.specs as EW
+use Rattle.hyst_quad_door.specs as HQ
+use Rattle.hysteresis_door.specs as HY
+use Rattle.quad_roofline_door.specs as QR
+use Rattle.rate_limit_door.specs as RL
+use Rattle.refusing.specs as RF
+use Rattle.slo_admission.specs as SL
+use Rattle.tier_admission.specs as TI
+use Rattle.token_admission.specs as TK
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+mul_le_right : (a b c : ℕ) → b ≤ c → a * b ≤ a * c
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc a) b c h = let rest = mul_le_right a b c h in omega only (h, rest)
+
+div_lt_zero : (a b : ℕ) → a < b → a / b ≡ 0
+div_lt_zero a b hlt =
+    let hpos : 0 < b = omega only hlt in
+    let hle : (a / b) * b ≤ a = grind only hpos in
+    bool_cases (eqb (a / b) 0)
+      (λ h. grind only h)
+      (λ h.
+        let h1 : 1 ≤ a / b = grind only h in
+        let hm : 1 * b ≤ (a / b) * b = mul_le_left 1 (a / b) b h1 in
+        absurd (omega only (hlt, hle, hm)))
+
+sq_le_cap : (p : ℕ) → p ≤ 65535 → p * p ≤ 4294836225
+sq_le_cap p hp =
+    let h1 : p * p ≤ 65535 * p = mul_le_left p 65535 p hp in
+    let h2 : 65535 * p ≤ 65535 * 65535 = mul_le_right 65535 p 65535 hp in
+    omega only (h1, h2)
+
+leb_mul_high : (c sv m bound : ℕ) → sv < bound → bound ≤ m → leb (c * m) sv ≡ leb (c * bound) sv
+leb_mul_high zero _ _ _ _ _ = grind
+leb_mul_high (suc c) sv m bound hsv hm =
+    let h1 : 1 * bound ≤ suc c * bound = mul_le_left 1 (suc c) bound omega in
+    let h2 : suc c * bound ≤ suc c * m = mul_le_right (suc c) bound m hm in
+    grind only (hsv, h1, h2)
+
+leb_sv_mul_high : (c sv m bound : ℕ) → sv ≤ bound → bound ≤ m → leb sv (c * m) ≡ leb sv (c * bound)
+leb_sv_mul_high zero _ _ _ _ _ = grind
+leb_sv_mul_high (suc c) sv m bound hsv hm =
+    let h1 : 1 * bound ≤ suc c * bound = mul_le_left 1 (suc c) bound omega in
+    let h2 : suc c * bound ≤ suc c * m = mul_le_right (suc c) bound m hm in
+    grind only (hsv, h1, h2)
+
+ltb_sv_mul_add_high : (c sv m bound rs : ℕ) → sv < bound → bound ≤ m → ltb sv (c * m + rs) ≡ ltb sv (c * bound + rs)
+ltb_sv_mul_add_high zero _ _ _ _ _ _ = grind
+ltb_sv_mul_add_high (suc c) sv m bound rs hsv hm =
+    let h1 : 1 * bound ≤ suc c * bound = mul_le_left 1 (suc c) bound omega in
+    let h2 : suc c * bound ≤ suc c * m = mul_le_right (suc c) bound m hm in
+    grind only (hsv, h1, h2)
+
+ltb_sv_mul_high : (c sv m bound : ℕ) → sv < bound → bound ≤ m → ltb sv (c * m) ≡ ltb sv (c * bound)
+ltb_sv_mul_high zero _ _ _ _ _ = grind
+ltb_sv_mul_high (suc c) sv m bound hsv hm =
+    let h1 : 1 * bound ≤ suc c * bound = mul_le_left 1 (suc c) bound omega in
+    let h2 : suc c * bound ≤ suc c * m = mul_le_right (suc c) bound m hm in
+    grind only (hsv, h1, h2)
+
+leb_low_mq : (c sv mq : ℕ) → mq ≤ 1 → c ≤ sv → leb (c * mq) sv ≡ true
+leb_low_mq c sv mq hmq hc =
+    let h1 : c * mq ≤ c * 1 = mul_le_right c mq 1 hmq in
+    grind only (h1, hc)
+
+abbrev mk_door : (S : Type 0) → S → (S → RF.Seen → S × Bool) → RF.Door
+mk_door S init stp = record { State = S; first = init; step = stp }
+
+door_ext : (S : Type 0) (init : S) (f g : S → RF.Seen → S × Bool) →
+    ((st : S) (s : RF.Seen) → f st s ≡ g st s) →
+    mk_door S init f ≡ mk_door S init g
+door_ext S init f g h = ap (mk_door S init) (fun_ext (λ st. fun_ext (h st)))
+
+pub burst_high_qd : (qd ow ts al te ce tk fw fm rs bc hm lm : ℕ) → 4294836226 ≤ qd →
+    BC.burst_credit_door qd ow ts al te ce tk fw fm rs bc hm lm ≡ BC.burst_credit_door 0 ow ts al te ce tk fw fm rs bc hm lm
+burst_high_qd qd ow ts al te ce tk fw fm rs bc hm lm hqd =
+    door_ext _ _ _ _ (λ st s.
+      let p = BC.cap_u s.prompt in
+      let hp : p ≤ 65535 = grind in
+      let hsq = sq_le_cap p hp in
+      let h1 : (p * p) / qd ≡ 0 = div_lt_zero (p * p) qd (omega only (hsq, hqd)) in
+      let h0 : (p * p) / 0 ≡ 0 = grind in
+      rw (h1, h0) refl)
+
+pub burst_high_tk : (qd ow ts al te ce tk fw fm rs bc hm lm : ℕ) → 17 ≤ tk →
+    BC.burst_credit_door qd ow ts al te ce tk fw fm rs bc hm lm ≡ BC.burst_credit_door qd ow ts al te ce 17 fw fm rs bc hm lm
+burst_high_tk qd ow ts al te ce tk fw fm rs bc hm lm htk =
+    door_ext _ _ _ _ (λ st s.
+      let ns = cond (ltb st.1.1.0 16) (suc st.1.1.0) 16 in
+      let h1 : leb tk ns ≡ false = grind only htk in
+      let h2 : leb 17 ns ≡ false = grind in
+      rw (h1, h2) refl)
+
+pub burst_tk_0_1 : (qd ow ts al te ce fw fm rs bc hm lm : ℕ) →
+    BC.burst_credit_door qd ow ts al te ce 0 fw fm rs bc hm lm ≡ BC.burst_credit_door qd ow ts al te ce 1 fw fm rs bc hm lm
+burst_tk_0_1 qd ow ts al te ce fw fm rs bc hm lm =
+    door_ext _ _ _ _ (λ st s.
+      let ns = cond (ltb st.1.1.0 16) (suc st.1.1.0) 16 in
+      let h1 : leb 0 ns ≡ true = grind in
+      let h2 : leb 1 ns ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub burst_high_rs : (qd ow ts al te ce tk fw fm rs bc hm lm : ℕ) → 65536 ≤ rs →
+    BC.burst_credit_door qd ow ts al te ce tk fw fm rs bc hm lm ≡ BC.burst_credit_door qd ow ts al te ce tk fw 0 65536 bc hm lm
+burst_high_rs qd ow ts al te ce tk fw fm rs bc hm lm hrs =
+    door_ext _ _ _ _ (λ st s.
+      let sv = BC.cap_u s.serving in
+      let c = BC.cap_u s.seats in
+      let h1 : ltb sv (c * fm + rs) ≡ true = grind only hrs in
+      let h2 : ltb sv (c * 0 + 65536) ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub burst_high_fm : (qd ow ts al te ce tk fw fm rs bc hm lm : ℕ) → 65536 ≤ fm →
+    BC.burst_credit_door qd ow ts al te ce tk fw fm rs bc hm lm ≡ BC.burst_credit_door qd ow ts al te ce tk fw 65536 rs bc hm lm
+burst_high_fm qd ow ts al te ce tk fw fm rs bc hm lm hfm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = BC.cap_u s.serving in
+      let c = BC.cap_u s.seats in
+      let hsv : sv < 65536 = grind in
+      rw (ltb_sv_mul_add_high c sv fm 65536 rs hsv hfm) refl)
+
+pub burst_high_hm : (qd ow ts al te ce tk fw fm rs bc hm lm : ℕ) → 65536 ≤ hm →
+    BC.burst_credit_door qd ow ts al te ce tk fw fm rs bc hm lm ≡ BC.burst_credit_door qd ow ts al te ce tk fw fm rs bc 65536 lm
+burst_high_hm qd ow ts al te ce tk fw fm rs bc hm lm hhm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = BC.cap_u s.serving in
+      let c = BC.cap_u s.seats in
+      let hsv : sv < 65536 = grind in
+      rw (leb_mul_high c sv hm 65536 hsv hhm) refl)
+
+pub burst_high_lm : (qd ow ts al te ce tk fw fm rs bc hm lm : ℕ) → 65535 ≤ lm →
+    BC.burst_credit_door qd ow ts al te ce tk fw fm rs bc hm lm ≡ BC.burst_credit_door qd ow ts al te ce tk fw fm rs bc hm 65535
+burst_high_lm qd ow ts al te ce tk fw fm rs bc hm lm hlm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = BC.cap_u s.serving in
+      let c = BC.cap_u s.seats in
+      let hsv : sv ≤ 65535 = grind in
+      rw (leb_sv_mul_high c sv lm 65535 hsv hlm) refl)
+
+pub burst_zero_te : (qd ow ts al ce tk fw fm rs bc hm lm : ℕ) →
+    BC.burst_credit_door qd ow ts al 0 ce tk fw fm rs bc hm lm ≡ BC.burst_credit_door qd ow ts al 0 ce tk fw fm rs bc 0 lm
+burst_zero_te qd ow ts al ce tk fw fm rs bc hm lm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = BC.cap_u s.serving in
+      let c = BC.cap_u s.seats in
+      let next_ewma = BC.blend_ewma st.0 (BC.cap_q s.queued) al in
+      let work = BC.quad_work qd ow (BC.cap_u s.prompt) (BC.cap_u s.allowance) in
+      let eta = (next_ewma + work) / BC.eff_rate c ts in
+      let h1 : leb (c * hm) sv || leb 0 eta ≡ true = grind in
+      let h2 : leb (c * 0) sv || leb 0 eta ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub hyst_quad_high_qd : (qd ow ts al te ce tk fw fm hm lm : ℕ) → 4294836226 ≤ qd →
+    HQ.hyst_quad_door qd ow ts al te ce tk fw fm hm lm ≡ HQ.hyst_quad_door 0 ow ts al te ce tk fw fm hm lm
+hyst_quad_high_qd qd ow ts al te ce tk fw fm hm lm hqd =
+    door_ext _ _ _ _ (λ st s.
+      let p = HQ.cap_u s.prompt in
+      let hp : p ≤ 65535 = grind in
+      let hsq = sq_le_cap p hp in
+      let h1 : (p * p) / qd ≡ 0 = div_lt_zero (p * p) qd (omega only (hsq, hqd)) in
+      let h0 : (p * p) / 0 ≡ 0 = grind in
+      rw (h1, h0) refl)
+
+pub hyst_quad_high_tk : (qd ow ts al te ce tk fw fm hm lm : ℕ) → 17 ≤ tk →
+    HQ.hyst_quad_door qd ow ts al te ce tk fw fm hm lm ≡ HQ.hyst_quad_door qd ow ts al te ce 17 fw fm hm lm
+hyst_quad_high_tk qd ow ts al te ce tk fw fm hm lm htk =
+    door_ext _ _ _ _ (λ st s.
+      let ns = cond (ltb st.1.1 16) (suc st.1.1) 16 in
+      let h1 : leb tk ns ≡ false = grind only htk in
+      let h2 : leb 17 ns ≡ false = grind in
+      rw (h1, h2) refl)
+
+pub hyst_quad_tk_0_1 : (qd ow ts al te ce fw fm hm lm : ℕ) →
+    HQ.hyst_quad_door qd ow ts al te ce 0 fw fm hm lm ≡ HQ.hyst_quad_door qd ow ts al te ce 1 fw fm hm lm
+hyst_quad_tk_0_1 qd ow ts al te ce fw fm hm lm =
+    door_ext _ _ _ _ (λ st s.
+      let ns = cond (ltb st.1.1 16) (suc st.1.1) 16 in
+      let h1 : leb 0 ns ≡ true = grind in
+      let h2 : leb 1 ns ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub hyst_quad_high_fm : (qd ow ts al te ce tk fw fm hm lm : ℕ) → 65536 ≤ fm →
+    HQ.hyst_quad_door qd ow ts al te ce tk fw fm hm lm ≡ HQ.hyst_quad_door qd ow ts al te ce tk fw 65536 hm lm
+hyst_quad_high_fm qd ow ts al te ce tk fw fm hm lm hfm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = HQ.cap_u s.serving in
+      let c = HQ.cap_u s.seats in
+      let hsv : sv < 65536 = grind in
+      rw (ltb_sv_mul_high c sv fm 65536 hsv hfm) refl)
+
+pub hyst_quad_high_hm : (qd ow ts al te ce tk fw fm hm lm : ℕ) → 65536 ≤ hm →
+    HQ.hyst_quad_door qd ow ts al te ce tk fw fm hm lm ≡ HQ.hyst_quad_door qd ow ts al te ce tk fw fm 65536 lm
+hyst_quad_high_hm qd ow ts al te ce tk fw fm hm lm hhm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = HQ.cap_u s.serving in
+      let c = HQ.cap_u s.seats in
+      let hsv : sv < 65536 = grind in
+      rw (leb_mul_high c sv hm 65536 hsv hhm) refl)
+
+pub hyst_quad_high_lm : (qd ow ts al te ce tk fw fm hm lm : ℕ) → 65535 ≤ lm →
+    HQ.hyst_quad_door qd ow ts al te ce tk fw fm hm lm ≡ HQ.hyst_quad_door qd ow ts al te ce tk fw fm hm 65535
+hyst_quad_high_lm qd ow ts al te ce tk fw fm hm lm hlm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = HQ.cap_u s.serving in
+      let c = HQ.cap_u s.seats in
+      let hsv : sv ≤ 65535 = grind in
+      rw (leb_sv_mul_high c sv lm 65535 hsv hlm) refl)
+
+pub hyst_quad_zero_te : (qd ow ts al ce tk fw fm hm lm : ℕ) →
+    HQ.hyst_quad_door qd ow ts al 0 ce tk fw fm hm lm ≡ HQ.hyst_quad_door qd ow ts al 0 ce tk fw fm 0 lm
+hyst_quad_zero_te qd ow ts al ce tk fw fm hm lm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = HQ.cap_u s.serving in
+      let c = HQ.cap_u s.seats in
+      let next_ewma = HQ.blend_ewma st.0 (HQ.cap_q s.queued) al in
+      let work = HQ.quad_work qd ow (HQ.cap_u s.prompt) (HQ.cap_u s.allowance) in
+      let eta = (next_ewma + work) / HQ.eff_rate c ts in
+      let h1 : leb (c * hm) sv || leb 0 eta ≡ true = grind in
+      let h2 : leb (c * 0) sv || leb 0 eta ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub quad_roofline_high_qd : (qd ow ts al te ce fw hm lm : ℕ) → 4294836226 ≤ qd →
+    QR.quad_roofline_door qd ow ts al te ce fw hm lm ≡ QR.quad_roofline_door 0 ow ts al te ce fw hm lm
+quad_roofline_high_qd qd ow ts al te ce fw hm lm hqd =
+    door_ext _ _ _ _ (λ st s.
+      let p = QR.cap_u s.prompt in
+      let hp : p ≤ 65535 = grind in
+      let hsq = sq_le_cap p hp in
+      let h1 : (p * p) / qd ≡ 0 = div_lt_zero (p * p) qd (omega only (hsq, hqd)) in
+      let h0 : (p * p) / 0 ≡ 0 = grind in
+      rw (h1, h0) refl)
+
+pub quad_roofline_high_hm : (qd ow ts al te ce fw hm lm : ℕ) → 65536 ≤ hm →
+    QR.quad_roofline_door qd ow ts al te ce fw hm lm ≡ QR.quad_roofline_door qd ow ts al te ce fw 65536 lm
+quad_roofline_high_hm qd ow ts al te ce fw hm lm hhm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = QR.cap_u s.serving in
+      let c = QR.cap_u s.seats in
+      let hsv : sv < 65536 = grind in
+      rw (leb_mul_high c sv hm 65536 hsv hhm) refl)
+
+pub quad_roofline_high_lm : (qd ow ts al te ce fw hm lm : ℕ) → 65535 ≤ lm →
+    QR.quad_roofline_door qd ow ts al te ce fw hm lm ≡ QR.quad_roofline_door qd ow ts al te ce fw hm 65535
+quad_roofline_high_lm qd ow ts al te ce fw hm lm hlm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = QR.cap_u s.serving in
+      let c = QR.cap_u s.seats in
+      let hsv : sv ≤ 65535 = grind in
+      rw (leb_sv_mul_high c sv lm 65535 hsv hlm) refl)
+
+pub quad_roofline_zero_te : (qd ow ts al ce fw hm lm : ℕ) →
+    QR.quad_roofline_door qd ow ts al 0 ce fw hm lm ≡ QR.quad_roofline_door qd ow ts al 0 ce fw 0 lm
+quad_roofline_zero_te qd ow ts al ce fw hm lm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = QR.cap_u s.serving in
+      let c = QR.cap_u s.seats in
+      let next_ewma = QR.blend_ewma st.0 (QR.cap_q s.queued) al in
+      let work = QR.quad_work qd ow (QR.cap_u s.prompt) (QR.cap_u s.allowance) in
+      let eta = (next_ewma + work) / QR.eff_rate c ts in
+      let h1 : leb (c * hm) sv || leb 0 eta ≡ true = grind in
+      let h2 : leb (c * 0) sv || leb 0 eta ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub credit_high_hm : (rf bc fb fw ow hm lm : ℕ) → 1048577 ≤ hm →
+    CR.credit_door rf bc fb fw ow hm lm ≡ CR.credit_door rf bc fb fw ow 1048577 lm
+credit_high_hm rf bc fb fw ow hm lm hhm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = CR.clip s.serving in
+      let c = CR.clip s.seats in
+      let hsv : sv < 1048577 = grind in
+      rw (leb_mul_high c sv hm 1048577 hsv hhm) refl)
+
+pub credit_high_lm : (rf bc fb fw ow hm lm : ℕ) → 1048576 ≤ lm →
+    CR.credit_door rf bc fb fw ow hm lm ≡ CR.credit_door rf bc fb fw ow hm 1048576
+credit_high_lm rf bc fb fw ow hm lm hlm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = CR.clip s.serving in
+      let c = CR.clip s.seats in
+      let hsv : sv ≤ 1048576 = grind in
+      rw (leb_sv_mul_high c sv lm 1048576 hsv hlm) refl)
+
+pub credit_zero_bc : (rf fb fw ow hm lm : ℕ) →
+    CR.credit_door rf 0 fb fw ow hm lm ≡ CR.credit_door rf 0 fb fw ow 0 lm
+credit_zero_bc rf fb fw ow hm lm =
+    door_ext _ _ _ _ (λ st s.
+      let sv = CR.clip s.serving in
+      let c = CR.clip s.seats in
+      let cooled = st.0 - cond (ltb c sv) (rf / 2) rf in
+      let h1 : leb (c * hm) sv || leb 0 cooled ≡ true = grind in
+      let h2 : leb (c * 0) sv || leb 0 cooled ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub hysteresis_high_mq : (lw hw sw ow mq : ℕ) → 1048577 ≤ mq →
+    HY.hysteresis_door lw hw sw ow mq ≡ HY.hysteresis_door lw hw sw ow 1048577
+hysteresis_high_mq lw hw sw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = HY.clip s.serving in
+      let c = HY.clip s.seats in
+      let hsv : sv < 1048577 = grind in
+      rw (leb_mul_high c sv mq 1048577 hsv hmq) refl)
+
+pub token_admission_high_mq : (mq : ℕ) → 8589934590 ≤ mq →
+    TK.token_admission mq ≡ TK.token_admission 8589934590
+token_admission_high_mq mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let q = cond (ltb s.queued 4294967295) s.queued 4294967295 in
+      let p = cond (ltb s.prompt 4294967295) s.prompt 4294967295 in
+      let h1 : ltb mq (q + p) ≡ false = grind only hmq in
+      let h2 : ltb 8589934590 (q + p) ≡ false = grind in
+      rw (h1, h2) refl)
+
+pub slo_admission_high_mw : (mw : ℕ) → 8589934590 ≤ mw →
+    SL.slo_admission mw ≡ SL.slo_admission 8589934590
+slo_admission_high_mw mw hmw =
+    door_ext _ _ _ _ (λ st s.
+      let p = cond (ltb s.prompt 4294967295) s.prompt 4294967295 in
+      let a = cond (ltb s.allowance 4294967295) s.allowance 4294967295 in
+      let h1 : ltb mw (p + a) ≡ false = grind only hmw in
+      let h2 : ltb 8589934590 (p + a) ≡ false = grind in
+      rw (h1, h2) refl)
+
+pub tier_low_mq : (sc hc sw ow mq : ℕ) → mq ≤ 1 →
+    TI.tier_admission sc hc sw ow mq ≡ TI.tier_admission 0 0 0 0 1
+tier_low_mq sc hc sw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = TI.clip s.serving in
+      let c = TI.clip s.seats in
+      bool_cases (ltb sv c)
+        (λ h. rw h refl)
+        (λ h.
+          let hle : c ≤ sv = grind only h in
+          let h1 = leb_low_mq c sv mq hmq hle in
+          let h2 = leb_low_mq c sv 1 omega hle in
+          rw (h, h1, h2) refl))
+
+pub tier_high_mq : (sc hc sw ow mq : ℕ) → 4294967296 ≤ mq →
+    TI.tier_admission sc hc sw ow mq ≡ TI.tier_admission sc hc sw ow 4294967296
+tier_high_mq sc hc sw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = TI.clip s.serving in
+      let c = TI.clip s.seats in
+      let hsv : sv < 4294967296 = grind in
+      rw (leb_mul_high c sv mq 4294967296 hsv hmq) refl)
+
+pub drain_sla_low_mq : (ld md hd sw lw ow mq : ℕ) → mq ≤ 1 →
+    DS.drain_sla_door ld md hd sw lw ow mq ≡ DS.drain_sla_door 0 0 0 0 0 0 1
+drain_sla_low_mq ld md hd sw lw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = DS.clip s.serving in
+      let c = DS.clip s.seats in
+      bool_cases (ltb sv c)
+        (λ h. rw h refl)
+        (λ h.
+          let hle : c ≤ sv = grind only h in
+          let h1 = leb_low_mq c sv mq hmq hle in
+          let h2 = leb_low_mq c sv 1 omega hle in
+          rw (h, h1, h2) refl))
+
+pub drain_sla_high_mq : (ld md hd sw lw ow mq : ℕ) → 1048577 ≤ mq →
+    DS.drain_sla_door ld md hd sw lw ow mq ≡ DS.drain_sla_door ld md hd sw lw ow 1048577
+drain_sla_high_mq ld md hd sw lw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = DS.clip s.serving in
+      let c = DS.clip s.seats in
+      let hsv : sv < 1048577 = grind in
+      rw (leb_mul_high c sv mq 1048577 hsv hmq) refl)
+
+pub ewma_low_mq : (al sc hc sw ow mq : ℕ) → mq ≤ 1 →
+    EW.ewma_door al sc hc sw ow mq ≡ EW.ewma_door al 0 0 0 ow 1
+ewma_low_mq al sc hc sw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = EW.clip s.serving in
+      let c = EW.clip s.seats in
+      bool_cases (ltb sv c)
+        (λ h. rw h refl)
+        (λ h.
+          let hle : c ≤ sv = grind only h in
+          let h1 = leb_low_mq c sv mq hmq hle in
+          let h2 = leb_low_mq c sv 1 omega hle in
+          rw (h, h1, h2) refl))
+
+pub ewma_high_hc : (al sc hc sw ow mq : ℕ) → 4194304 ≤ hc →
+    EW.ewma_door al sc hc sw ow mq ≡ EW.ewma_door al sc 4194304 sw ow mq
+ewma_high_hc al sc hc sw ow mq hhc =
+    door_ext _ _ _ _ (λ st s.
+      let q = EW.clip s.queued in
+      let work = EW.clip s.prompt + EW.clip s.allowance * ow in
+      let bl = EW.clip_bg (q + work) in
+      let h1 : ltb hc bl ≡ false = grind only hhc in
+      let h2 : ltb 4194304 bl ≡ false = grind in
+      rw (h1, h2) refl)
+
+pub ewma_high_mq : (al sc hc sw ow mq : ℕ) → 1048577 ≤ mq →
+    EW.ewma_door al sc hc sw ow mq ≡ EW.ewma_door al sc hc sw ow 1048577
+ewma_high_mq al sc hc sw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = EW.clip s.serving in
+      let c = EW.clip s.seats in
+      let hsv : sv < 1048577 = grind in
+      rw (leb_mul_high c sv mq 1048577 hsv hmq) refl)
+
+pub bucket_low_mq : (cap rf sw ow mq : ℕ) → mq ≤ 1 →
+    BK.bucket_door cap rf sw ow mq ≡ BK.bucket_door cap rf 0 0 1
+bucket_low_mq cap rf sw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = BK.clip s.serving in
+      let c = BK.clip s.seats in
+      bool_cases (ltb sv c)
+        (λ h. rw h refl)
+        (λ h.
+          let hle : c ≤ sv = grind only h in
+          let h1 = leb_low_mq c sv mq hmq hle in
+          let h2 = leb_low_mq c sv 1 omega hle in
+          rw (h, h1, h2) refl))
+
+pub bucket_high_mq : (cap rf sw ow mq : ℕ) → 1048577 ≤ mq →
+    BK.bucket_door cap rf sw ow mq ≡ BK.bucket_door cap rf sw ow 1048577
+bucket_high_mq cap rf sw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = BK.clip s.serving in
+      let c = BK.clip s.seats in
+      let hsv : sv < 1048577 = grind in
+      rw (leb_mul_high c sv mq 1048577 hsv hmq) refl)
+
+pub rate_limit_low_mq : (rf bc fb fw ow mq : ℕ) → mq ≤ 1 →
+    RL.rate_limit_door rf bc fb fw ow mq ≡ RL.rate_limit_door rf 0 0 0 ow 1
+rate_limit_low_mq rf bc fb fw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = RL.clip s.serving in
+      let c = RL.clip s.seats in
+      bool_cases (ltb sv c)
+        (λ h. rw h refl)
+        (λ h.
+          let hle : c ≤ sv = grind only h in
+          let h1 = leb_low_mq c sv mq hmq hle in
+          let h2 = leb_low_mq c sv 1 omega hle in
+          rw (h, h1, h2) refl))
+
+pub rate_limit_high_mq : (rf bc fb fw ow mq : ℕ) → 1048577 ≤ mq →
+    RL.rate_limit_door rf bc fb fw ow mq ≡ RL.rate_limit_door rf bc fb fw ow 1048577
+rate_limit_high_mq rf bc fb fw ow mq hmq =
+    door_ext _ _ _ _ (λ st s.
+      let sv = RL.clip s.serving in
+      let c = RL.clip s.seats in
+      let hsv : sv < 1048577 = grind in
+      rw (leb_mul_high c sv mq 1048577 hsv hmq) refl)
