@@ -43,7 +43,8 @@ class Halves:
                 for fact in (fact for fact in facts if fact[0] == now):
                     wanted.extend(premise[0] for premise in premises)
                     found.extend(self.claims(taken, premises, fact, engine, at))
-        return list(dict.fromkeys(found))
+        said = {term for fact in self.forms["ensure"] for term in subterms(fact)}
+        return [(claim, sort) for claim, sort in dict.fromkeys(found) if all(isinstance(term, str) or term in said for term in claim[1:])]
 
     def claims(self, taken, premises, fact, engine, at):
         for joined in subterms(fact):
