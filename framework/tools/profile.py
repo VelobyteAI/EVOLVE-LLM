@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import re
+import struct
 import sys
 import unicodedata
 from pathlib import Path
@@ -184,6 +185,8 @@ def build(run, profile, files):
             if not skip or skip[-1][1] != i:
                 skip.append([i, i])
             skip[-1][1] += 1
+    if {i for i, _ in added} & {*symbols.values(), *(row[3] for row in struct.iter_unpack("<4I", merges + trie))}:
+        raise ValueError("a marker can be reached from ordinary text")
     template = profile["template"]
     fixed = [*template["open"], *template.get("open_without_system", []), *template["close"]]
     for role in template["roles"].values():
