@@ -4,6 +4,8 @@
 
 **Only the questions that the next call can start count with their full length.** In the order of the queue, each uses up the tokens it still has to read of 512, and once nothing is left nobody else counts. The eldest reads a piece of its own and uses up nothing. While others are under way, it keeps the text it goes on from. The 512 is also what `shared_budget` lets into a call: [`starts_within`](../../../../library/engine/starts_within) takes it once. The 100 behind it says how many per cent of it count here. More than the call lets in can't be set. With less, texts at rest stay longer when memory is short, and a new question may wait longer for its room. `starts_within` also takes 16 once, the most tokens guessed at once. The others in the queue count with the text they hold. If all of them counted in full, a long queue would fill the memory on paper, and the texts that it goes on from would be given back while memory is free.
 
+**A new chat waits rather than take the text of a chat whose question is already waiting.** That is the 1 behind the 100; 0 lets it go. It waits until a place is free that no waiting question goes on from, or until it is the oldest of all.
+
 `gives_by_worth` stands inside `starts_within`, and `comes_home` inside `gives_by_worth`, so their numbers stand there.
 
 [`rides_apart`](../../../../library/engine/rides_apart) stands around the thinker with 1, as on the other page. A reply that is still in one call can go into the next by naming the token to come. It gets one token there, and what the callable has ready for it stays unused in that call. So while a question that isn't under way goes, those under way stay out. They rest when their call is answered, and go into the next with their guesses.
