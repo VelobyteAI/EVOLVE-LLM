@@ -13,7 +13,8 @@ from .handed import LARGEST_NUMBER
 from .library import Library
 from .selection import Selection, short_name
 
-HANDED = ("dialect", "ground", "book", "menu")
+HANDED = {"dialect": "Dialect", "ground": "Ground", "memory": "Memory", "book": "Book", "menu": "Menu"}
+ALWAYS = ("dialect", "ground", "book", "menu")
 GROUP = 32
 BRANCH = 8
 PICK = "picking.Pick"
@@ -220,9 +221,9 @@ class Asked:
         self.parts = {entry[0]: entry[1:] for entry in read_forms(problem.read_text())[0][1:]}
         if not (FIRST / "admits" / self.name).is_dir():
             raise CannotOpen(f"nothing in framework/first/admits checks at the start what {self.name} assumes")
-        inputs = tuple(name for name, _ in self.parts["inputs"])
-        if inputs != HANDED:
-            raise CannotOpen(f"{self.name} takes {', '.join(inputs)}, and a worker with open numbers hands over {', '.join(HANDED)}")
+        self.inputs = [name for name, _ in self.parts["inputs"]]
+        if self.inputs != [name for name in HANDED if name in (*ALWAYS, *self.inputs)]:
+            raise CannotOpen(f"{self.name} takes {', '.join(self.inputs)}, and a worker with open numbers hands over {', '.join(HANDED)}, where all but {', '.join(ALWAYS)} may be left out")
         if len(self.parts.get("params", ())) != 1:
             raise CannotOpen(f"{self.name} has to leave the engine open and nothing else")
 
@@ -254,6 +255,12 @@ class Written:
         if number.range.least:
             yield ("lt", str(number.range.least - 1), number.word) if number.range.above else ("le", str(number.range.least), number.word)
         yield ("lt", number.word, str(number.range.most + 1)) if number.range.below else ("le", number.word, str(number.range.most))
+
+    def sorts(self):
+        return SORTS + ("from Rattle.shared_memory.types use Memory\n" if "memory" in self.asked.inputs else "")
+
+    def given(self, form):
+        return "".join(form.format(name=name, sort=HANDED[name]) for name in self.asked.inputs)
 
     def lines(self, form, between="\n"):
         return between.join(form.format(n=number, place=at + 1, bytes=LIMITS + 4 * at) for at, number in enumerate(self.numbers))
@@ -328,31 +335,32 @@ fn outside_{name}(n: &Numbers) -> &'static [u8]
         ranges = self.fields(numbers, below)
         parts = "\n".join(f"pub record In_range_{name} (n : Numbers) : Type 0 where\n{self.fields(numbers, below)}" for name, numbers, below in inner)
         return f"""{self.uses(self.opened.engine)}from Rattle.open_numbers.types use Numbers
-{SORTS}from Prim.Native.Nat use ℕ, ◌≤◌
+{self.sorts()}from Prim.Native.Nat use ℕ, ◌≤◌
 
 {parts}
 pub record In_range (n : Numbers) : Type 0 where
 {ranges}
 
-unfoldable pub opened : Dialect → Ground → Book → Menu → Numbers → Component (Either Client Handle)
-opened dialect ground book menu n = {write(term)}
+unfoldable pub opened : {self.given("{sort} → ")}Numbers → Component (Either Client Handle)
+opened {self.given("{name} ")}n = {write(term)}
 """
 
     def same_statement(self):
-        given = "(dialect : Dialect) (ground : Ground) (book : Book) (menu : Menu)"
-        opened = "opened dialect ground book menu"
+        given = self.given("({name} : {sort}) ").strip()
+        opened = "opened " + self.given("{name} ").strip()
+        hidden = self.given("_ ").strip()
         return f"""{self.uses(self.opened.engine, self.as_logged)}from Rattle.open_numbers.specs use opened
-{SORTS}from std.Path use ◌≡◌, refl
+{self.sorts()}from std.Path use ◌≡◌, refl
 
 pub as_in_the_log : {given} → {opened} (record {{ {self.lines("{n.word} = {n.today}", "; ")} }}) ≡
     {write(self.as_logged)}
 unfolding opened
-as_in_the_log _ _ _ _ = refl
+as_in_the_log {hidden} = refl
 
 pub each_in_its_place : {given} → {opened} (record {{ {self.lines("{n.word} = {place}", "; ")} }}) ≡
     {self.opened.renumbered()}
 unfolding opened
-each_in_its_place _ _ _ _ = refl
+each_in_its_place {hidden} = refl
 """
 
     def within(self, number):
@@ -361,6 +369,7 @@ each_in_its_place _ _ _ _ = refl
 
     def frame_source(self):
         size = LIMITS + 4 * len(self.numbers)
+        memory = "use shared_memory::Memory;\n" if "memory" in self.asked.inputs else ""
         return f"""use component::{{Component, Either}};
 use contract::Ground;
 use conversing::Menu;
@@ -370,7 +379,7 @@ use selected_engine::selected_engine;
 use serving::{{Client, Handle}};
 use talk::Dialect;
 use welcome::Book;
-
+{memory}
 ghost {{ from native.List use length }};
 
 pub const BYTES: usize = {size};
@@ -390,14 +399,14 @@ pub fn handed(said: &Vec<u8>) -> Numbers
 }}
 
 #[total]
-pub fn engine<level l>(dialect: Dialect, ground: Ground, book: Book, menu: Menu, n: Numbers) -> impl Component<l, Either<Client, Handle>> + Drop<l>
+pub fn engine<level l>({self.given("{name}: {sort}, ")}n: Numbers) -> impl Component<l, Either<Client, Handle>> + Drop<l>
 where
     l >= 1,
     logic l
-    requires {{ specs.Sound dialect × specs.Fitting dialect ground book menu n × specs.Keeps dialect book }}
-    ensures {{ specs.Runs dialect ground book menu n (result-Component.meaning result) }}
+    requires {{ specs.Sound dialect × specs.Fitting {self.given("{name} ")}n × specs.Keeps dialect book }}
+    ensures {{ specs.Runs {self.given("{name} ")}n (result-Component.meaning result) }}
 {{
-    selected_engine(dialect, ground, book, menu, {self.lines("n.{n.word} as u64", ", ")})
+    selected_engine({self.given("{name}, ")}{self.lines("n.{n.word} as u64", ", ")})
 }}
 """
 
