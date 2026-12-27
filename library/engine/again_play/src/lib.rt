@@ -9,6 +9,7 @@ use hearing_ahead::watched_open;
 use packing::{Channel, pack, pack_four, unpack, unpack_four};
 use running_ahead::{Flights, Ride, Thinker};
 use serving::Handle;
+use shared_memory::Memory;
 use untold::Untold;
 
 type Port = Either<Handle, Channel>;
@@ -54,6 +55,17 @@ struct Desk {
     again_tokens: usize,
     note: Vec<u8>,
     fed: usize,
+    chats: bool,
+    history: Vec<Vec<u32>>,
+    turn: Vec<usize>,
+    out_in: Vec<usize>,
+    moves: usize,
+    moves_early: usize,
+    asks_early: usize,
+    asks_later: usize,
+    took: usize,
+    afresh: usize,
+    afresh_tokens: usize,
 }
 
 #[derive(Drop)]
@@ -220,6 +232,35 @@ fn asked(desk: &mut Desk, message: &[u8]) {
         let text = written(&old.text, &query);
         let who = owner_of(&text);
         desk.fed = desk.fed.saturating_add(query.rest.len());
+        if desk.chats && !query.rest.is_empty() && who < desk.history.len() {
+            let from = owner_of(&old.text);
+            let there = owner_of(&held_in(&desk.held, query.slot).text);
+            let out_now = at(&desk.out_in, who);
+            let asks = query.want > 0 && !leans(&query);
+            if asks && out_now > 0 { desk.asks_early = desk.asks_early.saturating_add(1); }
+            if asks && out_now == 0 { desk.asks_later = desk.asks_later.saturating_add(1); }
+            if query.keep > 0 && query.source != query.slot && from == who {
+                desk.moves = desk.moves.saturating_add(1);
+                say(&mut desk.note, b" MOVED ", who);
+                say(&mut desk.note, b":", query.source);
+                say(&mut desk.note, b">", query.slot);
+                if out_now > 0 {
+                    desk.moves_early = desk.moves_early.saturating_add(1);
+                    desk.note.extend_from_slice(b"-while-its-piece-is-out");
+                }
+            }
+            if there < 1000 && there != who {
+                desk.took = desk.took.saturating_add(1);
+                say(&mut desk.note, b" TOOK-ROW-OF ", there);
+                say(&mut desk.note, b"-by-", who);
+            }
+            if at(&desk.turn, who) > 1 && query.rest.len() > 1000 {
+                desk.afresh = desk.afresh.saturating_add(1);
+                desk.afresh_tokens = desk.afresh_tokens.saturating_add(query.rest.len());
+                say(&mut desk.note, b" AFRESH ", who);
+            }
+            if query.want == 0 { put_at(&mut desk.out_in, who, words[0] as usize + 1); }
+        }
         let far = at(&desk.tokens, who);
         if far > 0 && far < desk.budget && query.rest.len() > text.len() / 2 {
             let n = at(&desk.again_read, who).saturating_add(1);
@@ -330,12 +371,44 @@ fn ticket_of(message: &[u8]) -> usize {
 }
 
 #[total]
+fn landed(desk: &mut Desk, ticket: usize) {
+    for i in 0..desk.out_in.len() {
+        if at(&desk.out_in, i) == ticket.saturating_add(1) { put_at(&mut desk.out_in, i, 0); }
+    }
+}
+
+#[total]
+fn chat_letter(desk: &mut Desk, chat: usize, id: usize, budget: usize, more: usize) -> Vec<u8> {
+    let mut words: Vec<u64> = Vec::new();
+    words.push(id as u64);
+    words.push(budget as u64);
+    if chat < desk.history.len() {
+        for i in 0..more {
+            let word = small(i.wrapping_mul(37).wrapping_add(id.wrapping_mul(91)) % 700 + 200);
+            desk.history[chat].push(word);
+        }
+        for i in 0..desk.history[chat].len() {
+            words.push(desk.history[chat][i] as u64);
+        }
+    }
+    pack(&words)
+}
+
+#[total]
 fn finished(words: &[u64], got: &mut Vec<usize>, desk: &mut Desk) {
     if words.is_empty() { return; }
     let who = words[0] as usize;
     let now = at(got, who).saturating_add(words.len() - 1);
     put_at(got, who, now);
     put_at(&mut desk.tokens, who, now);
+    if desk.chats && who >= 10 {
+        let chat = (who - 10) % 12;
+        if chat < desk.history.len() {
+            for i in 1..words.len() {
+                if words[i] < 4294967296 { desk.history[chat].push(words[i] as u32); }
+            }
+        }
+    }
     if words.len() == 1 { desk.errors = desk.errors.saturating_add(1); }
     for i in 1..words.len() {
         let mark = at(&desk.marks, who).wrapping_mul(31).wrapping_add(words[i] as usize) % 1000003;
@@ -413,10 +486,17 @@ fn next_due(desk: &mut Desk) -> Option<Vec<u8>> {
 }
 
 #[total]
+pub fn wide_open() -> Memory
+    ensures { result ≡ specs.wide }
+{
+    Memory { shares: true, whole: 1048576, step: 16 }
+}
+
+#[total]
 pub fn here_open() -> Ground
     ensures { result ≡ specs.here }
 {
-    ground_with(40)
+    ground_with(13)
 }
 
 #[total]
@@ -439,7 +519,11 @@ where
     let replies = if short > 0 { 0 } else { replies };
     let limit = if short > 0 { 1200usize } else { 320 };
     let early = short == 4;
-    let short = if early { 0 } else { short };
+    let chats = short == 5;
+    let think = asked_for / 10 % 10;
+    let short = if early || chats { 0 } else { short };
+    let crowd = crowd && !chats;
+    let replies = if chats { 0 } else { replies };
     let replies = if early { 0 } else { replies };
     let crowd = crowd && !early;
     let mut stood = Vec::new();
@@ -478,7 +562,17 @@ where
         from.push(0usize);
         got.push(0usize);
     }
-    let mut desk = Desk { held, left, from, due: Vec::new(), wrong, again: 0, fails: to_fail, silent: 0, said_so: 0, whole: 0, errors: 0, marks, budget, tokens: tokens0, backs: backs0, again_read: read0, again_tokens: 0, note: Vec::new(), fed: 0 };
+    let mut desk = Desk { held, left, from, due: Vec::new(), wrong, again: 0, fails: to_fail, silent: 0, said_so: 0, whole: 0, errors: 0, marks, budget, tokens: tokens0, backs: backs0, again_read: read0, again_tokens: 0, note: Vec::new(), fed: 0, chats: false, history: Vec::new(), turn: Vec::new(), out_in: Vec::new(), moves: 0, moves_early: 0, asks_early: 0, asks_later: 0, took: 0, afresh: 0, afresh_tokens: 0 };
+    desk.chats = chats;
+    let mut wake: Vec<usize> = Vec::new();
+    for chat in 0..12usize {
+        let mut first: Vec<u32> = Vec::new();
+        first.push(small(chat.saturating_add(100)));
+        desk.history.push(first);
+        desk.turn.push(0);
+        desk.out_in.push(0);
+        wake.push(chat.saturating_mul(2));
+    }
     let mut out = Vec::new();
     out.push(48);
     out.push(10);
@@ -490,6 +584,25 @@ where
             say(&mut out, b" comes ", now);
             let acts = back.step(Event::Heard(Either::Right(()), letter(now, 30, 900, 0, 0)));
             took(acts, &back.hands, &mut desk, &mut got, &mut seen, &mut out);
+        }
+        if chats {
+            for chat in 0..12usize {
+                let turn = at(&desk.turn, chat);
+                if turn > 0 && at(&got, (turn - 1).saturating_mul(12).saturating_add(10).saturating_add(chat)) >= 30 && at(&wake, chat) == 100000 {
+                    put_at(&mut wake, chat, now.saturating_add(think).saturating_add(chat % 4));
+                    say(&mut out, b" ends ", chat);
+                }
+                if turn < 6 && at(&wake, chat) <= now {
+                    put_at(&mut wake, chat, 100000);
+                    put_at(&mut desk.turn, chat, turn.saturating_add(1));
+                    say(&mut out, b" comes ", chat);
+                    say(&mut out, b"-turn-", turn);
+                    let id = turn.saturating_mul(12).saturating_add(10).saturating_add(chat);
+                    let words = chat_letter(&mut desk, chat, id, 30, if turn == 0 { 1500 } else { 60 });
+                    let acts = back.step(Event::Heard(Either::Right(()), words));
+                    took(acts, &back.hands, &mut desk, &mut got, &mut seen, &mut out);
+                }
+            }
         }
         if early && now < 48 {
             let who = now.saturating_add(10);
@@ -524,6 +637,7 @@ where
         }
         if let Some(message) = next_due(&mut desk) {
             say(&mut out, b" lands ", ticket_of(&message));
+            landed(&mut desk, ticket_of(&message));
             let acts = back.step(Event::Heard(Either::Left(0), message));
             took(acts, &back.hands, &mut desk, &mut got, &mut seen, &mut out);
             seen.landings = seen.landings.saturating_add(1);
@@ -589,6 +703,13 @@ where
     say(&mut out, b" fed ", desk.fed);
     say(&mut out, b" at-once ", most_at_once);
     say(&mut out, b" longest-still ", longest);
+    say(&mut out, b" MOVES ", desk.moves);
+    say(&mut out, b" while-its-piece-is-out ", desk.moves_early);
+    say(&mut out, b" asks-while-out ", desk.asks_early);
+    say(&mut out, b" asks-after ", desk.asks_later);
+    say(&mut out, b" rows-of-others-taken ", desk.took);
+    say(&mut out, b" later-turns-afresh ", desk.afresh);
+    say(&mut out, b" tokens-afresh ", desk.afresh_tokens);
     say(&mut out, b" running-rows-given-back ", backs);
     say(&mut out, b" read-again ", reads);
     say(&mut out, b" by-replies ", hit);
