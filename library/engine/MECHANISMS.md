@@ -228,7 +228,6 @@ A port may be a callable on another machine, so several engines can be the ports
 
 [`spread`](spread) is a back for it. It gives each trusted port a back of its own and asks a [`Router`](routing) which port gets a question. If a port is lost, its open questions are asked again on the others. [`spread_small`](spread_small) proves the same for ports with fewer seats than there are clients (`Seated`), if the back for each port can do with that, as `guessing` can. What's missing for all of this:
 
-* If the first callable is lost, the worker ends, although `spread` could go on with the others.
 * The rule sees only what `spread` has sent to a port and heard from it. `cached` and `remembered` count the texts that `spread` sent there, one for each seat, with their replies. That's a guess at what the port still holds, not a report from it. A held rule (`worth`) says which text goes first; for it, time and age count questions sent to that port, not calls as in `ranked`.
 * A question waits at the port it was given to, even when another gets free.
 
