@@ -446,7 +446,8 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
     def reading_proof(self):
         read = ["word", *(f"word-{at}" for at in range(2, len(self.numbers) + 1))]
         each = "; ".join(f"{number.word} = h.{word}.ensures.value i" for number, word in zip(self.numbers, read))
-        return f"""mod Reading where
+        return f"""from RattleGenerated.Prelude use ThisTarget
+mod Reading ⦃this_target : ThisTarget⦄ where
 from Rattle.worker.specs use handed
 use Rattle.worker.crate.needs as needs
 
