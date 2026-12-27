@@ -1,0 +1,117 @@
+use Rattle.s3_keeper_two_stores.specs.Handing as SH
+use Rattle.s3_keeper_two_stores.specs.Keeping as SK
+use Rattle.promote_s3_keeper.specs.Handing as PH
+use Rattle.promote_s3_keeper.specs.Keeping as PK
+use Rattle.s3_prefetch_stores.specs as SP
+use Rattle.s3_promote_prefetch_stores.specs as PP
+from Rattle.awaited.types use Waiting
+from Rattle.awaited.specs.Queueing use arrived, served_all
+from Rattle.contract.types use Ground, Store
+from Rattle.law.specs.Callable use Bytes
+from Rattle.leased_awaited.specs use finds_exclusive
+from Rattle.scoring.specs use Score, Stored
+from Rattle.shelved.types use Job, Line, Place, Shelf
+from Rattle.shelved.specs.Following use arriving, leaving, parts, sures, texts
+from Rattle.shelved.specs.Keeping use first_store
+from Rattle.shelved.specs.Shelving use Plan, best, choose, finds, nothing
+from Rattle.storing.specs.Keeping use Keeper
+from Rattle.two_stores.specs.Keeping use second_store
+from Rattle.watching.specs.Watching use Watcher
+from Prim.Native.Nat use ℕ, zero, suc
+from native.List use drop, length
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+abbrev mk_keeper : (S : Type 0) → S → (S → ℕ → Bytes → S) → (S → ℕ → Bytes → S × Bytes) → Keeper
+mk_keeper St fst hrs nts = record { State = St; first = fst; hears = hrs; notes = nts }
+
+abbrev mk_watcher : (S : Type 0) → S → (S → Bytes → S) → (S → ℕ → Bytes → S) → (S → ℕ → Bytes → S × Bytes) → Watcher
+mk_watcher St fst wts hrs nts = record { State = St; first = fst; waits = wts; hears = hrs; notes = nts }
+
+down_s3_at_eq : (store idx clk ml mu : ℕ) (ps : List Place) (i : ℕ) → SH.down_s3_at store idx clk ml mu ps i ≡ PH.down_s3_at store idx clk ml mu ps i
+down_s3_at_eq _ _ _ _ _ [] _ = refl
+down_s3_at_eq _ _ _ _ _ (_ ∷ _) zero = refl
+down_s3_at_eq store idx clk ml mu (_ ∷ ps) (suc i) = down_s3_at_eq store idx clk ml mu ps i
+
+keep_one_eq : (plan : Plan) (store room ml mu : ℕ) (w : Score Stored) (m : w.State) (s : SH.Kept) (job : Job) → SH.keep_one plan store room ml mu w m s job ≡ PH.keep_one plan store room ml mu w m s job
+keep_one_eq plan store room ml mu w m s job =
+    let b = best s.0.places job.text 0 nothing in
+    let z = choose w m s.0 room b in
+    let de = down_s3_at_eq store z.1 s.0.clock ml mu s.0.places z.1 in
+    rw de refl
+
+keep_all_eq : (plan : Plan) (store room ml mu : ℕ) (w : Score Stored) (m : w.State) (s : SH.Kept) (jobs : List Job) → SH.keep_all plan store room ml mu w m s jobs ≡ PH.keep_all plan store room ml mu w m s jobs
+keep_all_eq _ _ _ _ _ _ _ _ [] = refl
+keep_all_eq plan store room ml mu w m s (job ∷ jobs) =
+    let k1 = keep_one_eq plan store room ml mu w m s job in
+    let z = PH.keep_one plan store room ml mu w m s job in
+    rw k1 (keep_all_eq plan store room ml mu w z.0 z.1 jobs)
+
+promote_all_zero : (us ur ls ms ml mu : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : SH.Kept) (news : List Bytes) → PH.promote_all us ur ls ms ml mu far w m s 0 news ≡ (m, s)
+promote_all_zero _ _ _ _ _ _ _ _ _ _ [] = refl
+promote_all_zero _ _ _ _ _ _ _ _ _ _ (_ ∷ _) = refl
+
+second_store_eq : (ss : List Store) → SK.second_store ss ≡ PK.second_store ss
+second_store_eq [] = refl
+second_store_eq (_ ∷ _) = refl
+
+pub s3_keeper_is_promote : (g : Ground) (plan : Plan) (w : Score Stored) (below : Plan) (v : Score Stored) (ml mu ms : ℕ) → SK.s3_keeper_two_stores g plan w below v ml mu ≡ PK.promote_s3_keeper g plan w below v ml mu ms 0
+s3_keeper_is_promote g plan w below v ml mu ms =
+    let u = first_store g.first.stores in
+    let l = PK.second_store g.first.stores in
+    let se = second_store_eq g.first.stores in
+    rw se
+      (ap (mk_keeper ((w.State × v.State) × SK.Memory) ((w.first, v.first), ([], (record { places = []; clock = 0 }, record { places = []; clock = 0 }))) (λ z _ _. z))
+        (fun_ext (λ st. fun_ext (λ port. fun_ext (λ ws.
+          let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+          let news = texts st.1.0 port asked in
+          let k1 = keep_all_eq plan u.0 u.1 ml mu w st.0.0 (SK.ticked st.1.1.0, ([], [])) (leaving st.1.0 port asked news) in
+          let a = PH.keep_all plan u.0 u.1 ml mu w st.0.0 (SK.ticked st.1.1.0, ([], [])) (leaving st.1.0 port asked news) in
+          let b = finds u.0 0 asked news a.1.0 a.1.1.0 in
+          let pz = promote_all_zero u.0 u.1 l.0 ms ml mu st.1.1.1 w a.0 (b.0, (b.1, a.1.1.1)) news in
+          let k2 = keep_all_eq plan u.0 u.1 ml mu w a.0 (b.0, (b.1, a.1.1.1)) (arriving 0 (sures asked news)) in
+          rw (k1, pz, k2) refl)))))
+
+pp_promote_zero : (ws : List Waiting) (us ur ls ml mu ms lease : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : SH.Kept) (news : List Bytes) → PP.promote_all ws us ur ls ml mu ms lease far w m s 0 news ≡ (m, s)
+pp_promote_zero _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+pp_promote_zero _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) = refl
+
+pub s3_prefetch_is_promote : (g : Ground) (plan : Plan) (w : Score Stored) (below : Plan) (v : Score Stored) (ml mu ms lim sl ls : ℕ) → SP.s3_prefetch_stores g plan w below v ml mu ms lim sl ls ≡ PP.s3_promote_prefetch_stores g plan w below v ml mu ms 0 lim sl ls
+s3_prefetch_is_promote g plan w below v ml mu ms lim sl ls =
+    ap (mk_watcher ((w.State × v.State) × SP.Memory) ((w.first, v.first), ([], ((record { places = []; clock = 0 }, record { places = []; clock = 0 }), [])))
+        (λ z letter. (z.0, (z.1.0, (z.1.1.0, arrived z.1.1.1 letter))))
+        (λ z _ _. z))
+      (fun_ext (λ st. fun_ext (λ port. fun_ext (λ ws.
+        let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+        let news = texts st.1.0 port asked in
+        let left = served_all asked news st.1.1.1 in
+        let u = first_store g.first.stores in
+        let l = second_store g.first.stores in
+        let a = SP.keep_all st.1.1.1 plan u.0 u.1 ml mu ls w st.0.0 (SP.ticked st.1.1.0.0, ([], [])) (leaving st.1.0 port asked news) in
+        let b = finds_exclusive left u.0 sl 0 asked news a.1.0 a.1.1.0 in
+        let pz = pp_promote_zero left u.0 u.1 l.0 ml mu ms ls st.1.1.0.1 w a.0 (b.0, (b.1, a.1.1.1)) news in
+        rw pz refl))))
+
+pub sk_min_l3_len : (n : ℕ) → SH.MinL3Len n → PH.MinL3Len n
+sk_min_l3_len _ h = h
+
+pub sk_min_l3_uses : (n : ℕ) → SH.MinL3Uses n → PH.MinL3Uses n
+sk_min_l3_uses _ h = h
+
+pub sp_min_l3_len : (n : ℕ) → SP.MinL3Len n → PP.MinL3Len n
+sp_min_l3_len _ h = h
+
+pub sp_min_l3_uses : (n : ℕ) → SP.MinL3Uses n → PP.MinL3Uses n
+sp_min_l3_uses _ h = h
+
+pub sp_min_share : (n : ℕ) → SP.MinShare n → PP.MinShare n
+sp_min_share _ h = h
+
+pub sp_limit : (n : ℕ) → SP.Limit n → PP.Limit n
+sp_limit _ h = h
+
+pub sp_slack : (n : ℕ) → SP.Slack n → PP.Slack n
+sp_slack _ h = h
+
+pub sp_lease : (n : ℕ) → SP.Lease n → PP.Lease n
+sp_lease _ h = h
