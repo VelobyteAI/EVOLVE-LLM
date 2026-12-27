@@ -1,0 +1,109 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coming_in::Coming;
+use letting_in::Claim;
+use scoring::clip;
+use shared_memory::Memory;
+
+#[total]
+fn rounded(step: u32, size: usize) -> usize
+    requires { size < 17179869184 }
+    ensures { result ≡ specs.rounded step size }
+{
+    if size == 0 || step == 0 { return size; }
+    let wide = step as usize;
+    let last = size - 1 + wide;
+    last - last % wide
+}
+
+#[total]
+fn still(percent: u64, likely: u64, left: usize) -> u64
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.still percent likely left }
+    ensures low { result ≤ 4294967295 }
+{
+    let most = clip(left);
+    let kept = if most < likely { most } else { likely };
+    (kept * percent) / 100
+}
+
+#[total]
+fn need(percent: u64, likely: u64, step: u32, claim: &Claim) -> usize
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.need percent likely step claim.now }
+{
+    rounded(step, (clip(claim.length) + still(percent, likely, claim.left)) as usize)
+}
+
+#[total]
+fn free_beside(percent: u64, likely: u64, step: u32, free: usize, begun: &[Claim]) -> usize
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.free_beside percent likely step free begun.now }
+{
+    let mut left = free;
+    let mut rest = begun;
+    while !rest.is_empty() {
+        left = left.saturating_sub(need(percent, likely, step, &rest[0]));
+        rest = &rest[1..];
+    }
+    left
+}
+
+#[total]
+fn how_many(percent: u64, likely: u64, step: u32, free: usize, news: &[Claim]) -> usize
+    requires { specs.Percent percent }
+    ensures { result ≡ specs.how_many percent likely step free news.now }
+{
+    let mut left = free;
+    let mut count = 0;
+    let mut rest = news;
+    while !rest.is_empty() {
+        let size = need(percent, likely, step, &rest[0]);
+        if left == 0 || size > left { return count; }
+        left -= size;
+        count += 1;
+        rest = &rest[1..];
+    }
+    count
+}
+
+#[total]
+fn to_give(spare: u64, free: usize, begun: &[Claim]) -> usize
+    ensures { result ≡ specs.to_give spare free begun.now }
+{
+    if begun.is_empty() { free } else { free.saturating_sub(spare as usize) }
+}
+
+#[derive(Drop)]
+struct LikelyBeside {
+    memory: Memory,
+    percent: u64,
+    likely: u64,
+    spare: u64,
+    ghost share: { specs.Percent percent },
+}
+
+impl<level l> Coming<l> for LikelyBeside
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.likely_beside it.memory it.percent it.likely it.spare };
+
+    #[total]
+    fn comes(&self, begun: &[Claim], news: &[Claim]) -> usize {
+        let free = free_beside(self.percent, self.likely, self.memory.step, self.memory.whole, begun);
+        how_many(self.percent, self.likely, self.memory.step, to_give(self.spare, free, begun), news)
+    }
+}
+
+#[total]
+pub fn likely_beside_open<level l>(memory: Memory, percent: u64, likely: u64, spare: u64) -> impl Coming<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Percent percent × specs.Likely likely × specs.Spare spare }
+    ensures { result-Coming.meaning result ≡ specs.likely_beside memory percent likely spare }
+{
+    LikelyBeside { memory, percent, likely, spare }
+}
