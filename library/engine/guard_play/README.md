@@ -102,7 +102,7 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. Thr
 
 ### A long wait for the first token
 
-This is looked at in every load but the one with a single client, the crowd, the one with guesses of the callable's own, the one with more chats than the memory holds, the crowd whose callable has guesses of its own, and the two that only give a number. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
+This is looked at in every load but the one with a single client, the crowd, the one with guesses of the callable's own, the one with more chats than the memory holds, the crowd whose callable has guesses of its own, the one with more clients than places, and the two that only give a number. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
 
 * **The fault:** with a budget of 8 tokens a call, [`shared_budget`](../shared_budget) lets no reply stand still, so nothing else showed it. But questions wait and wait, and everything takes several times the calls.
 * **The bound:** twice the rounds that the whole load needs if every sequence is busy and each call writes one token for each reply. All selections stay below that in every load. The one that comes nearest is [`welcoming-log`](../../../framework/first/welcoming-log), whose order prefers short questions.
@@ -160,6 +160,13 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. It'
 * **The faults:** a part that keeps new prompts and running replies in different calls held the replies back for a prompt that had no room, again and again. It also forgot what it knew whenever a report came in, and then separated nothing. The other loads show only the first, and only without reports.
 * **The bound:** 20 calls in a row, as in the first load.
 * **The numbers:** how many calls read prompts, and how many of those had running replies in them. An engine that separates them should have hardly any. Then the longest wait in calls and in rounds, and the guesses.
+
+### More clients than places, and guesses of its own
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. The same question from three clients, as in the first load, with a callable that reports the next tokens. There are far more questions than sequences, and every sequence is taken.
+
+* **The fault:** the oldest question may take a sequence that belongs to a reply if that isn't in use at the moment. A reply that waits for its report has such a moment after every call. If it loses its sequence, it has to be read again and can wait very long.
+* **The bound:** 20 calls in a row, as in the first load. Beside it stand the longest wait, the tokens read again, the guesses and the calls.
 
 ### Two more loads, only side by side
 
