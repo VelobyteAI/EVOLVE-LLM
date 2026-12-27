@@ -1,0 +1,221 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use awaited::{Waiting, arrived, served_all};
+use coalesced::common;
+use contract::{Ground, Store};
+use scoring::{Score, Stored};
+use serving::Handle;
+use shelved::{Job, Line, Part, Place, Plan, Shelf, moved, offered, parts, stash_all, texts, tick, touch};
+use watching::Watcher;
+
+#[total]
+fn word(n: usize) -> u32
+    ensures { result ≡ specs.word n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn queries(words: &[u32]) -> &[u32]
+    ensures { result.now ≡ specs.drop 3 words.now }
+{
+    if words.len() < 3 { &words[words.len()..] } else { &words[3..] }
+}
+
+#[total]
+fn deepest(places: &[Place], text: &[u32]) -> (usize, usize)
+    ensures { result ≡ specs.deepest places.now text.now 0 (0, 0) }
+{
+    let mut index = 0;
+    let mut most = 0;
+    let mut i = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        let size = rest[0].text.len();
+        if common(&rest[0].text, text) == size && most < size {
+            index = i;
+            most = size;
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    (index, most)
+}
+
+#[total]
+fn size_at(lines: &[Line], port: u32, seat: u32) -> usize
+    ensures { result ≡ specs.size_at lines.now port seat }
+{
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if rest[0].port == port && rest[0].seat == seat { return rest[0].text.len(); }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn live(lines: &[Line], port: u32, part: &Part) -> usize
+    ensures { result ≡ specs.live lines.now port part.now }
+{
+    if size_at(lines, port, part.source) == part.keep { part.keep } else { 0 }
+}
+
+#[total]
+fn found_one(store: u32, gain: u64, lines: &[Line], port: u32, i: usize, part: &Part, text: &[u32], shelf: &mut Shelf, out: &mut Vec<u32>)
+    ensures { (shelf.new, out.new) ≡ specs.found_one store gain lines.now port i part.now text.now (shelf.old, out.old) }
+{
+    let (index, size) = deepest(&shelf.places, text);
+    let have = live(lines, port, part);
+    if have < size && gain <= (size - have) as u64 {
+        touch(shelf, index);
+        out.extend_from_slice(&[2, word(i), store, word(index)]);
+    }
+}
+
+#[total]
+fn finds_all(store: u32, gain: u64, lines: &[Line], port: u32, asked: &[Part], news: &[Vec<u32>], shelf: &mut Shelf, out: &mut Vec<u32>)
+    ensures { (shelf.new, out.new) ≡ specs.finds_all store gain lines.now port 0 asked.now news.now (shelf.old, out.old) }
+{
+    let mut i = 0;
+    let mut rest = asked;
+    let mut to = news;
+    while !rest.is_empty() {
+        if to.is_empty() { return; }
+        found_one(store, gain, lines, port, i, &rest[0], &to[0], shelf, out);
+        i += 1;
+        rest = &rest[1..];
+        to = &to[1..];
+    }
+}
+
+#[total]
+fn less_of(a: usize, b: u64) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a as u64 { a - b as usize } else { 0 }
+}
+
+#[total]
+fn ends_here(less: u64, waiting: &[Waiting], text: &[u32]) -> bool
+    ensures { result ≡ specs.ends_here less waiting.now text.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if text.len() == less_of(rest[0].text.len(), less) && common(text, &rest[0].text) == text.len() { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn marked(less: u64, waiting: &[Waiting], asked: &[Part], news: &[Vec<u32>]) -> Vec<Job>
+    ensures { result ≡ specs.marked less waiting.now 0 asked.now news.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut rest = asked;
+    let mut to = news;
+    while !rest.is_empty() {
+        if to.is_empty() { return out; }
+        if rest[0].draw == 0 && ends_here(less, waiting, &to[0]) {
+            let mut head = Vec::new();
+            head.push(3);
+            head.push(word(i));
+            out.push(Job { leaving: false, head, text: copied(&to[0]) });
+        }
+        i += 1;
+        rest = &rest[1..];
+        to = &to[1..];
+    }
+    out
+}
+
+#[total]
+fn nth_of(stores: &[Store], number: u64) -> (u32, u32)
+    ensures { result ≡ specs.nth_of stores.now number }
+{
+    let mut left = number;
+    let mut rest = stores;
+    while !rest.is_empty() {
+        if left == 0 { return (rest[0].name, rest[0].places); }
+        left -= 1;
+        rest = &rest[1..];
+    }
+    (0, 0)
+}
+
+#[derive(Drop)]
+struct StateShelf<P, W> {
+    ground: Ground,
+    plan: P,
+    worth: W,
+    store: u32,
+    room: usize,
+    less: u64,
+    gain: u64,
+    lines: Vec<Line>,
+    shelf: Shelf,
+    waiting: Vec<Waiting>,
+}
+
+impl<level l, P: Plan<l>, W: Score<l, Stored>> Watcher<l> for StateShelf<P, W>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.keeping it.ground (P-Plan.meaning it.plan) it.store it.room it.less it.gain (W-Score.meaning it.worth) (it.lines, it.shelf, it.waiting) };
+
+    #[total]
+    fn waits(&mut self, letter: &[u64]) {
+        let waiting = std::mem::take(&mut self.waiting);
+        self.waiting = arrived(waiting, letter);
+    }
+
+    #[total]
+    fn hears(&mut self, port: Handle, words: &[u32]) {}
+
+    #[total]
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32> {
+        let mut out = Vec::new();
+        let asked = parts(queries(words));
+        let news = texts(&self.lines, port, &asked);
+        if !offered(&self.ground, port, self.store) {
+            let waiting = std::mem::take(&mut self.waiting);
+            self.waiting = served_all(&asked, &news, waiting);
+            let lines = std::mem::take(&mut self.lines);
+            self.lines = moved(lines, port, &asked, news);
+            return out;
+        }
+        self.shelf.clock = tick(self.shelf.clock);
+        finds_all(self.store, self.gain, &self.lines, port, &asked, &news, &mut self.shelf, &mut out);
+        let jobs = marked(self.less, &self.waiting, &asked, &news);
+        stash_all(&self.plan, &mut self.worth, &mut self.shelf, self.store, self.room, jobs, &mut out);
+        let waiting = std::mem::take(&mut self.waiting);
+        self.waiting = served_all(&asked, &news, waiting);
+        let lines = std::mem::take(&mut self.lines);
+        self.lines = moved(lines, port, &asked, news);
+        out
+    }
+}
+
+#[total]
+pub fn state_shelf_open<level l, P: Plan<l> + Drop<l>, W: Score<l, Stored> + Drop<l>>(number: u64, ground: Ground, plan: P, worth: W, less: u64, gain: u64) -> impl Watcher<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Number number × specs.Less less × specs.Gain gain }
+    ensures { result-Watcher.meaning result ≡ specs.state_shelf number ground (P-Plan.meaning plan) (W-Score.meaning worth) less gain }
+{
+    let (store, places) = nth_of(&ground.first.stores, number);
+    StateShelf { ground, plan, worth, store, room: places as usize, less, gain, lines: Vec::new(), shelf: Shelf { places: Vec::new(), clock: 0 }, waiting: Vec::new() }
+}
