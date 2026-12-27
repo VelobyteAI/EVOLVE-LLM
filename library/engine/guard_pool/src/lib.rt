@@ -1,13 +1,16 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
+mod game;
+mod loads;
 mod pool;
+mod port;
+mod shelf;
 
 use component::{Component, Either};
-use contract::Ground;
-use guard_ground::ground_with;
-use guard_play::{SEATS, number, played_crowd, played_failing_long, played_full, played_mixed, played_passed_over, played_same_long, played_told, played_with};
-use packing::Channel;
+use contract::{Ground, Port as Gate, Store};
+use crate::game::{SEATS, played_chats};
+use packing::{Channel, Limits};
 use pool::{Watched, watched};
 use serving::Handle;
 use shared_memory::Memory;
@@ -25,6 +28,18 @@ pub fn small_memory_open() -> Memory
 }
 
 #[total]
+fn ground_stored(seats: usize, places: u32) -> Ground
+    requires { 0 < seats }
+    ensures ground { result ≡ specs.ground_stored seats places }
+    ensures here { specs.Here result }
+{
+    let mut stores = Vec::new();
+    stores.push(Store { name: 1, places, lasting: false });
+    let first = Gate { trusted: true, seats, draws: 0, modes: 1, later: true, stores };
+    Ground { limits: Limits { vocabulary: 1000, context: 4096 }, settings: 0, clients: 128, first, rest: Vec::new() }
+}
+
+#[total]
 fn said<C>(out: &mut Vec<u8>, name: &[u8], back: &Watched<C>) {
     if back.over {
         out.extend_from_slice(b"Stop. ");
@@ -39,70 +54,6 @@ fn said<C>(out: &mut Vec<u8>, name: &[u8], back: &Watched<C>) {
 }
 
 #[total]
-fn said_entries<C>(out: &mut Vec<u8>, name: &[u8], back: &Watched<C>) {
-    if back.messages == 0 { return; }
-    let tenths = back.entries.saturating_mul(10) / back.messages;
-    out.extend_from_slice(b"Number. ");
-    out.extend_from_slice(name);
-    out.extend_from_slice(&number((tenths / 10) as u64));
-    out.extend_from_slice(b".");
-    out.extend_from_slice(&number((tenths % 10) as u64));
-    out.extend_from_slice(b" entries went with a message on average.\n");
-}
-
-#[total]
-pub fn played_by<level l, C: Component<l, Port> + Drop<l>>(same: C, alone: C, single: C, whole: C, long: C, common: C, failing: C, mixed: C, alike: C, apart: C, older: C, crowded: C, told: C, full: C, input: &Vec<u8>) -> Vec<u8>
-where
-    l >= 1,
-    logic l
-{
-    let mut same = watched(same, SEATS, WHOLE);
-    let mut alone = watched(alone, 1, WHOLE);
-    let mut single = watched(single, SEATS, WHOLE);
-    let mut whole = watched(whole, SEATS, WHOLE);
-    let mut long = watched(long, SEATS, WHOLE);
-    let mut common = watched(common, SEATS, WHOLE);
-    let mut failing = watched(failing, SEATS, WHOLE);
-    let mut mixed = watched(mixed, SEATS, WHOLE);
-    let mut alike = watched(alike, SEATS, WHOLE);
-    let mut apart = watched(apart, SEATS, WHOLE);
-    let mut older = watched(older, SEATS, WHOLE);
-    let mut crowded = watched(crowded, SEATS, WHOLE);
-    let mut told = watched(told, SEATS, WHOLE);
-    let mut full = watched(full, SEATS, WHOLE);
-    let mut text = played_with(&mut same, &mut alone, &mut single, &mut whole, &mut long, &mut common, WHOLE, 16, input);
-    text.extend_from_slice(&played_failing_long(&mut failing, WHOLE, 16, input));
-    text.extend_from_slice(&played_same_long(&mut alike, true, WHOLE, 16, input));
-    text.extend_from_slice(&played_same_long(&mut apart, false, WHOLE, 16, input));
-    text.extend_from_slice(&played_crowd(&mut crowded, WHOLE, 16, input));
-    text.extend_from_slice(&played_told(&mut told, WHOLE, 16, input));
-    text.extend_from_slice(&played_full(&mut full, WHOLE, 16, input));
-    text.push(10);
-    text.extend_from_slice(&played_mixed(&mut mixed, WHOLE, 16, input));
-    text.extend_from_slice(&played_passed_over(&mut older, WHOLE, 16, input));
-    said(&mut text, b"The same question from three clients: ", &same);
-    said(&mut text, b"One client alone: ", &alone);
-    said(&mut text, b"One answer fails now and then: ", &single);
-    said(&mut text, b"A whole call fails now and then: ", &whole);
-    said(&mut text, b"Long prompts beside short ones: ", &long);
-    said(&mut text, b"Questions with a common beginning: ", &common);
-    said(&mut text, b"Calls fail amid long prompts: ", &failing);
-    said(&mut text, b"The same long prompt from three clients: ", &alike);
-    said(&mut text, b"Three long prompts of one length: ", &apart);
-    said(&mut text, b"A crowd with room for two: ", &crowded);
-    said(&mut text, b"Short replies beside long ones: ", &mixed);
-    said(&mut text, b"A long question that waits for memory: ", &older);
-    said(&mut text, b"A callable with guesses of its own: ", &told);
-    said(&mut text, b"More chats than the memory holds: ", &full);
-    said_entries(&mut text, b"Long prompts beside short ones: ", &long);
-    if long.returned == 0 {
-        text.extend_from_slice(b"Remark. Long prompts beside short ones: no text was ever given back, so the pool was never full.\n");
-    }
-    text.extend_from_slice(b"Over. 14 loads were played.\n");
-    text
-}
-
-#[total]
 pub fn played_open<level l, C: Component<l, Port> + Drop<l>, F: Fn(Ground) -> C + Drop<l>>(back_for: F, input: Vec<u8>) -> impl Untold<l> + Drop<l>
 where
     l >= 1,
@@ -112,5 +63,14 @@ where
     requires back_for_sound { (ground : specs.Ground) (made : C) → F-Fn.post back_for ground made → C-Component.meaning made ≡ back_for_meant ground }
     ensures { result-Untold.meaning result ≡ specs.played back_for_meant input }
 {
-    untold::keep(played_by(back_for(ground_with(SEATS)), back_for(ground_with(1)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), back_for(ground_with(SEATS)), &input))
+    let mut none = watched(back_for(ground_stored(SEATS, 0)), SEATS, WHOLE);
+    let mut many = watched(back_for(ground_stored(SEATS, 64)), SEATS, WHOLE);
+    let mut text = game::number(0);
+    played_chats(&mut text, &mut none, b"No places, chats: ", 0, WHOLE, 16, &input);
+    played_chats(&mut text, &mut many, b"Many places, chats: ", 64, WHOLE, 16, &input);
+    text.push(10);
+    said(&mut text, b"No places, chats: ", &none);
+    said(&mut text, b"Many places, chats: ", &many);
+    text.extend_from_slice(b"Over. 2 loads were played.\n");
+    untold::keep(text)
 }
