@@ -138,13 +138,17 @@ class Asks:
 
 
 class Opened:
-    def __init__(self, steps, library):
+    def __init__(self, steps, library, closed=()):
         if any(step[0] in ("name", "rewrite") for step in steps) or [step[0] for step in steps].count("bind") != 1:
             raise CannotOpen("only a log that writes one engine out in a single step can be opened")
         self.engine = next(step for step in steps if step[0] == "bind")[2]
         ranges, selection = Ranges(library), Selection([("bind", "engine", self.engine)], library)
         self.library, self.places = library, [hole for hole in selection.holes if not hole.is_number]
-        self.numbers = [self.number(hole, ranges) for hole in selection.holes if hole.is_number]
+        found = [hole for hole in selection.holes if hole.is_number]
+        if unknown := sorted(set(closed) - {hole.name for hole in found}):
+            raise CannotOpen(f"these are to stay closed and are no numbers of the engine: {' '.join(unknown)}")
+        self.numbers = [self.number(hole, ranges) for hole in found if hole.name not in closed]
+        fixed = {hole.today for hole in found if hole.name in closed}
         words = [number.word for number in self.numbers]
         if not words or len(set(words)) != len(words):
             raise CannotOpen(f"these numbers can't be told apart by name: {' '.join(sorted(words))}")
@@ -152,8 +156,8 @@ class Opened:
         self.conditions = [("state", (number.condition, number.word)) for number in self.numbers if number.condition]
         self.kept = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
                      if step[0] in ("bind", "pick") or not any(map(is_number, subterms(step)))]
-        self.parts = list(dict.fromkeys(Asks(library).of(self.term, set(words))))
-        built_in = [term for term in subterms(self.term) if is_number(term)]
+        self.parts = list(dict.fromkeys(Asks(library).of(self.term, {*words, *fixed})))
+        built_in = [term for term in subterms(self.term) if is_number(term) and term not in fixed]
         if built_in:
             raise CannotOpen(f"some numbers of the engine have no name: {' '.join(built_in)}")
 
@@ -211,8 +215,7 @@ class Opened:
         return found[0] if found else None
 
     def renumbered(self):
-        count = iter(range(1, len(self.numbers) + 1))
-        return re.sub(r"(?<=[ (])\d+(?=[ )])", lambda _: str(next(count)), write(self.engine))
+        return write(self.with_each([str(place) for place in range(1, len(self.numbers) + 1)]))
 
 
 class Asked:
@@ -226,6 +229,11 @@ class Asked:
             raise CannotOpen(f"{self.name} takes {', '.join(self.inputs)}, and a worker with open numbers hands over {', '.join(HANDED)}, where all but {', '.join(ALWAYS)} may be left out")
         if len(self.parts.get("params", ())) != 1:
             raise CannotOpen(f"{self.name} has to leave the engine open and nothing else")
+
+
+def closed_beside(log):
+    path = (log if log.is_dir() else log.parent) / "closed"
+    return path.read_text().split() if path.is_file() else ()
 
 
 def names_opened(session):
@@ -458,7 +466,7 @@ def main():
         if not evolve.standing(asked.path, [("log", *steps)]):
             raise CannotOpen(f"EVOLVE does not accept {engine} for {asked.name}: is it made for another problem?")
         written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
-        opened = Opened(written, Library())
+        opened = Opened(written, Library(), closed_beside(log))
         made = Written(asked, opened, next(step[2] for step in steps if step[0] == "bind"))
         made.write_to(out, opened.steps(evolve, evolve.keep("problem", write(made.problem()))))
     (out / "made_from").write_text(engine.text)
