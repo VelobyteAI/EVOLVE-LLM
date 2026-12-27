@@ -334,7 +334,7 @@ fn outside_{name}(n: &Numbers) -> &'static [u8]
 pub record In_range (n : Numbers) : Type 0 where
 {ranges}
 
-abbrev pub opened : Dialect → Ground → Book → Menu → Numbers → Component (Either Client Handle)
+pub opened : Dialect → Ground → Book → Menu → Numbers → Component (Either Client Handle)
 opened dialect ground book menu n = {write(term)}
 """
 
@@ -346,10 +346,12 @@ opened dialect ground book menu n = {write(term)}
 
 pub as_in_the_log : {given} → {opened} (record {{ {self.lines("{n.word} = {n.today}", "; ")} }}) ≡
     {write(self.as_logged)}
+unfolding opened
 as_in_the_log _ _ _ _ = refl
 
 pub each_in_its_place : {given} → {opened} (record {{ {self.lines("{n.word} = {place}", "; ")} }}) ≡
     {self.opened.renumbered()}
+unfolding opened
 each_in_its_place _ _ _ _ = refl
 """
 
