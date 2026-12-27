@@ -32,8 +32,8 @@ def allowed(bits, row):
     return [n for n in range(VOCABULARY) if words[n >> 5] >> (n & 31) & 1]
 
 
-def write(made, sequence, start, prompt, before=()):
-    begun, text = ready(made, VALUE, start, prompt), [*prompt, *before]
+def write(made, sequence, start, prompt, before=(), value=VALUE, whole=json.loads):
+    begun, text = ready(made, value, start, prompt), [*prompt, *before]
     while True:
         base = dice.randrange(start + 1)
         bits, firsts = made.mask([(sequence, begun, base, text[base:], 1)])
@@ -48,7 +48,7 @@ def write(made, sequence, start, prompt, before=()):
             sequence += 1
         text.append(token)
         if token in made.ends:
-            assert set(choices) <= set(made.ends) or json.loads(tokenizer.decode(text[len(prompt) + len(before) : -1]))
+            assert set(choices) <= set(made.ends) or whole(tokenizer.decode(text[len(prompt) + len(before) : -1]))
             return text[len(prompt) + len(before) : -1]
 
 
@@ -88,8 +88,62 @@ for prompt in ([1, 2], [1, OPENS, 7, CLOSES, 5, TURN, 3]):
     bits, _ = thinking.mask([(11, begun, len(prompt), [brace], 1)])
     assert len(allowed(bits, 0)) < 1000, "a reply without a thought is left free"
 assert made.begin({"response_format": b'{"type": "text"}', "reply_begins": b'{"from": 1}'}, [0], []) in (False, None)
-for bad in (b"{", b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "("}}}', b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "array", "contains": {"type": "null"}, "uniqueItems": true}}}'):
+for bad in (b"{", b'{"type": "a type nobody knows"}', b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "string", "pattern": "("}}}', b'{"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "array", "contains": {"type": "null"}, "uniqueItems": true}}}'):
     assert ready(made, bad, 1) is schemas.UNUSABLE, bad
+TOOLS = {"weather": {"city": {"enum": ["Rome", "Oslo"]}}, "add": {"a": {"type": "integer", "minimum": 0, "maximum": 99}, "b": {"type": "integer", "minimum": 0, "maximum": 99}}}
+
+
+def tag(*names):
+    return [{"type": "tag", "begin": f'<tool_call>\n{{"name": "{name}", "arguments": ', "end": "}\n</tool_call>",
+             "content": {"type": "json_schema", "json_schema": {"type": "object", "properties": TOOLS[name], "required": list(TOOLS[name]), "additionalProperties": False}}} for name in names]
+
+
+def rule(form):
+    return json.dumps({"type": "structural_tag", "format": form}).encode()
+
+
+def calls(text):
+    found = []
+    while text:
+        head, _, rest = text.partition("<tool_call>\n")
+        body, end, text = rest.partition("\n</tool_call>")
+        assert not head.strip() and end, f"something besides calls: {text!r}"
+        found.append(json.loads(body))
+        assert set(found[-1]) == {"name", "arguments"} and set(found[-1]["arguments"]) == set(TOOLS[found[-1]["name"]]), found[-1]
+    return found
+
+
+def follows(value, text):
+    begun, tokens = ready(made, value, 0), [*tokenizer.encode(text), made.ends[0]]
+    bits, _ = made.mask([(9999, begun, 0, tokens[:-1], len(tokens) - 1)])
+    first, _ = made.mask([(9998, begun, 0, [], 1)])
+    return all(int(row[token >> 5]) >> (token & 31) & 1 for row, token in zip([*first, *bits], tokens))
+
+
+CALLS = ['<tool_call>\n{"name": "weather", "arguments": {"city": "Rome"}}\n</tool_call>', '<tool_call>\n{"name": "add", "arguments": {"a": 3, "b": 40}}\n</tool_call>']
+required = {"type": "tags_with_separator", "tags": tag("weather", "add"), "separator": "\n", "at_least_one": True, "stop_after_first": False}
+FORMS = {"required": (rule(required), (1, 1, 1, 0, 0)), "one call only": (rule({**required, "stop_after_first": True}), (1, 1, 0, 0, 0)),
+         "a named function": (rule({**required, "tags": tag("add"), "stop_after_first": True}), (0, 1, 0, 0, 0)),
+         "text or one call": (rule({"type": "triggered_tags", "triggers": ["<tool_call>"], "tags": tag("weather", "add"), "at_least_one": False, "stop_after_first": True}), (1, 1, 0, 1, 1))}
+for name, (value, wanted) in FORMS.items():
+    texts = (CALLS[0], CALLS[1], "\n".join(CALLS), "Hello, how are you?", "Let me look.\n" + CALLS[0])
+    got = tuple(int(follows(value, text)) for text in texts)
+    assert got == wanted, f"{name}: {got} and not {wanted}"
+    for turn in range(6 if wanted[3] == 0 else 0):
+        found = calls(tokenizer.decode(write(made, 5000 + 10 * turn, 2, [1, 2], value=value, whole=calls)))
+        assert found and (name == "required" or len(found) == 1) and (name != "a named function" or found[0]["name"] == "add"), found
+    print(f"ok   {name}: replies are calls as they should be")
+for bad in ({"type": "tags_with_separator", "tags": [], "separator": "", "at_least_one": True}, {"type": "nothing"}, {**required, "tags": [{**tag("add")[0], "content": {"type": "json_schema", "json_schema": {"type": "string", "pattern": "("}}}]}):
+    assert ready(made, rule(bad), 1) is schemas.UNUSABLE, bad
+for odd in ({"type": "array", "items": {"type": "integer"}, "uniqueItems": True}, {"type": "string", "format": "a format nobody knows"}, {"type": "number", "multipleOf": 3}):
+    inner = {"type": "object", "properties": {"a": {"anyOf": [{"type": "null"}, odd]}}, "required": ["a"]}
+    content = {"type": "json_schema", "json_schema": inner}
+    deep = {**required, "tags": [tag("add")[0], {**tag("weather")[0], "content": {"type": "sequence", "elements": [{"type": "const_string", "value": " "}, content]}}]}
+    old = json.dumps({"type": "structural_tag", "structures": [{"begin": "<a>", "schema": inner, "end": "</a>"}], "triggers": ["<a>"]}).encode()
+    for value in (rule({**required, "tags": [{**tag("add")[0], "content": content}]}), rule(deep), old):
+        assert ready(made, value, 1) is schemas.UNUSABLE, f"a keyword that binds nothing is passed over: {value}"
+    inner["properties"]["a"] = {"type": "null"}
+    assert ready(made, rule(deep), 1) is not schemas.UNUSABLE, "a tag without such a keyword is refused"
 begun, times = ready(made, VALUE, 0), []
 for n in range(200):
     began = time.perf_counter()
