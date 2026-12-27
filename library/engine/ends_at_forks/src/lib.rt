@@ -1,0 +1,365 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{best_row, later};
+use coalesced::common;
+use gathering::Crowd;
+use hearing_guesser::Draft;
+use overlapped::Seat;
+use running_ahead::{Berth, Choice, Considered, Flights, Thinker};
+use shared_memory::Memory;
+
+#[derive(Drop)]
+pub struct Past {
+    pub owner: u64,
+    pub text: Vec<u32>,
+}
+
+#[derive(Drop)]
+pub struct Rule {
+    pub unit: usize,
+    pub past: usize,
+    pub least: usize,
+}
+
+#[derive(Drop)]
+pub struct Known {
+    pub pasts: Vec<Past>,
+    pub forks: Vec<Vec<u32>>,
+}
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn units(unit: usize, n: usize) -> usize
+    ensures { result ≡ specs.units unit n }
+{
+    if unit == 0 { return n; }
+    n.saturating_sub(n % unit)
+}
+
+#[total]
+fn fork_at(rule: &Rule, text: &[u32], old: &[u32]) -> usize
+    ensures { result ≡ specs.fork_at rule.now text.now old.now }
+{
+    let shared = common(old, text);
+    let n = units(rule.unit, shared);
+    if rule.past <= old.len().saturating_sub(shared) && rule.least <= n && n < text.len() { n } else { 0 }
+}
+
+#[total]
+pub fn fork_in(rule: &Rule, pasts: &[Past], text: &[u32]) -> usize
+    ensures { result ≡ specs.fork_in rule.now pasts.now text.now 0 }
+{
+    let mut found = 0;
+    let mut rest = pasts;
+    while !rest.is_empty() {
+        let n = fork_at(rule, text, &rest[0].text);
+        if found < n { found = n; }
+        rest = &rest[1..];
+    }
+    found
+}
+
+#[total]
+pub fn is_fork(rule: &Rule, pasts: &[Past], text: &[u32], length: usize) -> bool
+    ensures { result ≡ specs.is_fork rule.now pasts.now text.now length }
+{
+    let mut rest = pasts;
+    while !rest.is_empty() {
+        if fork_at(rule, text, &rest[0].text) == length { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn stands(forks: &[Vec<u32>], text: &[u32]) -> usize
+    ensures { result ≡ specs.stands forks.now text.now 0 }
+{
+    let mut found = 0;
+    let mut rest = forks;
+    while !rest.is_empty() {
+        let size = rest[0].len();
+        if common(&rest[0], text) == size && found < size { found = size; }
+        rest = &rest[1..];
+    }
+    found
+}
+
+#[total]
+pub fn same_text(a: &[u32], b: &[u32]) -> bool
+    ensures { result ≡ specs.same_text a.now b.now }
+{
+    a.len() == b.len() && common(a, b) == b.len()
+}
+
+#[total]
+fn beyond(shared: usize, there: usize, size: usize, cut: usize) -> usize
+    ensures { result ≡ specs.beyond shared there size cut }
+{
+    if !(shared < there && cut != 0) { return cut; }
+    let more = cut.saturating_sub(shared);
+    if size.saturating_sub(there) <= more { 0 } else { there + more }
+}
+
+#[total]
+fn ended(shared: usize, to: usize, size: usize, cut: usize) -> usize
+    ensures { result ≡ specs.ended shared to size cut }
+{
+    let end = if cut == 0 { size } else { cut };
+    if shared < to && to < end { to } else { cut }
+}
+
+#[total]
+fn one_cut(rule: &Rule, pasts: &[Past], forks: &[Vec<u32>], choice: &Choice, shares: &[usize], cut: usize) -> usize
+    ensures { result ≡ specs.one_cut rule.now pasts.now forks.now choice.now shares.now cut }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => {
+            let (_, shared) = best_row(shares);
+            let there = stands(forks, &q.text);
+            let to = fork_in(rule, pasts, &q.text);
+            let further = beyond(shared, there, q.text.len(), cut);
+            if there < to { ended(shared, to, q.text.len(), further) } else { further }
+        }
+        Choice::Ahead(_) => cut,
+    }
+}
+
+#[total]
+fn all_cuts(rule: &Rule, pasts: &[Past], forks: &[Vec<u32>], goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.all_cuts rule.now pasts.now forks.now goes.now rows.now cuts.now }
+{
+    let mut out = Vec::new();
+    let mut rest = goes;
+    let mut shares = rows;
+    let mut sizes = cuts;
+    while !rest.is_empty() {
+        let cut = if sizes.is_empty() { 0 } else { sizes[0] };
+        if shares.is_empty() {
+            out.push(one_cut(rule, pasts, forks, &rest[0], &[], cut));
+        } else {
+            out.push(one_cut(rule, pasts, forks, &rest[0], &shares[0], cut));
+        }
+        rest = &rest[1..];
+        shares = later(shares);
+        sizes = later(sizes);
+    }
+    out
+}
+
+#[total]
+fn remembers(owner: u64, pasts: &[Past]) -> bool
+    ensures { result ≡ specs.remembers owner pasts.now }
+{
+    let mut rest = pasts;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+pub fn last_ones(most: usize, all: Vec<Past>) -> Vec<Past>
+    ensures { result ≡ specs.last_ones most all }
+{
+    let mut all = all;
+    if most < all.len() { all.split_off(all.len() - most) } else { all }
+}
+
+#[total]
+fn note_one(texts: usize, pasts: Vec<Past>, choice: &Choice) -> Vec<Past>
+    ensures { result ≡ specs.note_one texts pasts choice.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => {
+            if remembers(q.owner, &pasts) { return pasts; }
+            let mut all = pasts;
+            all.push(Past { owner: q.owner, text: copied(&q.text) });
+            last_ones(texts, all)
+        }
+        Choice::Ahead(_) => pasts,
+    }
+}
+
+#[total]
+fn all_noted(texts: usize, pasts: Vec<Past>, goes: &[Choice]) -> Vec<Past>
+    ensures { result ≡ specs.all_noted texts pasts goes.now }
+{
+    let mut now = pasts;
+    let mut rest = goes;
+    while !rest.is_empty() {
+        now = note_one(texts, now, &rest[0]);
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+fn other_than(text: &[u32], forks: Vec<Vec<u32>>) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.other_than text.now forks }
+{
+    let mut out = Vec::new();
+    for old in forks {
+        if !same_text(&old, text) { out.push(old); }
+    }
+    out
+}
+
+#[total]
+fn kept_last(most: usize, all: Vec<Vec<u32>>) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.kept_last most all }
+{
+    let mut all = all;
+    if most < all.len() { all.split_off(all.len() - most) } else { all }
+}
+
+#[total]
+fn hit(rule: &Rule, pasts: &[Past], forks: &[Vec<u32>], text: &[u32], shared: usize, cut: usize) -> usize
+    ensures { result ≡ specs.hit rule.now pasts.now forks.now text.now shared cut }
+{
+    let there = stands(forks, text);
+    let to = fork_in(rule, pasts, text);
+    if there < to && shared < to && cut == to { return to; }
+    if shared < there { there } else { 0 }
+}
+
+#[total]
+fn first_of(text: &[u32], n: usize) -> Vec<u32>
+    ensures { result ≡ specs.take n text.now }
+{
+    if n < text.len() { copied(&text[..n]) } else { copied(text) }
+}
+
+#[total]
+fn known_one(rule: &Rule, pasts: &[Past], forks: &[Vec<u32>], most: usize, now: Vec<Vec<u32>>, choice: &Choice, shares: &[usize], cut: usize) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.known_one rule.now pasts.now forks.now most now choice.now shares.now cut }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => {
+            let (_, shared) = best_row(shares);
+            let n = hit(rule, pasts, forks, &q.text, shared, cut);
+            if n == 0 { return now; }
+            let text = first_of(&q.text, n);
+            let mut all = other_than(&text, now);
+            all.push(text);
+            kept_last(most, all)
+        }
+        Choice::Ahead(_) => now,
+    }
+}
+
+#[total]
+fn all_known(rule: &Rule, pasts: &[Past], forks: &[Vec<u32>], most: usize, first: Vec<Vec<u32>>, goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.all_known rule.now pasts.now forks.now most first goes.now rows.now cuts.now }
+{
+    let mut now = first;
+    let mut rest = goes;
+    let mut shares = rows;
+    let mut sizes = cuts;
+    while !rest.is_empty() {
+        let cut = if sizes.is_empty() { 0 } else { sizes[0] };
+        now = if shares.is_empty() { known_one(rule, pasts, forks, most, now, &rest[0], &[], cut) } else { known_one(rule, pasts, forks, most, now, &rest[0], &shares[0], cut) };
+        rest = &rest[1..];
+        shares = later(shares);
+        sizes = later(sizes);
+    }
+    now
+}
+
+#[total]
+fn all_copied(texts: &[Vec<u32>]) -> Vec<Vec<u32>>
+    ensures { result ≡ texts.now }
+{
+    let mut out = Vec::new();
+    let mut rest = texts;
+    while !rest.is_empty() {
+        out.push(copied(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Forking<M> {
+    rule: Rule,
+    texts: usize,
+    most: usize,
+    mind: M,
+    known: Known,
+}
+
+impl<level l, M: Thinker<l>> Thinker<l> for Forking<M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.forking it.rule it.texts it.most (M-Thinker.meaning it.mind) it.known };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
+        self.mind.holds_back(h, on)
+    }
+
+    #[total]
+    fn memory(&self) -> Memory {
+        self.mind.memory()
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        self.mind.longest()
+    }
+
+    #[total]
+    fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
+        self.mind.gives(h, second)
+    }
+
+    #[total]
+    fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
+        self.mind.stays_out(h, second)
+    }
+
+    #[total]
+    fn hears(&mut self, drafts: &[Draft]) {
+        self.mind.hears(drafts);
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let before = std::mem::take(&mut self.known.pasts);
+        let old = std::mem::take(&mut self.known.forks);
+        let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
+        let pasts = all_noted(self.texts, before, &goes);
+        let cuts = all_cuts(&self.rule, &pasts, &old, &goes, &rows, &cuts);
+        let forks = all_known(&self.rule, &pasts, &old, self.most, all_copied(&old), &goes, &rows, &cuts);
+        self.known = Known { pasts, forks };
+        Considered { goes, rows, told, cuts }
+    }
+}
+
+#[total]
+pub fn ends_at_forks_open<level l, M: Thinker<l> + Drop<l>>(thinker: M, unit: u64, past: u64, least: u64, texts: u64, forks: u64) -> impl Thinker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Unit_size unit × specs.Past past × specs.Least least × specs.Texts texts × specs.Forks forks }
+    ensures { result-Thinker.meaning result ≡ specs.ends_at_forks (M-Thinker.meaning thinker) unit past least texts forks }
+{
+    let rule = Rule { unit: unit as usize, past: past as usize, least: least as usize };
+    Forking { rule, texts: texts as usize, most: forks as usize, mind: thinker, known: Known { pasts: Vec::new(), forks: Vec::new() } }
+}
