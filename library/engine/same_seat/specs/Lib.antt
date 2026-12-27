@@ -8,17 +8,17 @@ from Rattle.law.specs.Callable use Bytes
 from Prim.Native.Nat use ℕ
 from native.Bool use eqb, leb, ltb
 from native.List use length
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl
 
-abbrev pub seat_in : ℕ → List Note → Option ℕ
-seat_in owner [] = none
-seat_in owner (n ∷ ns) = cond (eqb n.owner owner) (some n.seat) (seat_in owner ns)
+abbrev pub note_in : ℕ → List Note → Option Note
+note_in owner [] = none
+note_in owner (n ∷ ns) = cond (eqb n.owner owner) (some n) (note_in owner ns)
 
-abbrev pub was_in : ℕ → List Note → List Note → Option ℕ
-was_in owner now last = elim (seat_in owner now) [ | none ↦ seat_in owner last | some seat ↦ some seat ]
+abbrev pub was_in : ℕ → List Note → List Note → Option Note
+was_in owner now last = elim (note_in owner now) [ | none ↦ note_in owner last | some note ↦ some note ]
 
 abbrev pub size_at : List Bytes → ℕ → ℕ
 size_at slots seat = length (get_or slots seat [])
@@ -26,34 +26,50 @@ size_at slots seat = length (get_or slots seat [])
 abbrev pub goes_on_there : List Bytes → List ℕ → ℕ → Bool
 goes_on_there slots row seat = ltb 0 (size_at slots seat) && leb (size_at slots seat) (get_or row seat 0)
 
-abbrev pub seat_for : List Bytes → List ℕ → Option ℕ → ℕ → ℕ
-seat_for slots row none seat = seat
-seat_for slots row (some old) seat = cond (goes_on_there slots row seat || ltb 0 (size_at slots old)) seat old
+abbrev pub last_of : ℕ → Bytes → ℕ
+last_of x [] = x
+last_of x (y ∷ ys) = last_of y ys
 
-abbrev pub sent_back : List Bytes → List Note → List Note → List Question → List (List ℕ) → List Advice → List Advice
-sent_back slots now last [] rows told = []
-sent_back slots now last (q ∷ qs) rows told =
-    let a = next_advice told in
-    record { go = a.go; seat = seat_for slots (next_row rows) (was_in q.owner now last) a.seat; draw = a.draw } ∷ sent_back slots now last qs (later rows) (later told)
+abbrev pub names_later : Bytes → Bool
+names_later text = leb 2147483648 (last_of 0 text)
 
-abbrev pub place_of : Option ℕ → Advice → Option ℕ
-place_of was a = cond a.go (some a.seat) was
+abbrev pub if_empty : List Bytes → Option ℕ → ℕ → ℕ
+if_empty slots none seat = seat
+if_empty slots (some old) seat = cond (ltb 0 (size_at slots old)) seat old
 
-abbrev pub note_for : ℕ → Option ℕ → List Note
-note_for owner none = []
-note_for owner (some seat) = [ record { owner = owner; seat = seat } ]
+abbrev pub placed : List Bytes → List ℕ → Option Note → ℕ → Bool → ℕ → Note
+placed slots row none owner ahead seat = record { owner = owner; seat = seat; other = none; ahead = ahead }
+placed slots row (some old) owner true seat = record { owner = owner; seat = cond (goes_on_there slots row seat) seat old.seat; other = old.other; ahead = true }
+placed slots row (some old) owner false seat =
+    cond (goes_on_there slots row seat) (record { owner = owner; seat = seat; other = none; ahead = false })
+      (cond old.ahead (record { owner = owner; seat = if_empty slots old.other seat; other = some old.seat; ahead = false })
+        (record { owner = owner; seat = if_empty slots (some old.seat) seat; other = old.other; ahead = false }))
 
-abbrev pub noted : List Note → List Note → List Question → List Advice → List Note
-noted now last [] told = []
-noted now last (q ∷ qs) told = note_for q.owner (place_of (was_in q.owner now last) (next_advice told)) ++ noted now last qs (later told)
+abbrev pub note_kept : Bool → Option Note → Note → List Note
+note_kept true was one = [ one ]
+note_kept false none one = []
+note_kept false (some old) one = [ old ]
+
+abbrev pub placed_next : List Bytes → List Note → List Note → Question → List (List ℕ) → List Advice → Note
+placed_next slots now last q rows told = placed slots (next_row rows) (was_in q.owner now last) q.owner (names_later q.text) (next_advice told).seat
+
+abbrev pub all_told : List Bytes → List Note → List Note → List Question → List (List ℕ) → List Advice → List Advice
+all_told slots now last [] rows told = []
+all_told slots now last (q ∷ qs) rows told =
+    record { go = (next_advice told).go; seat = (placed_next slots now last q rows told).seat; draw = (next_advice told).draw } ∷ all_told slots now last qs (later rows) (later told)
+
+abbrev pub all_noted : List Bytes → List Note → List Note → List Question → List (List ℕ) → List Advice → List Note
+all_noted slots now last [] rows told = []
+all_noted slots now last (q ∷ qs) rows told =
+    note_kept (next_advice told).go (was_in q.owner now last) (placed_next slots now last q rows told) ++ all_noted slots now last qs (later rows) (later told)
 
 abbrev pub same_seat_from : Adviser → List Note → List Note → Adviser
 same_seat_from adviser now last = record {
     State = adviser.State × List Note × List Note;
     first = (adviser.first, now, last);
     step = λ s slots qs rows.
-        let z = adviser.step s.0 slots qs rows in let told = sent_back slots s.1 s.2 qs rows z.1 in
-        ((z.0, noted s.1 s.2 qs told, s.1), told) }
+        let z = adviser.step s.0 slots qs rows in
+        ((z.0, all_noted slots s.1 s.2 qs rows z.1, s.1), all_told slots s.1 s.2 qs rows z.1) }
 
 abbrev pub same_seat : Adviser → Adviser
 same_seat adviser = same_seat_from adviser [] []
@@ -61,8 +77,13 @@ same_seat adviser = same_seat_from adviser [] []
 pub same_seat_advises : (adviser : Adviser) → Advises adviser → Advises (same_seat adviser)
 same_seat_advises _ _ = tt
 
-pub an_emptied_sequence_is_named_again : (slots : List Bytes) (row : List ℕ) (old seat : ℕ) → size_at slots old ≡ 0 → goes_on_there slots row seat ≡ false → seat_for slots row (some old) seat ≡ old
-an_emptied_sequence_is_named_again slots row old seat empty fresh = rw (fresh, empty) refl
+pub an_emptied_sequence_is_named_again : (slots : List Bytes) (row : List ℕ) (old : Note) (owner seat : ℕ) → goes_on_there slots row seat ≡ false → old.ahead ≡ false → size_at slots old.seat ≡ 0 →
+    (placed slots row (some old) owner false seat).seat ≡ old.seat
+an_emptied_sequence_is_named_again slots row old owner seat fresh rests empty = rw (fresh, rests, empty) refl
 
-pub whoever_goes_on_stays : (slots : List Bytes) (row : List ℕ) (old seat : ℕ) → goes_on_there slots row seat ≡ true → seat_for slots row (some old) seat ≡ seat
-whoever_goes_on_stays slots row old seat goes = rw goes refl
+pub two_sequences_take_turns : (slots : List Bytes) (row : List ℕ) (old : Note) (other owner seat : ℕ) → goes_on_there slots row seat ≡ false → old.ahead ≡ true → old.other ≡ some other → size_at slots other ≡ 0 →
+    let next = placed slots row (some old) owner false seat in (next.seat ≡ other) × (next.other ≡ some old.seat)
+two_sequences_take_turns slots row old other owner seat fresh ahead before empty = rw (fresh, ahead, before, empty) (refl, refl)
+
+pub whoever_goes_on_stays : (slots : List Bytes) (row : List ℕ) (old : Note) (owner seat : ℕ) → goes_on_there slots row seat ≡ true → (placed slots row (some old) owner false seat).seat ≡ seat
+whoever_goes_on_stays slots row old owner seat goes = rw goes refl
