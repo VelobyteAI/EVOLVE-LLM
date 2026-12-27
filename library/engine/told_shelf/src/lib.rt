@@ -1,0 +1,406 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use coalesced::common;
+use contract::{Ground, Store};
+use followed::{Due, Gap, Line, asked_in, from_line, known, known_to, moved, told};
+use scoring::{Score, Stored};
+use serving::Handle;
+use shelved::{Part, Place, Plan, Seen, Shelf, best, choose, offered, reach, tick, touch, write};
+use storing::Keeper;
+
+#[derive(Drop)]
+pub struct Stock {
+    pub shelf: Shelf,
+    pub late: Vec<Line>,
+}
+
+#[derive(Drop)]
+pub struct Leaver {
+    pub seat: u32,
+    pub line: Line,
+}
+
+#[total]
+fn word(n: usize) -> u32
+    ensures { result ≡ specs.word n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn less_of(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn smaller(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.least a b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn first_of(text: &[u32], count: usize) -> &[u32]
+    ensures { result.now ≡ specs.take count text.now }
+{
+    if count < text.len() { &text[..count] } else { text }
+}
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn sure_to(line: &Line) -> usize
+    ensures { result ≡ specs.sure_to line.now }
+{
+    smaller(line.sure, line.text.len())
+}
+
+#[total]
+fn front(line: &Line) -> &[u32]
+    ensures { result.now ≡ specs.front line.now }
+{
+    first_of(&line.text, smaller(known_to(line), sure_to(line)))
+}
+
+#[total]
+fn early(gaps: &[Gap], keep: usize) -> Vec<Gap>
+    ensures { result ≡ specs.early gaps.now keep }
+{
+    let mut out = Vec::new();
+    let mut rest = gaps;
+    while !rest.is_empty() {
+        if rest[0].at < keep { out.push(Gap { at: rest[0].at, ticket: rest[0].ticket, place: rest[0].place }); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn nothing_due() -> Due
+    ensures { result ≡ specs.nothing_due }
+{
+    Due { ticket: 0, start: 0, from: 0, want: 0, owing: false, said: Vec::new() }
+}
+
+#[total]
+fn steady(line: &Line) -> Line
+    ensures { result ≡ specs.steady line.now }
+{
+    let sure = sure_to(line);
+    Line { port: line.port, seat: line.seat, text: copied(first_of(&line.text, sure)), gaps: early(&line.gaps, sure), sure, due: nothing_due() }
+}
+
+#[total]
+fn complete() -> Line
+    ensures { result ≡ specs.complete }
+{
+    Line { port: 0, seat: 0, text: Vec::new(), gaps: Vec::new(), sure: 0, due: nothing_due() }
+}
+
+#[total]
+fn late_of(line: &Line) -> Line
+    ensures { result ≡ specs.late_of line.now }
+{
+    if known_to(line) < sure_to(line) { steady(line) } else { complete() }
+}
+
+#[total]
+fn goes_on(line: &Line, part: &Part) -> bool
+    ensures { result ≡ specs.goes_on line.now part.now }
+{
+    part.source == part.seat && sure_to(line) <= part.keep
+}
+
+#[total]
+fn leavers(lines: &[Line], port: u32, asked: &[Part]) -> Vec<Leaver>
+    ensures { result ≡ specs.leavers lines.now port asked.now }
+{
+    let mut out = Vec::new();
+    let mut rest = asked;
+    while !rest.is_empty() {
+        let found = from_line(lines, port, rest[0].seat);
+        if !found.is_empty() && !goes_on(&found[0], &rest[0]) { out.push(Leaver { seat: rest[0].seat, line: steady(&found[0]) }); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn is_gone(lines: &[Line], port: u32, one: &Leaver) -> bool
+    ensures { result ≡ specs.is_gone lines.now port one.now }
+{
+    let text = front(&one.line);
+    let found = from_line(lines, port, one.seat);
+    if found.is_empty() { return !text.is_empty(); }
+    common(text, &found[0].text) < text.len()
+}
+
+#[total]
+fn put_late(late: &mut Vec<Line>, index: usize, line: Line)
+    ensures { late.new ≡ specs.put_at late.old index line }
+{
+    if index < late.len() { late[index] = line; } else { late.push(line); }
+}
+
+#[total]
+fn put(stock: &mut Stock, index: usize, whole: bool, line: &Line)
+    ensures { stock.new ≡ specs.put stock.old index whole line.now }
+{
+    write(&mut stock.shelf, index, whole, copied(front(line)));
+    put_late(&mut stock.late, index, late_of(line));
+}
+
+#[total]
+fn stash<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, stock: &mut Stock, store: u32, room: usize, leaving: bool, head: Vec<u32>, line: &Line, out: &mut Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (stock.new, out.new)) ≡ specs.stashed (P-Plan.meaning plan.now) store room (W-Score.meaning worth.old) leaving head line.now (stock.old, out.old) }
+{
+    if room == 0 { return; }
+    let size = front(line).len();
+    if !plan.wants(&Seen { leaving, length: size, known: 0 }) { return; }
+    let found = best(&stock.shelf.places, front(line));
+    if !plan.wants(&Seen { leaving, length: size, known: found.share }) { return; }
+    let index = choose(worth, &stock.shelf, room, &found);
+    out.extend_from_slice(&head);
+    out.push(store);
+    out.push(word(index));
+    put(stock, index, found.whole, line);
+}
+
+#[total]
+fn leave_all<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, stock: &mut Stock, store: u32, room: usize, lines: &[Line], port: u32, gone: Vec<Leaver>, out: &mut Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (stock.new, out.new)) ≡ specs.all_left (P-Plan.meaning plan.now) store room lines.now port (W-Score.meaning worth.old) gone (stock.old, out.old) }
+{
+    for one in gone {
+        if is_gone(lines, port, &one) {
+            let mut head = Vec::new();
+            head.push(1);
+            head.push(0);
+            head.push(one.seat);
+            stash(plan, worth, stock, store, room, true, head, &one.line, out);
+        }
+    }
+}
+
+#[total]
+fn find_one(store: u32, i: usize, part: &Part, text: &[u32], shelf: &mut Shelf, out: &mut Vec<u32>)
+    ensures { (shelf.new, out.new) ≡ specs.find_one store i part.now text.now (shelf.old, out.old) }
+{
+    let most = reach(part, less_of(text.len(), part.draw)).1;
+    if most <= part.keep { return; }
+    let found = best(&shelf.places, text);
+    if smaller(found.share, most) <= part.keep { return; }
+    out.push(2);
+    out.push(word(i));
+    out.push(store);
+    out.push(word(found.index));
+    touch(shelf, found.index);
+}
+
+#[total]
+fn find_all(store: u32, lines: &[Line], port: u32, asked: &[Part], shelf: &mut Shelf, out: &mut Vec<u32>)
+    ensures { (shelf.new, out.new) ≡ specs.find_all store lines.now port 0 asked.now (shelf.old, out.old) }
+{
+    let mut i = 0;
+    let mut rest = asked;
+    while !rest.is_empty() {
+        let found = from_line(lines, port, rest[0].seat);
+        if !found.is_empty() { find_one(store, i, &rest[0], &found[0].text, shelf, out); }
+        i += 1;
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn come_one<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, stock: &mut Stock, store: u32, room: usize, i: usize, found: &[Line], out: &mut Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (stock.new, out.new)) ≡ specs.one_come (P-Plan.meaning plan.now) store room (W-Score.meaning worth.old) i found.now (stock.old, out.old) }
+{
+    if found.is_empty() { return; }
+    let mut head = Vec::new();
+    head.push(3);
+    head.push(word(i));
+    stash(plan, worth, stock, store, room, false, head, &found[0], out);
+}
+
+#[total]
+fn come_all<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, stock: &mut Stock, store: u32, room: usize, lines: &[Line], port: u32, asked: &[Part], out: &mut Vec<u32>)
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (stock.new, out.new)) ≡ specs.all_come (P-Plan.meaning plan.now) store room lines.now port (W-Score.meaning worth.old) 0 asked.now (stock.old, out.old) }
+{
+    let mut i = 0;
+    let mut rest = asked;
+    while !rest.is_empty() {
+        come_one(plan, worth, stock, store, room, i, from_line(lines, port, rest[0].seat), out);
+        i += 1;
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn passes<level l, W: Score<l, Stored>, P: Plan<l>>(plan: &P, worth: &mut W, stock: &mut Stock, store: u32, room: usize, lines: &[Line], port: u32, asked: &[Part], gone: Vec<Leaver>) -> Vec<u32>
+where
+    l >= 1,
+    logic l
+    ensures { (W-Score.meaning worth.new, (stock.new, result)) ≡ specs.all_passes (P-Plan.meaning plan.now) store room lines.now port (W-Score.meaning worth.old) asked.now gone stock.old }
+{
+    let mut out = Vec::new();
+    leave_all(plan, worth, stock, store, room, lines, port, gone, &mut out);
+    find_all(store, lines, port, asked, &mut stock.shelf, &mut out);
+    come_all(plan, worth, stock, store, room, lines, port, asked, &mut out);
+    out
+}
+
+#[total]
+fn opens(late: &[Line]) -> Vec<bool>
+    ensures { result ≡ specs.opens late.now }
+{
+    let mut out = Vec::new();
+    let mut rest = late;
+    while !rest.is_empty() {
+        out.push(!rest[0].gaps.is_empty());
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn renewed(places: Vec<Place>, open: &[bool], late: &[Line]) -> Vec<Place>
+    ensures { result ≡ specs.renewed places open.now late.now }
+{
+    let mut out = Vec::new();
+    let mut opened = open;
+    let mut rest = late;
+    for place in places {
+        if opened.is_empty() || rest.is_empty() {
+            out.push(place);
+        } else {
+            if opened[0] {
+                let Place { text: _, last, made, uses } = place;
+                out.push(Place { text: copied(known(&rest[0])), last, made, uses });
+            } else {
+                out.push(place);
+            }
+            opened = &opened[1..];
+            rest = &rest[1..];
+        }
+    }
+    out
+}
+
+#[total]
+fn still_late(late: Vec<Line>) -> Vec<Line>
+    ensures { result ≡ specs.still_late late }
+{
+    let mut out = Vec::new();
+    for line in late {
+        if line.gaps.is_empty() { out.push(complete()); } else { out.push(line); }
+    }
+    out
+}
+
+#[total]
+fn heard(stock: Stock, port: u32, words: &[u32]) -> Stock
+    ensures { result ≡ specs.heard_in stock port words.now }
+{
+    let Stock { shelf, late } = stock;
+    let Shelf { places, clock } = shelf;
+    let open = opens(&late);
+    let late = told(late, port, words);
+    let places = renewed(places, &open, &late);
+    Stock { shelf: Shelf { places, clock }, late: still_late(late) }
+}
+
+#[total]
+fn ticket_of(words: &[u32]) -> u32
+    ensures { result ≡ specs.get_or words.now 0 specs.unknown }
+{
+    if words.is_empty() { 2147483648 } else { words[0] }
+}
+
+#[total]
+fn nth_of(stores: &[Store], number: u64) -> (u32, u32)
+    ensures { result ≡ specs.nth_of stores.now number }
+{
+    let mut left = number;
+    let mut rest = stores;
+    while !rest.is_empty() {
+        if left == 0 { return (rest[0].name, rest[0].places); }
+        left -= 1;
+        rest = &rest[1..];
+    }
+    (0, 0)
+}
+
+#[derive(Drop)]
+struct ToldShelf<P, W> {
+    ground: Ground,
+    plan: P,
+    worth: W,
+    store: u32,
+    room: usize,
+    lines: Vec<Line>,
+    stock: Stock,
+}
+
+impl<level l, P: Plan<l>, W: Score<l, Stored>> Keeper<l> for ToldShelf<P, W>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.keeping it.ground (P-Plan.meaning it.plan) it.store it.room (W-Score.meaning it.worth) (it.lines, it.stock) };
+
+    #[total]
+    fn hears(&mut self, port: Handle, words: &[u32]) {
+        let lines = std::mem::take(&mut self.lines);
+        self.lines = told(lines, port, words);
+        let stock = std::mem::replace(&mut self.stock, Stock { shelf: Shelf { places: Vec::new(), clock: 0 }, late: Vec::new() });
+        self.stock = heard(stock, port, words);
+    }
+
+    #[total]
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32> {
+        let asked = asked_in(words);
+        let before = std::mem::take(&mut self.lines);
+        if !offered(&self.ground, port, self.store) {
+            self.lines = moved(before, port, ticket_of(words), &asked);
+            return Vec::new();
+        }
+        let gone = leavers(&before, port, &asked);
+        let lines = moved(before, port, ticket_of(words), &asked);
+        self.stock.shelf.clock = tick(self.stock.shelf.clock);
+        let out = passes(&self.plan, &mut self.worth, &mut self.stock, self.store, self.room, &lines, port, &asked, gone);
+        self.lines = lines;
+        out
+    }
+}
+
+#[total]
+pub fn told_shelf_open<level l, P: Plan<l> + Drop<l>, W: Score<l, Stored> + Drop<l>>(number: u64, ground: Ground, plan: P, worth: W) -> impl Keeper<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Number number }
+    ensures { result-Keeper.meaning result ≡ specs.told_shelf number ground (P-Plan.meaning plan) (W-Score.meaning worth) }
+{
+    let (store, places) = nth_of(&ground.first.stores, number);
+    ToldShelf { ground, plan, worth, store, room: places as usize, lines: Vec::new(), stock: Stock { shelf: Shelf { places: Vec::new(), clock: 0 }, late: Vec::new() } }
+}
