@@ -40,6 +40,71 @@ fn asked_by(owner: u64, choices: &[Choice]) -> bool
 }
 
 #[total]
+fn nobodys(owner: Option<u64>) -> bool
+    ensures { result ≡ specs.nobodys owner }
+{
+    match owner {
+        None => true,
+        Some(_) => false,
+    }
+}
+
+#[total]
+fn is_owned_by(i: u64, owner: Option<u64>) -> bool
+    ensures { result ≡ specs.is_owned_by i owner }
+{
+    match owner {
+        None => false,
+        Some(j) => j == i,
+    }
+}
+
+#[total]
+fn open_place(seats: &[Seat], owners: &[Berth]) -> bool
+    ensures { result ≡ specs.open_place seats.now owners.now }
+{
+    let mut rest = seats;
+    let mut whose = owners;
+    while !rest.is_empty() {
+        if is_free(&rest[0]) && nobodys(next_owner(whose)) { return true; }
+        rest = &rest[1..];
+        whose = later(whose);
+    }
+    false
+}
+
+#[total]
+fn has_berth(i: u64, owners: &[Berth]) -> bool
+    ensures { result ≡ specs.has_berth i owners.now }
+{
+    let mut rest = owners;
+    while !rest.is_empty() {
+        if is_owned_by(i, rest[0].owner) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn any_berth(ids: &[u64], owners: &[Berth]) -> bool
+    ensures { result ≡ specs.any_berth ids.now owners.now }
+{
+    let mut rest = ids;
+    while !rest.is_empty() {
+        if has_berth(rest[0], owners) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn may_come(ids: &[u64], seats: &[Seat], owners: &[Berth]) -> bool
+    ensures { result ≡ specs.may_come ids.now seats.now owners.now }
+{
+    open_place(seats, owners) || any_berth(ids, owners)
+}
+
+#[total]
 fn once_more(n: u64) -> u64
     ensures { result ≡ specs.once_more n }
 {
@@ -171,11 +236,11 @@ fn any_follows(rides: &[Ride]) -> bool
 }
 
 #[total]
-fn apart<level l, M: Thinker<l>>(n: u64, kept: &[Kept], since: u64, mind: &M, notes: &[Begun], h: &Flights, second: bool, out: &[u64]) -> Vec<u64>
+fn parted<level l, M: Thinker<l>>(n: u64, kept: &[Kept], since: u64, mind: &M, notes: &[Begun], h: &Flights, second: bool, out: &[u64]) -> Vec<u64>
 where
     l >= 1,
     logic l
-    ensures { result ≡ specs.apart n kept.now since (M-Thinker.meaning mind.now).gathers notes.now h.now second out.now }
+    ensures { result ≡ specs.parted n kept.now since (M-Thinker.meaning mind.now).gathers notes.now h.now second out.now }
 {
     let prompts = waiting_ids(true, notes, &h.owners, out, &h.waiting);
     if prompts.is_empty() { return Vec::new(); }
@@ -188,6 +253,16 @@ where
     if !other.is_empty() { return bearable(n, kept, &replies); }
     if since < n && !replies.is_empty() && mind.gathers(&Crowd { ahead: 0, out: replies.len(), waiting: prompts.len() }) { return prompts; }
     Vec::new()
+}
+
+#[total]
+fn apart<level l, M: Thinker<l>>(n: u64, kept: &[Kept], since: u64, mind: &M, notes: &[Begun], h: &Flights, second: bool, out: &[u64]) -> Vec<u64>
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.apart n kept.now since (M-Thinker.meaning mind.now).gathers notes.now h.now second out.now }
+{
+    if may_come(&waiting_ids(true, notes, &h.owners, out, &h.waiting), &h.seats, &h.owners) { parted(n, kept, since, mind, notes, h, second, out) } else { Vec::new() }
 }
 
 #[total]
@@ -245,11 +320,24 @@ fn told_all(notes: &[Begun], owners: &[Berth], choices: &[Choice], told: &[Advic
 }
 
 #[total]
-fn retold(on: u64, notes: &[Begun], owners: &[Berth], choices: &[Choice], told: Vec<Advice>) -> Vec<Advice>
-    ensures { result ≡ specs.retold on notes.now owners.now choices.now told }
+fn new_ids(notes: &[Begun], owners: &[Berth], choices: &[Choice]) -> Vec<u64>
+    ensures { result ≡ specs.new_ids notes.now owners.now choices.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    while !rest.is_empty() {
+        if new_of(true, notes, owners, &rest[0]) { out.push(question_in(&rest[0]).owner); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn retold(on: u64, seats: &[Seat], notes: &[Begun], owners: &[Berth], choices: &[Choice], told: Vec<Advice>) -> Vec<Advice>
+    ensures { result ≡ specs.retold on seats.now notes.now owners.now choices.now told }
 {
     if on == 0 { return told; }
-    if has_new(true, notes, owners, choices) && !has_new(false, notes, owners, choices) { told_all(notes, owners, choices, &told) } else { told }
+    if has_new(true, notes, owners, choices) && !has_new(false, notes, owners, choices) && may_come(&new_ids(notes, owners, choices), seats, owners) { told_all(notes, owners, choices, &told) } else { told }
 }
 
 #[total]
@@ -323,7 +411,7 @@ where
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
         let (notes, (kept, since)) = noted_by(seats, owners, &choices, std::mem::take(&mut self.notes), std::mem::take(&mut self.kept), self.since);
         let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
-        let told = retold(self.on, &notes, owners, &goes, told);
+        let told = retold(self.on, seats, &notes, owners, &goes, told);
         self.notes = notes;
         self.kept = kept;
         self.since = since;
