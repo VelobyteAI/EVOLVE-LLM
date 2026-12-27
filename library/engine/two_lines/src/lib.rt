@@ -1,0 +1,238 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, later};
+use first_seen::{Begun, is_prompt, learned};
+use gathering::Crowd;
+use guessed::Question;
+use overlapped::Seat;
+use running_ahead::{Berth, Choice, Considered, Flights, Ride, Thinker};
+use shared_memory::Memory;
+
+#[total]
+fn named(owner: u64, ids: &[u64]) -> bool
+    ensures { result ≡ specs.among owner ids.now }
+{
+    let mut rest = ids;
+    while !rest.is_empty() {
+        if owner == rest[0] { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn alike(a: bool, b: bool) -> bool
+    ensures { result ≡ specs.alike a b }
+{
+    if a { b } else { !b }
+}
+
+#[total]
+fn waiting_ids(prompts: bool, notes: &[Begun], owners: &[Berth], out: &[u64], waiting: &[Question]) -> Vec<u64>
+    ensures { result ≡ specs.waiting_ids prompts notes.now owners.now out.now waiting.now }
+{
+    let mut ids = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if !named(rest[0].owner, out) && alike(prompts, is_prompt(notes, owners, &rest[0])) { ids.push(rest[0].owner); }
+        rest = &rest[1..];
+    }
+    ids
+}
+
+#[total]
+fn flight(second: bool, h: &Flights) -> &[Ride]
+    ensures { result.now ≡ specs.flight second h.now }
+{
+    if second { &h.two } else { &h.one }
+}
+
+#[total]
+fn reads(notes: &[Begun], owners: &[Berth], rides: &[Ride]) -> bool
+    ensures { result ≡ specs.reads notes.now owners.now rides.now }
+{
+    let mut rest = rides;
+    while !rest.is_empty() {
+        if rest[0].before.is_empty() && is_prompt(notes, owners, &rest[0].question) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn less_of(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn follows(ride: &Ride) -> bool
+    ensures { result ≡ specs.follows ride.now }
+{
+    ride.wanted && ride.guess.is_empty() && 1 < less_of(less_of(ride.question.left, ride.before.len()), ride.draw)
+}
+
+#[total]
+fn any_follows(rides: &[Ride]) -> bool
+    ensures { result ≡ specs.any_follows rides.now }
+{
+    let mut rest = rides;
+    while !rest.is_empty() {
+        if follows(&rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn apart<level l, M: Thinker<l>>(mind: &M, notes: &[Begun], h: &Flights, second: bool, out: &[u64]) -> Vec<u64>
+where
+    l >= 1,
+    logic l
+    ensures { result ≡ specs.apart (M-Thinker.meaning mind.now).gathers notes.now h.now second out.now }
+{
+    let prompts = waiting_ids(true, notes, &h.owners, out, &h.waiting);
+    if prompts.is_empty() { return Vec::new(); }
+    let replies = waiting_ids(false, notes, &h.owners, out, &h.waiting);
+    let other = flight(!second, h);
+    if reads(notes, &h.owners, other) {
+        if replies.is_empty() && !any_follows(other) { return Vec::new(); }
+        return prompts;
+    }
+    if !other.is_empty() { return replies; }
+    if !replies.is_empty() && mind.gathers(&Crowd { ahead: 0, out: replies.len(), waiting: prompts.len() }) { return prompts; }
+    Vec::new()
+}
+
+#[total]
+fn has_new(prompts: bool, notes: &[Begun], owners: &[Berth], choices: &[Choice]) -> bool
+    ensures { result ≡ specs.has_new prompts notes.now owners.now choices.now }
+{
+    let mut rest = choices;
+    while !rest.is_empty() {
+        if new_of(prompts, notes, owners, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn new_of(prompts: bool, notes: &[Begun], owners: &[Berth], choice: &Choice) -> bool
+    ensures { result ≡ specs.new_of prompts notes.now owners.now choice.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => alike(prompts, is_prompt(notes, owners, q)),
+        Choice::Ahead(_) => false,
+    }
+}
+
+#[total]
+fn next_advice(told: &[Advice]) -> Advice
+    ensures { result ≡ specs.next_advice told.now }
+{
+    if told.is_empty() { Advice { go: false, seat: 0, draw: 0 } } else { Advice { go: told[0].go, seat: told[0].seat, draw: told[0].draw } }
+}
+
+#[total]
+fn told_one(notes: &[Begun], owners: &[Berth], choice: &Choice, a: Advice) -> Advice
+    ensures { result ≡ specs.told_one notes.now owners.now choice.now a }
+{
+    match choice {
+        Choice::Fresh(_, _, _, _, _) => a,
+        Choice::Ahead(r) => Advice { go: a.go && is_prompt(notes, owners, &r.question), seat: a.seat, draw: a.draw },
+    }
+}
+
+#[total]
+fn told_all(notes: &[Begun], owners: &[Berth], choices: &[Choice], told: &[Advice]) -> Vec<Advice>
+    ensures { result ≡ specs.told_all notes.now owners.now choices.now told.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut left = told;
+    while !rest.is_empty() {
+        out.push(told_one(notes, owners, &rest[0], next_advice(left)));
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn retold(on: u64, notes: &[Begun], owners: &[Berth], choices: &[Choice], told: Vec<Advice>) -> Vec<Advice>
+    ensures { result ≡ specs.retold on notes.now owners.now choices.now told }
+{
+    if on == 0 { return told; }
+    if has_new(true, notes, owners, choices) && !has_new(false, notes, owners, choices) { told_all(notes, owners, choices, &told) } else { told }
+}
+
+#[derive(Drop)]
+struct TwoLines<M> {
+    on: u64,
+    mind: M,
+    notes: Vec<Begun>,
+}
+
+impl<level l, M: Thinker<l>> Thinker<l> for TwoLines<M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.lined it.on (M-Thinker.meaning it.mind) it.notes };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
+        self.mind.holds_back(h, on)
+    }
+
+    #[total]
+    fn memory(&self) -> Memory {
+        self.mind.memory()
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        self.mind.longest()
+    }
+
+    #[total]
+    fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
+        self.mind.gives(h, second)
+    }
+
+    #[total]
+    fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
+        let mut out = self.mind.stays_out(h, second);
+        if self.on == 0 { return out; }
+        let mut more = apart(&self.mind, &self.notes, h, second, &out);
+        out.append(&mut more);
+        out
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let before = std::mem::take(&mut self.notes);
+        let notes = learned(before, &choices, owners);
+        let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
+        let told = retold(self.on, &notes, owners, &goes, told);
+        self.notes = notes;
+        Considered { goes, rows, told, cuts }
+    }
+}
+
+#[total]
+pub fn two_lines_open<level l, M: Thinker<l> + Drop<l>>(thinker: M, on: u64) -> impl Thinker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.On on }
+    ensures { result-Thinker.meaning result ≡ specs.two_lines (M-Thinker.meaning thinker) on }
+{
+    TwoLines { on, mind: thinker, notes: Vec::new() }
+}
