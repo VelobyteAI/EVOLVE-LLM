@@ -102,7 +102,7 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. Thr
 
 ### A long wait for the first token
 
-This is looked at in every load but the one with a single client, the crowd, the one with guesses of the callable's own, the one with more chats than the memory holds, the crowd whose callable has guesses of its own, the one with more clients than places, and the two that only give a number. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
+This is looked at in every load but the one with a single client, the crowd, the one with guesses of the callable's own, the one with more chats than the memory holds, the crowd whose callable has guesses of its own, the one with more clients than places, the chats that come back alone, and the two that only give a number. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
 
 * **The fault:** with a budget of 8 tokens a call, [`shared_budget`](../shared_budget) lets no reply stand still, so nothing else showed it. But questions wait and wait, and everything takes several times the calls.
 * **The bound:** twice the rounds that the whole load needs if every sequence is busy and each call writes one token for each reply. All selections stay below that in every load. The one that comes nearest is [`welcoming-log`](../../../framework/first/welcoming-log), whose order prefers short questions.
@@ -167,6 +167,13 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. The
 
 * **The fault:** the oldest question may take a sequence that belongs to a reply if that isn't in use at the moment. A reply that waits for its report has such a moment after every call. If it loses its sequence, it has to be read again and can wait very long.
 * **The bound:** 20 calls in a row, as in the first load. Beside it stand the longest wait, the tokens read again, the guesses and the calls.
+
+### Chats that come back alone to a full memory
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. 15 chats have come to rest and nearly fill the memory. One long question comes and needs room. Then the chats return one at a time, the last one first, each when nothing else is under way.
+
+* **The fault:** the engine counts the text of the chat that returns twice, finds that it doesn't fit, and gives back every text at once. Then each chat has to read everything again. All replies stay right, so no proof reports it.
+* **The bound:** one and a half times the tokens that would do if only the long question took room. Above that there's a remark. Beside it stand both numbers.
 
 ### Two more loads, only side by side
 
