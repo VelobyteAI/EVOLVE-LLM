@@ -96,6 +96,20 @@ The number `reach` says how many tokens a new question may take over from a sequ
 * A reply that would go ahead sits this call out if the thinker has a guess for it.
 * Guesses are cut to the vocabulary, to the number the thinker allows and to what's left of the reply.
 
+### If you write a thinker around another one
+
+Every promise here holds whatever your thinker does, so a proof won't tell you that replies stand still behind it. No reply waits for ever. But only the oldest question is safe from a long wait: any other can wait until all older ones are done. If your engine isn't to leave replies standing, keep to this:
+
+* **`stays_out` names no question that has begun.** It's meant for new ones. `gives_way` keeps to it.
+* **Tell a question that has begun and isn't in any call to go.** `go` may be false for a reply that would go ahead: it's in a call already and comes back when that lands.
+* **`holds_back` and `gathers` may put the second call off, but only until the first lands.** They aren't asked if no call is out.
+* **`gives` names no text of a question that has begun,** or that one is read again from its beginning. A rule that lets in only what fits to its end never needs to (`Starts_keep_room` in [`gives_way`](../gives_way)).
+* **If you must break one of these, count.** Keep a number for each reply, and let it go after so many calls in a row. A reason that can come back in every call, such as a new prompt that waits, holds a reply back as long as the reason lasts.
+
+These are conditions for one thinker. No theorem says yet that an engine whose thinkers all keep to them has no long waits, so play it in [the guard](../guard_play), also with more clients than places.
+
+Pass on every method that you don't change, `hears` too: it brings the guesses that the callable reports to the guesser inside. Notes of your own stay as they are then, since nothing was asked.
+
 ## What it needs
 
 * **A callable that takes names for tokens to come**, for example [`process`](../../../callables/process/README.md).
