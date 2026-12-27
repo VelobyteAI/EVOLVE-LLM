@@ -1,0 +1,84 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use ordering::{Order, Rank, clip, first_by, requests, turn};
+use routing::{Question, Router, Side};
+
+#[total]
+fn most_cached(sides: &[Side]) -> u32
+    ensures { result ≡ specs.most_cached 0 sides.now }
+{
+    let mut most = 0;
+    let mut rest = sides;
+    while !rest.is_empty() {
+        let here = clip(rest[0].cached);
+        if most < here { most = here; }
+        rest = &rest[1..];
+    }
+    most
+}
+
+#[total]
+fn less(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+    ensures small { result ≤ a }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[derive(Drop)]
+struct Fetch {
+    each: u32,
+    load: u8,
+    stored: u32,
+}
+
+impl Order for Fetch {
+    ghost meaning = { λ it. specs.ranked it.each it.load it.stored };
+
+    #[total]
+    fn rank(&self, question: &Question, place: usize, side: &Side) -> Option<Rank> {
+        let size = clip(question.text.len() as u64) as u64;
+        let here = clip(side.cached);
+        let known = if self.stored < here { here } else { self.stored };
+        let computed = less(size, known as u64);
+        let fetched = less(self.stored as u64, here as u64);
+        let opened = clip(requests(side)) as u64;
+        let each = self.each as u64;
+        let load = self.load as u64;
+        Some(Rank { first: opened * each + (computed + fetched * load / 100), second: requests(side), third: turn(side) })
+    }
+}
+
+#[derive(Drop)]
+struct Home {
+    each: u32,
+    load: u8,
+}
+
+impl<level l> Router<l> for Home
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.home_or_fetch it.each it.load };
+
+    #[total]
+    fn pick(&mut self, question: &Question, sides: &[Side]) -> usize {
+        let order = Fetch { each: self.each, load: self.load, stored: most_cached(sides) };
+        match first_by(&order, question, sides) {
+            None => 0,
+            Some(place) => place,
+        }
+    }
+}
+
+#[total]
+pub fn home_or_fetch_open<level l>(each: u64, load: u64) -> impl Router<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Tokens each × specs.Load load }
+    ensures { result-Router.meaning result ≡ specs.home_or_fetch each load }
+{
+    Home { each: each as u32, load: load as u8 }
+}
