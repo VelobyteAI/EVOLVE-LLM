@@ -11,9 +11,13 @@ from .evolve import ROOT, Evolve
 from .forms import is_number, part_of, put_at, read_forms, subterms, write
 from .handed import LARGEST_NUMBER
 from .library import Library
-from .selection import Selection
+from .selection import Selection, short_name
 
-HANDED = ("dialect", "ground", "book", "menu")
+HANDED = {"dialect": "Dialect", "ground": "Ground", "memory": "Memory", "book": "Book", "menu": "Menu"}
+ALWAYS = ("dialect", "ground", "book", "menu")
+GROUP = 32
+BRANCH = 8
+PICK = "picking.Pick"
 LIMITS = int(re.search(r"^limits_size = (\d+)$", (FIRST / "worker/specs/Start.antt").read_text(), re.M)[1])
 
 SORTS = """from Rattle.component.specs use Component, Either
@@ -98,7 +102,7 @@ class Ranges:
                 most, below = min((int(high) - strict, strict), (LARGEST_NUMBER, False) if most is None else (most, below))
             else:
                 return None
-        return None if most is None else Range(least, most, above, below)
+        return Range(least, LARGEST_NUMBER if most is None else most, above, below)
 
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
@@ -110,6 +114,12 @@ class Ranges:
         if condition not in self.found:
             raise CannotOpen(f"{name} has no range: no line in the library says for which numbers ({condition} {number}) holds")
         return self.found[condition], condition
+
+
+def with_names(term, named):
+    if isinstance(term, str):
+        return term
+    return named[term] if term in named else tuple(with_names(part, named) for part in term)
 
 
 class Asks:
@@ -134,12 +144,17 @@ class Asks:
 
 
 class Opened:
-    def __init__(self, steps, library):
+    def __init__(self, steps, library, closed=()):
         if any(step[0] in ("name", "rewrite") for step in steps) or [step[0] for step in steps].count("bind") != 1:
             raise CannotOpen("only a log that writes one engine out in a single step can be opened")
         self.engine = next(step for step in steps if step[0] == "bind")[2]
         ranges, selection = Ranges(library), Selection([("bind", "engine", self.engine)], library)
-        self.numbers = [self.number(hole, ranges) for hole in selection.holes if hole.is_number]
+        self.library, self.places = library, [hole for hole in selection.holes if not hole.is_number]
+        found = [hole for hole in selection.holes if hole.is_number]
+        if unknown := sorted(set(closed) - {hole.name for hole in found}):
+            raise CannotOpen(f"these are to stay closed and are no numbers of the engine: {' '.join(unknown)}")
+        self.numbers = [self.number(hole, ranges) for hole in found if hole.name not in closed]
+        fixed = {hole.today for hole in found if hole.name in closed}
         words = [number.word for number in self.numbers]
         if not words or len(set(words)) != len(words):
             raise CannotOpen(f"these numbers can't be told apart by name: {' '.join(sorted(words))}")
@@ -147,10 +162,21 @@ class Opened:
         self.conditions = [("state", (number.condition, number.word)) for number in self.numbers if number.condition]
         self.kept = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
                      if step[0] in ("bind", "pick") or not any(map(is_number, subterms(step)))]
-        self.parts = list(dict.fromkeys(Asks(library).of(self.term, set(words))))
-        built_in = [term for term in subterms(self.term) if is_number(term)]
+        self.parts = list(dict.fromkeys([*Asks(library).of(self.term, {*words, *fixed}), *self.stated(steps)]))
+        built_in = [term for term in subterms(self.term) if is_number(term) and term not in fixed]
         if built_in:
             raise CannotOpen(f"some numbers of the engine have no name: {' '.join(built_in)}")
+
+    def stated(self, steps):
+        named = dict(self.renamed(self.engine, self.term))
+        return [with_names(step, named) for step in steps if step[0] == "state" and any(map(is_number, subterms(step)))]
+
+    def renamed(self, today, opened):
+        if isinstance(today, str) or today == opened:
+            return
+        yield today, opened
+        for one, other in zip(today, opened):
+            yield from self.renamed(one, other)
 
     def steps(self, evolve, problem):
         said = evolve.verdicts(problem, [*self.conditions, *self.parts])[len(self.conditions):]
@@ -170,9 +196,43 @@ class Opened:
             term = put_at(term, number.path, value)
         return term
 
+    def choices(self):
+        picks = {number.path: number.name for number in self.numbers}
+        inside = {hole.path[1:] for hole in self.places if self.pick_of(self.at(hole.path[1:-1])) is not None}
+        return {hole.name: self.leaves(hole.path[1:], picks) for hole in self.places
+                if hole.path[1:] not in inside and self.pick_of(self.at(hole.path[1:])) is not None}
+
+    def leaves(self, path, picks):
+        term = self.at(path)
+        at = self.pick_of(term)
+        if at is None:
+            within = [name for where, name in picks.items() if where[:len(path)] == path]
+            places = [hole.name for hole in self.places if len(hole.path) - 1 > len(path) and hole.path[1:len(path) + 1] == path
+                      and self.pick_of(self.at(hole.path[1:])) is not None and self.pick_of(self.at(hole.path[1:-1])) is None]
+            return {short_name(term): {"picks": {}, "numbers": within, "places": places}}
+        found, sides = {}, [side for side in range(1, len(term)) if side != at]
+        for value, side in enumerate(sides):
+            for name, leaf in self.leaves((*path, side), picks).items():
+                if name in found:
+                    raise CannotOpen(f"a choice holds {name} twice")
+                found[name] = dict(leaf, picks={picks[(*path, at)]: value, **leaf["picks"]})
+        return found
+
+    def at(self, path):
+        term = self.engine
+        for step in path:
+            term = term[step]
+        return term
+
+    def pick_of(self, term):
+        if isinstance(term, str) or not part_of(term):
+            return None
+        signature = self.library.signature(part_of(term))
+        found = [at for at, name in enumerate(signature.names, 1) if (PICK, name) in signature.premises] if signature else []
+        return found[0] if found else None
+
     def renumbered(self):
-        count = iter(range(1, len(self.numbers) + 1))
-        return re.sub(r"(?<=[ (])\d+(?=[ )])", lambda _: str(next(count)), write(self.engine))
+        return write(self.with_each([str(place) for place in range(1, len(self.numbers) + 1)]))
 
 
 class Asked:
@@ -181,11 +241,16 @@ class Asked:
         self.parts = {entry[0]: entry[1:] for entry in read_forms(problem.read_text())[0][1:]}
         if not (FIRST / "admits" / self.name).is_dir():
             raise CannotOpen(f"nothing in framework/first/admits checks at the start what {self.name} assumes")
-        inputs = tuple(name for name, _ in self.parts["inputs"])
-        if inputs != HANDED:
-            raise CannotOpen(f"{self.name} takes {', '.join(inputs)}, and a worker with open numbers hands over {', '.join(HANDED)}")
+        self.inputs = [name for name, _ in self.parts["inputs"]]
+        if self.inputs != [name for name in HANDED if name in (*ALWAYS, *self.inputs)]:
+            raise CannotOpen(f"{self.name} takes {', '.join(self.inputs)}, and a worker with open numbers hands over {', '.join(HANDED)}, where all but {', '.join(ALWAYS)} may be left out")
         if len(self.parts.get("params", ())) != 1:
             raise CannotOpen(f"{self.name} has to leave the engine open and nothing else")
+
+
+def closed_beside(log):
+    path = (log if log.is_dir() else log.parent) / "closed"
+    return path.read_text().split() if path.is_file() else ()
 
 
 def names_opened(session):
@@ -216,11 +281,18 @@ class Written:
             yield ("lt", str(number.range.least - 1), number.word) if number.range.above else ("le", str(number.range.least), number.word)
         yield ("lt", number.word, str(number.range.most + 1)) if number.range.below else ("le", number.word, str(number.range.most))
 
+    def sorts(self):
+        return SORTS + ("from Rattle.shared_memory.types use Memory\n" if "memory" in self.asked.inputs else "")
+
+    def given(self, form):
+        return "".join(form.format(name=name, sort=HANDED[name]) for name in self.asked.inputs)
+
     def lines(self, form, between="\n"):
         return between.join(form.format(n=number, place=at + 1, bytes=LIMITS + 4 * at) for at, number in enumerate(self.numbers))
 
     def numbers_source(self):
-        checks = "".join(self.check(number) for number in self.numbers)
+        *inner, (_, numbers, below) = self.groups()
+        checked, asked = "".join(self.group_source(*group) for group in inner), self.checks(numbers, below)
         return f"""#![targets("x86_64-linux")]
 #![never_panics]
 
@@ -230,12 +302,12 @@ ghost {{ from native.List use length }};
 pub struct Numbers {{
 {self.lines("    pub {n.word}: u32,")}
 }}
-
+{checked}
 #[total]
 pub fn outside(n: &Numbers) -> &'static [u8]
     ensures {{ length result.now ≡ 0 → specs.In_range n.now }}
 {{
-{checks}    b""
+{asked}    b""
 }}
 
 #[total]
@@ -245,6 +317,32 @@ pub fn in_range(n: &Numbers) -> bool
     outside(n).is_empty()
 }}
 """
+
+    def groups(self):
+        bound = [number for number in self.numbers if number.condition]
+        made = [(str(at // GROUP), bound[at:at + GROUP], []) for at in range(0, len(bound), GROUP)]
+        level = [name for name, _, _ in made]
+        while len(level) > BRANCH:
+            above = [(f"{level[at]}_to_{level[min(at + BRANCH, len(level)) - 1]}", [], level[at:at + BRANCH]) for at in range(0, len(level), BRANCH)]
+            made, level = made + above, [name for name, _, _ in above]
+        return [*made, ("", [], level)]
+
+    def group_source(self, name, numbers, below):
+        return f"""
+#[total]
+fn outside_{name}(n: &Numbers) -> &'static [u8]
+    ensures {{ length result.now ≡ 0 → specs.In_range_{name} n.now }}
+{{
+{self.checks(numbers, below)}    b""
+}}
+"""
+
+    def checks(self, numbers, below):
+        return "".join(map(self.check, numbers)) + "".join(f"    let said = outside_{name}(n);\n    if !said.is_empty() {{ return said; }}\n" for name in below)
+
+    def fields(self, numbers, below):
+        return "".join([*(f"  pub {number.word} : {self.within(number)}\n" for number in numbers),
+                        *(f"  pub group_{name} : In_range_{name} n\n" for name in below)])
 
     def check(self, number):
         wrong = [f"n.{number.word} < {number.range.least}"] if number.range.least else []
@@ -258,30 +356,36 @@ pub fn in_range(n: &Numbers) -> bool
 
     def numbers_statement(self):
         term = self.opened.with_each([f"n.{number.word}" for number in self.numbers])
-        ranges = "\n".join(f"  pub {number.word} : {self.within(number)}" for number in self.numbers if number.condition)
+        *inner, (_, numbers, below) = self.groups()
+        ranges = self.fields(numbers, below)
+        parts = "\n".join(f"pub record In_range_{name} (n : Numbers) : Type 0 where\n{self.fields(numbers, below)}" for name, numbers, below in inner)
         return f"""{self.uses(self.opened.engine)}from Rattle.open_numbers.types use Numbers
-{SORTS}from Prim.Native.Nat use ℕ, ◌≤◌
+{self.sorts()}from Prim.Native.Nat use ℕ, ◌≤◌
 
+{parts}
 pub record In_range (n : Numbers) : Type 0 where
 {ranges}
 
-abbrev pub opened : Dialect → Ground → Book → Menu → Numbers → Component (Either Client Handle)
-opened dialect ground book menu n = {write(term)}
+unfoldable pub opened : {self.given("{sort} → ")}Numbers → Component (Either Client Handle)
+opened {self.given("{name} ")}n = {write(term)}
 """
 
     def same_statement(self):
-        given = "(dialect : Dialect) (ground : Ground) (book : Book) (menu : Menu)"
-        opened = "opened dialect ground book menu"
+        given = self.given("({name} : {sort}) ").strip()
+        opened = "opened " + self.given("{name} ").strip()
+        hidden = self.given("_ ").strip()
         return f"""{self.uses(self.opened.engine, self.as_logged)}from Rattle.open_numbers.specs use opened
-{SORTS}from std.Path use ◌≡◌, refl
+{self.sorts()}from std.Path use ◌≡◌, refl
 
 pub as_in_the_log : {given} → {opened} (record {{ {self.lines("{n.word} = {n.today}", "; ")} }}) ≡
     {write(self.as_logged)}
-as_in_the_log _ _ _ _ = refl
+unfolding opened
+as_in_the_log {hidden} = refl
 
 pub each_in_its_place : {given} → {opened} (record {{ {self.lines("{n.word} = {place}", "; ")} }}) ≡
     {self.opened.renumbered()}
-each_in_its_place _ _ _ _ = refl
+unfolding opened
+each_in_its_place {hidden} = refl
 """
 
     def within(self, number):
@@ -290,6 +394,7 @@ each_in_its_place _ _ _ _ = refl
 
     def frame_source(self):
         size = LIMITS + 4 * len(self.numbers)
+        memory = "use shared_memory::Memory;\n" if "memory" in self.asked.inputs else ""
         return f"""use component::{{Component, Either}};
 use contract::Ground;
 use conversing::Menu;
@@ -299,7 +404,7 @@ use selected_engine::selected_engine;
 use serving::{{Client, Handle}};
 use talk::Dialect;
 use welcome::Book;
-
+{memory}
 ghost {{ from native.List use length }};
 
 pub const BYTES: usize = {size};
@@ -319,14 +424,25 @@ pub fn handed(said: &Vec<u8>) -> Numbers
 }}
 
 #[total]
-pub fn engine<level l>(dialect: Dialect, ground: Ground, book: Book, menu: Menu, n: Numbers) -> impl Component<l, Either<Client, Handle>> + Drop<l>
+pub fn engine<level l>({self.given("{name}: {sort}, ")}n: Numbers) -> impl Component<l, Either<Client, Handle>> + Drop<l>
 where
     l >= 1,
     logic l
-    requires {{ specs.Sound dialect × specs.Fitting dialect ground book menu n × specs.Keeps dialect book }}
-    ensures {{ specs.Runs dialect ground book menu n (result-Component.meaning result) }}
+    requires {{ specs.Sound dialect × specs.Fitting {self.given("{name} ")}n × specs.Keeps dialect book }}
+    ensures {{ specs.Runs {self.given("{name} ")}n (result-Component.meaning result) }}
 {{
-    selected_engine(dialect, ground, book, menu, {self.lines("n.{n.word} as u64", ", ")})
+    selected_engine({self.given("{name}, ")}{self.lines("n.{n.word} as u64", ", ")})
+}}
+
+#[total]
+pub fn engine_for<level l>({self.given("{name}: {sort}, ")}said: &Vec<u8>) -> impl Component<l, Either<Client, Handle>> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires {{ specs.Sound dialect × specs.Fitting {self.given("{name} ")}(specs.handed said.now) × specs.Keeps dialect book }}
+    ensures {{ specs.Runs {self.given("{name} ")}(specs.handed said.now) (result-Component.meaning result) }}
+{{
+    engine({self.given("{name}, ")}handed(said))
 }}
 """
 
@@ -340,8 +456,21 @@ from std.List use List
 abbrev pub frame : ℕ
 frame = {LIMITS + 4 * len(self.numbers)}
 
-abbrev pub handed : List ℕ → Numbers
+unfoldable pub handed : List ℕ → Numbers
 handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
+"""
+
+    def reading_proof(self):
+        read = ["word", *(f"word-{at}" for at in range(2, len(self.numbers) + 1))]
+        each = "; ".join(f"{number.word} = h.{word}.ensures.value i" for number, word in zip(self.numbers, read))
+        return f"""from RattleGenerated.Prelude use ThisTarget
+mod Reading ⦃this_target : ThisTarget⦄ where
+from Rattle.worker.specs use handed
+use Rattle.worker.crate.needs as needs
+
+pub opened-handed-returns {{𝓁}} : needs.opened-handed-returns-goal {{𝓁}}
+unfolding handed
+opened-handed-returns h = λ i. record {{ {each} }}
 """
 
     def write_to(self, out, steps):
@@ -350,7 +479,8 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             "made_for": f"{self.asked.name}\n",
             "log": write(("log", *steps)) + "\n",
             "numbers.json": json.dumps({"numbers": [number.name for number in self.numbers],
-                                        "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers}}, indent=1) + "\n",
+                                        "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers},
+                                        "choices": self.opened.choices()}, indent=1) + "\n",
             "today.json": json.dumps({number.name: int(number.today) for number in self.numbers}, indent=1) + "\n",
             "numbers/src/lib.rt": self.numbers_source(),
             "numbers/specs/Lib.antt": self.numbers_statement(),
@@ -359,6 +489,7 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             "same/specs/Lib.antt": self.same_statement(),
             "worker/src/opened.rt": self.frame_source(),
             "worker/specs/Opened.antt": self.frame_statement(),
+            "worker/proofs/Reading.antt": self.reading_proof(),
         }.items():
             path = out / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -377,7 +508,7 @@ def main():
         if not evolve.standing(asked.path, [("log", *steps)]):
             raise CannotOpen(f"EVOLVE does not accept {engine} for {asked.name}: is it made for another problem?")
         written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
-        opened = Opened(written, Library())
+        opened = Opened(written, Library(), closed_beside(log))
         made = Written(asked, opened, next(step[2] for step in steps if step[0] == "bind"))
         made.write_to(out, opened.steps(evolve, evolve.keep("problem", write(made.problem()))))
     (out / "made_from").write_text(engine.text)
