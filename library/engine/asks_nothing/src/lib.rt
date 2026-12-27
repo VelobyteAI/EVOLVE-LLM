@@ -3,6 +3,7 @@
 
 use advised::later;
 use gathering::Crowd;
+use guessed::Question;
 use overlapped::Seat;
 use running_ahead::{Berth, Choice, Considered, Flights, Report, Thinker};
 use shared_memory::Memory;
@@ -76,8 +77,215 @@ fn recut(least: usize, choices: &[Choice], rows: &[Vec<usize>], cuts: Vec<usize>
 }
 
 #[derive(Drop)]
+pub struct Note {
+    pub owner: u64,
+    pub text: Vec<u32>,
+}
+
+#[total]
+fn same_words(a: &[u32], b: &[u32]) -> bool
+    ensures { result ≡ specs.same_words a.now b.now }
+{
+    let mut left = a;
+    let mut right = b;
+    while !left.is_empty() && !right.is_empty() {
+        if left[0] != right[0] { return false; }
+        left = &left[1..];
+        right = &right[1..];
+    }
+    left.is_empty() && right.is_empty()
+}
+
+#[total]
+fn same_text(a: &[u32], b: &[u32]) -> bool
+    ensures { result ≡ specs.same_text a.now b.now }
+{
+    a.len() == b.len() && same_words(a, b)
+}
+
+#[total]
+fn same_front(a: &[u32], b: &[u32]) -> bool
+    ensures { result ≡ specs.same_front a.now b.now }
+{
+    if a.is_empty() || b.is_empty() { false } else { a[0] == b[0] }
+}
+
+#[total]
+fn held_in(text: &[u32], seats: &[Seat]) -> bool
+    ensures { result ≡ specs.held_in text.now seats.now }
+{
+    let mut rest = seats;
+    while !rest.is_empty() {
+        if same_text(text, &rest[0].text) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn question_in(choice: &Choice) -> &Question
+    ensures { result.now ≡ specs.question_in choice.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => q,
+        Choice::Ahead(r) => &r.question,
+    }
+}
+
+#[total]
+fn grown(owner: u64, size: usize, choices: &[Choice]) -> bool
+    ensures { result ≡ specs.grown owner size choices.now }
+{
+    let mut rest = choices;
+    while !rest.is_empty() {
+        let q = question_in(&rest[0]);
+        if q.owner == owner && size < q.text.len() { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn stays(seats: &[Seat], choices: &[Choice], note: &Note) -> bool
+    ensures { result ≡ specs.stays seats.now choices.now note.now }
+{
+    held_in(&note.text, seats) && !grown(note.owner, note.text.len(), choices)
+}
+
+#[total]
+fn kept(seats: &[Seat], choices: &[Choice], notes: Vec<Note>) -> Vec<Note>
+    ensures { result ≡ specs.kept seats.now choices.now notes }
+{
+    let mut out = Vec::new();
+    for note in notes {
+        if stays(seats, choices, &note) { out.push(note); }
+    }
+    out
+}
+
+#[total]
+fn noted(owner: u64, notes: &[Note]) -> bool
+    ensures { result ≡ specs.noted owner notes.now }
+{
+    let mut rest = notes;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn reads_whole(choice: &Choice, cut: usize) -> bool
+    ensures { result ≡ specs.reads_whole choice.now cut }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => cut > 0 && cut == q.text.len(),
+        Choice::Ahead(_) => false,
+    }
+}
+
+#[total]
+fn note_for(choice: &Choice) -> Note
+    ensures { result ≡ specs.note_for choice.now }
+{
+    let q = question_in(choice);
+    let mut text = Vec::new();
+    text.extend_from_slice(&q.text);
+    Note { owner: q.owner, text }
+}
+
+#[total]
+fn with_one(notes: Vec<Note>, choice: &Choice, cut: usize) -> Vec<Note>
+    ensures { result ≡ specs.with_one notes choice.now cut }
+{
+    let mut notes = notes;
+    if reads_whole(choice, cut) && !noted(question_in(choice).owner, &notes) { notes.push(note_for(choice)); }
+    notes
+}
+
+#[total]
+fn with_all(notes: Vec<Note>, choices: &[Choice], cuts: &[usize]) -> Vec<Note>
+    ensures { result ≡ specs.with_all notes choices.now cuts.now }
+{
+    let mut notes = notes;
+    let mut rest = choices;
+    let mut left = cuts;
+    while !rest.is_empty() {
+        notes = with_one(notes, &rest[0], next_cut(left));
+        rest = &rest[1..];
+        left = later(left);
+    }
+    notes
+}
+
+#[total]
+fn notes_now(least: usize, seats: &[Seat], choices: &[Choice], cuts: &[usize], notes: Vec<Note>) -> Vec<Note>
+    ensures { result ≡ specs.notes_now least seats.now choices.now cuts.now notes }
+{
+    if least == 0 { notes } else { with_all(kept(seats, choices, notes), choices, cuts) }
+}
+
+#[total]
+fn unsure(notes: &[Note], text: &[u32]) -> bool
+    ensures { result ≡ specs.unsure notes.now text.now }
+{
+    let mut rest = notes;
+    while !rest.is_empty() {
+        if same_text(&rest[0].text, text) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn asked_again(waiting: &[Question], text: &[u32]) -> bool
+    ensures { result ≡ specs.asked_again waiting.now text.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].careful && same_front(&rest[0].text, text) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn free(seat: &Seat) -> bool
+    ensures { result ≡ specs.is_free seat.now }
+{
+    seat.last.is_none() && seat.owed.is_empty()
+}
+
+#[total]
+fn doubted(notes: &[Note], waiting: &[Question], seats: &[Seat]) -> Vec<usize>
+    ensures { result ≡ specs.doubted notes.now waiting.now 0 seats.now }
+{
+    let mut out = Vec::new();
+    let mut at = 0;
+    let mut rest = seats;
+    while !rest.is_empty() {
+        if free(&rest[0]) && asked_again(waiting, &rest[0].text) && unsure(notes, &rest[0].text) { out.push(at); }
+        at += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn gives_too(least: usize, notes: &[Note], waiting: &[Question], seats: &[Seat], gives: Vec<usize>) -> Vec<usize>
+    ensures { result ≡ specs.gives_too least notes.now waiting.now seats.now gives }
+{
+    if least == 0 { return gives; }
+    let mut gives = gives;
+    gives.extend_from_slice(&doubted(notes, waiting, seats));
+    gives
+}
+
+#[derive(Drop)]
 struct AsksNothing<M> {
-    least: u64,
+    least: usize,
+    notes: Vec<Note>,
     mind: M,
 }
 
@@ -85,7 +293,7 @@ impl<level l, M: Thinker<l>> Thinker<l> for AsksNothing<M>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.asks_nothing (M-Thinker.meaning it.mind) it.least };
+    ghost meaning = { λ it. specs.doubting it.least it.notes (M-Thinker.meaning it.mind) };
 
     #[total]
     fn gathers(&self, seen: &Crowd) -> bool {
@@ -109,7 +317,7 @@ where
 
     #[total]
     fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
-        self.mind.gives(h, second)
+        gives_too(self.least, &self.notes, &h.waiting, &h.seats, self.mind.gives(h, second))
     }
 
     #[total]
@@ -125,7 +333,8 @@ where
     #[total]
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
         let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
-        let cuts = recut(self.least as usize, &goes, &rows, cuts);
+        let cuts = recut(self.least, &goes, &rows, cuts);
+        self.notes = notes_now(self.least, seats, &goes, &cuts, std::mem::take(&mut self.notes));
         Considered { goes, rows, told, cuts }
     }
 }
@@ -138,5 +347,5 @@ where
     requires { specs.Least least }
     ensures { result-Thinker.meaning result ≡ specs.asks_nothing (M-Thinker.meaning thinker) least }
 {
-    AsksNothing { least, mind: thinker }
+    AsksNothing { least: least as usize, notes: Vec::new(), mind: thinker }
 }
