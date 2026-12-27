@@ -5,16 +5,25 @@ use advised::{best_row, later};
 use coalesced::{common, lesser};
 use contract::{Ground, Store};
 use gathering::Crowd;
+use guessed::Question;
 use hearing_guesser::Draft;
 use overlapped::Seat;
 use running_ahead::{Berth, Choice, Considered, Flights, Thinker};
 use shared_memory::Memory;
 
 #[derive(Drop)]
+pub struct Prompt {
+    pub owner: u64,
+    pub size: usize,
+    pub left: usize,
+    pub text: Vec<u32>,
+}
+
+#[derive(Drop)]
 pub struct Known {
     pub held: Vec<Vec<u32>>,
     pub gone: Vec<Vec<u32>>,
-    pub prompts: Vec<Vec<u32>>,
+    pub prompts: Vec<Prompt>,
 }
 
 #[total]
@@ -149,6 +158,20 @@ fn believed(behind: usize, gone: &[Vec<u32>], text: &[u32], first: usize) -> usi
 }
 
 #[total]
+fn believed_prompts(behind: usize, prompts: &[Prompt], text: &[u32], first: usize) -> usize
+    ensures { result ≡ specs.believed behind (specs.texts_in prompts.now) text.now first }
+{
+    let mut found = first;
+    let mut rest = prompts;
+    while !rest.is_empty() {
+        let share = common(&rest[0].text, text);
+        if found < share && rest[0].text.len().saturating_sub(share) <= behind { found = share; }
+        rest = &rest[1..];
+    }
+    found
+}
+
+#[total]
 fn longer(least: usize, far: usize, more: usize, shared: usize, there: usize, size: usize, cut: usize) -> usize
     ensures { result ≡ specs.longer least far more shared there size cut }
 {
@@ -168,7 +191,7 @@ fn one_cut(least: usize, far: usize, more: usize, behind: usize, known: &Known, 
     match choice {
         Choice::Fresh(q, _, _, _, _) => {
             let (_, shared) = best_row(shares);
-            longer(least, far, more, shared, believed(behind, &known.prompts, &q.text, believed(behind, &known.gone, &q.text, 0)), q.text.len(), cut)
+            longer(least, far, more, shared, believed_prompts(behind, &known.prompts, &q.text, believed(behind, &known.gone, &q.text, 0)), q.text.len(), cut)
         }
         Choice::Ahead(_) => cut,
     }
@@ -213,38 +236,80 @@ fn recut(off: bool, least: usize, far: usize, more: usize, behind: usize, known:
 }
 
 #[total]
-fn note_begun(choice: &Choice, shares: &[usize], cut: usize, out: &mut Vec<Vec<u32>>)
-    ensures { out.new ≡ out.old ++ specs.begun choice.now shares.now cut }
+fn is_noted(prompt: &Prompt, q: &Question, shared: usize) -> bool
+    ensures { result ≡ specs.is_noted prompt.now q.now shared }
+{
+    let size = q.text.len();
+    if prompt.owner != q.owner { return false; }
+    if prompt.size < size { return q.left < prompt.left && size - prompt.size == prompt.left - q.left; }
+    prompt.size == size && prompt.left == q.left && prompt.text.len() == shared
+}
+
+#[total]
+fn any_noted(prompts: &[Prompt], q: &Question, shared: usize) -> bool
+    ensures { result ≡ specs.any_noted prompts.now q.now shared }
+{
+    let mut rest = prompts;
+    while !rest.is_empty() {
+        if is_noted(&rest[0], q, shared) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn not_starts(new: &[u32], prompts: Vec<Prompt>) -> Vec<Prompt>
+    ensures { result ≡ specs.not_starts new.now prompts }
+{
+    let mut out = Vec::new();
+    for old in prompts {
+        if common(&old.text, new) < old.text.len() { out.push(old); }
+    }
+    out
+}
+
+#[total]
+fn last_ones(most: usize, all: Vec<Prompt>) -> Vec<Prompt>
+    ensures { result ≡ specs.last_ones most all }
+{
+    let mut all = all;
+    if most < all.len() { all.split_off(all.len() - most) } else { all }
+}
+
+#[total]
+fn note_one(most: usize, prompts: Vec<Prompt>, choice: &Choice, shares: &[usize], cut: usize) -> Vec<Prompt>
+    ensures { result ≡ specs.note_one most prompts choice.now shares.now cut }
 {
     match choice {
         Choice::Fresh(q, _, _, _, _) => {
             let (_, shared) = best_row(shares);
-            if cut == 0 && 0 < shared && shared < q.text.len() { out.push(copied(&q.text[..shared])); }
+            if !(cut == 0 && 0 < shared && shared < q.text.len()) { return prompts; }
+            if any_noted(&prompts, q, shared) { return prompts; }
+            let text = copied(&q.text[..shared]);
+            let mut all = not_starts(&text, prompts);
+            all.push(Prompt { owner: q.owner, size: q.text.len(), left: q.left, text });
+            last_ones(most, all)
         }
-        Choice::Ahead(_) => {}
+        Choice::Ahead(_) => prompts,
     }
 }
 
 #[total]
-fn all_begun(goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Vec<Vec<u32>>
-    ensures { result ≡ specs.all_begun goes.now rows.now cuts.now }
+fn note_all(most: usize, prompts: Vec<Prompt>, goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Vec<Prompt>
+    ensures { result ≡ specs.note_all most prompts goes.now rows.now cuts.now }
 {
-    let mut out = Vec::new();
+    let mut now = prompts;
     let mut rest = goes;
     let mut shares = rows;
     let mut sizes = cuts;
     while !rest.is_empty() {
         let cut = if sizes.is_empty() { 0 } else { sizes[0] };
-        if shares.is_empty() {
-            note_begun(&rest[0], &[], cut, &mut out);
-        } else {
-            note_begun(&rest[0], next_shared(shares), cut, &mut out);
-        }
+        now = if shares.is_empty() { note_one(most, now, &rest[0], &[], cut) } else { note_one(most, now, &rest[0], next_shared(shares), cut) };
         rest = &rest[1..];
         shares = later(shares);
         sizes = later(sizes);
     }
-    out
+    now
 }
 
 #[total]
@@ -253,7 +318,7 @@ fn noted(most: usize, known: Known, goes: &[Choice], rows: &[Vec<usize>], cuts: 
 {
     if most == 0 { return known; }
     let Known { held, gone, prompts } = known;
-    Known { held, gone, prompts: put_all(most, prompts, all_begun(goes, rows, cuts)) }
+    Known { held, gone, prompts: note_all(most, prompts, goes, rows, cuts) }
 }
 
 #[derive(Drop)]
