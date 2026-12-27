@@ -5,3 +5,5 @@
 `comes_home` stands inside `gives_by_worth`, so its two numbers stand there too.
 
 [`rides_apart`](../../../../library/engine/rides_apart) stands around the thinker with 1, as on the other page. A reply that is still in one call can go into the next by naming the token to come. It gets one token there, and what the callable has ready for it stays unused in that call. So while a question that isn't under way goes, those under way stay out. They rest when their call is answered, and go into the next with their guesses.
+
+[`asks_nothing`](../../../../library/engine/asks_nothing) stands around all of it with 512. A new prompt of which at least 512 tokens are still unread goes whole, as an entry that asks for no answer. In the next call its question goes with the last token alone. A callable that tells a call without waiting for entries that ask for nothing can answer the replies beside it while the prompt is still being read. With 0 prompts go in pieces, as on the other page. It takes a callable that lets nobody wait for such an entry: with one that waits, the replies beside a long prompt stand still until all of it is read.
