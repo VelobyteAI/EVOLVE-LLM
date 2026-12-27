@@ -8,6 +8,7 @@ use hearing_guesser::Draft;
 use overlapped::Seat;
 use running_ahead::{Berth, Choice, Considered, Flights, Thinker};
 use shared_memory::Memory;
+use shelved::tick;
 
 #[derive(Drop)]
 pub struct Past {
@@ -25,7 +26,20 @@ pub struct Rule {
 #[derive(Drop)]
 pub struct Known {
     pub pasts: Vec<Past>,
-    pub forks: Vec<Vec<u32>>,
+    pub shelf: Shelf,
+}
+
+#[derive(Drop)]
+pub struct Place {
+    pub text: Vec<u32>,
+    pub last: usize,
+    pub found: bool,
+}
+
+#[derive(Drop)]
+pub struct Shelf {
+    pub places: Vec<Place>,
+    pub clock: usize,
 }
 
 #[total]
@@ -81,20 +95,6 @@ pub fn is_fork(rule: &Rule, pasts: &[Past], text: &[u32], length: usize) -> bool
 }
 
 #[total]
-fn stands(forks: &[Vec<u32>], text: &[u32]) -> usize
-    ensures { result ≡ specs.stands forks.now text.now 0 }
-{
-    let mut found = 0;
-    let mut rest = forks;
-    while !rest.is_empty() {
-        let size = rest[0].len();
-        if common(&rest[0], text) == size && found < size { found = size; }
-        rest = &rest[1..];
-    }
-    found
-}
-
-#[total]
 fn really_there(over: usize, seats: &[Seat], shares: &[usize]) -> usize
     ensures { result ≡ specs.really_there over seats.now shares.now 0 }
 {
@@ -118,6 +118,146 @@ pub fn same_text(a: &[u32], b: &[u32]) -> bool
 }
 
 #[total]
+fn worth_it(rule: &Rule, there: usize, to: usize) -> bool
+    ensures { result ≡ specs.worth_it rule.now there to }
+{
+    there <= to && rule.least <= to - there
+}
+
+#[total]
+fn begins(front: &[u32], text: &[u32], most: usize) -> bool
+    ensures { result ≡ specs.begins front.now text.now most }
+{
+    front.len() <= most && common(front, text) == front.len()
+}
+
+#[total]
+pub fn deepest(places: &[Place], text: &[u32], most: usize) -> (usize, usize)
+    ensures { result ≡ specs.deepest places.now text.now most 0 (0, 0) }
+{
+    let mut index = 0;
+    let mut deep = 0;
+    let mut i = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        let size = rest[0].text.len();
+        if deep < size && begins(&rest[0].text, text, most) {
+            index = i;
+            deep = size;
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    (index, deep)
+}
+
+#[total]
+fn all_used(places: Vec<Place>, text: &[u32], most: usize, clock: usize) -> Vec<Place>
+    ensures { result ≡ specs.all_used places text.now most clock }
+{
+    let mut out = Vec::new();
+    for place in places {
+        if begins(&place.text, text, most) { out.push(Place { text: place.text, last: clock, found: true }); } else { out.push(place); }
+    }
+    out
+}
+
+#[total]
+pub fn used(shelf: Shelf, text: &[u32], most: usize) -> Shelf
+    ensures { result ≡ specs.used shelf text.now most }
+{
+    let Shelf { places, clock } = shelf;
+    Shelf { places: all_used(places, text, most, clock), clock }
+}
+
+#[total]
+fn goes_before(place: &Place, found: bool, last: usize) -> bool
+    ensures { result ≡ specs.goes_before place.now found last }
+{
+    if place.found { found && place.last < last } else { found || place.last < last }
+}
+
+#[total]
+fn first_out(places: &[Place]) -> usize
+    ensures { result ≡ specs.first_out places.now 0 (0, specs.true, 18446744073709551615) }
+{
+    let mut index = 0;
+    let mut found = true;
+    let mut last: usize = 18446744073709551615;
+    let mut i = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        if goes_before(&rest[0], found, last) {
+            index = i;
+            found = rest[0].found;
+            last = rest[0].last;
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    index
+}
+
+#[total]
+pub fn place_for(room: usize, places: &[Place]) -> usize
+    ensures { result ≡ specs.place_for room places.now }
+{
+    if places.len() < room { places.len() } else { first_out(places) }
+}
+
+#[total]
+fn holds_it(places: &[Place], text: &[u32]) -> bool
+    ensures { result ≡ specs.holds_it places.now text.now }
+{
+    let mut rest = places;
+    while !rest.is_empty() {
+        if same_text(&rest[0].text, text) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn last_at(places: &[Place], index: usize) -> usize
+    ensures { result ≡ (specs.get_or places.now index (specs.no_place)).last }
+{
+    if index < places.len() { places[index].last } else { 0 }
+}
+
+#[total]
+pub fn has_room(room: usize, shelf: &Shelf, text: &[u32]) -> bool
+    ensures { result ≡ specs.has_room room shelf.now text.now }
+{
+    room != 0 && !holds_it(&shelf.places, text) && last_at(&shelf.places, place_for(room, &shelf.places)) != shelf.clock
+}
+
+#[total]
+fn put_place(places: Vec<Place>, index: usize, place: Place) -> Vec<Place>
+    ensures { result ≡ specs.put_place places index place }
+{
+    let mut places = places;
+    if index < places.len() { places[index] = place; } else { places.push(place); }
+    places
+}
+
+#[total]
+pub fn put(room: usize, shelf: Shelf, text: &[u32]) -> Shelf
+    ensures { result ≡ specs.put room shelf text.now }
+{
+    if !has_room(room, &shelf, text) { return shelf; }
+    let Shelf { places, clock } = shelf;
+    let index = place_for(room, &places);
+    Shelf { places: put_place(places, index, Place { text: copied(text), last: clock, found: false }), clock }
+}
+
+#[total]
+fn stands(places: &[Place], text: &[u32]) -> usize
+    ensures { result ≡ specs.stands places.now text.now }
+{
+    deepest(places, text, text.len()).1
+}
+
+#[total]
 fn beyond(shared: usize, there: usize, size: usize, cut: usize) -> usize
     ensures { result ≡ specs.beyond shared there size cut }
 {
@@ -135,24 +275,24 @@ fn ended(shared: usize, to: usize, size: usize, cut: usize) -> usize
 }
 
 #[total]
-fn one_cut(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], forks: &[Vec<u32>], choice: &Choice, shares: &[usize], cut: usize) -> usize
-    ensures { result ≡ specs.one_cut over seats.now rule.now pasts.now forks.now choice.now shares.now cut }
+fn one_cut(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], places: &[Place], choice: &Choice, shares: &[usize], cut: usize) -> usize
+    ensures { result ≡ specs.one_cut over seats.now rule.now pasts.now places.now choice.now shares.now cut }
 {
     match choice {
         Choice::Fresh(q, _, _, _, _) => {
             let shared = really_there(over, seats, shares);
-            let there = stands(forks, &q.text);
+            let there = stands(places, &q.text);
             let to = fork_in(rule, pasts, &q.text);
             let further = beyond(shared, there, q.text.len(), cut);
-            if there < to { ended(shared, to, q.text.len(), further) } else { further }
+            if worth_it(rule, there, to) { ended(shared, to, q.text.len(), further) } else { further }
         }
         Choice::Ahead(_) => cut,
     }
 }
 
 #[total]
-fn all_cuts(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], forks: &[Vec<u32>], goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Vec<usize>
-    ensures { result ≡ specs.all_cuts over seats.now rule.now pasts.now forks.now goes.now rows.now cuts.now }
+fn all_cuts(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], places: &[Place], goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.all_cuts over seats.now rule.now pasts.now places.now goes.now rows.now cuts.now }
 {
     let mut out = Vec::new();
     let mut rest = goes;
@@ -161,9 +301,9 @@ fn all_cuts(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], forks: &[V
     while !rest.is_empty() {
         let cut = if sizes.is_empty() { 0 } else { sizes[0] };
         if shares.is_empty() {
-            out.push(one_cut(over, seats, rule, pasts, forks, &rest[0], &[], cut));
+            out.push(one_cut(over, seats, rule, pasts, places, &rest[0], &[], cut));
         } else {
-            out.push(one_cut(over, seats, rule, pasts, forks, &rest[0], &shares[0], cut));
+            out.push(one_cut(over, seats, rule, pasts, places, &rest[0], &shares[0], cut));
         }
         rest = &rest[1..];
         shares = later(shares);
@@ -221,35 +361,6 @@ fn all_noted(texts: usize, pasts: Vec<Past>, goes: &[Choice]) -> Vec<Past>
 }
 
 #[total]
-fn other_than(text: &[u32], forks: Vec<Vec<u32>>) -> Vec<Vec<u32>>
-    ensures { result ≡ specs.other_than text.now forks }
-{
-    let mut out = Vec::new();
-    for old in forks {
-        if !same_text(&old, text) { out.push(old); }
-    }
-    out
-}
-
-#[total]
-fn kept_last(most: usize, all: Vec<Vec<u32>>) -> Vec<Vec<u32>>
-    ensures { result ≡ specs.kept_last most all }
-{
-    let mut all = all;
-    if most < all.len() { all.split_off(all.len() - most) } else { all }
-}
-
-#[total]
-fn hit(rule: &Rule, pasts: &[Past], forks: &[Vec<u32>], text: &[u32], shared: usize, cut: usize) -> usize
-    ensures { result ≡ specs.hit rule.now pasts.now forks.now text.now shared cut }
-{
-    let there = stands(forks, text);
-    let to = fork_in(rule, pasts, text);
-    if there < to && shared < to && cut == to { return to; }
-    if shared < there { there } else { 0 }
-}
-
-#[total]
 fn first_of(text: &[u32], n: usize) -> Vec<u32>
     ensures { result ≡ specs.take n text.now }
 {
@@ -257,34 +368,63 @@ fn first_of(text: &[u32], n: usize) -> Vec<u32>
 }
 
 #[total]
-fn known_one(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], forks: &[Vec<u32>], most: usize, now: Vec<Vec<u32>>, choice: &Choice, shares: &[usize], cut: usize) -> Vec<Vec<u32>>
-    ensures { result ≡ specs.known_one over seats.now rule.now pasts.now forks.now most now choice.now shares.now cut }
+fn found_one(over: usize, seats: &[Seat], shelf: Shelf, text: &[u32], shares: &[usize]) -> Shelf
+    ensures { result ≡ specs.cond (specs.ltb (specs.really_there over seats.now shares.now 0) (specs.stands shelf.places text.now)) (specs.used shelf text.now (specs.length text.now)) shelf }
 {
-    match choice {
-        Choice::Fresh(q, _, _, _, _) => {
-            let shared = really_there(over, seats, shares);
-            let n = hit(rule, pasts, forks, &q.text, shared, cut);
-            if n == 0 { return now; }
-            let text = first_of(&q.text, n);
-            let mut all = other_than(&text, now);
-            all.push(text);
-            kept_last(most, all)
-        }
-        Choice::Ahead(_) => now,
-    }
+    if really_there(over, seats, shares) < stands(&shelf.places, text) { used(shelf, text, text.len()) } else { shelf }
 }
 
 #[total]
-fn all_known(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], forks: &[Vec<u32>], most: usize, first: Vec<Vec<u32>>, goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Vec<Vec<u32>>
-    ensures { result ≡ specs.all_known over seats.now rule.now pasts.now forks.now most first goes.now rows.now cuts.now }
+fn all_found(over: usize, seats: &[Seat], shelf: Shelf, goes: &[Choice], rows: &[Vec<usize>]) -> Shelf
+    ensures { result ≡ specs.all_found over seats.now shelf goes.now rows.now }
 {
-    let mut now = first;
+    let mut now = shelf;
+    let mut rest = goes;
+    let mut shares = rows;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => {
+                now = if shares.is_empty() { found_one(over, seats, now, &q.text, &[]) } else { found_one(over, seats, now, &q.text, &shares[0]) };
+            }
+            Choice::Ahead(_) => {}
+        }
+        rest = &rest[1..];
+        shares = later(shares);
+    }
+    now
+}
+
+#[total]
+fn is_new(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], places: &[Place], text: &[u32], shares: &[usize], cut: usize) -> bool
+    ensures { result ≡ specs.is_new over seats.now rule.now pasts.now places.now text.now shares.now cut }
+{
+    let to = fork_in(rule, pasts, text);
+    worth_it(rule, stands(places, text), to) && really_there(over, seats, shares) < to && cut == to
+}
+
+#[total]
+fn put_one(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], places: &[Place], room: usize, shelf: Shelf, text: &[u32], shares: &[usize], cut: usize) -> Shelf
+    ensures { result ≡ specs.cond (specs.is_new over seats.now rule.now pasts.now places.now text.now shares.now cut) (specs.put room shelf (specs.take cut text.now)) shelf }
+{
+    if is_new(over, seats, rule, pasts, places, text, shares, cut) { put(room, shelf, &first_of(text, cut)) } else { shelf }
+}
+
+#[total]
+fn all_put(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], places: &[Place], room: usize, shelf: Shelf, goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Shelf
+    ensures { result ≡ specs.all_put over seats.now rule.now pasts.now places.now room shelf goes.now rows.now cuts.now }
+{
+    let mut now = shelf;
     let mut rest = goes;
     let mut shares = rows;
     let mut sizes = cuts;
     while !rest.is_empty() {
         let cut = if sizes.is_empty() { 0 } else { sizes[0] };
-        now = if shares.is_empty() { known_one(over, seats, rule, pasts, forks, most, now, &rest[0], &[], cut) } else { known_one(over, seats, rule, pasts, forks, most, now, &rest[0], &shares[0], cut) };
+        match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => {
+                now = if shares.is_empty() { put_one(over, seats, rule, pasts, places, room, now, &q.text, &[], cut) } else { put_one(over, seats, rule, pasts, places, room, now, &q.text, &shares[0], cut) };
+            }
+            Choice::Ahead(_) => {}
+        }
         rest = &rest[1..];
         shares = later(shares);
         sizes = later(sizes);
@@ -293,16 +433,26 @@ fn all_known(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], forks: &[
 }
 
 #[total]
-fn all_copied(texts: &[Vec<u32>]) -> Vec<Vec<u32>>
-    ensures { result ≡ texts.now }
+fn all_copied(places: &[Place]) -> Vec<Place>
+    ensures { result ≡ places.now }
 {
     let mut out = Vec::new();
-    let mut rest = texts;
+    let mut rest = places;
     while !rest.is_empty() {
-        out.push(copied(&rest[0]));
+        out.push(Place { text: copied(&rest[0].text), last: rest[0].last, found: rest[0].found });
         rest = &rest[1..];
     }
     out
+}
+
+#[total]
+fn known_after(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], room: usize, shelf: Shelf, goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Shelf
+    ensures { result ≡ specs.known_after over seats.now rule.now pasts.now room shelf goes.now rows.now cuts.now }
+{
+    let Shelf { places, clock } = shelf;
+    let old = all_copied(&places);
+    let found = all_found(over, seats, Shelf { places, clock: tick(clock) }, goes, rows);
+    all_put(over, seats, rule, pasts, &old, room, found, goes, rows, cuts)
 }
 
 #[derive(Drop)]
@@ -359,12 +509,12 @@ where
     #[total]
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
         let before = std::mem::take(&mut self.known.pasts);
-        let old = std::mem::take(&mut self.known.forks);
+        let old = Shelf { places: std::mem::take(&mut self.known.shelf.places), clock: self.known.shelf.clock };
         let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
         let pasts = all_noted(self.texts, before, &goes);
-        let cuts = all_cuts(self.over, seats, &self.rule, &pasts, &old, &goes, &rows, &cuts);
-        let forks = all_known(self.over, seats, &self.rule, &pasts, &old, self.most, all_copied(&old), &goes, &rows, &cuts);
-        self.known = Known { pasts, forks };
+        let cuts = all_cuts(self.over, seats, &self.rule, &pasts, &old.places, &goes, &rows, &cuts);
+        let shelf = known_after(self.over, seats, &self.rule, &pasts, self.most, old, &goes, &rows, &cuts);
+        self.known = Known { pasts, shelf };
         Considered { goes, rows, told, cuts }
     }
 }
@@ -378,5 +528,5 @@ where
     ensures { result-Thinker.meaning result ≡ specs.ends_at_forks (M-Thinker.meaning thinker) unit past least texts forks over }
 {
     let rule = Rule { unit: unit as usize, past: past as usize, least: least as usize };
-    Forking { rule, texts: texts as usize, most: forks as usize, over: over as usize, mind: thinker, known: Known { pasts: Vec::new(), forks: Vec::new() } }
+    Forking { rule, texts: texts as usize, most: forks as usize, over: over as usize, mind: thinker, known: Known { pasts: Vec::new(), shelf: Shelf { places: Vec::new(), clock: 0 } } }
 }

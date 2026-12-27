@@ -5,23 +5,11 @@ use awaited::{Waiting, arrived, starts};
 use coalesced::common;
 use contract::Port as Gate;
 use contract::{Ground, Store};
-use ends_at_forks::{Past, Rule, is_fork, last_ones, same_text};
+use ends_at_forks::{Past, Rule, Shelf, deepest, has_room, is_fork, last_ones, place_for, put, used};
 use followed::{Line, asked_in, from_line, moved, size_at, told};
 use serving::Handle;
-use shelved::{Part, lowest, offered, reach, tick};
+use shelved::{Part, offered, reach, tick};
 use watching::Watcher;
-
-#[derive(Drop)]
-pub struct Place {
-    pub text: Vec<u32>,
-    pub last: usize,
-}
-
-#[derive(Drop)]
-pub struct Shelf {
-    pub places: Vec<Place>,
-    pub clock: usize,
-}
 
 #[total]
 fn copied(text: &[u32]) -> Vec<u32>
@@ -47,66 +35,10 @@ fn place_word(base: usize, n: usize) -> u32
 }
 
 #[total]
-fn used_at(places: &[Place]) -> Vec<u64>
-    ensures { result ≡ specs.used_at places.now }
-{
-    let mut out = Vec::new();
-    let mut rest = places;
-    while !rest.is_empty() {
-        out.push(rest[0].last as u64);
-        rest = &rest[1..];
-    }
-    out
-}
-
-#[total]
-fn put_place(places: &mut Vec<Place>, index: usize, place: Place)
-    ensures { places.new ≡ specs.put_place places.old index place }
-{
-    if index < places.len() { places[index] = place; } else { places.push(place); }
-}
-
-#[total]
-fn text_at(places: &[Place], index: usize) -> Vec<u32>
-    ensures { result ≡ (specs.get_or places.now index (specs.no_place)).text }
-{
-    if index < places.len() { copied(&places[index].text) } else { Vec::new() }
-}
-
-#[total]
-fn touch(shelf: &mut Shelf, index: usize)
-    ensures { shelf.new ≡ specs.touched shelf.old index }
-{
-    let text = text_at(&shelf.places, index);
-    let last = shelf.clock;
-    put_place(&mut shelf.places, index, Place { text, last });
-}
-
-#[total]
 fn having(lines: &[Line], port: u32, over: usize, part: &Part) -> usize
     ensures { result ≡ specs.having lines.now port over part.now }
 {
     if size_at(lines, port, part.source).saturating_sub(part.keep) <= over { part.keep } else { 0 }
-}
-
-#[total]
-fn deepest(places: &[Place], text: &[u32], most: usize) -> (usize, usize)
-    ensures { result ≡ specs.deepest places.now text.now most 0 (0, 0) }
-{
-    let mut index = 0;
-    let mut deep = 0;
-    let mut i = 0;
-    let mut rest = places;
-    while !rest.is_empty() {
-        let size = rest[0].text.len();
-        if deep < size && size <= most && common(&rest[0].text, text) == size {
-            index = i;
-            deep = size;
-        }
-        i += 1;
-        rest = &rest[1..];
-    }
-    (index, deep)
 }
 
 #[total]
@@ -117,26 +49,24 @@ fn most_at(lines: &[Line], port: u32, part: &Part) -> usize
 }
 
 #[total]
-fn deepest_at(places: &[Place], lines: &[Line], port: u32, seat: u32, most: usize) -> (usize, usize)
-    ensures { result ≡ specs.deepest places.now (specs.line_in lines.now port seat).text most 0 (0, 0) }
+fn find_in(store: u32, base: usize, i: usize, text: &[u32], most: usize, have: usize, shelf: Shelf, out: &mut Vec<u32>) -> Shelf
+    ensures { (result, out.new) ≡ (let d = specs.deepest shelf.places text.now most 0 (0, 0) in specs.cond (specs.ltb have d.1) (specs.used shelf text.now most, out.old ++ [ 2, specs.word i, store, specs.place_word base d.0 ]) (shelf, out.old)) }
 {
-    let found = from_line(lines, port, seat);
-    if found.is_empty() { return deepest(places, &[], most); }
-    deepest(places, &found[0].text, most)
+    let (index, deep) = deepest(&shelf.places, text, most);
+    if deep <= have { return shelf; }
+    out.extend_from_slice(&[2, word(i), store, place_word(base, index)]);
+    used(shelf, text, most)
 }
 
 #[total]
-fn find_one(store: u32, base: usize, lines: &[Line], port: u32, i: usize, part: &Part, have: usize, shelf: &mut Shelf, out: &mut Vec<u32>, named: &mut Vec<usize>)
-    ensures { (shelf.new, (out.new, named.new)) ≡ specs.find_one store base lines.now port i part.now have (shelf.old, (out.old, named.old)) }
+fn find_one(store: u32, base: usize, lines: &[Line], port: u32, i: usize, part: &Part, have: usize, shelf: Shelf, out: &mut Vec<u32>) -> Shelf
+    ensures { (result, out.new) ≡ specs.find_one store base lines.now port i part.now have (shelf, out.old) }
 {
     let most = most_at(lines, port, part);
-    if have >= most { return; }
-    let (index, deep) = deepest_at(&shelf.places, lines, port, part.seat, most);
-    if have < deep {
-        touch(shelf, index);
-        out.extend_from_slice(&[2, word(i), store, place_word(base, index)]);
-        named.push(index);
-    }
+    if have >= most { return shelf; }
+    let found = from_line(lines, port, part.seat);
+    if found.is_empty() { return find_in(store, base, i, &[], most, have, shelf, out); }
+    find_in(store, base, i, &found[0].text, most, have, shelf, out)
 }
 
 #[total]
@@ -153,43 +83,21 @@ fn havings(lines: &[Line], port: u32, over: usize, asked: &[Part]) -> Vec<usize>
 }
 
 #[total]
-fn finds(store: u32, base: usize, lines: &[Line], port: u32, asked: &[Part], haves: &[usize], shelf: &mut Shelf, out: &mut Vec<u32>, named: &mut Vec<usize>)
-    ensures { (shelf.new, (out.new, named.new)) ≡ specs.finds store base lines.now port 0 asked.now haves.now (shelf.old, (out.old, named.old)) }
+fn finds(store: u32, base: usize, lines: &[Line], port: u32, asked: &[Part], haves: &[usize], shelf: Shelf, out: &mut Vec<u32>) -> Shelf
+    ensures { (result, out.new) ≡ specs.finds store base lines.now port 0 asked.now haves.now (shelf, out.old) }
 {
+    let mut now = shelf;
     let mut i = 0;
     let mut rest = asked;
     let mut have = haves;
     while !rest.is_empty() {
-        if have.is_empty() { return; }
-        find_one(store, base, lines, port, i, &rest[0], have[0], shelf, out, named);
+        if have.is_empty() { return now; }
+        now = find_one(store, base, lines, port, i, &rest[0], have[0], now, out);
         i += 1;
         rest = &rest[1..];
         have = &have[1..];
     }
-}
-
-#[total]
-fn among(named: &[usize], index: usize) -> bool
-    ensures { result ≡ specs.among named.now index }
-{
-    let mut rest = named;
-    while !rest.is_empty() {
-        if rest[0] == index { return true; }
-        rest = &rest[1..];
-    }
-    false
-}
-
-#[total]
-fn holds_it(places: &[Place], text: &[u32]) -> bool
-    ensures { result ≡ specs.holds_it places.now text.now }
-{
-    let mut rest = places;
-    while !rest.is_empty() {
-        if same_text(&rest[0].text, text) { return true; }
-        rest = &rest[1..];
-    }
-    false
+    now
 }
 
 #[total]
@@ -205,43 +113,36 @@ fn is_point(rule: &Rule, pasts: &[Past], waiting: &[Waiting], text: &[u32]) -> b
 }
 
 #[total]
-fn place_for(room: usize, places: &[Place]) -> usize
-    ensures { result ≡ specs.place_for room places.now }
+fn keep_one(store: u32, base: usize, room: usize, i: usize, text: &[u32], shelf: Shelf, out: &mut Vec<u32>) -> Shelf
+    ensures { (result, out.new) ≡ specs.keep_one store base room i text.now (shelf, out.old) }
 {
-    if places.len() < room { places.len() } else { lowest(&used_at(places)) }
+    if !has_room(room, &shelf, text) { return shelf; }
+    out.extend_from_slice(&[3, word(i), store, place_word(base, place_for(room, &shelf.places))]);
+    put(room, shelf, text)
 }
 
 #[total]
-fn keep_one(store: u32, base: usize, room: usize, i: usize, text: &[u32], named: &[usize], shelf: &mut Shelf, out: &mut Vec<u32>)
-    ensures { (shelf.new, out.new) ≡ specs.keep_one store base room i text.now named.now (shelf.old, out.old) }
-{
-    let index = place_for(room, &shelf.places);
-    if room == 0 || holds_it(&shelf.places, text) || among(named, index) { return; }
-    let last = shelf.clock;
-    put_place(&mut shelf.places, index, Place { text: copied(text), last });
-    out.extend_from_slice(&[3, word(i), store, place_word(base, index)]);
-}
-
-#[total]
-fn keep_at(store: u32, base: usize, room: usize, rule: &Rule, pasts: &[Past], waiting: &[Waiting], lines: &[Line], port: u32, i: usize, part: &Part, named: &[usize], shelf: &mut Shelf, out: &mut Vec<u32>)
-    ensures { (shelf.new, out.new) ≡ specs.keep_at store base room rule.now pasts.now waiting.now lines.now port i part.now named.now (shelf.old, out.old) }
+fn keep_at(store: u32, base: usize, room: usize, rule: &Rule, pasts: &[Past], waiting: &[Waiting], lines: &[Line], port: u32, i: usize, part: &Part, shelf: Shelf, out: &mut Vec<u32>) -> Shelf
+    ensures { (result, out.new) ≡ specs.keep_at store base room rule.now pasts.now waiting.now lines.now port i part.now (shelf, out.old) }
 {
     let found = from_line(lines, port, part.seat);
-    if found.is_empty() { return; }
-    if part.draw == 0 && found[0].text.len() > 0 && is_point(rule, pasts, waiting, &found[0].text) { keep_one(store, base, room, i, &found[0].text, named, shelf, out); }
+    if found.is_empty() { return shelf; }
+    if part.draw == 0 && found[0].text.len() > 0 && is_point(rule, pasts, waiting, &found[0].text) { keep_one(store, base, room, i, &found[0].text, shelf, out) } else { shelf }
 }
 
 #[total]
-fn keeps(store: u32, base: usize, room: usize, rule: &Rule, pasts: &[Past], waiting: &[Waiting], lines: &[Line], port: u32, asked: &[Part], named: &[usize], shelf: &mut Shelf, out: &mut Vec<u32>)
-    ensures { (shelf.new, out.new) ≡ specs.keeps store base room rule.now pasts.now waiting.now lines.now port 0 asked.now named.now (shelf.old, out.old) }
+fn keeps(store: u32, base: usize, room: usize, rule: &Rule, pasts: &[Past], waiting: &[Waiting], lines: &[Line], port: u32, asked: &[Part], shelf: Shelf, out: &mut Vec<u32>) -> Shelf
+    ensures { (result, out.new) ≡ specs.keeps store base room rule.now pasts.now waiting.now lines.now port 0 asked.now (shelf, out.old) }
 {
+    let mut now = shelf;
     let mut i = 0;
     let mut rest = asked;
     while !rest.is_empty() {
-        keep_at(store, base, room, rule, pasts, waiting, lines, port, i, &rest[0], named, shelf, out);
+        now = keep_at(store, base, room, rule, pasts, waiting, lines, port, i, &rest[0], now, out);
         i += 1;
         rest = &rest[1..];
     }
+    now
 }
 
 #[total]
@@ -411,13 +312,12 @@ fn noted(ground: &Ground, store: u32, base: usize, room: usize, rule: &Rule, ove
     let asked = asked_in(words);
     let mut shelf = shelf;
     let mut out = Vec::new();
-    let mut named = Vec::new();
     let haves = havings(&old, port, over, &asked);
     let lines = moved(old, port, first_word(words), &asked);
     if offered(ground, port, store) {
         shelf.clock = tick(shelf.clock);
-        finds(store, base, &lines, port, &asked, &haves, &mut shelf, &mut out, &mut named);
-        keeps(store, base, room, rule, &pasts, &waiting, &lines, port, &asked, &named, &mut shelf, &mut out);
+        shelf = finds(store, base, &lines, port, &asked, &haves, shelf, &mut out);
+        shelf = keeps(store, base, room, rule, &pasts, &waiting, &lines, port, &asked, shelf, &mut out);
     }
     let left = served_on(&lines, port, &asked, waiting);
     (Memory { lines, waiting: left, pasts, shelf }, out)
