@@ -11,10 +11,11 @@ from .evolve import ROOT, Evolve
 from .forms import is_number, part_of, put_at, read_forms, subterms, write
 from .handed import LARGEST_NUMBER
 from .library import Library
-from .selection import Selection
+from .selection import Selection, short_name
 
 HANDED = ("dialect", "ground", "book", "menu")
 GROUP = 32
+PICK = "picking.Pick"
 LIMITS = int(re.search(r"^limits_size = (\d+)$", (FIRST / "worker/specs/Start.antt").read_text(), re.M)[1])
 
 SORTS = """from Rattle.component.specs use Component, Either
@@ -140,6 +141,7 @@ class Opened:
             raise CannotOpen("only a log that writes one engine out in a single step can be opened")
         self.engine = next(step for step in steps if step[0] == "bind")[2]
         ranges, selection = Ranges(library), Selection([("bind", "engine", self.engine)], library)
+        self.library, self.places = library, [hole for hole in selection.holes if not hole.is_number]
         self.numbers = [self.number(hole, ranges) for hole in selection.holes if hole.is_number]
         words = [number.word for number in self.numbers]
         if not words or len(set(words)) != len(words):
@@ -170,6 +172,38 @@ class Opened:
         for number, value in zip(self.numbers, values):
             term = put_at(term, number.path, value)
         return term
+
+    def choices(self):
+        picks = {number.path: number.name for number in self.numbers}
+        inside = {hole.path[1:] for hole in self.places if self.pick_of(self.at(hole.path[1:-1])) is not None}
+        return {hole.name: self.leaves(hole.path[1:], picks) for hole in self.places
+                if hole.path[1:] not in inside and self.pick_of(self.at(hole.path[1:])) is not None}
+
+    def leaves(self, path, picks):
+        term = self.at(path)
+        at = self.pick_of(term)
+        if at is None:
+            return {short_name(term): {"picks": {}, "numbers": [name for where, name in picks.items() if where[:len(path)] == path]}}
+        found, sides = {}, [side for side in range(1, len(term)) if side != at]
+        for value, side in enumerate(sides):
+            for name, leaf in self.leaves((*path, side), picks).items():
+                if name in found:
+                    raise CannotOpen(f"a choice holds {name} twice")
+                found[name] = dict(leaf, picks={picks[(*path, at)]: value, **leaf["picks"]})
+        return found
+
+    def at(self, path):
+        term = self.engine
+        for step in path:
+            term = term[step]
+        return term
+
+    def pick_of(self, term):
+        if isinstance(term, str) or not part_of(term):
+            return None
+        signature = self.library.signature(part_of(term))
+        found = [at for at, name in enumerate(signature.names, 1) if (PICK, name) in signature.premises]
+        return found[0] if found else None
 
     def renumbered(self):
         count = iter(range(1, len(self.numbers) + 1))
@@ -367,7 +401,8 @@ handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
             "made_for": f"{self.asked.name}\n",
             "log": write(("log", *steps)) + "\n",
             "numbers.json": json.dumps({"numbers": [number.name for number in self.numbers],
-                                        "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers}}, indent=1) + "\n",
+                                        "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers},
+                                        "choices": self.opened.choices()}, indent=1) + "\n",
             "today.json": json.dumps({number.name: int(number.today) for number in self.numbers}, indent=1) + "\n",
             "numbers/src/lib.rt": self.numbers_source(),
             "numbers/specs/Lib.antt": self.numbers_statement(),
