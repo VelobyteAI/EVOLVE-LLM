@@ -85,7 +85,7 @@ Today's other engines keep room for a text of full length in every sequence. If 
 * **If the memories differ in size,** the worker uses as much on each card as the smallest has. A callable may have more than the engine counts on, never less. The rest of the larger ones stays idle.
 * **If their steps differ,** the worker ends with exit 11 and says so. A text rounded to another step can seem smaller than it is to the card. It also ends with 11 if one of them shares no memory or has no room for a text of full length, and with 9 if one is untrusted.
 * **Where a request goes:** [`home_or_free`](../../library/engine/home_or_free) in `answering_spread-log` counts the tokens that a card would have to read, and 512 for each request that the card has open. So a long chat stays on the card that has its text, and a short one goes where less is to do. It doesn't see how full a card's memory is.
-* **If a card is lost,** it's as with [any engine for several](#more-than-one-callable): the others take over, and without the first one the worker finishes the open replies and ends with exit 8.
+* **If a card is lost,** it's as with [any engine for several](#more-than-one-callable).
 
 **It has served a made-up model only,** two copies on one machine with a memory each. Every reply was the one that the model gives, also with memory for only four texts of full length, with two sizes, and after a copy was lost. No real model and no card has been tried, and no speed was measured. The numbers can't be [handed over at the start](#numbers-handed-over-at-the-start) yet.
 
