@@ -60,7 +60,6 @@ class Streams:
 
     def leave(self, sequence):
         if stream := self.live.pop(sequence, None):
-            del self.names[stream.request.request_id]
             self.leaving.append(stream)
 
     def end(self, sequence):
@@ -68,11 +67,13 @@ class Streams:
         self.part()
 
     def part(self, at_once=False):
-        gone = [stream for stream in self.leaving if at_once or not any(heir.waits() for heir in stream.heirs)]
+        gone = [stream for stream in self.leaving if stream.reaches(stream.goal) and (at_once or not any(heir.waits() for heir in stream.heirs))]
         self.leaving = [stream for stream in self.leaving if stream not in gone]
         self.engine.abort_requests([stream.request.request_id for stream in gone])
         for stream in gone:
+            del self.names[stream.request.request_id]
             self.forget(stream.request.block_hashes)
+        return gone
 
     def forget(self, hashes):
         kept = max((bisect_left(range(min(len(hashes), len(held))), True, key=lambda n: hashes[n] != held[n])
@@ -99,7 +100,7 @@ class Streams:
     def turn(self):
         scheduler = self.engine.scheduler
         begun = [stream for stream in self.names.values() if stream.request.status.name == "RUNNING"]
-        scheduler.running[:] = [stream.request for stream in begun if len(stream.told) <= stream.goal - stream.start + self.bank]
+        scheduler.running[:] = [stream.request for stream in begun if len(stream.told) <= stream.goal - stream.start + self.bank * (stream not in self.leaving)]
         asked = bool(scheduler.waiting or scheduler.running)
         outputs, computed = self.engine.step_fn()
         for told in (outputs or {}).values():
@@ -119,7 +120,7 @@ class Streams:
         self.idle = self.idle + 1 if asked and not computed and not outputs else 0
         if self.idle > self.engine.batch_queue_size:
             self.idle = 0
-            self.part(at_once=True) if self.leaving else self.spare()
+            self.part(at_once=True) or self.spare()
         self.part()
 
     def forward(self, mode, moves, rows):
@@ -129,7 +130,7 @@ class Streams:
             end, stream, before = fed + draw, self.live.get(sequence), []
             first = end + 1 - max(1, want)
             if not stream or sequence in moved or first < stream.start or not stream.goes_on(history, tokens):
-                text = history + tokens
+                text = self.told_by(stream, history) + tokens
                 before = [Side(text[:n]) for n in range(first, fed)]
                 self.aside += before
                 stream, first = self.begin(sequence, text, end), max(first, fed)
@@ -145,6 +146,14 @@ class Streams:
             self.turn()
 
         return read
+
+    def told_by(self, stream, history):
+        if LATER[0] not in history:
+            return history
+        first = history.index(LATER[0])
+        while not stream.reaches(len(history) - 1):
+            self.turn()
+        return history[:first] + stream.chosen(first, len(history) - 1)
 
     def hold(self, texts):
         self.moved = {sequence for sequence, source, keep, _ in texts if keep and source != sequence}
