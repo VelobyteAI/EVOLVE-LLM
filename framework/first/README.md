@@ -13,6 +13,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`sharing`](sharing), [`sharing-log`](sharing-log) | The same for a callable whose sequences [share one memory](#an-engine-whose-texts-share-memory) |
 | [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers more kinds of request](#an-engine-that-answers-more-kinds-of-request), and its selection. It stands beside the default, and you get it only by asking for it. |
 | [`answering_spread`](answering_spread), [`answering_spread-log`](answering_spread-log) | The same kinds of request [on several cards, each with a memory that its texts share](#several-cards-that-each-share-a-memory), and its selection |
+| [`answering_sharing`](answering_sharing), [`answering_sharing-log`](answering_sharing-log) | The same kinds of request [on a card with little memory](#more-kinds-of-request-on-a-small-card), for a callable whose sequences share it, and its selection |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
@@ -247,6 +248,22 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 **Thinking, the text parts, and token ids and several stop texts on `/v1/completions` have served it too,** in float32 and always with the most likely token, beside vLLM's own server. Thoughts shown, hidden and switched off, tools beside thoughts, stop texts and ids gave the same thoughts, texts, calls, `finish_reason` and counts, whole and streamed, to the end and cut off. Two things differed. The one was a message with an empty text part, as said above. The other was white space: if the model writes only line breaks between its thoughts and a call, they come as `content` here, and vLLM leaves them out unless it streams. lm-eval was a client, with a few questions of gsm8k as token ids: its replies were the same from both servers. That says nothing about how well the model answers.
 
 **The real DeepSeek distill of 1.5B has served chat, token ids and several stop texts,** also in float32, with the most likely token and beside vLLM's own server. Its thoughts shown and hidden, beside schemas and `json_object`, messages in several text parts, ids, and stop texts after prompts given as ids gave the same thoughts, answers, `finish_reason` and counts, whole and streamed. Without `include_reasoning` its thoughts stay hidden here, and vLLM shows them; the answer was the same. Every reply under a schema that came to its end kept to it. Not tried with thinking: a larger model, and a temperature above 0.
+
+## More kinds of request on a small card
+
+**It's for one card with little room, whose clients need tools, JSON or `/v1/completions`:** the card can't hold a text of full length for every request that is to run at once. [`answering_sharing`](answering_sharing) joins the front of `answering` to the back of `sharing`. Build it with `PROBLEM=answering_sharing SELECTION=framework/first/answering_sharing-log framework/first/build`.
+
+* **What it promises:** [`Always_answers_sharing`](../../library/engine/answers_sharing), that is what `answering` promises, over a memory that the sequences share. The list of kinds is the same, and so is [what is served and what is refused](#an-engine-that-answers-more-kinds-of-request).
+* **What it needs:** what [`sharing`](#an-engine-whose-texts-share-memory) needs of its callable, with the same exit 11 if the memory is missing or too small, and what `answering` needs of its model, by `needs.json`. With vLLM's callable set `share`, and `schemas` too for replies in JSON.
+* **Who comes in:** as in `sharing`, a question comes in once its text and all that it may still say fit. A completion without `max_tokens` counts with 16 tokens, a chat without it with all that its context leaves. So set `max_tokens` in chat, or few run at once.
+
+**It has served a small real model on a small card,** Qwen3-0.6B in float32, always with the most likely token, through vLLM's callable with `share` and `schemas`. Tools, JSON, `/v1/completions` and plain chat came all at once, whole and streamed, with memory for only a few of them. Every reply was the one it gets alone, and every JSON text that came to its end kept to its schema.
+
+* **As selected, no running reply ever lost its text.** Only texts of finished ones were given back.
+* **With less room kept on purpose,** in a worker built for the trial, running replies did lose their text. Calls, JSON and plain texts were taken up again in the middle, and every reply was still the one it gets alone.
+* **No gain in speed is shown.** Nothing was compared for that. Not tried either: a larger model, bfloat16, and a temperature above 0.
+
+**When not to take it:** if all texts fit at full length, take `answering`. This engine sends one call at a time and guesses no tokens, as `sharing` does, so expect it to be slower where there's room. If your clients only chat, `sharing` is enough.
 
 ## When the worker stops
 
