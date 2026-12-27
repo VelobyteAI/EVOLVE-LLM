@@ -8,4 +8,6 @@
 
 `gives_by_worth` stands inside `starts_within`, and `comes_home` inside `gives_by_worth`, so their numbers stand there.
 
+**A running reply gives its text back at most once for want of room.** The 100 behind `whole_beside` says how many per cent of its unwritten tokens a new question must find room for. With less, more questions run at once, and if the replies turn out long, running ones must give their texts back and read them again. [`comes_back_once`](../../../../library/engine/comes_back_once) stands around `starts_within`: a reply that has given its text back comes in again only when all it may still write has room, and then keeps its place. At 100 it should hardly ever have anything to do.
+
 [`rides_apart`](../../../../library/engine/rides_apart) stands around the thinker with 1, as on the other page. A reply that is still in one call can go into the next by naming the token to come. It gets one token there, and what the callable has ready for it stays unused in that call. So while a question that isn't under way goes, those under way stay out. They rest when their call is answered, and go into the next with their guesses.
