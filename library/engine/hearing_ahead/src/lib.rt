@@ -7,7 +7,7 @@ use contract::Ground;
 use hearing_guesser::Draft;
 use overlapped::Seat;
 use packing::{Limits, unpack_four};
-use running_ahead::{Flights, Keeping, Ride, Thinker, bare_berths, take_event};
+use running_ahead::{Flights, Held, Keeping, Report, Ride, Thinker, bare_berths, take_event};
 use told_drafts::{Told, read};
 
 #[derive(Drop)]
@@ -134,29 +134,67 @@ fn named(backs: usize, rides: &[Ride], told: Vec<Told>) -> Vec<Draft>
 }
 
 #[total]
-fn drafts_in(backs: usize, rides: &[Ride], words: &[u32]) -> Vec<Draft>
-    ensures { result ≡ specs.drafts_in backs rides.now words.now }
+fn held_in(words: &[u32]) -> Vec<Held>
+    ensures { result ≡ specs.held_in words.now }
 {
-    if word(words, 1, 1) != 0 { return Vec::new(); }
-    named(backs, rides, read(past(rides, after(words, 2))))
+    let mut out = Vec::new();
+    let mut rest = words;
+    let mut left = words.len();
+    while left > 0 {
+        if rest.len() < 2 { return out; }
+        let kind = word(rest, 0, 0);
+        if kind == 3 {
+            rest = after(rest, 2);
+        } else if kind == 1 || kind == 4 {
+            rest = after(rest, 3);
+        } else if kind == 2 {
+            if rest.len() >= 4 && word(rest, 1, 1) == 0 { out.push(Held { place: word(rest, 2, 0), tokens: word(rest, 3, 0) }); }
+            rest = after(rest, 4);
+        } else {
+            let size = 4 + word(rest, 3, 0);
+            if kind != 5 || rest.len() < size { return out; }
+            rest = after(rest, size);
+        }
+        left -= 1;
+    }
+    out
 }
 
 #[total]
-fn reported(backs: &Backs, h: &Flights, words: &[u32]) -> Vec<Draft>
+fn report_in(backs: usize, rides: &[Ride], words: &[u32]) -> Option<Report>
+    ensures { result ≡ specs.report_in backs rides.now words.now }
+{
+    if word(words, 1, 1) != 0 { return None; }
+    let rest = past(rides, after(words, 2));
+    Some(Report { drafts: named(backs, rides, read(rest)), held: held_in(rest) })
+}
+
+#[total]
+fn reported(backs: &Backs, h: &Flights, words: &[u32]) -> Option<Report>
     ensures { result ≡ specs.reported backs.now h.now words.now }
 {
     let ticket = word(words, 0, 2);
-    if ticket == 0 { return drafts_in(backs.one, &h.one, words); }
-    if ticket == 1 { return drafts_in(backs.two, &h.two, words); }
-    Vec::new()
+    if ticket == 0 { return report_in(backs.one, &h.one, words); }
+    if ticket == 1 { return report_in(backs.two, &h.two, words); }
+    None
 }
 
 #[total]
-fn heard_now(backs: &Backs, h: &Flights, event: &Event<Port>) -> Vec<Draft>
+fn heard_now(backs: &Backs, h: &Flights, event: &Event<Port>) -> Option<Report>
     ensures { result ≡ specs.heard_now backs.now h.now event.now }
 {
     if let Event::Heard(Either::Left(0), message) = event { return reported(backs, h, &unpack_four(message)); }
-    Vec::new()
+    None
+}
+
+#[total]
+fn inform<level l, M: Thinker<l>>(mind: &mut M, report: Option<Report>)
+where
+    l >= 1,
+    logic l
+    ensures { M-Thinker.meaning mind.new ≡ specs.informed_mind (M-Thinker.meaning mind.old) report }
+{
+    if let Some(report) = report { mind.hears(&report); }
 }
 
 #[derive(Drop)]
@@ -178,8 +216,7 @@ where
 
     #[total]
     fn step(&mut self, event: Event<Port>) -> Vec<Act<Port>> {
-        let drafts = heard_now(&self.backs, &self.hands, &event);
-        self.mind.hears(&drafts);
+        inform(&mut self.mind, heard_now(&self.backs, &self.hands, &event));
         let acts = take_event(&self.limits, &mut self.hands, &mut self.mind, self.most, self.later, event);
         noted(&acts, &mut self.backs);
         acts
