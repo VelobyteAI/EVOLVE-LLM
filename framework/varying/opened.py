@@ -98,7 +98,7 @@ class Ranges:
                 most, below = min((int(high) - strict, strict), (LARGEST_NUMBER, False) if most is None else (most, below))
             else:
                 return None
-        return None if most is None else Range(least, most, above, below)
+        return Range(least, LARGEST_NUMBER if most is None else most, above, below)
 
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
