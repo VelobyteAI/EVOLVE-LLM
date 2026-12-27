@@ -183,7 +183,10 @@ class Opened:
         term = self.at(path)
         at = self.pick_of(term)
         if at is None:
-            return {short_name(term): {"picks": {}, "numbers": [name for where, name in picks.items() if where[:len(path)] == path]}}
+            within = [name for where, name in picks.items() if where[:len(path)] == path]
+            places = [hole.name for hole in self.places if len(hole.path) - 1 > len(path) and hole.path[1:len(path) + 1] == path
+                      and self.pick_of(self.at(hole.path[1:])) is not None and self.pick_of(self.at(hole.path[1:-1])) is None]
+            return {short_name(term): {"picks": {}, "numbers": within, "places": places}}
         found, sides = {}, [side for side in range(1, len(term)) if side != at]
         for value, side in enumerate(sides):
             for name, leaf in self.leaves((*path, side), picks).items():
