@@ -1,19 +1,19 @@
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
-from .forms import subterms, write
+from .forms import subterms, swap, write
 from .handed import OpenEngine
 
 BACK = "open_back"
 JOINED = "joint.together"
 DIALECT = "guard_ground.small_dialect"
 GROUND = "ground"
+MEMORY = "memory"
 SORT = ("component.Component", ("component.Either", "serving.Handle", "packing.Channel"))
 
 SOURCE = """use component::{{Component, Either}};
-use guard_ground::{{ground_storing, ground_with}};
-use guard_play::{{SEATS, played_by}};
-use {back}::{back};
+{uses}use {back}::{back};
 use open_numbers::Numbers;
 use packing::Channel;
 use serving::Handle;
@@ -41,7 +41,15 @@ where
     {back}(ground_with(seats), {handed})
 }}
 
-#[total]
+{storing}#[total]
+pub fn play(n: &Numbers, draw: &Vec<u8>) -> Vec<u8>
+    requires {{ specs.In_range n.now }}
+{{
+    played_by({backs}, draw)
+}}
+"""
+
+STORING = """#[total]
 fn back_storing<level l>(n: &Numbers) -> impl Component<l, Either<Handle, Channel>> + Drop<l>
 where
     l >= 1,
@@ -51,13 +59,26 @@ where
     {back}(ground_storing(SEATS), {handed})
 }}
 
-#[total]
-pub fn play(n: &Numbers, draw: &Vec<u8>) -> Vec<u8>
-    requires {{ specs.In_range n.now }}
-{{
-    played_by(back(n, SEATS), back(n, 1), back(n, SEATS), back(n, SEATS), back(n, SEATS), back(n, SEATS), back(n, SEATS), back_storing(n), draw)
-}}
 """
+
+
+@dataclass
+class Play:
+    package: str
+    seats: tuple
+    promise: str
+    memory: tuple = ()
+    stores: bool = False
+
+    def source(self, handed):
+        grounds = "{ground_storing, ground_with}" if self.stores else "ground_with"
+        backs = [f"back(n, {seats})" for seats in self.seats] + ["back_storing(n)"] * self.stores
+        return dict(uses=f"use guard_ground::{grounds};\nuse guard_play::SEATS;\nuse {self.package}::played_by;\n", backs=", ".join(backs),
+                    storing=STORING.format(back=BACK, handed=handed) if self.stores else "")
+
+
+ALONE = Play("guard_play", ("SEATS", "1", *["SEATS"] * 5), "contract.Always_backs_within", stores=True)
+SHARING = Play("guard_pool", ("SEATS", "1", *["SEATS"] * 10), "shared_memory.Always_backs_sharing", (("shared_memory.only", "guard_pool.small_memory"),))
 
 
 class OpenBack:
@@ -69,7 +90,11 @@ class OpenBack:
         if engine.term[0] != JOINED:
             raise SystemExit(f"the engine is not a front and a back put together by {JOINED}")
         self.back = engine.term[-1]
-        self.steps = [step for step in engine.steps if step[0] == "state" and self.is_about_numbers(step, {GROUND})]
+        self.play = SHARING if MEMORY in subterms(self.back) else ALONE
+        self.steps = [self.small(step) for step in engine.steps if step[0] == "state" and self.is_about_numbers(step, {GROUND, MEMORY})]
+
+    def small(self, term):
+        return swap(term, MEMORY, "guard_pool.small_memory")
 
     def is_about_numbers(self, fact, known=frozenset()):
         named = {term for term in subterms(fact) if isinstance(term, str)}
@@ -80,21 +105,21 @@ class OpenBack:
                 ("inputs", (GROUND, "contract.Ground"), *((name, "Nat") for name in self.numbers)),
                 ("assume", ("contract.Told", DIALECT, GROUND), ("guessing.Alone", GROUND), *self.assumed),
                 ("params", ("back", SORT)),
-                ("require", ("contract.Always_backs_within", DIALECT, GROUND, "back")),
+                ("require", (self.play.promise, DIALECT, GROUND, *self.play.memory, "back")),
                 ("yield", "back", SORT),
                 ("promise", "total"))
 
     def source(self):
         fields = ", ".join(f"{name}: word(said, {4 * at})" for at, name in enumerate(self.numbers))
         handed = ", ".join(f"n.{name} as u64" for name in self.numbers)
-        return SOURCE.format(back=BACK, size=4 * len(self.numbers), fields=fields, handed=handed)
+        return SOURCE.format(back=BACK, size=4 * len(self.numbers), fields=fields, handed=handed, **self.play.source(handed))
 
 
 def main():
     problem, log, out = map(Path, sys.argv[1:])
     found = OpenBack(problem, log)
     (out / "problem").write_text(write(found.problem()) + "\n")
-    (out / "log").write_text(write(("log", *found.steps, ("bind", "back", found.back))) + "\n")
+    (out / "log").write_text(write(("log", *found.steps, ("bind", "back", found.small(found.back)))) + "\n")
     (out / "numbers.rt").write_text(found.source())
 
 
