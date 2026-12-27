@@ -155,7 +155,7 @@ New questions keep coming to 16 sequences. For every fifth one the callable answ
 
 ### Prompts whose failure nobody is told
 
-Twelve groups of eight questions share a long beginning, three of them the whole prompt. An engine may send a prompt without asking for a token, and then a callable has no word to say that computing it failed. Half of these entries, drawn at random, fail here, silently, a repeat as likely as a first try. From then on every entry that builds on that sequence fails too, until the sequence is written anew.
+Twelve groups of six questions share a long beginning. The first two clients of a group leave within five rounds, before they hear a token; the other four come later, most with the very same prompt. An engine may send a prompt without asking for a token, and then a callable has no word to say that computing it failed. Half of these entries, drawn at random, fail here, silently, a repeat as likely as a first try. From then on every entry that builds on that sequence fails too, until the sequence is written anew.
 
 * **The fault:** a second question starts from the broken text, is asked again, starts from it again, and its client gets an error although its own prompt was never at fault.
 * **It is a stop** if any reply breaks off: asking once more, with the whole prompt, always helps.
