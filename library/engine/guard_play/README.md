@@ -153,6 +153,15 @@ New questions keep coming to 16 sequences. For every fifth one the callable answ
 * **What it counts:** in how many sequences one such question lay at once, how long the other questions waited for their first token, and for those questions and the others apart, how many entries of a running reply went with a guess and how many replies never did.
 * **It is a remark** if one question lay in more than two sequences, or if more than a quarter of such replies never went with a guess while nearly all the others did. An engine that never guesses gets no remark for the second.
 
+### Prompts whose failure nobody is told
+
+Twelve groups of five questions share a long beginning, three of them the whole prompt. An engine may send a prompt without asking for a token, and then a callable has no word to say that computing it failed. Every third such entry fails here, silently. From then on every entry that builds on that sequence fails too, until the sequence is written anew.
+
+* **The fault:** a second question starts from the broken text, is asked again, starts from it again, and its client gets an error although its own prompt was never at fault.
+* **It is a stop** if any reply breaks off: asking once more, with the whole prompt, always helps.
+* **It is a remark** if the prompts are read more than twice over.
+* An engine that never sends a prompt without asking for a token passes without having shown anything. The count of such entries says so.
+
 ### More chats than the memory holds
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. 16 chats with four turns each on 16 sequences. Every chat has a sequence, but the memory holds only about two thirds of them at their full length. Between two turns a client is silent for a while.
