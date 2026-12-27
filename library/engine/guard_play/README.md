@@ -153,22 +153,6 @@ New questions keep coming to 16 sequences. For every fifth one the callable answ
 * **What it counts:** in how many sequences one such question lay at once, how long the other questions waited for their first token, and for those questions and the others apart, how many entries of a running reply went with a guess and how many replies never did.
 * **It is a remark** if one question lay in more than two sequences, or if more than a quarter of such replies never went with a guess while nearly all the others did. An engine that never guesses gets no remark for the second.
 
-### Prompts whose failure nobody is told
-
-Twelve groups of six questions share a long beginning. The first two clients of a group leave within five rounds, before they hear a token; the other four come later, most with the very same prompt. In every second draw all groups begin with the same 40 tokens besides, as prompts of one template do, so many texts share equally much with a question. An engine may send a prompt without asking for a token, and then a callable has no word to say that computing it failed. Half of these entries, drawn at random, fail here, silently, a repeat as likely as a first try. From then on every entry that builds on that sequence fails too, until the sequence is written anew.
-
-* **The fault:** a second question starts from the broken text, is asked again, starts from it again, and its client gets an error although its own prompt was never at fault.
-* **It is a stop** if any reply breaks off: asking once more, with the whole prompt, always helps.
-* **It is a remark** if the prompts are read more than twice over.
-* An engine that never sends a prompt without asking for a token passes without having shown anything. The count of such entries says so.
-
-### Chats that all come back at once
-
-Ten chats rest and fill about half of the memory. Then twelve long new questions come, and one round later all ten chats come back. All together they wouldn't fit, but a call can start only one or two of the long ones, and each is done after four tokens. So there is room for the chats all the time, and nothing but new tokens needs to be read.
-
-* **It is a remark** if a text is given back that a waiting question goes on from, while more than a quarter of the memory is free and no other sequence holds as much of it. The question has to read all of it again.
-* No reply is wrong because of it, so nothing else shows it.
-
 ### More chats than the memory holds
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. 16 chats with four turns each on 16 sequences. Every chat has a sequence, but the memory holds only about two thirds of them at their full length. Between two turns a client is silent for a while.
