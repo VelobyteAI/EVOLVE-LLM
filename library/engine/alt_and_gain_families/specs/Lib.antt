@@ -1,0 +1,544 @@
+use Rattle.alt_match.specs as AM
+use Rattle.biased_alt_match.specs as BA
+use Rattle.gain_ewma_guesser.specs as GE
+use Rattle.gain_trimmed_guesser.specs as GT
+use Rattle.lz_alt_match.specs as LZ
+use Rattle.self_alt_match.specs as SF
+use Rattle.self_suffix.specs as SS
+use Rattle.streak_budget_guesser.specs as SB
+use Rattle.streak_gain_guesser.specs as SG
+use Rattle.suffix_corpus.specs as SC
+use Rattle.sure_alt_match.specs as SA
+from Rattle.drafting.specs use Bytes, Guesser, each_guess
+from Rattle.guessed.types use Question
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_or
+from std.Bool use Bool, true, false, not, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+abbrev mk_guesser : (S : Type 0) → S → (S → List Bytes → List Question → List ℕ → S × List Bytes) → Guesser
+mk_guesser S fst stp = record { State = S; first = fst; step = stp }
+
+each_guess_ext : (f g : Bytes → ℕ → Bytes) → ((t : Bytes) (m : ℕ) → f t m ≡ g t m) → each_guess f ≡ each_guess g
+each_guess_ext f g h = ap each_guess (fun_ext (λ t. fun_ext (λ m. h t m)))
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+cond_same : {A : Type 0} → (b : Bool) → (x : A) → cond b x x ≡ x
+cond_same true _ = refl
+cond_same false _ = refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+sa_lz_find_step : (text : Bytes) (last longest left end best pos : ℕ) (u : Bool) →
+    let r = SA.find_step text last longest left end best pos u in
+    (r.0, r.1.0) ≡ LZ.find_step text last longest left end best pos
+sa_lz_find_step _ _ _ zero _ _ _ _ = refl
+sa_lz_find_step text last longest (suc left) end best pos u =
+    bool_cases (leb longest best)
+      (λ hb. rw hb refl)
+      (λ hb.
+        let next = end - 1 in
+        let same = LZ.alike_pair text next last longest in
+        rw hb
+          (bool_cases (ltb best same)
+            (λ hl. rw hl (sa_lz_find_step text last longest left next same end true))
+            (λ hl. rw hl (sa_lz_find_step text last longest left next best pos (SA.next_unique u same best (get_or text end 0) (get_or text pos 0))))))
+
+sa_lz_find_in : (text : Bytes) (longest win : ℕ) →
+    let r = SA.find_in text longest win in
+    (r.0, r.1.0) ≡ LZ.find_in text longest win
+sa_lz_find_in text longest win =
+    bool_cases (ltb (length text) 2)
+      (λ hl. rw hl refl)
+      (λ hl.
+        let last = length text - 1 in
+        let left = cond (ltb win last) win last in
+        rw hl (sa_lz_find_step text last longest left last 0 last true))
+
+sa_lz_find_alt_step : (text : Bytes) (last longest forbid left end best pos : ℕ) (u : Bool) →
+    let r = SA.find_alt_step text last longest forbid left end best pos u in
+    (r.0, r.1.0) ≡ LZ.find_alt_step text last longest forbid left end best pos
+sa_lz_find_alt_step _ _ _ _ zero _ _ _ _ = refl
+sa_lz_find_alt_step text last longest forbid (suc left) end best pos u =
+    bool_cases (leb longest best)
+      (λ hb. rw hb refl)
+      (λ hb.
+        let next = end - 1 in
+        rw hb
+          (bool_cases (eqb (get_or text end 0) forbid)
+            (λ hf. rw hf (sa_lz_find_alt_step text last longest forbid left next best pos u))
+            (λ hf.
+              let same = LZ.alike_pair text next last longest in
+              rw hf
+                (bool_cases (ltb best same)
+                  (λ hl. rw hl (sa_lz_find_alt_step text last longest forbid left next same end true))
+                  (λ hl. rw hl (sa_lz_find_alt_step text last longest forbid left next best pos (SA.next_unique u same best (get_or text end 0) (get_or text pos 0))))))))
+
+sa_lz_find_alt : (text : Bytes) (longest win forbid : ℕ) →
+    let r = SA.find_alt text longest win forbid in
+    (r.0, r.1.0) ≡ LZ.find_alt text longest win forbid
+sa_lz_find_alt text longest win forbid =
+    bool_cases (ltb (length text) 2)
+      (λ hl. rw hl refl)
+      (λ hl.
+        let last = length text - 1 in
+        let left = cond (ltb win last) win last in
+        rw hl (sa_lz_find_alt_step text last longest forbid left last 0 last true))
+
+pub lz_alt_is_sure_alt : (ml mx st sc win : ℕ) → ml ≤ 1 →
+    LZ.lz_alt_match ml mx st win ≡ SA.sure_alt_match ml mx st sc win
+lz_alt_is_sure_alt ml mx st sc win hml =
+    each_guess_ext (LZ.guess_lz_alt ml mx st win) (SA.guess_sure_alt ml mx st sc win) (λ text most.
+      bool_cases (eqb most 0 || eqb (length text) 0)
+        (λ he. rw he refl)
+        (λ he.
+          let sp = SA.find_in text mx win in
+          let lp = LZ.find_in text mx win in
+          let hp : (sp.0, sp.1.0) ≡ lp = sa_lz_find_in text mx win in
+          let hp0 : sp.0 ≡ lp.0 = ap (λ x. x.0) hp in
+          let hp1 : sp.1.0 ≡ lp.1 = ap (λ x. x.1) hp in
+          let hpok : (not (leb ml lp.0 || (ltb 0 lp.0 && sp.1.1)) || leb (length text) lp.1) ≡
+                     (ltb lp.0 ml || leb (length text) lp.1) = grind only hml in
+          let forbid = get_or text lp.1 0 in
+          let sr = SA.find_alt text mx win forbid in
+          let lr = LZ.find_alt text mx win forbid in
+          let hr : (sr.0, sr.1.0) ≡ lr = sa_lz_find_alt text mx win forbid in
+          let hr0 : sr.0 ≡ lr.0 = ap (λ x. x.0) hr in
+          let hr1 : sr.1.0 ≡ lr.1 = ap (λ x. x.1) hr in
+          rw (he, hp0, hp1, hpok, hr0, hr1)
+            (bool_cases (ltb lp.0 ml || leb (length text) lp.1)
+              (λ h1. rw h1 refl)
+              (λ h1.
+                rw h1
+                  (bool_cases (leb ml lr.0)
+                    (λ h2. rw h2 refl)
+                    (λ h2.
+                      let hz : ltb 0 lr.0 ≡ false = grind only (hml, h2) in
+                      rw (h2, hz) refl))))))
+
+take_len_zero : (bl most : ℕ) → SS.take_len bl 0 most ≡ 0
+take_len_zero bl most =
+    let b = cond (ltb bl 64) bl 64 in
+    let hz : b * 0 ≡ 0 = omega in
+    let h0 : cond (ltb 0 most) 0 most ≡ 0 = grind in
+    rw (hz, h0) refl
+
+lz_empty : (text : Bytes) (most : ℕ) → LZ.guess_lz_alt 1 0 0 0 text most ≡ []
+lz_empty text most =
+    bool_cases (eqb most 0 || eqb (length text) 0)
+      (λ he. rw he refl)
+      (λ he.
+        let p = LZ.find_in text 0 0 in
+        rw he
+          (bool_cases (ltb p.0 1 || leb (length text) p.1)
+            (λ h1. rw h1 refl)
+            (λ h1.
+              let a = LZ.find_alt text 0 0 (get_or text p.1 0) in
+              let ht = take_len_zero a.0 most in
+              let hc : ◌≡◌ {A = Bytes} (cond (leb 1 a.0) [] []) [] = cond_same {A = Bytes} (leb 1 a.0) [] in
+              rw (h1, ht, hc) refl)))
+
+pub self_suffix_zero_stretch : (mo mx win : ℕ) → SS.self_suffix mo mx 0 win ≡ LZ.lz_alt_match 1 0 0 0
+self_suffix_zero_stretch mo mx win =
+    each_guess_ext (SS.guess_one mo mx 0 win) (LZ.guess_lz_alt 1 0 0 0) (λ text most.
+      let hrz = lz_empty text most in
+      rw hrz
+        (bool_cases (eqb most 0 || eqb (length text) 0)
+          (λ he. rw he refl)
+          (λ he.
+            let r = SS.find_in text mx win in
+            let ht = take_len_zero r.0 most in
+            let hc : ◌≡◌ {A = Bytes} (cond (leb mo r.0) [] []) [] = cond_same {A = Bytes} (leb mo r.0) [] in
+            rw (he, ht, hc) refl)))
+
+pub self_alt_zero_stretch : (mo mx win : ℕ) → SF.self_alt_match mo mx 0 win ≡ LZ.lz_alt_match 1 0 0 0
+self_alt_zero_stretch mo mx win =
+    each_guess_ext (SF.guess_one mo mx 0 win) (LZ.guess_lz_alt 1 0 0 0) (λ text most.
+      let hrz = lz_empty text most in
+      rw hrz
+        (bool_cases (eqb most 0 || eqb (length text) 0)
+          (λ he. rw he refl)
+          (λ he.
+            let r1 = SF.find_in text mx win in
+            rw he
+              (bool_cases (ltb r1.0 mo || leb (length text) r1.1)
+                (λ h1. rw h1 refl)
+                (λ h1.
+                  let r2 = SF.find_avoid text (get_or text r1.1 0) mx win in
+                  let ht = take_len_zero r2.0 most in
+                  let hc : ◌≡◌ {A = Bytes} (cond (leb mo r2.0) [] []) [] = cond_same {A = Bytes} (leb mo r2.0) [] in
+                  rw (h1, ht, hc) refl)))))
+
+pub lz_alt_zero_stretch : (mo mx win : ℕ) → LZ.lz_alt_match mo mx 0 win ≡ LZ.lz_alt_match 1 0 0 0
+lz_alt_zero_stretch mo mx win =
+    each_guess_ext (LZ.guess_lz_alt mo mx 0 win) (LZ.guess_lz_alt 1 0 0 0) (λ text most.
+      let hrz = lz_empty text most in
+      rw hrz
+        (bool_cases (eqb most 0 || eqb (length text) 0)
+          (λ he. rw he refl)
+          (λ he.
+            let p = LZ.find_in text mx win in
+            rw he
+              (bool_cases (ltb p.0 mo || leb (length text) p.1)
+                (λ h1. rw h1 refl)
+                (λ h1.
+                  let a = LZ.find_alt text mx win (get_or text p.1 0) in
+                  let ht = take_len_zero a.0 most in
+                  let hc : ◌≡◌ {A = Bytes} (cond (leb mo a.0) [] []) [] = cond_same {A = Bytes} (leb mo a.0) [] in
+                  rw (h1, ht, hc) refl)))))
+
+pub sure_alt_zero_stretch : (ml mx win : ℕ) → SA.sure_alt_match ml mx 0 0 win ≡ LZ.lz_alt_match 1 0 0 0
+sure_alt_zero_stretch ml mx win =
+    each_guess_ext (SA.guess_sure_alt ml mx 0 0 win) (LZ.guess_lz_alt 1 0 0 0) (λ text most.
+      let hrz = lz_empty text most in
+      rw hrz
+        (bool_cases (eqb most 0 || eqb (length text) 0)
+          (λ he. rw he refl)
+          (λ he.
+            let p = SA.find_in text mx win in
+            let p_ok = leb ml p.0 || (ltb 0 p.0 && p.1.1) in
+            rw he
+              (bool_cases (not p_ok || leb (length text) p.1.0)
+                (λ h1. rw h1 refl)
+                (λ h1.
+                  let r = SA.find_alt text mx win (get_or text p.1.0 0) in
+                  let ht = take_len_zero r.0 most in
+                  let hls : SA.lesser 0 most ≡ 0 = grind in
+                  let hc1 : ◌≡◌ {A = Bytes} (cond (ltb 0 r.0 && r.1.1) [] []) [] = cond_same {A = Bytes} (ltb 0 r.0 && r.1.1) [] in
+                  let hc2 : ◌≡◌ {A = Bytes} (cond (leb ml r.0) [] []) [] = cond_same {A = Bytes} (leb ml r.0) [] in
+                  rw (h1, ht, hls, hc1, hc2) refl)))))
+
+am_high_st_all : (corpus : Bytes) (slots : List Bytes) (mo mx st cap : ℕ) (qs : List Question) (ns : List ℕ) → 16 ≤ st →
+    AM.guess_alt_all corpus slots mo mx st cap qs ns ≡ AM.guess_alt_all corpus slots mo mx 16 cap qs ns
+am_high_st_all _ _ _ _ _ _ [] _ _ = refl
+am_high_st_all _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+am_high_st_all corpus slots mo mx st cap (q ∷ qs) (n ∷ ns) hst =
+    let hs : cond (ltb st 16) st 16 ≡ 16 = grind only hst in
+    let ih = am_high_st_all corpus slots mo mx st cap qs ns hst in
+    rw (hs, ih) refl
+
+pub alt_match_high_stretch : (mo mx st cap : ℕ) → 16 ≤ st → AM.alt_match mo mx st cap ≡ AM.alt_match mo mx 16 cap
+alt_match_high_stretch mo mx st cap hst =
+    ap (mk_guesser Bytes []) (fun_ext (λ corpus. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let next = AM.ingest_slots corpus slots cap in
+      ap (λ gs. (next, gs)) (am_high_st_all next slots mo mx st cap qs most hst))))))
+
+ba_high_st_all : (docs : List (ℕ × Bytes)) (waiting : List Question) (mo mx st sb win : ℕ) (qs : List Question) (ns : List ℕ) → 16 ≤ st →
+    BA.guess_all_alt docs waiting mo mx st sb win qs ns ≡ BA.guess_all_alt docs waiting mo mx 16 sb win qs ns
+ba_high_st_all _ _ _ _ _ _ _ [] _ _ = refl
+ba_high_st_all _ _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+ba_high_st_all docs waiting mo mx st sb win (q ∷ qs) (n ∷ ns) hst =
+    let hs : cond (ltb st 16) st 16 ≡ 16 = grind only hst in
+    let ih = ba_high_st_all docs waiting mo mx st sb win qs ns hst in
+    rw (hs, ih) refl
+
+pub biased_alt_high_stretch : (mo mx st sb md win : ℕ) → 16 ≤ st →
+    BA.biased_alt_match mo mx st sb md win ≡ BA.biased_alt_match mo mx 16 sb md win
+biased_alt_high_stretch mo mx st sb md win hst =
+    ap (mk_guesser (List (ℕ × Bytes)) []) (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+      ap (λ gs. (BA.ingest_waiting docs waiting md win, gs)) (ba_high_st_all docs waiting mo mx st sb win waiting most hst))))))
+
+ba_high_sb_all : (docs : List (ℕ × Bytes)) (waiting : List Question) (mo mx st sb win : ℕ) (qs : List Question) (ns : List ℕ) → 16 ≤ sb →
+    BA.guess_all_alt docs waiting mo mx st sb win qs ns ≡ BA.guess_all_alt docs waiting mo mx st 16 win qs ns
+ba_high_sb_all _ _ _ _ _ _ _ [] _ _ = refl
+ba_high_sb_all _ _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+ba_high_sb_all docs waiting mo mx st sb win (q ∷ qs) (n ∷ ns) hsb =
+    let hs : cond (ltb sb 16) sb 16 ≡ 16 = grind only hsb in
+    let ih = ba_high_sb_all docs waiting mo mx st sb win qs ns hsb in
+    rw (hs, ih) refl
+
+pub biased_alt_high_sb : (mo mx st sb md win : ℕ) → 16 ≤ sb →
+    BA.biased_alt_match mo mx st sb md win ≡ BA.biased_alt_match mo mx st 16 md win
+biased_alt_high_sb mo mx st sb md win hsb =
+    ap (mk_guesser (List (ℕ × Bytes)) []) (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+      ap (λ gs. (BA.ingest_waiting docs waiting md win, gs)) (ba_high_sb_all docs waiting mo mx st sb win waiting most hsb))))))
+
+pub lz_alt_high_stretch : (mo mx st win : ℕ) → 16 ≤ st → LZ.lz_alt_match mo mx st win ≡ LZ.lz_alt_match mo mx 16 win
+lz_alt_high_stretch mo mx st win hst =
+    each_guess_ext (LZ.guess_lz_alt mo mx st win) (LZ.guess_lz_alt mo mx 16 win) (λ text most.
+      let hs : cond (ltb st 16) st 16 ≡ 16 = grind only hst in
+      rw hs refl)
+
+pub self_alt_high_stretch : (mo mx st win : ℕ) → 16 ≤ st → SF.self_alt_match mo mx st win ≡ SF.self_alt_match mo mx 16 win
+self_alt_high_stretch mo mx st win hst =
+    each_guess_ext (SF.guess_one mo mx st win) (SF.guess_one mo mx 16 win) (λ text most.
+      let hs : cond (ltb st 16) st 16 ≡ 16 = grind only hst in
+      rw hs refl)
+
+pub sure_alt_high_stretch : (ml mx st sc win : ℕ) → 16 ≤ st → SA.sure_alt_match ml mx st sc win ≡ SA.sure_alt_match ml mx 16 sc win
+sure_alt_high_stretch ml mx st sc win hst =
+    each_guess_ext (SA.guess_sure_alt ml mx st sc win) (SA.guess_sure_alt ml mx 16 sc win) (λ text most.
+      let hs : cond (ltb st 16) st 16 ≡ 16 = grind only hst in
+      rw hs refl)
+
+pub self_suffix_high_stretch : (mo mx st win : ℕ) → 16 ≤ st → SS.self_suffix mo mx st win ≡ SS.self_suffix mo mx 16 win
+self_suffix_high_stretch mo mx st win hst =
+    each_guess_ext (SS.guess_one mo mx st win) (SS.guess_one mo mx 16 win) (λ text most.
+      let hs : cond (ltb st 16) st 16 ≡ 16 = grind only hst in
+      rw hs refl)
+
+sc_high_st_all : (corpus : Bytes) (slots : List Bytes) (mo mx st cap : ℕ) (qs : List Question) (ns : List ℕ) → 16 ≤ st →
+    SC.guess_suffix_all corpus slots mo mx st cap qs ns ≡ SC.guess_suffix_all corpus slots mo mx 16 cap qs ns
+sc_high_st_all _ _ _ _ _ _ [] _ _ = refl
+sc_high_st_all _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+sc_high_st_all corpus slots mo mx st cap (q ∷ qs) (n ∷ ns) hst =
+    let hs : cond (ltb st 16) st 16 ≡ 16 = grind only hst in
+    let ih = sc_high_st_all corpus slots mo mx st cap qs ns hst in
+    rw (hs, ih) refl
+
+pub suffix_corpus_high_stretch : (mo mx st cap : ℕ) → 16 ≤ st → SC.suffix_corpus mo mx st cap ≡ SC.suffix_corpus mo mx 16 cap
+suffix_corpus_high_stretch mo mx st cap hst =
+    ap (mk_guesser Bytes []) (fun_ext (λ corpus. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let next = SC.ingest_slots corpus slots cap in
+      ap (λ gs. (next, gs)) (sc_high_st_all next slots mo mx st cap qs most hst))))))
+
+gt_alloc_zero : (tw1 tw2 mr1 mr2 pw1 pw2 tr1 tr2 : ℕ) (qs : List Question) (gs : List Bytes) →
+    GT.alloc_prop 0 0 tw1 mr1 pw1 tr1 qs gs ≡ GT.alloc_prop 0 0 tw2 mr2 pw2 tr2 qs gs
+gt_alloc_zero _ _ _ _ _ _ _ _ [] _ = refl
+gt_alloc_zero _ _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+gt_alloc_zero tw1 tw2 mr1 mr2 pw1 pw2 tr1 tr2 (q ∷ qs) (g ∷ gs) =
+    let w1 = cond (eqb (length g) 0) 0 (GT.weight_of mr1 pw1 tr1 q) in
+    let w2 = cond (eqb (length g) 0) 0 (GT.weight_of mr2 pw2 tr2 q) in
+    let h1 : (ltb 0 w1 && false) ≡ false = grind in
+    let h2 : (ltb 0 w2 && false) ≡ false = grind in
+    let ih = gt_alloc_zero tw1 tw2 mr1 mr2 pw1 pw2 tr1 tr2 qs gs in
+    rw (h1, h2, ih) refl
+
+pub gain_trimmed_zero_budget : (mr pw tr : ℕ) (g : Guesser) →
+    GT.gain_trimmed 0 mr pw tr g ≡ GT.gain_trimmed 0 0 0 0 g
+gain_trimmed_zero_budget mr pw tr g =
+    ap (mk_guesser g.State g.first) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let r = g.step s slots qs most in
+      let tw1 = GT.sum_weights mr pw tr 0 qs r.1 in
+      let tw2 = GT.sum_weights 0 0 0 0 qs r.1 in
+      ap (λ out. (r.0, out)) (gt_alloc_zero tw1 tw2 mr 0 pw 0 tr 0 qs r.1))))))
+
+gt_sum_eq : (mr1 mr2 pw tr1 tr2 acc : ℕ) (qs : List Question) (gs : List Bytes) →
+    ((q : Question) → GT.weight_of mr1 pw tr1 q ≡ GT.weight_of mr2 pw tr2 q) →
+    GT.sum_weights mr1 pw tr1 acc qs gs ≡ GT.sum_weights mr2 pw tr2 acc qs gs
+gt_sum_eq _ _ _ _ _ _ [] _ _ = refl
+gt_sum_eq _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+gt_sum_eq mr1 mr2 pw tr1 tr2 acc (q ∷ qs) (g ∷ gs) hw =
+    let hq = hw q in
+    rw hq (gt_sum_eq mr1 mr2 pw tr1 tr2 (cond (not (eqb (length g) 0)) (GT.add_cap acc (GT.weight_of mr2 pw tr2 q)) acc) qs gs hw)
+
+gt_alloc_eq : (b rem tw mr1 mr2 pw tr1 tr2 : ℕ) (qs : List Question) (gs : List Bytes) →
+    ((q : Question) → GT.weight_of mr1 pw tr1 q ≡ GT.weight_of mr2 pw tr2 q) →
+    GT.alloc_prop b rem tw mr1 pw tr1 qs gs ≡ GT.alloc_prop b rem tw mr2 pw tr2 qs gs
+gt_alloc_eq _ _ _ _ _ _ _ _ [] _ _ = refl
+gt_alloc_eq _ _ _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+gt_alloc_eq b rem tw mr1 mr2 pw tr1 tr2 (q ∷ qs) (g ∷ gs) hw =
+    let hq = hw q in
+    let w = cond (eqb (length g) 0) 0 (GT.weight_of mr2 pw tr2 q) in
+    let ok = ltb 0 w && (ltb 0 rem && ltb 0 tw) in
+    let share = (b * w) / tw in
+    let want = cond (eqb share 0) 1 share in
+    let cap_g = cond (leb want (length g)) want (length g) in
+    let take = cond (leb cap_g rem) cap_g rem in
+    rw hq (ap (λ tl. cond ok (GT.take_prefix g take) [] ∷ tl) (gt_alloc_eq b (cond ok (rem - take) rem) tw mr1 mr2 pw tr1 tr2 qs gs hw))
+
+gt_weight_tr01 : (mr pw : ℕ) (q : Question) → GT.weight_of mr pw 0 q ≡ GT.weight_of mr pw 1 q
+gt_weight_tr01 mr pw q =
+    let h : (eqb q.tried 0 || ltb q.tried 0) ≡ (eqb q.tried 0 || ltb q.tried 1) = grind in
+    rw h refl
+
+gt_weight_high_mr : (mr pw tr : ℕ) (q : Question) → 101 ≤ mr → GT.weight_of mr pw tr q ≡ GT.weight_of 101 pw tr q
+gt_weight_high_mr mr pw tr q hmr =
+    let tried = GT.cap_num q.tried in
+    let right = GT.cap_num q.right in
+    let r = cond (ltb right tried) right tried in
+    let raw = (r * 100) / tried in
+    let rate = cond (leb raw 100) raw 100 in
+    let hr : rate ≤ 100 = grind in
+    let h1 : ltb rate mr ≡ true = grind only (hr, hmr) in
+    let h2 : ltb rate 101 ≡ true = grind only hr in
+    rw (h1, h2) refl
+
+pub gain_trimmed_trial_0_1 : (b mr pw : ℕ) (g : Guesser) →
+    GT.gain_trimmed b mr pw 0 g ≡ GT.gain_trimmed b mr pw 1 g
+gain_trimmed_trial_0_1 b mr pw g =
+    ap (mk_guesser g.State g.first) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let r = g.step s slots qs most in
+      let htw = gt_sum_eq mr mr pw 0 1 0 qs r.1 (gt_weight_tr01 mr pw) in
+      let tw2 = GT.sum_weights mr pw 1 0 qs r.1 in
+      let hal = gt_alloc_eq b b tw2 mr mr pw 0 1 qs r.1 (gt_weight_tr01 mr pw) in
+      rw (htw, hal) refl)))))
+
+pub gain_trimmed_high_mr : (b mr pw tr : ℕ) (g : Guesser) → 101 ≤ mr →
+    GT.gain_trimmed b mr pw tr g ≡ GT.gain_trimmed b 101 pw tr g
+gain_trimmed_high_mr b mr pw tr g hmr =
+    ap (mk_guesser g.State g.first) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let r = g.step s slots qs most in
+      let htw = gt_sum_eq mr 101 pw tr tr 0 qs r.1 (λ q. gt_weight_high_mr mr pw tr q hmr) in
+      let tw2 = GT.sum_weights 101 pw tr 0 qs r.1 in
+      let hal = gt_alloc_eq b b tw2 mr 101 pw tr tr qs r.1 (λ q. gt_weight_high_mr mr pw tr q hmr) in
+      rw (htw, hal) refl)))))
+
+pub gain_ewma_mx_le_mn : (mn mx al mr pw tr : ℕ) (g : Guesser) → mx ≤ mn →
+    GE.gain_ewma mn mx al mr pw tr g ≡ GE.gain_ewma mn mn al mr pw tr g
+gain_ewma_mx_le_mn mn mx al mr pw tr g hle =
+    ap (mk_guesser (g.State × ℕ) (g.first, 50)) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let h1 : leb mx mn ≡ true = grind only hle in
+      let h2 : leb mn mn ≡ true = grind in
+      rw (h1, h2) refl)))))
+
+pub gain_ewma_trial_0_1 : (mn mx al mr pw : ℕ) (g : Guesser) →
+    GE.gain_ewma mn mx al mr pw 0 g ≡ GE.gain_ewma mn mx al mr pw 1 g
+gain_ewma_trial_0_1 mn mx al mr pw g =
+    ap (mk_guesser (g.State × ℕ) (g.first, 50)) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let r = g.step s.0 slots qs most in
+      let ne = GE.next_ewma al s.1 qs in
+      let b = GE.eff_budget mn mx ne in
+      let htw = gt_sum_eq mr mr pw 0 1 0 qs r.1 (gt_weight_tr01 mr pw) in
+      let tw2 = GT.sum_weights mr pw 1 0 qs r.1 in
+      let hal = gt_alloc_eq b b tw2 mr mr pw 0 1 qs r.1 (gt_weight_tr01 mr pw) in
+      rw (htw, hal) refl)))))
+
+pub gain_ewma_high_mr : (mn mx al mr pw tr : ℕ) (g : Guesser) → 101 ≤ mr →
+    GE.gain_ewma mn mx al mr pw tr g ≡ GE.gain_ewma mn mx al 101 pw tr g
+gain_ewma_high_mr mn mx al mr pw tr g hmr =
+    ap (mk_guesser (g.State × ℕ) (g.first, 50)) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let r = g.step s.0 slots qs most in
+      let ne = GE.next_ewma al s.1 qs in
+      let b = GE.eff_budget mn mx ne in
+      let htw = gt_sum_eq mr 101 pw tr tr 0 qs r.1 (λ q. gt_weight_high_mr mr pw tr q hmr) in
+      let tw2 = GT.sum_weights 101 pw tr 0 qs r.1 in
+      let hal = gt_alloc_eq b b tw2 mr 101 pw tr tr qs r.1 (λ q. gt_weight_high_mr mr pw tr q hmr) in
+      rw (htw, hal) refl)))))
+
+pub streak_budget_tries_0_1 : (b gn tr of : ℕ) (g : Guesser) →
+    SB.streak_budget b gn tr of 0 g ≡ SB.streak_budget b gn tr of 1 g
+streak_budget_tries_0_1 b gn tr of g = refl
+
+sb_sift_zero : (gn1 gn2 tr1 tr2 : ℕ) (all : Bool) (qs : List Question) (gs : List Bytes) →
+    SB.sift_budget 0 gn1 tr1 all qs gs ≡ SB.sift_budget 0 gn2 tr2 all qs gs
+sb_sift_zero _ _ _ _ _ [] _ = refl
+sb_sift_zero _ _ _ _ _ (_ ∷ _) [] = refl
+sb_sift_zero gn1 gn2 tr1 tr2 all (q ∷ qs) (g ∷ gs) =
+    let p1 = all || SB.pays gn1 tr1 q g in
+    let p2 = all || SB.pays gn2 tr2 q g in
+    let h1 : (not (eqb (length g) 0) && (leb (length g) 0 && p1)) ≡ false = grind in
+    let h2 : (not (eqb (length g) 0) && (leb (length g) 0 && p2)) ≡ false = grind in
+    let ih = sb_sift_zero gn1 gn2 tr1 tr2 all qs gs in
+    rw (h1, h2, ih) refl
+
+pub streak_budget_zero_budget : (gn tr of ts : ℕ) (g : Guesser) →
+    SB.streak_budget 0 gn tr of ts g ≡ SB.streak_budget 0 0 0 of ts g
+streak_budget_zero_budget gn tr of ts g =
+    ap (mk_guesser (g.State × ℕ) (g.first, 0)) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let r = g.step s.0 slots qs most in
+      let hs = sb_sift_zero gn 0 tr 0 (leb of s.1) qs r.1 in
+      rw hs refl)))))
+
+sb_sift_all_true : (rem gn1 gn2 tr1 tr2 : ℕ) (qs : List Question) (gs : List Bytes) →
+    SB.sift_budget rem gn1 tr1 true qs gs ≡ SB.sift_budget rem gn2 tr2 true qs gs
+sb_sift_all_true _ _ _ _ _ [] _ = refl
+sb_sift_all_true _ _ _ _ _ (_ ∷ _) [] = refl
+sb_sift_all_true rem gn1 gn2 tr1 tr2 (q ∷ qs) (g ∷ gs) =
+    let take = not (eqb (length g) 0) && (leb (length g) rem && true) in
+    ap (λ tl. cond take g [] ∷ tl) (sb_sift_all_true (cond take (rem - length g) rem) gn1 gn2 tr1 tr2 qs gs)
+
+pub streak_budget_zero_often : (b gn tr ts : ℕ) (g : Guesser) →
+    SB.streak_budget b gn tr 0 ts g ≡ SB.streak_budget b 0 0 0 ts g
+streak_budget_zero_often b gn tr ts g =
+    ap (mk_guesser (g.State × ℕ) (g.first, 0)) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let r = g.step s.0 slots qs most in
+      let h0 : leb 0 s.1 ≡ true = grind in
+      let hs = sb_sift_all_true b gn 0 tr 0 qs r.1 in
+      rw (h0, hs) refl)))))
+
+sb_sift_high_gn : (rem gn tr : ℕ) (all : Bool) (qs : List Question) (gs : List Bytes) → 65535 ≤ gn →
+    SB.sift_budget rem gn tr all qs gs ≡ SB.sift_budget rem 65535 tr all qs gs
+sb_sift_high_gn _ _ _ _ [] _ _ = refl
+sb_sift_high_gn _ _ _ _ (_ ∷ _) [] _ = refl
+sb_sift_high_gn rem gn tr all (q ∷ qs) (g ∷ gs) hgn =
+    let hc : SB.clip gn ≡ 65535 = grind only hgn in
+    let take = not (eqb (length g) 0) && (leb (length g) rem && (all || SB.pays 65535 tr q g)) in
+    rw hc (ap (λ tl. cond take g [] ∷ tl) (sb_sift_high_gn (cond take (rem - length g) rem) gn tr all qs gs hgn))
+
+pub streak_budget_high_gain : (b gn tr of ts : ℕ) (g : Guesser) → 65535 ≤ gn →
+    SB.streak_budget b gn tr of ts g ≡ SB.streak_budget b 65535 tr of ts g
+streak_budget_high_gain b gn tr of ts g hgn =
+    ap (mk_guesser (g.State × ℕ) (g.first, 0)) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let r = g.step s.0 slots qs most in
+      let hs = sb_sift_high_gn b gn tr (leb of s.1) qs r.1 hgn in
+      rw hs refl)))))
+
+pub streak_gain_mx_le_mn : (mn mx al hi mid mn_p tr : ℕ) (g : Guesser) → mx ≤ mn →
+    SG.streak_gain mn mx al hi mid mn_p tr g ≡ SG.streak_gain mn mn al hi mid mn_p tr g
+streak_gain_mx_le_mn mn mx al hi mid mn_p tr g hle =
+    ap (mk_guesser (g.State × ℕ) (g.first, 50)) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let h1 : leb mx mn ≡ true = grind only hle in
+      let h2 : leb mn mn ≡ true = grind in
+      rw (h1, h2) refl)))))
+
+sg_tier_hi_le_mid : (hi mid mn_p tr : ℕ) (q : Question) → hi ≤ mid →
+    SG.tier_of hi mid mn_p tr q ≡ SG.tier_of hi hi mn_p tr q
+sg_tier_hi_le_mid hi mid mn_p tr q hle =
+    let t = SG.clip_long q.tried in
+    let r = 100 * SG.clip_long q.right in
+    let hch : SG.clip hi ≤ SG.clip mid = grind only hle in
+    let hmul : SG.clip hi * t ≤ SG.clip mid * t = mul_le_left (SG.clip hi) (SG.clip mid) t hch in
+    bool_cases (ltb q.tried tr)
+      (λ ht. rw ht refl)
+      (λ ht.
+        rw ht
+          (bool_cases (leb (SG.clip hi * t) r)
+            (λ hh. rw hh refl)
+            (λ hh.
+              let hm : leb (SG.clip mid * t) r ≡ false = grind only (hh, hmul) in
+              rw (hh, hm) refl)))
+
+sg_tier_left_eq : (rem wt hi mid mn_p tr : ℕ) (qs : List Question) (gs : List Bytes) → hi ≤ mid →
+    SG.tier_left rem wt hi mid mn_p tr qs gs ≡ SG.tier_left rem wt hi hi mn_p tr qs gs
+sg_tier_left_eq _ _ _ _ _ _ [] _ _ = refl
+sg_tier_left_eq _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+sg_tier_left_eq rem wt hi mid mn_p tr (q ∷ qs) (g ∷ gs) hle =
+    let ht = sg_tier_hi_le_mid hi mid mn_p tr q hle in
+    let take_it = not (eqb (length g) 0) && (eqb (SG.tier_of hi hi mn_p tr q) wt && leb (length g) rem) in
+    rw ht (sg_tier_left_eq (cond take_it (rem - length g) rem) wt hi mid mn_p tr qs gs hle)
+
+sg_alloc_three_eq : (r3 r2 r1 : ℕ) (allow_low : Bool) (hi mid mn_p tr : ℕ) (qs : List Question) (gs : List Bytes) → hi ≤ mid →
+    SG.alloc_three r3 r2 r1 allow_low hi mid mn_p tr qs gs ≡ SG.alloc_three r3 r2 r1 allow_low hi hi mn_p tr qs gs
+sg_alloc_three_eq _ _ _ _ _ _ _ _ [] _ _ = refl
+sg_alloc_three_eq _ _ _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+sg_alloc_three_eq r3 r2 r1 allow_low hi mid mn_p tr (q ∷ qs) (g ∷ gs) hle =
+    let ht = sg_tier_hi_le_mid hi mid mn_p tr q hle in
+    let t = SG.tier_of hi hi mn_p tr q in
+    let take3 = not (eqb (length g) 0) && (eqb t 3 && leb (length g) r3) in
+    let take2 = not (eqb (length g) 0) && (eqb t 2 && leb (length g) r2) in
+    let take1 = allow_low && (not (eqb (length g) 0) && (eqb t 1 && leb (length g) r1)) in
+    rw ht
+      (bool_cases take3
+        (λ h3. rw h3 (ap (λ tl. g ∷ tl) (sg_alloc_three_eq (r3 - length g) r2 r1 allow_low hi mid mn_p tr qs gs hle)))
+        (λ h3.
+          rw h3
+            (bool_cases take2
+              (λ h2. rw h2 (ap (λ tl. g ∷ tl) (sg_alloc_three_eq r3 (r2 - length g) r1 allow_low hi mid mn_p tr qs gs hle)))
+              (λ h2.
+                rw h2
+                  (bool_cases take1
+                    (λ h1. rw h1 (ap (λ tl. g ∷ tl) (sg_alloc_three_eq r3 r2 (r1 - length g) allow_low hi mid mn_p tr qs gs hle)))
+                    (λ h1. rw h1 (ap (λ tl. [] ∷ tl) (sg_alloc_three_eq r3 r2 r1 allow_low hi mid mn_p tr qs gs hle))))))))
+
+pub streak_gain_hi_le_mid : (mn mx al hi mid mn_p tr : ℕ) (g : Guesser) → hi ≤ mid →
+    SG.streak_gain mn mx al hi mid mn_p tr g ≡ SG.streak_gain mn mx al hi hi mn_p tr g
+streak_gain_hi_le_mid mn mx al hi mid mn_p tr g hle =
+    ap (mk_guesser (g.State × ℕ) (g.first, 50)) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most.
+      let r = g.step s.0 slots qs most in
+      let ne = SG.next_ewma al s.1 qs in
+      let b = SG.eff_budget mn mx ne in
+      let hr2 = sg_tier_left_eq b 3 hi mid mn_p tr qs r.1 hle in
+      let r2 = SG.tier_left b 3 hi hi mn_p tr qs r.1 in
+      let hr1 = sg_tier_left_eq r2 2 hi mid mn_p tr qs r.1 hle in
+      let r1 = SG.tier_left r2 2 hi hi mn_p tr qs r.1 in
+      let hal = sg_alloc_three_eq b r2 r1 (leb 35 ne) hi mid mn_p tr qs r.1 hle in
+      rw (hr2, hr1, hal) refl)))))
