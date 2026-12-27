@@ -2,12 +2,96 @@
 #![never_panics]
 
 use advised::{Advice, later};
-use first_seen::{Begun, is_prompt, learned};
+use first_seen::{Begun, is_prompt, learned, question_in};
 use gathering::Crowd;
 use guessed::Question;
 use overlapped::Seat;
 use running_ahead::{Berth, Choice, Considered, Flights, Ride, Thinker};
 use shared_memory::Memory;
+
+#[derive(Drop)]
+pub struct Kept {
+    pub owner: u64,
+    pub times: u64,
+}
+
+#[total]
+fn times_of(owner: u64, kept: &[Kept]) -> u64
+    ensures { result ≡ specs.times_of owner kept.now }
+{
+    let mut rest = kept;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return rest[0].times; }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn asked_by(owner: u64, choices: &[Choice]) -> bool
+    ensures { result ≡ specs.asked_by owner choices.now }
+{
+    let mut rest = choices;
+    while !rest.is_empty() {
+        if question_in(&rest[0]).owner == owner { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn once_more(n: u64) -> u64
+    ensures { result ≡ specs.once_more n }
+{
+    if n < 255 { n + 1 } else { n }
+}
+
+#[total]
+fn is_free(seat: &Seat) -> bool
+    ensures { result ≡ specs.is_free seat.now }
+{
+    match seat.last {
+        Some(_) => false,
+        None => seat.owed.is_empty(),
+    }
+}
+
+#[total]
+fn next_owner(owners: &[Berth]) -> Option<u64>
+    ensures { result ≡ specs.next_owner owners.now }
+{
+    if owners.is_empty() { None } else { owners[0].owner }
+}
+
+#[total]
+fn kept_out(seats: &[Seat], owners: &[Berth], choices: &[Choice], old: &[Kept]) -> Vec<Kept>
+    ensures { result ≡ specs.kept_out seats.now owners.now choices.now old.now }
+{
+    let mut out = Vec::new();
+    let mut rest = seats;
+    let mut whose = owners;
+    while !rest.is_empty() {
+        if let Some(i) = next_owner(whose) {
+            if is_free(&rest[0]) && !asked_by(i, choices) { out.push(Kept { owner: i, times: once_more(times_of(i, old)) }); }
+        }
+        rest = &rest[1..];
+        whose = later(whose);
+    }
+    out
+}
+
+#[total]
+fn bearable(n: u64, kept: &[Kept], ids: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.bearable n kept.now ids.now }
+{
+    let mut out = Vec::new();
+    let mut rest = ids;
+    while !rest.is_empty() {
+        if times_of(rest[0], kept) < n { out.push(rest[0]); }
+        rest = &rest[1..];
+    }
+    out
+}
 
 #[total]
 fn named(owner: u64, ids: &[u64]) -> bool
@@ -87,11 +171,11 @@ fn any_follows(rides: &[Ride]) -> bool
 }
 
 #[total]
-fn apart<level l, M: Thinker<l>>(mind: &M, notes: &[Begun], h: &Flights, second: bool, out: &[u64]) -> Vec<u64>
+fn apart<level l, M: Thinker<l>>(n: u64, kept: &[Kept], mind: &M, notes: &[Begun], h: &Flights, second: bool, out: &[u64]) -> Vec<u64>
 where
     l >= 1,
     logic l
-    ensures { result ≡ specs.apart (M-Thinker.meaning mind.now).gathers notes.now h.now second out.now }
+    ensures { result ≡ specs.apart n kept.now (M-Thinker.meaning mind.now).gathers notes.now h.now second out.now }
 {
     let prompts = waiting_ids(true, notes, &h.owners, out, &h.waiting);
     if prompts.is_empty() { return Vec::new(); }
@@ -101,7 +185,7 @@ where
         if replies.is_empty() && !any_follows(other) { return Vec::new(); }
         return prompts;
     }
-    if !other.is_empty() { return replies; }
+    if !other.is_empty() { return bearable(n, kept, &replies); }
     if !replies.is_empty() && mind.gathers(&Crowd { ahead: 0, out: replies.len(), waiting: prompts.len() }) { return prompts; }
     Vec::new()
 }
@@ -168,18 +252,28 @@ fn retold(on: u64, notes: &[Begun], owners: &[Berth], choices: &[Choice], told: 
     if has_new(true, notes, owners, choices) && !has_new(false, notes, owners, choices) { told_all(notes, owners, choices, &told) } else { told }
 }
 
+#[total]
+fn noted_by(seats: &[Seat], owners: &[Berth], choices: &[Choice], notes: Vec<Begun>, kept: Vec<Kept>) -> (Vec<Begun>, Vec<Kept>)
+    ensures { result ≡ specs.noted_by seats.now owners.now choices.now (notes, kept) }
+{
+    if seats.is_empty() { return (notes, kept); }
+    let now = kept_out(seats, owners, choices, &kept);
+    (learned(notes, choices, owners), now)
+}
+
 #[derive(Drop)]
 struct TwoLines<M> {
     on: u64,
     mind: M,
     notes: Vec<Begun>,
+    kept: Vec<Kept>,
 }
 
 impl<level l, M: Thinker<l>> Thinker<l> for TwoLines<M>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.lined it.on (M-Thinker.meaning it.mind) it.notes };
+    ghost meaning = { λ it. specs.lined it.on (M-Thinker.meaning it.mind) (it.notes, it.kept) };
 
     #[total]
     fn gathers(&self, seen: &Crowd) -> bool {
@@ -210,18 +304,18 @@ where
     fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
         let mut out = self.mind.stays_out(h, second);
         if self.on == 0 { return out; }
-        let mut more = apart(&self.mind, &self.notes, h, second, &out);
+        let mut more = apart(self.on, &self.kept, &self.mind, &self.notes, h, second, &out);
         out.append(&mut more);
         out
     }
 
     #[total]
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
-        let before = std::mem::take(&mut self.notes);
-        let notes = learned(before, &choices, owners);
+        let (notes, kept) = noted_by(seats, owners, &choices, std::mem::take(&mut self.notes), std::mem::take(&mut self.kept));
         let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
         let told = retold(self.on, &notes, owners, &goes, told);
         self.notes = notes;
+        self.kept = kept;
         Considered { goes, rows, told, cuts }
     }
 }
@@ -231,8 +325,8 @@ pub fn two_lines_open<level l, M: Thinker<l> + Drop<l>>(thinker: M, on: u64) -> 
 where
     l >= 1,
     logic l
-    requires { specs.On on }
+    requires { specs.Times on }
     ensures { result-Thinker.meaning result ≡ specs.two_lines (M-Thinker.meaning thinker) on }
 {
-    TwoLines { on, mind: thinker, notes: Vec::new() }
+    TwoLines { on, mind: thinker, notes: Vec::new(), kept: Vec::new() }
 }
