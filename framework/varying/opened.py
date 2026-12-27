@@ -14,6 +14,7 @@ from .library import Library
 from .selection import Selection
 
 HANDED = ("dialect", "ground", "book", "menu")
+GROUP = 32
 LIMITS = int(re.search(r"^limits_size = (\d+)$", (FIRST / "worker/specs/Start.antt").read_text(), re.M)[1])
 
 SORTS = """from Rattle.component.specs use Component, Either
@@ -220,7 +221,16 @@ class Written:
         return between.join(form.format(n=number, place=at + 1, bytes=LIMITS + 4 * at) for at, number in enumerate(self.numbers))
 
     def numbers_source(self):
-        checks = "".join(self.check(number) for number in self.numbers)
+        groups = list(self.groups())
+        checked = "".join(f"""
+#[total]
+fn outside_{{at}}(n: &Numbers) -> &'static [u8]
+    ensures {{{{ length result.now ≡ 0 → specs.In_range_{{at}} n.now }}}}
+{{{{
+{{checks}}    b""
+}}}}
+""".format(at=at, checks="".join(map(self.check, group))) for at, group in groups)
+        asked = "".join(f"    let said = outside_{at}(n);\n    if !said.is_empty() {{ return said; }}\n" for at, _ in groups)
         return f"""#![targets("x86_64-linux")]
 #![never_panics]
 
@@ -230,12 +240,12 @@ ghost {{ from native.List use length }};
 pub struct Numbers {{
 {self.lines("    pub {n.word}: u32,")}
 }}
-
+{checked}
 #[total]
 pub fn outside(n: &Numbers) -> &'static [u8]
     ensures {{ length result.now ≡ 0 → specs.In_range n.now }}
 {{
-{checks}    b""
+{asked}    b""
 }}
 
 #[total]
@@ -245,6 +255,10 @@ pub fn in_range(n: &Numbers) -> bool
     outside(n).is_empty()
 }}
 """
+
+    def groups(self):
+        bound = [number for number in self.numbers if number.condition]
+        return enumerate(bound[at:at + GROUP] for at in range(0, len(bound), GROUP))
 
     def check(self, number):
         wrong = [f"n.{number.word} < {number.range.least}"] if number.range.least else []
@@ -258,10 +272,13 @@ pub fn in_range(n: &Numbers) -> bool
 
     def numbers_statement(self):
         term = self.opened.with_each([f"n.{number.word}" for number in self.numbers])
-        ranges = "\n".join(f"  pub {number.word} : {self.within(number)}" for number in self.numbers if number.condition)
+        ranges = "\n".join(f"  pub group_{at} : In_range_{at} n" for at, _ in self.groups())
+        parts = "\n".join(f"pub record In_range_{at} (n : Numbers) : Type 0 where\n"
+                          + "".join(f"  pub {number.word} : {self.within(number)}\n" for number in group) for at, group in self.groups())
         return f"""{self.uses(self.opened.engine)}from Rattle.open_numbers.types use Numbers
 {SORTS}from Prim.Native.Nat use ℕ, ◌≤◌
 
+{parts}
 pub record In_range (n : Numbers) : Type 0 where
 {ranges}
 
