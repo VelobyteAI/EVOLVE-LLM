@@ -164,7 +164,7 @@ Twelve groups of six questions share a long beginning. The first two clients of 
 
 ### Chats that all come back at once
 
-Ten chats rest and fill about half of the memory. Then twelve long new questions come, and one round later all ten chats come back. All together they wouldn't fit, but a call can start only one or two of the long ones anyway, and the chats wait behind them.
+Ten chats rest and fill about half of the memory. Then twelve long new questions come, and one round later all ten chats come back. All together they wouldn't fit, but a call can start only one or two of the long ones, and each is done after four tokens. So there is room for the chats all the time, and nothing but new tokens needs to be read.
 
 * **It is a remark** if a text is given back that a waiting question goes on from, while more than a quarter of the memory is free and no other sequence holds as much of it. The question has to read all of it again.
 * No reply is wrong because of it, so nothing else shows it.
