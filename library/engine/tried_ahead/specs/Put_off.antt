@@ -9,12 +9,22 @@ from Rattle.running_ahead.specs.Apart use keeping
 from Rattle.running_ahead.specs.State use Ride
 from Rattle.running_ahead.specs.Walking use Ahead, Choice, Fresh
 from Rattle.shared_budget.specs use shared_budget
-from Rattle.tried_ahead.specs.Driving use calls
-from Prim.Native.Nat use ℕ
+from Rattle.running_ahead.specs.Program use all_kept, all_tell, empty_flights, flight, landed, nobody_flies, start_both
+from Rattle.running_ahead.specs.Sparing use Berth
+from Rattle.running_ahead.specs.State use Flights
+from Rattle.law.specs.Component.Act use say
+from Rattle.law.specs.Packed use unpack
+from Rattle.law.specs.Work use Verdict
+from Rattle.law.specs.Work.Verdict use passing, settled
+from Rattle.coalesced.specs.Hands use Acts
+from Rattle.packing.types use Limits
+from std.Logic use inr
+from std.Option use Option, none, some
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌
 from native.Bool use eqb, leb
 from native.List use drop, length, replicate, take
-from std.Bool use Bool, true, false, cond, ◌&&◌
-from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌, refl
 
 abbrev asks : ℕ → Bytes → Question
@@ -68,34 +78,403 @@ beside a = record {
         let z = a.step small s seats owners (others cs) in
         (z.0, record { reach = z.1.reach; caps = caps_in cs z.1.caps; says = says_in cs z.1.says; told = told_in cs z.1.told; cuts = caps_in cs z.1.cuts }) }
 
-abbrev seen : Ride → ℕ × ℕ × ℕ × ℕ
-seen r = (r.question.owner, r.slot, length r.question.text, length r.before)
+abbrev idle : Choice → Bool
+idle (Fresh _ _ _ _ _) = false
+idle (Ahead r) = r.question.careful
 
-abbrev up_to : ℕ → ℕ → Ride → Bool
-up_to k n r = eqb r.question.owner 7 && leb n k
+abbrev hushed : List Choice → List Advice → List Advice
+hushed [] ts = []
+hushed (c ∷ cs) ts = cond (idle c) (record { go = false; seat = 0; draw = 0 }) (next_advice ts) ∷ hushed cs (later ts)
 
-abbrev last_piece : ℕ → ℕ → Ride → Bool
-last_piece k n r = eqb r.question.owner 7 && (r.wanted && leb n k)
+abbrev quiet : Mind → Mind
+quiet a = record {
+    State = a.State; first = a.first; gathers = a.gathers; holds_back = a.holds_back; memory = a.memory; longest = a.longest; gives = a.gives; stays_out = a.stays_out; hears = a.hears;
+    step = λ small s seats owners cs. let z = a.step small s seats owners cs in
+        (z.0, record { reach = z.1.reach; caps = z.1.caps; says = z.1.says; told = hushed cs z.1.told; cuts = z.1.cuts }) }
 
-abbrev just_first : ℕ → Ride → Bool
-just_first n r = eqb r.question.owner 7 && eqb n 0
+abbrev limits : Limits
+limits = record { vocabulary = 100; context = 1000 }
 
-pub the_eldest_put_off : calls (keeping (plain 0 100)) (up_to 5) seen 4 7 (asks 7 long ∷ asks 1 [ 1 ] ∷ []) ≡ []
+abbrev owners_of : List Question → List ℕ
+owners_of [] = []
+owners_of (q ∷ qs) = q.owner ∷ owners_of qs
+
+abbrev joining : List Question → Flights → Flights
+joining qs s = record s { waiting = s.waiting ++ qs; turns = s.turns ++ owners_of qs }
+
+abbrev coded : Ride → ℕ
+coded r = r.question.owner * 10000 + (r.slot * 1000 + (length r.before * 100 + length r.question.text))
+
+abbrev all_coded : List Ride → List ℕ
+all_coded [] = []
+all_coded (r ∷ rs) = coded r ∷ all_coded rs
+
+abbrev told_whom : Acts → List ℕ
+told_whom [] = []
+told_whom (say (inr _) words ∷ acts) = cond (eqb (length (unpack words)) 1) (take 1 (unpack words)) [] ++ told_whom acts
+told_whom (_ ∷ acts) = told_whom acts
+
+abbrev berths : List Berth → List (ℕ × ℕ)
+berths [] = []
+berths (o ∷ os) = (elim o.owner [ | none ↦ 0 | some i ↦ i ], o.size) ∷ berths os
+
+mod _ (m : Mind) (fate : ℕ → Ride → ℕ) (comes : ℕ → List Question) where
+  abbrev Now : Type 0
+  Now = Flights × m.State
+
+  abbrev heard_of : ℕ → List Ride → List Verdict
+  heard_of n [] = []
+  heard_of n (r ∷ rs) = elim (fate n r) [ | zero ↦ settled (some (replicate (suc (r.draw + length r.guess)) 1)) | suc k ↦ cond (eqb k 0) passing (settled none) ] ∷ heard_of n rs
+
+  abbrev older : Bool → Now → Bool
+  older b x = cond (nobody_flies (flight (not b) x.0)) b (not b)
+
+  abbrev after : ℕ → ℕ → Bool → Now → List ℕ → Now × List ℕ × Bool
+  after zero n b x heard = (x, heard, b)
+  after (suc more) n b x heard =
+      let vs = heard_of n (flight b x.0) in
+      let z = (start_both limits 1 true m b (joining (comes n) (landed b vs x.0), x.1)).0 in
+      after more (suc n) (older b z) z (heard ++ told_whom (all_tell (flight b x.0) (all_kept (flight b x.0) vs)))
+
+  abbrev begun : ℕ → List Question → Now
+  begun seats qs = (start_both limits 1 true m false (joining qs (empty_flights seats), m.first)).0
+
+  abbrev flying : ℕ → ℕ → List Question → List ℕ × List ℕ
+  flying seats n qs = let x = (after n 0 false (begun seats qs) []).0 in (all_coded x.0.one, all_coded x.0.two)
+
+  abbrev houses : ℕ → ℕ → List Question → List (ℕ × ℕ)
+  houses seats n qs = berths (after n 0 false (begun seats qs) []).0.0.owners
+
+  abbrev in_turn : ℕ → ℕ → List Question → List ℕ × List ℕ
+  in_turn seats n qs = let x = after n 0 false (begun seats qs) [] in (x.0.0.turns, x.1)
+
+abbrev nobody_comes : ℕ → List Question
+nobody_comes _ = []
+
+abbrev two_come : ℕ → List Question
+two_come n = cond (eqb n 1) (asks 8 [ 41, 42 ] ∷ asks 9 [ 51, 52 ] ∷ []) []
+
+abbrev put_off : ℕ → ℕ → Ride → ℕ
+put_off k n r = cond (eqb r.question.owner 7 && leb n k) 1 0
+
+abbrev both_put_off : ℕ → ℕ → Ride → ℕ
+both_put_off k n r = cond ((eqb r.question.owner 7 || eqb r.question.owner 6) && leb n k) 1 0
+
+abbrev last_put_off : ℕ → ℕ → Ride → ℕ
+last_put_off k n r = cond (eqb r.question.owner 7 && (r.wanted && leb n k)) 1 0
+
+abbrev first_piece : ℕ → Ride → ℕ
+first_piece n r = cond (eqb r.question.owner 7 && eqb n 0) 1 0
+
+abbrev then_fails : ℕ → Ride → ℕ
+then_fails n r = cond (eqb r.question.owner 7) (cond (leb n 2) 1 2) 0
+
+abbrev one : Question
+one = asks 1 [ 1 ]
+
+abbrev seven : Question
+seven = asks 7 long
+
+abbrev six : Question
+six = asks 6 [ 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72 ]
+
+pub eldest_0 : flying (keeping (plain 0 100)) (put_off 9) nobody_comes 5 0 (seven ∷ one ∷ []) ≡ ([], [])
 unfolding replicate take drop
-the_eldest_put_off = refl
+eldest_0 = refl
 
-pub others_wait_for_the_budget : calls (keeping (plain 0 13)) (up_to 5) seen 4 7 (asks 1 [ 1 ] ∷ asks 7 long ∷ asks 8 [ 41, 42 ] ∷ asks 9 [ 51, 52 ] ∷ []) ≡ []
+pub eldest_1 : flying (keeping (plain 0 100)) (put_off 9) nobody_comes 5 1 (seven ∷ one ∷ []) ≡ ([], [])
 unfolding replicate take drop
-others_wait_for_the_budget = refl
+eldest_1 = refl
 
-pub charged_nothing : calls (keeping (beside (plain 0 13))) (up_to 5) seen 4 7 (asks 1 [ 1 ] ∷ asks 7 long ∷ asks 8 [ 41, 42 ] ∷ asks 9 [ 51, 52 ] ∷ []) ≡ []
+pub eldest_2 : flying (keeping (plain 0 100)) (put_off 9) nobody_comes 5 2 (seven ∷ one ∷ []) ≡ ([], [])
 unfolding replicate take drop
-charged_nothing = refl
+eldest_2 = refl
 
-pub a_piece_put_off : calls (keeping (plain 4 6)) just_first seen 4 6 (asks 7 long ∷ asks 1 [ 1 ] ∷ []) ≡ []
+pub eldest_3 : flying (keeping (plain 0 100)) (put_off 9) nobody_comes 5 3 (seven ∷ one ∷ []) ≡ ([], [])
 unfolding replicate take drop
-a_piece_put_off = refl
+eldest_3 = refl
 
-pub the_last_piece_put_off : calls (keeping (plain 4 6)) (last_piece 5) seen 4 8 (asks 7 long ∷ asks 1 [ 1 ] ∷ []) ≡ []
+pub eldest_4 : flying (keeping (plain 0 100)) (put_off 9) nobody_comes 5 4 (seven ∷ one ∷ []) ≡ ([], [])
 unfolding replicate take drop
-the_last_piece_put_off = refl
+eldest_4 = refl
+
+pub eldest_5 : flying (keeping (plain 0 100)) (put_off 9) nobody_comes 5 5 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_5 = refl
+
+pub eldest_6 : flying (keeping (plain 0 100)) (put_off 9) nobody_comes 5 6 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_6 = refl
+
+pub eldest_7 : flying (keeping (plain 0 100)) (put_off 9) nobody_comes 5 7 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_7 = refl
+
+pub late_0 : flying (keeping (plain 0 13)) (put_off 9) two_come 5 0 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_0 = refl
+
+pub late_1 : flying (keeping (plain 0 13)) (put_off 9) two_come 5 1 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_1 = refl
+
+pub late_2 : flying (keeping (plain 0 13)) (put_off 9) two_come 5 2 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_2 = refl
+
+pub late_3 : flying (keeping (plain 0 13)) (put_off 9) two_come 5 3 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_3 = refl
+
+pub late_4 : flying (keeping (plain 0 13)) (put_off 9) two_come 5 4 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_4 = refl
+
+pub late_5 : flying (keeping (plain 0 13)) (put_off 9) two_come 5 5 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_5 = refl
+
+pub late_6 : flying (keeping (plain 0 13)) (put_off 9) two_come 5 6 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_6 = refl
+
+pub late_7 : flying (keeping (plain 0 13)) (put_off 9) two_come 5 7 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_7 = refl
+
+pub late_beside_0 : flying (keeping (beside (plain 0 13))) (put_off 9) two_come 5 0 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_beside_0 = refl
+
+pub late_beside_1 : flying (keeping (beside (plain 0 13))) (put_off 9) two_come 5 1 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_beside_1 = refl
+
+pub late_beside_2 : flying (keeping (beside (plain 0 13))) (put_off 9) two_come 5 2 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_beside_2 = refl
+
+pub late_beside_3 : flying (keeping (beside (plain 0 13))) (put_off 9) two_come 5 3 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_beside_3 = refl
+
+pub late_beside_4 : flying (keeping (beside (plain 0 13))) (put_off 9) two_come 5 4 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_beside_4 = refl
+
+pub late_beside_5 : flying (keeping (beside (plain 0 13))) (put_off 9) two_come 5 5 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_beside_5 = refl
+
+pub late_beside_6 : flying (keeping (beside (plain 0 13))) (put_off 9) two_come 5 6 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_beside_6 = refl
+
+pub late_beside_7 : flying (keeping (beside (plain 0 13))) (put_off 9) two_come 5 7 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_beside_7 = refl
+
+pub late_quiet_0 : flying (keeping (quiet (beside (plain 0 13)))) (put_off 9) two_come 5 0 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_quiet_0 = refl
+
+pub late_quiet_1 : flying (keeping (quiet (beside (plain 0 13)))) (put_off 9) two_come 5 1 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_quiet_1 = refl
+
+pub late_quiet_2 : flying (keeping (quiet (beside (plain 0 13)))) (put_off 9) two_come 5 2 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_quiet_2 = refl
+
+pub late_quiet_3 : flying (keeping (quiet (beside (plain 0 13)))) (put_off 9) two_come 5 3 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_quiet_3 = refl
+
+pub late_quiet_4 : flying (keeping (quiet (beside (plain 0 13)))) (put_off 9) two_come 5 4 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_quiet_4 = refl
+
+pub late_quiet_5 : flying (keeping (quiet (beside (plain 0 13)))) (put_off 9) two_come 5 5 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_quiet_5 = refl
+
+pub late_quiet_6 : flying (keeping (quiet (beside (plain 0 13)))) (put_off 9) two_come 5 6 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_quiet_6 = refl
+
+pub late_quiet_7 : flying (keeping (quiet (beside (plain 0 13)))) (put_off 9) two_come 5 7 (one ∷ seven ∷ []) ≡ ([], [])
+unfolding replicate take drop
+late_quiet_7 = refl
+
+pub eldest_quiet_0 : flying (keeping (quiet (beside (plain 0 100)))) (put_off 9) nobody_comes 5 0 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_quiet_0 = refl
+
+pub eldest_quiet_1 : flying (keeping (quiet (beside (plain 0 100)))) (put_off 9) nobody_comes 5 1 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_quiet_1 = refl
+
+pub eldest_quiet_2 : flying (keeping (quiet (beside (plain 0 100)))) (put_off 9) nobody_comes 5 2 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_quiet_2 = refl
+
+pub eldest_quiet_3 : flying (keeping (quiet (beside (plain 0 100)))) (put_off 9) nobody_comes 5 3 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_quiet_3 = refl
+
+pub eldest_quiet_4 : flying (keeping (quiet (beside (plain 0 100)))) (put_off 9) nobody_comes 5 4 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_quiet_4 = refl
+
+pub eldest_quiet_5 : flying (keeping (quiet (beside (plain 0 100)))) (put_off 9) nobody_comes 5 5 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_quiet_5 = refl
+
+pub eldest_quiet_6 : flying (keeping (quiet (beside (plain 0 100)))) (put_off 9) nobody_comes 5 6 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_quiet_6 = refl
+
+pub eldest_quiet_7 : flying (keeping (quiet (beside (plain 0 100)))) (put_off 9) nobody_comes 5 7 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+eldest_quiet_7 = refl
+
+pub pair_0 : flying (keeping (plain 0 26)) (both_put_off 9) nobody_comes 5 0 (one ∷ seven ∷ six ∷ []) ≡ ([], [])
+unfolding replicate take drop
+pair_0 = refl
+
+pub pair_1 : flying (keeping (plain 0 26)) (both_put_off 9) nobody_comes 5 1 (one ∷ seven ∷ six ∷ []) ≡ ([], [])
+unfolding replicate take drop
+pair_1 = refl
+
+pub pair_2 : flying (keeping (plain 0 26)) (both_put_off 9) nobody_comes 5 2 (one ∷ seven ∷ six ∷ []) ≡ ([], [])
+unfolding replicate take drop
+pair_2 = refl
+
+pub pair_3 : flying (keeping (plain 0 26)) (both_put_off 9) nobody_comes 5 3 (one ∷ seven ∷ six ∷ []) ≡ ([], [])
+unfolding replicate take drop
+pair_3 = refl
+
+pub pair_4 : flying (keeping (plain 0 26)) (both_put_off 9) nobody_comes 5 4 (one ∷ seven ∷ six ∷ []) ≡ ([], [])
+unfolding replicate take drop
+pair_4 = refl
+
+pub pair_5 : flying (keeping (plain 0 26)) (both_put_off 9) nobody_comes 5 5 (one ∷ seven ∷ six ∷ []) ≡ ([], [])
+unfolding replicate take drop
+pair_5 = refl
+
+pub pair_6 : flying (keeping (plain 0 26)) (both_put_off 9) nobody_comes 5 6 (one ∷ seven ∷ six ∷ []) ≡ ([], [])
+unfolding replicate take drop
+pair_6 = refl
+
+pub pair_7 : flying (keeping (plain 0 26)) (both_put_off 9) nobody_comes 5 7 (one ∷ seven ∷ six ∷ []) ≡ ([], [])
+unfolding replicate take drop
+pair_7 = refl
+
+pub piece_0 : flying (keeping (plain 4 6)) first_piece nobody_comes 5 0 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+piece_0 = refl
+
+pub piece_1 : flying (keeping (plain 4 6)) first_piece nobody_comes 5 1 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+piece_1 = refl
+
+pub piece_2 : flying (keeping (plain 4 6)) first_piece nobody_comes 5 2 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+piece_2 = refl
+
+pub piece_3 : flying (keeping (plain 4 6)) first_piece nobody_comes 5 3 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+piece_3 = refl
+
+pub piece_4 : flying (keeping (plain 4 6)) first_piece nobody_comes 5 4 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+piece_4 = refl
+
+pub piece_5 : flying (keeping (plain 4 6)) first_piece nobody_comes 5 5 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+piece_5 = refl
+
+pub piece_6 : flying (keeping (plain 4 6)) first_piece nobody_comes 5 6 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+piece_6 = refl
+
+pub piece_7 : flying (keeping (plain 4 6)) first_piece nobody_comes 5 7 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+piece_7 = refl
+
+pub last_0 : flying (keeping (plain 4 6)) (last_put_off 6) nobody_comes 5 0 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+last_0 = refl
+
+pub last_1 : flying (keeping (plain 4 6)) (last_put_off 6) nobody_comes 5 1 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+last_1 = refl
+
+pub last_2 : flying (keeping (plain 4 6)) (last_put_off 6) nobody_comes 5 2 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+last_2 = refl
+
+pub last_3 : flying (keeping (plain 4 6)) (last_put_off 6) nobody_comes 5 3 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+last_3 = refl
+
+pub last_4 : flying (keeping (plain 4 6)) (last_put_off 6) nobody_comes 5 4 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+last_4 = refl
+
+pub last_5 : flying (keeping (plain 4 6)) (last_put_off 6) nobody_comes 5 5 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+last_5 = refl
+
+pub last_6 : flying (keeping (plain 4 6)) (last_put_off 6) nobody_comes 5 6 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+last_6 = refl
+
+pub last_7 : flying (keeping (plain 4 6)) (last_put_off 6) nobody_comes 5 7 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+last_7 = refl
+
+pub houses_0 : houses (keeping (plain 0 100)) (put_off 9) nobody_comes 5 0 (seven ∷ one ∷ []) ≡ []
+unfolding replicate take drop
+houses_0 = refl
+
+pub houses_1 : houses (keeping (plain 0 100)) (put_off 9) nobody_comes 5 1 (seven ∷ one ∷ []) ≡ []
+unfolding replicate take drop
+houses_1 = refl
+
+pub houses_2 : houses (keeping (plain 0 100)) (put_off 9) nobody_comes 5 2 (seven ∷ one ∷ []) ≡ []
+unfolding replicate take drop
+houses_2 = refl
+
+pub houses_3 : houses (keeping (plain 0 100)) (put_off 9) nobody_comes 5 3 (seven ∷ one ∷ []) ≡ []
+unfolding replicate take drop
+houses_3 = refl
+
+pub houses_5 : houses (keeping (plain 0 100)) (put_off 9) nobody_comes 5 5 (seven ∷ one ∷ []) ≡ []
+unfolding replicate take drop
+houses_5 = refl
+
+pub ends_2 : in_turn (keeping (plain 0 100)) then_fails nobody_comes 5 2 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+ends_2 = refl
+
+pub ends_3 : in_turn (keeping (plain 0 100)) then_fails nobody_comes 5 3 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+ends_3 = refl
+
+pub ends_4 : in_turn (keeping (plain 0 100)) then_fails nobody_comes 5 4 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+ends_4 = refl
+
+pub ends_5 : in_turn (keeping (plain 0 100)) then_fails nobody_comes 5 5 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+ends_5 = refl
+
+pub ends_6 : in_turn (keeping (plain 0 100)) then_fails nobody_comes 5 6 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+ends_6 = refl
+
+pub ends_7 : in_turn (keeping (plain 0 100)) then_fails nobody_comes 5 7 (seven ∷ one ∷ []) ≡ ([], [])
+unfolding replicate take drop
+ends_7 = refl
+
