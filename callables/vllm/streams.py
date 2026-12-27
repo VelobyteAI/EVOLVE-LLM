@@ -1,7 +1,10 @@
 import atexit
+import json
 from bisect import bisect_left
 from collections import deque
 from itertools import count
+from os import replace
+from time import monotonic
 
 from vllm.engine.arg_utils import EngineArgs
 from vllm.sampling_params import SamplingParams
@@ -10,6 +13,7 @@ from vllm.v1.engine.core import EngineCore
 from vllm.v1.executor.abstract import Executor
 
 DRAWS = True
+open_file = open
 LATER = [-1]
 ASIDE = -1
 
@@ -21,7 +25,10 @@ class Side:
 
 class Stream:
     def __init__(self, request, start, goal):
-        self.request, self.start, self.goal, self.told, self.asked = request, start, goal, [], 0
+        self.request, self.start, self.goal, self.told, self.asked, self.heirs = request, start, goal, [], 0, []
+
+    def waits(self):
+        return self.request.status.name in ("WAITING", "PREEMPTED")
 
     def reaches(self, end):
         return len(self.told) > end - self.start
@@ -35,12 +42,13 @@ class Stream:
 
 
 class Streams:
-    def __init__(self, engine, length, bank):
-        self.engine, self.length, self.bank = engine, length, bank
-        self.live, self.names, self.calls, self.numbers, self.idle, self.aside, self.moved = {}, {}, count(1), count(), 0, deque(), set()
+    def __init__(self, engine, length, bank, counts=None):
+        self.engine, self.length, self.bank, self.counts, self.written = engine, length, bank, counts, 0.0
+        self.counted = dict(texts=0, prompt=0, cached=0, chosen=0, rounds=0, given_up=0)
+        self.live, self.names, self.calls, self.numbers, self.idle, self.aside, self.moved, self.leaving = {}, {}, count(1), count(), 0, deque(), set(), []
 
     def begin(self, sequence, text, goal):
-        self.end(sequence)
+        self.leave(sequence)
         name = str(next(self.numbers))
         told = SamplingParams(temperature=0.0, max_tokens=self.length + 1 - len(text), ignore_eos=True, detokenize=False)
         asked = EngineCoreRequest(request_id=name, prompt_token_ids=text, mm_features=None, sampling_params=told, pooling_params=None,
@@ -50,23 +58,39 @@ class Streams:
         self.live[sequence] = self.names[name] = stream = Stream(request, len(text), goal)
         return stream
 
-    def end(self, sequence):
+    def leave(self, sequence):
         if stream := self.live.pop(sequence, None):
-            name = stream.request.request_id
-            del self.names[name]
-            self.engine.abort_requests([name])
+            del self.names[stream.request.request_id]
+            self.leaving.append(stream)
+
+    def end(self, sequence):
+        self.leave(sequence)
+        self.part()
+
+    def part(self, at_once=False):
+        gone = [stream for stream in self.leaving if at_once or not any(heir.waits() for heir in stream.heirs)]
+        self.leaving = [stream for stream in self.leaving if stream not in gone]
+        self.engine.abort_requests([stream.request.request_id for stream in gone])
+        for stream in gone:
             self.forget(stream.request.block_hashes)
 
     def forget(self, hashes):
         kept = max((bisect_left(range(min(len(hashes), len(held))), True, key=lambda n: hashes[n] != held[n])
-                    for held in (stream.request.block_hashes for stream in self.live.values())), default=0)
+                    for held in (stream.request.block_hashes for stream in [*self.live.values(), *self.leaving])), default=0)
         manager = self.engine.scheduler.kv_cache_manager
         for one in hashes[kept:]:
             for group in range(len(manager.coordinator.single_type_managers)):
                 while found := manager.block_pool.get_cached_block(one, [group]):
                     manager.evict_blocks({block.block_id for block in found})
 
+    def write(self):
+        with open_file(f"{self.counts}.new", "w") as file:
+            json.dump(self.counted, file)
+        replace(f"{self.counts}.new", self.counts)
+        self.written = monotonic()
+
     def spare(self):
+        self.counted["given_up"] += 1
         idle = [sequence for sequence, stream in self.live.items() if stream.reaches(stream.goal)]
         if not idle:
             raise RuntimeError("no room for another text")
@@ -84,10 +108,19 @@ class Streams:
                     raise ValueError("the model has no finite answer")
                 if stream := self.names.get(output.request_id):
                     stream.told += output.new_token_ids
+                    self.counted["chosen"] += len(output.new_token_ids)
+                    if read := output.prefill_stats:
+                        self.counted["texts"] += 1
+                        self.counted["prompt"] += read.num_prompt_tokens
+                        self.counted["cached"] += read.num_cached_tokens
+        self.counted["rounds"] += bool(computed)
+        if self.counts and monotonic() > self.written + 0.5:
+            self.write()
         self.idle = self.idle + 1 if asked and not computed and not outputs else 0
         if self.idle > self.engine.batch_queue_size:
             self.idle = 0
-            self.spare()
+            self.part(at_once=True) if self.leaving else self.spare()
+        self.part()
 
     def forward(self, mode, moves, rows):
         moved, self.moved, call, answers = self.moved | {target for _, target, _ in moves}, set(), next(self.calls), []
@@ -102,6 +135,8 @@ class Streams:
                 stream, first = self.begin(sequence, text, end), max(first, fed)
             stream.goal, stream.asked = max(stream.goal, end), call
             answers.append((want, before, stream, first, end))
+        for stream in self.leaving:
+            stream.heirs = stream.heirs or [heir for *_, heir, _, _ in answers]
 
         def read():
             if all(stream.reaches(end) and all(side.token is not None for side in before) for _, before, stream, _, end in answers):
@@ -151,7 +186,7 @@ def shared(settings, cache, most, beyond):
 
 def open(config, limits, budget):
     most, length, vocabulary = limits
-    ours = dict(model=config["model"], dtype=config["dtype"], max_model_len=length + 1, max_num_seqs=most + 1, max_num_batched_tokens=budget)
+    ours = dict(model=config["model"], dtype=config["dtype"], max_model_len=length + 1, max_num_seqs=2 * most + 1, max_num_batched_tokens=budget)
     settings = EngineArgs(**dict(enable_prefix_caching=True, **config.get("engine", {})) | ours).create_engine_config()
     if settings.model_config.get_vocab_size() < vocabulary:
         raise ValueError(f"the model has {settings.model_config.get_vocab_size()} tokens and the worker expects {vocabulary}")
@@ -159,6 +194,6 @@ def open(config, limits, budget):
     atexit.register(engine.shutdown)
     guesses = settings.num_speculative_tokens or 0
     bank = config.get("bank", 2 * guesses)
-    streams = Streams(engine, length, bank)
+    streams = Streams(engine, length, bank, config.get("counts"))
     whole, step = shared(settings, engine.scheduler.kv_cache_config, most, bank + 2 * (guesses + 1))
     return streams.forward, 1, [], None, (whole, step, None, streams.hold)
