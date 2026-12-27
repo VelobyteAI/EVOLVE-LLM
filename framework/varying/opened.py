@@ -416,6 +416,17 @@ where
 {{
     selected_engine({self.given("{name}, ")}{self.lines("n.{n.word} as u64", ", ")})
 }}
+
+#[total]
+pub fn engine_for<level l>({self.given("{name}: {sort}, ")}said: &Vec<u8>) -> impl Component<l, Either<Client, Handle>> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires {{ specs.Sound dialect × specs.Fitting {self.given("{name} ")}(specs.handed said.now) × specs.Keeps dialect book }}
+    ensures {{ specs.Runs {self.given("{name} ")}(specs.handed said.now) (result-Component.meaning result) }}
+{{
+    engine({self.given("{name}, ")}handed(said))
+}}
 """
 
     def frame_statement(self):
@@ -428,7 +439,7 @@ from std.List use List
 abbrev pub frame : ℕ
 frame = {LIMITS + 4 * len(self.numbers)}
 
-abbrev pub handed : List ℕ → Numbers
+unfoldable pub handed : List ℕ → Numbers
 handed said = record {{ {self.lines("{n.word} = word said {bytes}", "; ")} }}
 """
 
