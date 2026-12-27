@@ -189,19 +189,44 @@ fn allowed(source: &Line, part: &Part) -> bool
 }
 
 #[total]
-fn grown(source: &Line, port: u32, ticket: u32, start: usize, part: &Part) -> Line
-    ensures { result ≡ specs.grown source.now port ticket start part.now }
+fn extended(text: Vec<u32>, gaps: Vec<Gap>, due: &Due, port: u32, ticket: u32, start: usize, part: &Part) -> Line
+    ensures { result ≡ specs.extended text gaps due.now port ticket start part.now }
 {
-    if !allowed(source, part) { return blank(port, part.seat); }
-    let mut text = copied(first_of(&source.text, part.keep));
-    let mut gaps = early(&source.gaps, part.keep);
-    feed(&source.due, &part.rest, &mut text, &mut gaps);
+    let mut text = text;
+    let mut gaps = gaps;
+    feed(due, &part.rest, &mut text, &mut gaps);
     let guessed = less(less(part.want, 1), part.draw);
     draw(ticket, plus(start, guessed), part.draw, &mut text, &mut gaps);
     let size = text.len();
     let from = less(size, less(part.want, 1));
     let sure = if guessed == 0 { size } else { from };
     Line { port, seat: part.seat, text, gaps, sure, due: Due { ticket, start, from, want: part.want, owing: true, said: Vec::new() } }
+}
+
+#[total]
+fn grown(source: &Line, port: u32, ticket: u32, start: usize, part: &Part) -> Line
+    ensures { result ≡ specs.grown source.now port ticket start part.now }
+{
+    if !allowed(source, part) { return blank(port, part.seat); }
+    extended(copied(first_of(&source.text, part.keep)), early(&source.gaps, part.keep), &source.due, port, ticket, start, part)
+}
+
+#[total]
+fn shortened(text: Vec<u32>, count: usize) -> Vec<u32>
+    ensures { result ≡ specs.take count text }
+{
+    let mut text = text;
+    if count < text.len() { text.truncate(count); }
+    text
+}
+
+#[total]
+fn grown_in_place(source: Line, port: u32, ticket: u32, start: usize, part: &Part) -> Line
+    ensures { result ≡ specs.grown source port ticket start part.now }
+{
+    if !allowed(&source, part) { return blank(port, part.seat); }
+    let Line { port: _, seat: _, text, gaps, sure: _, due } = source;
+    extended(shortened(text, part.keep), early(&gaps, part.keep), &due, port, ticket, start, part)
 }
 
 #[total]
@@ -237,14 +262,62 @@ fn grown_from(lines: &[Line], port: u32, ticket: u32, start: usize, part: &Part)
 }
 
 #[total]
-fn made(lines: &[Line], port: u32, ticket: u32, asked: &[Part]) -> Vec<Line>
-    ensures { result ≡ specs.made lines.now port ticket 0 asked.now }
+fn reads(asked: &[Part], seat: u32) -> bool
+    ensures { result ≡ specs.reads asked.now seat }
+{
+    let mut rest = asked;
+    while !rest.is_empty() {
+        if rest[0].source == seat { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn place_in(lines: &[Line], port: u32, seat: u32) -> usize
+    ensures { result ≡ specs.place_in lines.now port seat }
+{
+    let mut i = 0;
+    let mut rest = lines;
+    while !rest.is_empty() {
+        if rest[0].port == port && rest[0].seat == seat { return i; }
+        i += 1;
+        rest = &rest[1..];
+    }
+    i
+}
+
+#[total]
+fn taken(lines: &mut Vec<Line>, port: u32, seat: u32) -> Line
+    ensures { result ≡ specs.line_in lines.old port seat }
+    ensures left { lines.new ≡ specs.spared lines.old port seat }
+{
+    let i = place_in(lines, port, seat);
+    if i < lines.len() { std::mem::replace(&mut lines[i], blank(port, seat)) } else { blank(port, seat) }
+}
+
+#[total]
+fn next_line(lines: &mut Vec<Line>, port: u32, ticket: u32, start: usize, part: &Part, more: &[Part]) -> Line
+    ensures { result ≡ specs.grown (specs.line_in lines.old port part.now.source) port ticket start part.now }
+    ensures left { lines.new ≡ specs.left_by lines.old port part.now more.now }
+{
+    if part.source == part.seat && !reads(more, part.seat) {
+        let source = taken(lines, port, part.source);
+        return grown_in_place(source, port, ticket, start, part);
+    }
+    grown_from(lines, port, ticket, start, part)
+}
+
+#[total]
+fn made(lines: &mut Vec<Line>, port: u32, ticket: u32, asked: &[Part]) -> Vec<Line>
+    ensures { result ≡ specs.made lines.old port ticket 0 asked.now }
+    ensures left { specs.staying lines.new port asked.now ≡ specs.staying lines.old port asked.now }
 {
     let mut out = Vec::new();
     let mut start = 0;
     let mut rest = asked;
     while !rest.is_empty() {
-        out.push(grown_from(lines, port, ticket, start, &rest[0]));
+        out.push(next_line(lines, port, ticket, start, &rest[0], &rest[1..]));
         start = plus(start, rest[0].want);
         rest = &rest[1..];
     }
@@ -262,7 +335,8 @@ pub fn asked_in(words: &[u32]) -> Vec<Part>
 pub fn moved(lines: Vec<Line>, port: u32, ticket: u32, asked: &[Part]) -> Vec<Line>
     ensures { result ≡ specs.moved lines port ticket asked.now }
 {
-    let mut new = made(&lines, port, ticket, asked);
+    let mut lines = lines;
+    let mut new = made(&mut lines, port, ticket, asked);
     let mut out = staying(lines, port, asked);
     out.append(&mut new);
     out
