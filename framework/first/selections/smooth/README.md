@@ -18,7 +18,7 @@ Clients beyond the number of sequences wait in a room in front of the engine and
 
 ## Another target
 
-The two 8s in the [log](log), after `timed_first` and `timed_rest`, are the target in milliseconds. Keep them equal. A call never takes less than the model needs for one token of each running reply, so a target below that only makes the pieces very small. [`timed_cuts`](../../../../library/engine/timed_cuts/package.evolve) lists the values on offer. A larger model needs a larger one.
+The two 8s in the [back](back), after `timed_first` and `timed_rest`, are the target in milliseconds. Keep them equal. A call never takes less than the model needs for one token of each running reply, so a target below that only makes the pieces very small. [`timed_cuts`](../../../../library/engine/timed_cuts/package.evolve) lists the values on offer. A larger model needs a larger one.
 
 ## What it doesn't do
 

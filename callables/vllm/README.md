@@ -81,7 +81,41 @@ Without [`share`](#shared-memory) it then says on stderr how many texts of full 
 
 It takes `temperature`, `top_p`, `top_k`, `min_p` and `seed`, and vLLM's own sampler draws the token. vLLM makes its noise from the seed, the position in the text and the token, so the same text under the same settings gives the same token as far as the arithmetic is the same. Without a temperature, or with 0, the reply is the most likely token, chosen as without settings. A value beyond vLLM's limits is moved to the nearest one, and one that is no number counts as not given. With Qwen3-0.6B, a call in which one or all of sixteen sequences have a temperature took no longer than we could tell from one without.
 
+**A client that sends no `temperature` gets another kind of reply here than from vLLM's own server.** Here it is the most likely token. vLLM takes the model's own settings from its `generation_config.json`, for Qwen3-0.6B a temperature of 0.6, `top_p` 0.95 and `top_k` 20, and 1 if the file names no temperature.
+
+| In the configuration | Meaning |
+| --- | --- |
+| `defaults` | `"model"` to do as vLLM does. Without it nothing changes. |
+
+With `"defaults": "model"`, each of `temperature`, `top_p`, `top_k` and `min_p` that a client leaves out comes from the model's file, one by one, so a client that sends only a temperature still gets the file's `top_p` and `top_k`. A temperature of 0 always gives the most likely token.
+
+* Like vLLM, it doesn't look at `do_sample`. It takes `generation_config` and `override_generation_config` in `engine` into account.
+* At the start it says on stderr which settings count, and names what the file asks for beyond the menu, such as a `repetition_penalty`. That is not applied.
+* Replies then vary from request to request, unless the client sends a `seed` or a temperature of 0. Guesses are right less often when tokens are drawn, so replies can take longer.
+* A worker with `"menu": false` is refused, since nobody could then ask for the most likely token.
+* **Not with an engine for `welcoming`, such as `smooth`:** it passes no settings on, so every reply would be drawn, also for a client that sends 0.
+* With several cards, set `defaults` the same for all: the worker compares the menus, and `defaults` doesn't show in one.
+
+[defaults_test.py](defaults_test.py) compares the settings with those of vLLM's own server, without a card, given the path of a model. [seeds.py](seeds.py) shows on a card that neighbouring seeds, which the server gives to clients that send none, don't draw alike.
+
 vLLM compiles the kernels of its sampler at the first start on a machine, with or without settings, and keeps them in the user's cache. That start takes longer and loads every core.
+
+## Adapters
+
+**While one row of a call uses an adapter, the whole call takes longer, also for the others.** One row is enough for that, so measure it with your model before you offer adapters beside a busy base model. A call without such a row takes no longer than without adapters.
+
+| In the configuration | Meaning |
+| --- | --- |
+| `adapters` | The LoRA adapters by name, each with its folder: `{"poet": "/models/poet"}`. The folder has `adapter_config.json` and `adapter_model.safetensors`. |
+| `base` | The name by which clients ask for the model without an adapter. It has to be the model's name in the worker. |
+
+A client names the adapter as `model`. Without `model`, or with the name in `base`, it gets the model as it is, and an unknown name gets a 404. All adapters are loaded at the start and stay on the card, each with room for the largest rank of any. One that can't be used stops the start with its name. An adapter made for another model of the same shape can't be told apart, so the log shows for each which model it names and which one is served.
+
+* **A text is never continued under another adapter.** The engine doesn't look at the adapter when it picks a text to go on from. If it picks one of another, the beginning is taken from a sequence under the right one, or else computed anew in one call, for which all others wait. That happens with the first question of an adapter that shares a long beginning with others.
+* **`/v1/models` and the replies show only the model's own name.**
+* **Refused:** a name with anything but printable ASCII, a quote or a backslash in it, a model in `float32`, which vLLM's kernels for adapters don't take, adapters that change the embeddings, the output layer or whole layers, `"menu": false`, `early_room` and a `speculative_config`.
+
+[adapted.py](adapted.py) compares the next token with that of vLLM's own engine on a card, after each token of 24 replies, with adapters of random numbers.
 
 ## Shared memory
 
@@ -98,13 +132,73 @@ Sequences with a common beginning share its full blocks, and a last block that i
 
 | In the configuration | Meaning |
 | --- | --- |
-| `schemas` | `true` if replies can be held to a `response_format` |
-| `thinking_ends` | The token that ends the model's thinking. The schema starts behind it. Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
-| `schema_seconds` | How long a schema may take to compile before its requests fail, 60 by default |
+| `schemas` | `true` if replies can be held to a `response_format`. Only for clients you trust |
+| `thinking_ends` | The token that ends the model's thinking, such as `</think>`. [The schema starts behind it](#thoughts-and-schemas). Needed if the model's template leaves the thinking open, and the callable refuses to open without it. |
+| `schema_seconds` | How long a schema may take to compile before its requests fail, and how long one request may wait for its masks in all, 60 by default |
 
-vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the reason is in the log. But xgrammar accepts some keywords that it does not apply, such as `not` or a misspelt one, and nothing is logged then: the reply may break that part of the schema. A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. So think twice before you offer this to strangers. An entry has room for 32,000 words of settings, and a schema takes one word a byte.
+vLLM turns the value into a grammar, checks it, and compiles it with xgrammar beside the running calls. A schema that xgrammar cannot use fails, and the log has the kind of error. The reason itself can quote the schema, so it is only written with [`CALLABLE_MESSAGES=1`](../process/README.md#failure). **xgrammar writes some warnings to stderr itself, and a few quote the whole `pattern`:** one with a lookahead, or with `^` or `$` in the middle. It has no switch for that. If a client's patterns must not get into your log, leave those lines out where you collect it. With more than one card, vLLM's worker processes also write whole error messages through vLLM's own log.
 
-The mask is applied before the choice. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [shaped.py](shaped.py) needs a card and a configuration.
+xgrammar accepts some keywords that it does not apply, such as `not` or a misspelt one. The reply may break that part of the schema, and the log [names the keyword](#what-a-schema-may-say).
+
+A compile that has begun cannot be stopped, and only `schema_threads` of them run at once, 4 by default. As many schemas that never finish keep every new one waiting until it fails, and a client could send such schemas on purpose. **So set `schemas` only for clients you trust.** An entry has room for 32,000 words of settings, and a schema takes one word a byte.
+
+The mask is applied before the choice. Four threads fill the masks. A call waits a few milliseconds for them, and only for schemas whose last filling was quick. If nothing in a call could go on without them, it waits a little longer, and for any schema. An entry whose mask isn't there yet is not ready and asks again, and all others go on. [filling.py](filling.py) keeps the order: quick schemas go first, and new or slow ones share one thread. If the last token of a row is still to come, the pass runs at once and the choice of the whole call waits for the call before it. A piece of a long prompt that ends before the reply begins needs no schema, so it is read and answered while the schema compiles. Only the piece that ends the prompt has to ask again. A schema that turns out unusable fails at the next piece. From then on its entries are left out of every pass and fail at once, so a prompt that is sent again isn't read for nothing. [schemas_test.py](schemas_test.py) tests the grammars without a card, given the path of a tokenizer. [pieces_test.py](pieces_test.py) does the same for a long prompt beside running replies, with a made-up vLLM. [shaped.py](shaped.py) needs a card and a configuration.
+
+**A text with a `minLength`, `maxLength` or `pattern` can hold no quote, no backslash and no line break,** not even escaped, because xgrammar's grammars for these have no escapes. If a text needs them, leave the keyword out and check it in the client. A `pattern` that allows any text, `^[^]*$` or `^[\s\S]*$`, is left out by the callable, so nothing is lost there. In all others `[^]`, any character in JavaScript, is written as `[\s\S]`.
+
+**A reply under a schema can be read as JSON.** xgrammar would let raw tabs and other control characters into a text that has a `minLength` or `maxLength`, and no strict reader takes those. The callable leaves out every token that holds one, except line breaks. Between the calls of a `structural_tag` tabs are still allowed. If no token is left, as under a `pattern` that asks for a tab, the request fails and the log says so.
+
+A character outside the printable ASCII range in a `pattern`, such as `é`, would switch off what keeps bare quotes and backslashes out of the whole text. So the callable writes it as `\u00e9` before xgrammar reads the pattern, also in the names of `patternProperties` and inside a `structural_tag`. The text can then hold no quote, no backslash and no line break, as under any other `pattern`. If two names of `patternProperties` would become the same, both stay as they are. vLLM refuses such a schema, and inside a `structural_tag` the log names it.
+
+**Still open:** under the formats `json-pointer` and `relative-json-pointer`, and under a `pattern` that asks for a line break, a raw line break can get into a text. A `pattern` that asks for a quote or a backslash, such as `^a"b$`, gets it without the backslash that JSON wants before it, so the reply can't be read. The log says so.
+
+**What a client can still do on purpose:** keep new schemas waiting, other clients' too, until some of them fail with a reason in the log. Replies that are being written go on, and so do requests without a schema. A limit on how much each client may send belongs [in front of the server](../../PROXY.md).
+
+**A guess may never change what a client gets.** Whoever changes how guesses and masks work together can check it by that. An answer behind a guess counts only if the model chose every guess before it, and a mask that is empty behind a wrong guess fails nobody. Only [rounding](../../framework/vendor/CALLABLE.md#what-the-answers-depend-on) can still make a difference.
+
+### What a schema may say
+
+vLLM refuses five things in a schema that xgrammar can't apply: `multipleOf`, the array keywords `uniqueItems`, `contains`, `minContains` and `maxContains`, a `format` it doesn't know, a `pattern` or `format` beside a length, and some mixtures of keywords for the names of properties and of several `allOf`. The callable refuses them too, with two exceptions:
+
+* **A length that the `format` holds anyway is left out,** such as `"minLength": 1` beside `uri`, which Pydantic sends for a web address. The reply still keeps the whole schema. [patterns.py](patterns.py) has the shortest and longest text of each format.
+* **A `format` it doesn't know, beside a `pattern` that the grammar can hold,** is left out and named in the log. The pattern holds the reply.
+
+Neither holds with `$ref`, `anyOf`, `oneOf`, `allOf`, `enum` or `const` in the same object. xgrammar then reads only that keyword, and nothing would hold the format, the pattern or the length.
+
+Inside a `structural_tag` it leaves lengths as they are, refuses nothing of this, and only names it in the log.
+
+**xgrammar passes over much more without a word,** such as `not`, `if`, `dependentRequired`, a limit beside `$ref` or a misspelt name. Such a schema is served, but a reply may break it. The callable then writes one line for the schema to stderr, with the names of the keywords that don't hold. It never writes what the client made up itself.
+
+This does hold a reply, with its `type` beside it:
+
+| `type` | What holds a reply |
+| --- | --- |
+| `string` | `maxLength`, `minLength`; or `pattern`; or `format` |
+| `integer` | `exclusiveMaximum`, `exclusiveMinimum`, `maximum`, `minimum` |
+| `number` | `exclusiveMaximum`, `exclusiveMinimum`, `maximum`, `minimum` |
+| `boolean` | the type itself |
+| `null` | the type itself |
+| `array` | `items`, `maxItems`, `minItems`, `prefixItems`, `unevaluatedItems` |
+| `object` | `additionalProperties`, `maxProperties`, `minProperties`, `properties`, `required`, `unevaluatedProperties`; or `patternProperties`; or `additionalProperties`, `propertyNames` |
+
+* **By themselves:** `enum` and `const`, also with a `type` that fits; `anyOf`; `$ref` to a schema within this one, such as an entry of `$defs`, a property, or the whole; `allOf` with one schema; `oneOf` if no value fits two of its schemas.
+* `required` only for names that `properties` has, `patternProperties` with one pattern, `propertyNames` with only a pattern or the type `string`, and not beside `"additionalProperties": false`.
+* Words that only describe, such as `title`, may stand anywhere, and so may `nullable`: the grammar then never allows `null`, which breaks no rule.
+* A `pattern` holds the whole string, as if it began with `^` and ended with `$`. Lookaheads don't hold.
+
+[keywords.py](keywords.py) is this list, and the table is made from it. [keywords_test.py](keywords_test.py) needs no card. It shows for each keyword that vLLM's grammar refuses a text that breaks it, and lets the grammar write texts for random schemas, which `jsonschema` judges. Run it again with every new version of vLLM or xgrammar.
+
+### Thoughts and schemas
+
+With `thinking_ends`, each request decides by its own prompt whether the reply still thinks. The last sign in the prompt's last turn counts:
+
+| The prompt | The schema |
+| --- | --- |
+| closes the thinking | binds from the reply's first token |
+| opens it | starts behind the token that ends the thinking |
+| does neither | binds at once, but the first token may also open a thought. Then it starts behind that thought. |
+
+An end token before the reply ends the turn, so the thoughts of earlier turns don't count. The token that opens the thinking is found by its name, `<think>` for `</think>`. The callable refuses to open if there is none.
 
 ## A trained guesser
 
@@ -117,10 +211,12 @@ A draft head is a small network trained to guess the next tokens of one model. N
 vLLM's own code runs it after each pass, from the last right token on. The guesses go out [in the report](../../framework/vendor/CALLABLE.md#settings-stores-and-reports), and an engine that reads them, such as [learned](../../framework/first/selections/learned), sends them back to be checked. The model's answers don't depend on them. In `bfloat16` a reply can still part from one without guesses, because several tokens in one pass are rounded otherwise than one at a time, whoever guessed them.
 
 * **It refuses to open** with any kind of head but `eagle3`, with a head of another hidden size or vocabulary, with one whose file lacks a layer, and with one made for another model, if both names are published ones. Otherwise it prints both names. The engine can't notice a missing head: every reply stays right and only takes longer.
-* If the head fails during a call, that costs guesses and no answer. The error is on stderr, and the texts of that call have no guesses until they are computed anew.
+* If the head fails during a call, that costs guesses and no answer. The error is on stderr, and the texts of that call have no guesses until they are computed anew. The same goes for copies of them. After three failures in a row the head is not called any more.
 * Copies between sequences and [texts in host memory](#texts-in-host-memory) include what the head computed. It does not work with [`share`](#shared-memory) yet.
 
 [drafted.py](drafted.py) tests this on a card and says how many tokens a step brings.
+
+**A `pattern` and a `format` side by side:** xgrammar holds only one of them. It would drop the pattern without a word. zod 4 sends such pairs for `email`, `uuid`, `datetime`, `date`, `ipv4` and `ipv6`. For these the callable leaves out the `format`, and zod's stricter pattern holds the reply. It knows them letter for letter, from [zod.py](zod.py), a list of the patterns that zod 4.6.7 writes. With any other pattern the format stays and holds the reply as before, and the pattern does not, so a client has to check that pattern itself. Holding both would take one regex that joins the two. For some patterns that takes many seconds, during which the other requests wait too. A format that vLLM refuses is left out if the grammar can hold the pattern beside it.
 
 ## Texts in host memory
 
@@ -134,6 +230,22 @@ vLLM's own code runs it after each pass, from the last right token on. The guess
 vLLM's own code (`simple_kv_offload`) lays out the memory and copies the blocks. The copies run on a stream of their own, in the order in which they were asked for. The host does not wait for them. The card does in two cases: a call waits for the texts it takes from the store, and a call that overwrites a sequence waits until that sequence has been copied. A call with notes for the store still waits for the call before it and is finished before the next, so it never overlaps another.
 
 A store pays only if copying a text takes less time than computing it again. Measure that with your model, card and lengths.
+## Launching the next pass early
+
+`early_room` in the configuration is 0 by default. With a number, here 4, `model.py` launches the next pass while one with guesses still runs, before the engine has sent anything. The card waits in front of it, by the driver's own `cuStreamWaitValue32`, until the host has written the tokens. Building the inputs then no longer lies between two passes.
+
+**It helps when replies guess and few new questions come in.** When many do, more prepared passes are thrown away, and that can cost more time than the others save, the more so with a large model.
+
+* The prepared pass has the same rows and room for one token and `early_room` guesses in each. It fits a message with these rows or fewer, no more guesses, and nothing else new. Set the engine's guesser to no more than that.
+* If the message brings something else, the prepared pass runs with nothing in it and is thrown away. That costs one pass.
+* A process of its own watches the clock and lets the card go after a second, whatever the host does. A pass that was let go like that is not used. It has a session of its own, so it outlives a host that is killed, and lets the card go then as well. If the clock itself dies, no pass is launched early any more, and a line on standard error says so.
+* A prepared pass leaves nothing behind unless it is used: the choice that a later row may start from is written only then. What it writes behind the end of a text is computed again before anybody reads it.
+* Tokens are written straight into memory that the card reads. That is allowed for a place only if every call that reads it has been answered, or if nobody uses what such a call computes there. A prepared pass that is thrown away is of the second kind.
+* Only passes that a captured graph covers are prepared. If launching one early holds up the host three times, it is not done again.
+* The driver loads every card program at the start (`CUDA_MODULE_LOADING=EAGER`). Otherwise the first use of one while the card waits would hold up the host until the clock lets go: the driver loads a program only when it is first used, and waits for the card to stand still. Remember that when you add a step to `launch`: whatever makes the host wait for the card, a value read back for example, stops everything there.
+* It needs `cudagraph_mode` `FULL` with captured sizes, and works with one card, and not together with `speculative_config`, `share`, `places` or `schemas`: the callable then refuses to open.
+
+At its end the callable prints how many prepared passes were used, how many were not, and how many the clock let go. [early_test.py](early_test.py) needs a card and a configuration, at `float32` as [test](test) does.
 
 ## What to expect
 
