@@ -1,0 +1,281 @@
+use Rattle.adaptive_order_corpus.specs as AO
+use Rattle.cont_first_corpus.specs as CF
+use Rattle.fallback_order_corpus.specs as FO
+use Rattle.order_first_corpus.specs as OF
+use Rattle.tight_cont_corpus.specs as TC
+from Rattle.drafting.specs use Bytes, Guesser
+from Rattle.guessed.types use Question
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+abbrev mk_guesser : (List (ℕ × Bytes) → List Bytes → List Question → List ℕ → List (ℕ × Bytes) × List Bytes) → Guesser
+mk_guesser stp = record { State = List (ℕ × Bytes); first = []; step = stp }
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+cand_zero_nb : (same dist nw : ℕ) → FO.cand_score same dist nw 0 ≡ same
+cand_zero_nb same dist nw = grind
+
+tc_fo_find_self_step : (text : Bytes) (last so nw left end best pos : ℕ) →
+    TC.find_self_step text last so left end best pos ≡ FO.find_self_step text last so nw 0 left end best best pos
+tc_fo_find_self_step _ _ _ _ zero _ _ _ = refl
+tc_fo_find_self_step text last so nw (suc left) end best pos =
+    bool_cases (leb so best)
+      (λ hb. rw hb refl)
+      (λ hb.
+        let next = end - 1 in
+        let same = TC.alike_pair text next text last so in
+        let dist = last - next in
+        let hsc : FO.cand_score same dist nw 0 ≡ same = cand_zero_nb same dist nw in
+        rw (hb, hsc)
+          (bool_cases (ltb best same)
+            (λ hl. rw hl (tc_fo_find_self_step text last so nw left next same end))
+            (λ hl. rw hl (tc_fo_find_self_step text last so nw left next best pos))))
+
+tc_fo_find_self : (text : Bytes) (so nw win : ℕ) →
+    TC.find_self text so win ≡ FO.find_self text so nw 0 win
+tc_fo_find_self text so nw win =
+    bool_cases (ltb (length text) 2)
+      (λ hl. rw hl refl)
+      (λ hl.
+        let last = length text - 1 in
+        rw hl (tc_fo_find_self_step text last so nw (cond (ltb win last) win last) last 0 last))
+
+tc_fo_guess_all : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question)
+    (lo hi tr so gt gp st mc sb nw win : ℕ) (qs : List Question) (ns : List ℕ) →
+    TC.guess_all_tight docs slots waiting lo hi tr so gt gp st mc sb win qs ns ≡
+    FO.guess_all_fallback docs slots waiting lo hi tr so gt gp st mc sb nw 0 win qs ns
+tc_fo_guess_all _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+tc_fo_guess_all _ _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+tc_fo_guess_all docs slots waiting lo hi tr so gt gp st mc sb nw win (q ∷ qs) (n ∷ ns) =
+    let hf = tc_fo_find_self q.text so nw win in
+    let ih = tc_fo_guess_all docs slots waiting lo hi tr so gt gp st mc sb nw win qs ns in
+    rw (hf, ih) refl
+
+pub tight_is_fallback_zero_nb : (lo hi tr so gt gp st mc sb nw md win : ℕ) →
+    TC.tight_cont_corpus lo hi tr so gt gp st mc sb md win ≡
+    FO.fallback_order_corpus lo hi tr so gt gp st mc sb nw 0 md win
+tight_is_fallback_zero_nb lo hi tr so gt gp st mc sb nw md win =
+    ap mk_guesser (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+      ap (λ gs. (TC.ingest_waiting docs waiting md win, gs))
+        (tc_fo_guess_all docs slots waiting lo hi tr so gt gp st mc sb nw win waiting most))))))
+
+fo_eff_same : (s gt gp tried right : ℕ) (careful : Bool) →
+    FO.eff_min_order s s gt gp tried right careful ≡ s
+fo_eff_same s gt gp tried right careful =
+    let tc = cond (ltb tried 1048576) tried 1048576 in
+    let rc = cond (ltb right tc) right tc in
+    go careful (ltb tried gt) (ltb (rc * 100) (tc * gp))
+  where
+    go : (b1 b2 b3 : Bool) → cond b1 s (cond b2 s (cond b3 s s)) ≡ s
+    go b1 b2 b3 = grind
+
+ao_eff_tr_le : (lo hi tr gt gp tried right : ℕ) (careful : Bool) → tr ≤ lo →
+    AO.eff_orders lo hi tr gt gp tried right careful ≡ (FO.eff_min_order lo hi gt gp tried right careful, tr)
+ao_eff_tr_le lo hi tr gt gp tried right careful htr =
+    let hlt : ltb lo tr ≡ false = grind only htr in
+    rw hlt
+      (bool_cases careful
+        (λ hc. rw hc refl)
+        (λ hc.
+          rw hc
+            (bool_cases (ltb tried gt)
+              (λ ht. rw ht refl)
+              (λ ht.
+                let tc = cond (ltb tried 1048576) tried 1048576 in
+                let rc = cond (ltb right tc) right tc in
+                rw ht
+                  (bool_cases (ltb (rc * 100) (tc * gp))
+                    (λ hg. rw hg refl)
+                    (λ hg. rw hg refl))))))
+
+ao_eff_high_gp : (mo tr gt gp tried right : ℕ) (careful : Bool) → 1 ≤ gt → 101 ≤ gp →
+    AO.eff_orders mo mo tr gt gp tried right careful ≡ (mo, tr)
+ao_eff_high_gp mo tr gt gp tried right careful hgt hgp =
+    bool_cases careful
+      (λ hc. rw hc refl)
+      (λ hc.
+        rw hc
+          (bool_cases (ltb tried gt)
+            (λ ht. rw ht refl)
+            (λ ht.
+              let tc = cond (ltb tried 1048576) tried 1048576 in
+              let rc = cond (ltb right tc) right tc in
+              let htc : 1 ≤ tc = grind only (ht, hgt) in
+              let hrc : rc ≤ tc = grind in
+              let hm1 : tc * 101 ≤ tc * gp =
+                let t1 : 101 * tc ≤ gp * tc = mul_le_left 101 gp tc hgp in
+                omega only t1 in
+              let hm2 : rc * 100 ≤ tc * 100 = mul_le_left rc tc 100 hrc in
+              let hlt : rc * 100 < tc * gp = omega only (htc, hm1, hm2) in
+              let hg : ltb (rc * 100) (tc * gp) ≡ true = grind only hlt in
+              rw (ht, hg) refl)))
+
+cf_ao_guess_all : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question)
+    (mo tr so gt gp st mc sb nw nb win : ℕ) (qs : List Question) (ns : List ℕ) →
+    ((q : Question) → AO.eff_orders mo mo tr gt gp q.tried q.right q.careful ≡ (mo, tr)) →
+    CF.guess_all_cont_first docs slots waiting mo tr so st mc sb nw nb win qs ns ≡
+    AO.guess_all_adaptive docs slots waiting mo mo tr so gt gp st mc sb nw nb win qs ns
+cf_ao_guess_all _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ _ = refl
+cf_ao_guess_all _ _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+cf_ao_guess_all docs slots waiting mo tr so gt gp st mc sb nw nb win (q ∷ qs) (n ∷ ns) he =
+    let hq = he q in
+    let ih = cf_ao_guess_all docs slots waiting mo tr so gt gp st mc sb nw nb win qs ns he in
+    rw (hq, ih) refl
+
+pub cont_first_is_adaptive_high_gp : (mo tr so gt gp st mc sb nw nb md win : ℕ) → 1 ≤ gt → 101 ≤ gp →
+    CF.cont_first_corpus mo tr so st mc sb nw nb md win ≡
+    AO.adaptive_order_corpus mo mo tr so gt gp st mc sb nw nb md win
+cont_first_is_adaptive_high_gp mo tr so gt gp st mc sb nw nb md win hgt hgp =
+    ap mk_guesser (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+      ap (λ gs. (CF.ingest_waiting docs waiting md win, gs))
+        (cf_ao_guess_all docs slots waiting mo tr so gt gp st mc sb nw nb win waiting most
+          (λ q. ao_eff_high_gp mo tr gt gp q.tried q.right q.careful hgt hgp)))))))
+
+pub cont_first_is_adaptive_tr_le : (mo tr so gt gp st mc sb nw nb md win : ℕ) → tr ≤ mo →
+    CF.cont_first_corpus mo tr so st mc sb nw nb md win ≡
+    AO.adaptive_order_corpus mo mo tr so gt gp st mc sb nw nb md win
+cont_first_is_adaptive_tr_le mo tr so gt gp st mc sb nw nb md win htr =
+    ap mk_guesser (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+      ap (λ gs. (CF.ingest_waiting docs waiting md win, gs))
+        (cf_ao_guess_all docs slots waiting mo tr so gt gp st mc sb nw nb win waiting most
+          (λ q.
+            let h1 = ao_eff_tr_le mo mo tr gt gp q.tried q.right q.careful htr in
+            let h2 = fo_eff_same mo gt gp q.tried q.right q.careful in
+            rw h2 at h1)))))))
+
+tc_same_all : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question)
+    (s tr so gt gp st mc sb win : ℕ) (qs : List Question) (ns : List ℕ) →
+    TC.guess_all_tight docs slots waiting s s tr so gt gp st mc sb win qs ns ≡
+    TC.guess_all_tight docs slots waiting s s tr so 0 0 st mc sb win qs ns
+tc_same_all _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+tc_same_all _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+tc_same_all docs slots waiting s tr so gt gp st mc sb win (q ∷ qs) (n ∷ ns) =
+    let h1 = fo_eff_same s gt gp q.tried q.right q.careful in
+    let h2 = fo_eff_same s 0 0 q.tried q.right q.careful in
+    let ih = tc_same_all docs slots waiting s tr so gt gp st mc sb win qs ns in
+    rw (h1, h2, ih) refl
+
+pub tight_same_order : (s tr so gt gp st mc sb md win : ℕ) →
+    TC.tight_cont_corpus s s tr so gt gp st mc sb md win ≡
+    TC.tight_cont_corpus s s tr so 0 0 st mc sb md win
+tight_same_order s tr so gt gp st mc sb md win =
+    ap mk_guesser (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+      ap (λ gs. (TC.ingest_waiting docs waiting md win, gs))
+        (tc_same_all docs slots waiting s tr so gt gp st mc sb win waiting most))))))
+
+fo_same_all : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question)
+    (s tr so gt gp st mc sb nw nb win : ℕ) (qs : List Question) (ns : List ℕ) →
+    FO.guess_all_fallback docs slots waiting s s tr so gt gp st mc sb nw nb win qs ns ≡
+    FO.guess_all_fallback docs slots waiting s s tr so 0 0 st mc sb nw nb win qs ns
+fo_same_all _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+fo_same_all _ _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+fo_same_all docs slots waiting s tr so gt gp st mc sb nw nb win (q ∷ qs) (n ∷ ns) =
+    let h1 = fo_eff_same s gt gp q.tried q.right q.careful in
+    let h2 = fo_eff_same s 0 0 q.tried q.right q.careful in
+    let ih = fo_same_all docs slots waiting s tr so gt gp st mc sb nw nb win qs ns in
+    rw (h1, h2, ih) refl
+
+pub fallback_same_order : (s tr so gt gp st mc sb nw nb md win : ℕ) →
+    FO.fallback_order_corpus s s tr so gt gp st mc sb nw nb md win ≡
+    FO.fallback_order_corpus s s tr so 0 0 st mc sb nw nb md win
+fallback_same_order s tr so gt gp st mc sb nw nb md win =
+    ap mk_guesser (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+      ap (λ gs. (FO.ingest_waiting docs waiting md win, gs))
+        (fo_same_all docs slots waiting s tr so gt gp st mc sb nw nb win waiting most))))))
+
+of_same_all : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question)
+    (sm s tr so gt gp st ma mc win : ℕ) (qs : List Question) (ns : List ℕ) →
+    OF.guess_all_order docs slots waiting sm s s tr so gt gp st ma mc win qs ns ≡
+    OF.guess_all_order docs slots waiting sm s s tr so 0 0 st ma mc win qs ns
+of_same_all _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+of_same_all _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+of_same_all docs slots waiting sm s tr so gt gp st ma mc win (q ∷ qs) (n ∷ ns) =
+    let h1 = fo_eff_same s gt gp q.tried q.right q.careful in
+    let h2 = fo_eff_same s 0 0 q.tried q.right q.careful in
+    let ih = of_same_all docs slots waiting sm s tr so gt gp st ma mc win qs ns in
+    rw (h1, h2, ih) refl
+
+pub order_first_same_order : (sm s tr so gt gp st ma mc md win : ℕ) →
+    OF.order_first_corpus sm s s tr so gt gp st ma mc md win ≡
+    OF.order_first_corpus sm s s tr so 0 0 st ma mc md win
+order_first_same_order sm s tr so gt gp st ma mc md win =
+    ap mk_guesser (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+      ap (λ gs. (OF.ingest_waiting docs waiting md win, gs))
+        (of_same_all docs slots waiting sm s tr so gt gp st ma mc win waiting most))))))
+
+fo_find_self_step_nb0 : (text : Bytes) (last so nw left end best bsc pos : ℕ) →
+    FO.find_self_step text last so nw 0 left end best bsc pos ≡
+    FO.find_self_step text last so 0 0 left end best bsc pos
+fo_find_self_step_nb0 _ _ _ _ zero _ _ _ _ = refl
+fo_find_self_step_nb0 text last so nw (suc left) end best bsc pos =
+    bool_cases (leb so best)
+      (λ hb. rw hb refl)
+      (λ hb.
+        let next = end - 1 in
+        let same = FO.alike_pair text next text last so in
+        let dist = last - next in
+        let h1 : FO.cand_score same dist nw 0 ≡ same = cand_zero_nb same dist nw in
+        let h2 : FO.cand_score same dist 0 0 ≡ same = cand_zero_nb same dist 0 in
+        rw (hb, h1, h2)
+          (bool_cases (ltb bsc same)
+            (λ hl. rw hl (fo_find_self_step_nb0 text last so nw left next same same end))
+            (λ hl. rw hl (fo_find_self_step_nb0 text last so nw left next best bsc pos))))
+
+fo_find_self_nb0 : (text : Bytes) (so nw win : ℕ) →
+    FO.find_self text so nw 0 win ≡ FO.find_self text so 0 0 win
+fo_find_self_nb0 text so nw win =
+    bool_cases (ltb (length text) 2)
+      (λ hl. rw hl refl)
+      (λ hl.
+        let last = length text - 1 in
+        rw hl (fo_find_self_step_nb0 text last so nw (cond (ltb win last) win last) last 0 0 last))
+
+cf_nb0_all : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question)
+    (mo tr so st mc sb nw win : ℕ) (qs : List Question) (ns : List ℕ) →
+    CF.guess_all_cont_first docs slots waiting mo tr so st mc sb nw 0 win qs ns ≡
+    CF.guess_all_cont_first docs slots waiting mo tr so st mc sb 0 0 win qs ns
+cf_nb0_all _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+cf_nb0_all _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+cf_nb0_all docs slots waiting mo tr so st mc sb nw win (q ∷ qs) (n ∷ ns) =
+    let hf = fo_find_self_nb0 q.text so nw win in
+    let ih = cf_nb0_all docs slots waiting mo tr so st mc sb nw win qs ns in
+    rw (hf, ih) refl
+
+pub cont_first_zero_nb : (mo tr so st mc sb nw md win : ℕ) →
+    CF.cont_first_corpus mo tr so st mc sb nw 0 md win ≡
+    CF.cont_first_corpus mo tr so st mc sb 0 0 md win
+cont_first_zero_nb mo tr so st mc sb nw md win =
+    ap mk_guesser (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+      ap (λ gs. (CF.ingest_waiting docs waiting md win, gs))
+        (cf_nb0_all docs slots waiting mo tr so st mc sb nw win waiting most))))))
+
+ao_nb0_all : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question)
+    (lo hi tr so gt gp st mc sb nw win : ℕ) (qs : List Question) (ns : List ℕ) →
+    AO.guess_all_adaptive docs slots waiting lo hi tr so gt gp st mc sb nw 0 win qs ns ≡
+    AO.guess_all_adaptive docs slots waiting lo hi tr so gt gp st mc sb 0 0 win qs ns
+ao_nb0_all _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+ao_nb0_all _ _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+ao_nb0_all docs slots waiting lo hi tr so gt gp st mc sb nw win (q ∷ qs) (n ∷ ns) =
+    let hf = fo_find_self_nb0 q.text so nw win in
+    let ih = ao_nb0_all docs slots waiting lo hi tr so gt gp st mc sb nw win qs ns in
+    rw (hf, ih) refl
+
+pub adaptive_zero_nb : (lo hi tr so gt gp st mc sb nw md win : ℕ) →
+    AO.adaptive_order_corpus lo hi tr so gt gp st mc sb nw 0 md win ≡
+    AO.adaptive_order_corpus lo hi tr so gt gp st mc sb 0 0 md win
+adaptive_zero_nb lo hi tr so gt gp st mc sb nw md win =
+    ap mk_guesser (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+      ap (λ gs. (AO.ingest_waiting docs waiting md win, gs))
+        (ao_nb0_all docs slots waiting lo hi tr so gt gp st mc sb nw win waiting most))))))
