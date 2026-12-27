@@ -76,7 +76,7 @@ class Number:
 
 class Ranges:
     def __init__(self, library):
-        self.library, self.found = library, {}
+        self.library, self.asks, self.found = library, Asks(library), {}
         for package, names, taken, premises, facts in rules(library):
             if len(taken) == 1 and taken[0][1] == "Nat":
                 self.read(package, names[0], premises, facts)
@@ -104,10 +104,15 @@ class Ranges:
                 return None
         return Range(least, LARGEST_NUMBER if most is None else most, above, below)
 
+    def said_of(self, part, number):
+        at = self.library.signature(part).names.index(number) + 1
+        return [condition for place, condition in self.asks.found.get(part, ()) if place == at]
+
     def of(self, name, part, number):
         premises = [premise for premise in self.library.signature(part).premises if number in subterms(premise)]
         if not premises:
-            return Range(0, LARGEST_NUMBER), None
+            every = Range(0, LARGEST_NUMBER)
+            return every, next((condition for condition in self.said_of(part, number) if self.found.get(condition) == every), None)
         if len(premises) > 1 or len(premises[0]) != 2:
             raise CannotOpen(f"{name} is bound to more than a range of its own: {' '.join(map(write, premises))}")
         condition = whole(premises[0][0], part.partition(".")[0])
