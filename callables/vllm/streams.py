@@ -1,5 +1,6 @@
 import atexit
 from bisect import bisect_left
+from collections import deque
 from itertools import count
 
 from vllm.engine.arg_utils import EngineArgs
@@ -8,7 +9,14 @@ from vllm.v1.engine import EngineCoreRequest
 from vllm.v1.engine.core import EngineCore
 from vllm.v1.executor.abstract import Executor
 
+DRAWS = True
 LATER = [-1]
+ASIDE = -1
+
+
+class Side:
+    def __init__(self, text):
+        self.text, self.token = text, None
 
 
 class Stream:
@@ -27,14 +35,12 @@ class Stream:
 
 
 class Streams:
-    def __init__(self, engine, most, length, bank):
-        self.engine, self.most, self.length, self.bank = engine, most, length, bank
-        self.live, self.names, self.calls, self.numbers, self.idle = {}, {}, count(1), count(), 0
+    def __init__(self, engine, length, bank):
+        self.engine, self.length, self.bank = engine, length, bank
+        self.live, self.names, self.calls, self.numbers, self.idle, self.aside, self.moved = {}, {}, count(1), count(), 0, deque(), set()
 
     def begin(self, sequence, text, goal):
         self.end(sequence)
-        while len(self.live) >= self.most:
-            self.spare()
         name = str(next(self.numbers))
         told = SamplingParams(temperature=0.0, max_tokens=self.length + 1 - len(text), ignore_eos=True, detokenize=False)
         asked = EngineCoreRequest(request_id=name, prompt_token_ids=text, mm_features=None, sampling_params=told, pooling_params=None,
@@ -84,37 +90,75 @@ class Streams:
             self.spare()
 
     def forward(self, mode, moves, rows):
-        moved, call, answers = {target for _, target, _ in moves}, next(self.calls), []
-        for sequence, history, tokens, want, *_ in rows:
-            end, stream = len(history) + len(tokens), self.live.get(sequence)
+        moved, self.moved, call, answers = self.moved | {target for _, target, _ in moves}, set(), next(self.calls), []
+        for sequence, history, tokens, want, _, draw in rows:
+            fed = len(history) + len(tokens)
+            end, stream, before = fed + draw, self.live.get(sequence), []
             first = end + 1 - max(1, want)
             if not stream or sequence in moved or first < stream.start or not stream.goes_on(history, tokens):
                 text = history + tokens
-                parts = [self.begin((call, sequence, n), text[:n], n) for n in range(first, end)]
-                stream = self.begin(sequence, text, end)
-                spans = [(part, n, n) for part, n in zip(parts, range(first, end))] + [(stream, end, end)]
-            else:
-                stream.goal = max(stream.goal, end)
-                spans = [(stream, first, end)]
-            stream.asked = call
-            answers.append((want, spans))
+                before = [Side(text[:n]) for n in range(first, fed)]
+                self.aside += before
+                stream, first = self.begin(sequence, text, end), max(first, fed)
+            stream.goal, stream.asked = max(stream.goal, end), call
+            answers.append((want, before, stream, first, end))
 
         def read():
-            if all(stream.reaches(last) for _, spans in answers for stream, _, last in spans):
-                for key in [key for key in self.live if isinstance(key, tuple) and key[0] == call]:
-                    self.end(key)
-                return [[token for stream, *span in spans for token in stream.chosen(*span)] if want else [] for want, spans in answers]
+            if all(stream.reaches(end) and all(side.token is not None for side in before) for _, before, stream, _, end in answers):
+                return [[*(side.token for side in before), *stream.chosen(first, end)] if want else [] for want, before, stream, first, end in answers]
+            self.look_aside()
             self.turn()
 
         return read
 
+    def hold(self, texts):
+        self.moved = {sequence for sequence, source, keep, _ in texts if keep and source != sequence}
+        for sequence, _, _, length in texts:
+            if not length:
+                self.end(sequence)
+
+    def look_aside(self):
+        if self.aside:
+            stream, side = self.live.get(ASIDE), self.aside[0]
+            if stream and stream.told:
+                side.token = stream.told[0]
+                self.aside.popleft()
+                self.end(ASIDE)
+            if self.aside and ASIDE not in self.live:
+                self.begin(ASIDE, self.aside[0].text, len(self.aside[0].text))
+
+
+def shared(settings, cache, most, beyond):
+    model, longest = settings.model_config, settings.model_config.max_model_len
+    step = max(group.block_size for group in cache.kv_cache_groups)
+
+    def blocks(steps):
+        model.max_model_len = steps * step + beyond
+        return sum(group.max_allocated_blocks_per_request(settings) for group in cache.kv_cache_groups)
+
+    try:
+        needed = [blocks(steps) for steps in range(1, max(2, -(-longest // step)) + 1)]
+    finally:
+        model.max_model_len = longest
+    each = max(1, needed[-1] - needed[-2])
+    fixed = max(taken - each * steps for steps, taken in enumerate(needed, 1))
+    whole = (cache.num_blocks - 1 - fixed * (most + 1)) // each * step
+    if whole < longest - 1:
+        raise ValueError(f"the cache has {cache.num_blocks} blocks: {most} texts take {fixed} each before their tokens, and what is left holds {max(0, whole)} tokens, but one text may have {longest - 1}")
+    print(f"texts share {whole} tokens in steps of {step}, and each takes {fixed} of {cache.num_blocks} blocks beside its tokens", flush=True)
+    return whole, step
+
 
 def open(config, limits, budget):
     most, length, vocabulary = limits
-    ours = dict(model=config["model"], dtype=config["dtype"], max_model_len=length + 1, max_num_seqs=most, max_num_batched_tokens=budget)
+    ours = dict(model=config["model"], dtype=config["dtype"], max_model_len=length + 1, max_num_seqs=most + 1, max_num_batched_tokens=budget)
     settings = EngineArgs(**dict(enable_prefix_caching=True, **config.get("engine", {})) | ours).create_engine_config()
     if settings.model_config.get_vocab_size() < vocabulary:
         raise ValueError(f"the model has {settings.model_config.get_vocab_size()} tokens and the worker expects {vocabulary}")
     engine = EngineCore(settings, Executor.get_class(settings), collect_stats=False)
     atexit.register(engine.shutdown)
-    return Streams(engine, most, length, config.get("bank", 2 * (settings.num_speculative_tokens or 0))).forward, 1
+    guesses = settings.num_speculative_tokens or 0
+    bank = config.get("bank", 2 * guesses)
+    streams = Streams(engine, length, bank)
+    whole, step = shared(settings, engine.scheduler.kv_cache_config, most, bank + 2 * (guesses + 1))
+    return streams.forward, 1, [], None, (whole, step, None, streams.hold)
