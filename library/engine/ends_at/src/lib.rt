@@ -1,0 +1,254 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{best_row, later};
+use gathering::Crowd;
+use guessed::Question;
+use hearing_guesser::Draft;
+use overlapped::Seat;
+use running_ahead::{Berth, Choice, Considered, Flights, Thinker};
+use shared_memory::Memory;
+
+#[derive(Drop)]
+pub struct Begun {
+    pub owner: u64,
+    pub length: usize,
+    pub left: usize,
+    pub seen: usize,
+    pub rest: usize,
+}
+
+#[total]
+fn question_in(choice: &Choice) -> &Question
+    ensures { result.now ≡ specs.question_in choice.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => q,
+        Choice::Ahead(r) => &r.question,
+    }
+}
+
+#[total]
+fn look(owner: u64, length: usize, left: usize, notes: &[Begun]) -> Begun
+    ensures { result ≡ specs.look owner (specs.begun owner length left) notes.now }
+{
+    let mut rest = notes;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return Begun { owner: rest[0].owner, length: rest[0].length, left: rest[0].left, seen: rest[0].seen, rest: rest[0].rest }; }
+        rest = &rest[1..];
+    }
+    Begun { owner, length, left, seen: length, rest: left }
+}
+
+#[total]
+fn same_one(b: &Begun, length: usize, left: usize) -> bool
+    ensures { result ≡ specs.same_one b.now length left }
+{
+    b.length <= length && left <= b.left && length.saturating_sub(b.length) == b.left.saturating_sub(left)
+}
+
+#[total]
+fn noted(olds: &[Begun], owners: &[Berth], q: &Question) -> Begun
+    ensures { result ≡ specs.noted olds.now owners.now q.now }
+{
+    let length = q.text.len();
+    let b = look(q.owner, length, q.left, olds);
+    if same_one(&b, length, q.left) && (has_place(q.owner, owners) || (b.seen == length && b.rest == q.left)) {
+        Begun { owner: q.owner, length: b.length, left: b.left, seen: length, rest: q.left }
+    } else {
+        Begun { owner: q.owner, length, left: q.left, seen: length, rest: q.left }
+    }
+}
+
+#[total]
+fn all_noted(olds: &[Begun], owners: &[Berth], choices: &[Choice]) -> Vec<Begun>
+    ensures { result ≡ specs.all_noted olds.now owners.now choices.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    while !rest.is_empty() {
+        out.push(noted(olds, owners, question_in(&rest[0])));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn is_asked(owner: u64, choices: &[Choice]) -> bool
+    ensures { result ≡ specs.is_asked owner choices.now }
+{
+    let mut rest = choices;
+    while !rest.is_empty() {
+        if question_in(&rest[0]).owner == owner { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn is_its(owner: u64, berth: &Berth) -> bool
+    ensures { result ≡ specs.is_its owner berth.now }
+{
+    match berth.owner {
+        Some(i) => i == owner,
+        None => false,
+    }
+}
+
+#[total]
+fn has_place(owner: u64, owners: &[Berth]) -> bool
+    ensures { result ≡ specs.has_place owner owners.now }
+{
+    let mut rest = owners;
+    while !rest.is_empty() {
+        if is_its(owner, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn staying(olds: Vec<Begun>, choices: &[Choice]) -> Vec<Begun>
+    ensures { result ≡ specs.staying olds choices.now }
+{
+    let mut out = Vec::new();
+    for old in olds {
+        if !is_asked(old.owner, choices) { out.push(old); }
+    }
+    out
+}
+
+#[total]
+fn learned(olds: Vec<Begun>, choices: &[Choice], owners: &[Berth]) -> Vec<Begun>
+    ensures { result ≡ specs.learned olds choices.now owners.now }
+{
+    let mut now = all_noted(&olds, owners, choices);
+    now.append(&mut staying(olds, choices));
+    now
+}
+
+#[total]
+fn ended(less: usize, shared: usize, size: usize, cut: usize) -> usize
+    ensures { result ≡ specs.ended less shared size cut }
+{
+    let to = size.saturating_sub(less);
+    let end = if cut == 0 { size } else { cut };
+    if shared < to && to < end { to } else { cut }
+}
+
+#[total]
+fn one_cut(less: usize, notes: &[Begun], choice: &Choice, shares: &[usize], cut: usize) -> usize
+    ensures { result ≡ specs.one_cut less notes.now choice.now shares.now cut }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => {
+            if look(q.owner, 0, 0, notes).length == q.text.len() {
+                let (_, shared) = best_row(shares);
+                ended(less, shared, q.text.len(), cut)
+            } else {
+                cut
+            }
+        }
+        Choice::Ahead(_) => cut,
+    }
+}
+
+#[total]
+fn all_cuts(less: usize, notes: &[Begun], goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.all_cuts less notes.now goes.now rows.now cuts.now }
+{
+    let mut out = Vec::new();
+    let mut rest = goes;
+    let mut shares = rows;
+    let mut sizes = cuts;
+    while !rest.is_empty() {
+        let cut = if sizes.is_empty() { 0 } else { sizes[0] };
+        if shares.is_empty() {
+            out.push(one_cut(less, notes, &rest[0], &[], cut));
+        } else {
+            out.push(one_cut(less, notes, &rest[0], &shares[0], cut));
+        }
+        rest = &rest[1..];
+        shares = later(shares);
+        sizes = later(sizes);
+    }
+    out
+}
+
+#[total]
+fn recut(less: usize, notes: &[Begun], goes: &[Choice], rows: &[Vec<usize>], cuts: Vec<usize>) -> Vec<usize>
+    ensures { result ≡ specs.recut less notes.now goes.now rows.now cuts }
+{
+    if less == 0 { return cuts; }
+    all_cuts(less, notes, goes, rows, &cuts)
+}
+
+#[derive(Drop)]
+struct Ends<M> {
+    less: usize,
+    mind: M,
+    notes: Vec<Begun>,
+}
+
+impl<level l, M: Thinker<l>> Thinker<l> for Ends<M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.ends_with it.less (M-Thinker.meaning it.mind) it.notes };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
+        self.mind.holds_back(h, on)
+    }
+
+    #[total]
+    fn memory(&self) -> Memory {
+        self.mind.memory()
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        self.mind.longest()
+    }
+
+    #[total]
+    fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
+        self.mind.gives(h, second)
+    }
+
+    #[total]
+    fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
+        self.mind.stays_out(h, second)
+    }
+
+    #[total]
+    fn hears(&mut self, drafts: &[Draft]) {
+        self.mind.hears(drafts);
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let before = std::mem::take(&mut self.notes);
+        let notes = learned(before, &choices, owners);
+        let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
+        let cuts = recut(self.less, &notes, &goes, &rows, cuts);
+        self.notes = notes;
+        Considered { goes, rows, told, cuts }
+    }
+}
+
+#[total]
+pub fn ends_at_open<level l, M: Thinker<l> + Drop<l>>(thinker: M, less: u64) -> impl Thinker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Less less }
+    ensures { result-Thinker.meaning result ≡ specs.ends_at (M-Thinker.meaning thinker) less }
+{
+    Ends { less: less as usize, mind: thinker, notes: Vec::new() }
+}
