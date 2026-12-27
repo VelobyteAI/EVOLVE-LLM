@@ -206,7 +206,7 @@ def build(run, profile, files):
     if concealed(template, channels) and any(begin <= t < end for t in channels for begin, end in skip):
         raise ValueError("the template opens the model's thoughts, and its tokenizer marks <think> or </think> as special: those are left out of the text, so nobody could be shown where the thoughts end")
     facts = stated(profile, sizes, channels, skip, eos)
-    return facts, words(offsets) + b"".join(pieces), forms(profile, files, tokens[sizes[0]:])
+    return facts, words(offsets) + b"".join(pieces), forms(profile, files, tokens[ordinary:])
 
 
 def forms(profile, files, marked):

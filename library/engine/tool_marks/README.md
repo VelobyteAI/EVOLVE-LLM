@@ -1,6 +1,6 @@
 # tool_marks
 
-Finds Qwen3's eight markers in the model's own token table: `<|im_start|>`, `<|im_end|>`, `<tool_call>`, `</tool_call>`, `<tool_response>`, `</tool_response>`, `<think>` and `</think>`. [`tools_first`](../tools_first) needs their numbers to write a prompt with tools.
+Finds Qwen3's eight markers in the model's own token table: `<|im_start|>`, `<|im_end|>`, `<tool_call>`, `</tool_call>`, `<tool_response>`, `</tool_response>`, `<think>` and `</think>`. [`tools_first`](../tools_first) needs their numbers to write a prompt with tools. It looks through the whole table, so it also finds them where the profile says `literal_markers`.
 
 If one is missing, all eight get a number outside the vocabulary. `tools_first` then refuses every request with tools, since its prompt can't be written.
 
