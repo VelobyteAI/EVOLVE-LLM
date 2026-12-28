@@ -1,0 +1,157 @@
+use Rattle.even_ranks.specs as ER
+use Rattle.guard_faulty.specs as GF
+from Rattle.advised.specs use Adviser, later, next_advice, next_row
+from Rattle.advised.types use Advice
+from Rattle.coalesced.types use Question
+from Rattle.contract.types use Ground
+from Rattle.even_ranks.types use Choice
+from Rattle.law.specs.Callable use Bytes
+from Rattle.storing.specs use Keeper
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌/◌, ◌≤◌
+from native.Bool use leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+adviser_ext : (adv : Adviser) (f1 f2 : adv.State → List Bytes → List Question → List (List ℕ) → adv.State × List Advice) →
+    ((s : adv.State) (slots : List Bytes) (qs : List Question) (rows : List (List ℕ)) → f1 s slots qs rows ≡ f2 s slots qs rows) →
+    ◌≡◌ {A = Adviser} (record { State = adv.State; first = adv.first; step = f1 }) (record { State = adv.State; first = adv.first; step = f2 })
+adviser_ext adv f1 f2 h =
+    ap (λ f. record { State = adv.State; first = adv.first; step = f })
+      (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ rows. h s slots qs rows)))))
+
+clip_le : (n : ℕ) → ER.clip n ≤ 4294967295
+clip_le n =
+    bool_cases (ltb n 4294967295)
+      (λ h. rw h (grind only h))
+      (λ h. rw h omega)
+
+clip_high : (n : ℕ) → 4294967295 ≤ n → ER.clip n ≡ 4294967295
+clip_high n hn =
+    let hf : ltb n 4294967295 ≡ false = grind only hn in
+    rw hf refl
+
+clip_ge_two : (n : ℕ) → 2 ≤ n → 2 ≤ ER.clip n
+clip_ge_two n hn =
+    bool_cases (ltb n 4294967295)
+      (λ h. rw h hn)
+      (λ h. rw h omega)
+
+plus_ge_two : (a b : ℕ) → 2 ≤ b → 2 ≤ ER.plus a b
+plus_ge_two a b hb =
+    let hcb = clip_ge_two b hb in
+    clip_ge_two (ER.clip a + ER.clip b) (omega only hcb)
+
+pub even_ranks_zero_seats : (bud sl : ℕ) (adv : Adviser) → ER.even_ranks 0 bud sl adv ≡ ER.even_ranks 1 bud sl adv
+even_ranks_zero_seats _ _ _ = refl
+
+settled_zero_one : (first : Bool) (loads : List ℕ) (used : List Bool) (c : Choice) (draw : ℕ) →
+    ER.settled 0 first loads used c draw ≡ ER.settled 1 first loads used c draw
+settled_zero_one first loads used c draw =
+    bool_cases (leb c.fresh 1)
+      (λ h. rw h refl)
+      (λ h.
+        let hge : 2 ≤ c.fresh = grind only h in
+        let htot = plus_ge_two (get_or loads c.rank 0) c.fresh hge in
+        let hf0 : leb (ER.plus (get_or loads c.rank 0) c.fresh) 0 ≡ false = grind only htot in
+        let hf1 : leb (ER.plus (get_or loads c.rank 0) c.fresh) 1 ≡ false = grind only htot in
+        rw (h, hf0, hf1) refl)
+
+placed_one_zero_one : (seats sl : ℕ) (slots : List Bytes) (first : Bool) (loads : List ℕ) (used : List Bool) (size : ℕ) (row : List ℕ) (a : Advice) →
+    ER.placed_one seats 0 sl slots first loads used size row a ≡ ER.placed_one seats 1 sl slots first loads used size row a
+placed_one_zero_one seats sl slots first loads used size row a =
+    bool_cases (a.go && ltb a.seat (length slots))
+      (λ h. rw h (settled_zero_one first loads used (ER.chosen seats sl slots used loads row size a.seat) a.draw))
+      (λ h. rw h refl)
+
+placed_zero_one : (seats sl : ℕ) (slots : List Bytes) (first : Bool) (loads : List ℕ) (used : List Bool) (qs : List Question) (rows : List (List ℕ)) (advice : List Advice) →
+    ER.placed seats 0 sl slots first loads used qs rows advice ≡ ER.placed seats 1 sl slots first loads used qs rows advice
+placed_zero_one _ _ _ _ _ _ [] _ _ = refl
+placed_zero_one seats sl slots first loads used (q ∷ qs) rows advice =
+    let h1 = placed_one_zero_one seats sl slots first loads used (length q.text) (next_row rows) (next_advice advice) in
+    let z = ER.placed_one seats 1 sl slots first loads used (length q.text) (next_row rows) (next_advice advice) in
+    rw h1 (ap (z.2 ∷◌) (placed_zero_one seats sl slots false z.0 z.1 qs (later rows) (later advice)))
+
+pub even_ranks_zero_budget : (seats sl : ℕ) (adv : Adviser) → ER.even_ranks seats 0 sl adv ≡ ER.even_ranks seats 1 sl adv
+even_ranks_zero_budget seats sl adv =
+    adviser_ext adv (ER.even_ranks seats 0 sl adv).step (ER.even_ranks seats 1 sl adv).step (λ s slots qs rows.
+      let z = adv.step s slots qs rows in
+      ap (λ out. (z.0, out)) (placed_zero_one (ER.width seats) sl slots true (ER.replicate (length slots / ER.width seats + 1) 0) (ER.named z.1 (length slots) (ER.no_used (length slots))) qs rows z.1))
+
+settled_high_budget : (bud : ℕ) (first : Bool) (loads : List ℕ) (used : List Bool) (c : Choice) (draw : ℕ) → 4294967295 ≤ bud →
+    ER.settled bud first loads used c draw ≡ ER.settled 4294967295 first loads used c draw
+settled_high_budget bud first loads used c draw hbud =
+    let htot = clip_le (ER.clip (get_or loads c.rank 0) + ER.clip c.fresh) in
+    let h1 : leb (ER.plus (get_or loads c.rank 0) c.fresh) bud ≡ true = grind only (htot, hbud) in
+    let h2 : leb (ER.plus (get_or loads c.rank 0) c.fresh) 4294967295 ≡ true = grind only htot in
+    rw (h1, h2) refl
+
+placed_one_high_budget : (seats bud sl : ℕ) (slots : List Bytes) (first : Bool) (loads : List ℕ) (used : List Bool) (size : ℕ) (row : List ℕ) (a : Advice) → 4294967295 ≤ bud →
+    ER.placed_one seats bud sl slots first loads used size row a ≡ ER.placed_one seats 4294967295 sl slots first loads used size row a
+placed_one_high_budget seats bud sl slots first loads used size row a hbud =
+    bool_cases (a.go && ltb a.seat (length slots))
+      (λ h. rw h (settled_high_budget bud first loads used (ER.chosen seats sl slots used loads row size a.seat) a.draw hbud))
+      (λ h. rw h refl)
+
+placed_high_budget : (seats bud sl : ℕ) (slots : List Bytes) (first : Bool) (loads : List ℕ) (used : List Bool) (qs : List Question) (rows : List (List ℕ)) (advice : List Advice) → 4294967295 ≤ bud →
+    ER.placed seats bud sl slots first loads used qs rows advice ≡ ER.placed seats 4294967295 sl slots first loads used qs rows advice
+placed_high_budget _ _ _ _ _ _ _ [] _ _ _ = refl
+placed_high_budget seats bud sl slots first loads used (q ∷ qs) rows advice hbud =
+    let h1 = placed_one_high_budget seats bud sl slots first loads used (length q.text) (next_row rows) (next_advice advice) hbud in
+    let z = ER.placed_one seats 4294967295 sl slots first loads used (length q.text) (next_row rows) (next_advice advice) in
+    rw h1 (ap (z.2 ∷◌) (placed_high_budget seats bud sl slots false z.0 z.1 qs (later rows) (later advice) hbud))
+
+pub even_ranks_high_budget : (seats bud sl : ℕ) (adv : Adviser) → 4294967295 ≤ bud →
+    ER.even_ranks seats bud sl adv ≡ ER.even_ranks seats 4294967295 sl adv
+even_ranks_high_budget seats bud sl adv hbud =
+    adviser_ext adv (ER.even_ranks seats bud sl adv).step (ER.even_ranks seats 4294967295 sl adv).step (λ s slots qs rows.
+      let z = adv.step s slots qs rows in
+      ap (λ out. (z.0, out)) (placed_high_budget (ER.width seats) bud sl slots true (ER.replicate (length slots / ER.width seats + 1) 0) (ER.named z.1 (length slots) (ER.no_used (length slots))) qs rows z.1 hbud))
+
+lightest_high_slack : (seats sl : ℕ) (slots : List Bytes) (used : List Bool) (row : List ℕ) (size : ℕ) (ns : List ℕ) (rank : ℕ) (best : Choice) → 4294967295 ≤ sl →
+    ER.lightest seats sl slots used row size ns rank best ≡ ER.lightest seats 4294967295 slots used row size ns rank best
+lightest_high_slack _ _ _ _ _ _ [] _ _ _ = refl
+lightest_high_slack seats sl slots used row size (n ∷ ns) rank best hsl =
+    let hcl = clip_high sl hsl in
+    rw hcl (lightest_high_slack seats sl slots used row size ns (suc rank) (ER.lighter best rank (ER.vacant seats rank slots used 0 ER.none) (ER.unread seats rank row size) (ER.plus (ER.plus n (ER.unread seats rank row size)) 4294967295)) hsl)
+
+chosen_high_slack : (seats sl : ℕ) (slots : List Bytes) (used : List Bool) (loads row : List ℕ) (size seat : ℕ) → 4294967295 ≤ sl →
+    ER.chosen seats sl slots used loads row size seat ≡ ER.chosen seats 4294967295 slots used loads row size seat
+chosen_high_slack seats sl slots used loads row size seat hsl =
+    let home = ER.at_home seats loads row size seat in
+    bool_cases (leb home.fresh 1)
+      (λ h. rw h refl)
+      (λ h. rw h (lightest_high_slack seats sl slots used row size loads 0 home hsl))
+
+placed_one_high_slack : (seats bud sl : ℕ) (slots : List Bytes) (first : Bool) (loads : List ℕ) (used : List Bool) (size : ℕ) (row : List ℕ) (a : Advice) → 4294967295 ≤ sl →
+    ER.placed_one seats bud sl slots first loads used size row a ≡ ER.placed_one seats bud 4294967295 slots first loads used size row a
+placed_one_high_slack seats bud sl slots first loads used size row a hsl =
+    bool_cases (a.go && ltb a.seat (length slots))
+      (λ h. rw h (ap (λ c. ER.settled bud first loads used c a.draw) (chosen_high_slack seats sl slots used loads row size a.seat hsl)))
+      (λ h. rw h refl)
+
+placed_high_slack : (seats bud sl : ℕ) (slots : List Bytes) (first : Bool) (loads : List ℕ) (used : List Bool) (qs : List Question) (rows : List (List ℕ)) (advice : List Advice) → 4294967295 ≤ sl →
+    ER.placed seats bud sl slots first loads used qs rows advice ≡ ER.placed seats bud 4294967295 slots first loads used qs rows advice
+placed_high_slack _ _ _ _ _ _ _ [] _ _ _ = refl
+placed_high_slack seats bud sl slots first loads used (q ∷ qs) rows advice hsl =
+    let h1 = placed_one_high_slack seats bud sl slots first loads used (length q.text) (next_row rows) (next_advice advice) hsl in
+    let z = ER.placed_one seats bud 4294967295 slots first loads used (length q.text) (next_row rows) (next_advice advice) in
+    rw h1 (ap (z.2 ∷◌) (placed_high_slack seats bud sl slots false z.0 z.1 qs (later rows) (later advice) hsl))
+
+pub even_ranks_high_slack : (seats bud sl : ℕ) (adv : Adviser) → 4294967295 ≤ sl →
+    ER.even_ranks seats bud sl adv ≡ ER.even_ranks seats bud 4294967295 adv
+even_ranks_high_slack seats bud sl adv hsl =
+    adviser_ext adv (ER.even_ranks seats bud sl adv).step (ER.even_ranks seats bud 4294967295 adv).step (λ s slots qs rows.
+      let z = adv.step s slots qs rows in
+      ap (λ out. (z.0, out)) (placed_high_slack (ER.width seats) bud sl slots true (ER.replicate (length slots / ER.width seats + 1) 0) (ER.named z.1 (length slots) (ER.no_used (length slots))) qs rows z.1 hsl))
+
+pub never_saved_ground_indep : (g1 g2 : Ground) (k : Keeper) → GF.never_saved g1 k ≡ GF.never_saved g2 k
+never_saved_ground_indep _ _ _ = refl
+
+pub written_over_ground_indep : (g1 g2 : Ground) (k : Keeper) → GF.written_over g1 k ≡ GF.written_over g2 k
+written_over_ground_indep _ _ _ = refl
