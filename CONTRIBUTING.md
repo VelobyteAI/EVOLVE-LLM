@@ -46,6 +46,7 @@ With write access you can have a branch proved on GitHub's runners instead: push
 - Prove the package you changed first, on its own. Build an engine only when that stands, and run the full `try` once for a commit that somebody will use.
 - Changed only a test or the guard? Then play it with a worker that is built already. Its proof still holds.
 - Proving everything from the start is for a new toolchain or a doubt about the prover. Say so in the pull request when you do it.
+- Was a runner lost in the middle of a `try`? `gh run rerun RUN --failed` does only that job again, and takes the rest from the first attempt.
 - Does a check take more than three minutes? Look in its log for work that the change does not need, and mend the cause there.
 
 **Does an engine find your part?** `try` says whether it's proved, not where it fits. Without a toolchain of your own, call the branch `try/parts/NAME`, and the log also lists what fits at every place of the back, for each problem.
