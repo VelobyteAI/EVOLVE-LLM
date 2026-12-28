@@ -1,0 +1,101 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{best_row, later};
+use overlapped::Seat;
+use reckoning::Reckoner;
+use running_ahead::Choice;
+use whole_loads::{Known, believed, learned};
+
+#[total]
+fn shared_by(rows: &[Vec<usize>]) -> usize
+    ensures { result ≡ specs.shared_by rows.now }
+{
+    if rows.is_empty() { return 0; }
+    let (_, shared) = best_row(&rows[0]);
+    shared
+}
+
+#[total]
+fn reaches(left: usize, shared: usize, there: usize) -> usize
+    ensures { result ≡ specs.reaches left shared there }
+{
+    if there.saturating_sub(shared) <= left { there } else { shared + left }
+}
+
+#[total]
+fn reach_by(left: usize, behind: usize, gone: &[Vec<u32>], choice: &Choice, rows: &[Vec<usize>]) -> usize
+    ensures { result ≡ specs.reach_by left behind gone.now choice.now rows.now }
+{
+    let shared = shared_by(rows);
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => reaches(left, shared, believed(behind, gone, &q.text, shared)),
+        Choice::Ahead(_) => shared,
+    }
+}
+
+#[total]
+fn one(there: usize) -> Vec<usize>
+    ensures { result ≡ [ there ] }
+{
+    let mut out = Vec::new();
+    out.push(there);
+    out
+}
+
+#[total]
+fn lifted(loads: usize, behind: usize, gone: &[Vec<u32>], choices: &[Choice], rows: &[Vec<usize>]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.lifted loads behind gone.now choices.now rows.now }
+{
+    let mut out = Vec::new();
+    let mut left = loads;
+    let mut rest = choices;
+    let mut shares = rows;
+    while !rest.is_empty() {
+        let there = reach_by(left, behind, gone, &rest[0], shares);
+        out.push(one(there));
+        left = left.saturating_sub(there.saturating_sub(shared_by(shares)));
+        rest = &rest[1..];
+        shares = later(shares);
+    }
+    out
+}
+
+#[total]
+fn nothing_known() -> Known
+    ensures { result ≡ specs.empty }
+{
+    Known { held: Vec::new(), gone: Vec::new(), prompts: Vec::new() }
+}
+
+#[derive(Drop)]
+struct Reading {
+    texts: usize,
+    behind: usize,
+    loads: usize,
+    known: Known,
+}
+
+impl<level l> Reckoner<l> for Reading
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.reading it.texts it.behind it.loads it.known };
+
+    #[total]
+    fn reckon(&mut self, seats: &[Seat], goes: &[Choice], rows: &[Vec<usize>]) -> Vec<Vec<usize>> {
+        let before = std::mem::replace(&mut self.known, nothing_known());
+        self.known = learned(self.texts, 256, before, seats);
+        lifted(self.loads, self.behind, &self.known.gone, goes, rows)
+    }
+}
+
+#[total]
+pub fn read_before_open<level l>(texts: u64, behind: u64, loads: u64) -> impl Reckoner<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reckoner.meaning result ≡ specs.read_before texts behind loads }
+{
+    Reading { texts: texts as usize, behind: behind as usize, loads: loads as usize, known: nothing_known() }
+}
