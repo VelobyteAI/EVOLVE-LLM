@@ -1,0 +1,142 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use call_rules::{Tool, Writing};
+
+#[total]
+fn bare(name: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.bare name.now }
+{
+    let rest = if name.is_empty() { name } else { &name[1..] };
+    &rest[..name.len().saturating_sub(2)]
+}
+
+#[total]
+fn part(out: &mut Vec<u8>, by: &[u8])
+    ensures { out.new ≡ out.old ++ specs.parted out.old by.now }
+{
+    if !out.is_empty() { out.extend_from_bytes(by); }
+}
+
+#[total]
+fn sign(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.sign }
+{
+    out.extend_from_bytes(&[239, 189, 156]);
+    out.extend_from_bytes(b"DSML");
+    out.extend_from_bytes(&[239, 189, 156]);
+}
+
+#[total]
+fn truth(out: &mut Vec<u8>, b: bool)
+    ensures { out.new ≡ out.old ++ specs.truth b }
+{
+    if b { out.extend_from_bytes(b"true"); } else { out.extend_from_bytes(b"false"); }
+}
+
+#[total]
+fn one(tool: &Tool) -> Vec<u8>
+    ensures { result ≡ specs.one tool.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"type\": \"tag\", \"begin\": \"<");
+    sign(&mut out);
+    out.extend_from_bytes(b" invoke name=\\\"");
+    out.extend_from_bytes(bare(&tool.name));
+    out.extend_from_bytes(b"\\\">\\n\", \"content\": {\"type\": \"json_schema\", \"style\": \"deepseek_v4_1_xml\", \"json_schema\": ");
+    if tool.strict { out.extend_from_bytes(&tool.schema); } else { out.extend_from_bytes(b"true"); }
+    out.extend_from_bytes(b"}, \"end\": \"</");
+    sign(&mut out);
+    out.extend_from_bytes(b" invoke>\\n\"}");
+    out
+}
+
+#[total]
+fn tags(tools: &[Tool]) -> Vec<u8>
+    ensures { result ≡ specs.tags [] tools.now }
+{
+    let mut out = Vec::new();
+    let mut rest = tools;
+    while !rest.is_empty() {
+        part(&mut out, b", ");
+        out.extend_from_bytes(&one(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn calls(once: bool, tools: &[Tool]) -> Vec<u8>
+    ensures { result ≡ specs.calls once tools.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"type\": \"tag\", \"begin\": \"<");
+    sign(&mut out);
+    out.extend_from_bytes(b" calls>\\n\", \"content\": {\"type\": \"tags_with_separator\", \"separator\": \"\", \"at_least_one\": true, \"stop_after_first\": ");
+    truth(&mut out, once);
+    out.extend_from_bytes(b", \"tags\": [");
+    out.extend_from_bytes(&tags(tools));
+    out.extend_from_bytes(b"]}, \"end\": \"</");
+    sign(&mut out);
+    out.extend_from_bytes(b" calls>\"}");
+    out
+}
+
+#[total]
+fn forced(once: bool, tools: &[Tool]) -> Vec<u8>
+    ensures { result ≡ specs.written true once tools.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"type\": \"structural_tag\", \"format\": {\"type\": \"sequence\", \"elements\": [{\"type\": \"const_string\", \"value\": \"\\n\\n\"}, ");
+    out.extend_from_bytes(&calls(once, tools));
+    out.extend_from_bytes(b"]}}");
+    out
+}
+
+#[total]
+fn free(once: bool, tools: &[Tool]) -> Vec<u8>
+    ensures { result ≡ specs.written false once tools.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"type\": \"structural_tag\", \"format\": {\"type\": \"triggered_tags\", \"triggers\": [\"<");
+    sign(&mut out);
+    out.extend_from_bytes(b" calls>\"], \"stop_after_first\": ");
+    truth(&mut out, once);
+    out.extend_from_bytes(b", \"tags\": [");
+    out.extend_from_bytes(&calls(once, tools));
+    out.extend_from_bytes(b"]}}");
+    out
+}
+
+#[total]
+fn written(must: bool, once: bool, tools: &[Tool]) -> Vec<u8>
+    ensures { result ≡ specs.written must once tools.now }
+{
+    if must { forced(once, tools) } else { free(once, tools) }
+}
+
+#[derive(Drop)]
+struct Dsml {
+}
+
+impl<level l> Writing<l> for Dsml
+where
+    l >= 1,
+{
+    ghost meaning = { λ _. specs.dsml_rules };
+
+    #[total]
+    fn written(&self, must: bool, once: bool, tools: &[Tool]) -> Vec<u8> {
+        written(must, once, tools)
+    }
+}
+
+#[total]
+pub fn dsml_rules_open<level l>() -> impl Writing<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Writing.meaning result ≡ specs.dsml_rules }
+{
+    Dsml { }
+}
