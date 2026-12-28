@@ -6,7 +6,7 @@ A serving engine for language models that is proved, and built from parts you ca
 
 | | |
 | --- | --- |
-| [What a client is promised](CONTRACT.md) | Every reply follows from what the model answered, and every request gets an end |
+| [The contract](contract) | What a client is promised, and every setting, in one folder |
 | [The library](library/engine) | The parts, each an [EVOLVE](evolve) package with its proof |
 | [Mechanisms](library/engine/MECHANISMS.md) | What vLLM and SGLang do, and which of it a part here covers |
 | [The worker](framework/first) | How an engine is chosen, built and linked, and what is proved of the result |
@@ -22,7 +22,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 
 ## Configuration
 
-One [file](configs) names the [model](models), its tokenizer files, the limits, the port and the callable.
+One [file](configs), in TOML, names the [model](models), its tokenizer files, the limits, the port and the callable.
 
 A model's profile consists of two files:
 
@@ -33,23 +33,20 @@ A model's profile consists of two files:
 
 The family's file also says how a prompt ends. [`qwen3.json`](models/families/qwen3.json) ends it with an empty think block, so the model answers without thinking first, as with `enable_thinking=false` in Qwen's own template. That template and vLLM leave thinking on by default.
 
-| Setting | Meaning |
-| --- | --- |
-| `context`, `max_tokens`, `default_tokens` | The longest sequence, and the largest and the usual reply. `prepare` refuses a context above the `max_position_embeddings` in the model's `config.json`. |
-| `name` | Only with a family in `model`: what the model is called |
-| `capacity` | Requests computed at once. The callable has to offer as many sequences. [How many to set](START.md#how-many-places) |
-| `request` | Optional. The largest request body in bytes, 65536 if absent |
-| `address` | Optional. The IPv4 address to listen on, 127.0.0.1 if absent. [Read this first](PROXY.md) |
-| `patience` | Optional. After how many seconds a client is cut who makes no room for the rest of its reply, or whose network is gone. 600 if absent |
-| `always_greedy` | Optional. Answer requests with a `temperature` above 0 as at temperature 0. Without it they are refused, unless the callable takes them. Where [the engine passes a temperature on to the callable](framework/first/README.md#an-engine-for-chat-behind-veils), the worker does not start with it, unless the callable has `"menu": false`. |
-| `numbers` | Only for [a worker that takes numbers of its engine at the start](framework/first/README.md#numbers-handed-over-at-the-start), and then every one of them, by name |
-| `callable` | The library to load and the settings to pass to it. `{root}` is this repository and `{assets}` the directory in `assets`. **Let the callable load its model from `{assets}`,** as our configurations do. If it names another model with the same vocabulary, nothing notices. |
+**[`contract/settings.toml`](contract/settings.toml) lists every setting with its meaning and its value.** A configuration says only what it changes, and [the contract](contract/README.md#settings) says what else there is to know. Four things don't fit into a line there:
 
-The worker reads all of these at the start, so a restart is enough to change them. Its proof holds for whatever limits it reads, and for whatever model: what it has to know of one stands in files that [`profile.py`](framework/tools/profile.py) writes. So one build serves every model that has a [profile](models).
+* `context`: `prepare` refuses one above the `max_position_embeddings` in the model's `config.json`.
+* `capacity`: the callable has to offer as many sequences. [How many to set](START.md#how-many-places)
+* `always_greedy`: without it, a request with a `temperature` above 0 is refused, unless the callable takes them. Where [the engine passes a temperature on to the callable](framework/first/README.md#an-engine-for-chat-behind-veils), the worker does not start with it, unless the callable has `menu = false`.
+* `callable`: **let it load its model from `{assets}`,** as our configurations do. If it names another model with the same vocabulary, nothing notices.
+
+Most need only a restart. After a change to `[model]` or `[[callable]]`, run [`prepare`](START.md#change-something) again, because their files lie beside the worker. The proof holds for whatever limits the worker reads, and for whatever model: what it has to know of one stands in files that [`profile.py`](framework/tools/profile.py) writes. So one build serves every model that has a [profile](models).
 
 ## Measure
 
-`./measure BUILD CONFIG WORKLOAD` runs one of the [workloads](workloads) and prints times and a digest of the replies. If the configuration has the [meter](callables/meter/README.md), it also prints what the callable was asked for. Two engines for the same model and data type give the same digest at `float32`. Use a [configuration with the meter](configs/qwen3-cpu-metered.json).
+`./measure BUILD CONFIG WORKLOAD` runs one of the [workloads](workloads) and prints times and a digest of the replies. If the configuration has the [meter](callables/meter/README.md), it also prints what the callable was asked for. Two engines for the same model and data type give the same digest at `float32`. Use a [configuration with the meter](configs/qwen3-cpu-metered.toml).
+
+`longer_than_allowed` names [the maximums](contract/README.md#the-three-maximums) that this load broke: `waiting_ms` for the slowest first piece of a reply, `standing_still_ms` for the longest gap within one.
 
 It stops if a request isn't answered. For an engine that may refuse, `./measure --refusals BUILD CONFIG WORKLOAD` counts those who got status 429, prints how many of how many, and gives its times over the answered only. **Look at both together:** whoever refuses half the load looks fast. Any other status still stops it.
 

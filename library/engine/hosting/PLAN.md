@@ -21,7 +21,7 @@ Remove this page when the work is done.
 | The way a request is read is an argument of the promise and of the front, with notes for the back; so is the outermost veil | `conversing`: `Reader`, `Reads`, `chat_reader_open`; `hosting`: `hosting_open` |
 | The gate that refuses a new question, before this front and with any door | `gates`: `gated_hosts`, program `refusing.gate_open` |
 | The gate that gives up a waiting question, before this front and with any rule | `gates`: `expiring_hosts`, program `expiring.expiring_open` |
-| The front as a component that EVOLVE selects, and a problem for it beside the old ones | `hosting_open`, `framework/first/conversing` |
+| The front as a component that EVOLVE selects, and a problem for it beside the old ones | `hosting_open`, `contract/promises/conversing` |
 
 What the text play tells is in [`conversing`](../conversing/README.md#what-a-veil-sees).
 
