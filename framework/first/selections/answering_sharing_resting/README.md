@@ -9,5 +9,5 @@
 * `most_wanted` decides what goes when the store is full: first what no waiting question starts with. If the store is too small for the chats at rest, most of them still find nothing.
 * `write_back` saves the ends of turns only, no prompts.
 * 1,024 texts are remembered to make the first piece of a returning chat long enough to reach what is stored.
-* `waits` is 0 in `starts_within`: with 1, questions without a sequence aren't shown to the order. The order here is `first_come`; an adviser that sees stored texts goes around `ranking`.
+* [`least_left_first`](../../../../library/engine/least_left_first) sorts the queue: who has least left to read goes first, and a text that has left its sequence counts as read. It remembers such texts itself, up to 2,000,000 tokens, and doesn't ask the store. So the number should be about what the store holds. If it is much larger, questions go first whose text is gone; if it is smaller, stored texts aren't seen. Every fourth place goes to the oldest question. `waits` stays at 1, since the queue is sorted before anything looks at it.
 * `rides_apart` stands at 0: with 1 it still holds running replies back for new questions that find no sequence.
