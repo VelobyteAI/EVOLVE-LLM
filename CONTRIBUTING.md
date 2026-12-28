@@ -41,6 +41,14 @@ The replies have to have the same digest as those of the present selection.
 
 With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and writes the engine for every problem in [`framework/first/admits`](framework/first/admits), as its `NAME-log` selects it. It builds the worker for each engine that rests on a package that changed, and all of them if anything outside the packages did, except pages. Its last line says which workers were built and why, and which were left out. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. The last line then names the commit of `main`, too. It merges nothing into `main`.
 
+**Prove a thing once.** What was proved stays true, so checking it again shows nothing and takes time that grows with the library. The time for a change should depend on the change alone.
+
+- Prove the package you changed first, on its own. Build an engine only when that stands, and run the full `try` once for a commit that somebody will use.
+- Changed only a test or the guard? Then play it with a worker that is built already. Its proof still holds.
+- Before you assemble or prove something, ask whether the change concerns it: [`rests_on`](framework/tools/rests_on) says what an engine uses, and [`touched`](framework/tools/touched) compares that with the change.
+- Proving everything from the start is for a new toolchain or a doubt about the prover. Say so in the pull request when you do it.
+- Does a check take more than three minutes? Look in its log for work that the change does not need, and mend the cause there.
+
 **Does an engine find your part?** `try` says whether it's proved, not where it fits. Without a toolchain of your own, call the branch `try/parts/NAME`, and the log also lists what fits at every place of the back, for each problem.
 
 So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection. After that it serves two models with the worker, derives their profiles again and stops it amid long replies. To leave these three out, for example for one of many engines to compare, call the branch `build/short/NAME`.
