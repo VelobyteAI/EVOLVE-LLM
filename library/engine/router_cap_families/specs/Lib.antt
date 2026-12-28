@@ -1,0 +1,622 @@
+use Rattle.by_length.specs as BL
+use Rattle.circuit_router.specs as CR
+use Rattle.deficit_cache_router.specs as DC
+use Rattle.het_cache_router.specs as HC
+use Rattle.home_or_fetch.specs as HF
+use Rattle.kv_pressure_router.specs as KV
+use Rattle.quad_load_router.specs as QL
+use Rattle.session_cache_router.specs as SC
+use Rattle.sticky_ewma_router.specs as SE
+use Rattle.ttft_router.specs as TT
+from Rattle.ordering.specs use Rank, below, better, clip, first_by, or_first, ordered, place_of, requests, search, turn
+from Rattle.routing.specs use Question, Router, Side
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_or, set
+from std.Bool use Bool, cond, false, true, not, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, sym, fun_ext, ◌∙◌
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+cap_leb_hi : (k n : ℕ) → k ≤ n → cond (leb n k) n k ≡ k
+cap_leb_hi k n hn =
+    bool_cases (leb n k)
+      (λ h. rw h (grind only (h, hn)))
+      (λ h. rw h refl)
+
+cap_ltb_hi : (k n : ℕ) → k ≤ n → cond (ltb n k) n k ≡ k
+cap_ltb_hi k n hn =
+    bool_cases (ltb n k)
+      (λ h. absurd (grind only (h, hn)))
+      (λ h. rw h refl)
+
+mul_le_r : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_r _ _ zero _ = omega
+mul_le_r a b (suc c) h = let ih = mul_le_r a b c h in omega only (h, ih)
+
+mul_le_l : (a b c : ℕ) → b ≤ c → a * b ≤ a * c
+mul_le_l zero _ _ _ = omega
+mul_le_l (suc a) b c h = let ih = mul_le_l a b c h in omega only (h, ih)
+
+mul_lt_r : (a b c : ℕ) → suc a ≤ b → 1 ≤ c → suc (a * c) ≤ b * c
+mul_lt_r _ _ zero _ hc = absurd (omega only hc)
+mul_lt_r a b (suc zero) hab _ = omega only hab
+mul_lt_r a b (suc (suc k)) hab _ =
+    let ih = mul_lt_r a b (suc k) hab omega in
+    omega only (hab, ih)
+
+clip_mono : (a b : ℕ) → a ≤ b → clip a ≤ clip b
+clip_mono a b hab =
+    bool_cases (ltb a 4294967295)
+      (λ ha. bool_cases (ltb b 4294967295)
+        (λ hb. rw (ha, hb) hab)
+        (λ hb. rw (ha, hb) (grind only ha)))
+      (λ ha. bool_cases (ltb b 4294967295)
+        (λ hb. absurd (grind only (ha, hb, hab)))
+        (λ hb. rw (ha, hb) omega))
+
+abbrev AllBelow : ℕ → List Side → Type 0
+AllBelow _ [] = Unit {0}
+AllBelow m (s ∷ ss) = (clip s.cached ≤ m) × AllBelow m ss
+
+most_cached_ge : (m : ℕ) (ss : List Side) → m ≤ HF.most_cached m ss
+most_cached_ge m [] = omega
+most_cached_ge m (s ∷ ss) =
+    let ih = most_cached_ge (cond (ltb m (clip s.cached)) (clip s.cached) m) ss in
+    bool_cases (ltb m (clip s.cached))
+      (λ h. let hm : m ≤ clip s.cached = grind only h in
+            let ih' : clip s.cached ≤ HF.most_cached (clip s.cached) ss = rw h at ih in
+            let r : m ≤ HF.most_cached (clip s.cached) ss = omega only (hm, ih') in
+            rw h r)
+      (λ h. let ih' : m ≤ HF.most_cached m ss = rw h at ih in rw h ih')
+
+most_cached_all : (m : ℕ) (ss : List Side) → AllBelow (HF.most_cached m ss) ss
+most_cached_all m [] = tt
+most_cached_all m (s ∷ ss) =
+    let head : clip s.cached ≤ HF.most_cached m (s ∷ ss) =
+        let ih = most_cached_ge (cond (ltb m (clip s.cached)) (clip s.cached) m) ss in
+        bool_cases (ltb m (clip s.cached))
+          (λ h. let ih' : clip s.cached ≤ HF.most_cached (clip s.cached) ss = rw h at ih in rw h ih')
+          (λ h. let hc : clip s.cached ≤ m = grind only h in
+                let ih' : m ≤ HF.most_cached m ss = rw h at ih in
+                let r : clip s.cached ≤ HF.most_cached m ss = omega only (hc, ih') in
+                rw h r) in
+    (head, most_cached_all (cond (ltb m (clip s.cached)) (clip s.cached) m) ss)
+
+abbrev hf_rank : ℕ → ℕ → Question → Side → Rank
+hf_rank each stored q s =
+    record { first = HF.price each 0 stored q s; second = requests s; third = turn s }
+
+abbrev bl_rank : Question → Side → Rank
+bl_rank q s =
+    record { first = cond (leb (length q.text) 0) 1 0; second = requests s; third = turn s }
+
+bl_group_eq : (q : Question) (p : ℕ) (s : Side) → BL.group 0 0 q p s ≡ some (bl_rank q s)
+bl_group_eq q p s =
+    let hp : ltb p 0 ≡ false = grind in
+    ap (λ b. some (record { first = cond (leb (length q.text) 0) (cond b 0 1) (cond b 1 0); second = requests s; third = turn s })) hp
+
+hf_price_zero : (each stored : ℕ) (q : Question) (s : Side) → clip s.cached ≤ stored →
+    HF.price each 0 stored q s ≡ clip (requests s) * each + (clip (length q.text) - stored)
+hf_price_zero each stored q s h =
+    let hlt : ltb stored (clip s.cached) ≡ false = grind only h in
+    let hmul : HF.fetched stored s * 0 ≡ 0 = grind in
+    let h1 : HF.computed stored q s ≡ clip (length q.text) - stored =
+        ap (λ b. clip (length q.text) - cond b (clip s.cached) stored) hlt in
+    let h2 : clip (HF.fetched stored s * 0 / 100) ≡ 0 =
+        ap (λ x. clip (x / 100)) hmul in
+    rw (h1, h2) omega
+
+below_hf_bl_core : (each c k0 : ℕ) (s1 s2 : Side) →
+    below (record { first = clip (requests s1) * each + c; second = requests s1; third = turn s1 })
+          (record { first = clip (requests s2) * each + c; second = requests s2; third = turn s2 }) ≡
+    below (record { first = k0; second = requests s1; third = turn s1 })
+          (record { first = k0; second = requests s2; third = turn s2 })
+below_hf_bl_core each c k0 s1 s2 =
+    let f1 = clip (requests s1) * each + c in
+    let f2 = clip (requests s2) * each + c in
+    let hk : eqb k0 k0 ≡ true = grind in
+    let rhs_eq : below (record { first = k0; second = requests s1; third = turn s1 })
+                       (record { first = k0; second = requests s2; third = turn s2 }) ≡
+                 cond (eqb (requests s1) (requests s2)) (ltb (turn s1) (turn s2)) (ltb (requests s1) (requests s2)) =
+        rw hk refl in
+    rw rhs_eq (bool_cases (eqb f1 f2)
+      (λ heq. rw heq refl)
+      (λ hne. rw hne (bool_cases (ltb (clip (requests s1)) (clip (requests s2)))
+        (λ hclt.
+          let h1 : suc (clip (requests s1)) ≤ clip (requests s2) = grind only hclt in
+          let hreq : suc (requests s1) ≤ requests s2 =
+              bool_cases (ltb (requests s1) (requests s2))
+                (λ hr. grind only hr)
+                (λ hr. let hge : requests s2 ≤ requests s1 = grind only hr in
+                       let hcm = clip_mono (requests s2) (requests s1) hge in
+                       absurd (omega only (h1, hcm))) in
+          let heach : 1 ≤ each =
+              bool_cases (eqb each 0)
+                (λ hz. let he0 : each ≡ 0 = grind only hz in
+                       let hf : f1 ≡ f2 = rw he0 grind in
+                       absurd (grind only (hne, hf)))
+                (λ hz. grind only hz) in
+          let hmlt = mul_lt_r (clip (requests s1)) (clip (requests s2)) each h1 heach in
+          let hlhs : ltb f1 f2 ≡ true = grind only hmlt in
+          let hr1 : eqb (requests s1) (requests s2) ≡ false = grind only hreq in
+          let hr2 : ltb (requests s1) (requests s2) ≡ true = grind only hreq in
+          rw (hlhs, hr1, hr2) refl)
+        (λ hcnlt. bool_cases (ltb (clip (requests s2)) (clip (requests s1)))
+          (λ hclt2.
+            let h2 : suc (clip (requests s2)) ≤ clip (requests s1) = grind only hclt2 in
+            let hreq : suc (requests s2) ≤ requests s1 =
+                bool_cases (ltb (requests s2) (requests s1))
+                  (λ hr. grind only hr)
+                  (λ hr. let hge : requests s1 ≤ requests s2 = grind only hr in
+                         let hcm = clip_mono (requests s1) (requests s2) hge in
+                         absurd (omega only (h2, hcm))) in
+            let heach : 1 ≤ each =
+                bool_cases (eqb each 0)
+                  (λ hz. let he0 : each ≡ 0 = grind only hz in
+                         let hf : f1 ≡ f2 = rw he0 grind in
+                         absurd (grind only (hne, hf)))
+                  (λ hz. grind only hz) in
+            let hmlt = mul_lt_r (clip (requests s2)) (clip (requests s1)) each h2 heach in
+            let hlhs : ltb f1 f2 ≡ false = grind only hmlt in
+            let hr1 : eqb (requests s1) (requests s2) ≡ false = grind only hreq in
+            let hr2 : ltb (requests s1) (requests s2) ≡ false = grind only hreq in
+            rw (hlhs, hr1, hr2) refl)
+          (λ hcnlt2.
+            let hceq : clip (requests s1) ≡ clip (requests s2) = grind only (hcnlt, hcnlt2) in
+            let hf : f1 ≡ f2 = ap (λ x. x * each + c) hceq in
+            absurd (grind only (hne, hf)))))))
+
+below_hf_bl : (each stored : ℕ) (q : Question) (s1 s2 : Side) →
+    clip s1.cached ≤ stored → clip s2.cached ≤ stored →
+    below (hf_rank each stored q s1) (hf_rank each stored q s2) ≡
+    below (bl_rank q s1) (bl_rank q s2)
+below_hf_bl each stored q s1 s2 h1 h2 =
+    let hp1 = hf_price_zero each stored q s1 h1 in
+    let hp2 = hf_price_zero each stored q s2 h2 in
+    rw (hp1, hp2) (below_hf_bl_core each (clip (length q.text) - stored) (cond (leb (length q.text) 0) 1 0) s1 s2)
+
+abbrev BestRel : ℕ → ℕ → Question → Option (ℕ × Rank) → Option (ℕ × Rank) → Type 0
+BestRel _ _ _ none none = Unit {0}
+BestRel _ _ _ none (some _) = 1 ≤ 0
+BestRel _ _ _ (some _) none = 1 ≤ 0
+BestRel each stored q (some (p1, r1)) (some (p2, r2)) =
+    (p1 ≡ p2) × (s : Side) × (clip s.cached ≤ stored) × (r1 ≡ hf_rank each stored q s) × (r2 ≡ bl_rank q s)
+
+rel_place : (each stored : ℕ) (q : Question) (b1 b2 : Option (ℕ × Rank)) →
+    BestRel each stored q b1 b2 → place_of b1 ≡ place_of b2
+rel_place _ _ _ none none _ = refl
+rel_place _ _ _ none (some _) h = absurd (omega only h)
+rel_place _ _ _ (some _) none h = absurd (omega only h)
+rel_place _ _ _ (some (p1, _)) (some (p2, _)) (hp, _, _, _, _) = ap some hp
+
+better_rel : (each stored at : ℕ) (q : Question) (s : Side) (b1 b2 : Option (ℕ × Rank)) →
+    clip s.cached ≤ stored → BestRel each stored q b1 b2 →
+    BestRel each stored q (better at (some (hf_rank each stored q s)) b1) (better at (some (bl_rank q s)) b2)
+better_rel each stored at q s none none hs _ = (refl, s, hs, refl, refl)
+better_rel _ _ _ _ _ none (some _) _ h = absurd (omega only h)
+better_rel _ _ _ _ _ (some _) none _ h = absurd (omega only h)
+better_rel each stored at q s (some (p1, r1)) (some (p2, r2)) hs (hp, s0, hs0, hr1, hr2) =
+    let hcmp : below (hf_rank each stored q s) r1 ≡ below (bl_rank q s) r2 =
+        rw (hr1, hr2) (below_hf_bl each stored q s s0 hs hs0) in
+    bool_cases (below (hf_rank each stored q s) r1)
+      (λ ht. let ht2 : below (bl_rank q s) r2 ≡ true = sym hcmp ∙ ht in
+             rw (ht, ht2) (refl, s, hs, refl, refl))
+      (λ hf. let hf2 : below (bl_rank q s) r2 ≡ false = sym hcmp ∙ hf in
+             rw (hf, hf2) (hp, s0, hs0, hr1, hr2))
+
+search_rel : (each stored at : ℕ) (q : Question) (b1 b2 : Option (ℕ × Rank)) (ss : List Side) →
+    AllBelow stored ss → BestRel each stored q b1 b2 →
+    BestRel each stored q (search (HF.ranked each 0 stored q) at b1 ss) (search (BL.group 0 0 q) at b2 ss)
+search_rel _ _ _ _ _ _ [] _ hrel = hrel
+search_rel each stored at q b1 b2 (s ∷ ss) (hs, hss) hrel =
+    let hbg = bl_group_eq q at s in
+    let step_rel : BestRel each stored q
+          (cond s.lost b1 (better at (HF.ranked each 0 stored q at s) b1))
+          (cond s.lost b2 (better at (BL.group 0 0 q at s) b2)) =
+        bool_cases s.lost
+          (λ ht. rw ht hrel)
+          (λ hf. rw (hf, hbg) (better_rel each stored at q s b1 b2 hs hrel)) in
+    search_rel each stored (suc at) q
+      (cond s.lost b1 (better at (HF.ranked each 0 stored q at s) b1))
+      (cond s.lost b2 (better at (BL.group 0 0 q at s) b2))
+      ss hss step_rel
+
+pub home_or_fetch_zero_load : (each : ℕ) → HF.home_or_fetch each 0 ≡ BL.by_length 0 0
+home_or_fetch_zero_load each =
+    ap (λ st. record { State = Unit {0}; first = tt; step = st })
+      (fun_ext (λ m. fun_ext (λ q. fun_ext (λ sides.
+        let stored = HF.most_cached 0 sides in
+        let hall = most_cached_all 0 sides in
+        let hrel = search_rel each stored 0 q none none sides hall tt in
+        ap (λ p. (m, or_first p)) (rel_place each stored q _ _ hrel)))))
+
+clip_high_fetch : (f load : ℕ) → 429496729500 ≤ load →
+    clip (f * load / 100) ≡ clip (f * 429496729500 / 100)
+clip_high_fetch zero load _ =
+    let h1 : zero * load ≡ 0 = grind in
+    let h2 : zero * 429496729500 ≡ 0 = grind in
+    rw (h1, h2) refl
+clip_high_fetch (suc k) load hl =
+    let hm1 : 429496729500 ≤ suc k * load =
+        let a = mul_le_r 1 (suc k) load omega in
+        omega only (a, hl) in
+    let hm2 : 429496729500 ≤ suc k * 429496729500 =
+        omega only (mul_le_r 1 (suc k) 429496729500 omega) in
+    let hd1 : ltb (suc k * load / 100) 4294967295 ≡ false = grind only hm1 in
+    let hd2 : ltb (suc k * 429496729500 / 100) 4294967295 ≡ false = grind only hm2 in
+    rw (hd1, hd2) refl
+
+hf_ranked_high_load : (each load stored : ℕ) (q : Question) (i : ℕ) (s : Side) → 429496729500 ≤ load →
+    HF.ranked each load stored q i s ≡ HF.ranked each 429496729500 stored q i s
+hf_ranked_high_load each load stored q i s hl =
+    ap (λ x. some (record { first = HF.opened s * each + (HF.computed stored q s + x); second = requests s; third = turn s }))
+      (clip_high_fetch (HF.fetched stored s) load hl)
+
+pub home_or_fetch_high_load : (each load : ℕ) → 429496729500 ≤ load →
+    HF.home_or_fetch each load ≡ HF.home_or_fetch each 429496729500
+home_or_fetch_high_load each load hl =
+    ap (λ st. record { State = Unit {0}; first = tt; step = st })
+      (fun_ext (λ m. fun_ext (λ q. fun_ext (λ sides.
+        let stored = HF.most_cached 0 sides in
+        let hr : HF.ranked each load stored q ≡ HF.ranked each 429496729500 stored q =
+            fun_ext (λ i. fun_ext (λ s. hf_ranked_high_load each load stored q i s hl)) in
+        ap (λ r. (m, or_first (first_by r sides))) hr))))
+
+pub circuit_high_tr : (tr fw : ℕ) → 100 ≤ tr → CR.circuit_router tr fw ≡ CR.circuit_router 100 fw
+circuit_high_tr tr fw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = CR.score x (CR.cap_fw fw) q s; second = requests s; third = turn s }))
+        (cap_leb_hi 100 tr h)))))
+
+pub circuit_high_fw : (tr fw : ℕ) → 65535 ≤ fw → CR.circuit_router tr fw ≡ CR.circuit_router tr 65535
+circuit_high_fw tr fw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = CR.score (CR.cap_tr tr) x q s; second = requests s; third = turn s }))
+        (cap_leb_hi 65535 fw h)))))
+
+dc_decayed_high : (d : List ℕ) (dp i left : ℕ) → 100 ≤ dp →
+    DC.decayed_from d dp i left ≡ DC.decayed_from d 100 i left
+dc_decayed_high _ _ _ zero _ = refl
+dc_decayed_high d dp i (suc left) h =
+    let hdp = cap_ltb_hi 100 dp h in
+    let htail = dc_decayed_high d dp (i + 1) left h in
+    let prev = cond (ltb i (length d)) (DC.clip (get_or d i 0)) 0 in
+    ap (λ x. ((prev * x) / 100) ∷ DC.decayed_from d dp (i + 1) left) hdp ∙
+      ap (λ xs. ((prev * 100) / 100) ∷ xs) htail
+
+dc_search_eq : (dw1 cw1 ow1 dw2 cw2 ow2 qlen trn n : ℕ) (d : List ℕ) (at : ℕ)
+    (best : Option (ℕ × (ℕ × ℕ))) (ss : List Side) →
+    ((s : Side) (dv : ℕ) → DC.side_cost dw1 cw1 ow1 qlen s dv ≡ DC.side_cost dw2 cw2 ow2 qlen s dv) →
+    DC.search_sides dw1 cw1 ow1 qlen trn n d at best ss ≡ DC.search_sides dw2 cw2 ow2 qlen trn n d at best ss
+dc_search_eq _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+dc_search_eq dw1 cw1 ow1 dw2 cw2 ow2 qlen trn n d at best (s ∷ ss) hsc =
+    let dv = cond (ltb at (length d)) (get_or d at 0) 0 in
+    let hc = hsc s dv in
+    let rd = DC.rot_dist at trn n in
+    let b1 = cond s.lost best (DC.better_rot at (DC.side_cost dw1 cw1 ow1 qlen s dv) rd best) in
+    let b2 = cond s.lost best (DC.better_rot at (DC.side_cost dw2 cw2 ow2 qlen s dv) rd best) in
+    let hb : b1 ≡ b2 = ap (λ c. cond s.lost best (DC.better_rot at c rd best)) hc in
+    ap (λ b. DC.search_sides dw1 cw1 ow1 qlen trn n d (at + 1) b ss) hb ∙
+      dc_search_eq dw1 cw1 ow1 dw2 cw2 ow2 qlen trn n d (at + 1) b2 ss hsc
+
+pub deficit_cache_high_dp : (dp dw cw ow : ℕ) → 100 ≤ dp →
+    DC.deficit_cache_router dp dw cw ow ≡ DC.deficit_cache_router 100 dw cw ow
+deficit_cache_high_dp dp dw cw ow h =
+    ap (λ st. record { State = List ℕ × ℕ; first = ([], 0); step = st })
+      (fun_ext (λ st. fun_ext (λ q. fun_ext (λ sides.
+        let hd0 = dc_decayed_high st.0 dp 0 (length sides) h in
+        ap (λ d0.
+          let n = length sides in
+          let qlen = length q.text in
+          let chosen = DC.choose_side dw cw ow qlen st.1 sides d0 in
+          let d1 = cond (ltb chosen n) (set d0 chosen (DC.clip (DC.clip (get_or d0 chosen 0) + DC.work_per_seat qlen q.allowance ow (get_or sides chosen DC.dummy_side)))) d0 in
+          let next_turn = cond (ltb chosen n) (cond (ltb (chosen + 1) n) (chosen + 1) 0) 0 in
+          ((d1, next_turn), chosen)) hd0))))
+
+pub deficit_cache_high_dw : (dp dw cw ow : ℕ) → 16 ≤ dw →
+    DC.deficit_cache_router dp dw cw ow ≡ DC.deficit_cache_router dp 16 cw ow
+deficit_cache_high_dw dp dw cw ow h =
+    let hdw = cap_ltb_hi 16 dw h in
+    ap (λ st. record { State = List ℕ × ℕ; first = ([], 0); step = st })
+      (fun_ext (λ st. fun_ext (λ q. fun_ext (λ sides.
+        let n = length sides in
+        let qlen = length q.text in
+        let d0 = DC.decayed_from st.0 dp 0 n in
+        let hch : DC.choose_side dw cw ow qlen st.1 sides d0 ≡ DC.choose_side 16 cw ow qlen st.1 sides d0 =
+            ap DC.place_of (dc_search_eq dw cw ow 16 cw ow qlen st.1 n d0 0 none sides
+              (λ s dv. ap (λ x.
+                let c_term = DC.miss_of qlen s * DC.lesser cw 16 in
+                let seats = DC.clip s.seats in
+                let cap = cond (eqb seats 0) 1 seats in
+                let q_term = (DC.clip s.queued + DC.clip s.owed * DC.lesser ow 16) / cap in
+                DC.circuit_pen s.failed + DC.sat_pen s + c_term + DC.clip dv * x + q_term) hdw)) in
+        ap (λ chosen.
+          let d1 = cond (ltb chosen n) (set d0 chosen (DC.clip (DC.clip (get_or d0 chosen 0) + DC.work_per_seat qlen q.allowance ow (get_or sides chosen DC.dummy_side)))) d0 in
+          let next_turn = cond (ltb chosen n) (cond (ltb (chosen + 1) n) (chosen + 1) 0) 0 in
+          ((d1, next_turn), chosen)) hch))))
+
+pub deficit_cache_high_cw : (dp dw cw ow : ℕ) → 16 ≤ cw →
+    DC.deficit_cache_router dp dw cw ow ≡ DC.deficit_cache_router dp dw 16 ow
+deficit_cache_high_cw dp dw cw ow h =
+    let hcw = cap_ltb_hi 16 cw h in
+    ap (λ st. record { State = List ℕ × ℕ; first = ([], 0); step = st })
+      (fun_ext (λ st. fun_ext (λ q. fun_ext (λ sides.
+        let n = length sides in
+        let qlen = length q.text in
+        let d0 = DC.decayed_from st.0 dp 0 n in
+        let hch : DC.choose_side dw cw ow qlen st.1 sides d0 ≡ DC.choose_side dw 16 ow qlen st.1 sides d0 =
+            ap DC.place_of (dc_search_eq dw cw ow dw 16 ow qlen st.1 n d0 0 none sides
+              (λ s dv. ap (λ x.
+                let d_term = DC.clip dv * DC.lesser dw 16 in
+                let seats = DC.clip s.seats in
+                let cap = cond (eqb seats 0) 1 seats in
+                let q_term = (DC.clip s.queued + DC.clip s.owed * DC.lesser ow 16) / cap in
+                DC.circuit_pen s.failed + DC.sat_pen s + DC.miss_of qlen s * x + d_term + q_term) hcw)) in
+        ap (λ chosen.
+          let d1 = cond (ltb chosen n) (set d0 chosen (DC.clip (DC.clip (get_or d0 chosen 0) + DC.work_per_seat qlen q.allowance ow (get_or sides chosen DC.dummy_side)))) d0 in
+          let next_turn = cond (ltb chosen n) (cond (ltb (chosen + 1) n) (chosen + 1) 0) 0 in
+          ((d1, next_turn), chosen)) hch))))
+
+pub deficit_cache_high_ow : (dp dw cw ow : ℕ) → 16 ≤ ow →
+    DC.deficit_cache_router dp dw cw ow ≡ DC.deficit_cache_router dp dw cw 16
+deficit_cache_high_ow dp dw cw ow h =
+    let how = cap_ltb_hi 16 ow h in
+    ap (λ st. record { State = List ℕ × ℕ; first = ([], 0); step = st })
+      (fun_ext (λ st. fun_ext (λ q. fun_ext (λ sides.
+        let n = length sides in
+        let qlen = length q.text in
+        let d0 = DC.decayed_from st.0 dp 0 n in
+        let hch : DC.choose_side dw cw ow qlen st.1 sides d0 ≡ DC.choose_side dw cw 16 qlen st.1 sides d0 =
+            ap DC.place_of (dc_search_eq dw cw ow dw cw 16 qlen st.1 n d0 0 none sides
+              (λ s dv. ap (λ x.
+                let c_term = DC.miss_of qlen s * DC.lesser cw 16 in
+                let d_term = DC.clip dv * DC.lesser dw 16 in
+                let seats = DC.clip s.seats in
+                let cap = cond (eqb seats 0) 1 seats in
+                let q_term = (DC.clip s.queued + DC.clip s.owed * x) / cap in
+                DC.circuit_pen s.failed + DC.sat_pen s + c_term + d_term + q_term) how)) in
+        let ch = DC.choose_side dw cw 16 qlen st.1 sides d0 in
+        let hwps : DC.work_per_seat qlen q.allowance ow (get_or sides ch DC.dummy_side) ≡
+                   DC.work_per_seat qlen q.allowance 16 (get_or sides ch DC.dummy_side) =
+            ap (λ x.
+              let s = get_or sides ch DC.dummy_side in
+              let seats = DC.clip s.seats in
+              let cap = cond (eqb seats 0) 1 seats in
+              DC.clip ((DC.miss_of qlen s + DC.clip q.allowance * x) / cap)) how in
+        ap (λ chosen.
+          let d1 = cond (ltb chosen n) (set d0 chosen (DC.clip (DC.clip (get_or d0 chosen 0) + DC.work_per_seat qlen q.allowance ow (get_or sides chosen DC.dummy_side)))) d0 in
+          let next_turn = cond (ltb chosen n) (cond (ltb (chosen + 1) n) (chosen + 1) 0) 0 in
+          ((d1, next_turn), chosen)) hch ∙
+        ap (λ wps.
+          let d1 = cond (ltb ch n) (set d0 ch (DC.clip (DC.clip (get_or d0 ch 0) + wps))) d0 in
+          let next_turn = cond (ltb ch n) (cond (ltb (ch + 1) n) (ch + 1) 0) 0 in
+          ((d1, next_turn), ch)) hwps))))
+
+pub het_cache_high_sc : (sc uw fw ow : ℕ) → 4 ≤ sc → HC.het_cache_router sc uw fw ow ≡ HC.het_cache_router 4 uw fw ow
+het_cache_high_sc sc uw fw ow h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = HC.score x (cond (leb uw 64) uw 64) (cond (leb fw 1024) fw 1024) (cond (leb ow 4096) ow 4096) q s; second = HC.util_pct s; third = turn s }))
+        (cap_leb_hi 4 sc h)))))
+
+pub het_cache_high_uw : (sc uw fw ow : ℕ) → 64 ≤ uw → HC.het_cache_router sc uw fw ow ≡ HC.het_cache_router sc 64 fw ow
+het_cache_high_uw sc uw fw ow h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = HC.score (cond (leb sc 4) sc 4) x (cond (leb fw 1024) fw 1024) (cond (leb ow 4096) ow 4096) q s; second = HC.util_pct s; third = turn s }))
+        (cap_leb_hi 64 uw h)))))
+
+pub het_cache_high_fw : (sc uw fw ow : ℕ) → 1024 ≤ fw → HC.het_cache_router sc uw fw ow ≡ HC.het_cache_router sc uw 1024 ow
+het_cache_high_fw sc uw fw ow h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = HC.score (cond (leb sc 4) sc 4) (cond (leb uw 64) uw 64) x (cond (leb ow 4096) ow 4096) q s; second = HC.util_pct s; third = turn s }))
+        (cap_leb_hi 1024 fw h)))))
+
+pub het_cache_high_ow : (sc uw fw ow : ℕ) → 4096 ≤ ow → HC.het_cache_router sc uw fw ow ≡ HC.het_cache_router sc uw fw 4096
+het_cache_high_ow sc uw fw ow h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = HC.score (cond (leb sc 4) sc 4) (cond (leb uw 64) uw 64) (cond (leb fw 1024) fw 1024) x q s; second = HC.util_pct s; third = turn s }))
+        (cap_leb_hi 4096 ow h)))))
+
+pub kv_pressure_high_sc : (sc kw qw fw : ℕ) → 4 ≤ sc → KV.kv_pressure_router sc kw qw fw ≡ KV.kv_pressure_router 4 kw qw fw
+kv_pressure_high_sc sc kw qw fw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = KV.score x (cond (leb kw 64) kw 64) (cond (leb qw 16) qw 16) (cond (leb fw 1024) fw 1024) q s; second = clip s.held; third = turn s }))
+        (cap_leb_hi 4 sc h)))))
+
+pub kv_pressure_high_kw : (sc kw qw fw : ℕ) → 64 ≤ kw → KV.kv_pressure_router sc kw qw fw ≡ KV.kv_pressure_router sc 64 qw fw
+kv_pressure_high_kw sc kw qw fw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = KV.score (cond (leb sc 4) sc 4) x (cond (leb qw 16) qw 16) (cond (leb fw 1024) fw 1024) q s; second = clip s.held; third = turn s }))
+        (cap_leb_hi 64 kw h)))))
+
+pub kv_pressure_high_qw : (sc kw qw fw : ℕ) → 16 ≤ qw → KV.kv_pressure_router sc kw qw fw ≡ KV.kv_pressure_router sc kw 16 fw
+kv_pressure_high_qw sc kw qw fw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = KV.score (cond (leb sc 4) sc 4) (cond (leb kw 64) kw 64) x (cond (leb fw 1024) fw 1024) q s; second = clip s.held; third = turn s }))
+        (cap_leb_hi 16 qw h)))))
+
+pub kv_pressure_high_fw : (sc kw qw fw : ℕ) → 1024 ≤ fw → KV.kv_pressure_router sc kw qw fw ≡ KV.kv_pressure_router sc kw qw 1024
+kv_pressure_high_fw sc kw qw fw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = KV.score (cond (leb sc 4) sc 4) (cond (leb kw 64) kw 64) (cond (leb qw 16) qw 16) x q s; second = clip s.held; third = turn s }))
+        (cap_leb_hi 1024 fw h)))))
+
+pub quad_load_high_sc : (sc qw tw fw : ℕ) → 4 ≤ sc → QL.quad_load_router sc qw tw fw ≡ QL.quad_load_router 4 qw tw fw
+quad_load_high_sc sc qw tw fw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = QL.score x (cond (leb qw 128) qw 128) (cond (leb tw 16) tw 16) (cond (leb fw 1024) fw 1024) q s; second = clip s.waiting; third = turn s }))
+        (cap_leb_hi 4 sc h)))))
+
+pub quad_load_high_qw : (sc qw tw fw : ℕ) → 128 ≤ qw → QL.quad_load_router sc qw tw fw ≡ QL.quad_load_router sc 128 tw fw
+quad_load_high_qw sc qw tw fw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = QL.score (cond (leb sc 4) sc 4) x (cond (leb tw 16) tw 16) (cond (leb fw 1024) fw 1024) q s; second = clip s.waiting; third = turn s }))
+        (cap_leb_hi 128 qw h)))))
+
+pub quad_load_high_tw : (sc qw tw fw : ℕ) → 16 ≤ tw → QL.quad_load_router sc qw tw fw ≡ QL.quad_load_router sc qw 16 fw
+quad_load_high_tw sc qw tw fw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = QL.score (cond (leb sc 4) sc 4) (cond (leb qw 128) qw 128) x (cond (leb fw 1024) fw 1024) q s; second = clip s.waiting; third = turn s }))
+        (cap_leb_hi 16 tw h)))))
+
+pub quad_load_high_fw : (sc qw tw fw : ℕ) → 1024 ≤ fw → QL.quad_load_router sc qw tw fw ≡ QL.quad_load_router sc qw tw 1024
+quad_load_high_fw sc qw tw fw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = QL.score (cond (leb sc 4) sc 4) (cond (leb qw 128) qw 128) (cond (leb tw 16) tw 16) x q s; second = clip s.waiting; third = turn s }))
+        (cap_leb_hi 1024 fw h)))))
+
+pub session_cache_high_rp : (rp ow pp : ℕ) → 100 ≤ rp → SC.session_cache_router rp ow pp ≡ SC.session_cache_router 100 ow pp
+session_cache_high_rp rp ow pp h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = SC.score x (SC.cap_16 ow) (SC.cap_100 pp) q s; second = requests s; third = turn s }))
+        (cap_leb_hi 100 rp h)))))
+
+pub session_cache_high_ow : (rp ow pp : ℕ) → 16 ≤ ow → SC.session_cache_router rp ow pp ≡ SC.session_cache_router rp 16 pp
+session_cache_high_ow rp ow pp h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = SC.score (SC.cap_100 rp) x (SC.cap_100 pp) q s; second = requests s; third = turn s }))
+        (cap_leb_hi 16 ow h)))))
+
+pub session_cache_high_pp : (rp ow pp : ℕ) → 100 ≤ pp → SC.session_cache_router rp ow pp ≡ SC.session_cache_router rp ow 100
+session_cache_high_pp rp ow pp h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = SC.score (SC.cap_100 rp) (SC.cap_16 ow) x q s; second = requests s; third = turn s }))
+        (cap_leb_hi 100 pp h)))))
+
+se_decayed_high : (b : List ℕ) (dp i left : ℕ) → 100 ≤ dp →
+    SE.decayed_from b dp i left ≡ SE.decayed_from b 100 i left
+se_decayed_high _ _ _ zero _ = refl
+se_decayed_high b dp i (suc left) h =
+    let hdp = cap_ltb_hi 100 dp h in
+    let htail = se_decayed_high b dp (i + 1) left h in
+    let prev = cond (ltb i (length b)) (SE.clip (get_or b i 0)) 0 in
+    ap (λ x. ((prev * x) / 100) ∷ SE.decayed_from b dp (i + 1) left) hdp ∙
+      ap (λ xs. ((prev * 100) / 100) ∷ xs) htail
+
+se_search_eq : (bw1 sb1 ow1 bw2 sb2 ow2 qlen fp : ℕ) (b hds : List ℕ) (at : ℕ)
+    (best : Option (ℕ × ℕ)) (ss : List Side) →
+    ((s : Side) (bv hv : ℕ) → SE.side_cost bw1 sb1 ow1 qlen fp s bv hv ≡ SE.side_cost bw2 sb2 ow2 qlen fp s bv hv) →
+    SE.search_sides bw1 sb1 ow1 qlen fp b hds at best ss ≡ SE.search_sides bw2 sb2 ow2 qlen fp b hds at best ss
+se_search_eq _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+se_search_eq bw1 sb1 ow1 bw2 sb2 ow2 qlen fp b hds at best (s ∷ ss) hsc =
+    let bv = cond (ltb at (length b)) (get_or b at 0) 0 in
+    let hv = cond (ltb at (length hds)) (get_or hds at 0) 0 in
+    let hc = hsc s bv hv in
+    let b1 = cond s.lost best (SE.better at (SE.side_cost bw1 sb1 ow1 qlen fp s bv hv) best) in
+    let b2 = cond s.lost best (SE.better at (SE.side_cost bw2 sb2 ow2 qlen fp s bv hv) best) in
+    let hb : b1 ≡ b2 = ap (λ c. cond s.lost best (SE.better at c best)) hc in
+    ap (λ x. SE.search_sides bw1 sb1 ow1 qlen fp b hds (at + 1) x ss) hb ∙
+      se_search_eq bw1 sb1 ow1 bw2 sb2 ow2 qlen fp b hds (at + 1) b2 ss hsc
+
+pub sticky_ewma_high_dp : (dp bw sb ow : ℕ) → 100 ≤ dp →
+    SE.sticky_ewma_router dp bw sb ow ≡ SE.sticky_ewma_router 100 bw sb ow
+sticky_ewma_high_dp dp bw sb ow h =
+    ap (λ st. record { State = List ℕ × List ℕ; first = ([], []); step = st })
+      (fun_ext (λ st. fun_ext (λ q. fun_ext (λ sides.
+        let hb0 = se_decayed_high st.0 dp 0 (length sides) h in
+        ap (λ b0.
+          let n = length sides in
+          let qlen = length q.text in
+          let fp = SE.fingerprint q.text in
+          let h0 = SE.align_heads_from st.1 0 n in
+          let chosen = SE.choose_side bw sb ow qlen fp sides b0 h0 in
+          let b1 = cond (ltb chosen n) (set b0 chosen (SE.clip (SE.clip (get_or b0 chosen 0) + SE.miss_of qlen (get_or sides chosen SE.dummy_side)))) b0 in
+          let h1 = cond (ltb chosen n) (set h0 chosen fp) h0 in
+          ((b1, h1), chosen)) hb0))))
+
+pub sticky_ewma_high_bw : (dp bw sb ow : ℕ) → 16 ≤ bw →
+    SE.sticky_ewma_router dp bw sb ow ≡ SE.sticky_ewma_router dp 16 sb ow
+sticky_ewma_high_bw dp bw sb ow h =
+    let hbw = cap_ltb_hi 16 bw h in
+    ap (λ st. record { State = List ℕ × List ℕ; first = ([], []); step = st })
+      (fun_ext (λ st. fun_ext (λ q. fun_ext (λ sides.
+        let n = length sides in
+        let qlen = length q.text in
+        let fp = SE.fingerprint q.text in
+        let b0 = SE.decayed_from st.0 dp 0 n in
+        let h0 = SE.align_heads_from st.1 0 n in
+        let hch : SE.choose_side bw sb ow qlen fp sides b0 h0 ≡ SE.choose_side 16 sb ow qlen fp sides b0 h0 =
+            ap SE.place_in (se_search_eq bw sb ow 16 sb ow qlen fp b0 h0 0 none sides
+              (λ s bv hv. ap (λ x.
+                let miss = SE.miss_of qlen s in
+                let bonus = cond (not (eqb fp 0) && eqb hv fp) (SE.lesser miss (SE.lesser sb 4096)) 0 in
+                let eff_miss = miss - bonus in
+                let b_pen = (SE.clip bv * x) / 4 in
+                let load = SE.clip s.queued + SE.clip s.owed * SE.lesser ow 16 + b_pen + eff_miss in
+                SE.circuit_pen s.failed + SE.sat_pen s + load) hbw)) in
+        ap (λ chosen.
+          let b1 = cond (ltb chosen n) (set b0 chosen (SE.clip (SE.clip (get_or b0 chosen 0) + SE.miss_of qlen (get_or sides chosen SE.dummy_side)))) b0 in
+          let h1 = cond (ltb chosen n) (set h0 chosen fp) h0 in
+          ((b1, h1), chosen)) hch))))
+
+pub sticky_ewma_high_sb : (dp bw sb ow : ℕ) → 4096 ≤ sb →
+    SE.sticky_ewma_router dp bw sb ow ≡ SE.sticky_ewma_router dp bw 4096 ow
+sticky_ewma_high_sb dp bw sb ow h =
+    let hsb = cap_ltb_hi 4096 sb h in
+    ap (λ st. record { State = List ℕ × List ℕ; first = ([], []); step = st })
+      (fun_ext (λ st. fun_ext (λ q. fun_ext (λ sides.
+        let n = length sides in
+        let qlen = length q.text in
+        let fp = SE.fingerprint q.text in
+        let b0 = SE.decayed_from st.0 dp 0 n in
+        let h0 = SE.align_heads_from st.1 0 n in
+        let hch : SE.choose_side bw sb ow qlen fp sides b0 h0 ≡ SE.choose_side bw 4096 ow qlen fp sides b0 h0 =
+            ap SE.place_in (se_search_eq bw sb ow bw 4096 ow qlen fp b0 h0 0 none sides
+              (λ s bv hv. ap (λ x.
+                let miss = SE.miss_of qlen s in
+                let bonus = cond (not (eqb fp 0) && eqb hv fp) (SE.lesser miss x) 0 in
+                let eff_miss = miss - bonus in
+                let b_pen = (SE.clip bv * SE.lesser bw 16) / 4 in
+                let load = SE.clip s.queued + SE.clip s.owed * SE.lesser ow 16 + b_pen + eff_miss in
+                SE.circuit_pen s.failed + SE.sat_pen s + load) hsb)) in
+        ap (λ chosen.
+          let b1 = cond (ltb chosen n) (set b0 chosen (SE.clip (SE.clip (get_or b0 chosen 0) + SE.miss_of qlen (get_or sides chosen SE.dummy_side)))) b0 in
+          let h1 = cond (ltb chosen n) (set h0 chosen fp) h0 in
+          ((b1, h1), chosen)) hch))))
+
+pub sticky_ewma_high_ow : (dp bw sb ow : ℕ) → 16 ≤ ow →
+    SE.sticky_ewma_router dp bw sb ow ≡ SE.sticky_ewma_router dp bw sb 16
+sticky_ewma_high_ow dp bw sb ow h =
+    let how = cap_ltb_hi 16 ow h in
+    ap (λ st. record { State = List ℕ × List ℕ; first = ([], []); step = st })
+      (fun_ext (λ st. fun_ext (λ q. fun_ext (λ sides.
+        let n = length sides in
+        let qlen = length q.text in
+        let fp = SE.fingerprint q.text in
+        let b0 = SE.decayed_from st.0 dp 0 n in
+        let h0 = SE.align_heads_from st.1 0 n in
+        let hch : SE.choose_side bw sb ow qlen fp sides b0 h0 ≡ SE.choose_side bw sb 16 qlen fp sides b0 h0 =
+            ap SE.place_in (se_search_eq bw sb ow bw sb 16 qlen fp b0 h0 0 none sides
+              (λ s bv hv. ap (λ x.
+                let miss = SE.miss_of qlen s in
+                let bonus = cond (not (eqb fp 0) && eqb hv fp) (SE.lesser miss (SE.lesser sb 4096)) 0 in
+                let eff_miss = miss - bonus in
+                let b_pen = (SE.clip bv * SE.lesser bw 16) / 4 in
+                let load = SE.clip s.queued + SE.clip s.owed * x + b_pen + eff_miss in
+                SE.circuit_pen s.failed + SE.sat_pen s + load) how)) in
+        ap (λ chosen.
+          let b1 = cond (ltb chosen n) (set b0 chosen (SE.clip (SE.clip (get_or b0 chosen 0) + SE.miss_of qlen (get_or sides chosen SE.dummy_side)))) b0 in
+          let h1 = cond (ltb chosen n) (set h0 chosen fp) h0 in
+          ((b1, h1), chosen)) hch))))
+
+pub ttft_high_pw : (pw dw qw : ℕ) → 16 ≤ pw → TT.ttft_router pw dw qw ≡ TT.ttft_router 16 dw qw
+ttft_high_pw pw dw qw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = TT.score x (cond (leb dw 64) dw 64) (cond (leb qw 16) qw 16) q s; second = requests s; third = turn s }))
+        (cap_leb_hi 16 pw h)))))
+
+pub ttft_high_dw : (pw dw qw : ℕ) → 64 ≤ dw → TT.ttft_router pw dw qw ≡ TT.ttft_router pw 64 qw
+ttft_high_dw pw dw qw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = TT.score (cond (leb pw 16) pw 16) x (cond (leb qw 16) qw 16) q s; second = requests s; third = turn s }))
+        (cap_leb_hi 64 dw h)))))
+
+pub ttft_high_qw : (pw dw qw : ℕ) → 16 ≤ qw → TT.ttft_router pw dw qw ≡ TT.ttft_router pw dw 16
+ttft_high_qw pw dw qw h =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      ap (λ x. some (record { first = TT.score (cond (leb pw 16) pw 16) (cond (leb dw 64) dw 64) x q s; second = requests s; third = turn s }))
+        (cap_leb_hi 16 qw h)))))
