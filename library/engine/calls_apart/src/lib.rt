@@ -191,51 +191,16 @@ fn carries(notes: &[Start], rides: &[Ride]) -> bool
 }
 
 #[total]
-fn missing(notes: &[Start], owners: &[Berth], refused: &[u64], least: usize, places: usize, waiting: &[Question]) -> usize
-    ensures { result ≡ specs.missing notes.now owners.now refused.now least places waiting.now }
+fn finds_place(notes: &[Start], owners: &[Berth], refused: &[u64], spare: usize, waiting: &[Question]) -> bool
+    ensures { result ≡ specs.finds_place notes.now owners.now refused.now spare waiting.now }
 {
-    let mut need = least;
-    let mut spare = places;
     let mut rest = waiting;
     while !rest.is_empty() {
         let q = &rest[0];
-        if !among(q.owner, refused) && reads(notes, owners, q) {
-            if has_berth(q.owner, owners) {
-                need = need.saturating_sub(q.text.len());
-            } else if spare > 0 {
-                need = need.saturating_sub(q.text.len());
-                spare -= 1;
-            }
-        }
+        if !among(q.owner, refused) && reads(notes, owners, q) && (has_berth(q.owner, owners) || 0 < spare) { return true; }
         rest = &rest[1..];
     }
-    need
-}
-
-#[total]
-fn missing_here(notes: &[Start], owners: &[Berth], least: usize, places: usize, choices: &[Choice]) -> usize
-    ensures { result ≡ specs.missing notes.now owners.now specs.[] least places (specs.fresh_ones choices.now) }
-{
-    let mut need = least;
-    let mut spare = places;
-    let mut rest = choices;
-    while !rest.is_empty() {
-        match &rest[0] {
-            Choice::Fresh(q, _, _, _, _) => {
-                if reads(notes, owners, q) {
-                    if has_berth(q.owner, owners) {
-                        need = need.saturating_sub(q.text.len());
-                    } else if spare > 0 {
-                        need = need.saturating_sub(q.text.len());
-                        spare -= 1;
-                    }
-                }
-            }
-            Choice::Ahead(_) => {}
-        }
-        rest = &rest[1..];
-    }
-    need
+    false
 }
 
 #[total]
@@ -265,26 +230,51 @@ fn writes(notes: &[Start], owners: &[Berth], refused: &[u64], waiting: &[Questio
 }
 
 #[total]
-fn parted(least: usize, notes: &[Start], refused: &[u64], h: &Flights, second: bool) -> Vec<u64>
-    ensures { result ≡ specs.parted least notes.now refused.now h.now second }
+fn parted(notes: &[Start], refused: &[u64], h: &Flights, second: bool) -> Vec<u64>
+    ensures { result ≡ specs.parted notes.now refused.now h.now second }
 {
     let other = if second { &h.one } else { &h.two };
     if carries(notes, other) { return names(true, notes, &h.owners, &h.waiting); }
-    if missing(notes, &h.owners, refused, least, open_places(&h.seats, &h.owners), &h.waiting) != 0 { return Vec::new(); }
     if !other.is_empty() { return names(false, notes, &h.owners, &h.waiting); }
     if writes(notes, &h.owners, refused, &h.waiting) { return names(true, notes, &h.owners, &h.waiting); }
     Vec::new()
 }
 
 #[total]
-fn reply_rides(notes: &[Start], on: &[Choice]) -> bool
-    ensures { result ≡ specs.reply_rides notes.now on.now }
+fn cant_leave(on: &[Choice]) -> bool
+    ensures { result ≡ specs.cant_leave on.now }
 {
     let mut rest = on;
     while !rest.is_empty() {
-        let writes = match &rest[0] {
+        let stuck = match &rest[0] {
             Choice::Fresh(_, _, _, _, _) => false,
-            Choice::Ahead(r) => !unheard(notes, &r.question),
+            Choice::Ahead(r) => !ride_leaves(1, r),
+        };
+        if stuck { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn nobody_starts(notes: &[Start], went: bool, refused: &[u64], h: &Flights, on: &[Choice]) -> bool
+    ensures { result ≡ specs.nobody_starts notes.now went refused.now h.now on.now }
+{
+    if cant_leave(on) { return true; }
+    let out = if h.one.is_empty() { &h.two } else { &h.one };
+    if carries(notes, out) { return !writes(notes, &h.owners, refused, &h.waiting); }
+    went || !finds_place(notes, &h.owners, refused, open_places(&h.seats, &h.owners), &h.waiting)
+}
+
+#[total]
+fn some_write(notes: &[Start], owners: &[Berth], choices: &[Choice]) -> bool
+    ensures { result ≡ specs.writes notes.now owners.now specs.[] (specs.fresh_ones choices.now) }
+{
+    let mut rest = choices;
+    while !rest.is_empty() {
+        let writes = match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => !reads(notes, owners, q),
+            Choice::Ahead(_) => false,
         };
         if writes { return true; }
         rest = &rest[1..];
@@ -293,63 +283,96 @@ fn reply_rides(notes: &[Start], on: &[Choice]) -> bool
 }
 
 #[total]
-fn nobody_writes(notes: &[Start], refused: &[u64], h: &Flights, on: &[Choice]) -> bool
-    ensures { result ≡ specs.nobody_writes notes.now refused.now h.now on.now }
+fn some_read(notes: &[Start], owners: &[Berth], choices: &[Choice]) -> bool
+    ensures { result ≡ specs.some_read notes.now owners.now (specs.fresh_ones choices.now) }
 {
-    let out = if h.one.is_empty() { &h.two } else { &h.one };
-    carries(notes, out) && !(writes(notes, &h.owners, refused, &h.waiting) || reply_rides(notes, on))
-}
-
-#[total]
-fn barred(notes: &[Start], turn: bool, choice: &Choice) -> bool
-    ensures { result ≡ specs.barred notes.now turn choice.now }
-{
-    match choice {
-        Choice::Fresh(_, _, _, _, _) => false,
-        Choice::Ahead(r) => turn || unheard(notes, &r.question),
+    let mut rest = choices;
+    while !rest.is_empty() {
+        let read = match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => reads(notes, owners, q),
+            Choice::Ahead(_) => false,
+        };
+        if read { return true; }
+        rest = &rest[1..];
     }
+    false
 }
 
 #[total]
-fn can_leave(small: u32, choice: &Choice) -> bool
-    ensures { result ≡ specs.can_leave small choice.now }
+fn went_next(notes: &[Start], owners: &[Berth], went: bool, choices: &[Choice]) -> bool
+    ensures { result ≡ specs.went_next notes.now owners.now went (specs.fresh_ones choices.now) }
 {
-    match choice {
-        Choice::Fresh(q, _, _, _, _) => 0 < small && !q.careful && 1 < q.left,
-        Choice::Ahead(r) => 0 < small && !r.question.careful && 1 < r.question.left.saturating_sub(r.before.len()),
-    }
+    if some_write(notes, owners, choices) { return false; }
+    went || some_read(notes, owners, choices)
 }
 
 #[total]
-fn leaves(small: u32, notes: &[Start], turn: bool, choice: &Choice) -> bool
-    ensures { result ≡ specs.leaves small notes.now turn choice.now }
+fn ride_leaves(small: u32, r: &Ride) -> bool
+    ensures { result ≡ specs.leaves small (specs.Ahead r.now) }
 {
-    barred(notes, turn, choice) && can_leave(small, choice)
+    0 < small && !r.question.careful && 1 < r.question.left.saturating_sub(r.before.len())
 }
 
 #[total]
-fn all_leave(small: u32, notes: &[Start], turn: bool, choices: &[Choice]) -> Vec<bool>
-    ensures { result ≡ specs.all_leave small notes.now turn choices.now }
+fn all_leave(small: u32, choices: &[Choice]) -> Vec<bool>
+    ensures { result ≡ specs.all_leave small choices.now }
 {
     let mut out = Vec::new();
     let mut rest = choices;
     while !rest.is_empty() {
-        out.push(leaves(small, notes, turn, &rest[0]));
+        out.push(match &rest[0] {
+            Choice::Fresh(_, _, _, _, _) => false,
+            Choice::Ahead(r) => ride_leaves(small, r),
+        });
         rest = &rest[1..];
     }
     out
 }
 
 #[total]
-fn shut_all(notes: &[Start], turn: bool, choices: &[Choice], told: &[Advice]) -> Vec<Advice>
-    ensures { result ≡ specs.shut_all notes.now turn choices.now told.now }
+fn one_said(small: u32, q: &Question) -> Vec<u32>
+    ensures { result ≡ specs.one_said small q.now }
+{
+    let mut out = Vec::new();
+    if 0 < small && !q.careful && 1 < q.left { out.push(0); }
+    out
+}
+
+#[total]
+fn ended(small: u32, choice: Choice) -> Choice
+    ensures { result ≡ specs.ended small choice }
+{
+    match choice {
+        Choice::Fresh(q, guess, reach, cut, home) => {
+            let guess = if guess.is_empty() && q.left <= 2 { one_said(small, &q) } else { guess };
+            Choice::Fresh(q, guess, reach, cut, home)
+        }
+        Choice::Ahead(r) => Choice::Ahead(r),
+    }
+}
+
+#[total]
+fn all_ended(small: u32, choices: Vec<Choice>) -> Vec<Choice>
+    ensures { result ≡ specs.all_ended small choices }
+{
+    let mut out = Vec::new();
+    for one in choices { out.push(ended(small, one)); }
+    out
+}
+
+#[total]
+fn shut_all(choices: &[Choice], told: &[Advice]) -> Vec<Advice>
+    ensures { result ≡ specs.shut_all choices.now told.now }
 {
     let mut out = Vec::new();
     let mut rest = choices;
     let mut left = told;
     while !rest.is_empty() {
         let a = next_advice(left);
-        out.push(Advice { go: a.go && !barred(notes, turn, &rest[0]), seat: a.seat, draw: a.draw });
+        out.push(match &rest[0] {
+            Choice::Fresh(_, _, _, _, _) => a,
+            Choice::Ahead(_) => Advice { go: false, seat: a.seat, draw: a.draw },
+        });
         rest = &rest[1..];
         left = later(left);
     }
@@ -414,16 +437,17 @@ fn cuts_without(out: &[bool], all: Vec<usize>) -> Vec<usize>
 
 #[derive(Drop)]
 struct Turning<M> {
-    least: usize,
+    apart: u64,
     mind: M,
     notes: Vec<Start>,
+    went: bool,
 }
 
 impl<level l, M: Thinker<l>> Thinker<l> for Turning<M>
 where
     l >= 1,
 {
-    ghost meaning = { λ it. specs.turning it.least (M-Thinker.meaning it.mind) it.notes };
+    ghost meaning = { λ it. specs.turning it.apart (M-Thinker.meaning it.mind) it.notes it.went };
 
     #[total]
     fn gathers(&self, seen: &Crowd) -> bool {
@@ -433,9 +457,9 @@ where
     #[total]
     fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
         if self.mind.holds_back(h, on) { return true; }
-        if self.least == 0 { return false; }
+        if self.apart == 0 { return false; }
         let refused = self.mind.stays_out(h, !h.one.is_empty());
-        nobody_writes(&self.notes, &refused, h, on)
+        nobody_starts(&self.notes, self.went, &refused, h, on)
     }
 
     #[total]
@@ -446,7 +470,7 @@ where
     #[total]
     fn longest(&self) -> usize {
         let most = self.mind.longest();
-        if self.least == 0 { return most; }
+        if self.apart == 0 { return most; }
         if most == 0 { 1 } else { most }
     }
 
@@ -458,8 +482,8 @@ where
     #[total]
     fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
         let mut refused = self.mind.stays_out(h, second);
-        if self.least == 0 { return refused; }
-        let mut apart = parted(self.least, &self.notes, &refused, h, second);
+        if self.apart == 0 { return refused; }
+        let mut apart = parted(&self.notes, &refused, h, second);
         refused.append(&mut apart);
         refused
     }
@@ -471,25 +495,26 @@ where
 
     #[total]
     fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
-        if self.least == 0 { return self.mind.think(small, seats, owners, choices); }
+        if self.apart == 0 { return self.mind.think(small, seats, owners, choices); }
         let before = std::mem::take(&mut self.notes);
         let notes = renewed(before, owners, &choices);
-        let turn = missing_here(&notes, owners, self.least, open_places(seats, owners), &choices) == 0;
+        let went = went_next(&notes, owners, self.went, &choices);
         let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
-        let out = all_leave(small, &notes, turn, &goes);
-        let told = told_without(&out, shut_all(&notes, turn, &goes, &told));
+        let out = all_leave(small, &goes);
+        let told = told_without(&out, shut_all(&goes, &told));
         self.notes = notes;
-        Considered { goes: choices_without(&out, goes), rows: rows_without(&out, rows), told, cuts: cuts_without(&out, cuts) }
+        self.went = went;
+        Considered { goes: all_ended(small, choices_without(&out, goes)), rows: rows_without(&out, rows), told, cuts: cuts_without(&out, cuts) }
     }
 }
 
 #[total]
-pub fn calls_apart_open<level l, M: Thinker<l> + Drop<l>>(thinker: M, least: u64) -> impl Thinker<l> + Drop<l>
+pub fn calls_apart_open<level l, M: Thinker<l> + Drop<l>>(thinker: M, apart: u64) -> impl Thinker<l> + Drop<l>
 where
     l >= 1,
     logic l
-    requires { specs.Least least }
-    ensures { result-Thinker.meaning result ≡ specs.calls_apart (M-Thinker.meaning thinker) least }
+    requires { specs.Apart apart }
+    ensures { result-Thinker.meaning result ≡ specs.calls_apart (M-Thinker.meaning thinker) apart }
 {
-    Turning { least: least as usize, mind: thinker, notes: Vec::new() }
+    Turning { apart, mind: thinker, notes: Vec::new(), went: false }
 }
