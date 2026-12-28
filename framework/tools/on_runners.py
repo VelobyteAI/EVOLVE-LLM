@@ -116,6 +116,11 @@ def answered(made, place):
     return dict(worker=str(place), numbers=None, guard=dict(verdict="clean", remarks=judged["remarks"], numbers=numbers), seconds=seconds)
 
 
+def stopped(*_):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(143)
+
+
 def built(commit, problem, log, store):
     held = [git("rev-parse", f"{commit}:{part}") for part in RESTS_ON]
     place = store / hashlib.sha256(json.dumps([held, problem, log.split()]).encode()).hexdigest()[:24]
@@ -124,31 +129,24 @@ def built(commit, problem, log, store):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if answer.exists():
             return dict(json.loads(answer.read_text()), seconds=dict(prove=0, guard=0))
-        if not under_way.exists():
-            branch = f"{WORKFLOW}/{place.name}-{int(time.time())}"
-            push(commit, problem, log, branch)
-            try:
-                under_way.write_text(f"{begun(branch)} {branch}")
-            except RuntimeError:
-                forget(branch)
-                raise
-        run, branch = under_way.read_text().split()
-
-        def cancelled(*_):
-            gh("run", "cancel", run)
-            forget(branch)
-            under_way.unlink(missing_ok=True)
-            os._exit(143)
-
-        signal.signal(signal.SIGTERM, cancelled)
-        print(f"run {run}", file=sys.stderr, flush=True)
+        signal.signal(signal.SIGTERM, stopped)
         made = Path(tempfile.mkdtemp(dir=store, prefix=".made-"))
+        run, branch = under_way.read_text().split() if under_way.exists() else (None, f"{WORKFLOW}/{place.name}-{int(time.time())}")
         try:
+            if not run:
+                push(commit, problem, log, branch)
+                run = begun(branch)
+                under_way.write_text(f"{run} {branch}")
+            print(f"run {run}", file=sys.stderr, flush=True)
             fetched(run, made)
             said = answered(made, place)
             (made / "answer.json").write_text(json.dumps(said) + "\n")
             made.chmod(0o755)
             made.rename(place)
+        except (SystemExit, KeyboardInterrupt):
+            if run:
+                gh("run", "cancel", run)
+            raise
         finally:
             forget(branch)
             under_way.unlink(missing_ok=True)
