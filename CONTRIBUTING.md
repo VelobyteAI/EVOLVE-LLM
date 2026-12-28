@@ -39,7 +39,16 @@ SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/buil
 
 The replies have to have the same digest as those of the present selection.
 
-With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and writes the engine for every problem in [`framework/first/admits`](framework/first/admits), as its `NAME-log` selects it. It builds the worker for each engine that rests on a package that changed, and all of them if anything outside the packages did, except pages. Its last line says which workers were built and why, and which were left out. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. The last line then names the commit of `main`, too. It merges nothing into `main`.
+With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and writes the engine for every problem in [`framework/first/admits`](framework/first/admits), as its `NAME-log` selects it, together with [every other ready engine](framework/first/engines). Each engine has a job of its own, so more engines don't make you wait longer. It builds the worker for each engine that rests on a package that changed, and all of them if anything outside the packages did, except pages. The summary of the run says which workers were built and why, and which were left out. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. The summary then names the commit of `main`, too. It merges nothing into `main`.
+
+**Prove a thing once.** What was proved stays true, so checking it again shows nothing and takes time that grows with the library. The time for a change should depend on the change alone.
+
+- Prove the package you changed first, on its own. Build an engine only when that stands, and run the full `try` once for a commit that somebody will use.
+- Changed only a test or the guard? Then play it with a worker that is built already. Its proof still holds.
+- Proving everything from the start is for a new toolchain or a doubt about the prover. Say so in the pull request when you do it.
+- Does a `try` or `build` stop at `evolve kept`, with an error from `tar`? Then your branch has an older EVOLVE than `main`, which saves the finished proofs. Merge `main` into it and push again.
+- Was a runner lost in the middle of a `try`? `gh run rerun RUN --failed` does only that job again, and takes the rest from the first attempt.
+- Does a check take more than three minutes? Look in its log for work that the change does not need, and mend the cause there.
 
 **Does an engine find your part?** `try` says whether it's proved, not where it fits. Without a toolchain of your own, call the branch `try/parts/NAME`, and the log also lists what fits at every place of the back, for each problem.
 
