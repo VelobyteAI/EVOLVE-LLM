@@ -1,0 +1,133 @@
+use Rattle.clock_pro_evict.specs as CP
+use Rattle.shrinking_chunk.specs as SC
+use Rattle.slo_decay_evict.specs as SD
+from Rattle.feeding.specs use Portion
+from Rattle.scoring.specs use Stored, one_by_one
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left _ _ zero _ = omega
+mul_le_left a b (suc c) h = let rest = mul_le_left a b c h in omega only (rest, h)
+
+mul_le_right : (a b c : ℕ) → b ≤ c → a * b ≤ a * c
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc a) b c h = let rest = mul_le_right a b c h in omega only (rest, h)
+
+div_le_self : (a b : ℕ) → a / b ≤ a
+div_le_self a b =
+    bool_cases (eqb b 0)
+      (λ h0. let e : b ≡ 0 = grind only h0 in rw e grind)
+      (λ h0.
+        let hb : 1 ≤ b = grind only h0 in
+        let p : (a / b) * b ≤ a = grind only hb in
+        let lb : (a / b) * 1 ≤ (a / b) * b = mul_le_right (a / b) 1 b hb in
+        omega only (p, lb))
+
+div_zero_of_lt : (a b : ℕ) → a < b → a / b ≡ 0
+div_zero_of_lt a b h =
+    let hb : 1 ≤ b = omega only h in
+    grind only (h, hb)
+
+cap_le : (bound n : ℕ) → cond (ltb n bound) n bound ≤ bound
+cap_le bound n =
+    bool_cases (ltb n bound)
+      (λ ht. let h : n < bound = grind only ht in rw ht (omega only h))
+      (λ hf. rw hf omega)
+
+cp_rate_high_rb : (cm rb cw dw : ℕ) → 2097152 * cw + 1 ≤ rb → (seen : Stored) →
+    CP.rate_one cm rb cw dw seen ≡ CP.rate_one cm 0 0 dw seen
+cp_rate_high_rb cm rb cw dw hrb seen =
+    let hlen : CP.cap_len seen.length ≤ 8192 = cap_le 8192 seen.length in
+    let huses : CP.cap_uses seen.uses ≤ 256 = cap_le 256 seen.uses in
+    let h1 : CP.cap_len seen.length * CP.cap_uses seen.uses ≤ 8192 * CP.cap_uses seen.uses = mul_le_left (CP.cap_len seen.length) 8192 (CP.cap_uses seen.uses) hlen in
+    let h2 : 8192 * CP.cap_uses seen.uses ≤ 8192 * 256 = mul_le_right 8192 (CP.cap_uses seen.uses) 256 huses in
+    let hrec : CP.cap_len seen.length * CP.cap_uses seen.uses ≤ 2097152 = omega only (h1, h2) in
+    let hnum : (CP.cap_len seen.length * CP.cap_uses seen.uses) * cw ≤ 2097152 * cw = mul_le_left (CP.cap_len seen.length * CP.cap_uses seen.uses) 2097152 cw hrec in
+    let hlt : (CP.cap_len seen.length * CP.cap_uses seen.uses) * cw < CP.cap_idle seen.idle + rb = omega only (hnum, hrb) in
+    let hdl : ((CP.cap_len seen.length * CP.cap_uses seen.uses) * cw) / (CP.cap_idle seen.idle + rb) ≡ 0 = div_zero_of_lt _ _ hlt in
+    let hdr : ((CP.cap_len seen.length * CP.cap_uses seen.uses) * 0) / (CP.cap_idle seen.idle + 0) ≡ 0 = grind in
+    rw (hdl, hdr) refl
+
+pub clock_pro_high_rb : (cm rb cw dw : ℕ) → 2097152 * cw + 1 ≤ rb →
+    CP.clock_pro_evict cm rb cw dw ≡ CP.clock_pro_evict cm 0 0 dw
+clock_pro_high_rb cm rb cw dw hrb = ap one_by_one (fun_ext (cp_rate_high_rb cm rb cw dw hrb))
+
+sd_val_zero_rhs : (seen : Stored) →
+    ((((SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + 262145) + 1) * (1 + SD.cap_len seen.length / 0) * 64) / (SD.cap_time seen.idle + 65)) ≡ 0
+sd_val_zero_rhs seen =
+    let huses : SD.cap_uses seen.uses ≤ 256 = cap_le 256 seen.uses in
+    let hfu : SD.cap_uses seen.uses * 1024 < SD.cap_time seen.age + 262145 = omega only huses in
+    let hfreq : (SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + 262145) ≡ 0 = div_zero_of_lt _ _ hfu in
+    let hd0 : SD.cap_len seen.length / 0 ≡ 0 = grind in
+    let hlt : 64 < SD.cap_time seen.idle + 65 = omega in
+    let hfin : 64 / (SD.cap_time seen.idle + 65) ≡ 0 = div_zero_of_lt 64 (SD.cap_time seen.idle + 65) hlt in
+    rw (hfreq, hd0) hfin
+
+sd_rate_zero_val : (qd af hl dw : ℕ) (seen : Stored) →
+    (((SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) + 1) * (1 + SD.cap_len seen.length / qd) * 64) / (SD.cap_time seen.idle + hl) ≡ 0 →
+    SD.rate_one qd af hl dw seen ≡ SD.rate_one 0 262145 65 dw seen
+sd_rate_zero_val qd af hl dw seen hv =
+    let hr = sd_val_zero_rhs seen in
+    rw (hv, hr) refl
+
+pub slo_decay_high_hl : (qd af hl dw : ℕ) → 137462333441 ≤ hl →
+    SD.slo_decay_evict qd af hl dw ≡ SD.slo_decay_evict 0 262145 65 dw
+slo_decay_high_hl qd af hl dw hhl = ap one_by_one (fun_ext (λ seen.
+    let hlen : SD.cap_len seen.length ≤ 8192 = cap_le 8192 seen.length in
+    let huses : SD.cap_uses seen.uses ≤ 256 = cap_le 256 seen.uses in
+    let hc : SD.cap_len seen.length / qd ≤ SD.cap_len seen.length = div_le_self (SD.cap_len seen.length) qd in
+    let hcost : 1 + SD.cap_len seen.length / qd ≤ 8193 = omega only (hlen, hc) in
+    let hf0 : (SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) ≤ SD.cap_uses seen.uses * 1024 = div_le_self _ _ in
+    let hfreq : (SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) + 1 ≤ 262145 = omega only (huses, hf0) in
+    let hp1 : ((SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) + 1) * (1 + SD.cap_len seen.length / qd) ≤ 262145 * (1 + SD.cap_len seen.length / qd) = mul_le_left _ 262145 _ hfreq in
+    let hp2 : 262145 * (1 + SD.cap_len seen.length / qd) ≤ 262145 * 8193 = mul_le_right 262145 _ 8193 hcost in
+    let hlt : ((SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) + 1) * (1 + SD.cap_len seen.length / qd) * 64 < SD.cap_time seen.idle + hl = omega only (hp1, hp2, hhl) in
+    sd_rate_zero_val qd af hl dw seen (div_zero_of_lt _ _ hlt)))
+
+pub slo_decay_zero_qd_high_hl : (af hl dw : ℕ) → 16777281 ≤ hl →
+    SD.slo_decay_evict 0 af hl dw ≡ SD.slo_decay_evict 0 262145 65 dw
+slo_decay_zero_qd_high_hl af hl dw hhl = ap one_by_one (fun_ext (λ seen.
+    let huses : SD.cap_uses seen.uses ≤ 256 = cap_le 256 seen.uses in
+    let hd0 : SD.cap_len seen.length / 0 ≡ 0 = grind in
+    let hf0 : (SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) ≤ SD.cap_uses seen.uses * 1024 = div_le_self _ _ in
+    let hfreq : (SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) + 1 ≤ 262145 = omega only (huses, hf0) in
+    let hlt : ((SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) + 1) * 1 * 64 < SD.cap_time seen.idle + hl = omega only (hfreq, hhl) in
+    let hv : (((SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) + 1) * (1 + SD.cap_len seen.length / 0) * 64) / (SD.cap_time seen.idle + hl) ≡ 0 = rw hd0 (div_zero_of_lt _ _ hlt) in
+    sd_rate_zero_val 0 af hl dw seen hv))
+
+pub slo_decay_high_af_hl : (qd af hl dw : ℕ) → 262145 ≤ af → 524353 ≤ hl →
+    SD.slo_decay_evict qd af hl dw ≡ SD.slo_decay_evict 0 262145 65 dw
+slo_decay_high_af_hl qd af hl dw haf hhl = ap one_by_one (fun_ext (λ seen.
+    let hlen : SD.cap_len seen.length ≤ 8192 = cap_le 8192 seen.length in
+    let huses : SD.cap_uses seen.uses ≤ 256 = cap_le 256 seen.uses in
+    let hc : SD.cap_len seen.length / qd ≤ SD.cap_len seen.length = div_le_self (SD.cap_len seen.length) qd in
+    let hcost : 1 + SD.cap_len seen.length / qd ≤ 8193 = omega only (hlen, hc) in
+    let hfu : SD.cap_uses seen.uses * 1024 < SD.cap_time seen.age + af = omega only (huses, haf) in
+    let hfreq : (SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) ≡ 0 = div_zero_of_lt _ _ hfu in
+    let hlt : 1 * (1 + SD.cap_len seen.length / qd) * 64 < SD.cap_time seen.idle + hl = omega only (hcost, hhl) in
+    let hv : (((SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) + 1) * (1 + SD.cap_len seen.length / qd) * 64) / (SD.cap_time seen.idle + hl) ≡ 0 = rw hfreq (div_zero_of_lt _ _ hlt) in
+    sd_rate_zero_val qd af hl dw seen hv))
+
+pub slo_decay_zero_qd_high_af_hl : (af hl dw : ℕ) → 262145 ≤ af → 65 ≤ hl →
+    SD.slo_decay_evict 0 af hl dw ≡ SD.slo_decay_evict 0 262145 65 dw
+slo_decay_zero_qd_high_af_hl af hl dw haf hhl = ap one_by_one (fun_ext (λ seen.
+    let huses : SD.cap_uses seen.uses ≤ 256 = cap_le 256 seen.uses in
+    let hd0 : SD.cap_len seen.length / 0 ≡ 0 = grind in
+    let hfu : SD.cap_uses seen.uses * 1024 < SD.cap_time seen.age + af = omega only (huses, haf) in
+    let hfreq : (SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) ≡ 0 = div_zero_of_lt _ _ hfu in
+    let hlt : 64 < SD.cap_time seen.idle + hl = omega only hhl in
+    let hv : (((SD.cap_uses seen.uses * 1024) / (SD.cap_time seen.age + af) + 1) * (1 + SD.cap_len seen.length / 0) * 64) / (SD.cap_time seen.idle + hl) ≡ 0 = rw (hfreq, hd0) (div_zero_of_lt 64 (SD.cap_time seen.idle + hl) hlt) in
+    sd_rate_zero_val 0 af hl dw seen hv))
+
+pub shrinking_chunk_high_toks : (toks : ℕ) → 4294967295 ≤ toks →
+    SC.shrinking_chunk toks ≡ SC.shrinking_chunk 4294967295
+shrinking_chunk_high_toks toks htoks =
+    let hf : ltb toks 4294967295 ≡ false = grind only htoks in
+    ap one_by_one (fun_ext (λ v. rw hf refl))
