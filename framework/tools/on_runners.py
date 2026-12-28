@@ -21,8 +21,8 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = "asked"
 JOB = f".github/workflows/{WORKFLOW}.yml"
-PROBLEMS, LIBRARY = "framework/first/", "library/engine/"
-RESTS_ON = ("library", "framework", "evolve")
+PROBLEMS, LIBRARY = "contract/promises/", "library/engine/"
+RESTS_ON = ("contract", "library", "framework", "evolve")
 LONGEST = 2000
 
 

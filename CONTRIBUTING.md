@@ -58,7 +58,7 @@ So `try` can't show how an old state of an edited package behaves. Push that one
 **One engine from its log, without a toolchain of your own:** [`on_runners.py`](framework/tools/on_runners.py) hands a commit and a log to the runners and waits. They prove and build the engine and let [the guard](framework/first/guard) play it.
 
 ```bash
-jq -n --arg commit "$(git rev-parse HEAD)" --rawfile log framework/first/conversing-log '{commit: $commit, problem: "framework/first/conversing", log: $log}' |
+jq -n --arg commit "$(git rev-parse HEAD)" --rawfile log framework/first/conversing-log '{commit: $commit, problem: "contract/promises/conversing", log: $log}' |
     framework/tools/on_runners.py --store ~/engines
 ```
 
