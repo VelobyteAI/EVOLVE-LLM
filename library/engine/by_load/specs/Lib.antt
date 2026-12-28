@@ -1,0 +1,127 @@
+from Rattle.feeding.specs use Feeds, Portion
+from Rattle.scoring.specs use Score, advance, answer
+from Rattle.shared_budget.specs use shared_budget
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+
+abbrev pub Much : ℕ → Type 0
+Much n = n ≤ 1048576
+
+pub any_much : (n : ℕ) → n ≤ 1048576 → Much n
+any_much _ fits = fits
+
+pub much_0 : Much 0
+much_0 = omega
+
+pub much_1536 : Much 1536
+much_1536 = omega
+
+pub much_4096 : Much 4096
+much_4096 = omega
+
+abbrev pub Calls : ℕ → Type 0
+Calls n = (1 ≤ n) × (n ≤ 65535)
+
+pub any_calls : (n : ℕ) → 1 ≤ n → n ≤ 65535 → Calls n
+any_calls _ some fits = (some, fits)
+
+pub calls_64 : Calls 64
+calls_64 = (omega, omega)
+
+pub calls_65535 : Calls 65535
+calls_65535 = (omega, omega)
+
+abbrev pub Short : ℕ → Type 0
+Short n = (1 ≤ n) × (n ≤ 64)
+
+pub any_short : (n : ℕ) → 1 ≤ n → n ≤ 64 → Short n
+any_short _ some fits = (some, fits)
+
+pub short_1 : Short 1
+short_1 = (omega, omega)
+
+pub short_16 : Short 16
+short_16 = (omega, omega)
+
+abbrev pub capped : ℕ → ℕ
+capped n = cond (ltb n 1048576) n 1048576
+
+abbrev pub writes : ℕ → Portion → Bool
+writes short v = v.goes && leb v.fresh short
+
+abbrev pub load_in : ℕ → Bool → ℕ → List Portion → Bool × ℕ
+load_in short some unread [] = (some, unread)
+load_in short some unread (v ∷ vs) = load_in short (cond (writes short v) true some) (cond (writes short v) unread (capped (unread + capped v.fresh))) vs
+
+abbrev pub is_whole : ℕ → ℕ → ℕ → Bool × ℕ → Bool
+is_whole much calls held load = not (eqb much 0) && (not load.0 || (leb much load.1 || leb calls held))
+
+abbrev pub held_next : Bool → ℕ → Bool × ℕ → ℕ
+held_next whole held load = cond (whole || eqb load.1 0) 0 (cond (ltb held 65535) (held + 1) 65535)
+
+mod _ (much calls short : ℕ) where
+  abbrev pub by_load_at : ℕ → Score Portion → Score Portion → Score Portion
+  by_load_at held usual whole = record {
+      State = ℕ × usual.State × whole.State;
+      first = (held, usual.first, whole.first);
+      step = λ s seen.
+        let load = load_in short false 0 seen in
+        let now = is_whole much calls s.0 load in
+        ((held_next now s.0 load, (usual.step s.1 seen).0, (whole.step s.2 seen).0), cond now (whole.step s.2 seen).1 (usual.step s.1 seen).1) }
+
+  abbrev pub by_load : Score Portion → Score Portion → Score Portion
+  by_load usual whole = by_load_at 0 usual whole
+
+  pub by_load_feeds : (usual whole : Score Portion) → Feeds usual → Feeds whole → Much much → Calls calls → Short short → Feeds (by_load usual whole)
+  by_load_feeds _ _ _ _ _ _ _ = tt
+
+abbrev pub after : Score Portion → List (List Portion) → Score Portion
+after feed [] = feed
+after feed (seen ∷ past) = after (advance feed seen) past
+
+abbrev pub Either_feed : Score Portion → Score Portion → Score Portion → Type 0
+Either_feed usual whole mixed = (past : List (List Portion)) (seen : List Portion) →
+    (answer (after mixed past) seen ≡ answer (after usual past) seen) ⊎ (answer (after mixed past) seen ≡ answer (after whole past) seen)
+
+pub by_load_either : (much calls short : ℕ) (usual whole : Score Portion) → Either_feed usual whole (by_load much calls short usual whole)
+by_load_either much calls short usual whole = from_held 0 usual whole
+  where
+    pick : (b : Bool) (a c : List ℕ) → (cond b c a ≡ a) ⊎ (cond b c a ≡ c)
+    pick true a c = inr refl
+    pick false a c = inl refl
+    from_held : (held : ℕ) (a c : Score Portion) → Either_feed a c (by_load_at much calls short held a c)
+    from_held held a c [] seen = pick (is_whole much calls held (load_in short false 0 seen)) (a.step a.first seen).1 (c.step c.first seen).1
+    from_held held a c (now ∷ past) seen =
+        let load = load_in short false 0 now in from_held (held_next (is_whole much calls held load) held load) (advance a now) (advance c now) past seen
+
+pub off_is_usual : (calls short : ℕ) (usual whole : Score Portion) (past : List (List Portion)) (seen : List Portion) → answer (after (by_load 0 calls short usual whole) past) seen ≡ answer (after usual past) seen
+off_is_usual calls short usual whole past seen = from_held 0 usual whole past
+  where
+    from_held : (held : ℕ) (a c : Score Portion) (past : List (List Portion)) → answer (after (by_load_at 0 calls short held a c) past) seen ≡ answer (after a past) seen
+    from_held held a c [] = refl
+    from_held held a c (now ∷ past) = let load = load_in short false 0 now in from_held (held_next false held load) (advance a now) (advance c now) past
+
+abbrev row : ℕ → ℕ → Portion
+row place fresh = record { place = place; goes = true; fresh = fresh; cached = 0; allowance = 0 }
+
+abbrev two : Score Portion
+two = by_load 1536 2 1 (shared_budget 512) (shared_budget 2048)
+
+pub small_beside_a_writer : answer two (row 1 1 ∷ row 2 1000 ∷ []) ≡ 1 ∷ 511 ∷ []
+small_beside_a_writer = refl
+
+pub whole_when_nobody_writes : answer two (row 1 1000 ∷ row 2 1000 ∷ []) ≡ 1000 ∷ 1000 ∷ []
+whole_when_nobody_writes = refl
+
+pub whole_when_much_waits : answer two (row 1 1 ∷ row 2 3000 ∷ []) ≡ 1 ∷ 2047 ∷ []
+whole_when_much_waits = refl
+
+abbrev waited : List (List Portion)
+waited = (row 1 1 ∷ row 2 1400 ∷ []) ∷ (row 1 1 ∷ row 2 1300 ∷ []) ∷ []
+
+pub whole_after_a_long_wait : answer (after two waited) (row 1 1 ∷ row 2 1200 ∷ []) ≡ 1 ∷ 1200 ∷ []
+whole_after_a_long_wait = refl
