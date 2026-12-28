@@ -4,31 +4,17 @@
 use ordinary::{Piece, pieces, quotes};
 use reply::json_response;
 
-#[derive(Clone, Copy)]
-pub enum Kind {
-    Rules,
-    Names,
-    Data,
-}
-
-#[derive(Drop)]
-pub struct Item {
-    pub kind: Kind,
-    pub value: Vec<u8>,
-}
-
 #[derive(Drop)]
 pub enum Fault {
     Broken,
     Deep,
     Shapeless,
-    Lacks(Vec<u8>),
 }
 
 #[derive(Drop)]
 pub enum Swept {
     Bad(Fault),
-    Next(Vec<Item>),
+    Next(Vec<Vec<u8>>),
 }
 
 #[total]
@@ -65,92 +51,55 @@ fn scalar(v: &[u8]) -> bool
 }
 
 #[total]
-fn lacking(kind: Kind, name: &[u8]) -> bool
-    ensures { result ≡ specs.lacking kind name.now }
-{
-    match kind {
-        Kind::Rules => name == b"\"multipleOf\"" || name == b"\"uniqueItems\"" || name == b"\"contains\"" || name == b"\"minContains\"" || name == b"\"maxContains\"",
-        Kind::Names => false,
-        Kind::Data => false,
-    }
-}
-
-#[total]
-fn holds_names(name: &[u8]) -> bool
-    ensures { result ≡ specs.holds_names name.now }
-{
-    name == b"\"properties\"" || name == b"\"patternProperties\"" || name == b"\"$defs\"" || name == b"\"definitions\"" || name == b"\"dependentSchemas\""
-}
-
-#[total]
-fn holds_data(name: &[u8]) -> bool
-    ensures { result ≡ specs.holds_data name.now }
-{
-    name == b"\"enum\"" || name == b"\"const\"" || name == b"\"default\"" || name == b"\"examples\""
-}
-
-#[total]
-fn below(kind: Kind, name: &[u8]) -> Kind
-    ensures { result ≡ specs.below kind name.now }
-{
-    match kind {
-        Kind::Rules => if holds_names(name) { Kind::Names } else if holds_data(name) { Kind::Data } else { Kind::Rules },
-        Kind::Names => Kind::Rules,
-        Kind::Data => Kind::Data,
-    }
-}
-
-#[total]
-fn fields(kind: Kind, all: Vec<Piece>) -> Swept
-    ensures { result ≡ specs.fields kind [] all }
+fn fields(all: Vec<Piece>) -> Swept
+    ensures { result ≡ specs.fields [] all }
 {
     let mut out = Vec::new();
     for piece in all {
         let Piece { name, value } = piece;
         if !quotes(&name) { return Swept::Bad(Fault::Broken); }
-        if lacking(kind, &name) { return Swept::Bad(Fault::Lacks(name)); }
-        out.push(Item { kind: below(kind, &name), value });
+        out.push(value);
     }
     Swept::Next(out)
 }
 
 #[total]
-fn items(kind: Kind, all: Vec<Piece>) -> Swept
-    ensures { result ≡ specs.items kind [] all }
+fn items(all: Vec<Piece>) -> Swept
+    ensures { result ≡ specs.items [] all }
 {
     let mut out = Vec::new();
     for piece in all {
-        out.push(Item { kind, value: piece.value });
+        out.push(piece.value);
     }
     Swept::Next(out)
 }
 
 #[total]
-fn open_one(kind: Kind, v: &[u8]) -> Swept
-    ensures { result ≡ specs.open_one kind v.now }
+fn open_one(v: &[u8]) -> Swept
+    ensures { result ≡ specs.open_one v.now }
 {
     if starts(b'{', v) {
         return match pieces(true, v) {
             None => Swept::Bad(Fault::Broken),
-            Some(all) => fields(kind, all),
+            Some(all) => fields(all),
         };
     }
     if starts(b'[', v) {
         return match pieces(false, v) {
             None => Swept::Bad(Fault::Broken),
-            Some(all) => items(kind, all),
+            Some(all) => items(all),
         };
     }
     if scalar(v) { Swept::Next(Vec::new()) } else { Swept::Bad(Fault::Broken) }
 }
 
 #[total]
-fn sweep(level: Vec<Item>) -> Swept
+fn sweep(level: Vec<Vec<u8>>) -> Swept
     ensures { result ≡ specs.sweep [] level }
 {
     let mut out = Vec::new();
     for item in level {
-        match open_one(item.kind, &item.value) {
+        match open_one(&item) {
             Swept::Bad(fault) => return Swept::Bad(fault),
             Swept::Next(mut more) => out.append(&mut more),
         }
@@ -164,7 +113,7 @@ fn fault(value: Vec<u8>) -> Option<Fault>
 {
     if !starts(b'{', &value) { return Some(Fault::Shapeless); }
     let mut level = Vec::new();
-    level.push(Item { kind: Kind::Rules, value });
+    level.push(value);
     let mut left = 64usize;
     while left > 0 {
         if level.is_empty() { return None; }
@@ -198,25 +147,6 @@ fn told(why: &[u8]) -> Vec<u8>
 }
 
 #[total]
-fn bare(name: &[u8]) -> &[u8]
-    ensures { result.now ≡ specs.bare name.now }
-{
-    let rest = if name.is_empty() { name } else { &name[1..] };
-    &rest[..name.len().saturating_sub(2)]
-}
-
-#[total]
-fn lacks(name: &[u8]) -> Vec<u8>
-    ensures { result ≡ specs.lacks name.now }
-{
-    let mut why = Vec::new();
-    why.extend_from_bytes(b"This server can't apply the keyword ");
-    why.extend_from_bytes(bare(name));
-    why.extend_from_bytes(b" in the parameters of a tool with strict. Leave out the keyword or strict.");
-    why
-}
-
-#[total]
 fn blamed(fault: Fault) -> Vec<u8>
     ensures { result ≡ specs.blamed fault }
 {
@@ -224,7 +154,6 @@ fn blamed(fault: Fault) -> Vec<u8>
         Fault::Broken => return told(b"The parameters of a tool with strict aren't valid JSON."),
         Fault::Deep => return told(b"The parameters of a tool with strict are nested more than 64 levels deep."),
         Fault::Shapeless => return told(b"The parameters of a tool with strict must be a schema for an object."),
-        Fault::Lacks(name) => return told(&lacks(&name)),
     }
 }
 
