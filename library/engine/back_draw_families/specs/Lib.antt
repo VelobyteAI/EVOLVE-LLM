@@ -1,0 +1,308 @@
+use Rattle.coalesced.specs.Hands as CH
+use Rattle.draw_scaled.specs as DS
+use Rattle.full_policy.specs as FP
+use Rattle.mega_policy.specs as MP
+use Rattle.phase_draw.specs as PD
+use Rattle.prefill_iso.specs as PI
+use Rattle.prefix_lru.specs as PL
+use Rattle.slot_pinned.specs as SP
+from Rattle.coalesced.specs.Choosing use lesser_right, no_used_len
+from Rattle.coalesced.types use Leg, Question
+from Rattle.law.specs.Callable use Bytes
+from Rattle.serving.specs use Room
+from Rattle.site.specs.Layout use Entry
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, set, length-set
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some, some_inj
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+opt_eq : {A B : Type 0} → (o : Option A) → {f1 f2 : A → B} → {n1 n2 : B} → n1 ≡ n2 → ((x : A) → f1 x ≡ f2 x) →
+    elim o [ | none ↦ n1 | some x ↦ f1 x ] ≡ elim o [ | none ↦ n2 | some x ↦ f2 x ]
+opt_eq none hn _ = hn
+opt_eq (some x) _ hs = hs x
+
+cond_same_none : (x : Bool) → cond {A = Option (ℕ × ℕ)} x none none ≡ none
+cond_same_none true = refl
+cond_same_none false = refl
+
+leg_most_zero : (most b1 : ℕ) (text : Bytes) → PD.leg_most most (length text - CH.lesser b1 (length text - 1)) 0 0 text ≡ 0
+leg_most_zero most _ [] =
+    let hle : leb most 0 ≡ eqb most 0 = grind in
+    bool_cases (leb most 0)
+      (λ ht. let hz : most ≡ 0 = grind only ht in rw (ht, hz) refl)
+      (λ hf. rw hf refl)
+leg_most_zero most b1 (x ∷ xs) =
+    let hlr : CH.lesser b1 (length (x ∷ xs) - 1) ≤ length (x ∷ xs) - 1 = lesser_right b1 (length (x ∷ xs) - 1) in
+    let hpos : ltb 0 (length (x ∷ xs) - CH.lesser b1 (length (x ∷ xs) - 1)) ≡ true = grind only hlr in
+    rw hpos refl
+
+scaled_zero_pos : (most qlen slen : ℕ) → 1 ≤ qlen → 1 ≤ slen → DS.scaled_most most 0 qlen slen ≡ 0
+scaled_zero_pos most qlen slen hq hs =
+    let hocc : 1 ≤ CH.lesser qlen slen = grind only (hq, hs) in
+    let hne : eqb (CH.lesser qlen slen) 0 ≡ false = grind only hocc in
+    let hdiv : 0 / CH.lesser qlen slen ≡ 0 = grind only hocc in
+    let hless : CH.lesser most 0 ≡ 0 =
+        bool_cases (leb most 0)
+          (λ ht. let hz : most ≡ 0 = grind only ht in rw (ht, hz) refl)
+          (λ hf. rw hf refl) in
+    rw (hne, hdiv) hless
+
+ds_pd_nil : (most sm turn wlen alen : ℕ) (stopped : Bool) (qs : List Question) →
+    DS.pick_step_d [] sm [] turn wlen alen stopped qs ≡ PD.pick_step_d [] most 0 0 [] turn wlen alen stopped qs
+ds_pd_nil _ _ _ _ _ _ [] = refl
+ds_pd_nil most sm turn wlen alen true (q ∷ qs) =
+    ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) (ds_pd_nil most sm turn wlen alen true qs)
+ds_pd_nil most sm turn wlen alen false (q ∷ qs) =
+    let b = CH.best_of [] q.text 0 (0, 0) in
+    let keep = CH.lesser b.1 (length q.text - 1) in
+    let rlen = length q.text - keep in
+    let ew = 6 + rlen in
+    let f1 = eqb wlen 0 || (leb (wlen + ew) 1048576 && leb (alen + suc (CH.lesser sm (q.left - 1))) 1048576) in
+    let f2 = eqb wlen 0 || (leb (wlen + ew) 1048576 && leb (alen + suc (CH.lesser (PD.leg_most most rlen 0 0 q.text) (q.left - 1))) 1048576) in
+    let hp : CH.pick_slot [] [] turn b.0 b.1 ≡ none = refl in
+    rw (cond_same_none f1, cond_same_none f2)
+      (ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) (ds_pd_nil most sm turn wlen alen true qs))
+
+ds_pd_zero : (slots : List Bytes) (most : ℕ) (used : List Bool) (turn wlen alen : ℕ) (stopped : Bool) (qs : List Question) →
+    DS.pick_step_d slots 0 used turn wlen alen stopped qs ≡ PD.pick_step_d slots most 0 0 used turn wlen alen stopped qs
+ds_pd_zero _ _ _ _ _ _ _ [] = refl
+ds_pd_zero slots most used turn wlen alen true (q ∷ qs) =
+    ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) (ds_pd_zero slots most used turn wlen alen true qs)
+ds_pd_zero slots most used turn wlen alen false (q ∷ qs) =
+    let b = CH.best_of slots q.text 0 (0, 0) in
+    let keep = CH.lesser b.1 (length q.text - 1) in
+    let rest = drop keep q.text in
+    let rlen = length q.text - keep in
+    let hlm : PD.leg_most most rlen 0 0 q.text ≡ 0 = leg_most_zero most b.1 q.text in
+    let draw = CH.lesser 0 (q.left - 1) in
+    let ew = 6 + rlen in
+    let ea = suc draw in
+    let fits = eqb wlen 0 || (leb (wlen + ew) 1048576 && leb (alen + ea) 1048576) in
+    rw hlm
+      (opt_eq (cond fits (CH.pick_slot slots used turn b.0 b.1) none)
+        (ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) (ds_pd_zero slots most used turn wlen alen true qs))
+        (λ p.
+          let e : Entry = record { slot = p.0; source = b.0; keep = keep; draw = draw; rest = rest } in
+          let l : Leg = record { slot = p.0; draw = draw; wanted = true; question = q } in
+          ap (λ r. (e ∷ r.0, l ∷ r.1, r.2, r.3)) (ds_pd_zero slots most (set used p.0 true) p.1 (wlen + ew) (alen + ea) false qs)))
+
+ds_pd_batch : (room : Room) (slots : List Bytes) (turn : ℕ) (qs : List Question) →
+    DS.pick_batch_d room.limits room.draws 0 slots turn qs ≡ PD.pick_batch_d room.limits room.draws 0 0 slots turn qs
+ds_pd_batch _ _ _ [] = refl
+ds_pd_batch room [] turn (q ∷ qs) =
+    ds_pd_nil room.draws (DS.scaled_most room.draws 0 (length (q ∷ qs)) 0) turn 0 0 false (q ∷ qs)
+ds_pd_batch room (s ∷ ss) turn (q ∷ qs) =
+    let hsm : DS.scaled_most room.draws 0 (length (q ∷ qs)) (length (s ∷ ss)) ≡ 0 = scaled_zero_pos room.draws (length (q ∷ qs)) (length (s ∷ ss)) omega omega in
+    rw hsm (ds_pd_zero (s ∷ ss) room.draws (CH.no_used (length (s ∷ ss))) turn 0 0 false (q ∷ qs))
+
+pub draw_scaled_zero_is_phase_draw_zero : (room : Room) → DS.draw_scaled room 0 ≡ PD.phase_draw room 0 0
+draw_scaled_zero_is_phase_draw_zero room =
+    ap (λ pk. CH.hands_with room.limits pk room.seats)
+      (fun_ext (λ slots. fun_ext (λ turn. fun_ext (ds_pd_batch room slots turn))))
+
+get_or_false_lt : (xs : List Bool) (i : ℕ) → get_or xs i true ≡ false → i < length xs
+get_or_false_lt [] _ bad = absurd (cc bad)
+get_or_false_lt (_ ∷ _) zero _ = omega
+get_or_false_lt (_ ∷ xs) (suc i) h = let ih = get_or_false_lt xs i h in omega only ih
+
+or_lt : (a b : Option ℕ) (n : ℕ) → ((s : ℕ) → a ≡ some s → s < n) → ((s : ℕ) → b ≡ some s → s < n) → (s : ℕ) → CH.or_else a b ≡ some s → s < n
+or_lt none _ _ _ ob s eq = ob s eq
+or_lt (some _) _ _ oa _ s eq = oa s eq
+
+by_opt_lt : (n : ℕ) (o : Option ℕ) (p : ℕ × ℕ) → ((s : ℕ) → o ≡ some s → s < n) →
+    elim o [ | none ↦ none | some slot ↦ some (slot, CH.next_turn_of n slot) ] ≡ some p → p.0 < n
+by_opt_lt _ none _ _ eq = absurd (cc eq)
+by_opt_lt n (some slot) p ok eq =
+    let e : (slot, CH.next_turn_of n slot) ≡ p = some_inj.0 eq in
+    subst (λ x. x.0 < n) e (ok slot refl)
+
+pick_slot_preserve_lt : (slots : List Bytes) (used : List Bool) (turn source shared dup : ℕ) (p : ℕ × ℕ) →
+    length used ≡ length slots → PL.pick_slot_preserve slots used turn source shared dup ≡ some p → p.0 < length slots
+pick_slot_preserve_lt slots used turn source shared dup p hsize h =
+    bool_cases (not (get_or used source true) && eqb shared (length (PL.text_in slots source)))
+      (λ ht.
+        let hu : get_or used source true ≡ false = grind only ht in
+        let slt : source < length used = get_or_false_lt used source hu in
+        let eq : (source, turn) ≡ p = some_inj.0 (rw ht at h) in
+        subst (λ x. x.0 < length slots) eq (subst (λ n. source < n) hsize slt))
+      (λ hf.
+        let h2 = rw hf at h in
+        let o1 = PL.find_empty_from slots used 0 (length slots) in
+        let o2 = PL.find_dup_from slots used dup 0 (length slots) in
+        let o3 = PL.find_short_from slots used 0 (length slots) none in
+        let comb_lt : (s : ℕ) → CH.or_else o1 (CH.or_else o2 o3) ≡ some s → s < length slots =
+            or_lt o1 (CH.or_else o2 o3) (length slots)
+              (λ s eq. (PL.find_empty_some slots used 0 (length slots) s omega eq).0)
+              (or_lt o2 o3 (length slots)
+                (λ s eq. (PL.find_dup_some slots used dup 0 (length slots) s omega eq).0)
+                (λ s eq. (PL.find_short_some slots used 0 (length slots) s none omega tt eq).0)) in
+        by_opt_lt (length slots) (CH.or_else o1 (CH.or_else o2 o3)) p comb_lt h2)
+
+fp_mp_nil : (most sm tb : ℕ) (air_acc : List Leg) (turn wlen alen in_tok : ℕ) (stopped : Bool) (qs : List Question) →
+    FP.pick_step_f [] sm tb 0 air_acc [] turn wlen alen in_tok stopped qs ≡
+    MP.pick_step_m [] most tb 0 0 0 air_acc [] turn wlen alen in_tok stopped qs
+fp_mp_nil _ _ _ _ _ _ _ _ _ [] = refl
+fp_mp_nil most sm tb air_acc turn wlen alen in_tok true (q ∷ qs) =
+    ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) (fp_mp_nil most sm tb air_acc turn wlen alen in_tok true qs)
+fp_mp_nil most sm tb air_acc turn wlen alen in_tok false (q ∷ qs) =
+    let b = CH.best_of [] q.text 0 (0, 0) in
+    let keep = CH.lesser b.1 (length q.text - 1) in
+    let rlen = length q.text - keep in
+    let ew = 6 + rlen in
+    let cd = ltb keep 0 && CH.air_shares air_acc q.text 0 in
+    let f1 = eqb wlen 0 || (leb (wlen + ew) 1048576 && leb (alen + suc (CH.lesser sm (q.left - 1))) 1048576 && leb (in_tok + rlen) tb && not cd) in
+    let f2 = eqb wlen 0 || (leb (wlen + ew) 1048576 && leb (alen + suc (CH.lesser (PD.leg_most most rlen 0 0 q.text) (q.left - 1))) 1048576 && leb (in_tok + rlen) tb && not cd && SP.slot_safe [] none q.text 0) in
+    rw (cond_same_none f1, cond_same_none f2)
+      (ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) (fp_mp_nil most sm tb air_acc turn wlen alen in_tok true qs))
+
+fp_mp_zero : (slots : List Bytes) (most tb : ℕ) (air_acc : List Leg) (used : List Bool) (turn wlen alen in_tok : ℕ) (stopped : Bool) (qs : List Question) →
+    length used ≡ length slots →
+    FP.pick_step_f slots 0 tb 0 air_acc used turn wlen alen in_tok stopped qs ≡
+    MP.pick_step_m slots most tb 0 0 0 air_acc used turn wlen alen in_tok stopped qs
+fp_mp_zero _ _ _ _ _ _ _ _ _ _ [] _ = refl
+fp_mp_zero slots most tb air_acc used turn wlen alen in_tok true (q ∷ qs) hsize =
+    ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) (fp_mp_zero slots most tb air_acc used turn wlen alen in_tok true qs hsize)
+fp_mp_zero slots most tb air_acc used turn wlen alen in_tok false (q ∷ qs) hsize =
+    go_pick picked refl
+      (fp_mp_zero slots most tb air_acc used turn wlen alen in_tok true qs hsize)
+      (λ p.
+        let l : Leg = record { slot = p.0; draw = draw; wanted = true; question = q } in
+        fp_mp_zero slots most tb (air_acc ++ [ l ]) (set used p.0 true) p.1 (wlen + ew) (alen + ea) (in_tok + rlen) false qs (length-set used p.0 true ∙ hsize))
+  where
+    b : ℕ × ℕ
+    b = CH.best_of slots q.text 0 (0, 0)
+    picked : Option (ℕ × ℕ)
+    picked = PL.pick_slot_preserve slots used turn b.0 b.1 0
+    keep : ℕ
+    keep = CH.lesser b.1 (length q.text - 1)
+    rest : Bytes
+    rest = drop keep q.text
+    rlen : ℕ
+    rlen = length q.text - keep
+    hlm : PD.leg_most most rlen 0 0 q.text ≡ 0
+    hlm = leg_most_zero most b.1 q.text
+    draw : ℕ
+    draw = CH.lesser 0 (q.left - 1)
+    ew : ℕ
+    ew = 6 + rlen
+    ea : ℕ
+    ea = suc draw
+    cd : Bool
+    cd = ltb keep 0 && CH.air_shares air_acc q.text 0
+    fits_f : Bool
+    fits_f = eqb wlen 0 || (leb (wlen + ew) 1048576 && leb (alen + ea) 1048576 && leb (in_tok + rlen) tb && not cd)
+    go_pick : (o : Option (ℕ × ℕ)) → picked ≡ o →
+        FP.pick_step_f slots 0 tb 0 air_acc used turn wlen alen in_tok true qs ≡
+        MP.pick_step_m slots most tb 0 0 0 air_acc used turn wlen alen in_tok true qs →
+        ((p : ℕ × ℕ) →
+          FP.pick_step_f slots 0 tb 0 (air_acc ++ [ record { slot = p.0; draw = draw; wanted = true; question = q } ]) (set used p.0 true) p.1 (wlen + ew) (alen + ea) (in_tok + rlen) false qs ≡
+          MP.pick_step_m slots most tb 0 0 0 (air_acc ++ [ record { slot = p.0; draw = draw; wanted = true; question = q } ]) (set used p.0 true) p.1 (wlen + ew) (alen + ea) (in_tok + rlen) false qs) →
+        ◌≡◌ {A = CH.Batch_acc}
+          (elim (cond fits_f o none) [
+            | none ↦ let r = FP.pick_step_f slots 0 tb 0 air_acc used turn wlen alen in_tok true qs in (r.0, r.1, q ∷ r.2, r.3)
+            | some p ↦
+                let e : Entry = record { slot = p.0; source = b.0; keep = keep; draw = draw; rest = rest } in
+                let l : Leg = record { slot = p.0; draw = draw; wanted = true; question = q } in
+                let r = FP.pick_step_f slots 0 tb 0 (air_acc ++ [ l ]) (set used p.0 true) p.1 (wlen + ew) (alen + ea) (in_tok + rlen) false qs in
+                (e ∷ r.0, l ∷ r.1, r.2, r.3) ])
+          (elim (cond (eqb wlen 0 || (leb (wlen + ew) 1048576 && leb (alen + suc (CH.lesser (PD.leg_most most rlen 0 0 q.text) (q.left - 1))) 1048576 && leb (in_tok + rlen) tb && not cd && SP.slot_safe slots o q.text 0)) o none) [
+            | none ↦ let r = MP.pick_step_m slots most tb 0 0 0 air_acc used turn wlen alen in_tok true qs in (r.0, r.1, q ∷ r.2, r.3)
+            | some p ↦
+                let e : Entry = record { slot = p.0; source = b.0; keep = keep; draw = CH.lesser (PD.leg_most most rlen 0 0 q.text) (q.left - 1); rest = rest } in
+                let l : Leg = record { slot = p.0; draw = CH.lesser (PD.leg_most most rlen 0 0 q.text) (q.left - 1); wanted = true; question = q } in
+                let r = MP.pick_step_m slots most tb 0 0 0 (air_acc ++ [ l ]) (set used p.0 true) p.1 (wlen + ew) (alen + suc (CH.lesser (PD.leg_most most rlen 0 0 q.text) (q.left - 1))) (in_tok + rlen) false qs in
+                (e ∷ r.0, l ∷ r.1, r.2, r.3) ])
+    go_pick none _ ih_t _ =
+        rw (hlm, cond_same_none fits_f, cond_same_none (eqb wlen 0 || (leb (wlen + ew) 1048576 && leb (alen + ea) 1048576 && leb (in_tok + rlen) tb && not cd && SP.slot_safe slots none q.text 0)))
+          (ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) ih_t)
+    go_pick (some p) ho ih_t ih_f =
+        let lt : p.0 < length slots = pick_slot_preserve_lt slots used turn b.0 b.1 0 p hsize ho in
+        let ss : SP.slot_safe slots (some p) q.text 0 ≡ true = grind only lt in
+        let feq : fits_f ≡ (eqb wlen 0 || (leb (wlen + ew) 1048576 && leb (alen + ea) 1048576 && leb (in_tok + rlen) tb && not cd && SP.slot_safe slots (some p) q.text 0)) = rw ss grind in
+        rw (hlm, sym feq)
+          (bool_cases fits_f
+            (λ ht.
+              let e : Entry = record { slot = p.0; source = b.0; keep = keep; draw = draw; rest = rest } in
+              let l : Leg = record { slot = p.0; draw = draw; wanted = true; question = q } in
+              rw ht (ap (λ r. (e ∷ r.0, l ∷ r.1, r.2, r.3)) (ih_f p)))
+            (λ hf. rw hf (ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) ih_t)))
+
+fp_mp_batch : (room : Room) (tb : ℕ) (slots : List Bytes) (turn : ℕ) (qs : List Question) →
+    FP.pick_batch_f room.limits room.draws tb 0 0 slots turn qs ≡ MP.pick_batch_m room.limits room.draws tb 0 0 0 slots turn qs
+fp_mp_batch _ _ _ _ [] = refl
+fp_mp_batch room tb [] turn (q ∷ qs) =
+    fp_mp_nil room.draws (DS.scaled_most room.draws 0 (length (q ∷ qs)) 0) tb [] turn 0 0 0 false (q ∷ qs)
+fp_mp_batch room tb (s ∷ ss) turn (q ∷ qs) =
+    let hsm : DS.scaled_most room.draws 0 (length (q ∷ qs)) (length (s ∷ ss)) ≡ 0 = scaled_zero_pos room.draws (length (q ∷ qs)) (length (s ∷ ss)) omega omega in
+    rw hsm (fp_mp_zero (s ∷ ss) room.draws tb [] (CH.no_used (length (s ∷ ss))) turn 0 0 0 false (q ∷ qs) (no_used_len (length (s ∷ ss))))
+
+pub full_policy_zero_is_mega_policy_zero : (room : Room) (tb : ℕ) → FP.full_policy room tb 0 0 ≡ MP.mega_policy room tb 0 0 0
+full_policy_zero_is_mega_policy_zero room tb =
+    ap (λ pk. CH.hands_with room.limits pk room.seats)
+      (fun_ext (λ slots. fun_ext (λ turn. fun_ext (fp_mp_batch room tb slots turn))))
+
+pi_high_pc_step : (slots : List Bytes) (most pc ml legs : ℕ) (hp1 hp2 : Bool) (used : List Bool) (turn wlen alen : ℕ) (stopped : Bool) (qs : List Question) →
+    1048570 ≤ pc → (hp1 ≡ hp2) ⊎ (1048576 < wlen) →
+    PI.pick_step_i slots most pc ml legs hp1 used turn wlen alen stopped qs ≡
+    PI.pick_step_i slots most 1048570 ml legs hp2 used turn wlen alen stopped qs
+pi_high_pc_step _ _ _ _ _ _ _ _ _ _ _ _ [] _ _ = refl
+pi_high_pc_step slots most pc ml legs hp1 hp2 used turn wlen alen true (q ∷ qs) hpc hinv =
+    ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) (pi_high_pc_step slots most pc ml legs hp1 hp2 used turn wlen alen true qs hpc hinv)
+pi_high_pc_step slots most pc ml legs hp1 hp2 used turn wlen alen false (q ∷ qs) hpc hinv =
+    let b = CH.best_of slots q.text 0 (0, 0) in
+    let keep = CH.lesser b.1 (length q.text - 1) in
+    let rest = drop keep q.text in
+    let rlen = length q.text - keep in
+    let draw = CH.lesser most (q.left - 1) in
+    let ew = 6 + rlen in
+    let ea = suc draw in
+    let is_pf1 = ltb pc rlen in
+    let is_pf2 = ltb 1048570 rlen in
+    let fits1 = eqb wlen 0 || (ltb legs ml && not hp1 && not is_pf1 && leb (wlen + ew) 1048576 && leb (alen + ea) 1048576) in
+    let fits2 = eqb wlen 0 || (ltb legs ml && not hp2 && not is_pf2 && leb (wlen + ew) 1048576 && leb (alen + ea) 1048576) in
+    let hfits : fits1 ≡ fits2 =
+        bool_cases (eqb wlen 0)
+          (λ hz. rw hz refl)
+          (λ hnz.
+            bool_cases (leb rlen 1048570)
+              (λ hr.
+                let hp1f : is_pf1 ≡ false = grind only (hpc, hr) in
+                let hp2f : is_pf2 ≡ false = grind only hr in
+                elim hinv [
+                  | inl heq ↦ rw (hnz, hp1f, hp2f, heq) refl
+                  | inr hbig ↦
+                      let hleb : leb (wlen + ew) 1048576 ≡ false = grind only hbig in
+                      rw (hnz, hleb) grind ])
+              (λ hr.
+                let hleb : leb (wlen + ew) 1048576 ≡ false = grind only (hr, hnz) in
+                rw (hnz, hleb) grind)) in
+    let hnext : (hp1 || is_pf1 ≡ hp2 || is_pf2) ⊎ (1048576 < wlen + ew) =
+        bool_cases (leb rlen 1048570)
+          (λ hr.
+            let hp1f : is_pf1 ≡ false = grind only (hpc, hr) in
+            let hp2f : is_pf2 ≡ false = grind only hr in
+            elim hinv [
+              | inl heq ↦ inl (rw (hp1f, hp2f, heq) refl)
+              | inr hbig ↦ inr (omega only hbig) ])
+          (λ hr. inr (grind only hr)) in
+    rw hfits
+      (opt_eq (cond fits2 (CH.pick_slot slots used turn b.0 b.1) none)
+        (ap (λ r. (r.0, r.1, q ∷ r.2, r.3)) (pi_high_pc_step slots most pc ml legs hp1 hp2 used turn wlen alen true qs hpc hinv))
+        (λ p.
+          let e : Entry = record { slot = p.0; source = b.0; keep = keep; draw = draw; rest = rest } in
+          let l : Leg = record { slot = p.0; draw = draw; wanted = true; question = q } in
+          ap (λ r. (e ∷ r.0, l ∷ r.1, r.2, r.3)) (pi_high_pc_step slots most pc ml (legs + 1) (hp1 || is_pf1) (hp2 || is_pf2) (set used p.0 true) p.1 (wlen + ew) (alen + ea) false qs hpc hnext)))
+
+pub prefill_iso_high_pc : (room : Room) (pc ml : ℕ) → 1048570 ≤ pc → PI.prefill_iso room pc ml ≡ PI.prefill_iso room 1048570 ml
+prefill_iso_high_pc room pc ml hpc =
+    ap (λ pk. CH.hands_with room.limits pk room.seats)
+      (fun_ext (λ slots. fun_ext (λ turn. fun_ext (λ qs.
+        pi_high_pc_step slots room.draws pc ml 0 false false (CH.no_used (length slots)) turn 0 0 false qs hpc (inl refl)))))
