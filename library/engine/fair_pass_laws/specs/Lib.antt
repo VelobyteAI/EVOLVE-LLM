@@ -1,0 +1,359 @@
+use Rattle.draws_all.specs as DA
+use Rattle.fair_pieces.specs as FP
+use Rattle.few_begin.specs as FB
+use Rattle.first_rides.specs as FR
+use Rattle.guessed_by.specs as GB
+use Rattle.lead_piece.specs as LP
+use Rattle.ordered_by.specs as OB
+use Rattle.piece_at_most.specs as PM
+use Rattle.put_off.specs as PO
+use Rattle.repeats_wait.specs as RW
+use Rattle.seated_by.specs as SB
+use Rattle.turns_home.specs as TH
+from Rattle.drafting.specs use Bytes, Count, Guesser
+from Rattle.guessed.types use Question
+from Rattle.passes.specs use Pass, Table, and_then, is_owner, owns, pass_says, shown
+from Rattle.passes.types use Ask, Draft, Line, Mark, View
+from Rattle.scoring.specs use Asked, Score, Stored
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb
+from native.List use drop, take, take-append-drop
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+option_cases : {A : Type 0} → {P : Type 0} → (o : Option A) → (o ≡ none → P) → ((x : A) → o ≡ some x → P) → P
+option_cases none hn _ = hn refl
+option_cases (some x) _ hs = hs x refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left _ _ zero _ = omega
+mul_le_left a b (suc c) h = let rest = mul_le_left a b c h in omega only (rest, h)
+
+div_mono : (a b c : ℕ) → a ≤ b → a / c ≤ b / c
+div_mono a b c hab =
+    bool_cases (eqb c 0)
+      (λ h0. let e : c ≡ 0 = grind only h0 in rw e grind)
+      (λ h0.
+        let hc : 1 ≤ c = grind only h0 in
+        bool_cases (leb (a / c) (b / c))
+          (λ ht. grind only ht)
+          (λ hf.
+            let hlt : suc (b / c) ≤ a / c = grind only hf in
+            let hmul : suc (b / c) * c ≤ (a / c) * c = mul_le_left (suc (b / c)) (a / c) c hlt in
+            let h1 : (a / c) * c ≤ a = grind only hc in
+            let h2 : b < suc (b / c) * c = grind only hc in
+            omega only (hab, h1, h2, hmul)))
+
+greater_mono : (a1 a2 b1 b2 : ℕ) → a1 ≤ a2 → b1 ≤ b2 → FP.greater a1 b1 ≤ FP.greater a2 b2
+greater_mono a1 a2 b1 b2 ha hb =
+    bool_cases (leb a1 b1)
+      (λ h1.
+        bool_cases (leb a2 b2)
+          (λ h2. rw (h1, h2) hb)
+          (λ h2. let hba : b2 ≤ a2 = grind only h2 in rw (h1, h2) (omega only (hb, hba))))
+      (λ h1.
+        bool_cases (leb a2 b2)
+          (λ h2. let hab : a2 ≤ b2 = grind only h2 in rw (h1, h2) (omega only (ha, hab)))
+          (λ h2. rw (h1, h2) ha))
+
+piece_mono : (r1 r2 l1 l2 readers : ℕ) → r1 ≤ r2 → l1 ≤ l2 → FP.piece r1 l1 readers ≤ FP.piece r2 l2 readers
+piece_mono r1 r2 l1 l2 readers hr hl =
+    bool_cases (eqb readers 0)
+      (λ h0. rw h0 hl)
+      (λ h0. rw h0 (greater_mono l1 l2 (r1 / readers) (r2 / readers) hl (div_mono r1 r2 readers hr)))
+
+least_le_piece : (room least readers : ℕ) → least ≤ FP.piece room least readers
+least_le_piece room least readers =
+    bool_cases (eqb readers 0)
+      (λ h0. rw h0 omega)
+      (λ h0.
+        bool_cases (leb least (room / readers))
+          (λ ht. let hle : least ≤ room / readers = grind only ht in rw (h0, ht) hle)
+          (λ hf. rw (h0, hf) omega))
+
+none_above_mono : (m1 m2 : ℕ) (ls : List Line) → m1 ≤ m2 → FP.None_above m1 ls → FP.None_above m2 ls
+none_above_mono _ _ [] _ _ = tt
+none_above_mono m1 m2 (l ∷ ls) hm (hl, rest) = (omega only (hl, hm), none_above_mono m1 m2 ls hm rest)
+
+min_le_left : (a b : ℕ) → cond (leb a b) a b ≤ a
+min_le_left a b =
+    bool_cases (leb a b)
+      (λ ht. rw ht omega)
+      (λ hf. let h : b ≤ a = grind only hf in rw hf h)
+
+pub fair_mono : (r1 r2 l1 l2 : ℕ) (p : Pass) → r1 ≤ r2 → l1 ≤ l2 → FP.Fair r1 l1 p → FP.Fair r2 l2 p
+fair_mono r1 r2 l1 l2 p hr hl hp v d =
+    none_above_mono (FP.piece r1 l1 (FP.readers_from 0 d.lines)) (FP.piece r2 l2 (FP.readers_from 0 d.lines)) (pass_says p v d).lines
+      (piece_mono r1 r2 l1 l2 (FP.readers_from 0 d.lines) hr hl) (hp v d)
+
+pub piece_at_most_fair : (room least most : ℕ) → most ≤ least → FP.Fair room least (PM.piece_at_most most)
+piece_at_most_fair room least most hm v d =
+    let hle : most ≤ FP.piece room least (FP.readers_from 0 d.lines) =
+        omega only (hm, least_le_piece room least (FP.readers_from 0 d.lines)) in
+    none_above_mono most (FP.piece room least (FP.readers_from 0 d.lines)) (PM.all_cut most d.lines) hle (FP.none_above most d.lines)
+
+none_above_draws : (most m : ℕ) (qs : List Question) (ls : List Line) → FP.None_above most ls → FP.None_above most (DA.all_drawing m qs ls)
+none_above_draws _ _ _ [] _ = tt
+none_above_draws most m qs (l ∷ ls) (hl, rest) = (hl, none_above_draws most m qs ls rest)
+
+none_above_quieted : (most : ℕ) (asks : List Ask) (done : Bool) (ls : List Line) → FP.None_above most ls → FP.None_above most (FR.quieted asks done ls)
+none_above_quieted _ _ _ [] _ = tt
+none_above_quieted most asks done (l ∷ ls) (hl, rest) =
+    bool_cases (not done && (l.goes && FR.rides_in l.ask asks))
+      (λ ht. rw ht (hl, none_above_quieted most asks (done || true) ls rest))
+      (λ hf. rw hf (hl, none_above_quieted most asks (done || false) ls rest))
+
+none_above_homing : (most : ℕ) (ms : List Mark) (ts : List (List ℕ)) (asks : List Ask) (used : List ℕ) (ls : List Line) →
+    FP.None_above most ls → FP.None_above most (TH.homing ms ts asks used ls)
+none_above_homing _ _ _ _ _ [] _ = tt
+none_above_homing most ms ts asks used (l ∷ ls) (hl, rest) =
+    option_cases (TH.home_of ms ts asks used l)
+      (λ hn. rw hn (hl, none_above_homing most ms ts asks used ls rest))
+      (λ best hs. rw hs (hl, none_above_homing most ms ts asks (used ++ [ best.0 ]) ls rest))
+
+none_above_only_warm : (most share : ℕ) (asks : List Ask) (ls : List Line) → FP.None_above most ls → FP.None_above most (PO.only_warm share asks ls)
+none_above_only_warm _ _ _ [] _ = tt
+none_above_only_warm most share asks (l ∷ ls) (hl, rest) = (hl, none_above_only_warm most share asks ls rest)
+
+none_above_few : (most : ℕ) (ms : List Mark) (asks : List Ask) (seen : List Asked) (t : Table) (room : ℕ) (ls : List Line) →
+    FP.None_above most ls → FP.None_above most (FB.few ms asks seen t room ls)
+none_above_few _ _ _ _ _ _ [] _ = tt
+none_above_few most ms asks seen t room (l ∷ ls) (hl, rest) =
+    (hl, none_above_few most ms asks seen t (cond (FB.begins ms asks seen t l) (room - 1) room) ls rest)
+
+none_above_waited : (most : ℕ) (asks : List Ask) (warm : List Bool) (kinds gone : List ℕ) (ls : List Line) →
+    FP.None_above most ls → FP.None_above most (RW.waited asks warm kinds gone ls)
+none_above_waited _ _ _ _ _ [] _ = tt
+none_above_waited most asks warm kinds gone (l ∷ ls) (hl, rest) =
+    let kind = RW.get_or kinds (RW.place_in asks l) 0 in
+    let goes = l.goes && (RW.get_or warm (RW.place_in asks l) false || not (RW.is_among kind gone)) in
+    (hl, none_above_waited most asks warm kinds (cond goes (gone ++ [ kind ]) gone) ls rest)
+
+none_above_app : (most : ℕ) (xs ys : List Line) → FP.None_above most xs → FP.None_above most ys → FP.None_above most (xs ++ ys)
+none_above_app _ [] _ _ hy = hy
+none_above_app most (x ∷ xs) ys (hx, hxs) hy = (hx, none_above_app most xs ys hxs hy)
+
+none_above_app_left : (most : ℕ) (xs ys : List Line) → FP.None_above most (xs ++ ys) → FP.None_above most xs
+none_above_app_left _ [] _ _ = tt
+none_above_app_left most (x ∷ xs) ys (hx, hrest) = (hx, none_above_app_left most xs ys hrest)
+
+none_above_app_right : (most : ℕ) (xs ys : List Line) → FP.None_above most (xs ++ ys) → FP.None_above most ys
+none_above_app_right _ [] _ hy = hy
+none_above_app_right most (_ ∷ xs) ys (_, hrest) = none_above_app_right most xs ys hrest
+
+none_above_inserted : (most : ℕ) (asks : List Ask) (scores : List ℕ) (out : List Line) (l : Line) →
+    FP.None_above most out → l.read ≤ most → FP.None_above most (OB.inserted asks scores out l)
+none_above_inserted most asks scores out l hout hl =
+    let n = OB.place_for (OB.score_of l asks scores) asks scores out in
+    let hsplit : FP.None_above most (take n out ++ drop n out) = subst (FP.None_above most) (sym (take-append-drop n out)) hout in
+    none_above_app most (take n out) (l ∷ drop n out)
+      (none_above_app_left most (take n out) (drop n out) hsplit)
+      (hl, none_above_app_right most (take n out) (drop n out) hsplit)
+
+none_above_sorted : (most : ℕ) (asks : List Ask) (scores : List ℕ) (out ls : List Line) →
+    FP.None_above most out → FP.None_above most ls → FP.None_above most (OB.sorted asks scores out ls)
+none_above_sorted _ _ _ _ [] hout _ = hout
+none_above_sorted most asks scores out (l ∷ ls) hout (hl, hls) =
+    none_above_sorted most asks scores (OB.inserted asks scores out l) ls (none_above_inserted most asks scores out l hout hl) hls
+
+none_above_seated : (most : ℕ) (ms : List Mark) (worths used : List ℕ) (ls : List Line) →
+    FP.None_above most ls → FP.None_above most (SB.seated ms worths used ls)
+none_above_seated _ _ _ _ [] _ = tt
+none_above_seated most ms worths used (l ∷ ls) (hl, rest) =
+    bool_cases (l.goes && not (owns ms l.ask))
+      (λ ht. rw ht (hl, none_above_seated most ms worths (used ++ [ SB.seat_or l.seat (SB.lowest 0 ms worths used none) ]) ls rest))
+      (λ hf. rw hf (hl, none_above_seated most ms worths used ls rest))
+
+none_above_guessing : (most : ℕ) (asks : List Ask) (gs : List Bytes) (ls : List Line) →
+    FP.None_above most ls → FP.None_above most (GB.guessing asks gs ls)
+none_above_guessing _ _ _ [] _ = tt
+none_above_guessing most asks gs (l ∷ ls) (hl, rest) = (hl, none_above_guessing most asks gs ls rest)
+
+none_above_all_cut : (most m : ℕ) (ls : List Line) → FP.None_above most ls → FP.None_above most (PM.all_cut m ls)
+none_above_all_cut _ _ [] _ = tt
+none_above_all_cut most m (l ∷ ls) (hl, rest) = (omega only (min_le_left l.read m, hl), none_above_all_cut most m ls rest)
+
+none_above_lead_cut : (most m : ℕ) (lead : Option ℕ) (ls : List Line) → FP.None_above most ls → FP.None_above most (LP.all_cut m lead ls)
+none_above_lead_cut _ _ _ [] _ = tt
+none_above_lead_cut most m lead (l ∷ ls) (hl, rest) =
+    bool_cases (is_owner lead l.ask)
+      (λ ht. rw ht (omega only (min_le_left l.read m, hl), none_above_lead_cut most m lead ls rest))
+      (λ hf. rw hf (hl, none_above_lead_cut most m lead ls rest))
+
+pub fair_and_then_draws_all : (room least most : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p (DA.draws_all most))
+fair_and_then_draws_all room least most p hp v d =
+    none_above_draws (FP.piece room least (FP.readers_from 0 d.lines)) most v.questions (pass_says p v d).lines (hp v d)
+
+pub fair_and_then_first_rides : (room least : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p FR.first_rides)
+fair_and_then_first_rides room least p hp v d =
+    let ls = (pass_says p v d).lines in
+    none_above_quieted (FP.piece room least (FP.readers_from 0 d.lines)) v.asks (not (FR.crowded v.marks v.asks) || FR.any_rides v.asks ls) ls (hp v d)
+
+pub fair_and_then_turns_home : (room least : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p TH.turns_home)
+fair_and_then_turns_home room least p hp v d =
+    none_above_homing (FP.piece room least (FP.readers_from 0 d.lines)) v.marks v.texts v.asks [] (pass_says p v d).lines (hp v d)
+
+pub fair_and_then_put_off : (room least share : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p (PO.put_off share))
+fair_and_then_put_off room least share p hp v d =
+    bool_cases (PO.is_put_off share v.asks)
+      (λ ht. rw ht (none_above_only_warm (FP.piece room least (FP.readers_from 0 d.lines)) share v.asks (pass_says p v d).lines (hp v d)))
+      (λ hf. rw hf (hp v d))
+
+pub fair_and_then_few_begin : (room least most : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p (FB.few_begin most))
+fair_and_then_few_begin room least most p hp v d =
+    none_above_few (FP.piece room least (FP.readers_from 0 d.lines)) v.marks v.asks v.asked d.kept
+      (FB.room_after v.marks v.asks v.asked most d.kept) (pass_says p v d).lines (hp v d)
+
+pub fair_and_then_repeats_wait : (room least share : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p (RW.repeats_wait share))
+fair_and_then_repeats_wait room least share p hp v d =
+    let now = RW.all_kinds share [] [] v.questions [] v.questions in
+    none_above_waited (FP.piece room least (FP.readers_from 0 d.lines)) v.asks (RW.all_warm share v.asks) now [] (pass_says p v d).lines (hp v d)
+
+pub fair_and_then_ordered_by : (room least : ℕ) (order : Score Asked) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p (OB.ordered_by order))
+fair_and_then_ordered_by room least order p hp v d =
+    none_above_sorted (FP.piece room least (FP.readers_from 0 d.lines)) v.asks (order.step order.first v.asked).1 [] (pass_says p v d).lines tt (hp v d)
+
+pub fair_and_then_seated_by : (room least : ℕ) (worth : Score Stored) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p (SB.seated_by worth))
+fair_and_then_seated_by room least worth p hp v d =
+    none_above_seated (FP.piece room least (FP.readers_from 0 d.lines)) v.marks (worth.step worth.first v.stored).1 [] (pass_says p v d).lines (hp v d)
+
+pub fair_and_then_guessed_by : (room least : ℕ) (count : Count) (guesser : Guesser) (p : Pass) →
+    FP.Fair room least p → FP.Fair room least (and_then p (GB.guessed_by count guesser))
+fair_and_then_guessed_by room least count guesser p hp v d =
+    let c = count.step count.first v.seen in
+    let g = guesser.step guesser.first v.texts v.questions (GB.capped c.1 v.questions) in
+    none_above_guessing (FP.piece room least (FP.readers_from 0 d.lines)) v.asks g.1 (pass_says p v d).lines (hp v d)
+
+pub fair_and_then_piece_at_most : (room least most : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p (PM.piece_at_most most))
+fair_and_then_piece_at_most room least most p hp v d =
+    none_above_all_cut (FP.piece room least (FP.readers_from 0 d.lines)) most (pass_says p v d).lines (hp v d)
+
+pub fair_and_then_lead_piece : (room least most : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p (LP.lead_piece most))
+fair_and_then_lead_piece room least most p hp v d =
+    none_above_lead_cut (FP.piece room least (FP.readers_from 0 d.lines)) most (LP.leader v.asks) (pass_says p v d).lines (hp v d)
+
+pub fair_and_then_fair_pieces : (room least r2 l2 : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then p (FP.fair_pieces r2 l2))
+fair_and_then_fair_pieces room least r2 l2 p hp v d =
+    bool_cases (eqb r2 0)
+      (λ ht. rw ht (hp v d))
+      (λ hf.
+        let ls = (pass_says p v d).lines in
+        rw hf (none_above_all_cut (FP.piece room least (FP.readers_from 0 d.lines)) (FP.piece r2 l2 (FP.readers_from 0 ls)) ls (hp v d)))
+
+readers_draws : (m : ℕ) (qs : List Question) (n : ℕ) (ls : List Line) → FP.readers_from n (DA.all_drawing m qs ls) ≡ FP.readers_from n ls
+readers_draws _ _ _ [] = refl
+readers_draws m qs n (l ∷ ls) = readers_draws m qs (cond (FP.reads_on l) (n + 1) n) ls
+
+readers_quieted : (asks : List Ask) (done : Bool) (n : ℕ) (ls : List Line) → FP.readers_from n (FR.quieted asks done ls) ≡ FP.readers_from n ls
+readers_quieted _ _ _ [] = refl
+readers_quieted asks done n (l ∷ ls) =
+    bool_cases (not done && (l.goes && FR.rides_in l.ask asks))
+      (λ ht. rw ht (readers_quieted asks (done || true) (cond (FP.reads_on l) (n + 1) n) ls))
+      (λ hf. rw hf (readers_quieted asks (done || false) (cond (FP.reads_on l) (n + 1) n) ls))
+
+readers_homing : (ms : List Mark) (ts : List (List ℕ)) (asks : List Ask) (used : List ℕ) (n : ℕ) (ls : List Line) →
+    FP.readers_from n (TH.homing ms ts asks used ls) ≡ FP.readers_from n ls
+readers_homing _ _ _ _ _ [] = refl
+readers_homing ms ts asks used n (l ∷ ls) =
+    option_cases (TH.home_of ms ts asks used l)
+      (λ hn. rw hn (readers_homing ms ts asks used (cond (FP.reads_on l) (n + 1) n) ls))
+      (λ best hs. rw hs (readers_homing ms ts asks (used ++ [ best.0 ]) (cond (FP.reads_on l) (n + 1) n) ls))
+
+readers_seated : (ms : List Mark) (worths used : List ℕ) (n : ℕ) (ls : List Line) →
+    FP.readers_from n (SB.seated ms worths used ls) ≡ FP.readers_from n ls
+readers_seated _ _ _ _ [] = refl
+readers_seated ms worths used n (l ∷ ls) =
+    bool_cases (l.goes && not (owns ms l.ask))
+      (λ ht. rw ht (readers_seated ms worths (used ++ [ SB.seat_or l.seat (SB.lowest 0 ms worths used none) ]) (cond (FP.reads_on l) (n + 1) n) ls))
+      (λ hf. rw hf (readers_seated ms worths used (cond (FP.reads_on l) (n + 1) n) ls))
+
+readers_guessing : (asks : List Ask) (gs : List Bytes) (n : ℕ) (ls : List Line) →
+    FP.readers_from n (GB.guessing asks gs ls) ≡ FP.readers_from n ls
+readers_guessing _ _ _ [] = refl
+readers_guessing asks gs n (l ∷ ls) = readers_guessing asks gs (cond (FP.reads_on l) (n + 1) n) ls
+
+readers_add : (a b : ℕ) (ls : List Line) → FP.readers_from (a + b) ls ≡ a + FP.readers_from b ls
+readers_add a b [] = refl
+readers_add a b (l ∷ ls) =
+    bool_cases (FP.reads_on l)
+      (λ ht.
+        let hstep : (a + b) + 1 ≡ a + (b + 1) = omega in
+        rw ht (ap (λ x. FP.readers_from x ls) hstep ∙ readers_add a (b + 1) ls))
+      (λ hf. rw hf (readers_add a b ls))
+
+readers_app : (n : ℕ) (xs ys : List Line) → FP.readers_from n (xs ++ ys) ≡ FP.readers_from (FP.readers_from n xs) ys
+readers_app _ [] _ = refl
+readers_app n (x ∷ xs) ys = readers_app (cond (FP.reads_on x) (n + 1) n) xs ys
+
+readers_step_comm : (l : Line) (n : ℕ) (xs : List Line) →
+    cond (FP.reads_on l) (FP.readers_from n xs + 1) (FP.readers_from n xs) ≡ FP.readers_from (cond (FP.reads_on l) (n + 1) n) xs
+readers_step_comm l n xs =
+    bool_cases (FP.reads_on l)
+      (λ ht.
+        let h1 : FP.readers_from n xs + 1 ≡ 1 + FP.readers_from n xs = omega in
+        let h2 : 1 + n ≡ n + 1 = omega in
+        rw ht (h1 ∙ sym (readers_add 1 n xs) ∙ ap (λ x. FP.readers_from x xs) h2))
+      (λ hf. rw hf refl)
+
+readers_inserted : (asks : List Ask) (scores : List ℕ) (n : ℕ) (out : List Line) (l : Line) →
+    FP.readers_from n (OB.inserted asks scores out l) ≡ FP.readers_from (cond (FP.reads_on l) (n + 1) n) out
+readers_inserted asks scores n out l =
+    let k = OB.place_for (OB.score_of l asks scores) asks scores out in
+    readers_app n (take k out) (l ∷ drop k out)
+      ∙ ap (λ x. FP.readers_from x (drop k out)) (readers_step_comm l n (take k out))
+      ∙ sym (readers_app (cond (FP.reads_on l) (n + 1) n) (take k out) (drop k out))
+      ∙ ap (FP.readers_from (cond (FP.reads_on l) (n + 1) n)) (take-append-drop k out)
+
+readers_sorted : (asks : List Ask) (scores : List ℕ) (n : ℕ) (out ls : List Line) →
+    FP.readers_from n (OB.sorted asks scores out ls) ≡ FP.readers_from (FP.readers_from n out) ls
+readers_sorted _ _ _ _ [] = refl
+readers_sorted asks scores n out (l ∷ ls) =
+    readers_sorted asks scores n (OB.inserted asks scores out l) ls
+      ∙ ap (λ x. FP.readers_from x ls) (readers_inserted asks scores n out l)
+      ∙ ap (λ x. FP.readers_from x ls) (sym (readers_step_comm l n out))
+
+pub draws_all_and_then_fair : (room least most : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then (DA.draws_all most) p)
+draws_all_and_then_fair room least most p hp v d =
+    let d1 = shown d.kept (pass_says (DA.draws_all most) v d) in
+    subst (λ r. FP.None_above (FP.piece room least r) (pass_says p v d1).lines) (readers_draws most v.questions 0 d.lines) (hp v d1)
+
+pub first_rides_and_then_fair : (room least : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then FR.first_rides p)
+first_rides_and_then_fair room least p hp v d =
+    let d1 = shown d.kept (pass_says FR.first_rides v d) in
+    subst (λ r. FP.None_above (FP.piece room least r) (pass_says p v d1).lines)
+      (readers_quieted v.asks (not (FR.crowded v.marks v.asks) || FR.any_rides v.asks d.lines) 0 d.lines) (hp v d1)
+
+pub turns_home_and_then_fair : (room least : ℕ) (p : Pass) → FP.Fair room least p → FP.Fair room least (and_then TH.turns_home p)
+turns_home_and_then_fair room least p hp v d =
+    let d1 = shown d.kept (pass_says TH.turns_home v d) in
+    subst (λ r. FP.None_above (FP.piece room least r) (pass_says p v d1).lines)
+      (readers_homing v.marks v.texts v.asks [] 0 d.lines) (hp v d1)
+
+pub ordered_by_and_then_fair : (room least : ℕ) (order : Score Asked) (p : Pass) →
+    FP.Fair room least p → FP.Fair room least (and_then (OB.ordered_by order) p)
+ordered_by_and_then_fair room least order p hp v d =
+    let d1 = shown d.kept (pass_says (OB.ordered_by order) v d) in
+    subst (λ r. FP.None_above (FP.piece room least r) (pass_says p v d1).lines)
+      (readers_sorted v.asks (order.step order.first v.asked).1 0 [] d.lines) (hp v d1)
+
+pub seated_by_and_then_fair : (room least : ℕ) (worth : Score Stored) (p : Pass) →
+    FP.Fair room least p → FP.Fair room least (and_then (SB.seated_by worth) p)
+seated_by_and_then_fair room least worth p hp v d =
+    let d1 = shown d.kept (pass_says (SB.seated_by worth) v d) in
+    subst (λ r. FP.None_above (FP.piece room least r) (pass_says p v d1).lines)
+      (readers_seated v.marks (worth.step worth.first v.stored).1 [] 0 d.lines) (hp v d1)
+
+pub guessed_by_and_then_fair : (room least : ℕ) (count : Count) (guesser : Guesser) (p : Pass) →
+    FP.Fair room least p → FP.Fair room least (and_then (GB.guessed_by count guesser) p)
+guessed_by_and_then_fair room least count guesser p hp v d =
+    let d1 = shown d.kept (pass_says (GB.guessed_by count guesser) v d) in
+    let c = count.step count.first v.seen in
+    let g = guesser.step guesser.first v.texts v.questions (GB.capped c.1 v.questions) in
+    subst (λ r. FP.None_above (FP.piece room least r) (pass_says p v d1).lines)
+      (readers_guessing v.asks g.1 0 d.lines) (hp v d1)
