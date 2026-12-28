@@ -1,0 +1,289 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use guard_ground::ground_with;
+use hearing_ahead::sharing_hearing_open;
+use packing::{Channel, pack, pack_four, unpack, unpack_four};
+use running_ahead::Thinker;
+use serving::Handle;
+use untold::Untold;
+
+const NOTES: u32 = 4294967295;
+
+#[derive(Drop)]
+struct Query {
+    want: usize,
+    size: usize,
+}
+
+#[total]
+fn number(value: usize) -> Vec<u8> {
+    let mut left = value;
+    let mut digits: Vec<u8> = Vec::new();
+    for i in 0..20usize {
+        if i == 0 || left > 0 {
+            digits.push(48 + (left % 10) as u8);
+            left = left / 10;
+        }
+    }
+    let mut out = Vec::new();
+    let count = digits.len();
+    for i in 0..count {
+        out.push(digits[count - 1 - i]);
+    }
+    out
+}
+
+#[total]
+fn stirred(seed: u64) -> u64 {
+    seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+}
+
+#[total]
+fn queries(words: &[u32]) -> Vec<Query> {
+    let mut out = Vec::new();
+    let mut rest = words;
+    while rest.len() >= 6 {
+        if rest[0] == NOTES { return out; }
+        let room = rest.len() - 6;
+        let told = rest[3] as usize;
+        let count = if told < room { told } else { room };
+        out.push(Query { want: rest[5] as usize, size: (rest[2] as usize).saturating_add(count) });
+        rest = &rest[6 + count..];
+    }
+    out
+}
+
+type Port = Either<Handle, Channel>;
+
+const ENDS: usize = 60;
+
+#[derive(Drop)]
+struct Chat {
+    text: Vec<u32>,
+    turns: usize,
+    got: usize,
+}
+
+#[derive(Drop)]
+struct Room {
+    chats: Vec<Chat>,
+    calls: Vec<Vec<u8>>,
+    asks: Vec<(usize, usize)>,
+    now: usize,
+    away: usize,
+    more: usize,
+    drafts: usize,
+    guessed: usize,
+    count: usize,
+    entries: usize,
+    heard: usize,
+    broken: usize,
+}
+
+#[total]
+fn told(input: &[u8]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut one = 0usize;
+    let mut open = false;
+    for i in 0..input.len() {
+        if input[i] >= 48 && input[i] <= 57 {
+            one = one.wrapping_mul(10).wrapping_add((input[i] - 48) as usize);
+            open = true;
+        } else {
+            if open { out.push(one); }
+            one = 0;
+            open = false;
+        }
+    }
+    if open { out.push(one); }
+    out
+}
+
+#[total]
+fn at(told: &[usize], i: usize) -> usize {
+    if i < told.len() { told[i] } else { 0 }
+}
+
+#[total]
+fn some_words(text: &mut Vec<u32>, seed: u64, count: usize) {
+    let mut seed = stirred(stirred(seed));
+    for _ in 0..count {
+        seed = stirred(seed);
+        text.push(100 + (seed / 4294967296 % 900) as u32);
+    }
+}
+
+#[total]
+fn small(n: usize) -> u32 {
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn front_cut(words: &[u32]) -> &[u32] {
+    if words.len() < 3 { &words[..0] } else { &words[3..] }
+}
+
+#[total]
+fn reply(message: &[u8], drafts: usize) -> (Vec<u8>, usize) {
+    let words = unpack_four(message);
+    let mut out = Vec::new();
+    let mut entries = 0usize;
+    let mut told: Vec<u32> = Vec::new();
+    if words.len() < 3 { return (pack_four(&out), 0); }
+    out.push(words[0]);
+    out.push(0);
+    let mut seed = stirred(words[0] as u64);
+    for query in queries(&words[3..]) {
+        for _ in 0..query.want {
+            seed = stirred(seed);
+            out.push(100 + (seed / 4294967296 % 900) as u32);
+        }
+        if drafts > 0 && query.want > 0 {
+            told.push(5);
+            told.push(small(entries));
+            told.push(small(query.size.saturating_add(2).saturating_sub(query.want)));
+            told.push(small(drafts));
+            for _ in 0..drafts {
+                seed = stirred(seed);
+                told.push(100 + (seed / 4294967296 % 900) as u32);
+            }
+        }
+        entries = entries.saturating_add(1);
+    }
+    out.extend_from_slice(&told);
+    (pack_four(&out), entries)
+}
+
+#[total]
+fn add_words(text: &mut Vec<u32>, words: &[u64]) {
+    for i in 1..words.len() {
+        text.push((words[i] % 4294967296) as u32);
+    }
+}
+
+#[total]
+fn all_words(text: &[u32], words: &mut Vec<u64>) {
+    for i in 0..text.len() {
+        words.push(text[i] as u64);
+    }
+}
+
+#[total]
+fn hears(room: &mut Room, words: &[u64]) {
+    if words.is_empty() { return; }
+    let which = words[0] as usize;
+    if which >= room.chats.len() { return; }
+    if words.len() == 1 && room.chats[which].got < ENDS { room.broken = room.broken.saturating_add(1); }
+    add_words(&mut room.chats[which].text, words);
+    if which >= room.chats.len() { return; }
+    let before = room.chats[which].got;
+    room.chats[which].got = before.saturating_add(words.len() - 1);
+    room.heard = room.heard.saturating_add(words.len() - 1);
+    if before < ENDS && room.chats[which].got >= ENDS && room.chats[which].turns > 0 { room.asks.push((which, room.now.saturating_add(room.away))); }
+}
+
+#[total]
+fn take(acts: Vec<Act<Port>>, room: &mut Room) {
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(_), message) => {
+                let (answer, entries) = reply(&message, room.drafts);
+                for query in queries(front_cut(&unpack_four(&message))) { room.guessed = room.guessed.saturating_add(query.want.saturating_sub(1)); }
+                room.calls.push(answer);
+                room.count = room.count.saturating_add(1);
+                room.entries = room.entries.saturating_add(entries);
+            }
+            Act::Say(Either::Right(_), message) => hears(room, &unpack(&message)),
+            Act::Finish(_) => {}
+        }
+    }
+}
+
+#[total]
+fn letter(room: &mut Room, which: usize) -> Vec<u8> {
+    let mut words: Vec<u64> = Vec::new();
+    words.push(which as u64);
+    words.push(ENDS as u64);
+    if which < room.chats.len() {
+        room.chats[which].turns = room.chats[which].turns.saturating_sub(1);
+        room.chats[which].got = 0;
+        let more = room.more;
+        some_words(&mut room.chats[which].text, (which as u64).wrapping_mul(7919).wrapping_add(room.count as u64), more);
+        if which < room.chats.len() { all_words(&room.chats[which].text, &mut words); }
+    }
+    pack(&words)
+}
+
+#[total]
+fn say(text: &mut Vec<u8>, name: &[u8], value: usize) {
+    text.extend_from_slice(name);
+    text.extend_from_slice(&number(value));
+}
+
+#[total]
+pub fn landings<level l, C: Component<l, Port>>(back: &mut C, input: &[u8]) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let told = told(input);
+    let mut chats = Vec::new();
+    for i in 0..at(&told, 1) {
+        let mut text = Vec::new();
+        some_words(&mut text, 5, at(&told, 2));
+        some_words(&mut text, (i as u64).wrapping_add(1000), at(&told, 8).saturating_sub(at(&told, 2)));
+        chats.push(Chat { text, turns: at(&told, 3), got: 0 });
+    }
+    let mut asks = Vec::new();
+    for i in 0..chats.len() {
+        asks.push((i, i % 24));
+    }
+    let mut room = Room { chats, calls: Vec::new(), asks, now: 0, away: at(&told, 5), more: at(&told, 6), drafts: at(&told, 7), guessed: 0, count: 0, entries: 0, heard: 0, broken: 0 };
+    for now in 0..at(&told, 4) {
+        room.now = now;
+        let asks = std::mem::take(&mut room.asks);
+        for one in asks {
+            let (which, due) = one;
+            if due <= now {
+                let message = letter(&mut room, which);
+                let acts = back.step(Event::Heard(Either::Right(()), message));
+                take(acts, &mut room);
+            } else {
+                room.asks.push(one);
+            }
+        }
+        if !room.calls.is_empty() {
+            let message = room.calls.remove(0);
+            let acts = back.step(Event::Heard(Either::Left(0), message));
+            take(acts, &mut room);
+        }
+    }
+    let mut text = Vec::new();
+    say(&mut text, b"calls ", room.count);
+    say(&mut text, b" entries ", room.entries);
+    say(&mut text, b" tokens ", room.heard);
+    say(&mut text, b" guessed ", room.guessed);
+    say(&mut text, b" broken ", room.broken);
+    text.push(10);
+    text
+}
+
+#[total]
+pub fn here_open() -> Ground
+    ensures { result ≡ specs.here }
+{
+    ground_with(152)
+}
+
+#[total]
+pub fn played_open<level l, M: Thinker<l> + Drop<l>>(thinker: M, input: Vec<u8>) -> impl Untold<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Untold.meaning result ≡ specs.played (M-Thinker.meaning thinker) input }
+{
+    untold::keep(landings(&mut sharing_hearing_open(here_open(), thinker), &input))
+}
