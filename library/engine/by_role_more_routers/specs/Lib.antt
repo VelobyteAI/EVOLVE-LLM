@@ -1,0 +1,429 @@
+use Rattle.better_of_two.specs as BOT
+use Rattle.by_role.specs.Parting as BR
+use Rattle.deficit_cache_router.specs as DC
+use Rattle.home_or_fetch.specs as HOF
+use Rattle.ordering.specs as ORD
+use Rattle.prefix_first.specs as PF
+use Rattle.prefix_ring_router.specs as PR
+use Rattle.routing.specs as RT
+use Rattle.sticky_ewma_router.specs as SE
+from Rattle.ordering.types use Rank
+from Rattle.routing.specs use Question, Side
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, true≢false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+abbrev is_some_opt : {A : Type 0} → Option A → Bool
+is_some_opt none = false
+is_some_opt (some _) = true
+
+abbrev Hits : (ℕ → Side → Option Rank) → ℕ → List Side → Type 0
+Hits _ _ [] = ⊥
+Hits rank at (s ∷ ss) = ((not s.lost ≡ true) × (is_some_opt {A = Rank} (rank at s) ≡ true)) ⊎ Hits rank (suc at) ss
+
+mod _ (rank : ℕ → Side → Option Rank) where
+  abbrev Best : Type 0
+  Best = Option (ℕ × Rank)
+
+  abbrev next : ℕ → Best → Side → Best
+  next at best s = cond s.lost best (ORD.better at (rank at s) best)
+
+  abbrev Named : ℕ → Best → List Side → Best → Type 0
+  Named at best ss r = (r ≡ best) ⊎ ((k : ℕ) × (least : Rank) × (r ≡ some (at + k, least)) × (BR.live_at ss k ≡ true))
+
+  taken_or_not : (at : ℕ) (best : Best) (s : Side) → (next at best s ≡ best) ⊎ ((rk : Rank) × (next at best s ≡ some (at, rk)) × (not s.lost ≡ true))
+  taken_or_not at best s = go s.lost (rank at s) best
+    where
+      go : (z : Bool) (o : Option Rank) (best : Best) →
+          (cond z best (ORD.better at o best) ≡ best) ⊎ ((rk : Rank) × (cond z best (ORD.better at o best) ≡ some (at, rk)) × (not z ≡ true))
+      go true _ _ = inl refl
+      go false none _ = inl refl
+      go false (some rk) none = inr (rk, refl, refl)
+      go false (some rk) (some (place, least)) = by (ORD.below rk least)
+        where
+          by : (b : Bool) → (cond {A = Best} b (some (at, rk)) (some (place, least)) ≡ some (place, least)) ⊎ ((rk2 : Rank) × (cond {A = Best} b (some (at, rk)) (some (place, least)) ≡ some (at, rk2)) × (true ≡ true))
+          by true = inr (rk, refl, refl)
+          by false = inl refl
+
+  named : (at : ℕ) (best : Best) (ss : List Side) → Named at best ss (ORD.search rank at best ss)
+  named _ _ [] = inl refl
+  named at best (s ∷ ss) = elim (named (suc at) (next at best s) ss) [
+      | inl same ↦ elim (taken_or_not at best s) [
+          | inl kept ↦ inl (same ∙ kept)
+          | inr (rk, new, live) ↦ inr (0, rk, same ∙ new ∙ ap (λ x. some (x, rk)) omega, live) ]
+      | inr (k, least, is, live) ↦ inr (suc k, least, is ∙ ap (λ x. some (x, least)) omega, live) ]
+
+  still_some : (at : ℕ) (best : Best) (s : Side) → is_some_opt {A = ℕ × Rank} best ≡ true → is_some_opt {A = ℕ × Rank} (next at best s) ≡ true
+  still_some _ none _ wrong = absurd (cc wrong)
+  still_some at (some (place, least)) s _ = go s.lost (rank at s)
+    where
+      go : (z : Bool) (o : Option Rank) → is_some_opt {A = ℕ × Rank} (cond z (some (place, least)) (ORD.better at o (some (place, least)))) ≡ true
+      go true _ = refl
+      go false none = refl
+      go false (some rk) = by (ORD.below rk least)
+        where
+          by : (b : Bool) → is_some_opt {A = ℕ × Rank} (cond b (some (at, rk)) (some (place, least))) ≡ true
+          by true = refl
+          by false = refl
+
+  stays_some : (at : ℕ) (best : Best) (ss : List Side) → is_some_opt {A = ℕ × Rank} best ≡ true → is_some_opt {A = ℕ × Rank} (ORD.search rank at best ss) ≡ true
+  stays_some _ _ [] there = there
+  stays_some at best (s ∷ ss) there = stays_some (suc at) (next at best s) ss (still_some at best s there)
+
+  new_some : (at : ℕ) (best : Best) (s : Side) → not s.lost ≡ true → is_some_opt {A = Rank} (rank at s) ≡ true → is_some_opt {A = ℕ × Rank} (next at best s) ≡ true
+  new_some at best s = go s.lost (rank at s) best
+    where
+      go : (z : Bool) (o : Option Rank) (best : Best) → not z ≡ true → is_some_opt {A = Rank} o ≡ true → is_some_opt {A = ℕ × Rank} (cond z best (ORD.better at o best)) ≡ true
+      go true _ _ wrong _ = absurd (cc wrong)
+      go false none _ _ wrong = absurd (cc wrong)
+      go false (some _) none _ _ = refl
+      go false (some rk) (some (place, least)) _ _ = by (ORD.below rk least)
+        where
+          by : (b : Bool) → is_some_opt {A = ℕ × Rank} (cond b (some (at, rk)) (some (place, least))) ≡ true
+          by true = refl
+          by false = refl
+
+  finds_hits : (at : ℕ) (best : Best) (ss : List Side) → Hits rank at ss → is_some_opt {A = ℕ × Rank} (ORD.search rank at best ss) ≡ true
+  finds_hits _ _ [] wrong = absurd wrong
+  finds_hits at best (s ∷ ss) (inl (hl, hr)) = stays_some (suc at) (next at best s) ss (new_some at best s hl hr)
+  finds_hits at best (s ∷ ss) (inr more) = finds_hits (suc at) (next at best s) ss more
+
+  first_by_live : (ss : List Side) (p : ℕ) → ORD.first_by rank ss ≡ some p → BR.live_at ss p ≡ true
+  first_by_live ss p eq = elim (named 0 none ss) [
+      | inl nothing ↦ absurd (cc (sym eq ∙ ap ORD.place_of nothing))
+      | inr (k, _, is, there) ↦
+        let keq : k ≡ p = cc (sym (ap ORD.place_of is) ∙ eq) in
+        subst (BR.live_at ss) keq (subst (BR.live_at ss) omega there) ]
+
+  hits_live : (ss : List Side) → Hits rank 0 ss → BR.live_at ss (ORD.or_first (ORD.first_by rank ss)) ≡ true
+  hits_live ss hit = elim (named 0 none ss) [
+      | inl nothing ↦ absurd (true≢false (sym (finds_hits 0 none ss hit) ∙ ap (is_some_opt {A = ℕ × Rank}) nothing))
+      | inr (k, _, is, there) ↦ subst (λ r. BR.live_at ss (ORD.or_first (ORD.place_of r)) ≡ true) (sym is) (subst (BR.live_at ss) omega there) ]
+
+total_hits : (rank : ℕ → Side → Option Rank) → ((at : ℕ) (s : Side) → is_some_opt {A = Rank} (rank at s) ≡ true) →
+    (at : ℕ) (ss : List Side) → BR.any_live ss ≡ true → Hits rank at ss
+total_hits _ _ _ [] wrong = absurd (cc wrong)
+total_hits rank tot at (s ∷ ss) live =
+    bool_cases (not s.lost)
+      (λ hl. inl (hl, tot at s))
+      (λ hl. inr (total_hits rank tot (suc at) ss (subst (λ b. cond b true (BR.any_live ss) ≡ true) hl live)))
+
+pub home_or_fetch_takes_live : (each load : ℕ) → BR.Takes_live (HOF.home_or_fetch each load)
+home_or_fetch_takes_live each load _ q sides live =
+    hits_live (HOF.ranked each load (HOF.most_cached 0 sides) q) sides
+      (total_hits (HOF.ranked each load (HOF.most_cached 0 sides) q) (λ _ _. refl) 0 sides live)
+
+pub prefix_first_takes_live : (least gap factor : ℕ) → BR.Takes_live (PF.prefix_first least gap factor)
+prefix_first_takes_live least gap factor _ q sides live =
+    go (ORD.first_by (PF.owner least q) sides) refl
+  where
+    go : (oh : Option ℕ) → ORD.first_by (PF.owner least q) sides ≡ oh →
+        BR.live_at sides (PF.settled gap factor q sides oh (ORD.first_by (PF.besides oh q) sides)) ≡ true
+    go none _ =
+        let hit = total_hits (PF.besides none q) (λ _ _. refl) 0 sides live in
+        go_there (ORD.first_by (PF.besides none q) sides) refl hit
+      where
+        go_there : (ot : Option ℕ) → ORD.first_by (PF.besides none q) sides ≡ ot → Hits (PF.besides none q) 0 sides →
+            BR.live_at sides (PF.settled gap factor q sides none ot) ≡ true
+        go_there none eq hit =
+            let hl = hits_live (PF.besides none q) sides hit in
+            absurd (cc (sym (finds_hits (PF.besides none q) 0 none sides hit) ∙ ap (λ o. is_some_opt {A = ℕ × Rank} o) (no_place (ORD.search (PF.besides none q) 0 none sides) eq)))
+          where
+            no_place : (o : Option (ℕ × Rank)) → ORD.place_of o ≡ none → o ≡ none
+            no_place none _ = refl
+            no_place (some _) wrong = absurd (cc wrong)
+        go_there (some t) eq _ = first_by_live (PF.besides none q) sides t eq
+    go (some h) eqh =
+        let lh = first_by_live (PF.owner least q) sides h eqh in
+        go_there (ORD.first_by (PF.besides (some h) q) sides) refl lh
+      where
+        go_there : (ot : Option ℕ) → ORD.first_by (PF.besides (some h) q) sides ≡ ot → BR.live_at sides h ≡ true →
+            BR.live_at sides (PF.settled gap factor q sides (some h) ot) ≡ true
+        go_there none _ lh = lh
+        go_there (some t) eqt lh =
+            let lt = first_by_live (PF.besides (some h) q) sides t eqt in
+            bool_cases (PF.moves gap factor (PF.work_at q sides h) (PF.work_at q sides t))
+              (λ bm. rw bm lt)
+              (λ bm. rw bm lh)
+
+alive_pos : (ss : List Side) → BR.any_live ss ≡ true → 1 ≤ BOT.alive ss
+alive_pos [] wrong = absurd (cc wrong)
+alive_pos (s ∷ ss) live =
+    bool_cases s.lost
+      (λ hl. rw hl (alive_pos ss (subst (λ b. cond (not b) true (BR.any_live ss) ≡ true) hl live)))
+      (λ hl. rw hl omega)
+
+first_of_lt : (seed cnt : ℕ) → 1 ≤ cnt → BOT.first_of seed cnt < cnt
+first_of_lt seed cnt hpos =
+    bool_cases (ltb cnt 2)
+      (λ h. rw h (omega only hpos))
+      (λ h.
+        let h2 : 2 ≤ cnt = grind only h in
+        rw h (grind only h2))
+
+nth_hits : (p2 : ℕ) (q : Question) (at which : ℕ) (ss : List Side) → which < BOT.alive ss →
+    Hits (BOT.among (BOT.nth at which ss) p2 q) at ss
+nth_hits _ _ _ _ [] wrong = absurd (omega only wrong)
+nth_hits p2 q at which (s ∷ ss) hlt =
+    bool_cases s.lost
+      (λ hl.
+        let hlt' : which < BOT.alive ss = subst (λ n. which < n) (rw hl refl) hlt in
+        rw hl (inr (nth_hits p2 q (suc at) which ss hlt')))
+      (λ hl.
+        let hlt' : which < suc (BOT.alive ss) = subst (λ n. which < n) (rw hl refl) hlt in
+        bool_cases (eqb which 0)
+          (λ h0.
+            let me : eqb at at ≡ true = grind in
+            rw (hl, h0) (inl (rw hl refl, rw me refl)))
+          (λ h0.
+            let hpos : 1 ≤ which = grind only h0 in
+            let hlt2 : which - 1 < BOT.alive ss = omega only (hlt', hpos) in
+            rw (hl, h0) (inr (nth_hits p2 q (suc at) (which - 1) ss hlt2))))
+
+pub better_of_two_takes_live : BR.Takes_live BOT.better_of_two
+better_of_two_takes_live last q sides live =
+    let sd = BOT.drawn last in
+    let hpos = alive_pos sides live in
+    let hlt = first_of_lt sd (BOT.alive sides) hpos in
+    let p2 = BOT.nth 0 (BOT.second sd (BOT.alive sides)) sides in
+    hits_live (BOT.among (BOT.nth 0 (BOT.first_of sd (BOT.alive sides)) sides) p2 q) sides
+      (nth_hits p2 q 0 (BOT.first_of sd (BOT.alive sides)) sides hlt)
+
+dc_named : (dw cw ow qlen turn n : ℕ) (def : List ℕ) (at : ℕ) (best : Option (ℕ × (ℕ × ℕ))) (ss : List Side) →
+    (DC.search_sides dw cw ow qlen turn n def at best ss ≡ best) ⊎
+    ((k : ℕ) × (v : ℕ × ℕ) × (DC.search_sides dw cw ow qlen turn n def at best ss ≡ some (at + k, v)) × (BR.live_at ss k ≡ true))
+dc_named _ _ _ _ _ _ _ _ _ [] = inl refl
+dc_named dw cw ow qlen turn n def at best (s ∷ ss) =
+    let d_val = cond (ltb at (length def)) (get_or def at 0) 0 in
+    let cost = DC.side_cost dw cw ow qlen s d_val in
+    let rd = DC.rot_dist at turn n in
+    let nb = cond s.lost best (DC.better_rot at cost rd best) in
+    elim (dc_named dw cw ow qlen turn n def (at + 1) nb ss) [
+      | inl same ↦ elim (step_case s.lost best) [
+          | inl kept ↦ inl (same ∙ kept)
+          | inr (eq, lv) ↦ inr (0, (cost, rd), same ∙ eq ∙ ap (λ x. some (x, (cost, rd))) omega, lv) ]
+      | inr (k, v, is, lv) ↦ inr (suc k, v, is ∙ ap (λ x. some (x, v)) omega, lv) ]
+  where
+    d_val : ℕ
+    d_val = cond (ltb at (length def)) (get_or def at 0) 0
+    cost : ℕ
+    cost = DC.side_cost dw cw ow qlen s d_val
+    rd : ℕ
+    rd = DC.rot_dist at turn n
+    step_case : (z : Bool) (b : Option (ℕ × (ℕ × ℕ))) →
+        (cond z b (DC.better_rot at cost rd b) ≡ b) ⊎ ((cond z b (DC.better_rot at cost rd b) ≡ some (at, (cost, rd))) × (not z ≡ true))
+    step_case true _ = inl refl
+    step_case false none = inr (refl, refl)
+    step_case false (some (p, (lc, lr))) =
+        bool_cases (ltb cost lc || (eqb cost lc && ltb rd lr))
+          (λ h. rw h (inr (refl, refl)))
+          (λ h. rw h (inl refl))
+
+dc_stays : (dw cw ow qlen turn n : ℕ) (def : List ℕ) (at : ℕ) (best : Option (ℕ × (ℕ × ℕ))) (ss : List Side) →
+    is_some_opt {A = ℕ × (ℕ × ℕ)} best ≡ true → is_some_opt {A = ℕ × (ℕ × ℕ)} (DC.search_sides dw cw ow qlen turn n def at best ss) ≡ true
+dc_stays _ _ _ _ _ _ _ _ _ [] h = h
+dc_stays dw cw ow qlen turn n def at best (s ∷ ss) h = dc_stays dw cw ow qlen turn n def (at + 1) _ ss (step_some best s.lost h)
+  where
+    d_val : ℕ
+    d_val = cond (ltb at (length def)) (get_or def at 0) 0
+    cost : ℕ
+    cost = DC.side_cost dw cw ow qlen s d_val
+    rd : ℕ
+    rd = DC.rot_dist at turn n
+    step_some : (b : Option (ℕ × (ℕ × ℕ))) (z : Bool) → is_some_opt {A = ℕ × (ℕ × ℕ)} b ≡ true → is_some_opt {A = ℕ × (ℕ × ℕ)} (cond z b (DC.better_rot at cost rd b)) ≡ true
+    step_some none _ wrong = absurd (cc wrong)
+    step_some (some (p, (lc, lr))) true _ = refl
+    step_some (some (p, (lc, lr))) false _ = bool_cases (ltb cost lc || (eqb cost lc && ltb rd lr)) (λ b. rw b refl) (λ b. rw b refl)
+
+dc_finds : (dw cw ow qlen turn n : ℕ) (def : List ℕ) (at : ℕ) (best : Option (ℕ × (ℕ × ℕ))) (ss : List Side) →
+    BR.any_live ss ≡ true → is_some_opt {A = ℕ × (ℕ × ℕ)} (DC.search_sides dw cw ow qlen turn n def at best ss) ≡ true
+dc_finds _ _ _ _ _ _ _ _ _ [] wrong = absurd (cc wrong)
+dc_finds dw cw ow qlen turn n def at best (s ∷ ss) live =
+    bool_cases s.lost
+      (λ hl. rw hl (dc_finds dw cw ow qlen turn n def (at + 1) best ss (subst (λ b. cond (not b) true (BR.any_live ss) ≡ true) hl live)))
+      (λ hl. rw hl (dc_stays dw cw ow qlen turn n def (at + 1) _ ss (new_some best)))
+  where
+    d_val : ℕ
+    d_val = cond (ltb at (length def)) (get_or def at 0) 0
+    cost : ℕ
+    cost = DC.side_cost dw cw ow qlen s d_val
+    rd : ℕ
+    rd = DC.rot_dist at turn n
+    new_some : (b : Option (ℕ × (ℕ × ℕ))) → is_some_opt {A = ℕ × (ℕ × ℕ)} (DC.better_rot at cost rd b) ≡ true
+    new_some none = refl
+    new_some (some (p, (lc, lr))) = bool_cases (ltb cost lc || (eqb cost lc && ltb rd lr)) (λ b. rw b refl) (λ b. rw b refl)
+
+pub deficit_cache_router_takes_live : (decay_pct deficit_weight cache_weight out_weight : ℕ) → BR.Takes_live (DC.deficit_cache_router decay_pct deficit_weight cache_weight out_weight)
+deficit_cache_router_takes_live decay_pct dw cw ow st q sides live =
+    let n = length sides in
+    let qlen = length q.text in
+    let d0 = DC.decayed_from st.0 decay_pct 0 n in
+    elim (dc_named dw cw ow qlen st.1 n d0 0 none sides) [
+      | inl nothing ↦ absurd (true≢false (sym (dc_finds dw cw ow qlen st.1 n d0 0 none sides live) ∙ ap (is_some_opt {A = ℕ × (ℕ × ℕ)}) nothing))
+      | inr (k, _, is, there) ↦ subst (λ r. BR.live_at sides (DC.place_of r) ≡ true) (sym is) (subst (BR.live_at sides) omega there) ]
+
+se_named : (bw sb ow qlen fp : ℕ) (burst heads : List ℕ) (at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) →
+    (SE.search_sides bw sb ow qlen fp burst heads at best ss ≡ best) ⊎
+    ((k : ℕ) × (v : ℕ) × (SE.search_sides bw sb ow qlen fp burst heads at best ss ≡ some (at + k, v)) × (BR.live_at ss k ≡ true))
+se_named _ _ _ _ _ _ _ _ _ [] = inl refl
+se_named bw sb ow qlen fp burst heads at best (s ∷ ss) =
+    let b_val = cond (ltb at (length burst)) (get_or burst at 0) 0 in
+    let h_val = cond (ltb at (length heads)) (get_or heads at 0) 0 in
+    let cost = SE.side_cost bw sb ow qlen fp s b_val h_val in
+    let nb = cond s.lost best (RT.better at cost best) in
+    elim (se_named bw sb ow qlen fp burst heads (at + 1) nb ss) [
+      | inl same ↦ elim (step_case s.lost best) [
+          | inl kept ↦ inl (same ∙ kept)
+          | inr (eq, lv) ↦ inr (0, cost, same ∙ eq ∙ ap (λ x. some (x, cost)) omega, lv) ]
+      | inr (k, v, is, lv) ↦ inr (suc k, v, is ∙ ap (λ x. some (x, v)) omega, lv) ]
+  where
+    b_val : ℕ
+    b_val = cond (ltb at (length burst)) (get_or burst at 0) 0
+    h_val : ℕ
+    h_val = cond (ltb at (length heads)) (get_or heads at 0) 0
+    cost : ℕ
+    cost = SE.side_cost bw sb ow qlen fp s b_val h_val
+    step_case : (z : Bool) (b : Option (ℕ × ℕ)) →
+        (cond z b (RT.better at cost b) ≡ b) ⊎ ((cond z b (RT.better at cost b) ≡ some (at, cost)) × (not z ≡ true))
+    step_case true _ = inl refl
+    step_case false none = inr (refl, refl)
+    step_case false (some (p, lc)) = bool_cases (ltb cost lc) (λ h. rw h (inr (refl, refl))) (λ h. rw h (inl refl))
+
+se_stays : (bw sb ow qlen fp : ℕ) (burst heads : List ℕ) (at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) →
+    is_some_opt {A = ℕ × ℕ} best ≡ true → is_some_opt {A = ℕ × ℕ} (SE.search_sides bw sb ow qlen fp burst heads at best ss) ≡ true
+se_stays _ _ _ _ _ _ _ _ _ [] h = h
+se_stays bw sb ow qlen fp burst heads at best (s ∷ ss) h = se_stays bw sb ow qlen fp burst heads (at + 1) _ ss (step_some best s.lost h)
+  where
+    b_val : ℕ
+    b_val = cond (ltb at (length burst)) (get_or burst at 0) 0
+    h_val : ℕ
+    h_val = cond (ltb at (length heads)) (get_or heads at 0) 0
+    cost : ℕ
+    cost = SE.side_cost bw sb ow qlen fp s b_val h_val
+    step_some : (b : Option (ℕ × ℕ)) (z : Bool) → is_some_opt {A = ℕ × ℕ} b ≡ true → is_some_opt {A = ℕ × ℕ} (cond z b (RT.better at cost b)) ≡ true
+    step_some none _ wrong = absurd (cc wrong)
+    step_some (some (p, lc)) true _ = refl
+    step_some (some (p, lc)) false _ = bool_cases (ltb cost lc) (λ b. rw b refl) (λ b. rw b refl)
+
+se_finds : (bw sb ow qlen fp : ℕ) (burst heads : List ℕ) (at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) →
+    BR.any_live ss ≡ true → is_some_opt {A = ℕ × ℕ} (SE.search_sides bw sb ow qlen fp burst heads at best ss) ≡ true
+se_finds _ _ _ _ _ _ _ _ _ [] wrong = absurd (cc wrong)
+se_finds bw sb ow qlen fp burst heads at best (s ∷ ss) live =
+    bool_cases s.lost
+      (λ hl. rw hl (se_finds bw sb ow qlen fp burst heads (at + 1) best ss (subst (λ b. cond (not b) true (BR.any_live ss) ≡ true) hl live)))
+      (λ hl. rw hl (se_stays bw sb ow qlen fp burst heads (at + 1) _ ss (new_some best)))
+  where
+    b_val : ℕ
+    b_val = cond (ltb at (length burst)) (get_or burst at 0) 0
+    h_val : ℕ
+    h_val = cond (ltb at (length heads)) (get_or heads at 0) 0
+    cost : ℕ
+    cost = SE.side_cost bw sb ow qlen fp s b_val h_val
+    new_some : (b : Option (ℕ × ℕ)) → is_some_opt {A = ℕ × ℕ} (RT.better at cost b) ≡ true
+    new_some none = refl
+    new_some (some (p, lc)) = bool_cases (ltb cost lc) (λ b. rw b refl) (λ b. rw b refl)
+
+pub sticky_ewma_router_takes_live : (decay_pct burst_weight sticky_bonus owed_weight : ℕ) → BR.Takes_live (SE.sticky_ewma_router decay_pct burst_weight sticky_bonus owed_weight)
+sticky_ewma_router_takes_live decay_pct bw sb ow st q sides live =
+    let n = length sides in
+    let qlen = length q.text in
+    let fp = SE.fingerprint q.text in
+    let b0 = SE.decayed_from st.0 decay_pct 0 n in
+    let h0 = SE.align_heads_from st.1 0 n in
+    elim (se_named bw sb ow qlen fp b0 h0 0 none sides) [
+      | inl nothing ↦ absurd (true≢false (sym (se_finds bw sb ow qlen fp b0 h0 0 none sides live) ∙ ap (is_some_opt {A = ℕ × ℕ}) nothing))
+      | inr (k, _, is, there) ↦ subst (λ r. BR.live_at sides (RT.place_in r) ≡ true) (sym is) (subst (BR.live_at sides) omega there) ]
+
+pr_named : (ow qlen at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) →
+    (PR.search_fallback ow qlen at best ss ≡ best) ⊎
+    ((k : ℕ) × (v : ℕ) × (PR.search_fallback ow qlen at best ss ≡ some (at + k, v)) × (BR.live_at ss k ≡ true))
+pr_named _ _ _ _ [] = inl refl
+pr_named ow qlen at best (s ∷ ss) =
+    let cost = PR.fallback_cost ow qlen s in
+    let nb = cond s.lost best (RT.better at cost best) in
+    elim (pr_named ow qlen (at + 1) nb ss) [
+      | inl same ↦ elim (step_case s.lost best) [
+          | inl kept ↦ inl (same ∙ kept)
+          | inr (eq, lv) ↦ inr (0, cost, same ∙ eq ∙ ap (λ x. some (x, cost)) omega, lv) ]
+      | inr (k, v, is, lv) ↦ inr (suc k, v, is ∙ ap (λ x. some (x, v)) omega, lv) ]
+  where
+    cost : ℕ
+    cost = PR.fallback_cost ow qlen s
+    step_case : (z : Bool) (b : Option (ℕ × ℕ)) →
+        (cond z b (RT.better at cost b) ≡ b) ⊎ ((cond z b (RT.better at cost b) ≡ some (at, cost)) × (not z ≡ true))
+    step_case true _ = inl refl
+    step_case false none = inr (refl, refl)
+    step_case false (some (p, lc)) = bool_cases (ltb cost lc) (λ h. rw h (inr (refl, refl))) (λ h. rw h (inl refl))
+
+pr_stays : (ow qlen at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) →
+    is_some_opt {A = ℕ × ℕ} best ≡ true → is_some_opt {A = ℕ × ℕ} (PR.search_fallback ow qlen at best ss) ≡ true
+pr_stays _ _ _ _ [] h = h
+pr_stays ow qlen at best (s ∷ ss) h = pr_stays ow qlen (at + 1) _ ss (step_some best s.lost h)
+  where
+    cost : ℕ
+    cost = PR.fallback_cost ow qlen s
+    step_some : (b : Option (ℕ × ℕ)) (z : Bool) → is_some_opt {A = ℕ × ℕ} b ≡ true → is_some_opt {A = ℕ × ℕ} (cond z b (RT.better at cost b)) ≡ true
+    step_some none _ wrong = absurd (cc wrong)
+    step_some (some (p, lc)) true _ = refl
+    step_some (some (p, lc)) false _ = bool_cases (ltb cost lc) (λ b. rw b refl) (λ b. rw b refl)
+
+pr_finds : (ow qlen at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) →
+    BR.any_live ss ≡ true → is_some_opt {A = ℕ × ℕ} (PR.search_fallback ow qlen at best ss) ≡ true
+pr_finds _ _ _ _ [] wrong = absurd (cc wrong)
+pr_finds ow qlen at best (s ∷ ss) live =
+    bool_cases s.lost
+      (λ hl. rw hl (pr_finds ow qlen (at + 1) best ss (subst (λ b. cond (not b) true (BR.any_live ss) ≡ true) hl live)))
+      (λ hl. rw hl (pr_stays ow qlen (at + 1) _ ss (new_some best)))
+  where
+    cost : ℕ
+    cost = PR.fallback_cost ow qlen s
+    new_some : (b : Option (ℕ × ℕ)) → is_some_opt {A = ℕ × ℕ} (RT.better at cost b) ≡ true
+    new_some none = refl
+    new_some (some (p, lc)) = bool_cases (ltb cost lc) (λ b. rw b refl) (λ b. rw b refl)
+
+pr_fallback_live : (ow qlen : ℕ) (sides : List Side) → BR.any_live sides ≡ true → BR.live_at sides (PR.choose_fallback ow qlen sides) ≡ true
+pr_fallback_live ow qlen sides live =
+    elim (pr_named ow qlen 0 none sides) [
+      | inl nothing ↦ absurd (true≢false (sym (pr_finds ow qlen 0 none sides live) ∙ ap (is_some_opt {A = ℕ × ℕ}) nothing))
+      | inr (k, _, is, there) ↦ subst (λ r. BR.live_at sides (RT.place_in r) ≡ true) (sym is) (subst (BR.live_at sides) omega there) ]
+
+get_or_live : (ss : List Side) (k : ℕ) → k < length ss → (get_or ss k PR.dummy_side).lost ≡ false → BR.live_at ss k ≡ true
+get_or_live [] _ wrong _ = absurd (omega only wrong)
+get_or_live (s ∷ _) zero _ hl = rw hl refl
+get_or_live (_ ∷ ss) (suc k) hlt hl = get_or_live ss k (omega only hlt) hl
+
+within_bound_not_lost : (ic mu ow ml : ℕ) (s : Side) → PR.within_bound ic mu ow ml s ≡ true → s.lost ≡ false
+within_bound_not_lost ic mu ow ml s h =
+    bool_cases s.lost
+      (λ hl. absurd (cc (subst (λ b. cond (b || ltb 0 s.failed) false _ ≡ true) hl h)))
+      (λ hl. hl)
+
+any_live_nonempty : (ss : List Side) → BR.any_live ss ≡ true → eqb (length ss) 0 ≡ false
+any_live_nonempty [] wrong = absurd (cc wrong)
+any_live_nonempty (_ ∷ _) _ = refl
+
+pub prefix_ring_router_takes_live : (pl dc ic mu ow : ℕ) → BR.Takes_live (PR.prefix_ring_router pl dc ic mu ow)
+prefix_ring_router_takes_live pl dc ic mu ow dir q sides live =
+    let n = length sides in
+    let hne = any_live_nonempty sides live in
+    let qlen = length q.text in
+    let fp = PR.fingerprint q.text pl in
+    let idx = PR.find_dir dir fp 0 in
+    let target = cond (not (eqb fp 0) && ltb idx (length dir) && ltb (get_or dir idx (0, 0)).1 n) (get_or dir idx (0, 0)).1 (fp % n) in
+    let min_l = PR.min_healthy_load ow sides in
+    rw hne
+      (bool_cases (ltb target n)
+        (λ hlt.
+          bool_cases (PR.within_bound ic mu ow min_l (get_or sides target PR.dummy_side))
+            (λ hwb. rw (hlt, hwb) (get_or_live sides target (grind only hlt) (within_bound_not_lost ic mu ow min_l (get_or sides target PR.dummy_side) hwb)))
+            (λ hwb. rw (hlt, hwb) (pr_fallback_live ow qlen sides live)))
+        (λ hlt. rw hlt (pr_fallback_live ow qlen sides live)))
