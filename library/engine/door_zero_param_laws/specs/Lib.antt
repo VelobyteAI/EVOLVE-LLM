@@ -1,0 +1,419 @@
+use Rattle.bucket_door.specs as BK
+use Rattle.burst_credit_door.specs as BC
+use Rattle.credit_door.specs as CR
+use Rattle.drain_sla_door.specs as DS
+use Rattle.ewma_door.specs as EW
+use Rattle.hyst_quad_door.specs as HQ
+use Rattle.hysteresis_door.specs as HY
+use Rattle.quad_roofline_door.specs as QR
+use Rattle.rate_limit_door.specs as RL
+use Rattle.refusing.specs as RF
+use Rattle.tier_admission.specs as TI
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+abbrev mk_door : (S : Type 0) → S → (S → RF.Seen → S × Bool) → RF.Door
+mk_door S init stp = record { State = S; first = init; step = stp }
+
+door_ext : (S : Type 0) (init : S) (f g : S → RF.Seen → S × Bool) →
+    ((st : S) (s : RF.Seen) → f st s ≡ g st s) →
+    mk_door S init f ≡ mk_door S init g
+door_ext S init f g h = ap (mk_door S init) (fun_ext (λ st. fun_ext (h st)))
+
+mul_le_right : (a b c : ℕ) → b ≤ c → a * b ≤ a * c
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc a) b c h = let rest = mul_le_right a b c h in omega only (h, rest)
+
+div_le_self : (a b : ℕ) → 1 ≤ b → a / b ≤ a
+div_le_self a b hb =
+    let hpos : 0 < b = omega only hb in
+    let h1 : (a / b) * b ≤ a = grind only hpos in
+    let h2 : (a / b) * 1 ≤ (a / b) * b = mul_le_right (a / b) 1 b hb in
+    omega only (h1, h2)
+
+pub hysteresis_zero_mq : (lw hw sw ow : ℕ) →
+    HY.hysteresis_door lw hw sw ow 0 ≡ HY.hysteresis_door 0 0 0 0 0
+hysteresis_zero_mq lw hw sw ow =
+    door_ext Bool false (HY.step_door lw hw sw ow 0) (HY.step_door 0 0 0 0 0) (λ st s.
+      let sv = HY.clip s.serving in
+      let c = HY.clip s.seats in
+      let hq : leb (c * 0) sv ≡ true = grind in
+      rw hq refl)
+
+pub hysteresis_zero_ow_high_hw : (lw hw sw mq : ℕ) → 2097152 ≤ hw →
+    HY.hysteresis_door lw hw sw 0 mq ≡ HY.hysteresis_door lw 2097152 sw 0 mq
+hysteresis_zero_ow_high_hw lw hw sw mq hhw =
+    door_ext Bool false (HY.step_door lw hw sw 0 mq) (HY.step_door lw 2097152 sw 0 mq) (λ st s.
+      let q = HY.clip s.queued in
+      let p = HY.clip s.prompt in
+      let a = HY.clip s.allowance in
+      let bl = q + (p + a * 0) in
+      let h1 : ltb hw bl ≡ false = grind only hhw in
+      let h2 : ltb 2097152 bl ≡ false = grind in
+      let h3 : ltb (hw * 2) bl ≡ false = grind only hhw in
+      let h4 : ltb (2097152 * 2) bl ≡ false = grind in
+      rw (h1, h2, h3, h4) refl)
+
+pub hysteresis_zero_ow_high_lw : (lw hw sw mq : ℕ) → 2097152 ≤ lw →
+    HY.hysteresis_door lw hw sw 0 mq ≡ HY.hysteresis_door 2097152 hw sw 0 mq
+hysteresis_zero_ow_high_lw lw hw sw mq hlw =
+    door_ext Bool false (HY.step_door lw hw sw 0 mq) (HY.step_door 2097152 hw sw 0 mq) (λ st s.
+      let q = HY.clip s.queued in
+      let p = HY.clip s.prompt in
+      let a = HY.clip s.allowance in
+      let bl = q + (p + a * 0) in
+      let h1 : leb bl lw ≡ true = grind only hlw in
+      let h2 : leb bl 2097152 ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub hysteresis_zero_ow_high_sw : (lw hw sw mq : ℕ) → 1048576 ≤ sw →
+    HY.hysteresis_door lw hw sw 0 mq ≡ HY.hysteresis_door lw hw 1048576 0 mq
+hysteresis_zero_ow_high_sw lw hw sw mq hsw =
+    door_ext Bool false (HY.step_door lw hw sw 0 mq) (HY.step_door lw hw 1048576 0 mq) (λ st s.
+      let p = HY.clip s.prompt in
+      let a = HY.clip s.allowance in
+      let w = p + a * 0 in
+      let h1 : ltb sw w ≡ false = grind only hsw in
+      let h2 : ltb 1048576 w ≡ false = grind in
+      rw (h1, h2) refl)
+
+pub ewma_zero_ow_high_sw : (al sc hc sw mq : ℕ) → 1048576 ≤ sw →
+    EW.ewma_door al sc hc sw 0 mq ≡ EW.ewma_door al 4194304 hc 1048576 0 mq
+ewma_zero_ow_high_sw al sc hc sw mq hsw =
+    door_ext ℕ 0 (EW.step_door al sc hc sw 0 mq) (EW.step_door al 4194304 hc 1048576 0 mq) (λ st s.
+      let p = EW.clip s.prompt in
+      let a = EW.clip s.allowance in
+      let q = EW.clip s.queued in
+      let w = p + a * 0 in
+      let ne = EW.blend st (EW.clip_bg (q + w)) al in
+      let h1 : ltb sw w ≡ false = grind only hsw in
+      let h2 : ltb 1048576 w ≡ false = grind in
+      let h3 : (ltb sc ne && false) ≡ false = grind in
+      let h4 : (ltb 4194304 ne && false) ≡ false = grind in
+      rw (h1, h2, h3, h4) refl)
+
+pub ewma_zero_ow_high_hc : (al sc hc sw mq : ℕ) → 2097152 ≤ hc →
+    EW.ewma_door al sc hc sw 0 mq ≡ EW.ewma_door al sc 4194304 sw 0 mq
+ewma_zero_ow_high_hc al sc hc sw mq hhc =
+    door_ext ℕ 0 (EW.step_door al sc hc sw 0 mq) (EW.step_door al sc 4194304 sw 0 mq) (λ st s.
+      let p = EW.clip s.prompt in
+      let a = EW.clip s.allowance in
+      let q = EW.clip s.queued in
+      let bl = EW.clip_bg (q + (p + a * 0)) in
+      let h1 : ltb hc bl ≡ false = grind only hhc in
+      let h2 : ltb 4194304 bl ≡ false = grind in
+      rw (h1, h2) refl)
+
+pub bucket_zero_ow_high_sw : (cap rf sw mq : ℕ) → 1048576 ≤ sw →
+    BK.bucket_door cap rf sw 0 mq ≡ BK.bucket_door cap rf 1048576 0 mq
+bucket_zero_ow_high_sw cap rf sw mq hsw =
+    door_ext ℕ cap (BK.step_door cap rf sw 0 mq) (BK.step_door cap rf 1048576 0 mq) (λ st s.
+      let p = BK.clip s.prompt in
+      let a = BK.clip s.allowance in
+      let w = p + a * 0 in
+      let h1 : leb w sw ≡ true = grind only hsw in
+      let h2 : leb w 1048576 ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub drain_sla_zero_ow_high_sw : (ld md hd sw lw mq : ℕ) → 1048576 ≤ sw →
+    DS.drain_sla_door ld md hd sw lw 0 mq ≡ DS.drain_sla_door 0 0 hd 1048576 0 0 mq
+drain_sla_zero_ow_high_sw ld md hd sw lw mq hsw =
+    door_ext (Unit {0}) tt (λ _ s. (tt, DS.step_door ld md hd sw lw 0 mq s)) (λ _ s. (tt, DS.step_door 0 0 hd 1048576 0 0 mq s)) (λ st s.
+      let p = DS.clip s.prompt in
+      let a = DS.clip s.allowance in
+      let w = p + a * 0 in
+      let h1 : leb w sw ≡ true = grind only hsw in
+      let h2 : leb w 1048576 ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub drain_sla_zero_ow_high_lw : (ld md hd sw lw mq : ℕ) → 1048576 ≤ lw →
+    DS.drain_sla_door ld md hd sw lw 0 mq ≡ DS.drain_sla_door 0 md hd sw 1048576 0 mq
+drain_sla_zero_ow_high_lw ld md hd sw lw mq hlw =
+    door_ext (Unit {0}) tt (λ _ s. (tt, DS.step_door ld md hd sw lw 0 mq s)) (λ _ s. (tt, DS.step_door 0 md hd sw 1048576 0 mq s)) (λ st s.
+      let p = DS.clip s.prompt in
+      let a = DS.clip s.allowance in
+      let w = p + a * 0 in
+      let h1 : leb w lw ≡ true = grind only hlw in
+      let h2 : leb w 1048576 ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub drain_sla_zero_ow_high_ld : (ld md hd sw lw mq : ℕ) → 2097152 ≤ ld →
+    DS.drain_sla_door ld md hd sw lw 0 mq ≡ DS.drain_sla_door 2097152 md hd sw lw 0 mq
+drain_sla_zero_ow_high_ld ld md hd sw lw mq hld =
+    door_ext (Unit {0}) tt (λ _ s. (tt, DS.step_door ld md hd sw lw 0 mq s)) (λ _ s. (tt, DS.step_door 2097152 md hd sw lw 0 mq s)) (λ st s.
+      let c = DS.clip s.seats in
+      let q = DS.clip s.queued in
+      let p = DS.clip s.prompt in
+      let a = DS.clip s.allowance in
+      let w = p + a * 0 in
+      let se = cond (eqb c 0) 1 c in
+      let hse : 1 ≤ se = grind in
+      let hps : (q + w) / se ≤ q + w = div_le_self (q + w) se hse in
+      let hqw : q + w ≤ 2097152 = grind in
+      let hle : (q + w) / se ≤ 2097152 = omega only (hps, hqw) in
+      let cap1 = cond (leb w sw) hd (cond (leb w lw) md ld) in
+      let cap2 = cond (leb w sw) hd (cond (leb w lw) md 2097152) in
+      let heq : ltb cap1 ((q + w) / se) ≡ ltb cap2 ((q + w) / se) =
+        go (leb w sw) (leb w lw) ((q + w) / se) hle in
+      rw heq refl)
+  where
+    go : (b1 b2 : Bool) (ps : ℕ) → ps ≤ 2097152 → ltb (cond b1 hd (cond b2 md ld)) ps ≡ ltb (cond b1 hd (cond b2 md 2097152)) ps
+    go true _ _ _ = refl
+    go false true _ _ = refl
+    go false false ps hps = grind only (hld, hps)
+
+pub drain_sla_zero_ow_high_md : (ld md hd sw lw mq : ℕ) → 2097152 ≤ md →
+    DS.drain_sla_door ld md hd sw lw 0 mq ≡ DS.drain_sla_door ld 2097152 hd sw lw 0 mq
+drain_sla_zero_ow_high_md ld md hd sw lw mq hmd =
+    door_ext (Unit {0}) tt (λ _ s. (tt, DS.step_door ld md hd sw lw 0 mq s)) (λ _ s. (tt, DS.step_door ld 2097152 hd sw lw 0 mq s)) (λ st s.
+      let c = DS.clip s.seats in
+      let q = DS.clip s.queued in
+      let p = DS.clip s.prompt in
+      let a = DS.clip s.allowance in
+      let w = p + a * 0 in
+      let se = cond (eqb c 0) 1 c in
+      let hse : 1 ≤ se = grind in
+      let hps : (q + w) / se ≤ q + w = div_le_self (q + w) se hse in
+      let hqw : q + w ≤ 2097152 = grind in
+      let hle : (q + w) / se ≤ 2097152 = omega only (hps, hqw) in
+      let heq = go (leb w sw) (leb w lw) ((q + w) / se) hle in
+      rw heq refl)
+  where
+    go : (b1 b2 : Bool) (ps : ℕ) → ps ≤ 2097152 →
+        ltb (cond b1 hd (cond b2 md ld)) ps ≡ ltb (cond b1 hd (cond b2 2097152 ld)) ps
+    go true _ _ _ = refl
+    go false true ps hps = grind only (hmd, hps)
+    go false false _ _ = refl
+
+pub drain_sla_zero_ow_high_hd : (ld md hd sw lw mq : ℕ) → 2097152 ≤ hd →
+    DS.drain_sla_door ld md hd sw lw 0 mq ≡ DS.drain_sla_door ld md 2097152 sw lw 0 mq
+drain_sla_zero_ow_high_hd ld md hd sw lw mq hhd =
+    door_ext (Unit {0}) tt (λ _ s. (tt, DS.step_door ld md hd sw lw 0 mq s)) (λ _ s. (tt, DS.step_door ld md 2097152 sw lw 0 mq s)) (λ st s.
+      let c = DS.clip s.seats in
+      let q = DS.clip s.queued in
+      let p = DS.clip s.prompt in
+      let a = DS.clip s.allowance in
+      let w = p + a * 0 in
+      let se = cond (eqb c 0) 1 c in
+      let hse : 1 ≤ se = grind in
+      let hps : (q + w) / se ≤ q + w = div_le_self (q + w) se hse in
+      let hqw : q + w ≤ 2097152 = grind in
+      let hle : (q + w) / se ≤ 2097152 = omega only (hps, hqw) in
+      let heq = go (leb w sw) (leb w lw) ((q + w) / se) hle in
+      rw heq refl)
+  where
+    go : (b1 b2 : Bool) (ps : ℕ) → ps ≤ 2097152 →
+        ltb (cond b1 hd (cond b2 md ld)) ps ≡ ltb (cond b1 2097152 (cond b2 md ld)) ps
+    go true _ ps hps = grind only (hhd, hps)
+    go false _ _ _ = refl
+
+pub rate_limit_zero_ow_high_fw : (rf bc fb fw mq : ℕ) → 1048576 ≤ fw →
+    RL.rate_limit_door rf bc fb fw 0 mq ≡ RL.rate_limit_door rf 0 fb 1048576 0 mq
+rate_limit_zero_ow_high_fw rf bc fb fw mq hfw =
+    door_ext ℕ 0 (RL.step_door rf bc fb fw 0 mq) (RL.step_door rf 0 fb 1048576 0 mq) (λ st s.
+      let p = RL.clip s.prompt in
+      let a = RL.clip s.allowance in
+      let w = p + a * 0 in
+      let h1 : leb w fw ≡ true = grind only hfw in
+      let h2 : leb w 1048576 ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub credit_zero_ow_high_fw : (rf bc fb fw hm lm : ℕ) → 1048576 ≤ fw →
+    CR.credit_door rf bc fb fw 0 hm lm ≡ CR.credit_door rf bc fb 1048576 0 hm lm
+credit_zero_ow_high_fw rf bc fb fw hm lm hfw =
+    door_ext (ℕ × Bool) (0, false) (CR.step_door rf bc fb fw 0 hm lm) (CR.step_door rf bc fb 1048576 0 hm lm) (λ st s.
+      let p = CR.clip s.prompt in
+      let a = CR.clip s.allowance in
+      let w = p + a * 0 in
+      let h1 : leb w fw ≡ true = grind only hfw in
+      let h2 : leb w 1048576 ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub tier_zero_ow_high_sw : (sc hc sw mq : ℕ) → 4294967295 ≤ sw →
+    TI.tier_admission sc hc sw 0 mq ≡ TI.tier_admission 0 hc 4294967295 0 mq
+tier_zero_ow_high_sw sc hc sw mq hsw =
+    door_ext (Unit {0}) tt (λ st seen. (st, TI.refuses sc hc sw 0 mq seen)) (λ st seen. (st, TI.refuses 0 hc 4294967295 0 mq seen)) (λ st s.
+      let p = TI.clip s.prompt in
+      let a = TI.clip s.allowance in
+      let w = p + 0 * a in
+      let h1 : ltb sw w ≡ false = grind only hsw in
+      let h2 : ltb 4294967295 w ≡ false = grind in
+      rw (h1, h2) refl)
+
+pub tier_zero_ow_high_hc : (sc hc sw mq : ℕ) → 8589934590 ≤ hc →
+    TI.tier_admission sc hc sw 0 mq ≡ TI.tier_admission sc 8589934590 sw 0 mq
+tier_zero_ow_high_hc sc hc sw mq hhc =
+    door_ext (Unit {0}) tt (λ st seen. (st, TI.refuses sc hc sw 0 mq seen)) (λ st seen. (st, TI.refuses sc 8589934590 sw 0 mq seen)) (λ st s.
+      let p = TI.clip s.prompt in
+      let a = TI.clip s.allowance in
+      let q = TI.clip s.queued in
+      let bl = q + (p + 0 * a) in
+      let h1 : ltb hc bl ≡ false = grind only hhc in
+      let h2 : ltb 8589934590 bl ≡ false = grind in
+      rw (h1, h2) refl)
+
+pub tier_zero_ow_high_sc : (sc hc sw mq : ℕ) → 8589934590 ≤ sc →
+    TI.tier_admission sc hc sw 0 mq ≡ TI.tier_admission 8589934590 hc 0 0 mq
+tier_zero_ow_high_sc sc hc sw mq hsc =
+    door_ext (Unit {0}) tt (λ st seen. (st, TI.refuses sc hc sw 0 mq seen)) (λ st seen. (st, TI.refuses 8589934590 hc 0 0 mq seen)) (λ st s.
+      let p = TI.clip s.prompt in
+      let a = TI.clip s.allowance in
+      let q = TI.clip s.queued in
+      let w = p + 0 * a in
+      let bl = q + w in
+      let h1 : ltb sc bl ≡ false = grind only hsc in
+      let h2 : ltb 8589934590 bl ≡ false = grind in
+      let h3 : (ltb sw w && false) ≡ false = grind in
+      let h4 : (ltb 0 w && false) ≡ false = grind in
+      rw (h1, h2, h3, h4) refl)
+
+pub quad_roofline_zero_ts : (qd ow al te ce fw hm lm : ℕ) →
+    QR.quad_roofline_door qd ow 0 al te ce fw hm lm ≡ QR.quad_roofline_door qd ow 0 al te 0 fw hm lm
+quad_roofline_zero_ts qd ow al te ce fw hm lm =
+    door_ext (ℕ × Bool) (0, false) (QR.step_door qd ow 0 al te ce fw hm lm) (QR.step_door qd ow 0 al te 0 fw hm lm) (λ st s.
+      let c = QR.cap_u s.seats in
+      let p = QR.cap_u s.prompt in
+      let a = QR.cap_u s.allowance in
+      let q = QR.cap_q s.queued in
+      let ne = QR.blend_ewma st.0 q al in
+      let w = QR.quad_work qd ow p a in
+      let hr : QR.eff_rate c 0 ≡ 0 = grind in
+      let he : (ne + w) / QR.eff_rate c 0 ≡ 0 = rw hr grind in
+      let h1 : leb 0 ce ≡ true = grind in
+      let h2 : leb 0 0 ≡ true = refl in
+      rw (he, h1, h2) refl)
+
+pub quad_roofline_zero_ts_pos_te : (qd ow al te ce fw hm lm : ℕ) → 1 ≤ te →
+    QR.quad_roofline_door qd ow 0 al te ce fw hm lm ≡ QR.quad_roofline_door qd ow 0 al 1 0 fw hm lm
+quad_roofline_zero_ts_pos_te qd ow al te ce fw hm lm hte =
+    door_ext (ℕ × Bool) (0, false) (QR.step_door qd ow 0 al te ce fw hm lm) (QR.step_door qd ow 0 al 1 0 fw hm lm) (λ st s.
+      let c = QR.cap_u s.seats in
+      let p = QR.cap_u s.prompt in
+      let a = QR.cap_u s.allowance in
+      let q = QR.cap_q s.queued in
+      let ne = QR.blend_ewma st.0 q al in
+      let w = QR.quad_work qd ow p a in
+      let hr : QR.eff_rate c 0 ≡ 0 = grind in
+      let he : (ne + w) / QR.eff_rate c 0 ≡ 0 = rw hr grind in
+      let h1 : leb te 0 ≡ false = grind only hte in
+      let h2 : leb 1 0 ≡ false = refl in
+      let h3 : leb 0 ce ≡ true = grind in
+      let h4 : leb 0 0 ≡ true = refl in
+      let h5 : leb 0 (te * 2) ≡ true = grind in
+      let h6 : leb 0 (1 * 2) ≡ true = refl in
+      let h7 : ltb (te * 2) 0 ≡ false = grind in
+      let h8 : ltb (1 * 2) 0 ≡ false = refl in
+      rw (he, h1, h2, h3, h4, h5, h6, h7, h8) refl)
+
+pub quad_roofline_zero_qd_ow_high_fw : (ts al te ce fw hm lm : ℕ) → 65535 ≤ fw →
+    QR.quad_roofline_door 0 0 ts al te ce fw hm lm ≡ QR.quad_roofline_door 0 0 ts al te ce 65535 hm lm
+quad_roofline_zero_qd_ow_high_fw ts al te ce fw hm lm hfw =
+    door_ext (ℕ × Bool) (0, false) (QR.step_door 0 0 ts al te ce fw hm lm) (QR.step_door 0 0 ts al te ce 65535 hm lm) (λ st s.
+      let p = QR.cap_u s.prompt in
+      let a = QR.cap_u s.allowance in
+      let w = QR.quad_work 0 0 p a in
+      let h1 : leb w fw ≡ true = grind only hfw in
+      let h2 : leb w 65535 ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub hyst_quad_zero_ts : (qd ow al te ce tk fw fm hm lm : ℕ) →
+    HQ.hyst_quad_door qd ow 0 al te ce tk fw fm hm lm ≡ HQ.hyst_quad_door qd ow 0 al te 0 tk fw fm hm lm
+hyst_quad_zero_ts qd ow al te ce tk fw fm hm lm =
+    door_ext (ℕ × (Bool × ℕ)) (0, (false, 0)) (HQ.step_door qd ow 0 al te ce tk fw fm hm lm) (HQ.step_door qd ow 0 al te 0 tk fw fm hm lm) (λ st s.
+      let c = HQ.cap_u s.seats in
+      let p = HQ.cap_u s.prompt in
+      let a = HQ.cap_u s.allowance in
+      let q = HQ.cap_q s.queued in
+      let ne = HQ.blend_ewma st.0 q al in
+      let w = HQ.quad_work qd ow p a in
+      let hr : HQ.eff_rate c 0 ≡ 0 = grind in
+      let he : (ne + w) / HQ.eff_rate c 0 ≡ 0 = rw hr grind in
+      let h1 : leb 0 ce ≡ true = grind in
+      let h2 : leb 0 0 ≡ true = refl in
+      rw (he, h1, h2) refl)
+
+pub hyst_quad_zero_ts_pos_te : (qd ow al te ce tk fw fm hm lm : ℕ) → 1 ≤ te →
+    HQ.hyst_quad_door qd ow 0 al te ce tk fw fm hm lm ≡ HQ.hyst_quad_door qd ow 0 al 1 0 tk fw fm hm lm
+hyst_quad_zero_ts_pos_te qd ow al te ce tk fw fm hm lm hte =
+    door_ext (ℕ × (Bool × ℕ)) (0, (false, 0)) (HQ.step_door qd ow 0 al te ce tk fw fm hm lm) (HQ.step_door qd ow 0 al 1 0 tk fw fm hm lm) (λ st s.
+      let c = HQ.cap_u s.seats in
+      let p = HQ.cap_u s.prompt in
+      let a = HQ.cap_u s.allowance in
+      let q = HQ.cap_q s.queued in
+      let ne = HQ.blend_ewma st.0 q al in
+      let w = HQ.quad_work qd ow p a in
+      let hr : HQ.eff_rate c 0 ≡ 0 = grind in
+      let he : (ne + w) / HQ.eff_rate c 0 ≡ 0 = rw hr grind in
+      let h1 : leb te 0 ≡ false = grind only hte in
+      let h2 : leb 1 0 ≡ false = refl in
+      let h3 : leb 0 ce ≡ true = grind in
+      let h4 : leb 0 0 ≡ true = refl in
+      let h5 : leb 0 (te * 2) ≡ true = grind in
+      let h6 : leb 0 (1 * 2) ≡ true = refl in
+      let h7 : ltb (te * 2) 0 ≡ false = grind in
+      let h8 : ltb (1 * 2) 0 ≡ false = refl in
+      rw (he, h1, h2, h3, h4, h5, h6, h7, h8) refl)
+
+pub hyst_quad_zero_qd_ow_high_fw : (ts al te ce tk fw fm hm lm : ℕ) → 65535 ≤ fw →
+    HQ.hyst_quad_door 0 0 ts al te ce tk fw fm hm lm ≡ HQ.hyst_quad_door 0 0 ts al te ce tk 65535 fm hm lm
+hyst_quad_zero_qd_ow_high_fw ts al te ce tk fw fm hm lm hfw =
+    door_ext (ℕ × (Bool × ℕ)) (0, (false, 0)) (HQ.step_door 0 0 ts al te ce tk fw fm hm lm) (HQ.step_door 0 0 ts al te ce tk 65535 fm hm lm) (λ st s.
+      let p = HQ.cap_u s.prompt in
+      let a = HQ.cap_u s.allowance in
+      let w = HQ.quad_work 0 0 p a in
+      let h1 : leb w fw ≡ true = grind only hfw in
+      let h2 : leb w 65535 ≡ true = grind in
+      rw (h1, h2) refl)
+
+pub burst_credit_zero_ts : (qd ow al te ce tk fw fm rs bc hm lm : ℕ) →
+    BC.burst_credit_door qd ow 0 al te ce tk fw fm rs bc hm lm ≡ BC.burst_credit_door qd ow 0 al te 0 tk fw fm rs bc hm lm
+burst_credit_zero_ts qd ow al te ce tk fw fm rs bc hm lm =
+    door_ext (ℕ × (Bool × (ℕ × ℕ))) (0, (false, (0, bc))) (BC.step_door qd ow 0 al te ce tk fw fm rs bc hm lm) (BC.step_door qd ow 0 al te 0 tk fw fm rs bc hm lm) (λ st s.
+      let c = BC.cap_u s.seats in
+      let p = BC.cap_u s.prompt in
+      let a = BC.cap_u s.allowance in
+      let q = BC.cap_q s.queued in
+      let ne = BC.blend_ewma st.0 q al in
+      let w = BC.quad_work qd ow p a in
+      let hr : BC.eff_rate c 0 ≡ 0 = grind in
+      let he : (ne + w) / BC.eff_rate c 0 ≡ 0 = rw hr grind in
+      let h1 : leb 0 ce ≡ true = grind in
+      let h2 : leb 0 0 ≡ true = refl in
+      rw (he, h1, h2) refl)
+
+pub burst_credit_zero_ts_pos_te : (qd ow al te ce tk fw fm rs bc hm lm : ℕ) → 1 ≤ te →
+    BC.burst_credit_door qd ow 0 al te ce tk fw fm rs bc hm lm ≡ BC.burst_credit_door qd ow 0 al 1 0 tk fw fm rs bc hm lm
+burst_credit_zero_ts_pos_te qd ow al te ce tk fw fm rs bc hm lm hte =
+    door_ext (ℕ × (Bool × (ℕ × ℕ))) (0, (false, (0, bc))) (BC.step_door qd ow 0 al te ce tk fw fm rs bc hm lm) (BC.step_door qd ow 0 al 1 0 tk fw fm rs bc hm lm) (λ st s.
+      let c = BC.cap_u s.seats in
+      let p = BC.cap_u s.prompt in
+      let a = BC.cap_u s.allowance in
+      let q = BC.cap_q s.queued in
+      let ne = BC.blend_ewma st.0 q al in
+      let w = BC.quad_work qd ow p a in
+      let hr : BC.eff_rate c 0 ≡ 0 = grind in
+      let he : (ne + w) / BC.eff_rate c 0 ≡ 0 = rw hr grind in
+      let h1 : leb te 0 ≡ false = grind only hte in
+      let h2 : leb 1 0 ≡ false = refl in
+      let h3 : leb 0 ce ≡ true = grind in
+      let h4 : leb 0 0 ≡ true = refl in
+      let h5 : leb 0 (te * 2) ≡ true = grind in
+      let h6 : leb 0 (1 * 2) ≡ true = refl in
+      let h7 : ltb (te * 2) 0 ≡ false = grind in
+      let h8 : ltb (1 * 2) 0 ≡ false = refl in
+      let h9 : leb 0 (te * 2 + te) ≡ true = grind in
+      let h10 : leb 0 (1 * 2 + 1) ≡ true = refl in
+      rw (he, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10) refl)
+
+pub burst_credit_zero_qd_ow_high_fw : (ts al te ce tk fw fm rs bc hm lm : ℕ) → 65535 ≤ fw →
+    BC.burst_credit_door 0 0 ts al te ce tk fw fm rs bc hm lm ≡ BC.burst_credit_door 0 0 ts al te ce tk 65535 fm rs bc hm lm
+burst_credit_zero_qd_ow_high_fw ts al te ce tk fw fm rs bc hm lm hfw =
+    door_ext (ℕ × (Bool × (ℕ × ℕ))) (0, (false, (0, bc))) (BC.step_door 0 0 ts al te ce tk fw fm rs bc hm lm) (BC.step_door 0 0 ts al te ce tk 65535 fm rs bc hm lm) (λ st s.
+      let p = BC.cap_u s.prompt in
+      let a = BC.cap_u s.allowance in
+      let w = BC.quad_work 0 0 p a in
+      let h1 : leb w fw ≡ true = grind only hfw in
+      let h2 : leb w 65535 ≡ true = grind in
+      rw (h1, h2) refl)
