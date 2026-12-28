@@ -1,0 +1,403 @@
+use Rattle.by_length.specs as BL
+use Rattle.by_role.specs.Parting as BR
+use Rattle.ewma_tail_router.specs as ET
+use Rattle.home_or_free.specs as HOF
+use Rattle.least_loaded.specs as LL
+use Rattle.lpm_ratio_router.specs as LR
+use Rattle.ordering.specs as ORD
+use Rattle.round_robin.specs as RR
+use Rattle.routing.specs as RT
+from Rattle.ordering.types use Rank
+from Rattle.routing.specs use Question, Router, Side
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, true≢false
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some, some_inj
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+abbrev is_some_opt : {A : Type 0} → Option A → Bool
+is_some_opt none = false
+is_some_opt (some _) = true
+
+mod _ (rank : ℕ → Side → Option Rank) where
+  abbrev Best : Type 0
+  Best = Option (ℕ × Rank)
+
+  abbrev next : ℕ → Best → Side → Best
+  next at best s = cond s.lost best (ORD.better at (rank at s) best)
+
+  abbrev Named : ℕ → Best → List Side → Best → Type 0
+  Named at best ss r = (r ≡ best) ⊎ ((k : ℕ) × (least : Rank) × (r ≡ some (at + k, least)) × (BR.live_at ss k ≡ true))
+
+  taken_or_not : (at : ℕ) (best : Best) (s : Side) →
+      (next at best s ≡ best) ⊎ ((rk : Rank) × (next at best s ≡ some (at, rk)) × (not s.lost ≡ true))
+  taken_or_not at best s = go s.lost (rank at s) best
+    where
+      go : (z : Bool) (o : Option Rank) (best : Best) →
+          (cond z best (ORD.better at o best) ≡ best) ⊎ ((rk : Rank) × (cond z best (ORD.better at o best) ≡ some (at, rk)) × (not z ≡ true))
+      go true _ _ = inl refl
+      go false none _ = inl refl
+      go false (some rk) none = inr (rk, refl, refl)
+      go false (some rk) (some (place, least)) = by (ORD.below rk least)
+        where
+          by : (b : Bool) → (cond {A = Best} b (some (at, rk)) (some (place, least)) ≡ some (place, least)) ⊎
+              ((rk2 : Rank) × (cond {A = Best} b (some (at, rk)) (some (place, least)) ≡ some (at, rk2)) × (true ≡ true))
+          by true = inr (rk, refl, refl)
+          by false = inl refl
+
+  named : (at : ℕ) (best : Best) (ss : List Side) → Named at best ss (ORD.search rank at best ss)
+  named _ _ [] = inl refl
+  named at best (s ∷ ss) = elim (named (suc at) (next at best s) ss) [
+      | inl same ↦ elim (taken_or_not at best s) [
+          | inl kept ↦ inl (same ∙ kept)
+          | inr (rk, new, live) ↦ inr (0, rk, same ∙ new ∙ ap (λ x. some (x, rk)) omega, live) ]
+      | inr (k, least, is, live) ↦ inr (suc k, least, is ∙ ap (λ x. some (x, least)) omega, live) ]
+
+  still_some : (at : ℕ) (best : Best) (s : Side) → is_some_opt {A = ℕ × Rank} best ≡ true → is_some_opt {A = ℕ × Rank} (next at best s) ≡ true
+  still_some _ none _ wrong = absurd (cc wrong)
+  still_some at (some (place, least)) s _ = go s.lost (rank at s)
+    where
+      go : (z : Bool) (o : Option Rank) → is_some_opt {A = ℕ × Rank} (cond z (some (place, least)) (ORD.better at o (some (place, least)))) ≡ true
+      go true _ = refl
+      go false none = refl
+      go false (some rk) = by (ORD.below rk least)
+        where
+          by : (b : Bool) → is_some_opt {A = ℕ × Rank} (cond b (some (at, rk)) (some (place, least))) ≡ true
+          by true = refl
+          by false = refl
+
+  stays_some : (at : ℕ) (best : Best) (ss : List Side) → is_some_opt {A = ℕ × Rank} best ≡ true → is_some_opt {A = ℕ × Rank} (ORD.search rank at best ss) ≡ true
+  stays_some _ _ [] there = there
+  stays_some at best (s ∷ ss) there = stays_some (suc at) (next at best s) ss (still_some at best s there)
+
+  new_some : (at : ℕ) (best : Best) (s : Side) → not s.lost ≡ true → is_some_opt {A = Rank} (rank at s) ≡ true → is_some_opt {A = ℕ × Rank} (next at best s) ≡ true
+  new_some at best s = go s.lost (rank at s) best
+    where
+      go : (z : Bool) (o : Option Rank) (best : Best) → not z ≡ true → is_some_opt {A = Rank} o ≡ true → is_some_opt {A = ℕ × Rank} (cond z best (ORD.better at o best)) ≡ true
+      go true _ _ wrong _ = absurd (cc wrong)
+      go false none _ _ wrong = absurd (cc wrong)
+      go false (some _) none _ _ = refl
+      go false (some rk) (some (place, least)) _ _ = by (ORD.below rk least)
+        where
+          by : (b : Bool) → is_some_opt {A = ℕ × Rank} (cond b (some (at, rk)) (some (place, least))) ≡ true
+          by true = refl
+          by false = refl
+
+  finds_live : ((at : ℕ) (s : Side) → is_some_opt {A = Rank} (rank at s) ≡ true) →
+      (at : ℕ) (best : Best) (ss : List Side) → BR.any_live ss ≡ true → is_some_opt {A = ℕ × Rank} (ORD.search rank at best ss) ≡ true
+  finds_live _ _ _ [] wrong = absurd (cc wrong)
+  finds_live tot at best (s ∷ ss) live =
+      bool_cases s.lost
+        (λ hl. rw hl (finds_live tot (suc at) best ss (subst (λ b. cond (not b) true (BR.any_live ss) ≡ true) hl live)))
+        (λ hl. stays_some (suc at) (next at best s) ss (new_some at best s (rw hl refl) (tot at s)))
+
+  ordered_live : ((at : ℕ) (s : Side) → is_some_opt {A = Rank} (rank at s) ≡ true) →
+      (ss : List Side) → BR.any_live ss ≡ true → BR.live_at ss (ORD.or_first (ORD.first_by rank ss)) ≡ true
+  ordered_live tot ss live = elim (named 0 none ss) [
+      | inl nothing ↦ absurd (true≢false (sym (finds_live tot 0 none ss live) ∙ ap (is_some_opt {A = ℕ × Rank}) nothing))
+      | inr (k, _, is, there) ↦ subst (λ r. BR.live_at ss (ORD.or_first (ORD.place_of r)) ≡ true) (sym is) (subst (λ x. BR.live_at ss x ≡ true) omega there) ]
+
+pub ewma_tail_router_takes_live : (ow rp kw tw : ℕ) → BR.Takes_live (ET.ewma_tail_router ow rp kw tw)
+ewma_tail_router_takes_live ow rp kw tw _ q sides live = ordered_live (ET.tail_rank ow rp kw tw q) (λ _ _. refl) sides live
+
+pub lpm_ratio_router_takes_live : (hm qd ow rp kw tw : ℕ) → BR.Takes_live (LR.lpm_ratio_router hm qd ow rp kw tw)
+lpm_ratio_router_takes_live hm qd ow rp kw tw _ q sides live = ordered_live (LR.lpm_rank hm qd ow rp kw tw q) (λ _ _. refl) sides live
+
+ch_named : (price : Side → ℕ) (at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) →
+    (RT.search price at best ss ≡ best) ⊎
+    ((k v : ℕ) × (RT.search price at best ss ≡ some (at + k, v)) × (BR.live_at ss k ≡ true))
+ch_named _ _ _ [] = inl refl
+ch_named price at best (s ∷ ss) =
+    let nb = cond s.lost best (RT.better at (price s) best) in
+    elim (ch_named price (suc at) nb ss) [
+      | inl same ↦ elim (step_case s.lost best) [
+          | inl kept ↦ inl (same ∙ kept)
+          | inr (eq, lv) ↦ inr (0, price s, same ∙ eq ∙ ap (λ x. some (x, price s)) omega, lv) ]
+      | inr (k, v, is, lv) ↦ inr (suc k, v, is ∙ ap (λ x. some (x, v)) omega, lv) ]
+  where
+    step_case : (z : Bool) (b : Option (ℕ × ℕ)) →
+        (cond z b (RT.better at (price s) b) ≡ b) ⊎ ((cond z b (RT.better at (price s) b) ≡ some (at, price s)) × (not z ≡ true))
+    step_case true _ = inl refl
+    step_case false none = inr (refl, refl)
+    step_case false (some (p, lc)) = bool_cases (ltb (price s) lc) (λ h. rw h (inr (refl, refl))) (λ h. rw h (inl refl))
+
+ch_stays : (price : Side → ℕ) (at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) →
+    is_some_opt {A = ℕ × ℕ} best ≡ true → is_some_opt {A = ℕ × ℕ} (RT.search price at best ss) ≡ true
+ch_stays _ _ _ [] h = h
+ch_stays price at best (s ∷ ss) h = ch_stays price (suc at) _ ss (step_some best s.lost h)
+  where
+    step_some : (b : Option (ℕ × ℕ)) (z : Bool) → is_some_opt {A = ℕ × ℕ} b ≡ true → is_some_opt {A = ℕ × ℕ} (cond z b (RT.better at (price s) b)) ≡ true
+    step_some none _ wrong = absurd (cc wrong)
+    step_some (some _) true _ = refl
+    step_some (some (_, lc)) false _ = bool_cases (ltb (price s) lc) (λ b. rw b refl) (λ b. rw b refl)
+
+ch_finds : (price : Side → ℕ) (at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) →
+    BR.any_live ss ≡ true → is_some_opt {A = ℕ × ℕ} (RT.search price at best ss) ≡ true
+ch_finds _ _ _ [] wrong = absurd (cc wrong)
+ch_finds price at best (s ∷ ss) live = go s.lost live (λ lv. ch_finds price (suc at) best ss lv)
+  where
+    new_some : (b : Option (ℕ × ℕ)) → is_some_opt {A = ℕ × ℕ} (RT.better at (price s) b) ≡ true
+    new_some none = refl
+    new_some (some (_, lc)) = bool_cases (ltb (price s) lc) (λ b. rw b refl) (λ b. rw b refl)
+    go : (z : Bool) → cond (not z) true (BR.any_live ss) ≡ true →
+        (BR.any_live ss ≡ true → is_some_opt {A = ℕ × ℕ} (RT.search price (suc at) best ss) ≡ true) →
+        is_some_opt {A = ℕ × ℕ} (RT.search price (suc at) (cond z best (RT.better at (price s) best)) ss) ≡ true
+    go true lv rec = rec lv
+    go false _ _ = ch_stays price (suc at) (RT.better at (price s) best) ss (new_some best)
+
+pub round_robin_takes_live : BR.Takes_live RR.round_robin
+round_robin_takes_live _ q sides live =
+    elim (ch_named (λ s. ORD.turn s) 0 none sides) [
+      | inl nothing ↦ absurd (true≢false (sym (ch_finds (λ s. ORD.turn s) 0 none sides live) ∙ ap (is_some_opt {A = ℕ × ℕ}) nothing))
+      | inr (k, _, is, there) ↦ subst (λ r. BR.live_at sides (RT.place_in r) ≡ true) (sym is) (subst (λ x. BR.live_at sides x ≡ true) omega there) ]
+
+pub any_goes_home_zero : (r : Router) → HOF.Goes_home 0 r
+any_goes_home_zero _ _ _ _ _ _ _ _ _ _ = omega
+
+abbrev ChLow : Option (ℕ × ℕ) → ℕ → Type 0
+ChLow none _ = 1 ≤ 0
+ChLow (some (_, least)) n = least ≤ n
+
+ch_taken : (at a : ℕ) (best : Option (ℕ × ℕ)) → ChLow (RT.better at a best) a
+ch_taken at a none = omega
+ch_taken at a (some (place, least)) =
+    bool_cases (ltb a least)
+      (λ h. rw h omega)
+      (λ h. rw h (grind only h))
+
+ch_lower : (at a : ℕ) (best : Option (ℕ × ℕ)) (n : ℕ) → ChLow best n → ChLow (RT.better at a best) n
+ch_lower _ _ none _ wrong = absurd (omega only wrong)
+ch_lower at a (some (place, least)) n low =
+    bool_cases (ltb a least)
+      (λ h. rw h (grind only (h, low)))
+      (λ h. rw h low)
+
+ch_still : (price : Side → ℕ) (at : ℕ) (best : Option (ℕ × ℕ)) (s : Side) (n : ℕ) →
+    ChLow best n → ChLow (cond s.lost best (RT.better at (price s) best)) n
+ch_still price at best s n low = go s.lost
+  where
+    go : (z : Bool) → ChLow (cond z best (RT.better at (price s) best)) n
+    go true = low
+    go false = ch_lower at (price s) best n low
+
+ch_keeps : (price : Side → ℕ) (at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) (n : ℕ) →
+    ChLow best n → ChLow (RT.search price at best ss) n
+ch_keeps _ _ _ [] _ low = low
+ch_keeps price at best (s ∷ ss) n low = ch_keeps price (suc at) _ ss n (ch_still price at best s n low)
+
+ch_finds_low : (price : Side → ℕ) (at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) (k : ℕ) (s : Side) →
+    get_elem? ss k ≡ some s → s.lost ≡ false → ChLow (RT.search price at best ss) (price s)
+ch_finds_low _ _ _ [] _ _ wrong _ = absurd (cc wrong)
+ch_finds_low price at best (t ∷ ss) zero s same on =
+    let e : t ≡ s = some_inj.0 same in
+    let new : ChLow (cond s.lost best (RT.better at (price s) best)) (price s) =
+        subst (λ b. ChLow (cond b best (RT.better at (price s) best)) (price s)) (sym on) (ch_taken at (price s) best) in
+    ch_keeps price (suc at) _ ss (price s) (subst (λ x. ChLow (cond x.lost best (RT.better at (price x) best)) (price s)) (sym e) new)
+ch_finds_low price at best (t ∷ ss) (suc k) s there on = ch_finds_low price (suc at) _ ss k s there on
+
+abbrev ChFound : (Side → ℕ) → ℕ → Option (ℕ × ℕ) → List Side → ℕ → ℕ → Type 0
+ChFound price at best ss place least =
+    (best ≡ some (place, least)) ⊎
+    ((k : ℕ) × (side : Side) × (place ≡ at + k) × (get_elem? ss k ≡ some side) × (least ≡ price side))
+
+ch_held : (price : Side → ℕ) (at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) (place least : ℕ) →
+    RT.search price at best ss ≡ some (place, least) → ChFound price at best ss place least
+ch_held _ _ _ [] _ _ is = inl is
+ch_held price at best (s ∷ ss) place least is =
+    elim (ch_held price (suc at) (cond s.lost best (RT.better at (price s) best)) ss place least is) [
+      | inl was ↦ one_more s.lost best was
+      | inr (k, side, far, there, val) ↦ inr (suc k, side, omega only far, there, val) ]
+  where
+    one_more : (z : Bool) (b : Option (ℕ × ℕ)) → cond z b (RT.better at (price s) b) ≡ some (place, least) → ChFound price at b (s ∷ ss) place least
+    one_more true _ kept = inl kept
+    one_more false none eq =
+        let e = some_inj.0 eq in
+        let p : at ≡ place = ap (λ x. x.0) e in
+        inr (0, s, omega only p, refl, sym (ap (λ x. x.1) e))
+    one_more false (some (old, rk)) eq =
+        bool_cases (ltb (price s) rk)
+          (λ h.
+            let eq' = rw h at eq in
+            let e = some_inj.0 eq' in
+            let p : at ≡ place = ap (λ x. x.0) e in
+            inr (0, s, omega only p, refl, sym (ap (λ x. x.1) e)))
+          (λ h. inl (rw h at eq))
+
+cheapest_min : (price : Side → ℕ) (sides : List Side) (here there : Side) (place : ℕ) →
+    get_elem? sides (RT.cheapest_of price sides) ≡ some here →
+    get_elem? sides place ≡ some there → there.lost ≡ false →
+    price here ≤ price there
+cheapest_min price sides here there place said found on =
+    go (RT.search price 0 none sides) refl (ch_finds_low price 0 none sides place there found on) said
+  where
+    go : (r : Option (ℕ × ℕ)) → RT.search price 0 none sides ≡ r → ChLow r (price there) →
+        get_elem? sides (RT.place_in r) ≡ some here → price here ≤ price there
+    go none _ wrong _ = absurd (omega only wrong)
+    go (some (p, least)) is low sd = elim (ch_held price 0 none sides p least is) [
+        | inl nobody ↦ absurd (cc nobody)
+        | inr (at, side, far, fd, val) ↦
+            let peq : p ≡ at = omega only far in
+            let same : side ≡ here = some_inj.0 (sym fd ∙ ap (get_elem? sides) (sym peq) ∙ sd) in
+            let le1 : price side ≤ price there = subst (λ x. x ≤ price there) val low in
+            subst (λ x. price x ≤ price there) same le1 ]
+
+pub least_loaded_1_goes_home : (each : ℕ) → HOF.Goes_home each (LL.least_loaded 1)
+least_loaded_1_goes_home each _ question sides here there place said found on =
+    let hle : LL.load 1 question here ≤ LL.load 1 question there =
+        cheapest_min (LL.load 1 question) sides here there place said found on in
+    let hreq : ORD.requests here ≤ ORD.requests there = omega only hle in
+    let hop : HOF.opened here ≤ HOF.opened there = grind only hreq in
+    let hm : HOF.opened here * each ≤ HOF.opened there * each = mul_le_left (HOF.opened here) (HOF.opened there) each hop in
+    omega only hm
+
+abbrev SecLow : ℕ → Option (ℕ × Rank) → ℕ → Type 0
+SecLow _ none _ = 1 ≤ 0
+SecLow c (some (_, least)) n = (least.first ≡ c) × (least.second ≤ n)
+
+below_sec_true : (c : ℕ) (a b : Rank) → a.first ≡ c → b.first ≡ c → ORD.below a b ≡ true → a.second ≤ b.second
+below_sec_true c a b ha hb h =
+    let he : eqb a.first b.first ≡ true = rw (ha, hb) grind in
+    let h' : cond (eqb a.second b.second) (ltb a.third b.third) (ltb a.second b.second) ≡ true = rw he at h in
+    grind only h'
+
+below_sec_false : (c : ℕ) (a b : Rank) → a.first ≡ c → b.first ≡ c → ORD.below a b ≡ false → b.second ≤ a.second
+below_sec_false c a b ha hb h =
+    let he : eqb a.first b.first ≡ true = rw (ha, hb) grind in
+    let h' : cond (eqb a.second b.second) (ltb a.third b.third) (ltb a.second b.second) ≡ false = rw he at h in
+    grind only h'
+
+sec_taken : (c at : ℕ) (a : Rank) (best : Option (ℕ × Rank)) → a.first ≡ c →
+    ((p : ℕ) (r : Rank) → best ≡ some (p, r) → r.first ≡ c) →
+    SecLow c (ORD.better at (some a) best) a.second
+sec_taken c at a none ha _ = (ha, omega)
+sec_taken c at a (some (place, least)) ha hbf =
+    let hlf : least.first ≡ c = hbf place least refl in
+    bool_cases (ORD.below a least)
+      (λ h. rw h (ha, omega))
+      (λ h. rw h (hlf, below_sec_false c a least ha hlf h))
+
+sec_lower : (c at : ℕ) (a : Rank) (best : Option (ℕ × Rank)) (n : ℕ) → a.first ≡ c →
+    SecLow c best n → SecLow c (ORD.better at (some a) best) n
+sec_lower _ _ _ none _ _ wrong = absurd (omega only wrong)
+sec_lower c at a (some (place, least)) n ha (hlf, hle) =
+    bool_cases (ORD.below a least)
+      (λ h. let hs = below_sec_true c a least ha hlf h in rw h (ha, omega only (hs, hle)))
+      (λ h. rw h (hlf, hle))
+
+mod _ (most : ℕ) (question : Question) where
+  abbrev cval : ℕ
+  cval = cond (leb (length question.text) most) 1 0
+
+  abbrev grk : ℕ → Side → Rank
+  grk place s = record { first = BL.other_group most 0 (length question.text) place; second = ORD.requests s; third = ORD.turn s }
+
+  grk_first : (place : ℕ) (s : Side) → (grk place s).first ≡ cval
+  grk_first place s =
+      let hf : ltb place 0 ≡ false = grind in
+      rw hf refl
+
+  abbrev gnext : ℕ → Option (ℕ × Rank) → Side → Option (ℕ × Rank)
+  gnext at best s = cond s.lost best (ORD.better at (some (grk at s)) best)
+
+  abbrev FirstIs : Option (ℕ × Rank) → Type 0
+  FirstIs best = (p : ℕ) (r : Rank) → best ≡ some (p, r) → r.first ≡ cval
+
+  gnext_first : (at : ℕ) (best : Option (ℕ × Rank)) (s : Side) → FirstIs best → FirstIs (gnext at best s)
+  gnext_first at best s hbf p r eq = go s.lost eq
+    where
+      go_opt : (b : Option (ℕ × Rank)) → FirstIs b → ORD.better at (some (grk at s)) b ≡ some (p, r) → r.first ≡ cval
+      go_opt none _ e = subst (λ x. x.first ≡ cval) (ap (λ x. x.1) (some_inj.0 e)) (grk_first at s)
+      go_opt (some (old, rk)) hb e =
+          bool_cases (ORD.below (grk at s) rk)
+            (λ h.
+              let e' = rw h at e in
+              subst (λ x. x.first ≡ cval) (ap (λ x. x.1) (some_inj.0 e')) (grk_first at s))
+            (λ h. hb p r (rw h at e))
+      go : (z : Bool) → cond z best (ORD.better at (some (grk at s)) best) ≡ some (p, r) → r.first ≡ cval
+      go true e = hbf p r e
+      go false e = go_opt best hbf e
+
+  gstill : (at : ℕ) (best : Option (ℕ × Rank)) (s : Side) (n : ℕ) → SecLow cval best n → SecLow cval (gnext at best s) n
+  gstill at best s n low =
+      bool_cases s.lost
+        (λ h. rw h low)
+        (λ h. rw h (sec_lower cval at (grk at s) best n (grk_first at s) low))
+
+  gkeeps : (at : ℕ) (best : Option (ℕ × Rank)) (ss : List Side) (n : ℕ) → SecLow cval best n → SecLow cval (ORD.search (BL.group most 0 question) at best ss) n
+  gkeeps _ _ [] _ low = low
+  gkeeps at best (s ∷ ss) n low = gkeeps (suc at) (gnext at best s) ss n (gstill at best s n low)
+
+  gfinds : (at : ℕ) (best : Option (ℕ × Rank)) (ss : List Side) (k : ℕ) (s : Side) → FirstIs best →
+      get_elem? ss k ≡ some s → s.lost ≡ false → SecLow cval (ORD.search (BL.group most 0 question) at best ss) (ORD.requests s)
+  gfinds _ _ [] _ _ _ wrong _ = absurd (cc wrong)
+  gfinds at best (t ∷ ss) zero s hbf same on =
+      let e : t ≡ s = some_inj.0 same in
+      let new : SecLow cval (gnext at best s) (ORD.requests s) =
+          subst (λ b. SecLow cval (cond b best (ORD.better at (some (grk at s)) best)) (ORD.requests s)) (sym on) (sec_taken cval at (grk at s) best (grk_first at s) hbf) in
+      gkeeps (suc at) (gnext at best t) ss (ORD.requests s) (subst (λ x. SecLow cval (gnext at best x) (ORD.requests s)) (sym e) new)
+  gfinds at best (t ∷ ss) (suc k) s hbf there on = gfinds (suc at) (gnext at best t) ss k s (gnext_first at best t hbf) there on
+
+  abbrev GFound : ℕ → Option (ℕ × Rank) → List Side → ℕ → Rank → Type 0
+  GFound at best ss place least =
+      (best ≡ some (place, least)) ⊎
+      ((k : ℕ) × (side : Side) × (place ≡ at + k) × (get_elem? ss k ≡ some side) × (least ≡ grk (at + k) side))
+
+  gheld : (at : ℕ) (best : Option (ℕ × Rank)) (ss : List Side) (place : ℕ) (least : Rank) →
+      ORD.search (BL.group most 0 question) at best ss ≡ some (place, least) → GFound at best ss place least
+  gheld _ _ [] _ _ is = inl is
+  gheld at best (s ∷ ss) place least is =
+      elim (gheld (suc at) (gnext at best s) ss place least is) [
+        | inl was ↦ one_more s.lost best was
+        | inr (k, side, far, there, rk) ↦ inr (suc k, side, omega only far, there, rk ∙ ap (λ x. grk x side) omega) ]
+    where
+      one_more : (z : Bool) (b : Option (ℕ × Rank)) → cond z b (ORD.better at (some (grk at s)) b) ≡ some (place, least) → GFound at b (s ∷ ss) place least
+      one_more true _ kept = inl kept
+      one_more false none eq =
+          let e = some_inj.0 eq in
+          let p : at ≡ place = ap (λ x. x.0) e in
+          inr (0, s, omega only p, refl, sym (ap (λ x. x.1) e) ∙ ap (λ x. grk x s) omega)
+      one_more false (some (old, rk)) eq =
+          bool_cases (ORD.below (grk at s) rk)
+            (λ h.
+              let eq' = rw h at eq in
+              let e = some_inj.0 eq' in
+              let p : at ≡ place = ap (λ x. x.0) e in
+              inr (0, s, omega only p, refl, sym (ap (λ x. x.1) e) ∙ ap (λ x. grk x s) omega))
+            (λ h. inl (rw h at eq))
+
+  gmin : (sides : List Side) (here there : Side) (place : ℕ) →
+      get_elem? sides (ORD.or_first (ORD.first_by (BL.group most 0 question) sides)) ≡ some here →
+      get_elem? sides place ≡ some there → there.lost ≡ false →
+      ORD.requests here ≤ ORD.requests there
+  gmin sides here there place said found on =
+      go (ORD.search (BL.group most 0 question) 0 none sides) refl (gfinds 0 none sides place there (λ _ _ wrong. absurd (cc wrong)) found on) said
+    where
+      go : (r : Option (ℕ × Rank)) → ORD.search (BL.group most 0 question) 0 none sides ≡ r → SecLow cval r (ORD.requests there) →
+          get_elem? sides (ORD.or_first (ORD.place_of r)) ≡ some here → ORD.requests here ≤ ORD.requests there
+      go none _ wrong _ = absurd (omega only wrong)
+      go (some (p, least)) is (_, low) sd = elim (gheld 0 none sides p least is) [
+          | inl nobody ↦ absurd (cc nobody)
+          | inr (at, side, far, fd, rk) ↦
+              let peq : p ≡ at = omega only far in
+              let same : side ≡ here = some_inj.0 (sym fd ∙ ap (get_elem? sides) (sym peq) ∙ sd) in
+              let le1 : ORD.requests side ≤ ORD.requests there = subst (λ x. x.second ≤ ORD.requests there) rk low in
+              subst (λ x. ORD.requests x ≤ ORD.requests there) same le1 ]
+
+pub by_length_zero_short_goes_home : (each most : ℕ) → HOF.Goes_home each (BL.by_length most 0)
+by_length_zero_short_goes_home each most _ question sides here there place said found on =
+    let hreq : ORD.requests here ≤ ORD.requests there = gmin most question sides here there place said found on in
+    let hop : HOF.opened here ≤ HOF.opened there = grind only hreq in
+    let hm : HOF.opened here * each ≤ HOF.opened there * each = mul_le_left (HOF.opened here) (HOF.opened there) each hop in
+    omega only hm
