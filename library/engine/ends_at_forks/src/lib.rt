@@ -1,0 +1,656 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::later;
+use coalesced::common;
+use gathering::Crowd;
+use guessed::Question;
+use hearing_guesser::Draft;
+use overlapped::Seat;
+use running_ahead::{Berth, Choice, Considered, Flights, Thinker};
+use shared_memory::Memory;
+use shelved::tick;
+
+#[derive(Drop)]
+pub struct Past {
+    pub owner: u64,
+    pub text: Vec<u32>,
+}
+
+#[derive(Drop)]
+pub struct Rule {
+    pub unit: usize,
+    pub past: usize,
+    pub least: usize,
+}
+
+#[derive(Drop)]
+pub struct Known {
+    pub pasts: Vec<Past>,
+    pub shelf: Shelf,
+    pub trials: Vec<Trial>,
+}
+
+#[derive(Drop)]
+pub struct Trial {
+    pub owner: u64,
+    pub size: usize,
+    pub text: Vec<u32>,
+    pub since: usize,
+    pub cut: bool,
+}
+
+#[derive(Drop)]
+pub struct Place {
+    pub text: Vec<u32>,
+    pub last: usize,
+    pub found: bool,
+}
+
+#[derive(Drop)]
+pub struct Shelf {
+    pub places: Vec<Place>,
+    pub clock: usize,
+}
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn units(unit: usize, n: usize) -> usize
+    ensures { result ≡ specs.units unit n }
+{
+    if unit == 0 { return n; }
+    n.saturating_sub(n % unit)
+}
+
+#[total]
+fn fork_at(rule: &Rule, text: &[u32], old: &[u32]) -> usize
+    ensures { result ≡ specs.fork_at rule.now text.now old.now }
+{
+    let shared = common(old, text);
+    let n = units(rule.unit, shared);
+    if rule.past <= old.len().saturating_sub(shared) && rule.least <= n && n < text.len() { n } else { 0 }
+}
+
+#[total]
+pub fn fork_in(rule: &Rule, pasts: &[Past], text: &[u32]) -> usize
+    ensures { result ≡ specs.fork_in rule.now pasts.now text.now 0 }
+{
+    let mut found = 0;
+    let mut rest = pasts;
+    while !rest.is_empty() {
+        let n = fork_at(rule, text, &rest[0].text);
+        if found < n { found = n; }
+        rest = &rest[1..];
+    }
+    found
+}
+
+#[total]
+pub fn is_fork(rule: &Rule, pasts: &[Past], text: &[u32], length: usize) -> bool
+    ensures { result ≡ specs.is_fork rule.now pasts.now text.now length }
+{
+    let mut rest = pasts;
+    while !rest.is_empty() {
+        if fork_at(rule, text, &rest[0].text) == length { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn really_there(over: usize, seats: &[Seat], shares: &[usize]) -> usize
+    ensures { result ≡ specs.really_there over seats.now shares.now 0 }
+{
+    let mut found = 0;
+    let mut rest = seats;
+    let mut row = shares;
+    while !rest.is_empty() {
+        if row.is_empty() { return found; }
+        if found < row[0] && rest[0].text.len().saturating_sub(row[0]) <= over { found = row[0]; }
+        rest = &rest[1..];
+        row = &row[1..];
+    }
+    found
+}
+
+#[total]
+pub fn same_text(a: &[u32], b: &[u32]) -> bool
+    ensures { result ≡ specs.same_text a.now b.now }
+{
+    a.len() == b.len() && common(a, b) == b.len()
+}
+
+#[total]
+fn worth_it(rule: &Rule, there: usize, to: usize) -> bool
+    ensures { result ≡ specs.worth_it rule.now there to }
+{
+    there <= to && rule.least <= to - there
+}
+
+#[total]
+fn begins(front: &[u32], text: &[u32], most: usize) -> bool
+    ensures { result ≡ specs.begins front.now text.now most }
+{
+    front.len() <= most && common(front, text) == front.len()
+}
+
+#[total]
+pub fn deepest(places: &[Place], text: &[u32], most: usize) -> (usize, usize)
+    ensures { result ≡ specs.deepest places.now text.now most 0 (0, 0) }
+{
+    let mut index = 0;
+    let mut deep = 0;
+    let mut i = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        let size = rest[0].text.len();
+        if deep < size && begins(&rest[0].text, text, most) {
+            index = i;
+            deep = size;
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    (index, deep)
+}
+
+#[total]
+fn all_used(places: Vec<Place>, text: &[u32], most: usize, clock: usize) -> Vec<Place>
+    ensures { result ≡ specs.all_used places text.now most clock }
+{
+    let mut out = Vec::new();
+    for place in places {
+        if begins(&place.text, text, most) { out.push(Place { text: place.text, last: clock, found: true }); } else { out.push(place); }
+    }
+    out
+}
+
+#[total]
+pub fn used(shelf: Shelf, text: &[u32], most: usize) -> Shelf
+    ensures { result ≡ specs.used shelf text.now most }
+{
+    let Shelf { places, clock } = shelf;
+    Shelf { places: all_used(places, text, most, clock), clock }
+}
+
+#[total]
+fn goes_before(place: &Place, found: bool, last: usize) -> bool
+    ensures { result ≡ specs.goes_before place.now found last }
+{
+    if place.found { found && place.last < last } else { found || place.last < last }
+}
+
+#[total]
+fn first_out(places: &[Place]) -> usize
+    ensures { result ≡ specs.first_out places.now 0 (0, specs.true, 18446744073709551615) }
+{
+    let mut index = 0;
+    let mut found = true;
+    let mut last: usize = 18446744073709551615;
+    let mut i = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        if goes_before(&rest[0], found, last) {
+            index = i;
+            found = rest[0].found;
+            last = rest[0].last;
+        }
+        i += 1;
+        rest = &rest[1..];
+    }
+    index
+}
+
+#[total]
+pub fn place_for(room: usize, places: &[Place]) -> usize
+    ensures { result ≡ specs.place_for room places.now }
+{
+    if places.len() < room { places.len() } else { first_out(places) }
+}
+
+#[total]
+fn holds_it(places: &[Place], text: &[u32]) -> bool
+    ensures { result ≡ specs.holds_it places.now text.now }
+{
+    let mut rest = places;
+    while !rest.is_empty() {
+        if same_text(&rest[0].text, text) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn all_forgotten(places: Vec<Place>, text: &[u32]) -> Vec<Place>
+    ensures { result ≡ specs.all_forgotten places text.now }
+{
+    let mut out = Vec::new();
+    for place in places {
+        if same_text(&place.text, text) { out.push(Place { text: Vec::new(), last: 0, found: false }); } else { out.push(place); }
+    }
+    out
+}
+
+#[total]
+pub fn forget(shelf: Shelf, text: &[u32]) -> Shelf
+    ensures { result ≡ specs.forget shelf text.now }
+{
+    let Shelf { places, clock } = shelf;
+    Shelf { places: all_forgotten(places, text), clock }
+}
+
+#[total]
+fn last_at(places: &[Place], index: usize) -> usize
+    ensures { result ≡ (specs.get_or places.now index (specs.no_place)).last }
+{
+    if index < places.len() { places[index].last } else { 0 }
+}
+
+#[total]
+pub fn has_room(room: usize, shelf: &Shelf, text: &[u32]) -> bool
+    ensures { result ≡ specs.has_room room shelf.now text.now }
+{
+    room != 0 && !holds_it(&shelf.places, text) && last_at(&shelf.places, place_for(room, &shelf.places)) != shelf.clock
+}
+
+#[total]
+fn put_place(places: Vec<Place>, index: usize, place: Place) -> Vec<Place>
+    ensures { result ≡ specs.put_place places index place }
+{
+    let mut places = places;
+    if index < places.len() { places[index] = place; } else { places.push(place); }
+    places
+}
+
+#[total]
+pub fn put(room: usize, shelf: Shelf, text: &[u32]) -> Shelf
+    ensures { result ≡ specs.put room shelf text.now }
+{
+    if !has_room(room, &shelf, text) { return shelf; }
+    let Shelf { places, clock } = shelf;
+    let index = place_for(room, &places);
+    Shelf { places: put_place(places, index, Place { text: copied(text), last: clock, found: false }), clock }
+}
+
+#[total]
+fn stands(places: &[Place], text: &[u32]) -> usize
+    ensures { result ≡ specs.stands places.now text.now }
+{
+    deepest(places, text, text.len()).1
+}
+
+#[total]
+fn beyond(shared: usize, there: usize, size: usize, cut: usize) -> usize
+    ensures { result ≡ specs.beyond shared there size cut }
+{
+    if !(shared < there && cut != 0 && cut < size) { return cut; }
+    let more = cut.saturating_sub(shared);
+    if size.saturating_sub(there) <= more { 0 } else { there + more }
+}
+
+#[total]
+fn ended(shared: usize, to: usize, size: usize, cut: usize) -> usize
+    ensures { result ≡ specs.ended shared to size cut }
+{
+    let end = if cut == 0 { size } else { cut };
+    if shared < to && to < end { to } else { cut }
+}
+
+#[total]
+fn one_cut(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], places: &[Place], choice: &Choice, shares: &[usize], cut: usize) -> usize
+    ensures { result ≡ specs.one_cut over seats.now rule.now pasts.now places.now choice.now shares.now cut }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => {
+            let shared = really_there(over, seats, shares);
+            let there = stands(places, &q.text);
+            let to = fork_in(rule, pasts, &q.text);
+            let further = beyond(shared, there, q.text.len(), cut);
+            if worth_it(rule, there, to) { ended(shared, to, q.text.len(), further) } else { further }
+        }
+        Choice::Ahead(_) => cut,
+    }
+}
+
+#[total]
+fn all_cuts(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], places: &[Place], goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.all_cuts over seats.now rule.now pasts.now places.now goes.now rows.now cuts.now }
+{
+    let mut out = Vec::new();
+    let mut rest = goes;
+    let mut shares = rows;
+    let mut sizes = cuts;
+    while !rest.is_empty() {
+        let cut = if sizes.is_empty() { 0 } else { sizes[0] };
+        if shares.is_empty() {
+            out.push(one_cut(over, seats, rule, pasts, places, &rest[0], &[], cut));
+        } else {
+            out.push(one_cut(over, seats, rule, pasts, places, &rest[0], &shares[0], cut));
+        }
+        rest = &rest[1..];
+        shares = later(shares);
+        sizes = later(sizes);
+    }
+    out
+}
+
+#[total]
+fn remembers(owner: u64, pasts: &[Past]) -> bool
+    ensures { result ≡ specs.remembers owner pasts.now }
+{
+    let mut rest = pasts;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+pub fn last_ones(most: usize, all: Vec<Past>) -> Vec<Past>
+    ensures { result ≡ specs.last_ones most all }
+{
+    let mut all = all;
+    if most < all.len() { all.split_off(all.len() - most) } else { all }
+}
+
+#[total]
+fn note_one(texts: usize, pasts: Vec<Past>, choice: &Choice) -> Vec<Past>
+    ensures { result ≡ specs.note_one texts pasts choice.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => {
+            if remembers(q.owner, &pasts) { return pasts; }
+            let mut all = pasts;
+            all.push(Past { owner: q.owner, text: copied(&q.text) });
+            last_ones(texts, all)
+        }
+        Choice::Ahead(_) => pasts,
+    }
+}
+
+#[total]
+fn all_noted(texts: usize, pasts: Vec<Past>, goes: &[Choice]) -> Vec<Past>
+    ensures { result ≡ specs.all_noted texts pasts goes.now }
+{
+    let mut now = pasts;
+    let mut rest = goes;
+    while !rest.is_empty() {
+        now = note_one(texts, now, &rest[0]);
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+fn first_of(text: &[u32], n: usize) -> Vec<u32>
+    ensures { result ≡ specs.take n text.now }
+{
+    if n < text.len() { copied(&text[..n]) } else { copied(text) }
+}
+
+#[total]
+fn found_one(over: usize, seats: &[Seat], shelf: Shelf, text: &[u32], shares: &[usize]) -> Shelf
+    ensures { result ≡ specs.cond (specs.ltb (specs.really_there over seats.now shares.now 0) (specs.stands shelf.places text.now)) (specs.used shelf text.now (specs.length text.now)) shelf }
+{
+    if really_there(over, seats, shares) < stands(&shelf.places, text) { used(shelf, text, text.len()) } else { shelf }
+}
+
+#[total]
+fn all_found(over: usize, seats: &[Seat], shelf: Shelf, goes: &[Choice], rows: &[Vec<usize>]) -> Shelf
+    ensures { result ≡ specs.all_found over seats.now shelf goes.now rows.now }
+{
+    let mut now = shelf;
+    let mut rest = goes;
+    let mut shares = rows;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => {
+                now = if shares.is_empty() { found_one(over, seats, now, &q.text, &[]) } else { found_one(over, seats, now, &q.text, &shares[0]) };
+            }
+            Choice::Ahead(_) => {}
+        }
+        rest = &rest[1..];
+        shares = later(shares);
+    }
+    now
+}
+
+#[total]
+fn is_new(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], places: &[Place], text: &[u32], shares: &[usize], cut: usize) -> bool
+    ensures { result ≡ specs.is_new over seats.now rule.now pasts.now places.now text.now shares.now cut }
+{
+    let to = fork_in(rule, pasts, text);
+    worth_it(rule, stands(places, text), to) && really_there(over, seats, shares) < to && cut == to
+}
+
+#[total]
+fn put_one(room: usize, owner: u64, size: usize, text: Vec<u32>, before: (Shelf, Vec<Trial>)) -> (Shelf, Vec<Trial>)
+    ensures { result ≡ specs.put_one room owner size text before }
+{
+    let (shelf, trials) = before;
+    let mut trials = trials;
+    if !has_room(room, &shelf, &text) { return (shelf, trials); }
+    let since = shelf.clock;
+    let shelf = put(room, shelf, &text);
+    trials.push(Trial { owner, size, text, since, cut: false });
+    (shelf, trials)
+}
+
+#[total]
+fn put_if_new(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], places: &[Place], room: usize, before: (Shelf, Vec<Trial>), q: &Question, shares: &[usize], cut: usize) -> (Shelf, Vec<Trial>)
+    ensures { result ≡ specs.cond (specs.goes_down q.now.careful (specs.is_new over seats.now rule.now pasts.now places.now q.now.text shares.now cut)) (specs.put_one room q.now.owner (specs.length q.now.text) (specs.take cut q.now.text) before) before }
+{
+    if !q.careful && is_new(over, seats, rule, pasts, places, &q.text, shares, cut) { put_one(room, q.owner, q.text.len(), first_of(&q.text, cut), before) } else { before }
+}
+
+#[total]
+fn all_put(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], places: &[Place], room: usize, first: (Shelf, Vec<Trial>), goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> (Shelf, Vec<Trial>)
+    ensures { result ≡ specs.all_put over seats.now rule.now pasts.now places.now room first goes.now rows.now cuts.now }
+{
+    let mut now = first;
+    let mut rest = goes;
+    let mut shares = rows;
+    let mut sizes = cuts;
+    while !rest.is_empty() {
+        let cut = if sizes.is_empty() { 0 } else { sizes[0] };
+        match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => {
+                now = if shares.is_empty() { put_if_new(over, seats, rule, pasts, places, room, now, q, &[], cut) } else { put_if_new(over, seats, rule, pasts, places, room, now, q, &shares[0], cut) };
+            }
+            Choice::Ahead(_) => {}
+        }
+        rest = &rest[1..];
+        shares = later(shares);
+        sizes = later(sizes);
+    }
+    now
+}
+
+#[total]
+fn if_cut(trial: &Trial, so: usize) -> usize
+    ensures { result ≡ specs.if_cut trial.now so }
+{
+    if trial.cut { so } else { 2 }
+}
+
+#[total]
+fn seen_at(trial: &Trial, text: &[u32], careful: bool, there: usize) -> usize
+    ensures { result ≡ specs.seen_at trial.now text.now careful there }
+{
+    if trial.size < text.len() { return if_cut(trial, 1); }
+    if careful || there < trial.text.len() { return 2; }
+    if there == trial.text.len() { 4 } else { if_cut(trial, 0) }
+}
+
+#[total]
+fn seen(over: usize, seats: &[Seat], trial: &Trial, goes: &[Choice], rows: &[Vec<usize>]) -> usize
+    ensures { result ≡ specs.seen over seats.now trial.now goes.now rows.now }
+{
+    let mut rest = goes;
+    let mut shares = rows;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => {
+                if q.owner == trial.owner {
+                    let there = if shares.is_empty() { really_there(over, seats, &[]) } else { really_there(over, seats, &shares[0]) };
+                    return seen_at(trial, &q.text, q.careful, there);
+                }
+            }
+            Choice::Ahead(r) => {
+                if r.question.owner == trial.owner { return if_cut(trial, if trial.size < r.question.text.len() { 1 } else { 0 }); }
+            }
+        }
+        rest = &rest[1..];
+        shares = later(shares);
+    }
+    3
+}
+
+#[total]
+fn verdict(over: usize, seats: &[Seat], clock: usize, trial: &Trial, goes: &[Choice], rows: &[Vec<usize>]) -> usize
+    ensures { result ≡ specs.verdict over seats.now clock trial.now goes.now rows.now }
+{
+    let v = seen(over, seats, trial, goes, rows);
+    if v != 3 { return v; }
+    if 64 < clock && trial.since < clock - 64 { 2 } else { 0 }
+}
+
+#[total]
+fn all_judged(over: usize, seats: &[Seat], goes: &[Choice], rows: &[Vec<usize>], trials: &[Trial], shelf: Shelf) -> Shelf
+    ensures { result ≡ specs.all_judged over seats.now goes.now rows.now trials.now shelf }
+{
+    let mut now = shelf;
+    let mut rest = trials;
+    while !rest.is_empty() {
+        if verdict(over, seats, now.clock, &rest[0], goes, rows) == 2 { now = forget(now, &rest[0].text); }
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+fn still_tried(over: usize, seats: &[Seat], clock: usize, goes: &[Choice], rows: &[Vec<usize>], trials: Vec<Trial>) -> Vec<Trial>
+    ensures { result ≡ specs.still_tried over seats.now clock goes.now rows.now trials }
+{
+    let mut out = Vec::new();
+    for trial in trials {
+        let v = verdict(over, seats, clock, &trial, goes, rows);
+        if v == 0 {
+            out.push(trial);
+        } else if v == 4 {
+            out.push(Trial { owner: trial.owner, size: trial.size, text: trial.text, since: trial.since, cut: true });
+        }
+    }
+    out
+}
+
+#[total]
+fn all_copied(places: &[Place]) -> Vec<Place>
+    ensures { result ≡ places.now }
+{
+    let mut out = Vec::new();
+    let mut rest = places;
+    while !rest.is_empty() {
+        out.push(Place { text: copied(&rest[0].text), last: rest[0].last, found: rest[0].found });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn known_after(over: usize, seats: &[Seat], rule: &Rule, pasts: &[Past], room: usize, shelf: Shelf, trials: Vec<Trial>, goes: &[Choice], rows: &[Vec<usize>], cuts: &[usize]) -> (Shelf, Vec<Trial>)
+    ensures { result ≡ specs.known_after over seats.now rule.now pasts.now room shelf trials goes.now rows.now cuts.now }
+{
+    let Shelf { places, clock } = shelf;
+    let old = all_copied(&places);
+    let found = all_found(over, seats, Shelf { places, clock: tick(clock) }, goes, rows);
+    all_put(over, seats, rule, pasts, &old, room, (found, trials), goes, rows, cuts)
+}
+
+#[derive(Drop)]
+struct Forking<M> {
+    rule: Rule,
+    texts: usize,
+    most: usize,
+    over: usize,
+    mind: M,
+    known: Known,
+}
+
+impl<level l, M: Thinker<l>> Thinker<l> for Forking<M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.forking it.rule it.texts it.most it.over (M-Thinker.meaning it.mind) it.known };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
+        self.mind.holds_back(h, on)
+    }
+
+    #[total]
+    fn memory(&self) -> Memory {
+        self.mind.memory()
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        self.mind.longest()
+    }
+
+    #[total]
+    fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
+        self.mind.gives(h, second)
+    }
+
+    #[total]
+    fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
+        self.mind.stays_out(h, second)
+    }
+
+    #[total]
+    fn hears(&mut self, drafts: &[Draft]) {
+        self.mind.hears(drafts);
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let before = std::mem::take(&mut self.known.pasts);
+        let old = Shelf { places: std::mem::take(&mut self.known.shelf.places), clock: self.known.shelf.clock };
+        let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
+        let pasts = all_noted(self.texts, before, &goes);
+        let trials = std::mem::take(&mut self.known.trials);
+        let old = all_judged(self.over, seats, &goes, &rows, &trials, old);
+        let trials = still_tried(self.over, seats, old.clock, &goes, &rows, trials);
+        let cuts = all_cuts(self.over, seats, &self.rule, &pasts, &old.places, &goes, &rows, &cuts);
+        let (shelf, trials) = known_after(self.over, seats, &self.rule, &pasts, self.most, old, trials, &goes, &rows, &cuts);
+        self.known = Known { pasts, shelf, trials };
+        Considered { goes, rows, told, cuts }
+    }
+}
+
+#[total]
+pub fn ends_at_forks_open<level l, M: Thinker<l> + Drop<l>>(thinker: M, unit: u64, past: u64, least: u64, texts: u64, forks: u64, over: u64) -> impl Thinker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Unit_size unit × specs.Past past × specs.Least least × specs.Texts texts × specs.Forks forks × specs.Over over }
+    ensures { result-Thinker.meaning result ≡ specs.ends_at_forks (M-Thinker.meaning thinker) unit past least texts forks over }
+{
+    let rule = Rule { unit: unit as usize, past: past as usize, least: least as usize };
+    Forking { rule, texts: texts as usize, most: forks as usize, over: over as usize, mind: thinker, known: Known { pasts: Vec::new(), shelf: Shelf { places: Vec::new(), clock: 0 }, trials: Vec::new() } }
+}
