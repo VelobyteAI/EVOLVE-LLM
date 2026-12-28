@@ -1,0 +1,420 @@
+use Rattle.ending.specs.Cutting as CUT
+use Rattle.ending.specs.Ending as END
+use Rattle.stop_code_loop_watch.specs as CL
+use Rattle.stop_entropy_collapse.specs as EC
+use Rattle.stop_line_loop.specs as LL
+use Rattle.stop_ngram_entropy.specs as NE
+use Rattle.stop_runaway.specs as RA
+from Rattle.channels.specs use marks
+from Rattle.ending.specs.Pacing use pace
+from Rattle.law.specs.Callable use Bytes
+from Rattle.marks.specs.Fit use closes
+from Rattle.marks.specs.Signing use signed
+from Rattle.playing.specs.Veil use Veil
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌
+from std.Option use Option
+from std.Path use ◌≡◌, refl, ap, fun_ext, subst, sym, ◌∙◌
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+and_cond : (b1 b2 : Bool) (x y : ℕ) → cond (b1 && b2) x y ≡ cond b1 (cond b2 x y) y
+and_cond true _ _ _ = refl
+and_cond false _ _ _ = refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+mul_le_right : (a b c : ℕ) → b ≤ c → a * b ≤ a * c
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc a) b c less = let rest = mul_le_right a b c less in omega only (rest, less)
+
+mul_suc_l : (a b : ℕ) → (suc a) * b ≡ b + a * b
+mul_suc_l _ _ = refl
+
+mul_add1_r : (a b : ℕ) → (a + 1) * b ≡ a * b + b
+mul_add1_r zero _ = omega
+mul_add1_r (suc a) b = let h = mul_add1_r a b in omega only h
+
+prod_lt_false : (cap count step total tot : ℕ) → tot + 1 ≤ (cap + 1) * step → count * step ≤ total → total ≤ tot → ltb cap count ≡ false
+prod_lt_false cap count step total tot hprod hinv htot =
+    bool_cases (ltb cap count)
+      (λ hlt.
+        let h1 : cap + 1 ≤ count = grind only hlt in
+        let h2 : (cap + 1) * step ≤ count * step = mul_le_left (cap + 1) count step h1 in
+        absurd (omega only (hprod, h2, hinv, htot)))
+      (λ hlt. hlt)
+
+bump_total_inv : {P : ℕ → Type 0} (total tot : ℕ) →
+    (total ≤ tot → P (suc total)) →
+    (cond (leb total tot) (suc total) total ≤ tot → P (cond (leb total tot) (suc total) total))
+bump_total_inv {P} total tot h hle =
+    bool_cases (leb total tot)
+      (λ h1.
+        let ha : total ≤ tot = grind only h1 in
+        rw h1 (h ha))
+      (λ h1.
+        let hgt : tot < total = grind only h1 in
+        let ha : total ≤ tot = subst (λ n. n ≤ tot) (rw h1 refl) hle in
+        absurd (omega only (hgt, ha)))
+
+bump_inc : (a b tot : ℕ) → (a ≤ tot → b ≤ a) → (b' : ℕ) → b' ≤ suc b →
+    (cond (leb a tot) (suc a) a ≤ tot → b' ≤ cond (leb a tot) (suc a) a)
+bump_inc a b tot h b' hb' = bump_total_inv a tot (λ ha. let hba = h ha in omega only (hba, hb'))
+
+win_step_inv : (wl mn bc bad pos total : ℕ) (is_nov : Bool) (novel : ℕ) →
+    bad * wl + pos ≤ total →
+    (let np = EC.bump32 pos in
+     cond (leb wl np)
+       (cond (ltb (cond is_nov (EC.bump32 novel) novel) mn) (EC.bump bad bc) 0 * wl + 0)
+       (bad * wl + np)) ≤ suc total
+win_step_inv wl mn bc bad pos total is_nov novel hinv =
+    let np = EC.bump32 pos in
+    let hnp : np ≤ suc pos = grind in
+    bool_cases (leb wl np)
+      (λ hw.
+        let hwl : wl ≤ np = grind only hw in
+        let hnb : cond (ltb (cond is_nov (EC.bump32 novel) novel) mn) (EC.bump bad bc) 0 ≤ suc bad = grind in
+        let hm : cond (ltb (cond is_nov (EC.bump32 novel) novel) mn) (EC.bump bad bc) 0 * wl ≤ (suc bad) * wl =
+            mul_le_left _ (suc bad) wl hnb in
+        rw hw (omega only (hm, hwl, hnp, hinv)))
+      (λ hw. rw hw (omega only (hnp, hinv)))
+
+line_step_inv : (ml rc reps cl total : ℕ) (hit : Bool) →
+    reps * (ml + 1) + cl ≤ total →
+    (cond (leb ml cl && hit) (LL.bump reps rc) (cond (eqb cl 0) reps 0)) * (ml + 1) + 0 ≤ suc total
+line_step_inv ml rc reps cl total hit hinv =
+    bool_cases (leb ml cl)
+      (λ hml.
+        let h1 : ml ≤ cl = grind only hml in
+        let hnr : cond (true && hit) (LL.bump reps rc) (cond (eqb cl 0) reps 0) ≤ suc reps = grind in
+        let hm : cond (true && hit) (LL.bump reps rc) (cond (eqb cl 0) reps 0) * (ml + 1) ≤ (suc reps) * (ml + 1) =
+            mul_le_left _ (suc reps) (ml + 1) hnr in
+        rw hml (omega only (hm, h1, hinv)))
+      (λ hml.
+        let hnr : cond (false && hit) (LL.bump reps rc) (cond (eqb cl 0) reps 0) ≤ reps = grind in
+        let hm : cond (false && hit) (LL.bump reps rc) (cond (eqb cl 0) reps 0) * (ml + 1) ≤ reps * (ml + 1) =
+            mul_le_left _ reps (ml + 1) hnr in
+        rw hml (omega only (hm, hinv)))
+
+cut_at_sim : {S1 S2 : Type 0} (w1 : CUT.Watch S1) (w2 : CUT.Watch S2) (R : S1 → S2 → Type 0)
+    (hs : (s1 : S1) (s2 : S2) (x : ℕ) → R s1 s2 → R (w1.step s1 x) (w2.step s2 x))
+    (he : (s1 : S1) (s2 : S2) → R s1 s2 → w1.enough s1 ≡ w2.enough s2)
+    (s1 : S1) (s2 : S2) (owed : ℕ) (shut : Bool) (t : Bytes) → R s1 s2 →
+    CUT.cut_at w1 (record { state = s1; owed = owed; shut = shut }) t ≡
+    CUT.cut_at w2 (record { state = s2; owed = owed; shut = shut }) t
+cut_at_sim _ _ _ _ _ _ _ _ _ [] _ = refl
+cut_at_sim w1 w2 R hs he s1 s2 owed shut (x ∷ xs) hr =
+    let hr' = hs s1 s2 x hr in
+    let h_en = he (w1.step s1 x) (w2.step s2 x) hr' in
+    let h_rec = cut_at_sim w1 w2 R hs he (w1.step s1 x) (w2.step s2 x) (pace owed x) (shut || closes x) xs hr' in
+    rw (h_en, h_rec) refl
+
+abbrev mk_veil : (Bytes → Option Bytes) → Veil
+mk_veil cut = record {
+    show = λ t. END.whole_or t (cut t);
+    hide = λ v. END.whole_or v (END.wired (signed v) (cut v));
+    stops = λ v. END.wired (signed v) (cut v) }
+
+ends_when_sim : {S1 S2 : Type 0} (w1 : CUT.Watch S1) (w2 : CUT.Watch S2) (R : S1 → S2 → Type 0)
+    (h0 : (id : ℕ) (raw : Bytes) → R (w1.first id raw) (w2.first id raw))
+    (hs : (s1 : S1) (s2 : S2) (x : ℕ) → R s1 s2 → R (w1.step s1 x) (w2.step s2 x))
+    (he : (s1 : S1) (s2 : S2) → R s1 s2 → w1.enough s1 ≡ w2.enough s2) →
+    END.ends_when (END.watched w1) ≡ END.ends_when (END.watched w2)
+ends_when_sim w1 w2 R h0 hs he =
+    fun_ext (λ id. fun_ext (λ raw.
+      ap mk_veil (fun_ext (λ t. cut_at_sim w1 w2 R hs he (w1.first id raw) (w2.first id raw) 7 false t (h0 id raw)))))
+
+ratio_false_tp : (tp mrl think total : ℕ) → 100 ≤ tp → think ≤ total → CL.ratio_over tp mrl think total ≡ false
+ratio_false_tp tp mrl think total htp hle =
+    bool_cases (ltb total mrl)
+      (λ h. rw h refl)
+      (λ h.
+        let ct : CL.cap_r think ≤ CL.cap_r total = grind only hle in
+        let m1 : CL.cap_r think * 100 ≤ CL.cap_r total * 100 = mul_le_left (CL.cap_r think) (CL.cap_r total) 100 ct in
+        let m2 : CL.cap_r total * 100 ≤ CL.cap_r total * tp = mul_le_right (CL.cap_r total) 100 tp htp in
+        let hlt : ltb (CL.cap_r total * tp) (CL.cap_r think * 100) ≡ false = grind only (m1, m2) in
+        rw (h, hlt) refl)
+
+ratio_false_mrl : (tp mrl think total tot : ℕ) → tot + 1 ≤ mrl → total ≤ tot → CL.ratio_over tp mrl think total ≡ false
+ratio_false_mrl tp mrl think total tot hmrl hle =
+    let hlt : ltb total mrl ≡ true = grind only (hmrl, hle) in
+    rw hlt refl
+
+abbrev RelEC : ℕ → ℕ → EC.EntropyState → RA.Runaway → Type 0
+RelEC tot wl s1 s2 =
+    (s1.think ≡ s2.think) × (s1.total ≡ s2.total) × (s1.on ≡ s2.on) ×
+    (s1.total ≤ tot → (s1.bad_wins * wl + s1.win_pos ≤ s1.total) × (s2.run ≤ s2.total))
+
+pub entropy_is_runaway_prod : (th tot wl mn bc : ℕ) → tot + 1 ≤ (bc + 1) * wl →
+    END.ends_when (EC.stop_entropy_collapse th tot wl mn bc) ≡ END.ends_when (RA.stop_runaway th tot tot)
+entropy_is_runaway_prod th tot wl mn bc hprod =
+    ends_when_sim (EC.watch th tot wl mn bc) (RA.watch th tot tot) (RelEC tot wl)
+      (λ _ _. (refl, refl, refl, λ _. (omega, omega)))
+      (λ s1 s2 x hr.
+        let (hth, htot, hon, hinv) = hr in
+        bool_cases (marks x)
+          (λ hm. rw hm (hth, htot, refl, λ _. (omega, omega)))
+          (λ hm.
+            let hth' : cond s1.on (EC.bump s1.think th) s1.think ≡ cond (s2.on && leb s2.think th) (suc s2.think) s2.think =
+                rw (hth, hon) (sym (and_cond s2.on (leb s2.think th) (suc s2.think) s2.think)) in
+            let htot' : EC.bump s1.total tot ≡ cond (leb s2.total tot) (suc s2.total) s2.total = rw htot refl in
+            let r = EC.mtf_step s1.c0 s1.c1 s1.c2 s1.c3 s1.fill x in
+            let nrun = cond (s2.has_last && eqb s2.last x) (cond (leb s2.run tot) (suc s2.run) s2.run) 1 in
+            let hrun = bump_inc s2.total s2.run tot (λ h. (hinv (subst (λ n. n ≤ tot) (sym htot) h)).1) nrun grind in
+            bool_cases (leb wl (EC.bump32 s1.win_pos))
+              (λ hw.
+                let hbw = bump_total_inv {P = λ nt. cond (ltb (cond r.0 (EC.bump32 s1.novel) s1.novel) mn) (EC.bump s1.bad_wins bc) 0 * wl + 0 ≤ nt}
+                    s1.total tot (λ ha. subst (λ v. v ≤ suc s1.total) (rw hw refl) (win_step_inv wl mn bc s1.bad_wins s1.win_pos s1.total r.0 s1.novel (hinv ha).0)) in
+                rw (hm, hw) (hth', htot', hon, λ h. (hbw h, hrun (subst (λ n. n ≤ tot) htot' h))))
+              (λ hw.
+                let hbw = bump_total_inv {P = λ nt. s1.bad_wins * wl + EC.bump32 s1.win_pos ≤ nt}
+                    s1.total tot (λ ha. subst (λ v. v ≤ suc s1.total) (rw hw refl) (win_step_inv wl mn bc s1.bad_wins s1.win_pos s1.total r.0 s1.novel (hinv ha).0)) in
+                rw (hm, hw) (hth', htot', hon, λ h. (hbw h, hrun (subst (λ n. n ≤ tot) htot' h))))))
+      (λ s1 s2 hr.
+        let (hth, htot, _, hinv) = hr in
+        bool_cases (ltb tot s1.total)
+          (λ ht.
+            let ht2 : ltb tot s2.total ≡ true = subst (λ n. ltb tot n ≡ true) htot ht in
+            let h1 : EC.enough th tot bc s1 ≡ true = rw ht grind in
+            let h2 : RA.enough th tot tot s2 ≡ true = rw ht2 grind in
+            h1 ∙ sym h2)
+          (λ ht.
+            let hle : s1.total ≤ tot = grind only ht in
+            let inv = hinv hle in
+            let k1 : ltb bc s1.bad_wins ≡ false = prod_lt_false bc s1.bad_wins wl s1.total tot hprod (omega only inv.0) hle in
+            let k2 : ltb tot s2.run ≡ false = grind only (inv.1, htot, hle) in
+            rw (hth, htot, k1, k2) grind))
+
+abbrev RelNEL : ℕ → ℕ → NE.NgramEntropyState → LL.LineLoop → Type 0
+RelNEL tot wl s1 s2 =
+    (s1.think ≡ s2.think) × (s1.total ≡ s2.total) × (s1.reps ≡ s2.reps) ×
+    (s1.cur_hash ≡ s2.cur_hash) × (s1.cur_len ≡ s2.cur_len) ×
+    (s1.p1_hash ≡ s2.p1_hash) × (s1.p1_len ≡ s2.p1_len) ×
+    (s1.p2_hash ≡ s2.p2_hash) × (s1.p2_len ≡ s2.p2_len) ×
+    (s1.on ≡ s2.on) × (s1.total ≤ tot → s1.bad_wins * wl + s1.win_pos ≤ s1.total)
+
+pub ngram_entropy_is_line_loop_prod : (th tot ml rc wl mn bc : ℕ) → tot + 1 ≤ (bc + 1) * wl →
+    END.ends_when (NE.stop_ngram_entropy th tot ml rc wl mn bc) ≡ END.ends_when (LL.stop_line_loop th tot ml rc)
+ngram_entropy_is_line_loop_prod th tot ml rc wl mn bc hprod =
+    ends_when_sim (NE.watch th tot ml rc wl mn bc) (LL.watch th tot ml rc) (RelNEL tot wl)
+      (λ _ _. (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ _. omega))
+      (λ s1 s2 x hr.
+        let (hth, htot, hreps, hch, hcl, hp1h, hp1l, hp2h, hp2l, hon, hinv) = hr in
+        bool_cases (marks x)
+          (λ hm. rw hm (hth, htot, refl, refl, refl, refl, refl, refl, refl, refl, λ _. omega))
+          (λ hm.
+            let r = NE.mtf_step s1.c0 s1.c1 s1.c2 s1.c3 s1.fill x in
+            bool_cases (eqb x 10)
+              (λ hnl. bool_cases (ltb 0 s1.cur_len)
+                (λ h0. bool_cases (leb wl (NE.bump32 s1.win_pos))
+                  (λ hw.
+                    let hbw = bump_total_inv {P = λ nt. cond (ltb (cond r.0 (NE.bump32 s1.novel) s1.novel) mn) (NE.bump s1.bad_wins bc) 0 * wl + 0 ≤ nt}
+                        s1.total tot (λ ha. subst (λ v. v ≤ suc s1.total) (rw hw refl) (win_step_inv wl mn bc s1.bad_wins s1.win_pos s1.total r.0 s1.novel (hinv ha))) in
+                    rw (hm, hnl, hth, htot, hreps, hch, hcl, hp1h, hp1l, hp2h, hp2l, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hbw))
+                  (λ hw.
+                    let hbw = bump_total_inv {P = λ nt. s1.bad_wins * wl + NE.bump32 s1.win_pos ≤ nt}
+                        s1.total tot (λ ha. subst (λ v. v ≤ suc s1.total) (rw hw refl) (win_step_inv wl mn bc s1.bad_wins s1.win_pos s1.total r.0 s1.novel (hinv ha))) in
+                    rw (hm, hnl, hth, htot, hreps, hch, hcl, hp1h, hp1l, hp2h, hp2l, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hbw)))
+                (λ h0. bool_cases (leb wl (NE.bump32 s1.win_pos))
+                  (λ hw.
+                    let hbw = bump_total_inv {P = λ nt. cond (ltb (cond r.0 (NE.bump32 s1.novel) s1.novel) mn) (NE.bump s1.bad_wins bc) 0 * wl + 0 ≤ nt}
+                        s1.total tot (λ ha. subst (λ v. v ≤ suc s1.total) (rw hw refl) (win_step_inv wl mn bc s1.bad_wins s1.win_pos s1.total r.0 s1.novel (hinv ha))) in
+                    rw (hm, hnl, hth, htot, hreps, hch, hcl, hp1h, hp1l, hp2h, hp2l, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hbw))
+                  (λ hw.
+                    let hbw = bump_total_inv {P = λ nt. s1.bad_wins * wl + NE.bump32 s1.win_pos ≤ nt}
+                        s1.total tot (λ ha. subst (λ v. v ≤ suc s1.total) (rw hw refl) (win_step_inv wl mn bc s1.bad_wins s1.win_pos s1.total r.0 s1.novel (hinv ha))) in
+                    rw (hm, hnl, hth, htot, hreps, hch, hcl, hp1h, hp1l, hp2h, hp2l, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hbw))))
+              (λ hnl. bool_cases (leb wl (NE.bump32 s1.win_pos))
+                (λ hw.
+                  let hbw = bump_total_inv {P = λ nt. cond (ltb (cond r.0 (NE.bump32 s1.novel) s1.novel) mn) (NE.bump s1.bad_wins bc) 0 * wl + 0 ≤ nt}
+                      s1.total tot (λ ha. subst (λ v. v ≤ suc s1.total) (rw hw refl) (win_step_inv wl mn bc s1.bad_wins s1.win_pos s1.total r.0 s1.novel (hinv ha))) in
+                  rw (hm, hnl, hth, htot, hreps, hch, hcl, hp1h, hp1l, hp2h, hp2l, hon, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hbw))
+                (λ hw.
+                  let hbw = bump_total_inv {P = λ nt. s1.bad_wins * wl + NE.bump32 s1.win_pos ≤ nt}
+                      s1.total tot (λ ha. subst (λ v. v ≤ suc s1.total) (rw hw refl) (win_step_inv wl mn bc s1.bad_wins s1.win_pos s1.total r.0 s1.novel (hinv ha))) in
+                  rw (hm, hnl, hth, htot, hreps, hch, hcl, hp1h, hp1l, hp2h, hp2l, hon, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hbw)))))
+      (λ s1 s2 hr.
+        let (hth, htot, hreps, _, _, _, _, _, _, _, hinv) = hr in
+        bool_cases (ltb tot s1.total)
+          (λ ht.
+            let ht2 : ltb tot s2.total ≡ true = subst (λ n. ltb tot n ≡ true) htot ht in
+            let h1 : NE.enough th tot rc bc s1 ≡ true = rw ht grind in
+            let h2 : LL.enough th tot rc s2 ≡ true = rw ht2 grind in
+            h1 ∙ sym h2)
+          (λ ht.
+            let hle : s1.total ≤ tot = grind only ht in
+            let k1 : ltb bc s1.bad_wins ≡ false = prod_lt_false bc s1.bad_wins wl s1.total tot hprod (omega only (hinv hle)) hle in
+            rw (hth, htot, hreps, k1) grind))
+
+abbrev RelLL : ℕ → ℕ → LL.LineLoop → RA.Runaway → Type 0
+RelLL tot ml s1 s2 =
+    (s1.think ≡ s2.think) × (s1.total ≡ s2.total) × (s1.on ≡ s2.on) ×
+    (s1.total ≤ tot → (s1.reps * (ml + 1) + s1.cur_len ≤ s1.total) × (s2.run ≤ s2.total))
+
+pub line_loop_is_runaway_prod : (th tot ml rc : ℕ) → tot + 1 ≤ (rc + 1) * (ml + 1) →
+    END.ends_when (LL.stop_line_loop th tot ml rc) ≡ END.ends_when (RA.stop_runaway th tot tot)
+line_loop_is_runaway_prod th tot ml rc hprod =
+    ends_when_sim (LL.watch th tot ml rc) (RA.watch th tot tot) (RelLL tot ml)
+      (λ _ _. (refl, refl, refl, λ _. (omega, omega)))
+      (λ s1 s2 x hr.
+        let (hth, htot, hon, hinv) = hr in
+        bool_cases (marks x)
+          (λ hm. rw hm (hth, htot, refl, λ _. (omega, omega)))
+          (λ hm.
+            let hth' : cond s1.on (LL.bump s1.think th) s1.think ≡ cond (s2.on && leb s2.think th) (suc s2.think) s2.think =
+                rw (hth, hon) (sym (and_cond s2.on (leb s2.think th) (suc s2.think) s2.think)) in
+            let htot' : LL.bump s1.total tot ≡ cond (leb s2.total tot) (suc s2.total) s2.total = rw htot refl in
+            let nrun = cond (s2.has_last && eqb s2.last x) (cond (leb s2.run tot) (suc s2.run) s2.run) 1 in
+            let hrun = bump_inc s2.total s2.run tot (λ h. (hinv (subst (λ n. n ≤ tot) (sym htot) h)).1) nrun grind in
+            bool_cases (eqb x 10)
+              (λ hnl.
+                let hit = (eqb s1.cur_len s1.p1_len && eqb s1.cur_hash s1.p1_hash) || (eqb s1.cur_len s1.p2_len && eqb s1.cur_hash s1.p2_hash) in
+                let hrep = bump_total_inv {P = λ nt. LL.next_reps ml rc s1.cur_len s1.cur_hash s1.p1_len s1.p1_hash s1.p2_len s1.p2_hash s1.reps * (ml + 1) + 0 ≤ nt}
+                    s1.total tot (λ ha. line_step_inv ml rc s1.reps s1.cur_len s1.total hit (hinv ha).0) in
+                bool_cases (ltb 0 s1.cur_len)
+                  (λ h0. rw (hm, hnl, h0) (hth', htot', hon, λ h. (hrep h, hrun (subst (λ n. n ≤ tot) htot' h))))
+                  (λ h0. rw (hm, hnl, h0) (hth', htot', hon, λ h. (hrep h, hrun (subst (λ n. n ≤ tot) htot' h)))))
+              (λ hnl.
+                let hrep = bump_total_inv {P = λ nt. s1.reps * (ml + 1) + LL.bump_len s1.cur_len ≤ nt}
+                    s1.total tot (λ ha. let hi = (hinv ha).0 in let hb : LL.bump_len s1.cur_len ≤ suc s1.cur_len = grind in omega only (hi, hb)) in
+                rw (hm, hnl) (hth', htot', hon, λ h. (hrep h, hrun (subst (λ n. n ≤ tot) htot' h))))))
+      (λ s1 s2 hr.
+        let (hth, htot, _, hinv) = hr in
+        bool_cases (ltb tot s1.total)
+          (λ ht.
+            let ht2 : ltb tot s2.total ≡ true = subst (λ n. ltb tot n ≡ true) htot ht in
+            let h1 : LL.enough th tot rc s1 ≡ true = rw ht grind in
+            let h2 : RA.enough th tot tot s2 ≡ true = rw ht2 grind in
+            h1 ∙ sym h2)
+          (λ ht.
+            let hle : s1.total ≤ tot = grind only ht in
+            let inv = hinv hle in
+            let k1 : ltb rc s1.reps ≡ false = prod_lt_false rc s1.reps (ml + 1) s1.total tot hprod (omega only inv.0) hle in
+            let k2 : ltb tot s2.run ≡ false = grind only (inv.1, htot, hle) in
+            rw (hth, htot, k1, k2) grind))
+
+abbrev RelNEE : ℕ → ℕ → NE.NgramEntropyState → EC.EntropyState → Type 0
+RelNEE tot ml s1 s2 =
+    (s1.think ≡ s2.think) × (s1.total ≡ s2.total) × (s1.bad_wins ≡ s2.bad_wins) ×
+    (s1.win_pos ≡ s2.win_pos) × (s1.novel ≡ s2.novel) ×
+    (s1.c0 ≡ s2.c0) × (s1.c1 ≡ s2.c1) × (s1.c2 ≡ s2.c2) × (s1.c3 ≡ s2.c3) ×
+    (s1.fill ≡ s2.fill) × (s1.on ≡ s2.on) ×
+    (s1.total ≤ tot → s1.reps * (ml + 1) + s1.cur_len ≤ s1.total)
+
+pub ngram_entropy_is_entropy_prod : (th tot ml rc wl mn bc : ℕ) → tot + 1 ≤ (rc + 1) * (ml + 1) →
+    END.ends_when (NE.stop_ngram_entropy th tot ml rc wl mn bc) ≡ END.ends_when (EC.stop_entropy_collapse th tot wl mn bc)
+ngram_entropy_is_entropy_prod th tot ml rc wl mn bc hprod =
+    ends_when_sim (NE.watch th tot ml rc wl mn bc) (EC.watch th tot wl mn bc) (RelNEE tot ml)
+      (λ _ _. (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ _. omega))
+      (λ s1 s2 x hr.
+        let (hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, hinv) = hr in
+        bool_cases (marks x)
+          (λ hm. rw hm (hth, htot, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ _. omega))
+          (λ hm.
+            bool_cases (eqb x 10)
+              (λ hnl.
+                let hit = (eqb s1.cur_len s1.p1_len && eqb s1.cur_hash s1.p1_hash) || (eqb s1.cur_len s1.p2_len && eqb s1.cur_hash s1.p2_hash) in
+                let hrep = bump_total_inv {P = λ nt. NE.next_reps ml rc s1.cur_len s1.cur_hash s1.p1_len s1.p1_hash s1.p2_len s1.p2_hash s1.reps * (ml + 1) + 0 ≤ nt}
+                    s1.total tot (λ ha. line_step_inv ml rc s1.reps s1.cur_len s1.total hit (hinv ha)) in
+                bool_cases (ltb 0 s1.cur_len)
+                  (λ h0. bool_cases (leb wl (NE.bump32 s1.win_pos))
+                    (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hrep))
+                    (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hrep)))
+                  (λ h0. bool_cases (leb wl (NE.bump32 s1.win_pos))
+                    (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hrep))
+                    (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hrep))))
+              (λ hnl.
+                let hrep = bump_total_inv {P = λ nt. s1.reps * (ml + 1) + NE.bump_len s1.cur_len ≤ nt}
+                    s1.total tot (λ ha. let hi = hinv ha in let hb : NE.bump_len s1.cur_len ≤ suc s1.cur_len = grind in omega only (hi, hb)) in
+                bool_cases (leb wl (NE.bump32 s1.win_pos))
+                  (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hrep))
+                  (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, hrep)))))
+      (λ s1 s2 hr.
+        let (hth, htot, hbw, _, _, _, _, _, _, _, _, hinv) = hr in
+        bool_cases (ltb tot s1.total)
+          (λ ht.
+            let ht2 : ltb tot s2.total ≡ true = subst (λ n. ltb tot n ≡ true) htot ht in
+            let h1 : NE.enough th tot rc bc s1 ≡ true = rw ht grind in
+            let h2 : EC.enough th tot bc s2 ≡ true = rw ht2 grind in
+            h1 ∙ sym h2)
+          (λ ht.
+            let hle : s1.total ≤ tot = grind only ht in
+            let k1 : ltb rc s1.reps ≡ false = prod_lt_false rc s1.reps (ml + 1) s1.total tot hprod (omega only (hinv hle)) hle in
+            rw (hth, htot, hbw, k1) grind))
+
+abbrev RelCLE : ℕ → ℕ → CL.CodeLoopState → EC.EntropyState → Type 0
+RelCLE tot ml s1 s2 =
+    (s1.think ≡ s2.think) × (s1.total ≡ s2.total) × (s1.bad_wins ≡ s2.bad_wins) ×
+    (s1.win_pos ≡ s2.win_pos) × (s1.novel ≡ s2.novel) ×
+    (s1.c0 ≡ s2.c0) × (s1.c1 ≡ s2.c1) × (s1.c2 ≡ s2.c2) × (s1.c3 ≡ s2.c3) ×
+    (s1.fill ≡ s2.fill) × (s1.on ≡ s2.on) ×
+    (s1.total ≤ tot → (s1.think ≤ s1.total) × (s1.blanks ≤ s1.total) × (s1.reps * (ml + 1) + s1.cur_len ≤ s1.total))
+
+code_loop_is_entropy_gen : (th tot tp mrl blc ml rc wl mn bc : ℕ) →
+    tot ≤ blc → tot + 1 ≤ (rc + 1) * (ml + 1) →
+    ((think total : ℕ) → total ≤ tot → think ≤ total → CL.ratio_over tp mrl think total ≡ false) →
+    END.ends_when (CL.stop_code_loop_watch th tot tp mrl blc ml rc wl mn bc) ≡ END.ends_when (EC.stop_entropy_collapse th tot wl mn bc)
+code_loop_is_entropy_gen th tot tp mrl blc ml rc wl mn bc hblc hprod hratio =
+    ends_when_sim (CL.watch th tot tp mrl blc ml rc wl mn bc) (EC.watch th tot wl mn bc) (RelCLE tot ml)
+      (λ _ _. (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ _. (omega, omega, omega)))
+      (λ s1 s2 x hr.
+        let (hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, hinv) = hr in
+        bool_cases (marks x)
+          (λ hm. rw hm (hth, htot, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ hle. ((hinv hle).0, omega, omega)))
+          (λ hm.
+            let nth = cond s1.on (CL.bump s1.think th) s1.think in
+            let nbl = cond (leb x 32) (CL.bump s1.blanks blc) 0 in
+            let h1 = bump_inc s1.total s1.think tot (λ h. (hinv h).0) nth grind in
+            let h2 = bump_inc s1.total s1.blanks tot (λ h. (hinv h).1) nbl grind in
+            bool_cases (eqb x 10)
+              (λ hnl.
+                let hit = (eqb s1.cur_len s1.p1_len && eqb s1.cur_hash s1.p1_hash) || (eqb s1.cur_len s1.p2_len && eqb s1.cur_hash s1.p2_hash) || (eqb s1.cur_len s1.p3_len && eqb s1.cur_hash s1.p3_hash) in
+                let hrep = bump_total_inv {P = λ nt. CL.next_reps ml rc s1.cur_len s1.cur_hash s1.p1_len s1.p1_hash s1.p2_len s1.p2_hash s1.p3_len s1.p3_hash s1.reps * (ml + 1) + 0 ≤ nt}
+                    s1.total tot (λ ha. line_step_inv ml rc s1.reps s1.cur_len s1.total hit (hinv ha).2) in
+                bool_cases (ltb 0 s1.cur_len)
+                  (λ h0. bool_cases (leb wl (CL.bump32 s1.win_pos))
+                    (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ h. (h1 h, h2 h, hrep h)))
+                    (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ h. (h1 h, h2 h, hrep h))))
+                  (λ h0. bool_cases (leb wl (CL.bump32 s1.win_pos))
+                    (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ h. (h1 h, h2 h, hrep h)))
+                    (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, h0, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ h. (h1 h, h2 h, hrep h)))))
+              (λ hnl.
+                let hrep = bump_total_inv {P = λ nt. s1.reps * (ml + 1) + CL.bump_len s1.cur_len ≤ nt}
+                    s1.total tot (λ ha. let hi = (hinv ha).2 in let hb : CL.bump_len s1.cur_len ≤ suc s1.cur_len = grind in omega only (hi, hb)) in
+                bool_cases (leb wl (CL.bump32 s1.win_pos))
+                  (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ h. (h1 h, h2 h, hrep h)))
+                  (λ hw. rw (hm, hnl, hth, htot, hbw, hwp, hnov, hc0, hc1, hc2, hc3, hfill, hon, hw) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, λ h. (h1 h, h2 h, hrep h))))))
+      (λ s1 s2 hr.
+        let (hth, htot, hbw, _, _, _, _, _, _, _, _, hinv) = hr in
+        bool_cases (ltb tot s1.total)
+          (λ ht.
+            let ht2 : ltb tot s2.total ≡ true = subst (λ n. ltb tot n ≡ true) htot ht in
+            let h1 : CL.enough th tot tp mrl blc rc bc s1 ≡ true = rw ht grind in
+            let h2 : EC.enough th tot bc s2 ≡ true = rw ht2 grind in
+            h1 ∙ sym h2)
+          (λ ht.
+            let hle : s1.total ≤ tot = grind only ht in
+            let inv = hinv hle in
+            let kb : ltb blc s1.blanks ≡ false = grind only (inv.1, hle, hblc) in
+            let kr : ltb rc s1.reps ≡ false = prod_lt_false rc s1.reps (ml + 1) s1.total tot hprod (omega only inv.2) hle in
+            let krat : CL.ratio_over tp mrl s1.think s1.total ≡ false = hratio s1.think s1.total hle inv.0 in
+            rw (hth, htot, hbw, kb, kr, krat) grind))
+
+pub code_loop_is_entropy_tp_prod : (th tot tp mrl blc ml rc wl mn bc : ℕ) →
+    100 ≤ tp → tot ≤ blc → tot + 1 ≤ (rc + 1) * (ml + 1) →
+    END.ends_when (CL.stop_code_loop_watch th tot tp mrl blc ml rc wl mn bc) ≡ END.ends_when (EC.stop_entropy_collapse th tot wl mn bc)
+code_loop_is_entropy_tp_prod th tot tp mrl blc ml rc wl mn bc htp hblc hprod =
+    code_loop_is_entropy_gen th tot tp mrl blc ml rc wl mn bc hblc hprod (λ think total _ hle. ratio_false_tp tp mrl think total htp hle)
+
+pub code_loop_is_entropy_mrl_prod : (th tot tp mrl blc ml rc wl mn bc : ℕ) →
+    tot + 1 ≤ mrl → tot ≤ blc → tot + 1 ≤ (rc + 1) * (ml + 1) →
+    END.ends_when (CL.stop_code_loop_watch th tot tp mrl blc ml rc wl mn bc) ≡ END.ends_when (EC.stop_entropy_collapse th tot wl mn bc)
+code_loop_is_entropy_mrl_prod th tot tp mrl blc ml rc wl mn bc hmrl hblc hprod =
+    code_loop_is_entropy_gen th tot tp mrl blc ml rc wl mn bc hblc hprod (λ think total htot _. ratio_false_mrl tp mrl think total tot hmrl htot)
