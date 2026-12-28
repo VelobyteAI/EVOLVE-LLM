@@ -1,0 +1,250 @@
+use Rattle.ending.specs.Cutting as CUT
+use Rattle.ending.specs.Ending as END
+use Rattle.stop_entropy_collapse.specs as EC
+use Rattle.stop_line_loop.specs as LL
+use Rattle.stop_ngram_entropy.specs as NE
+use Rattle.stop_ngram_loop.specs as NL
+use Rattle.stop_phrase_cycle.specs as PC
+use Rattle.stop_ratio_watch.specs as RW
+use Rattle.stop_runaway.specs as RA
+from Rattle.channels.specs use marks
+from Rattle.ending.specs.Pacing use pace
+from Rattle.law.specs.Callable use Bytes
+from Rattle.marks.specs.Fit use closes
+from Rattle.marks.specs.Signing use signed
+from Rattle.playing.specs.Veil use Veil
+from Prim.Native.Nat use ℕ, suc, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌
+from std.Option use Option
+from std.Path use ◌≡◌, refl, ap, fun_ext, subst, sym, ◌∙◌
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+cut_at_sim : {S : Type 0} (w1 w2 : CUT.Watch S) (R : S → S → Type 0)
+    (hs : (s1 s2 : S) (x : ℕ) → R s1 s2 → R (w1.step s1 x) (w2.step s2 x))
+    (he : (s1 s2 : S) → R s1 s2 → w1.enough s1 ≡ w2.enough s2)
+    (s1 s2 : S) (owed : ℕ) (shut : Bool) (t : Bytes) → R s1 s2 →
+    CUT.cut_at w1 (record { state = s1; owed = owed; shut = shut }) t ≡
+    CUT.cut_at w2 (record { state = s2; owed = owed; shut = shut }) t
+cut_at_sim _ _ _ _ _ _ _ _ _ [] _ = refl
+cut_at_sim w1 w2 R hs he s1 s2 owed shut (x ∷ xs) hr =
+    let hr' = hs s1 s2 x hr in
+    let h_en = he (w1.step s1 x) (w2.step s2 x) hr' in
+    let h_rec = cut_at_sim w1 w2 R hs he (w1.step s1 x) (w2.step s2 x) (pace owed x) (shut || closes x) xs hr' in
+    rw (h_en, h_rec) refl
+
+abbrev mk_veil : (Bytes → Option Bytes) → Veil
+mk_veil cut = record {
+    show = λ t. END.whole_or t (cut t);
+    hide = λ v. END.whole_or v (END.wired (signed v) (cut v));
+    stops = λ v. END.wired (signed v) (cut v) }
+
+ends_when_sim : {S : Type 0} (w1 w2 : CUT.Watch S) (R : S → S → Type 0)
+    (h0 : (id : ℕ) (raw : Bytes) → R (w1.first id raw) (w2.first id raw))
+    (hs : (s1 s2 : S) (x : ℕ) → R s1 s2 → R (w1.step s1 x) (w2.step s2 x))
+    (he : (s1 s2 : S) → R s1 s2 → w1.enough s1 ≡ w2.enough s2) →
+    END.ends_when (END.watched w1) ≡ END.ends_when (END.watched w2)
+ends_when_sim w1 w2 R h0 hs he =
+    fun_ext (λ id. fun_ext (λ raw.
+      ap mk_veil (fun_ext (λ t. cut_at_sim w1 w2 R hs he (w1.first id raw) (w2.first id raw) 7 false t (h0 id raw)))))
+
+bump_le : (a b tot cap : ℕ) (on : Bool) → (a ≤ tot → b ≤ a) →
+    cond (leb a tot) (suc a) a ≤ tot → cond on (cond (leb b cap) (suc b) b) b ≤ cond (leb a tot) (suc a) a
+bump_le a b tot cap on h hle =
+    bool_cases (leb a tot)
+      (λ h1.
+        let ha : a ≤ tot = grind only h1 in
+        let hba : b ≤ a = h ha in
+        rw h1 (grind only hba))
+      (λ h1.
+        let hgt : tot < a = grind only h1 in
+        let ha : a ≤ tot = subst (λ n. n ≤ tot) (rw h1 refl) hle in
+        absurd (omega only (hgt, ha)))
+
+bump_and_le : (a b tot cap : ℕ) (on : Bool) → (a ≤ tot → b ≤ a) →
+    cond (leb a tot) (suc a) a ≤ tot → cond (on && leb b cap) (suc b) b ≤ cond (leb a tot) (suc a) a
+bump_and_le a b tot cap on h hle =
+    bool_cases (leb a tot)
+      (λ h1.
+        let ha : a ≤ tot = grind only h1 in
+        let hba : b ≤ a = h ha in
+        rw h1 (grind only hba))
+      (λ h1.
+        let hgt : tot < a = grind only h1 in
+        let ha : a ≤ tot = subst (λ n. n ≤ tot) (rw h1 refl) hle in
+        absurd (omega only (hgt, ha)))
+
+high_th_sim : {S : Type 0}
+    (get_think get_total : S → ℕ) (set_think : S → ℕ → S)
+    (w1 w2 : CUT.Watch S) (tot : ℕ) →
+    ((id : ℕ) (raw : Bytes) → (w2.first id raw ≡ set_think (w1.first id raw) (get_think (w2.first id raw))) × (get_think (w1.first id raw) ≤ get_total (w1.first id raw)) × (get_think (w2.first id raw) ≤ get_total (w1.first id raw))) →
+    ((s : S) (t x : ℕ) →
+      (w2.step (set_think s t) x ≡ set_think (w1.step s x) (get_think (w2.step (set_think s t) x))) ×
+      (get_total (w1.step s x) ≤ tot → (get_total s ≤ tot → get_think s ≤ get_total s) → get_think (w1.step s x) ≤ get_total (w1.step s x)) ×
+      (get_total (w1.step s x) ≤ tot → (get_total s ≤ tot → t ≤ get_total s) → get_think (w2.step (set_think s t) x) ≤ get_total (w1.step s x))) →
+    ((s : S) (t : ℕ) →
+      (tot < get_total s → (w1.enough s ≡ true) × (w2.enough (set_think s t) ≡ true)) ×
+      (get_total s ≤ tot → get_think s ≤ get_total s → t ≤ get_total s → w1.enough s ≡ w2.enough (set_think s t))) →
+    END.ends_when (END.watched w1) ≡ END.ends_when (END.watched w2)
+high_th_sim {S} get_think get_total set_think w1 w2 tot h0 hstep hen =
+    ends_when_sim w1 w2 R
+      (λ id raw. let r = h0 id raw in (r.0, λ _. (r.1, r.2)))
+      (λ s1 s2 x hr.
+        let (heq, hinv) = hr in
+        let t = get_think s2 in
+        let r = hstep s1 t x in
+        (ap (λ u. w2.step u x) heq ∙ r.0,
+          λ hle. (r.1 hle (λ h. (hinv h).0),
+            subst (λ u. get_think (w2.step u x) ≤ get_total (w1.step s1 x)) (sym heq) (r.2 hle (λ h. (hinv h).1)))))
+      (λ s1 s2 hr.
+        let (heq, hinv) = hr in
+        let t = get_think s2 in
+        let e = hen s1 t in
+        bool_cases (ltb tot (get_total s1))
+          (λ ht.
+            let hgt : tot < get_total s1 = grind only ht in
+            let p = e.0 hgt in
+            p.0 ∙ sym (ap w2.enough heq ∙ p.1))
+          (λ ht.
+            let hle : get_total s1 ≤ tot = grind only ht in
+            let inv = hinv hle in
+            e.1 hle inv.0 inv.1 ∙ sym (ap w2.enough heq)))
+  where
+    R : S → S → Type 0
+    R s1 s2 = (s2 ≡ set_think s1 (get_think s2)) × (get_total s1 ≤ tot → (get_think s1 ≤ get_total s1) × (get_think s2 ≤ get_total s1))
+
+enough_same : (th tot t1 t2 total : ℕ) (rest : Bool) → tot ≤ th → total ≤ tot → t1 ≤ total → t2 ≤ total →
+    ((ltb th t1 || ltb tot total) || rest) ≡ ((ltb tot t2 || ltb tot total) || rest)
+enough_same th tot t1 t2 total rest hge hle h1 h2 =
+    let k1 : ltb th t1 ≡ false = grind only (h1, hle, hge) in
+    let k2 : ltb tot t2 ≡ false = grind only (h2, hle) in
+    rw (k1, k2) refl
+
+enough_true : (th tot t total : ℕ) (rest : Bool) → tot < total → ((ltb th t || ltb tot total) || rest) ≡ true
+enough_true th tot t total rest hgt =
+    let ht : ltb tot total ≡ true = grind only hgt in
+    rw ht grind
+
+pub runaway_high_th_any : (th tot rc : ℕ) → tot ≤ th →
+    END.ends_when (RA.stop_runaway th tot rc) ≡ END.ends_when (RA.stop_runaway tot tot rc)
+runaway_high_th_any th tot rc hge =
+    high_th_sim (λ s. s.think) (λ s. s.total) (λ s t. record s { think = t }) (RA.watch th tot rc) (RA.watch tot tot rc) tot
+      (λ _ _. (refl, omega, omega))
+      (λ s t x. bool_cases (marks x)
+        (λ hm. rw hm (refl, λ hle h. h hle, λ hle h. h hle))
+        (λ hm. rw hm (refl, λ hle h. bump_and_le s.total s.think tot th s.on h hle, λ hle h. bump_and_le s.total t tot tot s.on h hle)))
+      (λ s t.
+        (λ hgt. (enough_true th tot s.think s.total (ltb rc s.run) hgt, enough_true tot tot t s.total (ltb rc s.run) hgt),
+         λ hle h1 h2. enough_same th tot s.think t s.total (ltb rc s.run) hge hle h1 h2))
+
+pub line_loop_high_th : (th tot ml rc : ℕ) → tot ≤ th →
+    END.ends_when (LL.stop_line_loop th tot ml rc) ≡ END.ends_when (LL.stop_line_loop tot tot ml rc)
+line_loop_high_th th tot ml rc hge =
+    high_th_sim (λ s. s.think) (λ s. s.total) (λ s t. record s { think = t }) (LL.watch th tot ml rc) (LL.watch tot tot ml rc) tot
+      (λ _ _. (refl, omega, omega))
+      (λ s t x. bool_cases (marks x)
+        (λ hm. rw hm (refl, λ hle h. h hle, λ hle h. h hle))
+        (λ hm. bool_cases (eqb x 10)
+          (λ hnl. bool_cases (ltb 0 s.cur_len)
+            (λ hcl. rw (hm, hnl, hcl) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle))
+            (λ hcl. rw (hm, hnl, hcl) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle)))
+          (λ hnl. rw (hm, hnl) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle))))
+      (λ s t.
+        (λ hgt. (enough_true th tot s.think s.total (ltb rc s.reps) hgt, enough_true tot tot t s.total (ltb rc s.reps) hgt),
+         λ hle h1 h2. enough_same th tot s.think t s.total (ltb rc s.reps) hge hle h1 h2))
+
+pub ratio_watch_high_th : (th tot wc sc : ℕ) → tot ≤ th →
+    END.ends_when (RW.stop_ratio_watch th tot wc sc) ≡ END.ends_when (RW.stop_ratio_watch tot tot wc sc)
+ratio_watch_high_th th tot wc sc hge =
+    high_th_sim (λ s. s.think) (λ s. s.total) (λ s t. record s { think = t }) (RW.watch th tot wc sc) (RW.watch tot tot wc sc) tot
+      (λ _ _. (refl, omega, omega))
+      (λ s t x. bool_cases (marks x)
+        (λ hm. rw hm (refl, λ hle h. h hle, λ hle h. h hle))
+        (λ hm. rw hm (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle)))
+      (λ s t.
+        (λ hgt.
+          let h1 : ltb tot s.total ≡ true = grind only hgt in
+          (rw h1 grind, rw h1 grind),
+         λ hle h1 h2.
+          let k1 : ltb th s.think ≡ false = grind only (h1, hle, hge) in
+          let k2 : ltb tot t ≡ false = grind only (h2, hle) in
+          rw (k1, k2) refl))
+
+pub entropy_collapse_high_th : (th tot wl mn bc : ℕ) → tot ≤ th →
+    END.ends_when (EC.stop_entropy_collapse th tot wl mn bc) ≡ END.ends_when (EC.stop_entropy_collapse tot tot wl mn bc)
+entropy_collapse_high_th th tot wl mn bc hge =
+    high_th_sim (λ s. s.think) (λ s. s.total) (λ s t. record s { think = t }) (EC.watch th tot wl mn bc) (EC.watch tot tot wl mn bc) tot
+      (λ _ _. (refl, omega, omega))
+      (λ s t x. bool_cases (marks x)
+        (λ hm. rw hm (refl, λ hle h. h hle, λ hle h. h hle))
+        (λ hm. bool_cases (leb wl (EC.bump32 s.win_pos))
+          (λ hw. rw (hm, hw) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle))
+          (λ hw. rw (hm, hw) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle))))
+      (λ s t.
+        (λ hgt. (enough_true th tot s.think s.total (ltb bc s.bad_wins) hgt, enough_true tot tot t s.total (ltb bc s.bad_wins) hgt),
+         λ hle h1 h2. enough_same th tot s.think t s.total (ltb bc s.bad_wins) hge hle h1 h2))
+
+pub ngram_loop_high_th : (th tot lc : ℕ) → tot ≤ th →
+    END.ends_when (NL.stop_ngram_loop th tot lc) ≡ END.ends_when (NL.stop_ngram_loop tot tot lc)
+ngram_loop_high_th th tot lc hge =
+    high_th_sim (λ s. s.think) (λ s. s.total) (λ s t. record s { think = t }) (NL.watch th tot lc) (NL.watch tot tot lc) tot
+      (λ _ _. (refl, omega, omega))
+      (λ s t x. bool_cases (marks x)
+        (λ hm. rw hm (refl, λ hle h. h hle, λ hle h. h hle))
+        (λ hm. rw hm (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle)))
+      (λ s t.
+        (λ hgt.
+          let h1 : ltb tot s.total ≡ true = grind only hgt in
+          (rw h1 grind, rw h1 grind),
+         λ hle h1 h2.
+          let k1 : ltb th s.think ≡ false = grind only (h1, hle, hge) in
+          let k2 : ltb tot t ≡ false = grind only (h2, hle) in
+          rw (k1, k2) refl))
+
+pub phrase_cycle_high_th : (th tot cp : ℕ) → tot ≤ th →
+    END.ends_when (PC.stop_phrase_cycle th tot cp) ≡ END.ends_when (PC.stop_phrase_cycle tot tot cp)
+phrase_cycle_high_th th tot cp hge =
+    high_th_sim (λ s. s.think) (λ s. s.total) (λ s t. record s { think = t }) (PC.watch th tot cp) (PC.watch tot tot cp) tot
+      (λ _ _. (refl, omega, omega))
+      (λ s t x. bool_cases (marks x)
+        (λ hm. rw hm (refl, λ hle h. h hle, λ hle h. h hle))
+        (λ hm. rw hm (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle)))
+      (λ s t.
+        (λ hgt.
+          let h1 : ltb tot s.total ≡ true = grind only hgt in
+          (rw h1 grind, rw h1 grind),
+         λ hle h1 h2.
+          let k1 : ltb th s.think ≡ false = grind only (h1, hle, hge) in
+          let k2 : ltb tot t ≡ false = grind only (h2, hle) in
+          rw (k1, k2) refl))
+
+pub ngram_entropy_high_th : (th tot ml rc wl mn bc : ℕ) → tot ≤ th →
+    END.ends_when (NE.stop_ngram_entropy th tot ml rc wl mn bc) ≡ END.ends_when (NE.stop_ngram_entropy tot tot ml rc wl mn bc)
+ngram_entropy_high_th th tot ml rc wl mn bc hge =
+    high_th_sim (λ s. s.think) (λ s. s.total) (λ s t. record s { think = t }) (NE.watch th tot ml rc wl mn bc) (NE.watch tot tot ml rc wl mn bc) tot
+      (λ _ _. (refl, omega, omega))
+      (λ s t x. bool_cases (marks x)
+        (λ hm. rw hm (refl, λ hle h. h hle, λ hle h. h hle))
+        (λ hm. bool_cases (eqb x 10)
+          (λ hnl. bool_cases (ltb 0 s.cur_len)
+            (λ hcl. bool_cases (leb wl (NE.bump32 s.win_pos))
+              (λ hw. rw (hm, hnl, hcl, hw) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle))
+              (λ hw. rw (hm, hnl, hcl, hw) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle)))
+            (λ hcl. bool_cases (leb wl (NE.bump32 s.win_pos))
+              (λ hw. rw (hm, hnl, hcl, hw) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle))
+              (λ hw. rw (hm, hnl, hcl, hw) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle))))
+          (λ hnl. bool_cases (leb wl (NE.bump32 s.win_pos))
+            (λ hw. rw (hm, hnl, hw) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle))
+            (λ hw. rw (hm, hnl, hw) (refl, λ hle h. bump_le s.total s.think tot th s.on h hle, λ hle h. bump_le s.total t tot tot s.on h hle)))))
+      (λ s t.
+        (λ hgt.
+          let h1 : ltb tot s.total ≡ true = grind only hgt in
+          (rw h1 grind, rw h1 grind),
+         λ hle h1 h2.
+          let k1 : ltb th s.think ≡ false = grind only (h1, hle, hge) in
+          let k2 : ltb tot t ≡ false = grind only (h2, hle) in
+          rw (k1, k2) refl))
