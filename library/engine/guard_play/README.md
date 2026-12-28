@@ -190,7 +190,7 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. 48 
 
 * **What it shows:** who is let in when more questions wait than there are sequences.
 * **It is a stop** if somebody still waits long after all the others are done.
-* **The numbers:** how many of those let in while others waited were the oldest waiting, how many returning turns found their text, came too late for it or lost it while they waited, the longest wait, the tokens read, and the rounds that the middle third of all tokens took. The last one leaves out the start and the end of the game, when places stand empty. Beside it, how many calls went out while another was still under way. An engine that can overlap calls and seldom does so loses time, though every reply looks busy.
+* **The numbers:** how many of those let in while others waited were the oldest waiting, how many returning turns found their text, came too late for it or lost it while they waited, the longest wait, the tokens read, and the rounds that the middle third of all tokens took. The last one leaves out the start and the end of the game, when places stand empty. Beside it, how many calls went out while another was still under way, of how many in all. Compare the number of all calls too: the tokens to write are the same for every engine, so nearly twice as many calls mean that each carries only about half of the replies.
 * **They are no judgement.** Play two orders: if these numbers are the same, the order has no effect here.
 
 ### More chats than the memory holds
