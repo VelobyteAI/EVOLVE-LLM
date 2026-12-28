@@ -7,7 +7,8 @@ The packages in `library/engine` are shared. The file [`SHARE`](library/engine/S
 ## Ownership
 
 * `library/engine` contains the parts of the engine and the contracts between them. [How to add one](#contribute-a-part-of-the-engine).
-* `framework/connect` owns sockets and time, `framework/calling` the callables, and `framework/first` the problem, the selection and the worker. `framework/vendor` owns the interface of a callable. None of them names a part of the engine except the selection.
+* `contract` holds the promises and every setting.
+* `framework/connect` owns sockets and time, `framework/calling` the callables, and `framework/first` the selections and the worker. `framework/vendor` owns the interface of a callable. None of them names a part of the engine except the selection.
 * `callables` connect a model. They stay thin and hold no kernels.
 * `evolve` is the only statement of the EVOLVE version used here.
 
@@ -17,7 +18,7 @@ Keep modules small and grouped by the decision they hide. Put rationale in the c
 
 **The boundary is the model.** GPU kernels, layers and anything else inside the model's computation aren't part of this project, and contributions of that kind aren't wanted. The model is supplied through a [callable](framework/vendor/CALLABLE.md). The adapters in `callables` only connect one, and stay thin.
 
-The worker serves whatever [its problem](framework/first/conversing) asks for. [The contract](CONTRACT.md) says in words what that is. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
+The worker serves whatever [its problem](contract/promises/conversing) asks for. [The contract](contract) says in words what that is. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
 
 [EVOLVE says](evolve/README.md#see-it-on-a-program-of-your-own) how to fetch the Rattle toolchain. To check a part you need nothing else:
 
@@ -33,8 +34,8 @@ framework/tools/places conversing
 
 ```bash
 callables/build build/callables
-SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/build
-./measure "$RUN_RESULTS_DIR" configs/qwen3-cpu-metered.json workloads/distinct.jsonl
+SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.toml framework/first/build
+./measure "$RUN_RESULTS_DIR" configs/qwen3-cpu-metered.toml workloads/distinct.jsonl
 ```
 
 The replies have to have the same digest as those of the present selection.
@@ -77,7 +78,7 @@ The reason is a mistake we made. A statement about shared memory asked something
 
 After the proof, EVOLVE looks for an engine that can't be built without the new package, and names it in its comment. That search never invents a function and stops after a few minutes, so it can miss a real use. You can bring the use along instead, with two files in the package:
 
-* `case/problem`: the problem that the engine solves, for example the contents of [`framework/first/conversing`](framework/first/conversing).
+* `case/problem`: the problem that the engine solves, for example the contents of [`contract/promises/conversing`](contract/promises/conversing).
 * `case/log`: an engine for it that uses the new package, for example a changed copy of [`conversing-log`](framework/first/conversing-log).
 
 If that engine holds with the package and not without it, the comment names the case as its use, and the engine is built before the merge. Both files are needed, each at most 256 KiB. If a pull request brings several packages, one case counts for every package it needs. Any other extra file, also a `README.md` in the package, sends the pull request to a person.

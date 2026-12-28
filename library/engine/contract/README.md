@@ -113,7 +113,7 @@ Proved: a message has only one reading (`one_call`), and an engine for today's c
 
 Today's fronts can be joined with backs written for this contract: `mixed_serve` in [`mixed`](../mixed) proves it.
 
-[`conversing`](../../../framework/first/conversing) asks EVOLVE for an engine where only the first port is trusted, and [`spreading`](../../../framework/first/spreading) for one with any number of trusted ports.
+[`conversing`](../../../contract/promises/conversing) asks EVOLVE for an engine where only the first port is trusted, and [`spreading`](../../../contract/promises/spreading) for one with any number of trusted ports.
 
 ## What it opens
 

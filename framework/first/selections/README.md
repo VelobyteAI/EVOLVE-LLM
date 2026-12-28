@@ -9,7 +9,7 @@ Each folder here is a whole engine for one kind of load, and the folder's name i
 Do steps 1 and 2 of [START.md](../../../START.md) first. They build the default engine into `$WORK/image`. Then, in the same shell:
 
 ```bash
-export NAME=smooth SERVE_CONFIG=configs/qwen3-gpu-vllm-small.json
+export NAME=smooth SERVE_CONFIG=configs/qwen3-gpu-vllm-small.toml
 mkdir "$WORK/$NAME"
 SELECTION=framework/first/selections/$NAME RUN_RESULTS_DIR=$WORK/$NAME framework/first/build
 cat workloads/*.jsonl > "$WORK/load.jsonl"
@@ -34,13 +34,13 @@ The default's log names its back by one word, `live_back`. A search finds nothin
 
 ```bash
 sed '$ s/)$/ (rewrite (yield 1) live_back.live_back_is 0 forth))/' framework/first/conversing-log > "$WORK/opened"
-framework/first/build ask -p "$PWD/framework/first/conversing" -l "$WORK/opened" state
+framework/first/build ask -p "$PWD/contract/promises/conversing" -l "$WORK/opened" state
 ```
 
 Then take the term that stands after `yield`, put a new name where something shall vary, such as `size` in `(fixed_chunk.fixed_chunk size)`, and ask what fits there:
 
 ```bash
-framework/first/build ask -p "$PWD/framework/first/conversing" parts 5 '(engine TERM)'
+framework/first/build ask -p "$PWD/contract/promises/conversing" parts 5 '(engine TERM)'
 ```
 
 `values` are the numbers that a search tries. `candidates` in place of `parts` prints a log for each of them. You can also write any other number that meets the part's condition. With every place filled, `candidates` prints the log for that one engine, or none if a number isn't allowed.
@@ -52,7 +52,7 @@ To exchange a whole part, [`instead`](../INSTEAD.md) is easier. It opens the nam
 A new folder is all it takes. It holds:
 
 * **`log`**, the engine, as [`candidates` prints it](../README.md#choose-an-engine). Or **`back`**, if only the back is different, or **`front`**, if something stands around the front. A folder may hold both of these, but neither beside a `log`.
-* **`problem`**, one line with the name of the [problem](..) it is built for.
+* **`problem`**, one line with the name of the [problem](../../../contract/promises) it is built for.
 * **`README.md`**, which answers these questions, in this order:
   1. Which load is it for? One sentence in which a person with that load recognizes it, before any package is named.
   2. What does it do differently from the default?

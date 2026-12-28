@@ -7,16 +7,17 @@ server=
 trap '[[ -z $server ]] || kill -INT "$server" 2> /dev/null || true; rm -rf "$work"' EXIT
 gcc -std=gnu11 -O2 -Wall -Wextra -Werror -I "$here/../vendor" -shared -fPIC -o "$work/said.so" "$here/said.c"
 library=$work/said.so
-full=$(jq '((.context + 15) / 16 | floor) * 16 * .capacity' "$config")
+run=$("$here/../tools/settings" "$config")
+full=$(jq '.requests | ((.context + 15) / 16 | floor) * 16 * .capacity' <<< "$run")
 shares() {
     library=$work/shares$1.so
     gcc -std=gnu11 -O2 -Wall -Wextra -Werror -DWHOLE="$1" -I "$here/../vendor" -shared -fPIC -o "$library" "$here/said.c"
 }
-text=$((full / $(jq .capacity "$config")))
+text=$((full / $(jq .requests.capacity <<< "$run")))
 if [[ ${PROBLEM:-conversing} == sharing ]]; then shares "$full"; fi
 cp -r "$image" "$work/image"
 chmod +x "$work/image/offline.verdict"
-url=http://127.0.0.1:$(jq -r .port "$config")
+url=http://127.0.0.1:$(jq -r .clients.port <<< "$run")
 
 start() {
     printf '%s\n%s\ntrusted\n%s' "$library" "$1" "${2:-}" > "$work/image/callable.conf"
@@ -121,21 +122,21 @@ refuses 'a name twice' "{\"a\": $number, \"a\": $number}"
 refuses 'an escape in a name' "{\"\\u0061\": $number}"
 refuses 'a name without quotes' "{a: $number}"
 refuses 'an empty name' "{\"\": $number}"
-with() { jq "$1" "$plain" > "$work/config.json"; }
-plain=$config config=$work/config.json
+with() { { sed -n '/^\[requests\]$/,/^$/!p' "$plain"; printf '\n[requests]\n'; printf '%s\n' "$@"; } > "$work/config.toml"; }
+plain=$config config=$work/config.toml
 stops_with() {
-    with "$2"
+    with "${@:3}"
     start ''
     stop
     [[ $code == 3 ]] || wrong "$1" "exit $code, not 3"
-    grep -qx "$3" "$work/said" || wrong "$1" "it does not say: $3"
+    grep -qx "$2" "$work/said" || wrong "$1" "it does not say: $2"
     echo "ok   $1 is refused"
 }
 gives() {
     curl -s --data-binary "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]$2}" "$url/v1/chat/completions" > "$work/reply"
     [[ $(jq -r "$3" "$work/reply") == "$4" ]] || { cat "$work/reply"; wrong 'other limits, the same worker' "$1"; }
 }
-with '.context = 40 | .max_tokens = 30 | .default_tokens = 3 | .capacity = 2 | .request = 200'
+with 'context = 40' 'max_tokens = 30' 'default_tokens = 3' 'capacity = 2' 'request_bytes = 200'
 start ''
 gives 'the usual reply' '' .usage.completion_tokens 3
 gives 'the largest reply' ', "max_tokens": 27' .usage.completion_tokens 27
@@ -145,16 +146,16 @@ gives 'above the largest request' ", \"user\": \"$(printf 'x%.0s' $(seq 200))\""
 grep -q 'trusted, 2 sequences' "$work/said" || wrong 'other limits, the same worker' 'the callable is not asked for 2 sequences'
 stop
 echo 'ok   the same worker keeps to other limits'
-stops_with 'no sequence' '.capacity = 0' 'capacity is 0: at least 1'
-stops_with 'an empty usual reply' '.default_tokens = 0' 'default_tokens is 0: at least 1'
-stops_with 'a usual reply above the largest' '.default_tokens = 20 | .max_tokens = 10' 'default_tokens is above max_tokens'
-with '.always_greedy = true'
+stops_with 'no sequence' 'capacity is 0: at least 1' 'capacity = 0'
+stops_with 'an empty usual reply' 'default_tokens is 0: at least 1' 'default_tokens = 0'
+stops_with 'a usual reply above the largest' 'default_tokens is above max_tokens' 'default_tokens = 20' 'max_tokens = 10'
+with 'always_greedy = true'
 passes 'always_greedy without a menu' '' '"temperature": 0.7' 200 -
 if [[ ${PROBLEM:-conversing} != welcoming ]]; then
     refuses 'a temperature beside always_greedy' "{\"seed\": $number, \"temperature\": $number}" 'always_greedy is set, and the callable takes a temperature: leave always_greedy out, or give the callable "menu": false'
     passes 'always_greedy beside another setting' "{\"seed\": $number}" '"seed": 7' 200 '0 1 55'
 fi
-with .
+cp "$plain" "$config"
 few='a callable has too many sequences: at most 65536'
 passes '65536 sequences' '#65536'
 promises 'everybody fits' '' 'promised: '

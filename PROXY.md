@@ -4,7 +4,7 @@ The server has no keys and no TLS, and sets no time limit for a client who has n
 
 ## Which address
 
-By default the server listens on 127.0.0.1, so the proxy has to run on the same machine. If it runs on another one, or the server runs in a container, put `"address": "0.0.0.0"` into the run configuration, or the one address that the proxy uses. Then see to it that only the proxy gets there, with a firewall or a network of its own. Whoever reaches the server directly needs no key.
+By default the server listens on 127.0.0.1, so the proxy has to run on the same machine. If it runs on another one, or the server runs in a container, put `address = "0.0.0.0"` under `[clients]` into the run configuration, or the one address that the proxy uses. Then see to it that only the proxy gets there, with a firewall or a network of its own. Whoever reaches the server directly needs no key.
 
 ## nginx
 
@@ -59,7 +59,7 @@ A client then uses `https://llm.example.com/v1` as its address and one of the ke
 
 `limit_conn` also bounds how many costly requests one address has open at once, such as long prompts. The server reads all requests in one thread, so a client that sends many of them together can hold up the replies of others. To bound how many a client sends in a second, nginx has [`limit_req`](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html).
 
-A request larger than 1 MB is refused by nginx unless `client_max_body_size` says otherwise, and one larger than `request` in the run configuration by the server. nginx writes a line for each request into its access log, which the server does not.
+A request larger than 1 MB is refused by nginx unless `client_max_body_size` says otherwise, and one larger than `request_bytes` in the run configuration by the server. nginx writes a line for each request into its access log, which the server does not.
 
 [What the server refuses for its form](framework/first/README.md#requests-that-are-refused-for-their-form) is no trouble behind these lines, except for its limits. A client that leaves is noticed through nginx, too.
 

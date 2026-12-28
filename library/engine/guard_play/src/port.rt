@@ -33,6 +33,7 @@ pub struct Due {
     pub at: usize,
     pub message: Vec<u8>,
     pub failed: Vec<usize>,
+    chosen: Vec<Vec<u32>>,
 }
 
 #[derive(Drop)]
@@ -52,6 +53,7 @@ pub struct Faults {
 struct Question {
     client: usize,
     text: Vec<u32>,
+    told: usize,
     stored: usize,
     begun: Option<usize>,
 }
@@ -77,6 +79,8 @@ pub struct Desk {
     pub again: usize,
     pub guessed: usize,
     pub right: usize,
+    pub untold: usize,
+    pub untold_in: usize,
 }
 
 #[total]
@@ -103,7 +107,7 @@ pub fn empty_desk(seats: usize, places: usize, memory: Memory, rule: Rule, fault
     for _ in 0..seats {
         held.push(Held { text: Vec::new(), lost: false });
     }
-    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, memory, shelf: empty_shelf(places), rule, faults, calls: 0, read: 0, again: 0, guessed: 0, right: 0 }
+    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, memory, shelf: empty_shelf(places), rule, faults, calls: 0, read: 0, again: 0, guessed: 0, right: 0, untold: 0, untold_in: 0 }
 }
 
 #[total]
@@ -214,6 +218,13 @@ fn answer(text: &[u32], want: usize, rule: &Rule, out: &mut Vec<u32>) {
 }
 
 #[total]
+fn with_next(text: &[u32], rule: &Rule) -> Vec<u32> {
+    let mut out = text.to_vec();
+    out.push(next_token(text, rule));
+    out
+}
+
+#[total]
 fn right_in(text: &[u32], guesses: usize, rule: &Rule) -> usize {
     let sure = text.len().saturating_sub(guesses);
     let mut right = 0usize;
@@ -281,7 +292,43 @@ pub fn yardstick(prompt: &[u32], budget: usize, rule: &Rule) -> usize {
 #[total]
 pub fn follow(desk: &mut Desk, client: usize, prompt: &[u32], budget: usize) {
     let text = whole_text(prompt, budget, &desk.rule);
-    desk.questions.push(Question { client, text, stored: 0, begun: None });
+    desk.questions.push(Question { client, text, told: prompt.len(), stored: 0, begun: None });
+}
+
+#[total]
+fn untold_in(questions: &[Question], text: &[u32], query: &Query) -> usize {
+    let mut reach = 0usize;
+    for i in 0..questions.len() {
+        let right = common(text, &questions[i].text);
+        let known = if right < questions[i].told { right } else { questions[i].told };
+        if known > reach { reach = known; }
+    }
+    let begin = text.len().saturating_sub(query.rest.len());
+    let mut out = 0usize;
+    for i in 0..query.rest.len() {
+        if query.rest[i] < LATER && begin.saturating_add(i) >= reach { out = out.saturating_add(1); }
+    }
+    out
+}
+
+#[total]
+fn told_by(question: Question, chosen: &[Vec<u32>]) -> Question {
+    let mut told = question.told;
+    for k in 0..chosen.len() {
+        let known = common(&chosen[k], &question.text);
+        if known == chosen[k].len() && known > told { told = known; }
+    }
+    let Question { client, text, told: _, stored, begun } = question;
+    Question { client, text, told, stored, begun }
+}
+
+#[total]
+fn tell(questions: &mut Vec<Question>, chosen: &[Vec<u32>]) {
+    let mut out = Vec::new();
+    for question in std::mem::take(questions) {
+        out.push(told_by(question, chosen));
+    }
+    *questions = out;
 }
 
 #[total]
@@ -409,6 +456,7 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     out.push(0);
     let mut made = Vec::new();
     let mut failed = Vec::new();
+    let mut chosen = Vec::new();
     let mut read = 0usize;
     let mut entry = 0usize;
     let asked = queries(&words[3..]);
@@ -420,6 +468,9 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     for query in asked {
         let old = held_in(&desk.held, query.source);
         let text = written(&old.text, &query, &desk.rule);
+        let untold = untold_in(&desk.questions, &text, &query);
+        if untold > 0 && desk.untold == 0 { desk.untold_in = desk.calls.saturating_add(1); }
+        desk.untold = desk.untold.saturating_add(untold);
         let lost = refused || old.lost && leans(&query) || fails(&desk.faults, desk.calls, entry, entries);
         let mut spared = 0usize;
         if refused {
@@ -429,6 +480,7 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
             forget(&mut desk.questions, &text, &mut failed);
         } else {
             answer(&text, query.want, &desk.rule, &mut out);
+            if query.want > 0 { chosen.push(with_next(&text, &desk.rule)); }
             let guesses = query.want.saturating_sub(1);
             desk.guessed = desk.guessed.saturating_add(guesses);
             desk.right = desk.right.saturating_add(right_in(&text, guesses, &desk.rule));
@@ -456,7 +508,7 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     let begin = if desk.due.is_empty() { begin } else { begin.saturating_add(alone) };
     desk.busy_until = begin.saturating_add(1).saturating_add(read / READ_IN_A_ROUND).saturating_add(copied / COPIED_IN_A_ROUND);
     desk.calls = desk.calls.saturating_add(1);
-    desk.due.push(Due { at: desk.busy_until.saturating_add(1), message: pack_four(&out), failed });
+    desk.due.push(Due { at: desk.busy_until.saturating_add(1), message: pack_four(&out), failed, chosen });
     desk.busy_until = desk.busy_until.saturating_add(alone);
 }
 
@@ -477,5 +529,7 @@ pub fn begun_at(desk: &Desk, client: usize, never: usize) -> usize {
 pub fn answered(desk: &mut Desk, now: usize) -> Option<Due> {
     if desk.due.is_empty() { return None; }
     if desk.due[0].at > now { return None; }
-    Some(desk.due.remove(0))
+    let due = desk.due.remove(0);
+    tell(&mut desk.questions, &due.chosen);
+    Some(due)
 }

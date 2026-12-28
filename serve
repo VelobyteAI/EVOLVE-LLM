@@ -8,6 +8,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / "framework/tools"))
+import settings
+
 LARGEST_NUMBER = 2**32 - 1
 READY, READY_AND_EVERYBODY_FITS = b"\1", b"\3"
 
@@ -20,15 +24,13 @@ def refuse(why):
 def handed_over(image, given):
     label = image / "numbers.json"
     if not label.exists():
-        if given is not None:
-            refuse("this worker has no numbers.json beside it, so it takes no numbers at the start: leave \"numbers\" out")
+        if given:
+            refuse("this worker has no numbers.json beside it, so it takes no numbers at the start: leave [numbers] empty")
         return {}
     label = json.loads(label.read_bytes())
     if label["worker"] != hashlib.sha256((image / "offline.verdict").read_bytes()).hexdigest():
         refuse("numbers.json belongs to another worker than the one beside it, so its order may be another: take both from one build")
-    names, given = label["numbers"], {} if given is None else given
-    if not isinstance(given, dict):
-        refuse("\"numbers\" has to give each number by its name")
+    names = label["numbers"]
     wrong = [f"{name} is not a number this worker takes" for name in given if name not in names]
     wrong += [f"{name} is missing: this worker takes it at the start" for name in names if name not in given]
     wrong += [f"{name} has to be a whole number from 0 to {LARGEST_NUMBER}" for name in names
@@ -72,34 +74,42 @@ def fits(image):
                    "take a worker without it, or prepare again if the model's profile says so by now")
 
 
-def promised(image, everybody_fits):
+def promised(image, everybody_fits, maximums):
     label = image / "promises.json"
     if not label.exists():
         return
     label = json.loads(label.read_bytes())
     if label["worker"] != hashlib.sha256((image / "offline.verdict").read_bytes()).hexdigest():
         print("promises.json belongs to another worker than the one beside it, so nothing is promised here", file=sys.stderr)
-    elif everybody_fits:
-        print("promised: " + label["if_everybody_fits"], flush=True)
-    else:
-        print(f"not promised with so many sequences at this length: {label['if_everybody_fits']}", flush=True)
+        return
+    calls = label["if_everybody_fits"]["token_within_calls"]
+    promise = f"a running reply gets a token within every {calls} calls"
+    print(f"promised: {promise}" if everybody_fits else f"not promised with so many sequences at this length: {promise}", flush=True)
+    if calls > maximums["standing_still_ms"] // maximums["longest_step_ms"]:
+        print(f"{calls} steps of longest_step_ms take longer than standing_still_ms allows", file=sys.stderr)
 
 
 def main(image, config):
-    run = json.loads(Path(config).read_bytes())
-    address, port, patience = run.get("address", "127.0.0.1"), run["port"], 1000 * run.get("patience", 600)
+    try:
+        run = settings.load(config)
+    except ValueError as why:
+        refuse(why)
+    clients, maximums = run["clients"], run["maximums"]
+    if clients["silent_ms"] % 1000:
+        refuse("silent_ms has to be whole seconds, since the system counts these: a multiple of 1000")
+    address, port = clients["address"], clients["port"]
     image = Path(image).resolve()
     whole(image)
     fits(image)
-    limits = run["context"], run["max_tokens"], run["default_tokens"], run["capacity"], run.get("request", 2**16), run.get("always_greedy", False)
-    numbers = handed_over(image, run.get("numbers"))
+    limits = tuple(run["requests"][name] for name in ("context", "max_tokens", "default_tokens", "capacity", "request_bytes", "always_greedy"))
+    numbers = handed_over(image, run["numbers"])
     limits += tuple(numbers.values())
     told, teller = os.pipe()
     os.write(teller, b"".join(n.to_bytes(4, "little") for n in limits))
     os.close(teller)
-    listener = socket.create_server((address, port), backlog=512)
+    listener = socket.create_server((address, port), backlog=clients["queue"])
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-    for option, value in {socket.TCP_NODELAY: 1, socket.TCP_KEEPIDLE: 60, socket.TCP_USER_TIMEOUT: patience}.items():
+    for option, value in {socket.TCP_NODELAY: 1, socket.TCP_KEEPIDLE: clients["silent_ms"] // 1000, socket.TCP_USER_TIMEOUT: clients["unread_ms"]}.items():
         listener.setsockopt(socket.IPPROTO_TCP, option, value)
     listener.setblocking(False)
     host, control = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -112,6 +122,7 @@ def main(image, config):
             os.dup2(fd, 3 + i)
 
     worker = subprocess.Popen([image / "offline.verdict"], cwd=image, close_fds=False, restore_signals=False,
+                              env={**os.environ, "LONGEST_STEP_MS": str(maximums["longest_step_ms"])},
                               preexec_fn=descriptors)
     control.close()
     listener.close()
@@ -124,7 +135,7 @@ def main(image, config):
         host.send(b"\2")
         if numbers:
             print("numbers " + json.dumps(numbers), flush=True)
-        promised(image, said == READY_AND_EVERYBODY_FITS)
+        promised(image, said == READY_AND_EVERYBODY_FITS, maximums)
         print(f"ready http://{address}:{port}/v1/chat/completions", flush=True)
         for stop in (signal.SIGINT, signal.SIGTERM):
             signal.signal(stop, signal.default_int_handler)
