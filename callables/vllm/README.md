@@ -4,7 +4,7 @@ There are two ways to run a model with vLLM's kernels. Both use its loader, its 
 
 | File | Take it for |
 | --- | --- |
-| [forward.py](forward.py) | The kernels and nothing else: a call runs one forward pass and returns the most likely tokens. Calls may overlap, and guesses are checked. Use it to compare or search engines, and as the start of a connection of your own. It takes no settings, so a request with a temperature above 0 is refused. It needs vLLM's nightly build of 26 December 2026: 0.34.0 numbers its blocks in another way. |
+| [forward.py](forward.py) | The kernels and nothing else: a call runs one forward pass and returns the most likely tokens. Calls may overlap, and guesses are checked. Use it to compare or search engines, and as the start of a connection of your own. It takes no settings, so a request with a temperature above 0 is refused. |
 | [model.py](model.py) | A server for clients: temperatures, adapters, replies held to a schema, a trained drafter, stored texts and shared memory. The rest of this page is about it. |
 
 
