@@ -1,0 +1,700 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, later};
+use gathering::Crowd;
+use guessed::Question;
+use hearing_guesser::Draft;
+use overlapped::Seat;
+use running_ahead::{Berth, Choice, Considered, Flights, Ride, Thinker};
+use shared_memory::Memory;
+
+#[derive(Drop)]
+pub struct Start {
+    pub owner: u64,
+    pub length: usize,
+}
+
+#[total]
+fn next_advice(told: &[Advice]) -> Advice
+    ensures { result ≡ specs.next_advice told.now }
+{
+    if told.is_empty() { Advice { go: false, seat: 0, draw: 0 } } else { Advice { go: told[0].go, seat: told[0].seat, draw: told[0].draw } }
+}
+
+#[total]
+fn among(id: u64, ids: &[u64]) -> bool
+    ensures { result ≡ specs.among id ids.now }
+{
+    let mut rest = ids;
+    while !rest.is_empty() {
+        if id == rest[0] { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn is_free(seat: &Seat) -> bool
+    ensures { result ≡ specs.is_free seat.now }
+{
+    match seat.last {
+        Some(_) => false,
+        None => seat.owed.is_empty(),
+    }
+}
+
+#[total]
+fn is_its(owner: u64, berth: &Berth) -> bool
+    ensures { result ≡ specs.is_its owner berth.now }
+{
+    match berth.owner {
+        Some(i) => i == owner,
+        None => false,
+    }
+}
+
+#[total]
+fn has_berth(owner: u64, owners: &[Berth]) -> bool
+    ensures { result ≡ specs.has_berth owner owners.now }
+{
+    let mut rest = owners;
+    while !rest.is_empty() {
+        if is_its(owner, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn unowned(owners: &[Berth]) -> bool
+    ensures { result ≡ specs.unowned owners.now }
+{
+    if owners.is_empty() { return true; }
+    match owners[0].owner {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+#[total]
+fn open_places(seats: &[Seat], owners: &[Berth]) -> usize
+    ensures { result ≡ specs.open_places 0 seats.now owners.now }
+{
+    let mut count: usize = 0;
+    let mut rest = seats;
+    let mut whose = owners;
+    while !rest.is_empty() {
+        if is_free(&rest[0]) && unowned(whose) { count += 1; }
+        rest = &rest[1..];
+        whose = later(whose);
+    }
+    count
+}
+
+#[total]
+fn began(owner: u64, notes: &[Start]) -> usize
+    ensures { result ≡ specs.began owner notes.now }
+{
+    let mut rest = notes;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return rest[0].length; }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn unheard(notes: &[Start], q: &Question) -> bool
+    ensures { result ≡ specs.unheard notes.now q.now }
+{
+    q.text.len() <= began(q.owner, notes)
+}
+
+#[total]
+fn reads(notes: &[Start], owners: &[Berth], q: &Question) -> bool
+    ensures { result ≡ specs.reads notes.now owners.now q.now }
+{
+    !has_berth(q.owner, owners) || unheard(notes, q)
+}
+
+#[total]
+fn note_for(notes: &[Start], owners: &[Berth], q: &Question) -> Start
+    ensures { result ≡ specs.note_for notes.now owners.now q.now }
+{
+    let known = began(q.owner, notes);
+    Start { owner: q.owner, length: if has_berth(q.owner, owners) && 0 < known { known } else { q.text.len() } }
+}
+
+#[total]
+fn noted(notes: &[Start], owners: &[Berth], choices: &[Choice]) -> Vec<Start>
+    ensures { result ≡ specs.noted notes.now owners.now choices.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    while !rest.is_empty() {
+        match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => { out.push(note_for(notes, owners, q)); }
+            Choice::Ahead(_) => {}
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn is_asked(owner: u64, choices: &[Choice]) -> bool
+    ensures { result ≡ specs.is_asked owner choices.now }
+{
+    let mut rest = choices;
+    while !rest.is_empty() {
+        let same = match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => q.owner == owner,
+            Choice::Ahead(_) => false,
+        };
+        if same { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn staying(owners: &[Berth], choices: &[Choice], notes: Vec<Start>) -> Vec<Start>
+    ensures { result ≡ specs.staying owners.now choices.now notes }
+{
+    let mut out = Vec::new();
+    for old in notes {
+        if has_berth(old.owner, owners) && !is_asked(old.owner, choices) { out.push(old); }
+    }
+    out
+}
+
+#[total]
+fn renewed(notes: Vec<Start>, owners: &[Berth], choices: &[Choice]) -> Vec<Start>
+    ensures { result ≡ specs.renewed notes owners.now choices.now }
+{
+    let mut now = noted(&notes, owners, choices);
+    now.append(&mut staying(owners, choices, notes));
+    now
+}
+
+#[total]
+fn carries(notes: &[Start], rides: &[Ride]) -> bool
+    ensures { result ≡ specs.carries notes.now rides.now }
+{
+    let mut rest = rides;
+    while !rest.is_empty() {
+        if unheard(notes, &rest[0].question) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn finds_place(notes: &[Start], owners: &[Berth], refused: &[u64], spare: usize, waiting: &[Question]) -> bool
+    ensures { result ≡ specs.finds_place notes.now owners.now refused.now spare waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        let q = &rest[0];
+        if !among(q.owner, refused) && reads(notes, owners, q) && (has_berth(q.owner, owners) || 0 < spare) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn names(prompts: bool, notes: &[Start], owners: &[Berth], waiting: &[Question]) -> Vec<u64>
+    ensures { result ≡ specs.names prompts notes.now owners.now waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        let named = if reads(notes, owners, &rest[0]) { prompts } else { !prompts };
+        if named { out.push(rest[0].owner); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn writes(notes: &[Start], owners: &[Berth], refused: &[u64], waiting: &[Question]) -> bool
+    ensures { result ≡ specs.writes notes.now owners.now refused.now waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if !among(rest[0].owner, refused) && !reads(notes, owners, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn parted(notes: &[Start], refused: &[u64], h: &Flights, second: bool) -> Vec<u64>
+    ensures { result ≡ specs.parted notes.now refused.now h.now second }
+{
+    let other = if second { &h.one } else { &h.two };
+    if carries(notes, other) { return names(true, notes, &h.owners, &h.waiting); }
+    if !other.is_empty() { return names(false, notes, &h.owners, &h.waiting); }
+    if writes(notes, &h.owners, refused, &h.waiting) { return names(true, notes, &h.owners, &h.waiting); }
+    Vec::new()
+}
+
+#[total]
+fn cant_leave(r: &Ride) -> bool
+    ensures { result ≡ specs.cant_leave r.now }
+{
+    let left = r.question.left.saturating_sub(r.before.len()).saturating_sub(1).saturating_sub(r.draw).saturating_sub(r.guess.len());
+    r.wanted && r.guess.is_empty() && (r.question.careful || left == 1)
+}
+
+#[total]
+fn one_stuck(rides: &[Ride]) -> bool
+    ensures { result ≡ specs.one_stuck rides.now }
+{
+    let mut rest = rides;
+    while !rest.is_empty() {
+        if cant_leave(&rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn held(notes: &[Start], went: bool, refused: &[u64], h: &Flights, other: &[Ride]) -> bool
+    ensures { result ≡ specs.held notes.now went refused.now h.now other.now }
+{
+    if other.is_empty() { return false; }
+    if one_stuck(other) { return true; }
+    if carries(notes, other) { return !writes(notes, &h.owners, refused, &h.waiting); }
+    went || !finds_place(notes, &h.owners, refused, open_places(&h.seats, &h.owners), &h.waiting)
+}
+
+#[total]
+fn reads_as(notes: &[Start], owners: &[Berth], owner: u64, waiting: &[Question]) -> bool
+    ensures { result ≡ specs.reads_as notes.now owners.now owner waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == owner && reads(notes, owners, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn first_reads(notes: &[Start], owners: &[Berth], turns: &[u64], waiting: &[Question]) -> bool
+    ensures { result ≡ specs.first_reads notes.now owners.now turns.now waiting.now }
+{
+    if turns.is_empty() { return false; }
+    reads_as(notes, owners, turns[0], waiting)
+}
+
+#[total]
+fn only_writes(notes: &[Start], refused: &[u64], h: &Flights, other: &[Ride]) -> bool
+    ensures { result ≡ specs.only_writes notes.now refused.now h.now other.now }
+{
+    (carries(notes, other) || (other.is_empty() && writes(notes, &h.owners, refused, &h.waiting))) && !first_reads(notes, &h.owners, &h.turns, &h.waiting)
+}
+
+#[total]
+fn copied(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(words);
+    out
+}
+
+#[total]
+fn copied_pairs(all: &[(usize, usize)]) -> Vec<(usize, usize)>
+    ensures { result ≡ all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        out.push((rest[0].0, rest[0].1));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn copied_ids(all: &[u64]) -> Vec<u64>
+    ensures { result ≡ all.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(all);
+    out
+}
+
+#[total]
+fn copied_question(q: &Question) -> Question
+    ensures { result ≡ q.now }
+{
+    Question { owner: q.owner, text: copied(&q.text), left: q.left, settings: copied(&q.settings), tried: q.tried, right: q.right, careful: q.careful }
+}
+
+#[total]
+fn copied_seat(s: &Seat) -> Seat
+    ensures { result ≡ s.now }
+{
+    Seat { text: copied(&s.text), owed: copied_pairs(&s.owed), last: s.last }
+}
+
+#[total]
+fn copied_ride(r: &Ride) -> Ride
+    ensures { result ≡ r.now }
+{
+    Ride { slot: r.slot, draw: r.draw, before: copied_pairs(&r.before), guess: copied(&r.guess), leans: r.leans, wanted: r.wanted, question: copied_question(&r.question) }
+}
+
+#[total]
+fn copied_seats(all: &[Seat]) -> Vec<Seat>
+    ensures { result ≡ all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        out.push(copied_seat(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn copied_rides(all: &[Ride]) -> Vec<Ride>
+    ensures { result ≡ all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        out.push(copied_ride(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn copied_owners(all: &[Berth]) -> Vec<Berth>
+    ensures { result ≡ all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        out.push(Berth { owner: rest[0].owner, size: rest[0].size, leaving: rest[0].leaving });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn only_replies(notes: &[Start], owners: &[Berth], waiting: &[Question]) -> Vec<Question>
+    ensures { result ≡ specs.only_replies notes.now owners.now waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if !reads(notes, owners, &rest[0]) { out.push(copied_question(&rest[0])); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn without_prompts(notes: &[Start], h: &Flights) -> Flights
+    ensures { result ≡ specs.without_prompts notes.now h.now }
+{
+    Flights { seats: copied_seats(&h.seats), one: copied_rides(&h.one), two: copied_rides(&h.two), waiting: only_replies(notes, &h.owners, &h.waiting), turns: copied_ids(&h.turns), gone: h.gone, led: h.led, led_for: h.led_for, owners: copied_owners(&h.owners) }
+}
+
+#[total]
+fn size_at(seats: &[Seat], p: usize) -> u64
+    ensures { result ≡ specs.capped (specs.get_or (specs.sizes seats.now) p 0) }
+    ensures low { result ≤ specs.top }
+{
+    let mut left = p;
+    let mut rest = seats;
+    while !rest.is_empty() {
+        if left == 0 {
+            let n = rest[0].text.len() as u64;
+            return if n <= 1099511627776 { n } else { 1099511627776 };
+        }
+        left -= 1;
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn freed(seats: &[Seat], places: &[usize]) -> u64
+    ensures { result ≡ specs.freed 0 (specs.sizes seats.now) places.now }
+{
+    let mut t: u64 = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        let more = t + size_at(seats, rest[0]);
+        t = if more <= 1099511627776 { more } else { 1099511627776 };
+        rest = &rest[1..];
+    }
+    t
+}
+
+#[total]
+fn enough(need: u64, seats: &[Seat], places: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.enough need (specs.sizes seats.now) places.now }
+{
+    let mut out = Vec::new();
+    let mut left = need;
+    let mut rest = places;
+    while !rest.is_empty() {
+        if left == 0 { return out; }
+        out.push(rest[0]);
+        left = left.saturating_sub(size_at(seats, rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn spared(seats: &[Seat], all: &[usize], needed: Vec<usize>) -> Vec<usize>
+    ensures { result ≡ specs.spared (specs.sizes seats.now) all.now needed }
+{
+    let need = freed(seats, &needed);
+    if need <= freed(seats, all) { enough(need, seats, all) } else { needed }
+}
+
+#[total]
+fn some_write(notes: &[Start], owners: &[Berth], choices: &[Choice]) -> bool
+    ensures { result ≡ specs.writes notes.now owners.now specs.[] (specs.fresh_ones choices.now) }
+{
+    let mut rest = choices;
+    while !rest.is_empty() {
+        let writes = match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => !reads(notes, owners, q),
+            Choice::Ahead(_) => false,
+        };
+        if writes { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn some_read(notes: &[Start], owners: &[Berth], choices: &[Choice]) -> bool
+    ensures { result ≡ specs.some_read notes.now owners.now (specs.fresh_ones choices.now) }
+{
+    let mut rest = choices;
+    while !rest.is_empty() {
+        let read = match &rest[0] {
+            Choice::Fresh(q, _, _, _, _) => reads(notes, owners, q),
+            Choice::Ahead(_) => false,
+        };
+        if read { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn went_next(notes: &[Start], owners: &[Berth], went: bool, choices: &[Choice]) -> bool
+    ensures { result ≡ specs.went_next notes.now owners.now went (specs.fresh_ones choices.now) }
+{
+    if some_write(notes, owners, choices) { return false; }
+    went || some_read(notes, owners, choices)
+}
+
+#[total]
+fn ride_leaves(small: u32, r: &Ride) -> bool
+    ensures { result ≡ specs.leaves small (specs.Ahead r.now) }
+{
+    0 < small && !r.question.careful && 1 < r.question.left.saturating_sub(r.before.len())
+}
+
+#[total]
+fn all_leave(small: u32, choices: &[Choice]) -> Vec<bool>
+    ensures { result ≡ specs.all_leave small choices.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    while !rest.is_empty() {
+        out.push(match &rest[0] {
+            Choice::Fresh(_, _, _, _, _) => false,
+            Choice::Ahead(r) => ride_leaves(small, r),
+        });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn shut_all(choices: &[Choice], told: &[Advice]) -> Vec<Advice>
+    ensures { result ≡ specs.shut_all choices.now told.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut left = told;
+    while !rest.is_empty() {
+        let a = next_advice(left);
+        out.push(match &rest[0] {
+            Choice::Fresh(_, _, _, _, _) => a,
+            Choice::Ahead(_) => Advice { go: false, seat: a.seat, draw: a.draw },
+        });
+        rest = &rest[1..];
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn choices_without(out: &[bool], all: Vec<Choice>) -> Vec<Choice>
+    ensures { result ≡ specs.without out.now all }
+{
+    let mut kept = Vec::new();
+    let mut left = out;
+    for one in all {
+        let gone = !left.is_empty() && left[0];
+        if !gone { kept.push(one); }
+        left = later(left);
+    }
+    kept
+}
+
+#[total]
+fn rows_without(out: &[bool], all: Vec<Vec<usize>>) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.without out.now all }
+{
+    let mut kept = Vec::new();
+    let mut left = out;
+    for one in all {
+        let gone = !left.is_empty() && left[0];
+        if !gone { kept.push(one); }
+        left = later(left);
+    }
+    kept
+}
+
+#[total]
+fn told_without(out: &[bool], all: Vec<Advice>) -> Vec<Advice>
+    ensures { result ≡ specs.without out.now all }
+{
+    let mut kept = Vec::new();
+    let mut left = out;
+    for one in all {
+        let gone = !left.is_empty() && left[0];
+        if !gone { kept.push(one); }
+        left = later(left);
+    }
+    kept
+}
+
+#[total]
+fn cuts_without(out: &[bool], all: Vec<usize>) -> Vec<usize>
+    ensures { result ≡ specs.without out.now all }
+{
+    let mut kept = Vec::new();
+    let mut left = out;
+    for one in all {
+        let gone = !left.is_empty() && left[0];
+        if !gone { kept.push(one); }
+        left = later(left);
+    }
+    kept
+}
+
+#[derive(Drop)]
+struct Turning<M> {
+    apart: u64,
+    mind: M,
+    notes: Vec<Start>,
+    went: bool,
+}
+
+impl<level l, M: Thinker<l>> Thinker<l> for Turning<M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.turning it.apart (M-Thinker.meaning it.mind) it.notes it.went };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn holds_back(&self, h: &mut Flights, on: &[Choice]) -> bool {
+        if self.mind.holds_back(h, on) { return true; }
+        if self.apart == 0 { return false; }
+        let second = !h.one.is_empty();
+        let refused = self.mind.stays_out(h, second);
+        held(&self.notes, self.went, &refused, h, if h.one.is_empty() { &h.two } else { &h.one })
+    }
+
+    #[total]
+    fn memory(&self) -> Memory {
+        self.mind.memory()
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        let most = self.mind.longest();
+        if self.apart == 0 { return most; }
+        if most == 0 { 1 } else { most }
+    }
+
+    #[total]
+    fn looks(&mut self, h: &Flights) {
+        self.mind.looks(h);
+    }
+
+    #[total]
+    fn gives(&self, h: &mut Flights, second: bool) -> Vec<usize> {
+        if self.apart == 0 { return self.mind.gives(h, second); }
+        let refused = self.mind.stays_out(h, second);
+        if held(&self.notes, self.went, &refused, h, if second { &h.one } else { &h.two }) { return Vec::new(); }
+        let all = self.mind.gives(h, second);
+        if all.is_empty() || !only_writes(&self.notes, &refused, h, if second { &h.one } else { &h.two }) { return all; }
+        let mut fewer = without_prompts(&self.notes, h);
+        let needed = self.mind.gives(&mut fewer, second);
+        spared(&h.seats, &all, needed)
+    }
+
+    #[total]
+    fn stays_out(&self, h: &mut Flights, second: bool) -> Vec<u64> {
+        let mut refused = self.mind.stays_out(h, second);
+        if self.apart == 0 { return refused; }
+        let mut apart = parted(&self.notes, &refused, h, second);
+        refused.append(&mut apart);
+        refused
+    }
+
+    #[total]
+    fn hears(&mut self, drafts: &[Draft]) {
+        self.mind.hears(drafts);
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        if self.apart == 0 { return self.mind.think(small, seats, owners, choices); }
+        let before = std::mem::take(&mut self.notes);
+        let notes = renewed(before, owners, &choices);
+        let went = went_next(&notes, owners, self.went, &choices);
+        let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
+        let out = all_leave(small, &goes);
+        let told = told_without(&out, shut_all(&goes, &told));
+        self.notes = notes;
+        self.went = went;
+        Considered { goes: choices_without(&out, goes), rows: rows_without(&out, rows), told, cuts: cuts_without(&out, cuts) }
+    }
+}
+
+#[total]
+pub fn calls_apart_open<level l, M: Thinker<l> + Drop<l>>(thinker: M, apart: u64) -> impl Thinker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Apart apart }
+    ensures { result-Thinker.meaning result ≡ specs.calls_apart (M-Thinker.meaning thinker) apart }
+{
+    Turning { apart, mind: thinker, notes: Vec::new(), went: false }
+}
