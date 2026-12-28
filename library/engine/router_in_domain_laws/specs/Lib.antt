@@ -1,0 +1,316 @@
+use Rattle.deficit_cache_router.specs as DC
+use Rattle.pd_offload_router.specs as PD
+use Rattle.prefix_first.specs as PF
+use Rattle.prefix_ring_router.specs as PR
+use Rattle.slo_ratio_router.specs as SR
+use Rattle.sticky_ewma_router.specs as SE
+from Rattle.ordering.specs use Rank, clip, first_by, ordered
+from Rattle.routing.specs use Question, Router, Side
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_or, get_elem?, set
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+or_true : (b : Bool) → b || true ≡ true
+or_true true = refl
+or_true false = refl
+
+cond_zero : (b : Bool) → cond b 0 0 ≡ 0
+cond_zero true = refl
+cond_zero false = refl
+
+mul_le_left : (a b m : ℕ) → a ≤ b → a * m ≤ b * m
+mul_le_left _ _ zero _ = omega
+mul_le_left a b (suc m) h = let ih = mul_le_left a b m h in omega only (h, ih)
+
+mul_le_right : (m a b : ℕ) → a ≤ b → m * a ≤ m * b
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc m) a b h = let ih = mul_le_right m a b h in omega only (h, ih)
+
+le_div_of_mul_le : (a b c : ℕ) → 1 ≤ c → a * c ≤ b → a ≤ b / c
+le_div_of_mul_le a b c hc hle =
+    bool_cases (ltb (b / c) a)
+      (λ hlt.
+        let h1 : b / c + 1 ≤ a = grind only hlt in
+        let h2 : (b / c + 1) * c ≤ a * c = mul_le_left (b / c + 1) a c h1 in
+        let h3 : b < (b / c) * c + c = grind only hc in
+        absurd (omega only (h2, h3, hle)))
+      (λ hge. grind only hge)
+
+abbrev mk_router : (S : Type 0) → S → (S → Question → List Side → S × ℕ) → Router
+mk_router S init stp = record { State = S; first = init; step = stp }
+
+router_ext : (S : Type 0) (init : S) (f g : S → Question → List Side → S × ℕ) →
+    ((s : S) (q : Question) (ss : List Side) → f s q ss ≡ g s q ss) →
+    mk_router S init f ≡ mk_router S init g
+router_ext S init f g h = ap (mk_router S init) (fun_ext (λ s. fun_ext (λ q. fun_ext (h s q))))
+
+ordered_ext : (f g : Question → ℕ → Side → Option Rank) →
+    ((q : Question) (i : ℕ) (s : Side) → f q i s ≡ g q i s) →
+    ordered f ≡ ordered g
+ordered_ext f g h = ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (h q i))))
+
+pf_moves_zero_factor : (gap here there : ℕ) → PF.moves gap 0 here there ≡ PF.moves gap 1 here there
+pf_moves_zero_factor gap here there =
+    bool_cases (ltb (there + gap) here)
+      (λ ht.
+        let h0 : ltb (there * 0) here ≡ true = grind only ht in
+        let h1 : ltb (there * 1) here ≡ true = grind only ht in
+        rw (ht, h0, h1) refl)
+      (λ hf. rw hf refl)
+
+pf_settled_zero_factor : (gap : ℕ) (q : Question) (ss : List Side) (h t : Option ℕ) →
+    PF.settled gap 0 q ss h t ≡ PF.settled gap 1 q ss h t
+pf_settled_zero_factor _ _ _ _ none = refl
+pf_settled_zero_factor _ _ _ none (some _) = refl
+pf_settled_zero_factor gap q ss (some h) (some t) =
+    ap (λ b. cond b t h) (pf_moves_zero_factor gap (PF.work_at q ss h) (PF.work_at q ss t))
+
+pub prefix_first_zero_factor : (least gap : ℕ) →
+    PF.prefix_first least gap 0 ≡ PF.prefix_first least gap 1
+prefix_first_zero_factor least gap =
+    router_ext (Unit {0}) tt
+      (λ m q ss. (m, PF.chosen least gap 0 q ss))
+      (λ m q ss. (m, PF.chosen least gap 1 q ss))
+      (λ m q ss. ap (λ x. (m, x)) (pf_settled_zero_factor gap q ss (first_by (PF.owner least q) ss) (first_by (PF.besides (first_by (PF.owner least q) ss) q) ss)))
+
+pf_work_le : (q : Question) (s : Side) → PF.work q s ≤ 8589934590
+pf_work_le q s =
+    let h1 : clip s.queued ≤ 4294967295 = grind in
+    let h2 : clip (length q.text - s.cached) ≤ 4294967295 = grind in
+    omega only (h1, h2)
+
+pf_work_at_le : (q : Question) (ss : List Side) (p : ℕ) → PF.work_at q ss p ≤ 8589934590
+pf_work_at_le q ss p = go (get_elem? ss p)
+  where
+    go : (o : Option Side) → elim o [ | none ↦ 0 | some s ↦ PF.work q s ] ≤ 8589934590
+    go none = omega
+    go (some s) = pf_work_le q s
+
+pf_moves_high_gap : (gap factor here there : ℕ) → 8589934590 ≤ gap → here ≤ 8589934590 →
+    PF.moves gap factor here there ≡ PF.moves 8589934590 0 here there
+pf_moves_high_gap gap factor here there hgap hhere =
+    let h1 : ltb (there + gap) here ≡ false = grind only (hgap, hhere) in
+    let h2 : ltb (there + 8589934590) here ≡ false = grind only hhere in
+    rw (h1, h2) refl
+
+pf_settled_high_gap : (gap factor : ℕ) (q : Question) (ss : List Side) (h t : Option ℕ) → 8589934590 ≤ gap →
+    PF.settled gap factor q ss h t ≡ PF.settled 8589934590 0 q ss h t
+pf_settled_high_gap _ _ _ _ _ none _ = refl
+pf_settled_high_gap _ _ _ _ none (some _) _ = refl
+pf_settled_high_gap gap factor q ss (some h) (some t) hgap =
+    ap (λ b. cond b t h) (pf_moves_high_gap gap factor (PF.work_at q ss h) (PF.work_at q ss t) hgap (pf_work_at_le q ss h))
+
+pub prefix_first_high_gap : (least gap factor : ℕ) → 8589934590 ≤ gap →
+    PF.prefix_first least gap factor ≡ PF.prefix_first least 8589934590 0
+prefix_first_high_gap least gap factor hgap =
+    router_ext (Unit {0}) tt
+      (λ m q ss. (m, PF.chosen least gap factor q ss))
+      (λ m q ss. (m, PF.chosen least 8589934590 0 q ss))
+      (λ m q ss. ap (λ x. (m, x)) (pf_settled_high_gap gap factor q ss (first_by (PF.owner least q) ss) (first_by (PF.besides (first_by (PF.owner least q) ss) q) ss) hgap))
+
+pf_moves_high_factor : (gap factor here there : ℕ) → 8589934590 ≤ factor → here ≤ 8589934590 →
+    PF.moves gap factor here there ≡ PF.moves gap 8589934590 here there
+pf_moves_high_factor gap factor here zero _ _ =
+    let h1 : 0 * factor ≡ 0 = grind in
+    let h2 : 0 * 8589934590 ≡ 0 = grind in
+    rw (h1, h2) refl
+pf_moves_high_factor gap factor here (suc t) hf hhere =
+    let hle1 : 8589934590 ≤ suc t * factor =
+        let ha : 1 * 8589934590 ≤ suc t * 8589934590 = mul_le_left 1 (suc t) 8589934590 omega in
+        let hb : suc t * 8589934590 ≤ suc t * factor = mul_le_right (suc t) 8589934590 factor hf in
+        omega only (ha, hb) in
+    let hle2 : 8589934590 ≤ suc t * 8589934590 =
+        let ha : 1 * 8589934590 ≤ suc t * 8589934590 = mul_le_left 1 (suc t) 8589934590 omega in
+        omega only ha in
+    let h1 : ltb (suc t * factor) here ≡ false = grind only (hle1, hhere) in
+    let h2 : ltb (suc t * 8589934590) here ≡ false = grind only (hle2, hhere) in
+    rw (h1, h2) refl
+
+pf_settled_high_factor : (gap factor : ℕ) (q : Question) (ss : List Side) (h t : Option ℕ) → 8589934590 ≤ factor →
+    PF.settled gap factor q ss h t ≡ PF.settled gap 8589934590 q ss h t
+pf_settled_high_factor _ _ _ _ _ none _ = refl
+pf_settled_high_factor _ _ _ _ none (some _) _ = refl
+pf_settled_high_factor gap factor q ss (some h) (some t) hf =
+    ap (λ b. cond b t h) (pf_moves_high_factor gap factor (PF.work_at q ss h) (PF.work_at q ss t) hf (pf_work_at_le q ss h))
+
+pub prefix_first_high_factor : (least gap factor : ℕ) → 8589934590 ≤ factor →
+    PF.prefix_first least gap factor ≡ PF.prefix_first least gap 8589934590
+prefix_first_high_factor least gap factor hf =
+    router_ext (Unit {0}) tt
+      (λ m q ss. (m, PF.chosen least gap factor q ss))
+      (λ m q ss. (m, PF.chosen least gap 8589934590 q ss))
+      (λ m q ss. ap (λ x. (m, x)) (pf_settled_high_factor gap factor q ss (first_by (PF.owner least q) ss) (first_by (PF.besides (first_by (PF.owner least q) ss) q) ss) hf))
+
+sr_quad_prefill_high_rp : (hm qd rp : ℕ) (q : Question) (s : Side) → 6553500 ≤ rp →
+    SR.quad_prefill hm qd rp q s ≡ SR.quad_prefill hm qd 6553500 q s
+sr_quad_prefill_high_rp hm qd rp q s hrp =
+    let sz = SR.cap_l (length q.text) in
+    let hsz : sz ≤ 65535 = grind in
+    bool_cases (eqb s.remembered 0)
+      (λ hz.
+        let h0 : SR.cap_l s.remembered ≡ 0 = grind only hz in
+        let hm1 : (0 * rp) / 100 ≡ 0 = grind in
+        let hm2 : (0 * 6553500) / 100 ≡ 0 = grind in
+        rw (h0, hm1, hm2) refl)
+      (λ hpos.
+        let hr : 1 ≤ SR.cap_l s.remembered = grind only hpos in
+        let hp1 : 65535 * 100 ≤ SR.cap_l s.remembered * rp =
+            let ha : 1 * rp ≤ SR.cap_l s.remembered * rp = mul_le_left 1 (SR.cap_l s.remembered) rp hr in
+            omega only (ha, hrp) in
+        let hp2 : 65535 * 100 ≤ SR.cap_l s.remembered * 6553500 =
+            let ha : 1 * 6553500 ≤ SR.cap_l s.remembered * 6553500 = mul_le_left 1 (SR.cap_l s.remembered) 6553500 hr in
+            omega only ha in
+        let hd1 : 65535 ≤ (SR.cap_l s.remembered * rp) / 100 = le_div_of_mul_le 65535 (SR.cap_l s.remembered * rp) 100 omega hp1 in
+        let hd2 : 65535 ≤ (SR.cap_l s.remembered * 6553500) / 100 = le_div_of_mul_le 65535 (SR.cap_l s.remembered * 6553500) 100 omega hp2 in
+        let hlt1 : ltb (SR.cap_l s.cached + (SR.cap_l s.remembered * rp) / 100) sz ≡ false = grind only (hsz, hd1) in
+        let hlt2 : ltb (SR.cap_l s.cached + (SR.cap_l s.remembered * 6553500) / 100) sz ≡ false = grind only (hsz, hd2) in
+        rw (hlt1, hlt2) refl)
+
+pub slo_ratio_high_rp : (hm qd spf dpr ow rp kw tw : ℕ) → 6553500 ≤ rp →
+    SR.slo_ratio_router hm qd spf dpr ow rp kw tw ≡ SR.slo_ratio_router hm qd spf dpr ow 6553500 kw tw
+slo_ratio_high_rp hm qd spf dpr ow rp kw tw hrp =
+    ordered_ext (SR.slo_rank hm qd spf dpr ow rp kw tw) (SR.slo_rank hm qd spf dpr ow 6553500 kw tw)
+      (λ q _ s.
+        let h = sr_quad_prefill_high_rp hm qd rp q s hrp in
+        rw h refl)
+
+pr_within_high_ic : (ic mu ow min_load : ℕ) (s : Side) → (1 + ow) * 1048576 ≤ ic →
+    PR.within_bound ic mu ow min_load s ≡ PR.within_bound ((1 + ow) * 1048576) mu ow min_load s
+pr_within_high_ic ic mu ow min_load s hic =
+    let hq : PR.clip s.queued ≤ 1048576 = grind in
+    let ho : PR.clip s.owed ≤ 1048576 = grind in
+    let hm : PR.clip s.owed * ow ≤ 1048576 * ow = mul_le_left (PR.clip s.owed) 1048576 ow ho in
+    let hc : 1048576 * ow ≡ ow * 1048576 = grind in
+    let hld : PR.side_load ow s ≤ (1 + ow) * 1048576 = omega only (hq, hm, hc) in
+    let h1 : leb (PR.side_load ow s) (min_load + ic) ≡ true = grind only (hld, hic) in
+    let h2 : leb (PR.side_load ow s) (min_load + (1 + ow) * 1048576) ≡ true = grind only hld in
+    rw (h1, h2) refl
+
+pub prefix_ring_high_ic : (pl dc ic mu ow : ℕ) → (1 + ow) * 1048576 ≤ ic →
+    PR.prefix_ring_router pl dc ic mu ow ≡ PR.prefix_ring_router pl dc ((1 + ow) * 1048576) mu ow
+prefix_ring_high_ic pl dc ic mu ow hic =
+    router_ext (List (ℕ × ℕ)) []
+      (PR.step_router pl dc ic mu ow)
+      (PR.step_router pl dc ((1 + ow) * 1048576) mu ow)
+      (λ dir q ss.
+        let n = length ss in
+        let fp = PR.fingerprint q.text pl in
+        let idx = PR.find_dir dir fp 0 in
+        let target = cond (not (eqb fp 0) && ltb idx (length dir) && ltb (get_or dir idx (0, 0)).1 n)
+                       (get_or dir idx (0, 0)).1
+                       (fp % n) in
+        let min_l = PR.min_healthy_load ow ss in
+        let hw = pr_within_high_ic ic mu ow min_l (get_or ss target PR.dummy_side) hic in
+        rw hw refl)
+
+pd_choose_max_mp : (mw mq mr : ℕ) (q : Question) (ss : List Side) → mr ≤ 100 →
+    PD.choose_offload 1048576 mw mq mr q ss ≡ PD.choose_offload 1048576 mw mq 0 q ss
+pd_choose_max_mp _ _ _ _ [] _ = refl
+pd_choose_max_mp _ _ _ _ (_ ∷ []) _ = refl
+pd_choose_max_mp mw mq mr q (_ ∷ pf ∷ _) hmr =
+    let qlen = PD.clip (length q.text) in
+    let hq : qlen ≤ 1048576 = grind in
+    let hit = PD.clip pf.cached + PD.clip pf.remembered / 2 in
+    let uncached = qlen - hit in
+    bool_cases (leb 1048576 uncached)
+      (λ ht.
+        let hu : 1048576 ≤ uncached = grind only ht in
+        let hqe : qlen ≡ 1048576 = omega only (hq, hu) in
+        let hue : uncached ≡ 1048576 = omega only (hq, hu) in
+        let hmul : qlen * mr ≤ uncached * 100 =
+            let ha : 1048576 * mr ≤ 1048576 * 100 = omega only hmr in
+            rw (hqe, hue) ha in
+        let hrat : leb (qlen * mr) (uncached * 100) ≡ true = grind only hmul in
+        let hor : (eqb mr 0 || leb (qlen * mr) (uncached * 100)) ≡ true = rw hrat (or_true (eqb mr 0)) in
+        rw (ht, hor) refl)
+      (λ hf. rw hf refl)
+
+pub pd_offload_max_mp_low_mr : (mw mq mr : ℕ) → mr ≤ 100 →
+    PD.pd_offload_router 1048576 mw mq mr ≡ PD.pd_offload_router 1048576 mw mq 0
+pd_offload_max_mp_low_mr mw mq mr hmr =
+    router_ext (Unit {0}) tt
+      (λ _ q ss. (tt, PD.choose_offload 1048576 mw mq mr q ss))
+      (λ _ q ss. (tt, PD.choose_offload 1048576 mw mq 0 q ss))
+      (λ _ q ss. ap (λ x. (tt, x)) (pd_choose_max_mp mw mq mr q ss hmr))
+
+se_decayed_zero_get : (burst : List ℕ) (i k j : ℕ) → get_or (SE.decayed_from burst 0 i k) j 0 ≡ 0
+se_decayed_zero_get _ _ zero _ = refl
+se_decayed_zero_get burst i (suc _) zero =
+    let prev = cond (ltb i (length burst)) (SE.clip (get_or burst i 0)) 0 in
+    let hz : (prev * 0) / 100 ≡ 0 = grind in
+    hz
+se_decayed_zero_get burst i (suc k) (suc j) = se_decayed_zero_get burst (i + 1) k j
+
+se_search_zero : (bw sb ow qlen fp : ℕ) (burst heads : List ℕ) (i k at : ℕ) (best : Option (ℕ × ℕ)) (ss : List Side) →
+    SE.search_sides bw sb ow qlen fp (SE.decayed_from burst 0 i k) heads at best ss ≡
+    SE.search_sides 0 sb ow qlen fp (SE.decayed_from burst 0 i k) heads at best ss
+se_search_zero _ _ _ _ _ _ _ _ _ _ _ [] = refl
+se_search_zero bw sb ow qlen fp burst heads i k at best (s ∷ ss) =
+    let b0 = SE.decayed_from burst 0 i k in
+    let hg : get_or b0 at 0 ≡ 0 = se_decayed_zero_get burst i k at in
+    let hbv : cond (ltb at (length b0)) (get_or b0 at 0) 0 ≡ 0 = rw hg (cond_zero (ltb at (length b0))) in
+    let hpen : (SE.clip 0 * SE.lesser bw 16) / 4 ≡ 0 = grind in
+    let hcost : SE.side_cost bw sb ow qlen fp s (cond (ltb at (length b0)) (get_or b0 at 0) 0) (cond (ltb at (length heads)) (get_or heads at 0) 0) ≡
+                SE.side_cost 0 sb ow qlen fp s (cond (ltb at (length b0)) (get_or b0 at 0) 0) (cond (ltb at (length heads)) (get_or heads at 0) 0) =
+        rw (hbv, hpen) refl in
+    rw hcost (se_search_zero bw sb ow qlen fp burst heads i k (at + 1) (cond s.lost best (SE.better at (SE.side_cost 0 sb ow qlen fp s (cond (ltb at (length b0)) (get_or b0 at 0) 0) (cond (ltb at (length heads)) (get_or heads at 0) 0)) best)) ss)
+
+pub sticky_ewma_zero_dp : (bw sb ow : ℕ) →
+    SE.sticky_ewma_router 0 bw sb ow ≡ SE.sticky_ewma_router 0 0 sb ow
+sticky_ewma_zero_dp bw sb ow =
+    router_ext (List ℕ × List ℕ) ([], [])
+      (SE.step_router 0 bw sb ow)
+      (SE.step_router 0 0 sb ow)
+      (λ st q ss.
+        let n = length ss in
+        let qlen = length q.text in
+        let fp = SE.fingerprint q.text in
+        let b0 = SE.decayed_from st.0 0 0 n in
+        let h0 = SE.align_heads_from st.1 0 n in
+        let hch : SE.choose_side bw sb ow qlen fp ss b0 h0 ≡ SE.choose_side 0 sb ow qlen fp ss b0 h0 =
+            ap SE.place_in (se_search_zero bw sb ow qlen fp st.0 h0 0 n 0 none ss) in
+        rw hch refl)
+
+dc_decayed_zero_get : (deficit : List ℕ) (i k j : ℕ) → get_or (DC.decayed_from deficit 0 i k) j 0 ≡ 0
+dc_decayed_zero_get _ _ zero _ = refl
+dc_decayed_zero_get deficit i (suc _) zero =
+    let prev = cond (ltb i (length deficit)) (DC.clip (get_or deficit i 0)) 0 in
+    let hz : (prev * 0) / 100 ≡ 0 = grind in
+    hz
+dc_decayed_zero_get deficit i (suc k) (suc j) = dc_decayed_zero_get deficit (i + 1) k j
+
+dc_search_zero : (dw cw ow qlen turn n : ℕ) (deficit : List ℕ) (i k at : ℕ) (best : Option (ℕ × (ℕ × ℕ))) (ss : List Side) →
+    DC.search_sides dw cw ow qlen turn n (DC.decayed_from deficit 0 i k) at best ss ≡
+    DC.search_sides 0 cw ow qlen turn n (DC.decayed_from deficit 0 i k) at best ss
+dc_search_zero _ _ _ _ _ _ _ _ _ _ _ [] = refl
+dc_search_zero dw cw ow qlen turn n deficit i k at best (s ∷ ss) =
+    let d0 = DC.decayed_from deficit 0 i k in
+    let hg : get_or d0 at 0 ≡ 0 = dc_decayed_zero_get deficit i k at in
+    let hdv : cond (ltb at (length d0)) (get_or d0 at 0) 0 ≡ 0 = rw hg (cond_zero (ltb at (length d0))) in
+    let hterm : DC.clip 0 * DC.lesser dw 16 ≡ 0 = grind in
+    let hcost : DC.side_cost dw cw ow qlen s (cond (ltb at (length d0)) (get_or d0 at 0) 0) ≡
+                DC.side_cost 0 cw ow qlen s (cond (ltb at (length d0)) (get_or d0 at 0) 0) =
+        rw (hdv, hterm) refl in
+    rw hcost (dc_search_zero dw cw ow qlen turn n deficit i k (at + 1) (cond s.lost best (DC.better_rot at (DC.side_cost 0 cw ow qlen s (cond (ltb at (length d0)) (get_or d0 at 0) 0)) (DC.rot_dist at turn n) best)) ss)
+
+pub deficit_cache_zero_dp : (dw cw ow : ℕ) →
+    DC.deficit_cache_router 0 dw cw ow ≡ DC.deficit_cache_router 0 0 cw ow
+deficit_cache_zero_dp dw cw ow =
+    router_ext (List ℕ × ℕ) ([], 0)
+      (DC.step_router 0 dw cw ow)
+      (DC.step_router 0 0 cw ow)
+      (λ st q ss.
+        let n = length ss in
+        let qlen = length q.text in
+        let d0 = DC.decayed_from st.0 0 0 n in
+        let hch : DC.choose_side dw cw ow qlen st.1 ss d0 ≡ DC.choose_side 0 cw ow qlen st.1 ss d0 =
+            ap DC.place_of (dc_search_zero dw cw ow qlen st.1 n st.0 0 n 0 none ss) in
+        rw hch refl)
