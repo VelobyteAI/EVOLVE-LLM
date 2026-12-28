@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import settings
 from assets import rows, unicode_tables, words
 
 ROLES = ("system", "user", "assistant")
@@ -23,17 +24,18 @@ SILENT = {"before": [], "lead": "", "after": [], "next": []}
 
 
 def load(path):
-    run = json.loads(path.read_bytes())
+    run = settings.load(path)
+    model = run["model"]
     base = path.resolve().parent
     models = Path(__file__).resolve().parents[2] / "models"
-    assets = base / Path(run["assets"]).expanduser()
-    said = json.loads((models / (run["model"] + ".json")).read_bytes())
+    assets = placed(base, model["assets"])
+    said = json.loads((models / (model["model"] + ".json")).read_bytes())
     size = said if "family" in said else None
     family = json.loads((models / "families" / (size["family"] + ".json")).read_bytes()) if size else said
     if "vocab_size" not in family:
-        raise ValueError(f"models/{run['model']}.json has an older form: remove it and derive it again")
+        raise ValueError(f"models/{model['model']}.json has an older form: remove it and derive it again")
     data = (assets / "config.json").read_bytes()
-    name = named(run, size, hashlib.sha256(data).hexdigest())
+    name = named(model, size, hashlib.sha256(data).hexdigest())
     files = {}
     for file, digest in family["inputs"].items():
         read = (assets / file).read_bytes()
@@ -42,30 +44,34 @@ def load(path):
         files[file] = json.loads(read) if file.endswith(".json") else read
     if "chat_template.jinja" not in files and (assets / "chat_template.jinja").exists():
         raise ValueError(f"{assets} has a chat_template.jinja that this profile does not know, so the model may have another template: it needs a profile of its own, see derive")
-    fits(run, family, json.loads(data))
-    return run, base, {**family, "model": name}, files
+    fits(run["requests"]["context"], family, json.loads(data))
+    return run, base, assets, {**family, "model": name}, files
 
 
-def named(run, size, digest):
+def placed(base, path):
+    return base / Path(path.replace("{root}", str(settings.ROOT))).expanduser()
+
+
+def named(model, size, digest):
+    name = model["name"]
     if size is None:
-        name = run.get("name")
-        if not isinstance(name, str) or not re.fullmatch(r'[!#-\[\]-~]+', name):
-            raise ValueError(f"{run['model']} fits every size of its family: say in \"name\" what this model is called, without spaces, quotes or backslashes")
+        if not re.fullmatch(r'[!#-\[\]-~]+', name):
+            raise ValueError(f"{model['model']} fits every size of its family: say in \"name\" what this model is called, without spaces, quotes or backslashes")
         return name
-    if "name" in run:
-        raise ValueError(f"models/{run['model']}.json says the name already, {size['model']}: leave \"name\" out, or put families/{size['family']} in \"model\"")
+    if name:
+        raise ValueError(f"models/{model['model']}.json says the name already, {size['model']}: leave \"name\" out, or put families/{size['family']} in \"model\"")
     if digest != size["config_sha256"]:
         raise ValueError(f"config.json is not the one of {size['model']}: let \"model\" name the file of this model in models, or say \"families/{size['family']}\" there and in \"name\" what it is called")
     return size["model"]
 
 
-def fits(run, family, config):
+def fits(context, family, config):
     text = config.get("text_config", config)
     if text["vocab_size"] != family["vocab_size"]:
         raise ValueError(f"the model has a vocabulary of {text['vocab_size']} tokens and this profile is for one of {family['vocab_size']}")
     longest = text.get("max_position_embeddings")
-    if longest is not None and run.get("context", 0) > longest:
-        raise ValueError(f"the context is {run['context']} tokens and the model takes at most {longest}")
+    if longest is not None and context > longest:
+        raise ValueError(f"the context is {context} tokens and the model takes at most {longest}")
 
 
 def numbered(ranks):
@@ -161,7 +167,7 @@ def stated(profile, sizes, channels, skip, eos):
     return words([n for part in lists for n in (len(part), *part)])
 
 
-def build(run, profile, files):
+def build(profile, files):
     vocab = profile["vocab_size"]
     eos = files["generation_config.json"]["eos_token_id"]
     eos = [eos] if isinstance(eos, int) else eos
@@ -224,23 +230,20 @@ def compared(profile, files):
     return [form for form, known in TOOLS.items() if known == (digest, profile["template"]["close"])]
 
 
-def settings(part, assets):
-    config = part.get("config", {})
+def handed(config, assets):
     text = config if isinstance(config, str) else json.dumps(config)
-    return text.replace("{root}", str(Path(__file__).resolve().parents[2])).replace("{assets}", str(assets))
+    return text.replace("{root}", str(settings.ROOT)).replace("{assets}", str(assets))
 
 
 def main(path, out=None):
-    run, base, profile, files = load(path)
-    facts, tokens, written = build(run, profile, files)
+    run, base, assets, profile, files = load(path)
+    facts, tokens, written = build(profile, files)
     if out is None:
         return print(json.dumps({"table_sha256": hashlib.sha256(tokens).hexdigest(), **{"tools": form for form in compared(profile, files)[:1]}}))
     if hashlib.sha256(tokens).hexdigest() != profile["table_sha256"]:
         raise ValueError("table digest mismatch")
-    assets = (base / Path(run["assets"]).expanduser()).resolve()
-    parts = run["callable"] if isinstance(run["callable"], list) else [run["callable"]]
-    lines = [line for part in parts for line in (str((base / Path(part["library"]).expanduser()).resolve()), settings(part, assets),
-                                                 "trusted" if part.get("trusted", True) else "untrusted")]
+    lines = [line for part in run["callable"] for line in (str(placed(base, part["library"]).resolve()), handed(part["config"], assets.resolve()),
+                                                           "trusted" if part["trusted"] else "untrusted")]
     outputs = {"tokens.bin": tokens, "callable.conf": "\n".join(lines).encode(), "model.bin": facts,
                "forms.json": json.dumps(written).encode()}
     outputs["whole.json"] = json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in outputs.items() if name != "callable.conf"}).encode()

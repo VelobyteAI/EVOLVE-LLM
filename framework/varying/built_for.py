@@ -9,6 +9,7 @@ from .halves import BACK, FRONT, Halves
 from .library import Library
 
 FIRST = ROOT / "framework/first"
+PROMISES = ROOT / "contract/promises"
 
 
 def problem_for(log, given=None):
@@ -21,13 +22,13 @@ def problem_for(log, given=None):
         name = log.name.removesuffix("-log")
     elif beside.is_file():
         name = beside.read_text().strip()
-    elif (FIRST / folder).is_file():
+    elif (PROMISES / folder).is_file():
         name = folder
     else:
-        raise SystemExit(f"nothing says which problem {log} is built for: the file {beside} is missing, which names one of framework/first in one line")
-    if not (FIRST / name).is_file():
-        raise SystemExit(f"{log} is built for the problem {name}, and there is no framework/first/{name}")
-    return FIRST / name
+        raise SystemExit(f"nothing says which problem {log} is built for: the file {beside} is missing, which names one of contract/promises in one line")
+    if not (PROMISES / name).is_file():
+        raise SystemExit(f"{log} is built for the problem {name}, and there is no contract/promises/{name}")
+    return PROMISES / name
 
 
 @dataclass
@@ -54,7 +55,7 @@ def engine_of(path, given=None):
     problem = problem_for(path, given)
     if path.name not in (FRONT, BACK):
         return Engine(problem, path.read_text(), words=str(path))
-    own = problem.with_name(f"{problem.name}-log")
+    own = FIRST / f"{problem.name}-log"
     if not own.is_file():
         raise SystemExit(f"{path} takes the rest from {own}, and that file is missing")
     steps = read_forms(own.read_text())[0][1:]

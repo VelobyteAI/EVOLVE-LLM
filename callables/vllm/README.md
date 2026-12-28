@@ -40,7 +40,7 @@ The table also tells a drafter how many guesses cost nothing: those that fit und
 
 ## Copies between sequences
 
-Set `VLLM_KV_CACHE_LAYOUT=BLNHC` in the environment of the server, or in the command, if your attention backend takes it:
+Set `VLLM_KV_CACHE_LAYOUT=BLNHC` in the command if your attention backend takes it:
 
 ```json
 "command": ["env", "VLLM_KV_CACHE_LAYOUT=BLNHC", "python3", "callables/process/serve.py", "callables/vllm/model.py"]
@@ -251,7 +251,7 @@ At its end the callable prints how many prepared passes were used, how many were
 
 Resident sequences update only their new tokens rather than resending the whole history on every step, and drafted verification batches hit captured graphs (piecewise by default, or `FULL` when `drafts` matches the worker's guess count). Batches change the arithmetic, as they do in vLLM itself.
 
-To compare replies, `"dtype": "float32"` is not enough with `TRITON_ATTN`. Triton multiplies `float32` matrices in the shorter TF32 format where the device has it, so the same text can still part between two runs where two tokens are almost level. Set `TRITON_F32_DEFAULT=ieee` in the environment of the server as well.
+To compare replies, `"dtype": "float32"` is not enough with `TRITON_ATTN`. Triton multiplies `float32` matrices in the shorter TF32 format where the device has it, so the same text can still part between two runs where two tokens are almost level. Set `TRITON_F32_DEFAULT=ieee` in the command as well.
 
 ## SGLang
 

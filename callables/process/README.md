@@ -8,6 +8,17 @@
 
 Relative paths start at the worker's working directory.
 
+## Settings
+
+These are `serve.py`'s own. Everything else in the object goes to the model's file.
+
+| Setting | Meaning | Without it |
+| --- | --- | --- |
+| `budget` | The most tokens in one pass. Longer calls take several. | 2048, or the number of sequences if that is more |
+| `draw` | The most tokens it offers to choose by itself in one entry | 16 |
+| `menu` | `false`: the worker isn't told of the settings that a request could have | `true` |
+| `pass_seconds` | [How long one pass may take](#failure) before the process is ended and started again | No limit |
+
 ## What a Python file provides
 
 [serve.py](serve.py) loads the file named after it and calls `open(config, limits, budget)`, which returns a function and the number of modes. `config` is the object above without `command`, `budget`, `draw` and `menu`, which are `serve.py`'s own. Compile and warm up everything before `open` returns: no request comes before that, and a slow first call misleads an engine that goes by time. The function is `forward(mode, moves, rows)`.
@@ -30,7 +41,7 @@ A file that shares nothing is offered with room for all sequences at full length
 
 If an entry goes on from a text under another value of a `"compared"` setting, `serve.py` first reads the call before. Then it starts from the longest beginning that any of its sequences has under the right value, and computes the rest, however long that is.
 
-`serve.py` keeps the histories, refuses unlawful entries, splits long ones so that no call has more than `budget` tokens (2048 by default), and draws by feeding choices back. `draw` in the configuration is its offer, 16 by default. Drawing saves trips between processes. It still launches every token from Python.
+`serve.py` keeps the histories, refuses unlawful entries, splits long ones so that no call has more than `budget` tokens ([`budget`](#settings)), and draws by feeding choices back. `draw` in the configuration is its offer. Drawing saves trips between processes. It still launches every token from Python.
 
 ## A model that stays
 
@@ -94,4 +105,4 @@ While a child starts, every request waits, for as long as the model takes to loa
 
 A child that is alive but silent blocks the call for as long as it lives, unless `pass_seconds` is set in the configuration. It limits each pass, from the message or the end of the pass before. A long prompt that takes many passes is not cut off by it, and loading the model does not count. `serve.py` sets the kernel's alarm, so the process ends even if Python itself stands still. `process.so` then starts it again as after a crash, and [a host](#a-model-that-stays) ends and has to be started again. The alarm is off by default. Choose a minute or more: the first pass of a new kind can compile card programs, and it does so again after each start. If the limit is so short that no pass gets through, the callable is given up after five starts. With a host the worker does not outlive a strike: its five starts find no host, long before a new one has loaded the model. If a card does not let go of a process that was killed, no limit helps. Close gives a child ten seconds and then kills its group. One that is still starting is killed at once.
 
-**What goes into the log.** An error in the model's file is written to stderr with its kind and the places in the code. Its message is left out, since it could quote a client's text. Messages of errors that only speak of memory or of the card are kept, such as a card that is out of memory, and so are all errors before the callable is ready. To look for a fault, set `CALLABLE_MESSAGES=1` in the environment of the engine: then every message is written.
+**What goes into the log.** An error in the model's file is written to stderr with its kind and the places in the code. Its message is left out, since it could quote a client's text. Messages of errors that only speak of memory or of the card are kept, such as a card that is out of memory, and so are all errors before the callable is ready. To look for a fault, begin the `command` with `"env", "CALLABLE_MESSAGES=1"`: then every message is written.

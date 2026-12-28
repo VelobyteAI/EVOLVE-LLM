@@ -29,7 +29,7 @@ hf download Qwen/Qwen3-0.6B --revision c1899de289a04d12100db370d81485cdf75e47ca
 
 ```bash
 RUN_RESULTS_DIR=$WORK/worker framework/first/build
-./prepare "$WORK/worker" configs/qwen3-gpu-vllm-small.json "$WORK/image"
+./prepare "$WORK/worker" configs/qwen3-gpu-vllm-small.toml "$WORK/image"
 ```
 
 The first line proves the engine and links it. The second makes everything that the worker needs for this configuration. If something is missing on the machine, it lists all of it, says how to get it, and changes nothing. `proofs` grows to about 1 GB and shortens the next build.
@@ -41,7 +41,7 @@ GitHub can do it as well. Push a branch called `build/NAME` with [the engine](fr
 ## 3. Serve
 
 ```bash
-./serve "$WORK/image" configs/qwen3-gpu-vllm-small.json
+./serve "$WORK/image" configs/qwen3-gpu-vllm-small.toml
 ```
 
 It prints `ready` and its address. The first start can take several minutes, because vLLM compiles parts of itself, and `serve` says nothing of its own until then. Interrupt it to stop. It finishes the replies under way first. Once a minute has passed in which no request was being worked on and nothing was sent, it lets go of whoever is still there: clients with half a request, or who do not take their reply. From then on it refuses new clients at once, so that they can go elsewhere.
@@ -50,7 +50,7 @@ To restart without refusing anybody, start the new server as soon as the old one
 
 The server listens on this machine only. [To let others reach it](PROXY.md), put a proxy in front and, if that is on another machine, set `address` in [the configuration](README.md#configuration).
 
-A client who makes no room for the rest of its reply for 10 minutes is cut (`patience`). Someone who does take their reply steadily is cut as well if they take less than about 1,000 bytes a second while a megabyte or more waits for them: the system sees that there is room again only after a large piece has been read. There is no time limit for a client who has not finished asking.
+A client who makes no room for the rest of its reply for 10 minutes is cut (`unread_ms`). Someone who does take their reply steadily is cut as well if they take less than about 1,000 bytes a second while a megabyte or more waits for them: the system sees that there is room again only after a large piece has been read. There is no time limit for a client who has not finished asking.
 
 ## 4. Ask
 
@@ -72,16 +72,16 @@ PY
 
 Ordinary OpenAI programs work: `messages` with text, `stream`, `stop` with one string, and `max_tokens` or `max_completion_tokens` up to `max_tokens` of the configuration. The prompt and the reply together have to fit `context`. `GET /v1/models` and `GET /health` answer. [The full list](framework/first/README.md#an-engine-for-ordinary-clients), with [what is different here](framework/first/README.md#an-engine-for-chat-behind-veils), says what is ignored and what is refused by name, `tools` for example.
 
-A request without a `temperature`, or with 0, gets the model's most likely reply. **vLLM's own server does otherwise without one:** unless it's started with `--generation-config vllm`, it takes what the request leaves out from the model's `generation_config.json`, by reading vLLM 0.34.0. For Qwen3-0.6B and the DeepSeek distill that's a `temperature` of 0.6 and a `top_p` of 0.95, for Qwen3-0.6B a `top_k` of 20 too. It fills in each one by itself, so a request that sends only a `temperature` gets other replies there as well. If you change over from it and want replies of that kind, put `"defaults": "model"` into [the vLLM callable's configuration](callables/vllm/README.md#settings), which does the same for every request, or send all of these fields. It's off unless you set it, and it doesn't go with an engine for `welcoming`, such as `smooth`. In `bfloat16` the same request can still get different replies, because [other calls round differently](framework/vendor/CALLABLE.md#what-the-answers-depend-on). The engine built in step 2 passes a temperature above 0, `top_p`, `top_k`, `min_p` and `seed` on to a callable that takes them, as [vLLM's](callables/vllm/README.md#settings) does. Many programs send a temperature by themselves.
+A request without a `temperature`, or with 0, gets the model's most likely reply. **vLLM's own server does otherwise without one:** unless it's started with `--generation-config vllm`, it takes what the request leaves out from the model's `generation_config.json`, by reading vLLM 0.34.0. For Qwen3-0.6B and the DeepSeek distill that's a `temperature` of 0.6 and a `top_p` of 0.95, for Qwen3-0.6B a `top_k` of 20 too. It fills in each one by itself, so a request that sends only a `temperature` gets other replies there as well. If you change over from it and want replies of that kind, put `defaults = "model"` into [the vLLM callable's configuration](callables/vllm/README.md#settings), which does the same for every request, or send all of these fields. It's off unless you set it, and it doesn't go with an engine for `welcoming`, such as `smooth`. In `bfloat16` the same request can still get different replies, because [other calls round differently](framework/vendor/CALLABLE.md#what-the-answers-depend-on). The engine built in step 2 passes a temperature above 0, `top_p`, `top_k`, `min_p` and `seed` on to a callable that takes them, as [vLLM's](callables/vllm/README.md#settings) does. Many programs send a temperature by themselves.
 
-To have the most likely reply always, put `"menu": false` into the callable's `config` and `"always_greedy": true` into the configuration. With `always_greedy` alone the worker doesn't start and says why. With `"menu": false` alone, a temperature above 0 is refused.
+To have the most likely reply always, put `menu = false` into `[callable.config]` and `always_greedy = true` into `[requests]`. With `always_greedy` alone the worker doesn't start and says why. With `menu = false` alone, a temperature above 0 is refused.
 
 ### If you have served with these steps before
 
 Step 2 used to build the engine for `welcoming`. You can [still build it](#2-build). With the present one, this is different:
 
 * A `temperature` above 0 used to be refused. Now it is passed on to a callable that takes it, and so are `top_p`, `top_k`, `min_p` and `seed`, which used to be ignored.
-* `always_greedy` beside such a callable keeps the server from starting, unless the callable has `"menu": false`.
+* `always_greedy` beside such a callable keeps the server from starting, unless the callable has `menu = false`.
 * If you set `SELECTION` to an engine for `welcoming`, such as [`drawing-log`](framework/first/drawing-log), set `PROBLEM=welcoming` too.
 * Without `max_tokens`, a reply may still have `default_tokens` tokens. If `context` leaves fewer after the prompt, it gets those. Such a request used to be refused.
 
@@ -89,16 +89,16 @@ Step 2 used to build the engine for `welcoming`. You can [still build it](#2-bui
 
 | Setting | Needs |
 | --- | --- |
-| `address`, `port`, `patience`, `request`, `always_greedy` | A restart |
-| Everything under `callable` | No proof. Make the files that carry it again, as below. |
+| Everything under `[clients]` and `[maximums]`, `request_bytes`, `always_greedy` | A restart |
+| Everything under `[[callable]]` | No proof. Make the files that carry it again, as below. |
 | A newer version of this repository | Everything from step 2 again. The worker, the callables and `callable.conf` have to come from one version. |
 | `capacity`, `context`, `max_tokens`, `default_tokens` | A restart. [How many places to set](#how-many-places). The model's cache has to hold `capacity` times `context` tokens, about 115 KB each for this model. Raise `kv_cache_memory_bytes` with them. `context` can be at most 1,048,566: above that the proof says nothing, and the server doesn't start. With many replies at once and texts of tens of thousands of tokens, the engine itself takes noticeably longer between two calls of the model, because it copies the texts at every step. This doesn't show with short and medium texts, and it's being worked on. |
 | Another model | A profile in [`models`](models). [Derive one](#a-model-without-a-profile) if it has none. No proof. Make the files that carry it, as below. |
 | Another engine | A name from [`framework/first/selections`](framework/first/selections), where a page says what each is for and how to compare it with this one |
 
 ```bash
-./prepare "$WORK/worker" configs/YOURS.json "$WORK/other"
-./serve "$WORK/other" configs/YOURS.json
+./prepare "$WORK/worker" configs/YOURS.toml "$WORK/other"
+./serve "$WORK/other" configs/YOURS.toml
 ```
 
 ### How many places
@@ -131,15 +131,15 @@ Many models are refused, mostly because their tokenizer splits text in a way tha
 
 ### A store for texts that come back
 
-With more conversations than `capacity`, a returning one is computed again from its start, unless its text was stored. That takes a callable with a store and an engine that uses it. [vLLM's](callables/vllm/README.md#texts-in-host-memory) and [the one for `transformers`](callables/torch/README.md) have one: put `"places": 32` into its `config`, for vLLM's also `store_bytes`, and look there for the memory that takes. A chat takes a new place at every turn and its older ones stay until places run out, so count turns, not chats. A store pays when computing a text again costs more than copying its state, as with large models and long texts. A model as small as this one gets no faster by it. For a large model, [`coming_back`](framework/first/selections/coming_back) is a whole engine with a store. Any other engine needs `(storing.storing BACK (shelved.shelved ground (min_write_back.min_write_back 64 32) least_recent.least_recent))` in place of its back `BACK`, which is the last part of [the selection](framework/first/conversing-log). Then build again.
+With more conversations than `capacity`, a returning one is computed again from its start, unless its text was stored. That takes a callable with a store and an engine that uses it. [vLLM's](callables/vllm/README.md#texts-in-host-memory) and [the one for `transformers`](callables/torch/README.md) have one: put `places = 32` into its `config`, for vLLM's also `store_bytes`, and look there for the memory that takes. A chat takes a new place at every turn and its older ones stay until places run out, so count turns, not chats. A store pays when computing a text again costs more than copying its state, as with large models and long texts. A model as small as this one gets no faster by it. For a large model, [`coming_back`](framework/first/selections/coming_back) is a whole engine with a store. Any other engine needs `(storing.storing BACK (shelved.shelved ground (min_write_back.min_write_back 64 32) least_recent.least_recent))` in place of its back `BACK`, which is the last part of [the selection](framework/first/conversing-log). Then build again.
 
 ### Two copies of the model
 
-Make `callable` a list of two objects, each like the one that is there now. To give each its own GPU, begin its `command` with `"env", "CUDA_VISIBLE_DEVICES=0"` and `"env", "CUDA_VISIBLE_DEVICES=1"`. Each copy gets the back that [`spreading-log`](framework/first/spreading-log) names. That can be another than in the engine of step 2. The front is the same. We have tried two copies with a made-up model on one machine, not on two GPUs.
+Write two `[[callable]]` tables, each like the one that is there now. To give each its own GPU, begin its `command` with `"env", "CUDA_VISIBLE_DEVICES=0"` and `"env", "CUDA_VISIBLE_DEVICES=1"`. Each copy gets the back that [`spreading-log`](framework/first/spreading-log) names. That can be another than in the engine of step 2. The front is the same. We have tried two copies with a made-up model on one machine, not on two GPUs.
 
 Build with `PROBLEM=spreading SELECTION=framework/first/spreading-log` in step 2, in front of `framework/first/build`. Every copy needs `capacity` sequences. A copy whose process dies is started again, and its requests only take longer. If it is lost for good, the others take over its requests, and nobody gets an error. But if that was the first copy, the server takes no new requests, finishes the ones it has and stops. [What clients see then](framework/first/README.md#more-than-one-callable). With the default engine, the server refuses two copies at the start with exit 9.
 
-A callable that isn't the model itself, such as [`ngram`](callables/ngram/README.md), gets `"trusted": false`. [What that means](framework/first/README.md#more-than-one-callable).
+A callable that isn't the model itself, such as [`ngram`](callables/ngram/README.md), gets `trusted = false`. [What that means](framework/first/README.md#more-than-one-callable).
 
 `gpu_memory_utilization` is only a check here: vLLM refuses to start if less than that share of the card is free.
 
