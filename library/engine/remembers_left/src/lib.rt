@@ -1,0 +1,184 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, Adviser, best_row, later};
+use coalesced::{Question, common};
+use whole_loads::{put_all, renewed, stays};
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn followed(held: Vec<Vec<u32>>, slots: &[Vec<u32>]) -> (Vec<Vec<u32>>, Vec<Vec<u32>>)
+    ensures { result ≡ (specs.now_there held slots.now, specs.just_left held slots.now) }
+{
+    let mut now = Vec::new();
+    let mut left = Vec::new();
+    let mut rest = slots;
+    for old in held {
+        if !rest.is_empty() {
+            if stays(256, &old, &rest[0]) {
+                now.push(renewed(256, old, &rest[0]));
+            } else {
+                now.push(copied(&rest[0]));
+                left.push(old);
+            }
+            rest = &rest[1..];
+        }
+    }
+    while !rest.is_empty() {
+        now.push(copied(&rest[0]));
+        rest = &rest[1..];
+    }
+    (now, left)
+}
+
+#[total]
+fn fits(tokens: usize, gone: &[Vec<u32>]) -> bool
+    ensures { result ≡ specs.fits tokens gone.now }
+{
+    let mut left = tokens;
+    let mut rest = gone;
+    while !rest.is_empty() {
+        if rest[0].len() > left { return false; }
+        left -= rest[0].len();
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn newest(tokens: usize, gone: Vec<Vec<u32>>) -> Vec<Vec<u32>>
+    ensures { result ≡ specs.newest tokens gone }
+{
+    let mut gone = gone;
+    while !gone.is_empty() && !fits(tokens, &gone) {
+        gone = gone.split_off(1);
+    }
+    gone
+}
+
+#[total]
+fn longest(gone: &[Vec<u32>], text: &[u32]) -> usize
+    ensures { result ≡ specs.longest gone.now text.now 0 }
+{
+    let mut found = 0;
+    let mut rest = gone;
+    while !rest.is_empty() {
+        let share = common(&rest[0], text);
+        if found < share { found = share; }
+        rest = &rest[1..];
+    }
+    found
+}
+
+#[total]
+fn shown_row(there: usize, row: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.shown_row there row.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(row);
+    let (_, shared) = best_row(row);
+    if shared < there { out.push(there); }
+    out
+}
+
+#[total]
+fn shown_next(there: usize, rows: &[Vec<usize>]) -> Vec<usize>
+    ensures { result ≡ specs.shown_row there (specs.next_row rows.now) }
+{
+    if rows.is_empty() { shown_row(there, &[]) } else { shown_row(there, &rows[0]) }
+}
+
+#[total]
+fn shown(gone: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.shown gone.now waiting.now shares.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    let mut rows = shares;
+    while !rest.is_empty() {
+        out.push(shown_next(longest(gone, &rest[0].text), rows));
+        rest = &rest[1..];
+        rows = later(rows);
+    }
+    out
+}
+
+#[total]
+fn notes_now(tokens: usize, held: Vec<Vec<u32>>, gone: Vec<Vec<u32>>, slots: &[Vec<u32>]) -> (Vec<Vec<u32>>, Vec<Vec<u32>>)
+    ensures { result ≡ specs.notes_now tokens held gone slots.now }
+{
+    if tokens == 0 { return (held, gone); }
+    let (now, left) = followed(held, slots);
+    (now, newest(tokens, put_all(65536, gone, left)))
+}
+
+#[total]
+fn copied_row(row: &[usize]) -> Vec<usize>
+    ensures { result ≡ row.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(row);
+    out
+}
+
+#[total]
+fn all_copied(rows: &[Vec<usize>]) -> Vec<Vec<usize>>
+    ensures { result ≡ rows.now }
+{
+    let mut out = Vec::new();
+    let mut rest = rows;
+    while !rest.is_empty() {
+        out.push(copied_row(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn rows_now(tokens: usize, gone: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.rows_now tokens gone.now waiting.now shares.now }
+{
+    if tokens == 0 { all_copied(shares) } else { shown(gone, waiting, shares) }
+}
+
+#[derive(Drop)]
+struct Remembering<A> {
+    tokens: usize,
+    held: Vec<Vec<u32>>,
+    gone: Vec<Vec<u32>>,
+    adviser: A,
+}
+
+impl<level l, A: Adviser<l>> Adviser<l> for Remembering<A>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.remembering it.tokens it.held it.gone (A-Adviser.meaning it.adviser) };
+
+    #[total]
+    fn advise(&mut self, slots: &[Vec<u32>], waiting: &[Question], shares: &[Vec<usize>]) -> Vec<Advice> {
+        let (held, gone) = notes_now(self.tokens, std::mem::take(&mut self.held), std::mem::take(&mut self.gone), slots);
+        let rows = rows_now(self.tokens, &gone, waiting, shares);
+        self.held = held;
+        self.gone = gone;
+        self.adviser.advise(slots, waiting, &rows)
+    }
+}
+
+#[total]
+pub fn remembers_left_open<level l, A: Adviser<l> + Drop<l>>(adviser: A, tokens: u64) -> impl Adviser<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Adviser.meaning result ≡ specs.remembers_left (A-Adviser.meaning adviser) tokens }
+{
+    Remembering { tokens: tokens as usize, held: Vec::new(), gone: Vec::new(), adviser }
+}
