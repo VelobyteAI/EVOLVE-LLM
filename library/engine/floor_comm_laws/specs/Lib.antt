@@ -1,0 +1,103 @@
+use Rattle.oldest_goes.specs as OG
+use Rattle.owners_stay.specs as OS
+from Rattle.passes.specs use Floor, Table, both, is_some, least_in, merged, owns
+from Rattle.passes.types use Ask, Keep, Mark, View
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+option_cases : {A : Type 0} → {P : Type 0} → (o : Option A) → (o ≡ none → P) → ((x : A) → o ≡ some x → P) → P
+option_cases none hn _ = hn refl
+option_cases (some x) _ hs = hs x refl
+
+max_comm : (a b : ℕ) → cond (leb a b) b a ≡ cond (leb b a) a b
+max_comm a b =
+    bool_cases (leb a b)
+      (λ h1.
+        bool_cases (leb b a)
+          (λ h2. let heq : a ≡ b = grind only (h1, h2) in rw (h1, h2, heq) refl)
+          (λ h2. rw (h1, h2) refl))
+      (λ h1.
+        let h2 : leb b a ≡ true = grind only h1 in
+        rw (h1, h2) refl)
+
+max_swap : (x a b : ℕ) →
+    cond (leb (cond (leb x a) a x) b) b (cond (leb x a) a x) ≡ cond (leb (cond (leb x b) b x) a) a (cond (leb x b) b x)
+max_swap x a b =
+    bool_cases (leb x a)
+      (λ hxa.
+        bool_cases (leb x b)
+          (λ hxb. rw (hxa, hxb) (max_comm a b))
+          (λ hxb.
+            let hab : leb a b ≡ false = grind only (hxa, hxb) in
+            rw (hxa, hxb, hab, hxa) refl))
+      (λ hxa.
+        bool_cases (leb x b)
+          (λ hxb.
+            let hba : leb b a ≡ false = grind only (hxa, hxb) in
+            rw (hxa, hxb, hba) refl)
+          (λ hxb. rw (hxa, hxb, hxa) refl))
+
+merged_comm : (k : Option Keep) (q w d : ℕ) → merged (some (merged k q w)) q d ≡ merged (some (merged k q d)) q w
+merged_comm none q w d = ap (λ l. record { ask = q; least = l }) (max_comm w d)
+merged_comm (some k0) _ w d = ap (λ l. record { ask = k0.ask; least = l }) (max_swap k0.least w d)
+
+can_open_stay : (picky : Bool) (asks : List Ask) (ms : List Mark) (t : Table) →
+    OG.can_open picky ms (OS.stay asks ms t) ≡ OG.can_open picky ms t
+can_open_stay _ _ [] _ = refl
+can_open_stay _ _ (_ ∷ _) [] = refl
+can_open_stay picky asks (m ∷ ms) (k ∷ ks) =
+    option_cases m.owner
+      (λ ho. rw ho (ap (λ rest. cond (not (is_some k) && (m.free || not picky)) true rest) (can_open_stay picky asks ms ks)))
+      (λ u ho. rw ho (can_open_stay picky asks ms ks))
+
+placed_stay_comm : (owned picky : Bool) (asks : List Ask) (q n : ℕ) (ms : List Mark) (t : Table) →
+    OG.placed owned picky q n ms (OS.stay asks ms t) ≡ OS.stay asks ms (OG.placed owned picky q n ms t)
+placed_stay_comm _ _ _ _ _ _ [] = refl
+placed_stay_comm _ _ _ _ _ [] (_ ∷ _) = refl
+placed_stay_comm true picky asks q n (m ∷ ms) (k ∷ ks) =
+    option_cases m.owner
+      (λ ho. rw ho (ap (k ∷◌) (placed_stay_comm true picky asks q n ms ks)))
+      (λ u ho.
+        bool_cases (eqb u q)
+          (λ heq.
+            let hu : u ≡ q = grind only heq in
+            let hm : m.owner ≡ some q = rw hu at ho in
+            let hqq : eqb q q ≡ true = grind in
+            rw (hm, hqq) (ap (λ x. some x ∷ OS.stay asks ms ks) (merged_comm k q (least_in m (OS.writes asks q)) (least_in m n))))
+          (λ heq.
+            rw (ho, heq) (ap (some (merged k u (least_in m (OS.writes asks u))) ∷◌) (placed_stay_comm true picky asks q n ms ks))))
+placed_stay_comm false picky asks q n (m ∷ ms) (k ∷ ks) =
+    option_cases m.owner
+      (λ ho.
+        bool_cases (not (is_some k) && (m.free || not picky))
+          (λ hf. rw (ho, hf) refl)
+          (λ hf. rw (ho, hf) (ap (k ∷◌) (placed_stay_comm false picky asks q n ms ks))))
+      (λ u ho.
+        rw ho (ap (some (merged k u (least_in m (OS.writes asks u))) ∷◌) (placed_stay_comm false picky asks q n ms ks)))
+
+oldest_stay_comm : (p : ℕ) (ms : List Mark) (asks : List Ask) (t : Table) →
+    OG.oldest_placed p ms asks (OS.stay asks ms t) ≡ OS.stay asks ms (OG.oldest_placed p ms asks t)
+oldest_stay_comm _ _ [] _ = refl
+oldest_stay_comm p ms (a ∷ more) t =
+    let hc = can_open_stay true (a ∷ more) ms t in
+    rw hc (placed_stay_comm (owns ms a.owner) (OG.can_open true ms t) (a ∷ more) a.owner (OG.due p a) ms t)
+
+abbrev mk_floor : (View → ℕ) → (View → Table → Table) → Floor
+mk_floor n c = record { needs = n; claims = c }
+
+pub both_owners_stay_oldest_comm : (piece : ℕ) →
+    both OS.owners_stay (OG.oldest_goes piece) ≡ both (OG.oldest_goes piece) OS.owners_stay
+both_owners_stay_oldest_comm piece =
+    let hn : (λ v. 0 + OG.needed v.marks v.asks) ≡ (λ v. OG.needed v.marks v.asks + 0) = fun_ext (λ v. omega) in
+    let hc : (λ v t. OG.oldest_placed piece v.marks v.asks (OS.stay v.asks v.marks t)) ≡ (λ v t. OS.stay v.asks v.marks (OG.oldest_placed piece v.marks v.asks t)) =
+        fun_ext (λ v. fun_ext (λ t. oldest_stay_comm piece v.marks v.asks t)) in
+    ap (λ n. mk_floor n (λ v t. OG.oldest_placed piece v.marks v.asks (OS.stay v.asks v.marks t))) hn
+      ∙ ap (λ c. mk_floor (λ v. OG.needed v.marks v.asks + 0) c) hc

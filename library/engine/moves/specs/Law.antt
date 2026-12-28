@@ -1,0 +1,139 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub Contents : Type 0
+Contents = ℕ → Bytes
+
+pub record Bounds : Type 0 where
+  pub names : ℕ
+  pub whole : ℕ → ℕ
+
+pub record Region : Type 0 where
+  pub memory : ℕ
+  pub room : ℕ
+  pub known : Option Bytes
+
+pub record Way : Type 0 where
+  pub source : ℕ
+  pub target : ℕ
+
+pub record State : Type 0 where
+  pub regions : ℕ → Option Region
+  pub away : ℕ → Option Way
+
+pub data Event : Type 0 where
+  take : ℕ → ℕ → ℕ → Event
+  grow : ℕ → ℕ → Event
+  give : ℕ → Event
+  write : ℕ → Bytes → Event
+  read : ℕ → Bytes → Event
+  ask : ℕ → ℕ → ℕ → Event
+  done : ℕ → Bool → Event
+
+abbrev pub Events : Type 0
+Events = List Event
+
+abbrev pub put : {A : Type 0} → (ℕ → A) → ℕ → A → ℕ → A
+put f k v j = cond (eqb j k) v (f j)
+
+abbrev pub filled : Option Region → Option Bytes → Option Region
+filled none _ = none
+filled (some g) y = some (record { memory = g.memory; room = g.room; known = y })
+
+abbrev pub grown : Option Region → ℕ → Option Region
+grown none _ = none
+grown (some g) n = some (record { memory = g.memory; room = g.room + n; known = g.known })
+
+abbrev pub known_of : Option Region → Option Bytes
+known_of none = none
+known_of (some g) = g.known
+
+abbrev pub room_of : Option Region → ℕ
+room_of none = 0
+room_of (some g) = g.room
+
+abbrev pub share : ℕ → Option Region → ℕ
+share m none = 0
+share m (some g) = cond (eqb g.memory m) g.room 0
+
+abbrev pub sum : ℕ → (ℕ → ℕ) → ℕ
+sum zero f = 0
+sum (suc n) f = f n + sum n f
+
+abbrev pub taken : Bounds → State → ℕ → ℕ
+taken b s m = sum b.names (λ r. share m (s.regions r))
+
+abbrev pub knows : State → ℕ → Option Bytes
+knows s r = known_of (s.regions r)
+
+abbrev pub Held : State → ℕ → Type 0
+Held s r = (g : Region) × (s.regions r ≡ some g)
+
+abbrev pub Unread : State → ℕ → Type 0
+Unread s r = (t : ℕ) (w : Way) → s.away t ≡ some w → w.source ≡ r → ⊥
+
+abbrev pub Settled : State → ℕ → Type 0
+Settled s r = (t : ℕ) (w : Way) → s.away t ≡ some w → w.target ≡ r → ⊥
+
+abbrev pub Own : State → ℕ → Type 0
+Own s r = Held s r × Unread s r × Settled s r
+
+abbrev pub landed : State → Bool → Option Way → State
+landed s ok none = s
+landed s ok (some w) = record s { regions = put s.regions w.target (filled (s.regions w.target) (cond ok (knows s w.source) none)) }
+
+abbrev pub after : State → Event → State
+after s (take r m n) = record s { regions = put s.regions r (some (record { memory = m; room = n; known = none })) }
+after s (grow r n) = record s { regions = put s.regions r (grown (s.regions r) n) }
+after s (give r) = record s { regions = put s.regions r none }
+after s (write r y) = record s { regions = put s.regions r (filled (s.regions r) (some y)) }
+after s (read r y) = s
+after s (ask t a b) = record { regions = put s.regions b (filled (s.regions b) none); away = put s.away t (some (record { source = a; target = b })) }
+after s (done t ok) = record { regions = (landed s ok (s.away t)).regions; away = put s.away t none }
+
+abbrev pub Lawful : Bounds → State → Event → Type 0
+Lawful b s (take r m n) = (r < b.names) × (s.regions r ≡ none) × (taken b s m + n ≤ b.whole m)
+Lawful b s (grow r n) = Own s r × ((g : Region) → s.regions r ≡ some g → taken b s g.memory + n ≤ b.whole g.memory)
+Lawful b s (give r) = Own s r
+Lawful b s (write r y) = Own s r
+Lawful b s (read r y) = knows s r ≡ some y
+Lawful b s (ask t from_ to) = (s.away t ≡ none) × ((y : Bytes) × (knows s from_ ≡ some y)) × Own s to × (from_ ≡ to → ⊥) × (room_of (s.regions from_) ≤ room_of (s.regions to))
+Lawful b s (done t ok) = (w : Way) × (s.away t ≡ some w)
+
+abbrev pub Alters : Event → ℕ → Type 0
+Alters (take r _ _) q = r ≡ q
+Alters (grow _ _) q = ⊥
+Alters (give r) q = r ≡ q
+Alters (write r _) q = r ≡ q
+Alters (read _ _) q = ⊥
+Alters (ask _ _ to) q = to ≡ q
+Alters (done _ _) q = ⊥
+
+abbrev pub Did : State → Event → Contents → Contents → Type 0
+Did s (write r y) before now = now r ≡ y
+Did s (done t true) before now = (w : Way) → s.away t ≡ some w → now w.target ≡ before w.source
+Did s _ before now = Unit {0}
+
+abbrev pub Carries : State → Event → Contents → Contents → Type 0
+Carries s e before now = ((r : ℕ) → (Alters e r → ⊥) → Settled s r → now r ≡ before r) × Did s e before now
+
+abbrev pub end : State → Events → State
+end s [] = s
+end s (e ∷ es) = end (after s e) es
+
+abbrev pub Goes : Bounds → State → Contents → Events → Contents → Type 0
+Goes b s before [] now = (r : ℕ) → now r ≡ before r
+Goes b s before (e ∷ es) now = Lawful b s e × ((next : Contents) × Carries s e before next × Goes b (after s e) next es now)
+
+abbrev pub start : State
+start = record { regions = λ _. none; away = λ _. none }
+
+abbrev pub True_of : State → Contents → Type 0
+True_of s real = (r : ℕ) (y : Bytes) → knows s r ≡ some y → real r ≡ y

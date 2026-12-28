@@ -1,0 +1,128 @@
+use Rattle.block_quad_plan.specs as BQ
+use Rattle.block_write_plan.specs as BW
+use Rattle.cost_banded_write.specs as CB
+use Rattle.min_write_back.specs as WB
+use Rattle.min_write_through.specs as WT
+use Rattle.quad_write_plan.specs as QW
+use Rattle.ratio_tiered_write.specs as RT
+use Rattle.state_shelf.specs.Noting as SS
+use Rattle.tiered_write.specs as TW
+from Rattle.awaited.specs.Queue use arrived, served_all
+from Rattle.awaited.types use Waiting
+from Rattle.contract.types use Ground
+from Rattle.law.specs.Callable use Bytes
+from Rattle.scoring.specs use Score, Stored
+from Rattle.shelved.specs.Following use moved, parts, texts
+from Rattle.shelved.specs.Keeping use offered
+from Rattle.shelved.specs.Shelving use Plan, best, nothing, stash_all, stash, tick
+from Rattle.shelved.types use Job, Part, Seen, Shelf
+from Rattle.watching.specs use Watcher
+from Prim.Native.Nat use ℕ, suc, ◌-◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+abbrev All_arriving : List Job → Type 0
+All_arriving [] = Unit {0}
+All_arriving (j ∷ js) = (j.leaving ≡ false) × All_arriving js
+
+marked_all_arriving : (less : ℕ) (waiting : List Waiting) (i : ℕ) (ps : List Part) (news : List Bytes) → All_arriving (SS.marked less waiting i ps news)
+marked_all_arriving _ _ _ [] _ = tt
+marked_all_arriving _ _ _ (_ ∷ _) [] = tt
+marked_all_arriving less waiting i (p ∷ ps) (text ∷ news) =
+    bool_cases (eqb p.draw 0 && SS.ends_here less waiting text)
+      (λ h. rw h (refl, marked_all_arriving less waiting (suc i) ps news))
+      (λ h. rw h (marked_all_arriving less waiting (suc i) ps news))
+
+stash_all_eq_arriving : (p1 p2 : Plan) → ((s : Seen) → s.leaving ≡ false → p1.wants s ≡ p2.wants s) →
+    (store room : ℕ) (w : Score Stored) (m : w.State) (sh : Shelf × Bytes) (jobs : List Job) → All_arriving jobs →
+    stash_all p1 store room w m sh jobs ≡ stash_all p2 store room w m sh jobs
+stash_all_eq_arriving _ _ _ _ _ _ _ _ [] _ = refl
+stash_all_eq_arriving p1 p2 hp store room w m sh (job ∷ jobs) hall =
+    let b = best sh.0.places job.text 0 nothing in
+    let seen : Seen = record { leaving = job.leaving; length = length job.text; known = b.share } in
+    let hw : p1.wants seen ≡ p2.wants seen = hp seen hall.0 in
+    let h1 : stash p1 store room w m sh job ≡ stash p2 store room w m sh job = rw hw refl in
+    let z = stash p2 store room w m sh job in
+    ap (λ r. stash_all p1 store room w r.0 r.1 jobs) h1
+      ∙ stash_all_eq_arriving p1 p2 hp store room w z.0 z.1 jobs hall.1
+
+state_shelf_eq_arriving : (p1 p2 : Plan) → ((s : Seen) → s.leaving ≡ false → p1.wants s ≡ p2.wants s) →
+    (n : ℕ) (g : Ground) (w : Score Stored) (less gain : ℕ) →
+    SS.state_shelf n g p1 w less gain ≡ SS.state_shelf n g p2 w less gain
+state_shelf_eq_arriving p1 p2 hp n g w less gain =
+    let store = (SS.nth_of g.first.stores n).0 in
+    let room = (SS.nth_of g.first.stores n).1 in
+    let mk : ((w.State × SS.Memory) → ℕ → Bytes → (w.State × SS.Memory) × Bytes) → Watcher = λ fn.
+      record {
+        State = w.State × SS.Memory;
+        first = (w.first, ([], record { places = []; clock = 0 }, []));
+        waits = λ z letter. (z.0, (z.1.0, z.1.1, arrived z.1.2 letter));
+        hears = λ z _ _. z;
+        notes = fn } in
+    ap mk (fun_ext (λ z. fun_ext (λ port. fun_ext (λ ws.
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts z.1.0 port asked in
+      let left = served_all asked news z.1.2 in
+      let lines = moved z.1.0 port asked news in
+      let f = SS.finds_all store gain z.1.0 port 0 asked news (record { places = z.1.1.places; clock = tick z.1.1.clock }, []) in
+      let jobs = SS.marked less z.1.2 0 asked news in
+      let hc = stash_all_eq_arriving p1 p2 hp store room w z.0 f jobs (marked_all_arriving less z.1.2 0 asked news) in
+      ap (λ c. cond (offered g port store) ((c.0, (lines, c.1.0, left)), c.1.1) ((z.0, (lines, z.1.1, left)), [])) hc))))
+
+bq_never_false : (s : Seen) → BQ.wants_one 4096 1 4096 4096 1 1 s ≡ false
+bq_never_false s =
+    bool_cases (ltb s.length 1 || leb s.length s.known)
+      (λ h. rw h refl)
+      (λ h.
+        let l = BQ.cap_m s.length in
+        let hl : l ≤ 1048576 = grind in
+        let hbl : l / 4096 ≤ 256 = grind only hl in
+        let b_len = l / 4096 in
+        let b_known = BQ.cap_m s.known / 4096 in
+        let nb = cond (ltb b_known b_len) (b_len - b_known) 0 in
+        let hnb : ltb nb 4096 ≡ true = grind only hbl in
+        bool_cases s.leaving
+          (λ hlv. rw (h, hlv, hnb) refl)
+          (λ hlv. rw (h, hlv, hnb) refl))
+
+pub state_shelf_tiered_is_write_through : (n : ℕ) (g : Ground) (mt mb mg : ℕ) (w : Score Stored) (less gain : ℕ) →
+    SS.state_shelf n g (TW.tiered_write mt mb mg) w less gain ≡ SS.state_shelf n g (WT.min_write_through mt mg) w less gain
+state_shelf_tiered_is_write_through n g mt mb mg w less gain =
+    state_shelf_eq_arriving (TW.tiered_write mt mb mg) (WT.min_write_through mt mg) (λ s hlv. rw hlv grind) n g w less gain
+
+pub state_shelf_write_back_is_never : (n : ℕ) (g : Ground) (ml mg : ℕ) (w : Score Stored) (less gain : ℕ) →
+    SS.state_shelf n g (WB.min_write_back ml mg) w less gain ≡ SS.state_shelf n g (BQ.block_quad_plan 4096 1 4096 4096 1 1) w less gain
+state_shelf_write_back_is_never n g ml mg w less gain =
+    state_shelf_eq_arriving (WB.min_write_back ml mg) (BQ.block_quad_plan 4096 1 4096 4096 1 1) (λ s hlv. let h0 : (WB.min_write_back ml mg).wants s ≡ false = rw hlv refl in h0 ∙ sym (bq_never_false s)) n g w less gain
+
+pub state_shelf_quad_write_leave : (n : ℕ) (g : Ground) (ml mg at ltv : ℕ) (w : Score Stored) (less gain : ℕ) →
+    SS.state_shelf n g (QW.quad_write_plan ml mg at ltv) w less gain ≡ SS.state_shelf n g (QW.quad_write_plan ml mg at 1) w less gain
+state_shelf_quad_write_leave n g ml mg at ltv w less gain =
+    state_shelf_eq_arriving (QW.quad_write_plan ml mg at ltv) (QW.quad_write_plan ml mg at 1) (λ s hlv. rw hlv refl) n g w less gain
+
+pub state_shelf_block_quad_leave : (n : ℕ) (g : Ground) (bs ml ab lb ath lth : ℕ) (w : Score Stored) (less gain : ℕ) →
+    SS.state_shelf n g (BQ.block_quad_plan bs ml ab lb ath lth) w less gain ≡ SS.state_shelf n g (BQ.block_quad_plan bs ml ab 1 ath 1) w less gain
+state_shelf_block_quad_leave n g bs ml ab lb ath lth w less gain =
+    state_shelf_eq_arriving (BQ.block_quad_plan bs ml ab lb ath lth) (BQ.block_quad_plan bs ml ab 1 ath 1) (λ s hlv. rw hlv refl) n g w less gain
+
+pub state_shelf_block_write_leave : (n : ℕ) (g : Ground) (bs ml ab lb mp : ℕ) (w : Score Stored) (less gain : ℕ) →
+    SS.state_shelf n g (BW.block_write_plan bs ml ab lb mp) w less gain ≡ SS.state_shelf n g (BW.block_write_plan bs ml ab 1 mp) w less gain
+state_shelf_block_write_leave n g bs ml ab lb mp w less gain =
+    state_shelf_eq_arriving (BW.block_write_plan bs ml ab lb mp) (BW.block_write_plan bs ml ab 1 mp) (λ s hlv. rw hlv refl) n g w less gain
+
+pub state_shelf_cost_banded_leave : (n : ℕ) (g : Ground) (ml mt ag lg ad ld : ℕ) (w : Score Stored) (less gain : ℕ) →
+    SS.state_shelf n g (CB.cost_banded_write ml mt ag lg ad ld) w less gain ≡ SS.state_shelf n g (CB.cost_banded_write ml mt ag 8 ad 1) w less gain
+state_shelf_cost_banded_leave n g ml mt ag lg ad ld w less gain =
+    state_shelf_eq_arriving (CB.cost_banded_write ml mt ag lg ad ld) (CB.cost_banded_write ml mt ag 8 ad 1) (λ s hlv. rw hlv refl) n g w less gain
+
+pub state_shelf_ratio_tiered_leave : (n : ℕ) (g : Ground) (mt mb mg td bd : ℕ) (w : Score Stored) (less gain : ℕ) →
+    SS.state_shelf n g (RT.ratio_tiered_write mt mb mg td bd) w less gain ≡ SS.state_shelf n g (RT.ratio_tiered_write mt 16 mg td 1) w less gain
+state_shelf_ratio_tiered_leave n g mt mb mg td bd w less gain =
+    state_shelf_eq_arriving (RT.ratio_tiered_write mt mb mg td bd) (RT.ratio_tiered_write mt 16 mg td 1) (λ s hlv. rw hlv refl) n g w less gain

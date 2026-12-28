@@ -7,7 +7,8 @@ The packages in `library/engine` are shared. The file [`SHARE`](library/engine/S
 ## Ownership
 
 * `library/engine` contains the parts of the engine and the contracts between them. [How to add one](#contribute-a-part-of-the-engine).
-* `framework/connect` owns sockets and time, `framework/calling` the callables, and `framework/first` the problem, the selection and the worker. `framework/vendor` owns the interface of a callable. None of them names a part of the engine except the selection.
+* `contract` holds the promises and every setting.
+* `framework/connect` owns sockets and time, `framework/calling` the callables, and `framework/first` the selections and the worker. `framework/vendor` owns the interface of a callable. None of them names a part of the engine except the selection.
 * `callables` connect a model. They stay thin and hold no kernels.
 * `evolve` is the only statement of the EVOLVE version used here.
 
@@ -17,7 +18,7 @@ Keep modules small and grouped by the decision they hide. Put rationale in the c
 
 **The boundary is the model.** GPU kernels, layers and anything else inside the model's computation aren't part of this project, and contributions of that kind aren't wanted. The model is supplied through a [callable](framework/vendor/CALLABLE.md). The adapters in `callables` only connect one, and stay thin.
 
-The worker serves whatever [its problem](framework/first/conversing) asks for. [The contract](CONTRACT.md) says in words what that is. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
+The worker serves whatever [its problem](contract/promises/conversing) asks for. [The contract](contract) says in words what that is. An engine can be one package, or [a front and a back](library/engine/halves/specs/Lib.antt) that are joined. A new part is one new directory `library/engine/NAME`. [The library's guide](library/engine/README.md#add-a-half) shows what it declares. No other file has to change.
 
 [EVOLVE says](evolve/README.md#see-it-on-a-program-of-your-own) how to fetch the Rattle toolchain. To check a part you need nothing else:
 
@@ -33,19 +34,47 @@ framework/tools/places conversing
 
 ```bash
 callables/build build/callables
-SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.json framework/first/build
-./measure "$RUN_RESULTS_DIR" configs/qwen3-cpu-metered.json workloads/distinct.jsonl
+SELECTION=steps SERVE_CONFIG=configs/qwen3-cpu-metered.toml framework/first/build
+./measure "$RUN_RESULTS_DIR" configs/qwen3-cpu-metered.toml workloads/distinct.jsonl
 ```
 
 The replies have to have the same digest as those of the present selection.
 
-With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and writes the engine for every problem in [`framework/first/admits`](framework/first/admits), as its `NAME-log` selects it. It builds the worker for each engine that rests on a package that changed, and all of them if anything outside the packages did, except pages. Its last line says which workers were built and why, and which were left out. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. The last line then names the commit of `main`, too. It merges nothing into `main`.
+With write access you can have a branch proved on GitHub's runners instead: push it as `try/NAME`. [The workflow](.github/workflows/try.yml) admits the packages that the branch changes and writes the engine for every problem in [`framework/first/admits`](framework/first/admits), as its `NAME-log` selects it, together with [every other ready engine](framework/first/engines). Each engine has a job of its own, so more engines don't make you wait longer. It builds the worker for each engine that rests on a package that changed, and all of them if anything outside the packages did, except pages. The summary of the run says which workers were built and why, and which were left out. If the branch edits a package that `main` has, it merges today's `main` first and also proves every package that rests on the edited ones. The summary then names the commit of `main`, too. It merges nothing into `main`.
+
+**Prove a thing once.** What was proved stays true, so checking it again shows nothing and takes time that grows with the library. The time for a change should depend on the change alone.
+
+- Prove the package you changed first, on its own. Build an engine only when that stands, and run the full `try` once for a commit that somebody will use.
+- Changed only a test or the guard? Then play it with a worker that is built already. Its proof still holds.
+- Proving everything from the start is for a new toolchain or a doubt about the prover. Say so in the pull request when you do it.
+- Does a `try` or `build` stop at `evolve kept`, with an error from `tar`? Then your branch has an older EVOLVE than `main`, which saves the finished proofs. Merge `main` into it and push again.
+- Was a runner lost in the middle of a `try`? `gh run rerun RUN --failed` does only that job again, and takes the rest from the first attempt.
+- Does a check take more than three minutes? Look in its log for work that the change does not need, and mend the cause there.
 
 **Does an engine find your part?** `try` says whether it's proved, not where it fits. Without a toolchain of your own, call the branch `try/parts/NAME`, and the log also lists what fits at every place of the back, for each problem.
 
 So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection. After that it serves two models with the worker, derives their profiles again and stops it amid long replies. To leave these three out, for example for one of many engines to compare, call the branch `build/short/NAME`.
 
-After a merge, [Graphide](.github/workflows/graphide.yml) proves the packages of `main` again on its own machines and signs the result for the shared library on evocompiler.com. Merges that follow each other quickly share one run. It holds up nothing.
+**One engine from its log, without a toolchain of your own:** [`on_runners.py`](framework/tools/on_runners.py) hands a commit and a log to the runners and waits. They prove and build the engine. Then [the guard](framework/first/guard) plays it on your machine, which takes seconds.
+
+```bash
+jq -n --arg commit "$(git rev-parse HEAD)" --rawfile log framework/first/conversing-log '{commit: $commit, problem: "contract/promises/conversing", log: $log}' |
+    framework/tools/on_runners.py --store ~/engines
+```
+
+| In the answer | |
+| --- | --- |
+| `worker` | A folder that [`prepare`](prepare) takes |
+| `numbers` | What to write under `[numbers]` in the configuration. `null` if they are built in. |
+| `proved` | The promise, and in `ranges` the numbers it's **proved** for: every one from the first to the last. `built_in` says why an engine's numbers couldn't be left open. The proof then holds for the numbers in the log and no others. |
+| `guard` | What the guard saw when it **played** the numbers in `for`, in the draws in `draws`. It says nothing about other numbers. |
+| `refused` | Instead of a worker: the `stage`, which is `commit`, `prove`, `build` or `guard`, and `why` |
+
+**The same engine with other numbers isn't built again.** If they are in range, the worker in the store takes them and the guard plays them. In range isn't enough: with `shared_budget.tokens` at 0 the promise is proved, but replies stand still and the guard stops it. An engine whose texts share memory can't leave its numbers open yet, so each set is a build of its own.
+
+Any exit but 0 says that the command failed, not the engine. The commit doesn't have to be pushed, but the command pushes it as a branch `asked/...`, so whoever can see the repository can see it. The branch goes once the answer is here. The commit may add packages and change none. Several copies can run side by side. It needs `jq`, and `gh` with leave to push.
+
+[Graphide](.github/workflows/graphide.yml) proves the packages of every pull request again on its own machines and signs the result for the shared library on evocompiler.com. A package is listed there as soon as that run passes, also if the pull request is never merged. It holds up nothing.
 
 ### Show that a new statement can be met
 
@@ -59,7 +88,7 @@ The reason is a mistake we made. A statement about shared memory asked something
 
 After the proof, EVOLVE looks for an engine that can't be built without the new package, and names it in its comment. That search never invents a function and stops after a few minutes, so it can miss a real use. You can bring the use along instead, with two files in the package:
 
-* `case/problem`: the problem that the engine solves, for example the contents of [`framework/first/conversing`](framework/first/conversing).
+* `case/problem`: the problem that the engine solves, for example the contents of [`contract/promises/conversing`](contract/promises/conversing).
 * `case/log`: an engine for it that uses the new package, for example a changed copy of [`conversing-log`](framework/first/conversing-log).
 
 If that engine holds with the package and not without it, the comment names the case as its use, and the engine is built before the merge. Both files are needed, each at most 256 KiB. If a pull request brings several packages, one case counts for every package it needs. Any other extra file, also a `README.md` in the package, sends the pull request to a person.

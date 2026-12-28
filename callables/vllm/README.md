@@ -1,5 +1,13 @@
 # vLLM
 
+There are two ways to run a model with vLLM's kernels. Both use its loader, its model code and its attention, and never its scheduler.
+
+| File | Take it for |
+| --- | --- |
+| [forward.py](forward.py) | The kernels and nothing else: a call runs one forward pass and returns the most likely tokens. Calls may overlap, and guesses are checked. Use it to compare or search engines, and as the start of a connection of your own. It takes no settings, so a request with a temperature above 0 is refused. |
+| [model.py](model.py) | A server for clients: temperatures, adapters, replies held to a schema, a trained drafter, stored texts and shared memory. The rest of this page is about it. |
+
+
 **[model.py](model.py) has been verified on vLLM 0.34.0 (`Qwen/Qwen3-0.6B`, `bfloat16`, RTX 3080 Ti, `gpu_memory_utilization: 0.28`, ~3.26 GiB VRAM).** It uses internal interfaces, which change between versions. Run the [checker](../check/README.md) on your node before you serve with it. On `Qwen3-0.6B` `bfloat16` (`5` sequences of `64` tokens, `--allow 50`), all 13 checks passed on both default `FLASH_ATTN` (`forks` 0/400, `draws` 0/208, `wants` 0/106, `answered` 0/520, `form` 0/1824, `close` 0/2) and `TRITON_ATTN` with `cudagraph_mode: "FULL"` (`draws` 0/208, `answered` 0/520, `form` 0/1824, `close` 0/2; `bfloat16` rounding diffs `1–15` across `chunks`/`rollback`/`reuse`/`idle`/`forks`/`wants`/`modes`/`batches`).
 
 ```json
@@ -40,7 +48,7 @@ The table also tells a drafter how many guesses cost nothing: those that fit und
 
 ## Copies between sequences
 
-Set `VLLM_KV_CACHE_LAYOUT=BLNHC` in the environment of the server, or in the command, if your attention backend takes it:
+Set `VLLM_KV_CACHE_LAYOUT=BLNHC` in the command if your attention backend takes it:
 
 ```json
 "command": ["env", "VLLM_KV_CACHE_LAYOUT=BLNHC", "python3", "callables/process/serve.py", "callables/vllm/model.py"]
@@ -127,6 +135,44 @@ A client names the adapter as `model`. Without `model`, or with the name in `bas
 With `share`, a sequence takes only the blocks that its text needs, so many more sequences can be open than would fit at full length. That needs an engine that keeps the sum of its texts below the memory. Other engines start only if all sequences fit at full length. The callable tells its number of blocks, less the one that vLLM keeps for itself, and the size of a block.
 
 Sequences with a common beginning share its full blocks, and a last block that is only partly filled is copied before one of them writes to it. vLLM holds state of full length for each row, so set `rows` if there are many sequences. A call with more rows takes several passes. A sequence that has not been used for long loses its row and keeps its blocks.
+
+## Recurrent states in host memory
+
+For [streams.py](streams.py), with a model whose layers keep a running state. The state at the end of a chat's last prompt is needed again only when its next turn comes, but it takes as much room as many tokens.
+
+| In the configuration | Meaning |
+| --- | --- |
+| `host_bytes` | How much pinned host memory to take for these states at the start. Without it they stay on the card. Each open text needs one block of the cache for each group of states. What doesn't fit stays on the card and is counted there. |
+| `running` | The most texts that vLLM computes at once, by default all. The others wait until one has ended. Then only so many texts need room for a running state, and the rest of the memory holds tokens. Set it to what the engine really runs at once. |
+
+A state is copied out once the first token of the reply is known, and its blocks are free when the copy is done. When the next turn comes, the state is copied back first, and only then does vLLM see the request. The copies run beside the computation, and no round waits for them. A state whose blocks haven't been used again is simply found there. With `counts`, the file says how many states were copied each way and how many were found.
+
+With `times`, it also says how long the rounds took (`round_ms`) and how long a reply that goes on lay unasked after its last answer (`unasked_ms`). Each number of milliseconds stands for those from a tenth below up to it, with how many there were. `woken` counts the replies that were laid to rest and then went on. A reply is laid to rest when the engine takes fewer tokens than it was offered, or has not asked for it for 3 seconds.
+
+### Resting chats
+
+| In the configuration | Meaning |
+| --- | --- |
+| `places` | How many chats may rest outside the sequences. It needs `host_bytes`, with room for the states of the resting and of the running texts. Only an engine that sends `save` uses it. |
+
+When the engine gives a chat's sequence to another, it names a place for the text, and the state at the end of its last prompt stays in host memory under that name until the engine names the place again. When the chat comes back, its text goes on from there, also if the client sent the reply back in other words. Its tokens stay on the card and are not counted in what the callable offers. When there is no room for all the texts that wait to begin, the chats that have rested longest give their tokens back first, and are read anew if those are used for something else. `gave_way` in `counts` says how often. A state for which host memory has no room is let go. With `counts`, `saved`, `recalled` and `no_room_to_rest` say how often, and `read_anew` counts the texts that were recalled but whose tokens were no longer all there. `back` counts the texts that go on from a prompt read before, and `reread` those of them that had to read some of it again, whatever the reason, with `reread_tokens` tokens in all. If it grows while `read_anew` doesn't, the states are gone, and `places` may be too small: a chat that never comes back keeps its place until the engine gives it to another. [shelf_test.py](shelf_test.py) checks it without a card and without vLLM.
+
+It needs a model on one card. [host_test.py](host_test.py) checks without a card, with vLLM's own cache manager, that no state is lost, freed too early or taken for another.
+
+## Rounds of its own for each call
+
+For [streams.py](streams.py). vLLM computes in one round whatever is there. So a short prompt waits for the round with all running replies, even if the engine sends it in a call of its own.
+
+| In the configuration | Meaning |
+| --- | --- |
+| `apart` | `true` to compute in a round only the texts of one call. Calls take turns, and one that needs more rounds, such as a long prompt, gets them between those of the others. If no call can use a round, all running texts go on as without the setting. |
+| `late` | With `apart` only: `true` to decide on a round only when no call is left to plan for or the round before has ended. An engine that waits with its next call can then still put a prompt first. The card idles for as long as vLLM takes to launch. |
+
+It changes the time of an answer only if the engine sends prompts and replies in separate calls.
+
+[streams_test.py](streams_test.py) checks both, and the texts that come from host memory, without a card and without vLLM. An engine of a few lines, with the same limits as vLLM's, stands in for it. All answers have to be right and every call has to end, also with 150 calls open at once. With new questions that also ride in the next call, no more than four rounds may pass without an answer.
+
+With `again`, a question that isn't read yet doesn't hold up the other texts of its call: it is told as [not ready yet](../../framework/vendor/CALLABLE.md#schemas), and so is its row in a call that was sent before the engine knew. [call.py](call.py) decides when a call can be told.
 
 ## Schemas
 
@@ -251,7 +297,7 @@ At its end the callable prints how many prepared passes were used, how many were
 
 Resident sequences update only their new tokens rather than resending the whole history on every step, and drafted verification batches hit captured graphs (piecewise by default, or `FULL` when `drafts` matches the worker's guess count). Batches change the arithmetic, as they do in vLLM itself.
 
-To compare replies, `"dtype": "float32"` is not enough with `TRITON_ATTN`. Triton multiplies `float32` matrices in the shorter TF32 format where the device has it, so the same text can still part between two runs where two tokens are almost level. Set `TRITON_F32_DEFAULT=ieee` in the environment of the server as well.
+To compare replies, `"dtype": "float32"` is not enough with `TRITON_ATTN`. Triton multiplies `float32` matrices in the shorter TF32 format where the device has it, so the same text can still part between two runs where two tokens are almost level. Set `TRITON_F32_DEFAULT=ieee` in the command as well.
 
 ## SGLang
 

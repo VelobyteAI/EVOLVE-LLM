@@ -1,0 +1,97 @@
+use Rattle.prefilling_many.specs.Choosing as PMC
+use Rattle.prefilling_many.specs.Grouping as PMG
+use Rattle.prefilling_many.specs.Joining as PMJ
+use Rattle.prefilling_many.specs.Machine as PMM
+from Rattle.behind.specs use behind
+from Rattle.component.specs use Component, Either
+from Rattle.contract.types use Ground
+from Rattle.law.specs.Callable use Bytes
+from Rattle.packing.specs use Channel
+from Rattle.prefilling.specs.Choice_of_port use dark, spot
+from Rattle.routing.specs use Router
+from Rattle.serving.specs use Handle
+from Rattle.site.specs.Place use most_words
+from Prim.Native.Nat use ℕ, suc, ◌-◌, ◌≤◌
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, sym, fun_ext, ◌∙◌
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+seats_here_le : (most : ℕ) (g : Ground) → PMC.seats_here most g ≤ most
+seats_here_le most g =
+    let own = PMC.seats_at (spot g) g.rest in
+    bool_cases (leb most own)
+      (λ ht. rw ht omega)
+      (λ hf. rw hf (grind only hf))
+
+taken_zero : (tokens words : ℕ) (w : List Bytes) → PMG.taken 0 tokens words w ≡ 0
+taken_zero _ _ [] = refl
+taken_zero tokens words (q ∷ w) =
+    let h : ltb 0 0 ≡ false = grind in
+    ap (λ b. cond (b && PMG.fits (PMG.size q) tokens words) (suc (PMG.taken (0 - 1) (tokens - PMG.size q) ((words - PMG.size q) - 6) w)) 0) h
+
+more_single : (seats tokens : ℕ) (q : Bytes) (w : List Bytes) → seats ≤ 1 →
+    PMG.more seats tokens q w ≡ PMG.more seats 0 q w
+more_single seats tokens q w hs =
+    let hz : seats - 1 ≡ 0 = omega only hs in
+    rw hz (taken_zero (tokens - PMG.size q) ((most_words - PMG.size q) - 6) w ∙
+           sym (taken_zero (0 - PMG.size q) ((most_words - PMG.size q) - 6) w))
+
+fits_ge_words : (n t1 t2 words : ℕ) → words ≤ t1 → words ≤ t2 →
+    PMG.fits n t1 words ≡ PMG.fits n t2 words
+fits_ge_words n t1 t2 words h1 h2 =
+    bool_cases (leb n words)
+      (λ hw.
+        let ht1 : leb n t1 ≡ true = grind only (hw, h1) in
+        let ht2 : leb n t2 ≡ true = grind only (hw, h2) in
+        rw (hw, ht1, ht2) refl)
+      (λ hw.
+        let l1 : (leb n t1 && (false && leb 6 (words - n))) ≡ false =
+            bool_cases (leb n t1) (λ ht. rw ht refl) (λ hf. rw hf refl) in
+        let l2 : (leb n t2 && (false && leb 6 (words - n))) ≡ false =
+            bool_cases (leb n t2) (λ ht. rw ht refl) (λ hf. rw hf refl) in
+        rw hw (l1 ∙ sym l2))
+
+taken_ge_words : (seats t1 t2 words : ℕ) (w : List Bytes) → words ≤ t1 → words ≤ t2 →
+    PMG.taken seats t1 words w ≡ PMG.taken seats t2 words w
+taken_ge_words _ _ _ _ [] _ _ = refl
+taken_ge_words seats t1 t2 words (q ∷ w) h1 h2 =
+    let hf = fits_ge_words (PMG.size q) t1 t2 words h1 h2 in
+    let ih = taken_ge_words (seats - 1) (t1 - PMG.size q) (t2 - PMG.size q) ((words - PMG.size q) - 6) w (omega only h1) (omega only h2) in
+    ap (λ f. cond (ltb 0 seats && f) (suc (PMG.taken (seats - 1) (t1 - PMG.size q) ((words - PMG.size q) - 6) w)) 0) hf ∙
+      ap (λ n. cond (ltb 0 seats && PMG.fits (PMG.size q) t2 words) (suc n) 0) ih
+
+more_high_load : (seats tokens : ℕ) (q : Bytes) (w : List Bytes) → 1048570 ≤ tokens →
+    PMG.more seats tokens q w ≡ PMG.more seats 1048570 q w
+more_high_load seats tokens q w ht =
+    taken_ge_words (seats - 1) (tokens - PMG.size q) (1048570 - PMG.size q) ((most_words - PMG.size q) - 6) w
+      (omega only ht) omega
+
+part_by_more : (router : Router) (seats t1 t2 : ℕ) (d out : Bool) (flying held : List Bytes) (gone : List ℕ) (now : ℕ) →
+    ((q : Bytes) (w : List Bytes) → PMG.more seats t1 q w ≡ PMG.more seats t2 q w) →
+    PMC.part router seats t1 d out flying held gone now ≡ PMC.part router seats t2 d out flying held gone now
+part_by_more router seats t1 t2 d out flying held gone now hm =
+    ap (λ m. record {
+        State = PMM.Hold (router.State × ℕ);
+        first = record { dark = d; out = out; flying = flying; held = held; gone = gone; extra = (router.first, now) };
+        step = PMM.step m (PMC.chooses router seats) (PMC.tick router) })
+      (fun_ext (λ q. fun_ext (λ w. hm q w)))
+
+pub prefilling_many_single : (g : Ground) (router : Router) (most tokens : ℕ) (back : Component (Either Handle Channel)) → most ≤ 1 →
+    PMJ.prefilling_many g router most tokens back ≡ PMJ.prefilling_many g router most 0 back
+prefilling_many_single g router most tokens back hm =
+    let hs : PMC.seats_here most g ≤ 1 = omega only (seats_here_le most g, hm) in
+    ap (λ p. behind (suc (spot g)) p back)
+      (part_by_more router (PMC.seats_here most g) tokens 0 (dark g) false [] [] [] 0
+        (λ q w. more_single (PMC.seats_here most g) tokens q w hs))
+
+pub prefilling_many_high_load : (g : Ground) (router : Router) (most tokens : ℕ) (back : Component (Either Handle Channel)) → 1048570 ≤ tokens →
+    PMJ.prefilling_many g router most tokens back ≡ PMJ.prefilling_many g router most 1048570 back
+prefilling_many_high_load g router most tokens back ht =
+    ap (λ p. behind (suc (spot g)) p back)
+      (part_by_more router (PMC.seats_here most g) tokens 1048570 (dark g) false [] [] [] 0
+        (λ q w. more_high_load (PMC.seats_here most g) tokens q w ht))

@@ -1,0 +1,847 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.List use ◌++◌ };
+
+mod kinds;
+
+pub use kinds::{Found, Kind};
+
+use json_level::{Level, level};
+use ordinary::{Piece, pieces};
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn whole_text(text: &[u8]) -> Option<String>
+    ensures { result ≡ specs.whole_text text.now }
+{
+    match level(text, 0, 1) {
+        Ok(Level::Text(inner)) => Some(inner),
+        Ok(Level::Items(_) | Level::Fields(_) | Level::Plain(_)) => None,
+        Err(_) => None,
+    }
+}
+
+#[total]
+fn key_of(name: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.key_of name.now }
+{
+    match whole_text(name) {
+        None => copied(name),
+        Some(text) => copied(text.as_bytes()),
+    }
+}
+
+#[total]
+fn airy(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.airy false false text.now }
+{
+    let mut out = Vec::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let x = rest[0];
+        if quoted {
+            out.push(x);
+            if escaped { escaped = false; } else {
+                quoted = x != 34;
+                escaped = x == 92;
+            }
+        } else {
+            escaped = false;
+            if !(x == 32 || x == 10 || x == 13 || x == 9) {
+                out.push(x);
+                if x == 44 || x == 58 { out.push(32); } else { quoted = x == 34; }
+            }
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn value_of(value: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.value_of value.now }
+{
+    match whole_text(value) {
+        None => airy(value),
+        Some(text) => copied(text.as_bytes()),
+    }
+}
+
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures { result ≡ specs.same one.now other.now }
+{
+    one == other
+}
+
+#[total]
+fn fields_of(text: &[u8]) -> Vec<Piece>
+    ensures { result ≡ specs.fields_of text.now }
+{
+    match pieces(true, text) {
+        None => Vec::new(),
+        Some(all) => all,
+    }
+}
+
+#[total]
+fn items_of(text: &[u8]) -> Vec<Piece>
+    ensures { result ≡ specs.items_of text.now }
+{
+    match pieces(false, text) {
+        None => Vec::new(),
+        Some(all) => all,
+    }
+}
+
+#[total]
+fn last(key: &[u8], all: &[Piece]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.last key.now None all.now }
+{
+    let mut best = None;
+    let mut rest = all;
+    while !rest.is_empty() {
+        if same(&key_of(&rest[0].name), key) { best = Some(copied(&rest[0].value)); }
+        rest = &rest[1..];
+    }
+    best
+}
+
+#[total]
+fn got(key: &[u8], text: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.got key.now text.now }
+{
+    last(key, &fields_of(text))
+}
+
+#[total]
+fn got_in(key: &[u8], text: Option<Vec<u8>>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.got_in key.now text }
+{
+    match text {
+        None => None,
+        Some(text) => got(key, &text),
+    }
+}
+
+#[total]
+fn said_in(text: Option<Vec<u8>>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.said_in text }
+{
+    match text {
+        None => None,
+        Some(text) => match whole_text(&text) {
+            None => None,
+            Some(inner) => Some(copied(inner.as_bytes())),
+        },
+    }
+}
+
+#[total]
+fn is_named(name: &[u8], other: Option<Vec<u8>>) -> bool
+    ensures { result ≡ specs.is_named name.now other }
+{
+    match other {
+        None => false,
+        Some(other) => same(&other, name),
+    }
+}
+
+#[total]
+fn tool_named(name: &[u8], all: &[Piece]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.tool_named name.now None all.now }
+{
+    let mut best = None;
+    let mut rest = all;
+    while !rest.is_empty() {
+        let called = said_in(got_in(b"name", got(b"function", &rest[0].value)));
+        if is_named(name, called) { best = got_in(b"parameters", got(b"function", &rest[0].value)); }
+        rest = &rest[1..];
+    }
+    best
+}
+
+#[total]
+fn steps(text: &[u8]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.steps [] text.now }
+{
+    let mut out = Vec::new();
+    let mut held = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest[0] == 47 {
+            out.push(held);
+            held = Vec::new();
+        } else {
+            held.push(rest[0]);
+        }
+        rest = &rest[1..];
+    }
+    out.push(held);
+    out
+}
+
+#[total]
+fn down(names: &[Vec<u8>], root: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.down names.now (Some root.now) }
+{
+    let mut at = Some(copied(root));
+    let mut rest = names;
+    while !rest.is_empty() {
+        at = got_in(&rest[0], at);
+        rest = &rest[1..];
+    }
+    at
+}
+
+#[total]
+fn target(root: &[u8], name: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.target root.now name.now }
+{
+    if name.is_empty() { return None; }
+    if name[0] != 35 { return None; }
+    if name.len() == 1 { return Some(copied(root)); }
+    if name[1] != 47 { return None; }
+    down(&steps(&name[2..]), root)
+}
+
+#[total]
+fn lower(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.lower text.now }
+{
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let x = rest[0];
+        if 65 <= x && x <= 90 { out.push(x + 32); } else { out.push(x); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn begins(text: &[u8], one: &[u8]) -> bool
+    ensures { result ≡ specs.begins text.now one.now }
+{
+    text.starts_with(one)
+}
+
+#[total]
+fn words_kind(n: &[u8]) -> bool
+    ensures { result ≡ specs.words_kind n.now }
+{
+    same(n, b"string") || (same(n, b"str") || (same(n, b"text") || (same(n, b"varchar") || (same(n, b"char") || same(n, b"enum")))))
+}
+
+#[total]
+fn whole_kind(n: &[u8]) -> bool
+    ensures { result ≡ specs.whole_kind n.now }
+{
+    begins(n, b"int") || (begins(n, b"uint") || (begins(n, b"long") || (begins(n, b"short") || begins(n, b"unsigned"))))
+}
+
+#[total]
+fn number_kind(n: &[u8]) -> bool
+    ensures { result ≡ specs.number_kind n.now }
+{
+    begins(n, b"num") || (begins(n, b"float") || same(n, b"double"))
+}
+
+#[total]
+fn truth_kind(n: &[u8]) -> bool
+    ensures { result ≡ specs.truth_kind n.now }
+{
+    same(n, b"boolean") || (same(n, b"bool") || same(n, b"binary"))
+}
+
+#[total]
+fn fields_kind(n: &[u8]) -> bool
+    ensures { result ≡ specs.fields_kind n.now }
+{
+    same(n, b"object") || (begins(n, b"dict") || same(n, b"map"))
+}
+
+#[total]
+fn items_kind(n: &[u8]) -> bool
+    ensures { result ≡ specs.items_kind n.now }
+{
+    same(n, b"array") || (same(n, b"arr") || (begins(n, b"list") || same(n, b"sequence")))
+}
+
+#[total]
+fn kind_named(n: &[u8], out: &mut Vec<Kind>)
+    ensures { out.new ≡ out.old ++ specs.kind_named n.now }
+{
+    if words_kind(n) { out.push(Kind::Words); return; }
+    if whole_kind(n) { out.push(Kind::Whole); return; }
+    if number_kind(n) { out.push(Kind::Numbers); return; }
+    if truth_kind(n) { out.push(Kind::Truth); return; }
+    if fields_kind(n) { out.push(Kind::Fields); return; }
+    if items_kind(n) { out.push(Kind::Items); return; }
+    if same(n, b"null") { out.push(Kind::Nothing); }
+}
+
+#[total]
+fn if_named(text: &[u8], out: &mut Vec<Kind>)
+    ensures { out.new ≡ out.old ++ specs.if_named (specs.whole_text text.now) }
+{
+    if let Some(name) = whole_text(text) { kind_named(&lower(name.as_bytes()), out); }
+}
+
+#[total]
+fn all_named(all: &[Piece], out: &mut Vec<Kind>)
+    ensures { out.new ≡ out.old ++ specs.all_named all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if_named(&rest[0].value, out);
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn first_is(y: u8, text: &[u8]) -> bool
+    ensures { result ≡ specs.first_is y text.now }
+{
+    !text.is_empty() && text[0] == y
+}
+
+#[total]
+fn has_point(text: &[u8]) -> bool
+    ensures { result ≡ specs.has_point text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        let x = rest[0];
+        if x == 46 || (x == 101 || x == 69) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn literal(v: &[u8], out: &mut Vec<Kind>)
+    ensures { out.new ≡ out.old ++ specs.literal v.now }
+{
+    if first_is(34, v) { out.push(Kind::Words); return; }
+    out.push(Kind::Exactly(copied(v)));
+    if first_is(123, v) { out.push(Kind::Fields); return; }
+    if first_is(91, v) { out.push(Kind::Items); return; }
+    if first_is(116, v) || first_is(102, v) { out.push(Kind::Truth); return; }
+    if first_is(110, v) { out.push(Kind::Nothing); return; }
+    if has_point(v) { out.push(Kind::Numbers); } else { out.push(Kind::Whole); }
+}
+
+#[total]
+fn literals(all: &[Piece], out: &mut Vec<Kind>)
+    ensures { out.new ≡ out.old ++ specs.literals all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        literal(&rest[0].value, out);
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn values(all: &[Piece]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.values all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        out.push(copied(&rest[0].value));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn is_there(v: Option<Vec<u8>>) -> bool
+    ensures { result ≡ specs.is_there v }
+{
+    match v {
+        None => false,
+        Some(_) => true,
+    }
+}
+
+#[total]
+fn only(kinds: Vec<Kind>) -> Found
+    ensures { result ≡ specs.only kinds }
+{
+    Found { more: Vec::new(), kinds }
+}
+
+#[total]
+fn anything() -> Found
+    ensures { result ≡ specs.only [ specs.Kind.Anything ] }
+{
+    let mut kinds = Vec::new();
+    kinds.push(Kind::Anything);
+    only(kinds)
+}
+
+#[total]
+fn by_shape(all: &[Piece]) -> Vec<Kind>
+    ensures { result ≡ specs.by_shape all.now }
+{
+    let mut out = Vec::new();
+    if is_there(last(b"properties", all)) || is_there(last(b"additionalProperties", all)) {
+        out.push(Kind::Fields);
+        return out;
+    }
+    if is_there(last(b"items", all)) { out.push(Kind::Items); } else { out.push(Kind::Anything); }
+    out
+}
+
+#[total]
+fn by_type(all: &[Piece]) -> Vec<Kind>
+    ensures { result ≡ specs.by_type all.now (specs.last (specs.bytes "type") None all.now) }
+{
+    match last(b"type", all) {
+        None => by_shape(all),
+        Some(t) => {
+            let mut out = Vec::new();
+            if first_is(34, &t) {
+                if_named(&t, &mut out);
+                return out;
+            }
+            match pieces(false, &t) {
+                None => out.push(Kind::Anything),
+                Some(names) => all_named(&names, &mut out),
+            }
+            out
+        }
+    }
+}
+
+#[total]
+fn alone(all: &[Piece]) -> Found
+    ensures { result ≡ specs.alone all.now }
+{
+    if all.len() == 1 {
+        let mut more = Vec::new();
+        more.push(copied(&all[0].value));
+        return Found { more, kinds: Vec::new() };
+    }
+    anything()
+}
+
+#[total]
+fn typed(all: &[Piece]) -> Found
+    ensures { result ≡ specs.typed all.now (specs.last (specs.bytes "allOf") None all.now) }
+{
+    match last(b"allOf", all) {
+        None => only(by_type(all)),
+        Some(both) => alone(&items_of(&both)),
+    }
+}
+
+#[total]
+fn either(all: &[Piece]) -> Found
+    ensures { result ≡ specs.either all.now (specs.or_else (specs.last (specs.bytes "anyOf") None all.now) (specs.last (specs.bytes "oneOf") None all.now)) }
+{
+    match last(b"anyOf", all) {
+        Some(any) => Found { more: values(&items_of(&any)), kinds: Vec::new() },
+        None => match last(b"oneOf", all) {
+            Some(any) => Found { more: values(&items_of(&any)), kinds: Vec::new() },
+            None => typed(all),
+        },
+    }
+}
+
+#[total]
+fn chosen(all: &[Piece]) -> Found
+    ensures { result ≡ specs.chosen all.now (specs.last (specs.bytes "enum") None all.now) }
+{
+    match last(b"enum", all) {
+        None => either(all),
+        Some(some_of) => {
+            let mut out = Vec::new();
+            literals(&items_of(&some_of), &mut out);
+            only(out)
+        }
+    }
+}
+
+#[total]
+fn fixed_to(all: &[Piece]) -> Found
+    ensures { result ≡ specs.fixed_to all.now (specs.last (specs.bytes "const") None all.now) }
+{
+    match last(b"const", all) {
+        None => chosen(all),
+        Some(v) => {
+            let mut out = Vec::new();
+            literal(&v, &mut out);
+            only(out)
+        }
+    }
+}
+
+#[total]
+fn followed(there: Option<Vec<u8>>) -> Found
+    ensures { result ≡ specs.followed there }
+{
+    match there {
+        None => anything(),
+        Some(schema) => {
+            let mut more = Vec::new();
+            more.push(schema);
+            Found { more, kinds: Vec::new() }
+        }
+    }
+}
+
+#[total]
+fn one(root: &[u8], schema: &[u8]) -> Found
+    ensures { result ≡ specs.one root.now schema.now }
+{
+    match pieces(true, schema) {
+        None => if same(schema, b"false") { only(Vec::new()) } else { anything() },
+        Some(all) => match said_in(last(b"$ref", &all)) {
+            None => fixed_to(&all),
+            Some(name) => followed(target(root, &name)),
+        },
+    }
+}
+
+#[total]
+fn joined(first: Vec<Vec<u8>>, then: &[Vec<u8>]) -> Vec<Vec<u8>>
+    ensures { result ≡ first ++ then.now }
+{
+    let mut out = first;
+    let mut rest = then;
+    while !rest.is_empty() {
+        out.push(copied(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn walk(root: &[u8], schema: &[u8]) -> Vec<Kind>
+    ensures { result ≡ specs.walk 64 root.now [ schema.now ] [] }
+{
+    let mut left = 64usize;
+    let mut waiting = Vec::new();
+    waiting.push(copied(schema));
+    let mut out = Vec::new();
+    while left > 0 {
+        left -= 1;
+        if waiting.is_empty() { return out; }
+        let mut found = one(root, &waiting[0]);
+        waiting = joined(found.more, &waiting[1..]);
+        out.append(&mut found.kinds);
+    }
+    if !waiting.is_empty() { out.push(Kind::Anything); }
+    out
+}
+
+#[total]
+fn kinds_of(root: &[u8], schema: &[u8]) -> Vec<Kind>
+    ensures { result ≡ specs.kinds_of root.now schema.now }
+{
+    let mut out = walk(root, schema);
+    if let Some(v) = got(b"nullable", schema) {
+        if same(&v, b"true") { out.push(Kind::Nothing); }
+    }
+    out
+}
+
+#[total]
+fn settled_on(more: &[Vec<u8>]) -> Vec<u8>
+    ensures { result ≡ specs.settled_on more.now }
+{
+    if more.is_empty() { copied(b"true") } else { copied(&more[0]) }
+}
+
+#[total]
+fn settle(root: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.settle 8 root.now root.now }
+{
+    let mut left = 8usize;
+    let mut schema = copied(root);
+    while left > 0 {
+        left -= 1;
+        if !is_there(got(b"$ref", &schema)) { return schema; }
+        schema = settled_on(&one(root, &schema).more);
+    }
+    schema
+}
+
+#[total]
+fn if_object(v: Option<Vec<u8>>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.if_object v }
+{
+    match v {
+        None => None,
+        Some(v) => match pieces(true, &v) {
+            None => None,
+            Some(_) => Some(v),
+        },
+    }
+}
+
+#[total]
+fn property(key: &[u8], schema: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.property key.now schema.now }
+{
+    match got_in(key, got(b"properties", schema)) {
+        None => if_object(got(b"additionalProperties", schema)),
+        Some(v) => Some(v),
+    }
+}
+
+#[total]
+pub fn types_at(tools: &[u8], name: &[u8], key: &[u8]) -> Vec<Kind>
+    ensures { result ≡ specs.types_at tools.now name.now key.now }
+{
+    match tool_named(name, &items_of(tools)) {
+        None => Vec::new(),
+        Some(root) => match property(key, &settle(&root)) {
+            None => Vec::new(),
+            Some(schema) => kinds_of(&root, &schema),
+        },
+    }
+}
+
+#[total]
+fn hex(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ specs.hex n }
+{
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+#[total]
+fn letter(out: &mut Vec<u8>, b: u8)
+    ensures { out.new ≡ out.old ++ specs.letter b }
+{
+    match b {
+        b'"' => out.extend_from_bytes(b"\\\""),
+        b'\\' => out.extend_from_bytes(b"\\\\"),
+        0x08 => out.extend_from_bytes(b"\\b"),
+        0x0C => out.extend_from_bytes(b"\\f"),
+        b'\n' => out.extend_from_bytes(b"\\n"),
+        b'\r' => out.extend_from_bytes(b"\\r"),
+        b'\t' => out.extend_from_bytes(b"\\t"),
+        0x00..=0x1F => {
+            out.extend_from_bytes(b"\\u00");
+            out.push(hex(b / 16));
+            out.push(hex(b % 16));
+        }
+        _ => out.push(b),
+    }
+}
+
+#[total]
+fn letters(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ specs.letters text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        letter(out, rest[0]);
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn quote(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.quote text.now }
+{
+    let mut out = Vec::new();
+    out.push(34);
+    letters(&mut out, text);
+    out.push(34);
+    out
+}
+
+#[total]
+fn white(x: u8) -> bool
+    ensures { result ≡ specs.white x }
+{
+    x == 32 || (9 <= x && x <= 13)
+}
+
+#[total]
+fn front(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.front text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if !white(rest[0]) { return rest; }
+        rest = &rest[1..];
+    }
+    rest
+}
+
+#[total]
+fn bare(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.bare text.now }
+{
+    let mut out = Vec::new();
+    let mut held = Vec::new();
+    let mut rest = front(text);
+    while !rest.is_empty() {
+        if white(rest[0]) {
+            held.push(rest[0]);
+        } else {
+            out.extend_from_bytes(&held);
+            held = Vec::new();
+            out.push(rest[0]);
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn numeric(text: &[u8]) -> bool
+    ensures { result ≡ specs.numeric text.now }
+{
+    !text.is_empty() && (text[0] == 45 || (48 <= text[0] && text[0] <= 57))
+}
+
+#[total]
+fn if_fields(text: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.if_fields text.now (specs.shape text.now) }
+{
+    match level(text, 64, 1024) {
+        Ok(Level::Fields(_)) => Some(copied(text)),
+        Ok(Level::Items(_) | Level::Text(_) | Level::Plain(_)) => None,
+        Err(_) => None,
+    }
+}
+
+#[total]
+fn if_items(text: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.if_items text.now (specs.shape text.now) }
+{
+    match level(text, 64, 1024) {
+        Ok(Level::Items(_)) => Some(copied(text)),
+        Ok(Level::Fields(_) | Level::Text(_) | Level::Plain(_)) => None,
+        Err(_) => None,
+    }
+}
+
+#[total]
+fn if_number(text: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.if_number text.now (specs.shape text.now) }
+{
+    match level(text, 64, 1024) {
+        Ok(Level::Plain(_)) => if numeric(text) { Some(copied(text)) } else { None },
+        Ok(Level::Items(_) | Level::Fields(_) | Level::Text(_)) => None,
+        Err(_) => None,
+    }
+}
+
+#[total]
+fn truth_in(low: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.truth_in low.now }
+{
+    if same(low, b"true") || same(low, b"1") { return Some(copied(b"true")); }
+    if same(low, b"false") || same(low, b"0") { return Some(copied(b"false")); }
+    None
+}
+
+#[total]
+fn fits(text: &[u8], tidy: &[u8], kind: &Kind) -> Option<Vec<u8>>
+    ensures { result ≡ specs.fits text.now tidy.now kind.now }
+{
+    match kind {
+        Kind::Words => Some(quote(text)),
+        Kind::Whole => if has_point(tidy) { None } else { if_number(tidy) },
+        Kind::Numbers => if_number(tidy),
+        Kind::Truth => truth_in(&lower(tidy)),
+        Kind::Fields => if tidy.is_empty() { Some(copied(b"{}")) } else { if_fields(tidy) },
+        Kind::Items => if tidy.is_empty() { Some(copied(b"[]")) } else { if_items(tidy) },
+        Kind::Nothing => None,
+        Kind::Anything => Some(quote(text)),
+        Kind::Exactly(v) => if same(&value_of(tidy), &value_of(v)) { Some(copied(v)) } else { None },
+    }
+}
+
+#[total]
+fn exact(kind: &Kind) -> bool
+    ensures { result ≡ specs.exact kind.now }
+{
+    match kind {
+        Kind::Exactly(_) => true,
+        Kind::Words | Kind::Whole | Kind::Numbers | Kind::Truth | Kind::Fields | Kind::Items | Kind::Nothing | Kind::Anything => false,
+    }
+}
+
+#[total]
+fn is_words(kind: &Kind) -> bool
+    ensures { result ≡ specs.is_words kind.now }
+{
+    match kind {
+        Kind::Words => true,
+        Kind::Whole | Kind::Numbers | Kind::Truth | Kind::Fields | Kind::Items | Kind::Nothing | Kind::Anything | Kind::Exactly(_) => false,
+    }
+}
+
+#[total]
+fn all_words(kinds: &[Kind]) -> bool
+    ensures { result ≡ specs.all_words kinds.now }
+{
+    let mut rest = kinds;
+    while !rest.is_empty() {
+        if !is_words(&rest[0]) { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+pub fn only_words(kinds: &[Kind]) -> bool
+    ensures { result ≡ specs.only_words kinds.now }
+{
+    !kinds.is_empty() && all_words(kinds)
+}
+
+#[total]
+fn first_fit(exactly: bool, text: &[u8], tidy: &[u8], kinds: &[Kind]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.first_fit exactly text.now tidy.now kinds.now }
+{
+    let mut rest = kinds;
+    while !rest.is_empty() {
+        if exact(&rest[0]) == exactly {
+            match fits(text, tidy, &rest[0]) {
+                None => {}
+                Some(v) => return Some(v),
+            }
+        }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+pub fn typed_value(kinds: &[Kind], text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.typed_value kinds.now text.now }
+{
+    if only_words(kinds) { return quote(text); }
+    let tidy = bare(text);
+    let low = lower(&tidy);
+    if same(&low, b"null") || same(&low, b"none") { return copied(b"null"); }
+    match first_fit(true, text, &tidy, kinds) {
+        Some(v) => v,
+        None => match first_fit(false, text, &tidy, kinds) {
+            Some(v) => v,
+            None => quote(text),
+        },
+    }
+}

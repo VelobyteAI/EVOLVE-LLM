@@ -1,0 +1,445 @@
+use Rattle.conf_lz_guesser.specs as CLZ
+use Rattle.deep_order_corpus.specs as DO
+use Rattle.slot_conf_corpus.specs as SC
+use Rattle.slot_deep_corpus.specs as SD
+from Rattle.drafting.specs use Guesser, each_guess
+from Rattle.guessed.types use Question
+from Rattle.law.specs.Callable use Bytes
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_or
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, fun_ext
+
+abbrev mk_guesser : (S : Type 0) → S → (S → List Bytes → List Question → List ℕ → S × List Bytes) → Guesser
+mk_guesser St fst stp = record { State = St; first = fst; step = stp }
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true t _ = t refl
+bool_cases false _ f = f refl
+
+cond_eq : {A : Type 0} → (b : Bool) → {t1 t2 f1 f2 : A} → t1 ≡ t2 → f1 ≡ f2 → cond b t1 f1 ≡ cond b t2 f2
+cond_eq true ht _ = ht
+cond_eq false _ hf = hf
+
+record Rel (s1 s2 : ℕ) : Type 0 where
+  pub a : ℕ
+  pub b : ℕ
+  pub ble : b ≤ 256
+  pub e1 : s1 ≡ a * 257 + b
+  pub e2 : s2 ≡ a * 513 + b
+
+rel_zero : Rel 0 0
+rel_zero = record { a = 0; b = 0; ble = omega; e1 = refl; e2 = refl }
+
+rel_ltb : {x1 x2 y1 y2 : ℕ} → Rel x1 x2 → Rel y1 y2 → ltb x1 y1 ≡ ltb x2 y2
+rel_ltb rx ry =
+    let hx1 = rx.e1 in
+    let hx2 = rx.e2 in
+    let hy1 = ry.e1 in
+    let hy2 = ry.e2 in
+    let hbx = rx.ble in
+    let hby = ry.ble in
+    rw (hx1, hx2, hy1, hy2) (grind only (hbx, hby))
+
+rel_leb : {x1 x2 y1 y2 : ℕ} → Rel x1 x2 → Rel y1 y2 → leb x1 y1 ≡ leb x2 y2
+rel_leb rx ry =
+    let hx1 = rx.e1 in
+    let hx2 = rx.e2 in
+    let hy1 = ry.e1 in
+    let hy2 = ry.e2 in
+    let hbx = rx.ble in
+    let hby = ry.ble in
+    rw (hx1, hx2, hy1, hy2) (grind only (hbx, hby))
+
+rel_full : (sl mc : ℕ) → mc ≤ 256 → Rel (SD.full_score sl mc) (DO.full_score sl mc)
+rel_full sl mc hmc = record { a = sl; b = mc; ble = hmc; e1 = refl; e2 = refl }
+
+rel_deep : (same avail sl mc : ℕ) → mc ≤ 256 → Rel (SD.deep_score same avail sl mc) (DO.deep_score same avail sl mc)
+rel_deep same avail sl mc hmc =
+    bool_cases (eqb same 0)
+      (λ hz. record { a = 0; b = 0; ble = omega; e1 = rw hz refl; e2 = rw hz refl })
+      (λ hz.
+        let cs = cond (ltb same sl) same sl in
+        let ca = cond (ltb avail mc) avail mc in
+        let hca : ca ≤ 256 = grind only hmc in
+        record { a = cs; b = ca; ble = hca; e1 = rw hz refl; e2 = rw hz refl })
+
+rel_bar : (self_len mo sb mc : ℕ) → mc ≤ 256 → Rel (SD.bar_score self_len mo sb mc) (DO.bar_score self_len mo sb mc)
+rel_bar self_len mo sb mc hmc =
+    bool_cases (leb mo self_len)
+      (λ h. record { a = self_len + sb; b = mc; ble = hmc; e1 = rw h refl; e2 = rw h refl })
+      (λ h. record { a = 0; b = 0; ble = omega; e1 = rw h refl; e2 = rw h refl })
+
+sd_alike_step : (hay : Bytes) (a : ℕ) (ndl : Bytes) (b left same : ℕ) →
+    SD.alike_pair_step hay a ndl b left same ≡ DO.alike_pair_step hay a ndl b left same
+sd_alike_step _ _ _ _ zero _ = refl
+sd_alike_step hay a ndl b (suc left) same =
+    cond_eq (eqb (get_or hay a 0) (get_or ndl b 0))
+      (cond_eq (eqb a 0 || eqb b 0) refl (sd_alike_step hay (a - 1) ndl (b - 1) left (suc same)))
+      refl
+
+sd_find_self_step : (text : Bytes) (last sl nw nb left end best best_sc pos : ℕ) →
+    SD.find_self_step text last sl nw nb left end best best_sc pos ≡
+    DO.find_self_step text last sl nw nb left end best best_sc pos
+sd_find_self_step _ _ _ _ _ zero _ _ _ _ = refl
+sd_find_self_step text last sl nw nb (suc left) end best best_sc pos =
+    cond_eq (leb sl best) refl
+      (let next = end - 1 in
+       let same_eq = sd_alike_step text next text last sl 0 in
+       let same = DO.alike_pair text next text last sl in
+       let sc = DO.cand_score same (last - next) nw nb in
+       rw same_eq (cond_eq (ltb best_sc sc)
+         (sd_find_self_step text last sl nw nb left next same sc end)
+         (sd_find_self_step text last sl nw nb left next best best_sc pos)))
+
+sd_find_self : (text : Bytes) (sl nw nb win : ℕ) →
+    SD.find_self text sl nw nb win ≡ DO.find_self text sl nw nb win
+sd_find_self text sl nw nb win =
+    cond_eq (ltb (length text) 2) refl
+      (let last = length text - 1 in
+       sd_find_self_step text last sl nw nb (cond (ltb win last) win last) last 0 0 last)
+
+sd_copy_span : (xs : Bytes) (pos left : ℕ) → SD.copy_span xs pos left ≡ DO.copy_span xs pos left
+sd_copy_span _ _ zero = refl
+sd_copy_span xs pos (suc left) = cond_eq (ltb pos (length xs)) (ap (get_or xs pos 0 ∷◌) (sd_copy_span xs (suc pos) left)) refl
+
+sd_copy_lz_step : (text out : Bytes) (pos left : ℕ) → SD.copy_lz_step text out pos left ≡ DO.copy_lz_step text out pos left
+sd_copy_lz_step _ _ _ zero = refl
+sd_copy_lz_step text out pos (suc left) =
+    cond_eq (ltb pos (length text))
+      (sd_copy_lz_step text (out ++ [ get_or text pos 0 ]) (suc pos) left)
+      (let off = pos - length text in
+       cond_eq (ltb off (length out))
+         (sd_copy_lz_step text (out ++ [ get_or out off 0 ]) (suc pos) left)
+         refl)
+
+sd_tail_copy : (xs : Bytes) (cap : ℕ) → SD.tail_copy xs cap ≡ DO.tail_copy xs cap
+sd_tail_copy xs cap =
+    cond_eq (leb (length xs) cap)
+      (sd_copy_span xs 0 (length xs))
+      (sd_copy_span xs (length xs - cap) cap)
+
+sd_find_owner_k : (ds : List (ℕ × Bytes)) (owner k i : ℕ) → length ds - i ≡ k →
+    SD.find_owner ds owner i ≡ DO.find_owner ds owner i
+sd_find_owner_k ds owner zero i h = rw h refl
+sd_find_owner_k ds owner (suc k) i h =
+    let h' : length ds - suc i ≡ k = omega only h in
+    let ih = sd_find_owner_k ds owner k (suc i) h' in
+    rw (h, sym h') (cond_eq (eqb (get_or ds i (0, [])).0 owner) refl ih)
+
+sd_upsert_one : (docs : List (ℕ × Bytes)) (owner : ℕ) (text : Bytes) (md win : ℕ) →
+    SD.upsert_one docs owner text md win ≡ DO.upsert_one docs owner text md win
+sd_upsert_one docs owner text md win =
+    cond_eq (eqb md 0 || eqb (length text) 0) refl
+      (let fo = sd_find_owner_k docs owner (length docs - 0) 0 refl in
+       let tc = sd_tail_copy text win in
+       rw (fo, tc) refl)
+
+sd_ingest_waiting : (docs : List (ℕ × Bytes)) (qs : List Question) (md win : ℕ) →
+    SD.ingest_waiting docs qs md win ≡ DO.ingest_waiting docs qs md win
+sd_ingest_waiting _ [] _ _ = refl
+sd_ingest_waiting docs (q ∷ qs) md win =
+    rw (sd_upsert_one docs q.owner q.text md win)
+      (sd_ingest_waiting (DO.upsert_one docs q.owner q.text md win) qs md win)
+
+sd_search_in : (hay ndl : Bytes) (sl mc nlast end left best bsc1 bsc2 pos : ℕ) → mc ≤ 256 → Rel bsc1 bsc2 →
+    let r1 = SD.search_in hay ndl sl mc (SD.full_score sl mc) nlast end left best bsc1 pos in
+    let r2 = DO.search_in hay ndl sl mc (DO.full_score sl mc) nlast end left best bsc2 pos in
+    (r1.0 ≡ r2.0) × Rel r1.1.0 r2.1.0 × (r1.1.1 ≡ r2.1.1)
+sd_search_in _ _ _ _ _ _ zero _ _ _ _ _ rbs = (refl, rbs, refl)
+sd_search_in hay ndl sl mc nlast end (suc left) best bsc1 bsc2 pos hmc rbs =
+    let hf : leb (SD.full_score sl mc) bsc1 ≡ leb (DO.full_score sl mc) bsc2 = rel_leb (rel_full sl mc hmc) rbs in
+    bool_cases (leb (DO.full_score sl mc) bsc2)
+      (λ hon.
+        let hon1 : leb (SD.full_score sl mc) bsc1 ≡ true = hf ∙ hon in
+        rw (hon1, hon) (refl, rbs, refl))
+      (λ hoff.
+        let hoff1 : leb (SD.full_score sl mc) bsc1 ≡ false = hf ∙ hoff in
+        let next = end - 1 in
+        let same_eq = sd_alike_step hay next ndl nlast sl 0 in
+        let same = DO.alike_pair hay next ndl nlast sl in
+        let avail = length hay - end in
+        let rsc = rel_deep same avail sl mc hmc in
+        let hlt : ltb bsc1 (SD.deep_score same avail sl mc) ≡ ltb bsc2 (DO.deep_score same avail sl mc) = rel_ltb rbs rsc in
+        bool_cases (ltb bsc2 (DO.deep_score same avail sl mc))
+          (λ hlt_t.
+            let hlt1 : ltb bsc1 (SD.deep_score same avail sl mc) ≡ true = hlt ∙ hlt_t in
+            rw (hoff1, hoff, same_eq, hlt1, hlt_t)
+              (sd_search_in hay ndl sl mc nlast next left same (SD.deep_score same avail sl mc) (DO.deep_score same avail sl mc) end hmc rsc))
+          (λ hlt_f.
+            let hlt1 : ltb bsc1 (SD.deep_score same avail sl mc) ≡ false = hlt ∙ hlt_f in
+            rw (hoff1, hoff, same_eq, hlt1, hlt_f)
+              (sd_search_in hay ndl sl mc nlast next left best bsc1 bsc2 pos hmc rbs)))
+
+sd_find_in : (hay ndl : Bytes) (sl mc win : ℕ) → mc ≤ 256 →
+    let r1 = SD.find_in hay ndl sl mc win in
+    let r2 = DO.find_in hay ndl sl mc win in
+    (r1.0 ≡ r2.0) × Rel r1.1.0 r2.1.0 × (r1.1.1 ≡ r2.1.1)
+sd_find_in hay ndl sl mc win hmc =
+    bool_cases (ltb (length hay) 2 || eqb (length ndl) 0)
+      (λ h. rw h (refl, rel_zero, refl))
+      (λ h.
+        let hlast = length hay - 1 in
+        let nlast = length ndl - 1 in
+        rw h (sd_search_in hay ndl sl mc nlast hlast (cond (ltb win hlast) win hlast) 0 0 0 hlast hmc rel_zero))
+
+sd_scan_slots : (ss : List Bytes) (ndl : Bytes) (sl mc win i bl bsc1 bsc2 bs bp : ℕ) → mc ≤ 256 → Rel bsc1 bsc2 →
+    let r1 = SD.scan_slots ss ndl sl mc win i bl bsc1 bs bp in
+    let r2 = DO.scan_slots ss ndl sl mc win i bl bsc2 bs bp in
+    (r1.0.0 ≡ r2.0.0) × Rel r1.0.1 r2.0.1 × (r1.1.0 ≡ r2.1.0) × (r1.1.1 ≡ r2.1.1)
+sd_scan_slots [] _ _ _ _ _ _ _ _ _ _ _ rbs = (refl, rbs, refl, refl)
+sd_scan_slots (s ∷ ss) ndl sl mc win i bl bsc1 bsc2 bs bp hmc rbs =
+    let hf = rel_leb (rel_full sl mc hmc) rbs in
+    bool_cases (leb (DO.full_score sl mc) bsc2)
+      (λ hon. rw (hf ∙ hon, hon) (refl, rbs, refl, refl))
+      (λ hoff.
+        let (re0, rsc, rep) = sd_find_in s ndl sl mc win hmc in
+        let r1 = SD.find_in s ndl sl mc win in
+        let r2 = DO.find_in s ndl sl mc win in
+        let hlt = rel_ltb rbs rsc in
+        bool_cases (ltb bsc2 r2.1.0)
+          (λ hlt_t.
+            rw (hf ∙ hoff, hoff, hlt ∙ hlt_t, hlt_t, re0, rep)
+              (sd_scan_slots ss ndl sl mc win (suc i) r2.0 r1.1.0 r2.1.0 i r2.1.1 hmc rsc))
+          (λ hlt_f.
+            rw (hf ∙ hoff, hoff, hlt ∙ hlt_f, hlt_f)
+              (sd_scan_slots ss ndl sl mc win (suc i) bl bsc1 bsc2 bs bp hmc rbs)))
+
+sd_scan_waiting : (qs : List Question) (owner : ℕ) (ndl : Bytes) (sl mc win i bl bsc1 bsc2 bs bp : ℕ) → mc ≤ 256 → Rel bsc1 bsc2 →
+    let r1 = SD.scan_waiting qs owner ndl sl mc win i bl bsc1 bs bp in
+    let r2 = DO.scan_waiting qs owner ndl sl mc win i bl bsc2 bs bp in
+    (r1.0.0 ≡ r2.0.0) × Rel r1.0.1 r2.0.1 × (r1.1.0 ≡ r2.1.0) × (r1.1.1 ≡ r2.1.1)
+sd_scan_waiting [] _ _ _ _ _ _ _ _ _ _ _ _ rbs = (refl, rbs, refl, refl)
+sd_scan_waiting (q ∷ qs) owner ndl sl mc win i bl bsc1 bsc2 bs bp hmc rbs =
+    let hf = rel_leb (rel_full sl mc hmc) rbs in
+    bool_cases (leb (DO.full_score sl mc) bsc2)
+      (λ hon. rw (hf ∙ hon, hon) (refl, rbs, refl, refl))
+      (λ hoff.
+        bool_cases (eqb q.owner owner)
+          (λ hown. rw (hf ∙ hoff, hoff, hown) (sd_scan_waiting qs owner ndl sl mc win (suc i) bl bsc1 bsc2 bs bp hmc rbs))
+          (λ hown.
+            let (re0, rsc, rep) = sd_find_in q.text ndl sl mc win hmc in
+            let r1 = SD.find_in q.text ndl sl mc win in
+            let r2 = DO.find_in q.text ndl sl mc win in
+            let hlt = rel_ltb rbs rsc in
+            bool_cases (ltb bsc2 r2.1.0)
+              (λ hlt_t.
+                rw (hf ∙ hoff, hoff, hown, hlt ∙ hlt_t, hlt_t, re0, rep)
+                  (sd_scan_waiting qs owner ndl sl mc win (suc i) r2.0 r1.1.0 r2.1.0 i r2.1.1 hmc rsc))
+              (λ hlt_f.
+                rw (hf ∙ hoff, hoff, hown, hlt ∙ hlt_f, hlt_f)
+                  (sd_scan_waiting qs owner ndl sl mc win (suc i) bl bsc1 bsc2 bs bp hmc rbs))))
+
+sd_scan_docs : (ds : List (ℕ × Bytes)) (owner : ℕ) (ndl : Bytes) (sl mc win i bl bsc1 bsc2 bs bp : ℕ) → mc ≤ 256 → Rel bsc1 bsc2 →
+    let r1 = SD.scan_docs ds owner ndl sl mc win i bl bsc1 bs bp in
+    let r2 = DO.scan_docs ds owner ndl sl mc win i bl bsc2 bs bp in
+    (r1.0.0 ≡ r2.0.0) × Rel r1.0.1 r2.0.1 × (r1.1.0 ≡ r2.1.0) × (r1.1.1 ≡ r2.1.1)
+sd_scan_docs [] _ _ _ _ _ _ _ _ _ _ _ _ rbs = (refl, rbs, refl, refl)
+sd_scan_docs (d ∷ ds) owner ndl sl mc win i bl bsc1 bsc2 bs bp hmc rbs =
+    let hf = rel_leb (rel_full sl mc hmc) rbs in
+    bool_cases (leb (DO.full_score sl mc) bsc2)
+      (λ hon. rw (hf ∙ hon, hon) (refl, rbs, refl, refl))
+      (λ hoff.
+        bool_cases (eqb d.0 owner)
+          (λ hown. rw (hf ∙ hoff, hoff, hown) (sd_scan_docs ds owner ndl sl mc win (suc i) bl bsc1 bsc2 bs bp hmc rbs))
+          (λ hown.
+            let (re0, rsc, rep) = sd_find_in d.1 ndl sl mc win hmc in
+            let r1 = SD.find_in d.1 ndl sl mc win in
+            let r2 = DO.find_in d.1 ndl sl mc win in
+            let hlt = rel_ltb rbs rsc in
+            bool_cases (ltb bsc2 r2.1.0)
+              (λ hlt_t.
+                rw (hf ∙ hoff, hoff, hown, hlt ∙ hlt_t, hlt_t, re0, rep)
+                  (sd_scan_docs ds owner ndl sl mc win (suc i) r2.0 r1.1.0 r2.1.0 i r2.1.1 hmc rsc))
+              (λ hlt_f.
+                rw (hf ∙ hoff, hoff, hown, hlt ∙ hlt_f, hlt_f)
+                  (sd_scan_docs ds owner ndl sl mc win (suc i) bl bsc1 bsc2 bs bp hmc rbs))))
+
+sd_pick_slot_or_self : (slots : List Bytes) (text : Bytes) (mo sl st most s_len s_idx s_pos self_len self_pos : ℕ) →
+    SD.pick_slot_or_self slots text mo sl st most s_len s_idx s_pos self_len self_pos ≡
+    DO.pick_slot_or_self slots text mo sl st most s_len s_idx s_pos self_len self_pos
+sd_pick_slot_or_self slots text mo sl st most s_len s_idx s_pos self_len self_pos =
+    cond_eq (ltb s_idx (length slots))
+      (cond_eq (leb mo s_len) (sd_copy_span (get_or slots s_idx []) s_pos (DO.take_conf s_len sl st most)) refl)
+      (cond_eq (leb mo self_len) (sd_copy_lz_step text [] self_pos (DO.take_conf self_len sl st most)) refl)
+
+sd_guess_one : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question) (mo sl st mc sb nw nb win owner : ℕ) (text : Bytes) (most : ℕ) → mc ≤ 256 →
+    SD.guess_one_slot_deep docs slots waiting mo sl st mc sb nw nb win owner text most ≡
+    DO.guess_one_deep_order docs slots waiting mo sl sl st mc sb nw nb win owner text most
+sd_guess_one docs slots waiting mo sl st mc sb nw nb win owner text most hmc =
+    bool_cases (eqb most 0 || eqb (length text) 0)
+      (λ h. rw h refl)
+      (λ h.
+        let sr_eq = sd_find_self text sl nw nb win in
+        let sr = DO.find_self text sl nw nb win in
+        let self_len = sr.0 in
+        let self_pos = sr.1 in
+        let rbar = rel_bar self_len mo sb mc hmc in
+        let rfull = rel_full sl mc hmc in
+        let slr1 = SD.scan_slots slots text sl mc win 0 self_len (SD.bar_score self_len mo sb mc) (length slots) 0 in
+        let slr2 = DO.scan_slots slots text sl mc win 0 self_len (DO.bar_score self_len mo sb mc) (length slots) 0 in
+        let (sl0, rsl, sl2, sl3) = sd_scan_slots slots text sl mc win 0 self_len (SD.bar_score self_len mo sb mc) (DO.bar_score self_len mo sb mc) (length slots) 0 hmc rbar in
+        let fb_eq : SD.pick_slot_or_self slots text mo sl st most slr1.0.0 slr1.1.0 slr1.1.1 self_len self_pos ≡
+                    DO.pick_slot_or_self slots text mo sl st most slr2.0.0 slr2.1.0 slr2.1.1 self_len self_pos =
+            rw (sl0, sl2, sl3) (sd_pick_slot_or_self slots text mo sl st most slr2.0.0 slr2.1.0 slr2.1.1 self_len self_pos) in
+        let hsl_lt : ltb slr1.0.1 (SD.full_score sl mc) ≡ ltb slr2.0.1 (DO.full_score sl mc) = rel_ltb rsl rfull in
+        let wr1 = SD.scan_waiting waiting owner text sl mc win 0 slr2.0.0 slr1.0.1 (length waiting) 0 in
+        let wr2 = DO.scan_waiting waiting owner text sl mc win 0 slr2.0.0 slr2.0.1 (length waiting) 0 in
+        let (w0, rwr, w2, w3) = sd_scan_waiting waiting owner text sl mc win 0 slr2.0.0 slr1.0.1 slr2.0.1 (length waiting) 0 hmc rsl in
+        let hw_lt : ltb wr1.0.1 (SD.full_score sl mc) ≡ ltb wr2.0.1 (DO.full_score sl mc) = rel_ltb rwr rfull in
+        let dr1 = SD.scan_docs docs owner text sl mc win 0 wr2.0.0 wr1.0.1 (length docs) 0 in
+        let dr2 = DO.scan_docs docs owner text sl mc win 0 wr2.0.0 wr2.0.1 (length docs) 0 in
+        let (d0, _, d2, d3) = sd_scan_docs docs owner text sl mc win 0 wr2.0.0 wr1.0.1 wr2.0.1 (length docs) 0 hmc rwr in
+        let wcopy = sd_copy_span (get_or waiting wr2.1.0 DO.empty_q).text wr2.1.1 (DO.take_conf wr2.0.0 sl st most) in
+        let dcopy = sd_copy_span (get_or docs dr2.1.0 (0, [])).1 dr2.1.1 (DO.take_conf dr2.0.0 sl st most) in
+        rw (h, sr_eq, hsl_lt, fb_eq, sl0, w0, w2, w3, hw_lt, d0, d2, d3, wcopy, dcopy) refl)
+
+sd_guess_all : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question) (mo sl st mc sb nw nb win : ℕ) (qs : List Question) (ns : List ℕ) → mc ≤ 256 →
+    SD.guess_all_slot_deep docs slots waiting mo sl st mc sb nw nb win qs ns ≡
+    DO.guess_all_deep_order docs slots waiting mo sl sl st mc sb nw nb win qs ns
+sd_guess_all _ _ _ _ _ _ _ _ _ _ _ [] _ _ = refl
+sd_guess_all _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+sd_guess_all docs slots waiting mo sl st mc sb nw nb win (q ∷ qs) (n ∷ ns) hmc =
+    let h1 = sd_guess_one docs slots waiting mo sl st mc sb nw nb win q.owner q.text n hmc in
+    let h2 = sd_guess_all docs slots waiting mo sl st mc sb nw nb win qs ns hmc in
+    rw (h1, h2) refl
+
+pub slot_deep_is_deep_order : (mo sl st mc sb nw nb md win : ℕ) → mc ≤ 256 →
+    SD.slot_deep_corpus mo sl st mc sb nw nb md win ≡ DO.deep_order_corpus mo sl sl st mc sb nw nb md win
+slot_deep_is_deep_order mo sl st mc sb nw nb md win hmc =
+    ap (mk_guesser (List (ℕ × Bytes)) [])
+      (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+        let ig = sd_ingest_waiting docs waiting md win in
+        let ga = sd_guess_all docs slots waiting mo sl st mc sb nw nb win waiting most hmc in
+        rw (ig, ga) refl)))))
+
+do_find_self_nb0 : (text : Bytes) (last so nw1 nw2 left end best best_sc pos : ℕ) →
+    DO.find_self_step text last so nw1 0 left end best best_sc pos ≡
+    DO.find_self_step text last so nw2 0 left end best best_sc pos
+do_find_self_nb0 _ _ _ _ _ zero _ _ _ _ = refl
+do_find_self_nb0 text last so nw1 nw2 (suc left) end best best_sc pos =
+    cond_eq (leb so best) refl
+      (let next = end - 1 in
+       let same = DO.alike_pair text next text last so in
+       let dist = last - next in
+       let hcs : DO.cand_score same dist nw1 0 ≡ DO.cand_score same dist nw2 0 = grind in
+       let sc = DO.cand_score same dist nw2 0 in
+       rw hcs (cond_eq (ltb best_sc sc)
+         (do_find_self_nb0 text last so nw1 nw2 left next same sc end)
+         (do_find_self_nb0 text last so nw1 nw2 left next best best_sc pos)))
+
+do_guess_all_nb0 : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question) (mo tr so st mc sb nw1 nw2 win : ℕ) (qs : List Question) (ns : List ℕ) →
+    DO.guess_all_deep_order docs slots waiting mo tr so st mc sb nw1 0 win qs ns ≡
+    DO.guess_all_deep_order docs slots waiting mo tr so st mc sb nw2 0 win qs ns
+do_guess_all_nb0 _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+do_guess_all_nb0 _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+do_guess_all_nb0 docs slots waiting mo tr so st mc sb nw1 nw2 win (q ∷ qs) (n ∷ ns) =
+    let hfs : DO.find_self q.text so nw1 0 win ≡ DO.find_self q.text so nw2 0 win =
+        cond_eq (ltb (length q.text) 2) refl
+          (let last = length q.text - 1 in
+           do_find_self_nb0 q.text last so nw1 nw2 (cond (ltb win last) win last) last 0 0 last) in
+    let ih = do_guess_all_nb0 docs slots waiting mo tr so st mc sb nw1 nw2 win qs ns in
+    rw (hfs, ih) refl
+
+pub deep_order_nb_0 : (mo tr so st mc sb nw1 nw2 md win : ℕ) →
+    DO.deep_order_corpus mo tr so st mc sb nw1 0 md win ≡ DO.deep_order_corpus mo tr so st mc sb nw2 0 md win
+deep_order_nb_0 mo tr so st mc sb nw1 nw2 md win =
+    ap (mk_guesser (List (ℕ × Bytes)) [])
+      (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+        rw (do_guess_all_nb0 docs slots waiting mo tr so st mc sb nw1 nw2 win waiting most) refl)))))
+
+sd_find_self_nb0 : (text : Bytes) (last sl nw1 nw2 left end best best_sc pos : ℕ) →
+    SD.find_self_step text last sl nw1 0 left end best best_sc pos ≡
+    SD.find_self_step text last sl nw2 0 left end best best_sc pos
+sd_find_self_nb0 _ _ _ _ _ zero _ _ _ _ = refl
+sd_find_self_nb0 text last sl nw1 nw2 (suc left) end best best_sc pos =
+    cond_eq (leb sl best) refl
+      (let next = end - 1 in
+       let same = SD.alike_pair text next text last sl in
+       let dist = last - next in
+       let hcs : SD.cand_score same dist nw1 0 ≡ SD.cand_score same dist nw2 0 = grind in
+       let sc = SD.cand_score same dist nw2 0 in
+       rw hcs (cond_eq (ltb best_sc sc)
+         (sd_find_self_nb0 text last sl nw1 nw2 left next same sc end)
+         (sd_find_self_nb0 text last sl nw1 nw2 left next best best_sc pos)))
+
+sd_guess_all_nb0 : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question) (mo sl st mc sb nw1 nw2 win : ℕ) (qs : List Question) (ns : List ℕ) →
+    SD.guess_all_slot_deep docs slots waiting mo sl st mc sb nw1 0 win qs ns ≡
+    SD.guess_all_slot_deep docs slots waiting mo sl st mc sb nw2 0 win qs ns
+sd_guess_all_nb0 _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+sd_guess_all_nb0 _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+sd_guess_all_nb0 docs slots waiting mo sl st mc sb nw1 nw2 win (q ∷ qs) (n ∷ ns) =
+    let hfs : SD.find_self q.text sl nw1 0 win ≡ SD.find_self q.text sl nw2 0 win =
+        cond_eq (ltb (length q.text) 2) refl
+          (let last = length q.text - 1 in
+           sd_find_self_nb0 q.text last sl nw1 nw2 (cond (ltb win last) win last) last 0 0 last) in
+    let ih = sd_guess_all_nb0 docs slots waiting mo sl st mc sb nw1 nw2 win qs ns in
+    rw (hfs, ih) refl
+
+pub slot_deep_nb_0 : (mo sl st mc sb nw1 nw2 md win : ℕ) →
+    SD.slot_deep_corpus mo sl st mc sb nw1 0 md win ≡ SD.slot_deep_corpus mo sl st mc sb nw2 0 md win
+slot_deep_nb_0 mo sl st mc sb nw1 nw2 md win =
+    ap (mk_guesser (List (ℕ × Bytes)) [])
+      (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+        rw (sd_guess_all_nb0 docs slots waiting mo sl st mc sb nw1 nw2 win waiting most) refl)))))
+
+sc_find_self_nb0 : (text : Bytes) (last sl nw1 nw2 left end best best_sc pos : ℕ) →
+    SC.find_self_step text last sl nw1 0 left end best best_sc pos ≡
+    SC.find_self_step text last sl nw2 0 left end best best_sc pos
+sc_find_self_nb0 _ _ _ _ _ zero _ _ _ _ = refl
+sc_find_self_nb0 text last sl nw1 nw2 (suc left) end best best_sc pos =
+    cond_eq (leb sl best) refl
+      (let next = end - 1 in
+       let same = SC.alike_pair text next text last sl in
+       let dist = last - next in
+       let hcs : SC.cand_score same dist nw1 0 ≡ SC.cand_score same dist nw2 0 = grind in
+       let sc = SC.cand_score same dist nw2 0 in
+       rw hcs (cond_eq (ltb best_sc sc)
+         (sc_find_self_nb0 text last sl nw1 nw2 left next same sc end)
+         (sc_find_self_nb0 text last sl nw1 nw2 left next best best_sc pos)))
+
+sc_guess_all_nb0 : (docs : List (ℕ × Bytes)) (slots : List Bytes) (waiting : List Question) (mo sl st sb nw1 nw2 win : ℕ) (qs : List Question) (ns : List ℕ) →
+    SC.guess_all_slot_conf docs slots waiting mo sl st sb nw1 0 win qs ns ≡
+    SC.guess_all_slot_conf docs slots waiting mo sl st sb nw2 0 win qs ns
+sc_guess_all_nb0 _ _ _ _ _ _ _ _ _ _ [] _ = refl
+sc_guess_all_nb0 _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] = refl
+sc_guess_all_nb0 docs slots waiting mo sl st sb nw1 nw2 win (q ∷ qs) (n ∷ ns) =
+    let hfs : SC.find_self q.text sl nw1 0 win ≡ SC.find_self q.text sl nw2 0 win =
+        cond_eq (ltb (length q.text) 2) refl
+          (let last = length q.text - 1 in
+           sc_find_self_nb0 q.text last sl nw1 nw2 (cond (ltb win last) win last) last 0 0 last) in
+    let ih = sc_guess_all_nb0 docs slots waiting mo sl st sb nw1 nw2 win qs ns in
+    rw (hfs, ih) refl
+
+pub slot_conf_nb_0 : (mo sl st sb nw1 nw2 md win : ℕ) →
+    SC.slot_conf_corpus mo sl st sb nw1 0 md win ≡ SC.slot_conf_corpus mo sl st sb nw2 0 md win
+slot_conf_nb_0 mo sl st sb nw1 nw2 md win =
+    ap (mk_guesser (List (ℕ × Bytes)) [])
+      (fun_ext (λ docs. fun_ext (λ slots. fun_ext (λ waiting. fun_ext (λ most.
+        rw (sc_guess_all_nb0 docs slots waiting mo sl st sb nw1 nw2 win waiting most) refl)))))
+
+clz_find_nb0 : (text : Bytes) (last sl nw1 nw2 left end best best_sc pos : ℕ) →
+    CLZ.find_step text last sl nw1 0 left end best best_sc pos ≡
+    CLZ.find_step text last sl nw2 0 left end best best_sc pos
+clz_find_nb0 _ _ _ _ _ zero _ _ _ _ = refl
+clz_find_nb0 text last sl nw1 nw2 (suc left) end best best_sc pos =
+    cond_eq (leb sl best) refl
+      (let next = end - 1 in
+       let same = CLZ.alike_pair text next last sl in
+       let hcs : CLZ.cand_score same (last - next) nw1 0 ≡ CLZ.cand_score same (last - next) nw2 0 = grind in
+       let sc = CLZ.cand_score same (last - next) nw2 0 in
+       rw hcs (cond_eq (ltb best_sc sc)
+         (clz_find_nb0 text last sl nw1 nw2 left next same sc end)
+         (clz_find_nb0 text last sl nw1 nw2 left next best best_sc pos)))
+
+pub conf_lz_nb_0 : (ml sl st nw1 nw2 win : ℕ) →
+    CLZ.conf_lz_guesser ml sl st nw1 0 win ≡ CLZ.conf_lz_guesser ml sl st nw2 0 win
+conf_lz_nb_0 ml sl st nw1 nw2 win =
+    ap each_guess (fun_ext (λ text. fun_ext (λ most.
+      let hfi : CLZ.find_in text sl nw1 0 win ≡ CLZ.find_in text sl nw2 0 win =
+          cond_eq (ltb (length text) 2) refl
+            (let last = length text - 1 in
+             clz_find_nb0 text last sl nw1 nw2 (cond (ltb win last) win last) last 0 0 last) in
+      rw hfi refl)))

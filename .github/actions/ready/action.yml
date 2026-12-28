@@ -1,0 +1,89 @@
+name: ready
+description: Take the home branch into a branch that edits a package, and lay out the toolchain and the finished proofs
+
+inputs:
+  home:
+    description: The commit of the home branch to compare with and to merge. Empty for today's.
+    default: ''
+  proofs:
+    description: The key of the finished proofs. Empty for the newest.
+    default: ''
+  ground:
+    description: Whether to add what the job prove of this run handed over
+    default: 'false'
+  toolchain:
+    description: Whether to lay out the toolchain and the finished proofs
+    default: 'true'
+
+outputs:
+  home:
+    value: ${{ steps.base.outputs.home }}
+  edited:
+    value: ${{ steps.base.outputs.edited }}
+  proofs:
+    value: ${{ steps.proofs.outputs.cache-matched-key || steps.again.outputs.cache-matched-key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Take the home branch into a branch that edits a package
+      id: base
+      shell: bash
+      env:
+        HOME_BRANCH: ${{ github.event.repository.default_branch }}
+        HOME_COMMIT: ${{ inputs.home }}
+      run: |
+        home=$(git rev-parse "${HOME_COMMIT:-origin/$HOME_BRANCH}")
+        edited=()
+        while read -r name; do
+          if git cat-file -e "$home:library/engine/$name/package.evolve" 2> /dev/null; then edited+=("$name"); fi
+        done < <(git diff --name-only "$home...HEAD" -- library/engine ':(exclude)library/engine/*/*.md' | cut -d/ -f3 | sort -u)
+        if ((${#edited[@]})); then
+          if ! git -c user.name=try -c user.email=try@localhost merge --no-edit "$home"; then
+            echo "::error::this branch edits ${edited[*]} and does not merge with today's $HOME_BRANCH: $(git diff --name-only --diff-filter=U | paste -sd ' ')"
+            exit 1
+          fi
+          git submodule update evolve
+        fi
+        printf 'edited=%s\nhome=%s\n' "${edited[*]}" "$home" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: inputs.toolchain == 'true'
+      id: proofs
+      with:
+        path: ${{ runner.temp }}/kept-proofs
+        key: ${{ inputs.proofs || format('evolve-proofs-{0}', github.sha) }}
+        restore-keys: evolve-proofs-
+    - name: Look again if the kept proofs were replaced while they were being fetched
+      if: inputs.toolchain == 'true' && steps.proofs.outputs.cache-matched-key == ''
+      id: again
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ runner.temp }}/kept-proofs
+        key: evolve-proofs-${{ github.sha }}
+        restore-keys: evolve-proofs-
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      if: inputs.ground == 'true'
+      with:
+        name: ground
+        path: ${{ runner.temp }}/ground
+    - name: Lay out the pinned toolchain and the finished proofs
+      if: inputs.toolchain == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if [ -f "$RUNNER_TEMP/ground/toolchain" ]; then
+          tar --zstd -xf "$RUNNER_TEMP/ground/toolchain" -C "$RUNNER_TEMP"
+        else
+          evolve/evolve toolchain "$RUNNER_TEMP/toolchain" VelobyteAI/EVOLVE
+        fi
+        printf '%s\n' "RATTLE_SDK=$RUNNER_TEMP/toolchain" "EVOLVE_SDK_DIR=$RUNNER_TEMP/toolchain" "EVOLVE_HOME=$RUNNER_TEMP/evolve" >> "$GITHUB_ENV"
+        export EVOLVE_SDK_DIR="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve"
+        for proofs in "$RUNNER_TEMP/kept-proofs" "$RUNNER_TEMP/ground/proofs"; do
+          [ -f "$proofs" ] || continue
+          if ! evolve/evolve kept "$proofs"; then
+            echo "::error::EVOLVE could not take the finished proofs. If this branch has an older version of EVOLVE than main, merge main into it and push again."
+            exit 1
+          fi
+          rm "$proofs"
+        done

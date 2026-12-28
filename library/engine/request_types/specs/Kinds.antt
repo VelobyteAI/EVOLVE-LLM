@@ -1,0 +1,172 @@
+from Prim.Native.Nat use ℕ, suc, zero
+from Rattle.core.specs.Sequences.Search use starts_with
+from Rattle.dsml_values.specs.Writing use whole_text
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.types use pieces-Piece as Field
+from Rattle.request_types.specs.Looking use got, got_in, items_of, last, lower, said_in, same, target, tool_named
+from Rattle.request_types.types use kinds-Found as Found, kinds-Kind as Kind
+from Rattle.request_types.types.kinds-Kind use Anything, Exactly, Fields, Items, Nothing, Numbers, Truth, Whole, Words
+from Rattle.strings.specs.Decode use Bytes
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub only : List Kind → Found
+only kinds = record { more = []; kinds = kinds }
+
+abbrev pub begins : Bytes → Bytes → Bool
+begins text one = starts_with eqb text one
+
+abbrev pub words_kind : Bytes → Bool
+words_kind n = same n (bytes "string") || (same n (bytes "str") || (same n (bytes "text") || (same n (bytes "varchar") || (same n (bytes "char") || same n (bytes "enum")))))
+
+abbrev pub whole_kind : Bytes → Bool
+whole_kind n = begins n (bytes "int") || (begins n (bytes "uint") || (begins n (bytes "long") || (begins n (bytes "short") || begins n (bytes "unsigned"))))
+
+abbrev pub number_kind : Bytes → Bool
+number_kind n = begins n (bytes "num") || (begins n (bytes "float") || same n (bytes "double"))
+
+abbrev pub truth_kind : Bytes → Bool
+truth_kind n = same n (bytes "boolean") || (same n (bytes "bool") || same n (bytes "binary"))
+
+abbrev pub fields_kind : Bytes → Bool
+fields_kind n = same n (bytes "object") || (begins n (bytes "dict") || same n (bytes "map"))
+
+abbrev pub items_kind : Bytes → Bool
+items_kind n = same n (bytes "array") || (same n (bytes "arr") || (begins n (bytes "list") || same n (bytes "sequence")))
+
+abbrev pub kind_named : Bytes → List Kind
+kind_named n =
+    cond (words_kind n) [ Words ] (cond (whole_kind n) [ Whole ] (cond (number_kind n) [ Numbers ] (cond (truth_kind n) [ Truth ]
+      (cond (fields_kind n) [ Fields ] (cond (items_kind n) [ Items ] (cond (same n (bytes "null")) [ Nothing ] []))))))
+
+abbrev pub if_named : Option Bytes → List Kind
+if_named none = []
+if_named (some name) = kind_named (lower name)
+
+abbrev pub all_named : List Field → List Kind
+all_named [] = []
+all_named (f ∷ rest) = if_named (whole_text f.value) ++ all_named rest
+
+abbrev pub first_is : ℕ → Bytes → Bool
+first_is _ [] = false
+first_is y (x ∷ _) = eqb x y
+
+abbrev pub has_point : Bytes → Bool
+has_point [] = false
+has_point (x ∷ rest) = cond (eqb x 46 || (eqb x 101 || eqb x 69)) true (has_point rest)
+
+abbrev pub literal : Bytes → List Kind
+literal v =
+    cond (first_is 34 v) [ Words ] (Exactly v ∷ cond (first_is 123 v) [ Fields ] (cond (first_is 91 v) [ Items ]
+      (cond (first_is 116 v || first_is 102 v) [ Truth ] (cond (first_is 110 v) [ Nothing ] (cond (has_point v) [ Numbers ] [ Whole ])))))
+
+abbrev pub literals : List Field → List Kind
+literals [] = []
+literals (f ∷ rest) = literal f.value ++ literals rest
+
+abbrev pub values : List Field → List Bytes
+values [] = []
+values (f ∷ rest) = f.value ∷ values rest
+
+abbrev pub is_there : Option Bytes → Bool
+is_there none = false
+is_there (some _) = true
+
+abbrev pub by_shape : List Field → List Kind
+by_shape all =
+    cond (is_there (last (bytes "properties") none all) || is_there (last (bytes "additionalProperties") none all)) [ Fields ]
+      (cond (is_there (last (bytes "items") none all)) [ Items ] [ Anything ])
+
+abbrev pub listed : Option (List Field) → List Kind
+listed none = [ Anything ]
+listed (some names) = all_named names
+
+abbrev pub by_type : List Field → Option Bytes → List Kind
+by_type all none = by_shape all
+by_type _ (some t) = cond (first_is 34 t) (if_named (whole_text t)) (listed (pieces false t))
+
+abbrev pub alone : List Field → Found
+alone [] = only [ Anything ]
+alone (one ∷ []) = record { more = [ one.value ]; kinds = [] }
+alone (_ ∷ (_ ∷ _)) = only [ Anything ]
+
+abbrev pub typed : List Field → Option Bytes → Found
+typed all none = only (by_type all (last (bytes "type") none all))
+typed _ (some both) = alone (items_of both)
+
+abbrev pub either : List Field → Option Bytes → Found
+either all none = typed all (last (bytes "allOf") none all)
+either _ (some some_of) = record { more = values (items_of some_of); kinds = [] }
+
+abbrev pub or_else : Option Bytes → Option Bytes → Option Bytes
+or_else none other = other
+or_else (some x) _ = some x
+
+abbrev pub chosen : List Field → Option Bytes → Found
+chosen all none = either all (or_else (last (bytes "anyOf") none all) (last (bytes "oneOf") none all))
+chosen _ (some values) = only (literals (items_of values))
+
+abbrev pub fixed_to : List Field → Option Bytes → Found
+fixed_to all none = chosen all (last (bytes "enum") none all)
+fixed_to _ (some v) = only (literal v)
+
+abbrev pub followed : Option Bytes → Found
+followed none = only [ Anything ]
+followed (some there) = record { more = [ there ]; kinds = [] }
+
+abbrev pub pointed : Bytes → List Field → Option Bytes → Found
+pointed _ all none = fixed_to all (last (bytes "const") none all)
+pointed root _ (some name) = followed (target root name)
+
+abbrev pub in_schema : Bytes → Bytes → Option (List Field) → Found
+in_schema _ schema none = only (cond (same schema (bytes "false")) [] [ Anything ])
+in_schema root _ (some all) = pointed root all (said_in (last (bytes "$ref") none all))
+
+abbrev pub one : Bytes → Bytes → Found
+one root schema = in_schema root schema (pieces true schema)
+
+abbrev pub walk : ℕ → Bytes → List Bytes → List Kind → List Kind
+walk _ _ [] out = out
+walk zero _ (_ ∷ _) out = out ++ [ Anything ]
+walk (suc n) root (s ∷ rest) out = walk n root ((one root s).more ++ rest) (out ++ (one root s).kinds)
+
+abbrev pub or_null : Option Bytes → List Kind
+or_null none = []
+or_null (some v) = cond (same v (bytes "true")) [ Nothing ] []
+
+abbrev pub kinds_of : Bytes → Bytes → List Kind
+kinds_of root schema = walk 64 root [ schema ] [] ++ or_null (got (bytes "nullable") schema)
+
+abbrev pub settled_on : List Bytes → Bytes
+settled_on [] = bytes "true"
+settled_on (one ∷ _) = one
+
+abbrev pub is_object : Option (List Field) → Bool
+is_object none = false
+is_object (some _) = true
+
+abbrev pub if_object : Option Bytes → Option Bytes
+if_object none = none
+if_object (some v) = cond (is_object (pieces true v)) (some v) none
+
+abbrev pub settle : ℕ → Bytes → Bytes → Bytes
+settle zero _ schema = schema
+settle (suc n) root schema = cond (is_there (got (bytes "$ref") schema)) (settle n root (settled_on (one root schema).more)) schema
+
+
+abbrev pub property : Bytes → Bytes → Option Bytes
+property key schema = or_else (got_in key (got (bytes "properties") schema)) (if_object (got (bytes "additionalProperties") schema))
+
+abbrev pub kinds_in : Bytes → Option Bytes → List Kind
+kinds_in _ none = []
+kinds_in root (some schema) = kinds_of root schema
+
+abbrev pub in_tool : Bytes → Option Bytes → List Kind
+in_tool _ none = []
+in_tool key (some root) = kinds_in root (property key (settle 8 root root))
+
+abbrev pub types_at : Bytes → Bytes → Bytes → List Kind
+types_at tools name key = in_tool key (tool_named name none (items_of tools))

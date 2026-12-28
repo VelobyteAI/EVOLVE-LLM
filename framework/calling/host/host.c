@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { patience = 10000, nothing = 0, answered = 1, over = 2, names = 1 << 16 };
@@ -16,6 +17,8 @@ static struct port {
     uint32_t trusted;
     struct channel channel;
     struct store refused;
+    uint32_t out, steps, over;
+    uint64_t since, longest, told;
     uint8_t unknown[names];
 } *port;
 
@@ -23,6 +26,37 @@ static uint32_t ports;
 
 static int wake = -1;
 static uint32_t turn;
+static uint64_t allowed;
+
+static uint64_t milliseconds(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
+static void timed(uint32_t i, int landed) {
+    struct port *p = &port[i];
+    if (!allowed || !p->out) return;
+    uint64_t now = milliseconds(), took = now - p->since;
+    if (took > allowed && took >= 2 * p->told) {
+        fprintf(stderr, "callable %u: a step %s %llu ms, and longest_step_ms allows %llu\n", i, landed ? "took" : "has been running for",
+                (unsigned long long)took, (unsigned long long)allowed);
+        p->told = took;
+    }
+    if (!landed) return;
+    ++p->steps;
+    p->over += took > allowed;
+    if (took > p->longest) p->longest = took;
+    p->since = now;
+    p->out--;
+}
+
+static void summed(uint32_t i) {
+    const struct port *p = &port[i];
+    if (allowed && p->steps)
+        fprintf(stderr, "callable %u: the longest of %u steps took %llu ms, and %u took longer than the %llu ms of longest_step_ms\n", i, p->steps,
+                (unsigned long long)p->longest, p->over, (unsigned long long)allowed);
+}
 
 struct text {
     const uint8_t *data;
@@ -125,6 +159,7 @@ static int alike(const uint32_t *one, uint32_t i, const uint32_t *other, uint32_
 
 static void stop(uint32_t i, int grace) {
     if (port[i].pid <= 0) return;
+    summed(i);
     close(port[i].channel.line);
     channel_close(&port[i].channel);
     free(port[i].refused.data);
@@ -157,6 +192,8 @@ uint32_t llm_open(const uint8_t *config, size_t size, const uint32_t *limits, si
     size_t used = 3;
     uint32_t first = 0;
     const uint32_t *menu = NULL;
+    const char *most = getenv("LONGEST_STEP_MS");
+    allowed = most ? strtoull(most, NULL, 10) : 0;
     if (room < used || port || (wake = epoll_create1(EPOLL_CLOEXEC)) < 0) return 1;
     for (;;) {
         struct text name = next_line(&rest), settings = next_line(&rest), trust = next_line(&rest);
@@ -223,6 +260,7 @@ uint32_t llm_submit(uint32_t to, const uint32_t *work, size_t words) {
         return 0;
     }
     uint32_t size = (uint32_t)words;
+    if (!port[to].out++) port[to].since = milliseconds();
     channel_put(&port[to].channel, &size, 1);
     channel_put(&port[to].channel, work, words);
     channel_move(&port[to].channel);
@@ -249,6 +287,7 @@ uint32_t llm_collect(uint32_t *head, size_t heads, uint32_t *answers, size_t roo
         if (full && frame[2] <= room && channel_has(c, 3 + (size_t)frame[2])) {
             channel_take(c, head + 1, 3);
             channel_take(c, answers, frame[2]);
+            timed(i, 1);
             return answered;
         }
         if (c->closed || (full && frame[2] > room)) {
@@ -256,6 +295,7 @@ uint32_t llm_collect(uint32_t *head, size_t heads, uint32_t *answers, size_t roo
             stop((int)i, 0);
             return over;
         }
+        timed(i, 0);
     }
     return nothing;
 }

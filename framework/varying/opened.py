@@ -464,7 +464,7 @@ opened-handed-returns h = λ i. record {{ {each} }}
             "numbers.json": json.dumps({"numbers": [number.name for number in self.numbers],
                                         "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers},
                                         "choices": self.opened.choices()}, indent=1) + "\n",
-            "today.json": json.dumps({number.name: int(number.today) for number in self.numbers}, indent=1) + "\n",
+            "today.toml": "[numbers]\n" + "".join(f'"{number.name}" = {int(number.today)}\n' for number in self.numbers),
             "numbers/src/lib.rt": self.numbers_source(),
             "numbers/specs/Lib.antt": self.numbers_statement(),
             "numbers/proofs/Lib.antt": BY_ITSELF,

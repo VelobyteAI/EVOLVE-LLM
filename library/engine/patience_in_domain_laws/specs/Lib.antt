@@ -1,0 +1,307 @@
+use Rattle.adaptive_patience.specs as AP
+use Rattle.expiring.specs as EX
+use Rattle.fair_slo_patience.specs as FS
+use Rattle.prefill_cost_patience.specs as PC
+use Rattle.sla_burst_patience.specs as SB
+use Rattle.sla_tier_patience.specs as ST
+from Rattle.fair_slo_patience.types use FairCodelState
+from Rattle.sla_burst_patience.types use BurstCodelState
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_right : (d a b : ℕ) → a ≤ b → d * a ≤ d * b
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc d) a b h = let ih = mul_le_right d a b h in omega only (h, ih)
+
+div100_le : (d b : ℕ) → b ≤ 100 → (d * b) / 100 ≤ d
+div100_le d b hb =
+    let m : d * b ≤ d * 100 = mul_le_right d b 100 hb in
+    let q = (d * b) / 100 in
+    let p : q * 100 ≤ d * b = grind in
+    omega only (p, m)
+
+abbrev mk_pat : (S : Type 0) → S → (S → ℕ × List EX.Asker → S × Option ℕ) → EX.Patience
+mk_pat S init stp = record { State = S; first = init; step = stp }
+
+pat_ext : (S : Type 0) (init : S) (f g : S → ℕ × List EX.Asker → S × Option ℕ) →
+    ((st : S) (seen : ℕ × List EX.Asker) → f st seen ≡ g st seen) →
+    mk_pat S init f ≡ mk_pat S init g
+pat_ext S init f g h = ap (mk_pat S init) (fun_ext (λ st. fun_ext (h st)))
+
+fs_overdue_true : (ss ls sc now idx bo pl : ℕ) (l : List EX.Asker) →
+    FS.is_some (FS.pick_overdue ss ls sc now true idx bo pl l) ≡ true
+fs_overdue_true _ _ _ _ _ _ _ [] = refl
+fs_overdue_true ss ls sc now idx bo pl (a ∷ l) =
+    bool_cases a.free
+      (λ hf.
+        let w = FS.waited_of now a.since in
+        let dl = FS.deadline_of ss ls sc a in
+        bool_cases (leb dl w)
+          (λ hdl. bool_cases (ltb bo (w - dl))
+            (λ hb. rw (hf, hdl, hb) (fs_overdue_true ss ls sc now pl (w - dl) (suc pl) l))
+            (λ hb. rw (hf, hdl, hb) (fs_overdue_true ss ls sc now idx bo (suc pl) l)))
+          (λ hdl. rw (hf, hdl) (fs_overdue_true ss ls sc now idx bo (suc pl) l)))
+      (λ hf. rw hf (fs_overdue_true ss ls sc now idx bo (suc pl) l))
+
+fs_no_overdue_no_aged : (ss ls sc ma qd ow now pl : ℕ) (l : List EX.Asker) →
+    ss ≤ ma → ls ≤ ma →
+    FS.is_some (FS.pick_overdue ss ls sc now false 0 0 pl l) ≡ false →
+    FS.pick_aged_heaviest ma qd ow now false 0 0 pl l ≡ none
+fs_no_overdue_no_aged _ _ _ _ _ _ _ _ [] _ _ _ = refl
+fs_no_overdue_no_aged ss ls sc ma qd ow now pl (a ∷ l) hss hls hnone =
+    bool_cases a.free
+      (λ hf.
+        let w = FS.waited_of now a.since in
+        let dl = FS.deadline_of ss ls sc a in
+        bool_cases (leb dl w)
+          (λ hdl.
+            let heq : FS.is_some (FS.pick_overdue ss ls sc now false 0 0 pl (a ∷ l)) ≡
+                      FS.is_some (FS.pick_overdue ss ls sc now true pl (w - dl) (suc pl) l) =
+                rw (hf, hdl) refl in
+            let ht : FS.is_some (FS.pick_overdue ss ls sc now true pl (w - dl) (suc pl) l) ≡ true =
+                fs_overdue_true ss ls sc now pl (w - dl) (suc pl) l in
+            absurd (grind only (hnone, heq, ht)))
+          (λ hdl.
+            let hdl_le : dl ≤ ma = bool_cases (leb a.prompt sc) (λ hs. rw hs hss) (λ hs. rw hs hls) in
+            let hma : leb ma w ≡ false = grind only (hdl, hdl_le) in
+            let heq : FS.is_some (FS.pick_overdue ss ls sc now false 0 0 pl (a ∷ l)) ≡
+                      FS.is_some (FS.pick_overdue ss ls sc now false 0 0 (suc pl) l) =
+                rw (hf, hdl) refl in
+            rw (hf, hma) (fs_no_overdue_no_aged ss ls sc ma qd ow now (suc pl) l hss hls (sym heq ∙ hnone))))
+      (λ hf.
+        let heq : FS.is_some (FS.pick_overdue ss ls sc now false 0 0 pl (a ∷ l)) ≡
+                  FS.is_some (FS.pick_overdue ss ls sc now false 0 0 (suc pl) l) =
+            rw hf refl in
+        rw hf (fs_no_overdue_no_aged ss ls sc ma qd ow now (suc pl) l hss hls (sym heq ∙ hnone)))
+
+pub fair_slo_high_ma : (ss ls sc ts iv qt ma qd ow : ℕ) → ss ≤ ma → ls ≤ ma →
+    FS.fair_slo_patience ss ls sc ts iv qt ma qd ow ≡
+    FS.fair_slo_patience ss ls sc ts iv qt (ss + ls) qd ow
+fair_slo_high_ma ss ls sc ts iv qt ma qd ow hss hls =
+    pat_ext FairCodelState FS.fresh_state _ _ (λ st seen.
+      let now = seen.0 in
+      let askers = seen.1 in
+      let hard_pick = FS.pick_overdue ss ls sc now false 0 0 0 askers in
+      bool_cases (FS.is_some hard_pick)
+        (λ h. rw h refl)
+        (λ h.
+          let h1 : FS.pick_aged_heaviest ma qd ow now false 0 0 0 askers ≡ none =
+              fs_no_overdue_no_aged ss ls sc ma qd ow now 0 askers hss hls h in
+          let h2 : FS.pick_aged_heaviest (ss + ls) qd ow now false 0 0 0 askers ≡ none =
+              fs_no_overdue_no_aged ss ls sc (ss + ls) qd ow now 0 askers omega omega h in
+          rw (h, h1, h2) refl))
+
+sb_eff_dl_le : (ss ls sc tp ma : ℕ) (in_drop : Bool) (a : EX.Asker) →
+    1 ≤ ma → ss ≤ ma → ls ≤ ma → tp ≤ 100 →
+    SB.eff_deadline ss ls sc tp in_drop a ≤ ma
+sb_eff_dl_le ss ls sc tp ma in_drop a h1 hss hls htp =
+    let base = cond (leb a.prompt sc) ss ls in
+    let hbase : base ≤ ma = bool_cases (leb a.prompt sc) (λ h. rw h hss) (λ h. rw h hls) in
+    bool_cases in_drop
+      (λ hd.
+        let hsc : (base * tp) / 100 ≤ base = div100_le base tp htp in
+        bool_cases (ltb ((base * tp) / 100) 1)
+          (λ hlt. rw (hd, hlt) h1)
+          (λ hlt. rw (hd, hlt) (omega only (hsc, hbase))))
+      (λ hd. rw hd hbase)
+
+sb_overdue_true : (ss ls sc tp : ℕ) (in_drop : Bool) (now idx bo pl : ℕ) (l : List EX.Asker) →
+    SB.is_some (SB.pick_overdue ss ls sc tp in_drop now true idx bo pl l) ≡ true
+sb_overdue_true _ _ _ _ _ _ _ _ _ [] = refl
+sb_overdue_true ss ls sc tp in_drop now idx bo pl (a ∷ l) =
+    bool_cases a.free
+      (λ hf.
+        let w = SB.waited_of now a.since in
+        let dl = SB.eff_deadline ss ls sc tp in_drop a in
+        bool_cases (leb dl w)
+          (λ hdl. bool_cases (ltb bo (w - dl))
+            (λ hb. rw (hf, hdl, hb) (sb_overdue_true ss ls sc tp in_drop now pl (w - dl) (suc pl) l))
+            (λ hb. rw (hf, hdl, hb) (sb_overdue_true ss ls sc tp in_drop now idx bo (suc pl) l)))
+          (λ hdl. rw (hf, hdl) (sb_overdue_true ss ls sc tp in_drop now idx bo (suc pl) l)))
+      (λ hf. rw hf (sb_overdue_true ss ls sc tp in_drop now idx bo (suc pl) l))
+
+sb_no_overdue_no_aged : (ss ls sc tp : ℕ) (in_drop only_long : Bool) (ma qd ow now pl : ℕ) (l : List EX.Asker) →
+    1 ≤ ma → ss ≤ ma → ls ≤ ma → tp ≤ 100 →
+    SB.is_some (SB.pick_overdue ss ls sc tp in_drop now false 0 0 pl l) ≡ false →
+    SB.pick_victim only_long sc ma qd ow now false 0 0 pl l ≡ none
+sb_no_overdue_no_aged _ _ _ _ _ _ _ _ _ _ _ [] _ _ _ _ _ = refl
+sb_no_overdue_no_aged ss ls sc tp in_drop only_long ma qd ow now pl (a ∷ l) h1 hss hls htp hnone =
+    bool_cases a.free
+      (λ hf.
+        let w = SB.waited_of now a.since in
+        let dl = SB.eff_deadline ss ls sc tp in_drop a in
+        bool_cases (leb dl w)
+          (λ hdl.
+            let heq : SB.is_some (SB.pick_overdue ss ls sc tp in_drop now false 0 0 pl (a ∷ l)) ≡
+                      SB.is_some (SB.pick_overdue ss ls sc tp in_drop now true pl (w - dl) (suc pl) l) =
+                rw (hf, hdl) refl in
+            let ht : SB.is_some (SB.pick_overdue ss ls sc tp in_drop now true pl (w - dl) (suc pl) l) ≡ true =
+                sb_overdue_true ss ls sc tp in_drop now pl (w - dl) (suc pl) l in
+            absurd (grind only (hnone, heq, ht)))
+          (λ hdl.
+            let hdl_le : dl ≤ ma = sb_eff_dl_le ss ls sc tp ma in_drop a h1 hss hls htp in
+            let hma : leb ma w ≡ false = grind only (hdl, hdl_le) in
+            let hc : ((not only_long || ltb sc a.prompt) && leb ma w) ≡ false = grind only hma in
+            let heq : SB.is_some (SB.pick_overdue ss ls sc tp in_drop now false 0 0 pl (a ∷ l)) ≡
+                      SB.is_some (SB.pick_overdue ss ls sc tp in_drop now false 0 0 (suc pl) l) =
+                rw (hf, hdl) refl in
+            rw (hf, hc) (sb_no_overdue_no_aged ss ls sc tp in_drop only_long ma qd ow now (suc pl) l h1 hss hls htp (sym heq ∙ hnone))))
+      (λ hf.
+        let heq : SB.is_some (SB.pick_overdue ss ls sc tp in_drop now false 0 0 pl (a ∷ l)) ≡
+                  SB.is_some (SB.pick_overdue ss ls sc tp in_drop now false 0 0 (suc pl) l) =
+            rw hf refl in
+        rw hf (sb_no_overdue_no_aged ss ls sc tp in_drop only_long ma qd ow now (suc pl) l h1 hss hls htp (sym heq ∙ hnone)))
+
+pub sla_burst_high_ma : (ss ls sc tp ts iv qt ma qd ow : ℕ) → 1 ≤ ma → ss ≤ ma → ls ≤ ma → tp ≤ 100 →
+    SB.sla_burst_patience ss ls sc tp ts iv qt ma qd ow ≡
+    SB.sla_burst_patience ss ls sc tp ts iv qt ((ss + ls) + 1) qd ow
+sla_burst_high_ma ss ls sc tp ts iv qt ma qd ow h1 hss hls htp =
+    pat_ext BurstCodelState SB.fresh_state _ _ (λ st seen.
+      let now = seen.0 in
+      let askers = seen.1 in
+      let qs = SB.queue_stats now 0 0 askers in
+      let congested = leb qt qs.0 && leb ts qs.1 in
+      let upd : BurstCodelState × Bool =
+          cond (not congested)
+            (SB.fresh_state, false)
+            (cond st.in_drop
+              (cond (leb st.next_drop now)
+                (let nd = cond (ltb st.drops 64) (suc st.drops) 64 in
+                 let gap = SB.next_gap iv nd in
+                 (record { bad_since = st.bad_since; has_bad = st.has_bad; in_drop = true; next_drop = SB.sat_add now gap; drops = nd }, true))
+                (st, false))
+              (cond (not st.has_bad)
+                (record { bad_since = now; has_bad = true; in_drop = false; next_drop = st.next_drop; drops = st.drops }, false)
+                (cond (leb iv (SB.waited_of now st.bad_since))
+                  (let gap = SB.next_gap iv 1 in
+                   (record { bad_since = st.bad_since; has_bad = true; in_drop = true; next_drop = SB.sat_add now gap; drops = 1 }, true))
+                  (st, false)))) in
+      let hard_pick = SB.pick_overdue ss ls sc tp upd.0.in_drop now false 0 0 0 askers in
+      bool_cases (SB.is_some hard_pick)
+        (λ h. rw h refl)
+        (λ h.
+          let p1a : SB.pick_victim true sc ma qd ow now false 0 0 0 askers ≡ none =
+              sb_no_overdue_no_aged ss ls sc tp upd.0.in_drop true ma qd ow now 0 askers h1 hss hls htp h in
+          let p3a : SB.pick_victim false sc ma qd ow now false 0 0 0 askers ≡ none =
+              sb_no_overdue_no_aged ss ls sc tp upd.0.in_drop false ma qd ow now 0 askers h1 hss hls htp h in
+          let p1b : SB.pick_victim true sc ((ss + ls) + 1) qd ow now false 0 0 0 askers ≡ none =
+              sb_no_overdue_no_aged ss ls sc tp upd.0.in_drop true ((ss + ls) + 1) qd ow now 0 askers omega omega omega htp h in
+          let p3b : SB.pick_victim false sc ((ss + ls) + 1) qd ow now false 0 0 0 askers ≡ none =
+              sb_no_overdue_no_aged ss ls sc tp upd.0.in_drop false ((ss + ls) + 1) qd ow now 0 askers omega omega omega htp h in
+          rw (h, p1a, p3a, p1b, p3b) refl))
+
+pub sla_burst_small_tight : (ss ls sc tp ts iv qt ma qd ow : ℕ) → ss * tp ≤ 199 → ls * tp ≤ 199 →
+    SB.sla_burst_patience ss ls sc tp ts iv qt ma qd ow ≡
+    SB.sla_burst_patience ss ls sc 0 ts iv qt ma qd ow
+sla_burst_small_tight ss ls sc tp ts iv qt ma qd ow hss hls =
+    pat_ext BurstCodelState SB.fresh_state _ _ (λ st seen.
+      let now = seen.0 in
+      let askers = seen.1 in
+      let qs = SB.queue_stats now 0 0 askers in
+      let congested = leb qt qs.0 && leb ts qs.1 in
+      let upd : BurstCodelState × Bool =
+          cond (not congested)
+            (SB.fresh_state, false)
+            (cond st.in_drop
+              (cond (leb st.next_drop now)
+                (let nd = cond (ltb st.drops 64) (suc st.drops) 64 in
+                 let gap = SB.next_gap iv nd in
+                 (record { bad_since = st.bad_since; has_bad = st.has_bad; in_drop = true; next_drop = SB.sat_add now gap; drops = nd }, true))
+                (st, false))
+              (cond (not st.has_bad)
+                (record { bad_since = now; has_bad = true; in_drop = false; next_drop = st.next_drop; drops = st.drops }, false)
+                (cond (leb iv (SB.waited_of now st.bad_since))
+                  (let gap = SB.next_gap iv 1 in
+                   (record { bad_since = st.bad_since; has_bad = true; in_drop = true; next_drop = SB.sat_add now gap; drops = 1 }, true))
+                  (st, false)))) in
+      let epo : SB.pick_overdue ss ls sc tp upd.0.in_drop now false 0 0 0 askers ≡
+                SB.pick_overdue ss ls sc 0 upd.0.in_drop now false 0 0 0 askers =
+          po_eq upd.0.in_drop now false 0 0 0 askers in
+      rw epo refl)
+  where
+    dl_eq : (in_drop : Bool) (a : EX.Asker) → SB.eff_deadline ss ls sc tp in_drop a ≡ SB.eff_deadline ss ls sc 0 in_drop a
+    dl_eq in_drop a =
+        bool_cases in_drop
+          (λ hd.
+            let base = cond (leb a.prompt sc) ss ls in
+            let hprod : base * tp ≤ 199 = bool_cases (leb a.prompt sc) (λ h. rw h hss) (λ h. rw h hls) in
+            let q = (base * tp) / 100 in
+            let hp : q * 100 ≤ base * tp = grind in
+            let hq : q ≤ 1 = omega only (hp, hprod) in
+            let hz : base * 0 ≡ 0 = omega in
+            bool_cases (ltb q 1)
+              (λ hlt. rw (hd, hlt, hz) refl)
+              (λ hlt.
+                let hge : 1 ≤ q = grind only hlt in
+                let hq1 : q ≡ 1 = omega only (hq, hge) in
+                rw (hd, hlt, hq1, hz) refl))
+          (λ hd. rw hd refl)
+
+    po_eq : (in_drop : Bool) (now : ℕ) (has : Bool) (idx bo pl : ℕ) (l : List EX.Asker) →
+        SB.pick_overdue ss ls sc tp in_drop now has idx bo pl l ≡
+        SB.pick_overdue ss ls sc 0 in_drop now has idx bo pl l
+    po_eq _ _ _ _ _ _ [] = refl
+    po_eq in_drop now has idx bo pl (a ∷ l) =
+        let ed = dl_eq in_drop a in
+        bool_cases a.free
+          (λ hf.
+            let w = SB.waited_of now a.since in
+            let dl = SB.eff_deadline ss ls sc 0 in_drop a in
+            rw (hf, ed)
+              (bool_cases (leb dl w)
+                (λ hdl. bool_cases (not has || ltb bo (w - dl))
+                  (λ hb. rw (hdl, hb) (po_eq in_drop now true pl (w - dl) (suc pl) l))
+                  (λ hb. rw (hdl, hb) (po_eq in_drop now has idx bo (suc pl) l)))
+                (λ hdl. rw hdl (po_eq in_drop now has idx bo (suc pl) l))))
+          (λ hf. rw hf (po_eq in_drop now has idx bo (suc pl) l))
+
+pub adaptive_one_hq : (bs ts hq tps : ℕ) → hq ≤ 1 →
+    AP.adaptive_patience bs ts hq tps ≡ AP.adaptive_patience ts ts 0 tps
+adaptive_one_hq bs ts hq tps hle =
+    pat_ext (Unit {0}) tt _ _ (λ st seen. ap (λ o. (st, o)) (go seen.0 seen.1))
+  where
+    go : (now : ℕ) (l : List EX.Asker) →
+        AP.pick_worst (cond (leb hq (length l)) ts bs) tps now false 0 0 0 l ≡
+        AP.pick_worst (cond (leb 0 (length l)) ts ts) tps now false 0 0 0 l
+    go _ [] = refl
+    go _ (_ ∷ l) =
+        let h1 : leb hq (suc (length l)) ≡ true = grind only hle in
+        let h0 : leb 0 (suc (length l)) ≡ true = grind in
+        rw (h1, h0) refl
+
+pub prefill_cost_zero_sec_is_sla_tier : (sc qd ts ow : ℕ) →
+    PC.prefill_cost_patience 0 0 sc qd ts ow ≡ ST.sla_tier_patience 0 0 0 0
+prefill_cost_zero_sec_is_sla_tier sc qd ts ow =
+    pat_ext (Unit {0}) tt _ _ (λ st seen.
+      let ql = PC.queue_load qd ow 0 0 seen.1 in
+      let eff_seats = cond (eqb ql.0 0) 1 ql.0 in
+      let est = PC.cap_sec (ql.1 / (eff_seats * ts)) in
+      let est2 = ST.cap_sec (ST.queued_tokens 0 seen.1 / 0) in
+      ap (λ o. (st, o)) (go est est2 seen.0 0 0 0 0 seen.1))
+  where
+    go : (est est2 now bt bi bk pl : ℕ) (l : List EX.Asker) →
+        PC.pick_victim 0 0 sc qd ts ow est now bt bi bk pl l ≡
+        ST.pick_victim 0 0 0 est2 now bt bi bk pl l
+    go _ _ _ _ _ _ _ [] = refl
+    go est est2 now bt bi bk pl (a ∷ l) =
+        bool_cases a.free
+          (λ hf.
+            let hs1 : PC.sla_of 0 0 sc a.prompt ≡ 0 = bool_cases (leb a.prompt sc) (λ h. rw h refl) (λ h. rw h refl) in
+            let hs2 : ST.sla_of 0 0 0 a.prompt ≡ 0 = bool_cases (leb a.prompt 0) (λ h. rw h refl) (λ h. rw h refl) in
+            let w = PC.waited_of now a.since in
+            let h0 : leb 0 w ≡ true = grind in
+            let hw : w - 0 ≡ w = omega in
+            rw (hf, hs1, hs2, h0, hw)
+              (bool_cases (ltb bt 2 || (eqb bt 2 && ltb bk w))
+                (λ hb. rw hb (go est est2 now 2 pl w (suc pl) l))
+                (λ hb. rw hb (go est est2 now bt bi bk (suc pl) l))))
+          (λ hf. rw hf (go est est2 now bt bi bk (suc pl) l))

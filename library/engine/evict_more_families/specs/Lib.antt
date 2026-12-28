@@ -1,0 +1,258 @@
+use Rattle.clock_pro_evict.specs as CP
+use Rattle.quad_cost_evict.specs as QC
+use Rattle.quad_lrfu.specs as QL
+use Rattle.rate_lrfu_evict.specs as RL
+use Rattle.scan_lfu_lru.specs as SL
+use Rattle.scoring.specs as SC
+use Rattle.slo_decay_evict.specs as SD
+use Rattle.wanted_lfu_lru.specs as WL
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+cond_same : {A : Type 0} (b : Bool) (x : A) → cond b x x ≡ x
+cond_same true _ = refl
+cond_same false _ = refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+div_lt_zero : (a b : ℕ) → a < b → a / b ≡ 0
+div_lt_zero a b hlt =
+    let hpos : 0 < b = omega only hlt in
+    let hle : (a / b) * b ≤ a = grind only hpos in
+    bool_cases (eqb (a / b) 0)
+      (λ h. grind only h)
+      (λ h.
+        let h1 : 1 ≤ a / b = grind only h in
+        let hm : 1 * b ≤ (a / b) * b = mul_le_left 1 (a / b) b h1 in
+        absurd (omega only (hlt, hle, hm)))
+
+zero_div : (d : ℕ) → 0 / d ≡ 0
+zero_div zero = refl
+zero_div (suc d) = div_lt_zero 0 (suc d) omega
+
+one_by_one_ext : (f g : SC.Stored → ℕ) → ((s : SC.Stored) → f s ≡ g s) → SC.one_by_one f ≡ SC.one_by_one g
+one_by_one_ext f g h = ap (SC.one_by_one {V = SC.Stored}) (fun_ext h)
+
+pub clock_pro_high_cm : (cm rb cw dw : ℕ) → 256 ≤ cm → CP.clock_pro_evict cm rb cw dw ≡ CP.clock_pro_evict 256 rb cw dw
+clock_pro_high_cm cm rb cw dw hcm =
+    one_by_one_ext (CP.rate_one cm rb cw dw) (CP.rate_one 256 rb cw dw) (λ seen.
+      let hu : CP.cap_uses seen.uses ≤ 256 = grind in
+      let h1 : leb (CP.cap_uses seen.uses) cm ≡ true = grind only (hu, hcm) in
+      let h2 : leb (CP.cap_uses seen.uses) 256 ≡ true = grind only hu in
+      rw (h1, h2) refl)
+
+pub clock_pro_zero_cw : (cm rb dw : ℕ) → CP.clock_pro_evict cm rb 0 dw ≡ CP.clock_pro_evict cm 0 0 dw
+clock_pro_zero_cw cm rb dw =
+    one_by_one_ext (CP.rate_one cm rb 0 dw) (CP.rate_one cm 0 0 dw) (λ seen.
+      let rec = CP.cap_len seen.length * CP.cap_uses seen.uses in
+      let hm : rec * 0 ≡ 0 = omega in
+      let h1 : (rec * 0) / (CP.cap_idle seen.idle + rb) ≡ 0 = rw hm (zero_div (CP.cap_idle seen.idle + rb)) in
+      let h2 : (rec * 0) / (CP.cap_idle seen.idle + 0) ≡ 0 = rw hm (zero_div (CP.cap_idle seen.idle + 0)) in
+      rw (h1, h2) refl)
+
+pub quad_lrfu_zero_ds : (ww lw qw : ℕ) → QL.quad_lrfu ww lw qw 0 ≡ QL.quad_lrfu ww lw qw 1
+quad_lrfu_zero_ds ww lw qw =
+    one_by_one_ext (QL.rate ww lw qw 0) (QL.rate ww lw qw 1) (λ _. refl)
+
+pub quad_lrfu_zero_cost : (ww ds : ℕ) → QL.quad_lrfu ww 0 0 ds ≡ QL.quad_lrfu ww 0 0 1
+quad_lrfu_zero_cost ww ds =
+    one_by_one_ext (QL.rate ww 0 0 ds) (QL.rate ww 0 0 1) (λ v.
+      let l = QL.cap_l v.length in
+      let freq = 1 + QL.cap_u v.uses in
+      let hc : freq * (l * 0 + ((l * l) / 64) * 0) ≡ 0 = omega in
+      let ds1 = cond (eqb ds 0) 1 (cond (leb ds 1024) ds 1024) in
+      let h1 : (freq * (l * 0 + ((l * l) / 64) * 0)) / (1 + SC.clip v.idle / ds1) ≡ 0 = rw hc (zero_div (1 + SC.clip v.idle / ds1)) in
+      let h2 : (freq * (l * 0 + ((l * l) / 64) * 0)) / (1 + SC.clip v.idle / 1) ≡ 0 = rw hc (zero_div (1 + SC.clip v.idle / 1)) in
+      rw (h1, h2) refl)
+
+pub quad_lrfu_high_ww : (ww lw qw ds : ℕ) → 4096 ≤ ww → QL.quad_lrfu ww lw qw ds ≡ QL.quad_lrfu 4096 lw qw ds
+quad_lrfu_high_ww ww lw qw ds hww =
+    one_by_one_ext (QL.rate ww lw qw ds) (QL.rate 4096 lw qw ds) (λ _.
+      let h : cond (leb ww 4096) ww 4096 ≡ 4096 = grind only hww in
+      rw h refl)
+
+pub quad_lrfu_high_lw : (ww lw qw ds : ℕ) → 16 ≤ lw → QL.quad_lrfu ww lw qw ds ≡ QL.quad_lrfu ww 16 qw ds
+quad_lrfu_high_lw ww lw qw ds hlw =
+    one_by_one_ext (QL.rate ww lw qw ds) (QL.rate ww 16 qw ds) (λ _.
+      let h : cond (leb lw 16) lw 16 ≡ 16 = grind only hlw in
+      rw h refl)
+
+pub quad_lrfu_high_qw : (ww lw qw ds : ℕ) → 64 ≤ qw → QL.quad_lrfu ww lw qw ds ≡ QL.quad_lrfu ww lw 64 ds
+quad_lrfu_high_qw ww lw qw ds hqw =
+    one_by_one_ext (QL.rate ww lw qw ds) (QL.rate ww lw 64 ds) (λ _.
+      let h : cond (leb qw 64) qw 64 ≡ 64 = grind only hqw in
+      rw h refl)
+
+pub quad_lrfu_high_ds : (ww lw qw ds : ℕ) → 1024 ≤ ds → QL.quad_lrfu ww lw qw ds ≡ QL.quad_lrfu ww lw qw 1024
+quad_lrfu_high_ds ww lw qw ds hds =
+    one_by_one_ext (QL.rate ww lw qw ds) (QL.rate ww lw qw 1024) (λ _.
+      let h : cond (eqb ds 0) 1 (cond (leb ds 1024) ds 1024) ≡ 1024 = grind only hds in
+      rw h refl)
+
+pub rate_lrfu_zero_lw : (rw0 rs ww sg : ℕ) → RL.rate_lrfu_evict rw0 rs ww 0 sg ≡ RL.rate_lrfu_evict rw0 rs ww 0 0
+rate_lrfu_zero_lw rw0 rs ww sg =
+    one_by_one_ext (RL.rate rw0 rs ww 0 sg) (RL.rate rw0 rs ww 0 0) (λ s.
+      let hm : RL.cap_l s.length * 0 ≡ 0 = omega in
+      let sg1 = cond (leb sg 256) sg 256 in
+      let h1 : ◌≡◌ {A = ℕ} (cond (leb s.uses 1 && (eqb s.wanted 0 && leb sg1 (RL.cap_t s.idle))) 0 0) 0 =
+        cond_same {A = ℕ} (leb s.uses 1 && (eqb s.wanted 0 && leb sg1 (RL.cap_t s.idle))) 0 in
+      let h2 : ◌≡◌ {A = ℕ} (cond (leb s.uses 1 && (eqb s.wanted 0 && leb 0 (RL.cap_t s.idle))) 0 0) 0 =
+        cond_same {A = ℕ} (leb s.uses 1 && (eqb s.wanted 0 && leb 0 (RL.cap_t s.idle))) 0 in
+      rw (hm, h1, h2) refl)
+
+pub rate_lrfu_high_rw : (rw0 rs ww lw sg : ℕ) → 64 ≤ rw0 → RL.rate_lrfu_evict rw0 rs ww lw sg ≡ RL.rate_lrfu_evict 64 rs ww lw sg
+rate_lrfu_high_rw rw0 rs ww lw sg hrw =
+    one_by_one_ext (RL.rate rw0 rs ww lw sg) (RL.rate 64 rs ww lw sg) (λ _.
+      let h : cond (leb rw0 64) rw0 64 ≡ 64 = grind only hrw in
+      rw h refl)
+
+pub rate_lrfu_high_rs : (rw0 rs ww lw sg : ℕ) → 65536 ≤ rs → RL.rate_lrfu_evict rw0 rs ww lw sg ≡ RL.rate_lrfu_evict rw0 65536 ww lw sg
+rate_lrfu_high_rs rw0 rs ww lw sg hrs =
+    one_by_one_ext (RL.rate rw0 rs ww lw sg) (RL.rate rw0 65536 ww lw sg) (λ _.
+      let h : cond (leb rs 65536) rs 65536 ≡ 65536 = grind only hrs in
+      rw h refl)
+
+pub rate_lrfu_high_ww : (rw0 rs ww lw sg : ℕ) → 256 ≤ ww → RL.rate_lrfu_evict rw0 rs ww lw sg ≡ RL.rate_lrfu_evict rw0 rs 256 lw sg
+rate_lrfu_high_ww rw0 rs ww lw sg hww =
+    one_by_one_ext (RL.rate rw0 rs ww lw sg) (RL.rate rw0 rs 256 lw sg) (λ _.
+      let h : cond (leb ww 256) ww 256 ≡ 256 = grind only hww in
+      rw h refl)
+
+pub rate_lrfu_high_lw : (rw0 rs ww lw sg : ℕ) → 16 ≤ lw → RL.rate_lrfu_evict rw0 rs ww lw sg ≡ RL.rate_lrfu_evict rw0 rs ww 16 sg
+rate_lrfu_high_lw rw0 rs ww lw sg hlw =
+    one_by_one_ext (RL.rate rw0 rs ww lw sg) (RL.rate rw0 rs ww 16 sg) (λ _.
+      let h : cond (leb lw 16) lw 16 ≡ 16 = grind only hlw in
+      rw h refl)
+
+pub rate_lrfu_high_sg : (rw0 rs ww lw sg : ℕ) → 256 ≤ sg → RL.rate_lrfu_evict rw0 rs ww lw sg ≡ RL.rate_lrfu_evict rw0 rs ww lw 256
+rate_lrfu_high_sg rw0 rs ww lw sg hsg =
+    one_by_one_ext (RL.rate rw0 rs ww lw sg) (RL.rate rw0 rs ww lw 256) (λ _.
+      let h : cond (leb sg 256) sg 256 ≡ 256 = grind only hsg in
+      rw h refl)
+
+pub scan_lfu_zero_gi : (rw0 lw ww : ℕ) → SL.scan_lfu_lru 0 rw0 lw ww ≡ SL.scan_lfu_lru 1 rw0 lw ww
+scan_lfu_zero_gi rw0 lw ww =
+    one_by_one_ext (SL.rate 0 rw0 lw ww) (SL.rate 1 rw0 lw ww) (λ _. refl)
+
+pub scan_lfu_high_gi : (gi rw0 lw ww : ℕ) → 256 ≤ gi → SL.scan_lfu_lru gi rw0 lw ww ≡ SL.scan_lfu_lru 256 rw0 lw ww
+scan_lfu_high_gi gi rw0 lw ww hgi =
+    one_by_one_ext (SL.rate gi rw0 lw ww) (SL.rate 256 rw0 lw ww) (λ _.
+      let h : cond (eqb gi 0) 1 (cond (leb gi 256) gi 256) ≡ 256 = grind only hgi in
+      rw h refl)
+
+pub scan_lfu_high_rw : (gi rw0 lw ww : ℕ) → 4096 ≤ rw0 → SL.scan_lfu_lru gi rw0 lw ww ≡ SL.scan_lfu_lru gi 4096 lw ww
+scan_lfu_high_rw gi rw0 lw ww hrw =
+    one_by_one_ext (SL.rate gi rw0 lw ww) (SL.rate gi 4096 lw ww) (λ _.
+      let h : cond (leb rw0 4096) rw0 4096 ≡ 4096 = grind only hrw in
+      rw h refl)
+
+pub scan_lfu_high_lw : (gi rw0 lw ww : ℕ) → 64 ≤ lw → SL.scan_lfu_lru gi rw0 lw ww ≡ SL.scan_lfu_lru gi rw0 64 ww
+scan_lfu_high_lw gi rw0 lw ww hlw =
+    one_by_one_ext (SL.rate gi rw0 lw ww) (SL.rate gi rw0 64 ww) (λ _.
+      let h : cond (leb lw 64) lw 64 ≡ 64 = grind only hlw in
+      rw h refl)
+
+pub scan_lfu_high_ww : (gi rw0 lw ww : ℕ) → 4096 ≤ ww → SL.scan_lfu_lru gi rw0 lw ww ≡ SL.scan_lfu_lru gi rw0 lw 4096
+scan_lfu_high_ww gi rw0 lw ww hww =
+    one_by_one_ext (SL.rate gi rw0 lw ww) (SL.rate gi rw0 lw 4096) (λ _.
+      let h : cond (leb ww 4096) ww 4096 ≡ 4096 = grind only hww in
+      rw h refl)
+
+pub slo_decay_high_qd : (qd af hl dw : ℕ) → 8193 ≤ qd → SD.slo_decay_evict qd af hl dw ≡ SD.slo_decay_evict 0 af hl dw
+slo_decay_high_qd qd af hl dw hqd =
+    one_by_one_ext (SD.rate_one qd af hl dw) (SD.rate_one 0 af hl dw) (λ seen.
+      let l = SD.cap_len seen.length in
+      let hl_le : l ≤ 8192 = grind in
+      let hlt : l < qd = omega only (hl_le, hqd) in
+      let h1 : l / qd ≡ 0 = div_lt_zero l qd hlt in
+      let h2 : l / 0 ≡ 0 = grind in
+      rw (h1, h2) refl)
+
+pub slo_decay_high_af : (qd af hl dw : ℕ) → 262145 ≤ af → SD.slo_decay_evict qd af hl dw ≡ SD.slo_decay_evict qd 262145 hl dw
+slo_decay_high_af qd af hl dw haf =
+    one_by_one_ext (SD.rate_one qd af hl dw) (SD.rate_one qd 262145 hl dw) (λ seen.
+      let u = SD.cap_uses seen.uses in
+      let age = SD.cap_time seen.age in
+      let hu : u ≤ 256 = grind in
+      let hlt1 : u * 1024 < age + af = omega only (hu, haf) in
+      let hlt2 : u * 1024 < age + 262145 = omega only hu in
+      let h1 : (u * 1024) / (age + af) ≡ 0 = div_lt_zero (u * 1024) (age + af) hlt1 in
+      let h2 : (u * 1024) / (age + 262145) ≡ 0 = div_lt_zero (u * 1024) (age + 262145) hlt2 in
+      rw (h1, h2) refl)
+
+pub wanted_lfu_zero_ld : (wb uw : ℕ) → WL.wanted_lfu_lru wb uw 0 ≡ WL.wanted_lfu_lru wb uw 1
+wanted_lfu_zero_ld wb uw =
+    one_by_one_ext (WL.rate wb uw 0) (WL.rate wb uw 1) (λ _. refl)
+
+pub wanted_lfu_high_wb : (wb uw ld : ℕ) → 65535 ≤ wb → WL.wanted_lfu_lru wb uw ld ≡ WL.wanted_lfu_lru 65535 uw ld
+wanted_lfu_high_wb wb uw ld hwb =
+    one_by_one_ext (WL.rate wb uw ld) (WL.rate 65535 uw ld) (λ _.
+      let h : cond (leb wb 65535) wb 65535 ≡ 65535 = grind only hwb in
+      rw h refl)
+
+pub wanted_lfu_high_uw : (wb uw ld : ℕ) → 1024 ≤ uw → WL.wanted_lfu_lru wb uw ld ≡ WL.wanted_lfu_lru wb 1024 ld
+wanted_lfu_high_uw wb uw ld huw =
+    one_by_one_ext (WL.rate wb uw ld) (WL.rate wb 1024 ld) (λ _.
+      let h : cond (leb uw 1024) uw 1024 ≡ 1024 = grind only huw in
+      rw h refl)
+
+pub wanted_lfu_high_ld : (wb uw ld : ℕ) → 1024 ≤ ld → WL.wanted_lfu_lru wb uw ld ≡ WL.wanted_lfu_lru wb uw 1024
+wanted_lfu_high_ld wb uw ld hld =
+    one_by_one_ext (WL.rate wb uw ld) (WL.rate wb uw 1024) (λ _.
+      let h : cond (eqb ld 0) 1 (cond (leb ld 1024) ld 1024) ≡ 1024 = grind only hld in
+      rw h refl)
+
+pub quad_cost_high_mf : (mf ld qd hl dw : ℕ) → 256 ≤ mf → QC.quad_cost_evict mf ld qd hl dw ≡ QC.quad_cost_evict 256 ld qd hl dw
+quad_cost_high_mf mf ld qd hl dw hmf =
+    one_by_one_ext (QC.rate_one mf ld qd hl dw) (QC.rate_one 256 ld qd hl dw) (λ seen.
+      let u = QC.cap_uses seen.uses in
+      let hu : u ≤ 256 = grind in
+      let h1 : cond (ltb u mf) u mf ≡ u = grind only (hu, hmf) in
+      let h2 : cond (ltb u 256) u 256 ≡ u = grind only hu in
+      rw (h1, h2) refl)
+
+pub quad_cost_high_ld : (mf ld qd hl dw : ℕ) → 8193 ≤ ld → QC.quad_cost_evict mf ld qd hl dw ≡ QC.quad_cost_evict mf 0 qd hl dw
+quad_cost_high_ld mf ld qd hl dw hld =
+    one_by_one_ext (QC.rate_one mf ld qd hl dw) (QC.rate_one mf 0 qd hl dw) (λ seen.
+      let l = QC.cap_len seen.length in
+      let hl_le : l ≤ 8192 = grind in
+      let hlt : l < ld = omega only (hl_le, hld) in
+      let h1 : l / ld ≡ 0 = div_lt_zero l ld hlt in
+      let h2 : l / 0 ≡ 0 = grind in
+      rw (h1, h2) refl)
+
+pub quad_cost_high_hl : (mf ld qd hl dw : ℕ) → 65537 ≤ hl → QC.quad_cost_evict mf ld qd hl dw ≡ QC.quad_cost_evict 0 ld qd 65537 dw
+quad_cost_high_hl mf ld qd hl dw hhl =
+    one_by_one_ext (QC.rate_one mf ld qd hl dw) (QC.rate_one 0 ld qd 65537 dw) (λ seen.
+      let u = QC.cap_uses seen.uses in
+      let idle = QC.cap_time seen.idle in
+      let l = QC.cap_len seen.length in
+      let freq1 = cond (ltb u mf) u mf in
+      let freq2 = cond (ltb u 0) u 0 in
+      let cost = 1 + l / ld + (l * l) / qd in
+      let h1 : 65536 / (idle + hl) ≡ 0 = div_lt_zero 65536 (idle + hl) (omega only hhl) in
+      let h2 : 65536 / (idle + 65537) ≡ 0 = div_lt_zero 65536 (idle + 65537) omega in
+      let hm1 : freq1 * cost * (65536 / (idle + hl)) ≡ 0 = rw h1 omega in
+      let hm2 : freq2 * cost * (65536 / (idle + 65537)) ≡ 0 = rw h2 omega in
+      rw (hm1, hm2) refl)
+
+pub quad_cost_zero_mf : (ld qd hl dw : ℕ) → QC.quad_cost_evict 0 ld qd hl dw ≡ QC.quad_cost_evict 0 ld qd 65537 dw
+quad_cost_zero_mf ld qd hl dw =
+    one_by_one_ext (QC.rate_one 0 ld qd hl dw) (QC.rate_one 0 ld qd 65537 dw) (λ seen.
+      let u = QC.cap_uses seen.uses in
+      let idle = QC.cap_time seen.idle in
+      let l = QC.cap_len seen.length in
+      let cost = 1 + l / ld + (l * l) / qd in
+      let h0 : cond (ltb u 0) u 0 ≡ 0 = grind in
+      let hm1 : cond (ltb u 0) u 0 * cost * (65536 / (idle + hl)) ≡ 0 = rw h0 omega in
+      let hm2 : cond (ltb u 0) u 0 * cost * (65536 / (idle + 65537)) ≡ 0 = rw h0 omega in
+      rw (hm1, hm2) refl)

@@ -1,0 +1,288 @@
+use Rattle.quad_peer_picker.specs.Spec as QP
+use Rattle.peer_roofline_picker.specs.Spec as PR
+from Rattle.coalesce_skip.specs.Hands use Held, Track, Air, Kept, Question, Leg, common, best_of, lesser, no_used, flight_shares
+from Rattle.pieced.specs.Picking use Picker
+from Rattle.site.specs.Layout use Entry
+from Rattle.law.specs.Callable use Bytes
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, take, drop, set, get_or
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+option_cases : {A : Type 0} → {P : Type 0} → (o : Option A) → (o ≡ none → P) → ((x : A) → o ≡ some x → P) → P
+option_cases none hn _ = hn refl
+option_cases (some x) _ hs = hs x refl
+
+mul_le_left : (a b m : ℕ) → a ≤ b → a * m ≤ b * m
+mul_le_left _ _ zero _ = omega
+mul_le_left a b (suc m) h = let ih = mul_le_left a b m h in omega only (h, ih)
+
+mul_le_right : (m a b : ℕ) → a ≤ b → m * a ≤ m * b
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc m) a b h = let ih = mul_le_right m a b h in omega only (h, ih)
+
+lt_from_mul_lt : (x y m : ℕ) → x * m < y * m → x < y
+lt_from_mul_lt x y m lt =
+    bool_cases (ltb x y)
+      (λ h. grind only h)
+      (λ h.
+        let ge : y ≤ x = grind only h in
+        let mge : y * m ≤ x * m = mul_le_left y x m ge in
+        absurd (omega only (lt, mge)))
+
+div_zero_of_lt : (a b : ℕ) → a < b → a / b ≡ 0
+div_zero_of_lt a b hlt =
+    let hb : 1 ≤ b = omega only hlt in
+    let q = a / b in
+    let p : q * b ≤ a = grind only hb in
+    let q_lt : q < 1 = lt_from_mul_lt q 1 b (omega only (p, hlt)) in
+    omega only q_lt
+
+div_one : (n : ℕ) → n / 1 ≡ n
+div_one n = grind
+
+quad_div_zero : (kc rc qd : ℕ) → kc ≤ 16384 → rc ≤ 16384 → 805306369 ≤ qd →
+    (rc * (2 * kc + rc)) / qd ≡ 0
+quad_div_zero kc rc qd hkc hrc hqd =
+    let hsum : 2 * kc + rc ≤ 49152 = omega only (hkc, hrc) in
+    let h1 : rc * (2 * kc + rc) ≤ 16384 * (2 * kc + rc) = mul_le_left rc 16384 (2 * kc + rc) hrc in
+    let h2 : 16384 * (2 * kc + rc) ≤ 16384 * 49152 = mul_le_right 16384 (2 * kc + rc) 49152 hsum in
+    div_zero_of_lt (rc * (2 * kc + rc)) qd (omega only (h1, h2, hqd))
+
+depth_div_zero : (kc qd : ℕ) → kc ≤ 16384 → 805306369 ≤ qd → (2 * kc) / qd ≡ 0
+depth_div_zero kc qd hkc hqd = div_zero_of_lt (2 * kc) qd (omega only (hkc, hqd))
+
+cap_small_le : (n : ℕ) → QP.cap_small n ≤ 16384
+cap_small_le n = bool_cases (ltb n 16384) (λ h. rw h (grind only h)) (λ h. rw h omega)
+
+add_cap_zero : (r : ℕ) → QP.add_cap r 0 ≡ QP.cap_tok r
+add_cap_zero r =
+    bool_cases (ltb r 1048576)
+      (λ h. let h1 : ltb (r + 0) 1048576 ≡ true = grind only h in rw (h, h1) (omega only h))
+      (λ h. rw h refl)
+
+prefill_cost_high_qd : (keep rlen qd : ℕ) → 805306369 ≤ qd → QP.prefill_cost keep rlen qd ≡ QP.cap_tok rlen
+prefill_cost_high_qd keep rlen qd hqd =
+    let hz : (QP.cap_small rlen * (2 * QP.cap_small keep + QP.cap_small rlen)) / qd ≡ 0 =
+        quad_div_zero (QP.cap_small keep) (QP.cap_small rlen) qd (cap_small_le keep) (cap_small_le rlen) hqd in
+    ap (QP.add_cap rlen) hz ∙ add_cap_zero rlen
+
+depth_scale_high_qd : (keep qd : ℕ) → 805306369 ≤ qd → QP.depth_scale keep qd ≡ 1
+depth_scale_high_qd keep qd hqd =
+    let hz : (2 * QP.cap_small keep) / qd ≡ 0 = depth_div_zero (QP.cap_small keep) qd (cap_small_le keep) hqd in
+    ap (1 +◌) hz
+
+lesser_le : (a b : ℕ) → lesser a b ≤ a
+lesser_le a b = bool_cases (leb a b) (λ h. rw h omega) (λ h. rw h (grind only h))
+
+eff_budget_le : (bud res decodes : ℕ) (hh : Bool) → QP.eff_budget bud res decodes hh ≤ bud
+eff_budget_le bud res decodes true = omega
+eff_budget_le bud res decodes false =
+    let r = decodes * res in
+    bool_cases (ltb r bud)
+      (λ hr.
+        let hraw : bud - r ≤ bud = omega in
+        let hfl : lesser bud 64 ≤ bud = lesser_le bud 64 in
+        rw hr (bool_cases (ltb (bud - r) (lesser bud 64)) (λ h. rw h hfl) (λ h. rw h hraw)))
+      (λ hr.
+        let hfl : lesser bud 64 ≤ bud = lesser_le bud 64 in
+        rw hr (bool_cases (ltb 0 (lesser bud 64)) (λ h. rw h hfl) (λ h. rw h omega)))
+
+eff_chunk_one : (chk decodes keep blk : ℕ) (hh : Bool) →
+    QP.eff_chunk_size chk decodes 1 blk hh ≡ PR.eff_chunk_size chk decodes keep 0 hh
+eff_chunk_one chk decodes keep blk hh =
+    let base = cond hh chk (cond (leb 8 decodes && leb 4 chk) (chk / 4) (cond (leb 4 decodes && leb 2 chk) (chk / 2) chk)) in
+    let h1 : base / 1 ≡ base = div_one base in
+    let hfl : lesser base blk ≤ base = lesser_le base blk in
+    let hlt : ltb base (lesser base blk) ≡ false = grind only hfl in
+    ap (λ sc. cond (ltb sc (lesser base blk)) (lesser base blk) sc) h1 ∙ ap (λ b. cond b (lesser base blk) base) hlt
+
+align_idle_go_eq : (idle : List ℕ) (k j : ℕ) → QP.align_idle_go idle k j ≡ PR.align_idle_go idle k j
+align_idle_go_eq _ zero _ = refl
+align_idle_go_eq idle (suc k) j = ap (cond (ltb j (length idle)) (QP.bump_cap (get_or idle j 0)) 0 ∷◌) (align_idle_go_eq idle k (suc j))
+
+has_peer_from_eq : (slots : List Bytes) (idx wm j k : ℕ) → QP.has_peer_from slots idx wm j k ≡ PR.has_peer_from slots idx wm j k
+has_peer_from_eq _ _ _ _ zero = refl
+has_peer_from_eq slots idx wm j (suc k) =
+    ap (cond (not (eqb j idx) && leb wm (common (get_or slots idx []) (get_or slots j []))) true) (has_peer_from_eq slots idx wm (suc j) k)
+
+peer_lru_score_eq : (slots : List Bytes) (idle : List ℕ) (i wm : ℕ) → QP.peer_lru_score slots idle i wm ≡ PR.peer_lru_score slots idle i wm
+peer_lru_score_eq slots idle i wm =
+    ap (λ p. cond (eqb (length (get_or slots i [])) 0) 8388608
+      (let id_c = QP.cap_tok (get_or idle i 0) in cond p (4194304 + id_c) (id_c + (1048576 - QP.cap_tok (length (get_or slots i []))))))
+      (has_peer_from_eq slots i wm 0 (length slots))
+
+scan_peer_go_eq : (slots : List Bytes) (used : List Bool) (idle : List ℕ) (wm k j bs bsc : ℕ) (f : Bool) →
+    QP.scan_peer_go slots used idle wm k j bs bsc f ≡ PR.scan_peer_go slots used idle wm k j bs bsc f
+scan_peer_go_eq _ _ _ _ zero _ _ _ _ = refl
+scan_peer_go_eq slots used idle wm (suc k) j bs bsc f =
+    bool_cases (not (get_or used j true))
+      (λ h.
+        let hsc = peer_lru_score_eq slots idle j wm in
+        let sc = PR.peer_lru_score slots idle j wm in
+        let take_it = not f || ltb bsc sc in
+        rw h
+          (ap (λ s. let ti = not f || ltb bsc s in QP.scan_peer_go slots used idle wm k (suc j) (cond ti j bs) (cond ti s bsc) true) hsc ∙
+           scan_peer_go_eq slots used idle wm k (suc j) (cond take_it j bs) (cond take_it sc bsc) true))
+      (λ h. rw h (scan_peer_go_eq slots used idle wm k (suc j) bs bsc f))
+
+pick_peer_seat_eq : (slots : List Bytes) (used : List Bool) (idle : List ℕ) (src sh wm : ℕ) →
+    QP.pick_peer_seat slots used idle src sh wm ≡ PR.pick_peer_seat slots used idle src sh wm
+pick_peer_seat_eq slots used idle src sh wm =
+    ap (cond (ltb src (length slots) && not (get_or used src true) && ltb 0 sh && eqb sh (length (get_or slots src []))) (some src))
+      (scan_peer_go_eq slots used idle wm (length slots - 0) 0 0 0 false)
+
+leb_cap_tok_eq : (r cut : ℕ) → cut ≤ 1048575 → leb (QP.cap_tok r) cut ≡ leb r cut
+leb_cap_tok_eq r cut hcut =
+    bool_cases (ltb r 1048576)
+      (λ h. rw h refl)
+      (λ h. rw h (let h1 : leb 1048576 cut ≡ false = grind only hcut in let h2 : leb r cut ≡ false = grind only (h, hcut) in h1 ∙ sym h2))
+
+leb_sum_cap_eq : (in_tok rlen eb : ℕ) → eb ≤ 1048575 →
+    leb (QP.cap_tok in_tok + QP.cap_tok rlen) eb ≡ leb (in_tok + rlen) eb
+leb_sum_cap_eq in_tok rlen eb heb =
+    bool_cases (ltb in_tok 1048576)
+      (λ hi.
+        bool_cases (ltb rlen 1048576)
+          (λ hr. rw (hi, hr) refl)
+          (λ hr. rw (hi, hr)
+            (let h1 : leb (in_tok + 1048576) eb ≡ false = grind only heb in
+             let h2 : leb (in_tok + rlen) eb ≡ false = grind only (hr, heb) in
+             h1 ∙ sym h2)))
+      (λ hi. rw hi
+        (let h1 : leb (1048576 + QP.cap_tok rlen) eb ≡ false = grind only heb in
+         let h2 : leb (in_tok + rlen) eb ≡ false = grind only (hi, heb) in
+         h1 ∙ sym h2))
+
+add_cap_cap_tok : (in_tok d : ℕ) → QP.add_cap (QP.cap_tok in_tok) (QP.cap_tok d) ≡ QP.cap_tok (in_tok + d)
+add_cap_cap_tok in_tok d =
+    bool_cases (ltb in_tok 1048576)
+      (λ hi.
+        bool_cases (ltb d 1048576)
+          (λ hd. rw (hi, hd, hi, hd) refl)
+          (λ hd.
+            let hsum : ltb (in_tok + d) 1048576 ≡ false = grind only hd in
+            let hcap : ltb (in_tok + 1048576) 1048576 ≡ false = grind in
+            rw (hi, hd, hi, hsum, hcap) refl))
+      (λ hi.
+        let hsum : ltb (in_tok + d) 1048576 ≡ false = grind only hi in
+        let hcap : ltb (1048576 + QP.cap_tok (QP.cap_tok d)) 1048576 ≡ false = grind in
+        rw (hi, hsum, hcap) refl)
+
+chunk_len_eq : (has_any : Bool) (wlen alen in_tok rlen eb eff_chunk blk : ℕ) (cold_dup : Bool) →
+    eb ≤ 1048575 →
+    QP.chunk_len has_any wlen alen (QP.cap_tok in_tok) rlen eb eff_chunk 1 blk cold_dup ≡
+    PR.chunk_len has_any wlen alen in_tok rlen eb eff_chunk blk cold_dup
+chunk_len_eq has_any wlen alen in_tok rlen eb eff_chunk blk cold_dup heb =
+    bool_cases (ltb in_tok eb)
+      (λ hlt.
+        let hi : ltb in_tok 1048576 ≡ true = grind only (hlt, heb) in
+        let hd : (eb - in_tok) / 1 ≡ eb - in_tok = div_one (eb - in_tok) in
+        rw hi (ap (λ m. let c = QP.align_chunk (lesser eff_chunk m) blk in
+          cond (has_any && not cold_dup && ltb in_tok eb && ltb 0 c && ltb c rlen && leb (wlen + (6 + c)) 1048576 && leb (alen + 1) 1048576) c 0) hd))
+      (λ hge.
+        let hq : ltb (QP.cap_tok in_tok) eb ≡ false =
+            bool_cases (ltb in_tok 1048576) (λ hi. rw hi hge) (λ hi. rw hi (grind only heb)) in
+        let h1 : (has_any && not cold_dup && ltb (QP.cap_tok in_tok) eb && ltb 0 (QP.align_chunk (lesser eff_chunk ((eb - QP.cap_tok in_tok) / 1)) blk) && ltb (QP.align_chunk (lesser eff_chunk ((eb - QP.cap_tok in_tok) / 1)) blk) rlen && leb (wlen + (6 + QP.align_chunk (lesser eff_chunk ((eb - QP.cap_tok in_tok) / 1)) blk)) 1048576 && leb (alen + 1) 1048576) ≡ false =
+            rw hq grind in
+        let h2 : (has_any && not cold_dup && ltb in_tok eb && ltb 0 (PR.align_chunk (lesser eff_chunk (eb - in_tok)) blk) && ltb (PR.align_chunk (lesser eff_chunk (eb - in_tok)) blk) rlen && leb (wlen + (6 + PR.align_chunk (lesser eff_chunk (eb - in_tok)) blk)) 1048576 && leb (alen + 1) 1048576) ≡ false =
+            rw hge grind in
+        rw (h1, h2) refl)
+
+run_chunked_eq : (slots : List Bytes) (bud chk blk res hit qd cut dup wm : ℕ) →
+    bud ≤ 1048575 → 805306369 ≤ qd → cut ≤ 1048575 →
+    (fl_acc : List Track) (used : List Bool) (idle : List ℕ) (wlen alen in_tok decodes : ℕ) (has_any : Bool) (qs : List Question) →
+    QP.run_chunked slots bud chk blk res hit qd cut dup wm fl_acc used idle wlen alen (QP.cap_tok in_tok) decodes has_any qs ≡
+    PR.run_chunked slots bud chk blk res hit 0 cut dup wm fl_acc used idle wlen alen in_tok decodes has_any qs
+run_chunked_eq _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+run_chunked_eq slots bud chk blk res hit qd cut dup wm hbud hqd hcut fl_acc used idle wlen alen in_tok decodes has_any (q ∷ qs) =
+    let b = best_of slots q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cold_dup = ltb keep dup && flight_shares fl_acc q.text dup in
+    let hh = PR.hit_ok keep tlen hit in
+    let eb = PR.eff_budget bud res decodes hh in
+    let heb : eb ≤ 1048575 = let h = eff_budget_le bud res decodes hh in omega only (h, hbud) in
+    let eff_chunk = PR.eff_chunk_size chk decodes keep 0 hh in
+    let hcost : QP.prefill_cost keep rlen qd ≡ QP.cap_tok rlen = prefill_cost_high_qd keep rlen qd hqd in
+    let hscale : QP.depth_scale keep qd ≡ 1 = depth_scale_high_qd keep qd hqd in
+    let hec : QP.eff_chunk_size chk decodes (QP.depth_scale keep qd) blk hh ≡ eff_chunk =
+        ap (λ sc. QP.eff_chunk_size chk decodes sc blk hh) hscale ∙ eff_chunk_one chk decodes keep blk hh in
+    let hdec : leb (QP.prefill_cost keep rlen qd) cut ≡ leb rlen cut =
+        ap (λ c. leb c cut) hcost ∙ leb_cap_tok_eq rlen cut hcut in
+    let hfull : QP.can_full has_any wlen (6 + rlen) alen (QP.cap_tok in_tok) rlen (QP.prefill_cost keep rlen qd) eb (QP.eff_chunk_size chk decodes (QP.depth_scale keep qd) blk hh) cold_dup ≡
+                PR.can_full has_any wlen (6 + rlen) alen in_tok rlen eb eff_chunk cold_dup =
+        ap (λ ec. QP.can_full has_any wlen (6 + rlen) alen (QP.cap_tok in_tok) rlen (QP.prefill_cost keep rlen qd) eb ec cold_dup) hec ∙
+        ap (λ c. QP.can_full has_any wlen (6 + rlen) alen (QP.cap_tok in_tok) rlen c eb eff_chunk cold_dup) hcost ∙
+        ap (λ x. not has_any || (leb rlen eff_chunk && leb (wlen + (6 + rlen)) 1048576 && leb (alen + 1) 1048576 && x && not cold_dup)) (leb_sum_cap_eq in_tok rlen eb heb) in
+    let hclen : QP.chunk_len has_any wlen alen (QP.cap_tok in_tok) rlen eb (QP.eff_chunk_size chk decodes (QP.depth_scale keep qd) blk hh) (QP.depth_scale keep qd) blk cold_dup ≡
+                PR.chunk_len has_any wlen alen in_tok rlen eb eff_chunk blk cold_dup =
+        ap (λ ec. QP.chunk_len has_any wlen alen (QP.cap_tok in_tok) rlen eb ec (QP.depth_scale keep qd) blk cold_dup) hec ∙
+        ap (λ sc. QP.chunk_len has_any wlen alen (QP.cap_tok in_tok) rlen eb eff_chunk sc blk cold_dup) hscale ∙
+        chunk_len_eq has_any wlen alen in_tok rlen eb eff_chunk blk cold_dup heb in
+    let do_full = PR.can_full has_any wlen (6 + rlen) alen in_tok rlen eb eff_chunk cold_dup in
+    let clen = cond do_full 0 (PR.chunk_len has_any wlen alen in_tok rlen eb eff_chunk blk cold_dup) in
+    let want_seat = do_full || ltb 0 clen in
+    let hseat : QP.pick_peer_seat slots used idle b.0 b.1 wm ≡ PR.pick_peer_seat slots used idle b.0 b.1 wm =
+        pick_peer_seat_eq slots used idle b.0 b.1 wm in
+    let hopt : cond (QP.can_full has_any wlen (6 + rlen) alen (QP.cap_tok in_tok) rlen (QP.prefill_cost keep rlen qd) eb (QP.eff_chunk_size chk decodes (QP.depth_scale keep qd) blk hh) cold_dup ||
+                     ltb 0 (cond (QP.can_full has_any wlen (6 + rlen) alen (QP.cap_tok in_tok) rlen (QP.prefill_cost keep rlen qd) eb (QP.eff_chunk_size chk decodes (QP.depth_scale keep qd) blk hh) cold_dup) 0
+                       (QP.chunk_len has_any wlen alen (QP.cap_tok in_tok) rlen eb (QP.eff_chunk_size chk decodes (QP.depth_scale keep qd) blk hh) (QP.depth_scale keep qd) blk cold_dup)))
+                 (QP.pick_peer_seat slots used idle b.0 b.1 wm) none ≡
+               cond want_seat (PR.pick_peer_seat slots used idle b.0 b.1 wm) none =
+        rw (hfull, hclen, hseat) refl in
+    option_cases (cond want_seat (PR.pick_peer_seat slots used idle b.0 b.1 wm) none)
+      (λ hnone.
+        let hqnone = hopt ∙ hnone in
+        rw (hqnone, hnone)
+          (ap (λ r. (r.0, r.1, Kept (record { wanted = true; question = q }) ∷ r.2))
+            (run_chunked_eq slots bud chk blk res hit qd cut dup wm hbud hqd hcut (fl_acc ++ [ Kept (record { wanted = true; question = q }) ]) used idle wlen alen in_tok decodes has_any qs)))
+      (λ s hsome.
+        let hqsome = hopt ∙ hsome in
+        rw (hqsome, hsome, hfull, hclen, hdec)
+          (bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let ndec = cond (ltb decodes 8 && leb rlen cut) (decodes + 1) decodes in
+              let hadd : QP.add_cap (QP.cap_tok in_tok) (QP.prefill_cost keep rlen qd) ≡ QP.cap_tok (in_tok + rlen) =
+                  ap (QP.add_cap (QP.cap_tok in_tok)) hcost ∙ add_cap_cap_tok in_tok rlen in
+              rw hdf
+                (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                  (ap (λ ic. QP.run_chunked slots bud chk blk res hit qd cut dup wm (fl_acc ++ [ Air l ]) (set used s true) (set idle s 0) (wlen + (6 + rlen)) (alen + 1) ic ndec true qs) hadd ∙
+                   run_chunked_eq slots bud chk blk res hit qd cut dup wm hbud hqd hcut (fl_acc ++ [ Air l ]) (set used s true) (set idle s 0) (wlen + (6 + rlen)) (alen + 1) (in_tok + rlen) ndec true qs)))
+            (λ hdf.
+              let c0 = PR.chunk_len has_any wlen alen in_tok rlen eb eff_chunk blk cold_dup in
+              let pcut = keep + c0 in
+              let prefix = take pcut q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              let hc_cost : QP.prefill_cost keep c0 qd ≡ QP.cap_tok c0 = prefill_cost_high_qd keep c0 qd hqd in
+              let hadd : QP.add_cap (QP.cap_tok in_tok) (QP.prefill_cost keep c0 qd) ≡ QP.cap_tok (in_tok + c0) =
+                  ap (QP.add_cap (QP.cap_tok in_tok)) hc_cost ∙ add_cap_cap_tok in_tok c0 in
+              rw hdf
+                (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                  (ap (λ ic. QP.run_chunked slots bud chk blk res hit qd cut dup wm (fl_acc ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wlen + (6 + c0)) (alen + 1) ic decodes true qs) hadd ∙
+                   run_chunked_eq slots bud chk blk res hit qd cut dup wm hbud hqd hcut (fl_acc ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wlen + (6 + c0)) (alen + 1) (in_tok + c0) decodes true qs)))))
+
+pub quad_peer_is_peer_roofline : (bud chk blk res hit qd cut dup wm : ℕ) →
+    bud ≤ 1048575 → 805306369 ≤ qd → cut ≤ 1048575 →
+    QP.quad_peer_picker bud chk blk res hit qd cut dup wm ≡ PR.peer_roofline_picker bud chk blk res hit 0 cut dup wm
+quad_peer_is_peer_roofline bud chk blk res hit qd cut dup wm hbud hqd hcut =
+    ap (λ st. record { State = List ℕ; first = []; step = st })
+      (fun_ext (λ idle. fun_ext (λ slots. fun_ext (λ qs.
+        let hi : QP.align_idle_from idle 0 (length slots) ≡ PR.align_idle_from idle 0 (length slots) =
+            align_idle_go_eq idle (length slots - 0) 0 in
+        ap (λ r. (r.0, (r.1, r.2)))
+          (ap (λ id0. QP.run_chunked slots bud chk blk res hit qd cut dup wm [] (no_used (length slots)) id0 0 0 0 0 false qs) hi ∙
+           run_chunked_eq slots bud chk blk res hit qd cut dup wm hbud hqd hcut [] (no_used (length slots)) (PR.align_idle_from idle 0 (length slots)) 0 0 0 0 false qs)))))
