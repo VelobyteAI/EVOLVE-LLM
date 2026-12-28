@@ -41,7 +41,7 @@ class Evolve:
         return [term for answer in read_forms(said) for term in answer if term[0] == "log"]
 
     def standing(self, problem, logs):
-        return set(self.answers(problem, [("ask", "standing", *logs)])[0][1:])
+        return {answer for answer in self.answers(problem, [("ask", "standing", *logs)])[0][1:] if answer[0] == "log"}
 
     def verdicts(self, problem, steps, *noes):
         return [self.verdict(answer, noes) for answer in self.answers(problem, [("do", step) for step in steps], quiet=True)]
