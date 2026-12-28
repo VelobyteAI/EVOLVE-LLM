@@ -7,3 +7,5 @@ So the engine guesses nothing here (`fixed_count` at 0). Every reply goes ahead 
 With a callable that draws nothing, a reply gets one token a call. Take `answering_sharing_ahead` there.
 
 It has not served a real model yet.
+
+**With open numbers** four stay as they are, named in the file `closed`. The engine never guesses, so `fixed_count` stays at 0. And `gives_way.long` has to equal `counted_within.most`: a text gives way only as far as guesses reach.
