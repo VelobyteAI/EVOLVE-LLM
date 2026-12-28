@@ -1,0 +1,86 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use feeding::Portion;
+use scoring::Score;
+
+#[total]
+fn capped(n: usize) -> usize
+    ensures { result ≡ specs.capped n }
+    ensures bound { result ≤ 1048576 }
+{
+    if n < 1048576 { n } else { 1048576 }
+}
+
+#[total]
+fn writes(short: usize, seen: &Portion) -> bool
+    ensures { result ≡ specs.writes short seen.now }
+{
+    seen.goes && seen.fresh <= short
+}
+
+#[total]
+fn load_in(short: usize, seen: &[Portion]) -> (bool, usize)
+    ensures { result ≡ specs.load_in short false 0 seen.now }
+{
+    let mut some = false;
+    let mut unread = 0;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        if writes(short, &rest[0]) { some = true; } else { unread = capped(unread + capped(rest[0].fresh)); }
+        rest = &rest[1..];
+    }
+    (some, unread)
+}
+
+#[total]
+fn is_whole(much: usize, calls: usize, held: usize, load: (bool, usize)) -> bool
+    ensures { result ≡ specs.is_whole much calls held load }
+{
+    much != 0 && (!load.0 || (much <= load.1 || calls <= held))
+}
+
+#[total]
+fn held_next(whole: bool, held: usize, load: (bool, usize)) -> usize
+    ensures { result ≡ specs.held_next whole held load }
+{
+    if whole || load.1 == 0 { 0 } else if held < 65535 { held + 1 } else { 65535 }
+}
+
+#[derive(Drop)]
+struct ByLoad<A, B> {
+    much: usize,
+    calls: usize,
+    short: usize,
+    held: usize,
+    usual: A,
+    whole: B,
+}
+
+impl<level l, A: Score<l, Portion>, B: Score<l, Portion>> Score<l, Portion> for ByLoad<A, B>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.by_load_at it.much it.calls it.short it.held (A-Score.meaning it.usual) (B-Score.meaning it.whole) };
+
+    #[total]
+    fn score(&mut self, seen: &[Portion]) -> Vec<u64> {
+        let (some, unread) = load_in(self.short, seen);
+        let now = is_whole(self.much, self.calls, self.held, (some, unread));
+        self.held = held_next(now, self.held, (some, unread));
+        let usual = self.usual.score(seen);
+        let whole = self.whole.score(seen);
+        if now { whole } else { usual }
+    }
+}
+
+#[total]
+pub fn by_load_open<level l, A: Score<l, Portion> + Drop<l>, B: Score<l, Portion> + Drop<l>>(much: u64, calls: u64, short: u64, usual: A, whole: B) -> impl Score<l, Portion> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Much much × specs.Calls calls × specs.Short short }
+    ensures { result-Score.meaning result ≡ specs.by_load much calls short (A-Score.meaning usual) (B-Score.meaning whole) }
+{
+    ByLoad { much: much as usize, calls: calls as usize, short: short as usize, held: 0, usual, whole }
+}
