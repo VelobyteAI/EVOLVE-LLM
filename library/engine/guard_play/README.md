@@ -102,7 +102,7 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. Thr
 
 ### A long wait for the first token
 
-This is looked at in every load but the one with a single client, the crowd, and the two that only give a number. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
+This is looked at in every load but the one with a single client, the crowd, the one with guesses of the callable's own, the one with more chats than the memory holds, the crowd whose callable has guesses of its own, the one with more clients than places, the chats that come back alone, and the two that only give a number. It is a remark and never a stop: with more questions than sequences somebody has to wait, and an order that prefers short ones lets long ones wait longer.
 
 * **The fault:** with a budget of 8 tokens a call, [`shared_budget`](../shared_budget) lets no reply stand still, so nothing else showed it. But questions wait and wait, and everything takes several times the calls.
 * **The bound:** twice the rounds that the whole load needs if every sequence is busy and each call writes one token for each reply. All selections stay below that in every load. The one that comes nearest is [`welcoming-log`](../../../framework/first/welcoming-log), whose order prefers short questions.
@@ -136,6 +136,93 @@ The rest are numbers and no judgement. Compare them with the same engine before 
 * **How many tokens were computed though the store had them.**
 * **The longest pause within a reply, in rounds.** The other loads count calls, so a call that takes long because it saves much doesn't show there. No bound is set.
 
+### A callable with guesses of its own
+
+The load with long prompts beside short ones once more. This time the callable ends its report with [guesses of its own](../../../framework/vendor/CALLABLE.md#settings-stores-and-reports), as one with a trained guesser does. For each entry with an answer it names the 16 tokens that will follow. They are always right.
+
+* **The fault:** an engine can hear such guesses and give them to the wrong reply, for example because it leaves out the texts given back when it counts the entries. Every reply stays right and none stands still. It's only slow, so no other load shows it.
+* **What it counts:** how many guesses went out, how many were right, and how many tokens and calls the replies took. The text doesn't repeat itself, so hardly any other guesser is right here.
+* **How to read it:** an engine that hears these guesses gets most of its tokens from them. Next to none means that it doesn't hear them or drops them. Both are allowed, so this is a number and no judgement.
+* **It is a remark if most guesses that went out were wrong.** The callable reports no wrong one, so they went to the wrong reply or came from another guesser.
+
+### Questions that aren't ready at first
+
+New questions keep coming to 16 sequences. For every fifth one the callable answers [not ready yet](../../../framework/vendor/CALLABLE.md#schemas) for 60 calls, as one does that still prepares a schema. It keeps what it has read, so asking again in the same sequence costs little. The load is played twice: with a text that nobody can guess, so that many replies run, and with a callable that reports guesses, to a text that repeats itself.
+
+* **The faults:** the question is asked again in another sequence each time and takes one free place after another, so new questions stand still. Or its reply never goes with a guess again once it has begun. All replies stay right.
+* **What it counts:** in how many sequences one such question lay at once, how long the other questions waited for their first token, and for those questions and the others apart, how many entries of a running reply went with a guess and how many replies never did.
+* **It is a remark** if one question lay in more than two sequences, or if more than a quarter of such replies never went with a guess while nearly all the others did. An engine that never guesses gets no remark for the second.
+
+### Prompts whose failure nobody is told
+
+Twelve groups of six questions share a long beginning. The first two clients of a group leave within five rounds, before they hear a token; the other four come later, most with the very same prompt. In every second draw all groups begin with the same 40 tokens besides, as prompts of one template do, so many texts share equally much with a question. An engine may send a prompt without asking for a token, and then a callable has no word to say that computing it failed. Half of these entries, drawn at random, fail here, silently, a repeat as likely as a first try. From then on every entry that builds on that sequence fails too, until the sequence is written anew.
+
+* **The fault:** a second question starts from the broken text, is asked again, starts from it again, and its client gets an error although its own prompt was never at fault.
+* **It is a stop** if any reply breaks off: asking once more, with the whole prompt, always helps.
+* **It is a remark** if the prompts are read more than twice over.
+* An engine that never sends a prompt without asking for a token passes without having shown anything. The count of such entries says so.
+
+### Chats that all come back at once
+
+Ten chats rest and fill about half of the memory. Then twelve long new questions come, and one round later all ten chats come back. All together they wouldn't fit, but a call can start only one or two of the long ones, and each is done after four tokens. So there is room for the chats all the time, and nothing but new tokens needs to be read.
+
+* **It is a remark** if a text is given back that a waiting question goes on from, while more than a quarter of the memory is free and no other sequence holds as much of it. The question has to read all of it again.
+* No reply is wrong because of it, so nothing else shows it.
+
+### Chats that come back reworded
+
+14 chats with four turns each on 16 sequences. What a client sends back as the last reply isn't what the engine wrote, as with a client that cuts out thoughts or rewrites a tool call. So only the prompt before it can be kept. A third of the new questions are longer than a piece.
+
+* **It is a remark** if a question leaves a sequence that holds its text, although nothing is under way in it, and goes on in another one. The other one is often the sequence of a chat that rests, and that chat's text has to be read again.
+* No reply is wrong because of it.
+
+### Newcomers beside chats that come back
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. One long reply runs throughout, and 15 chats with four turns each take the other 15 sequences. Memory is plentiful, so only sequences are short. All chats come back in the same round, and just before them five new clients ask a short question each.
+
+* **What it shows:** who gives way when a new question needs a sequence. If it takes the one of a chat whose question is already waiting, that chat's text is read again. If it has to wait, it waits until a chat stays away or it is the oldest.
+* **The numbers:** the newcomers' wait for their first token, the chats' wait, and the tokens read beside the new ones.
+* **They are no judgement.** One rule saves reading, the other the newcomer's time.
+
+### Many chats with pauses on few sequences
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. 48 chats with four turns each on 16 sequences. A reply ends well before the most it may write, then the client is silent for 60 to 140 rounds and comes back with other words in place of the reply. The callable keeps a text, up to the end of its last prompt, when it leaves its sequence. What it keeps and what stands in sequences share one room, and what was kept longest ago goes first. A new text that begins with a kept one is read only from there on.
+
+* **What it shows:** who is let in when more questions wait than there are sequences.
+* **It is a stop** if somebody still waits long after all the others are done.
+* **The numbers:** how many of those let in while others waited were the oldest waiting, how many returning turns found their text, came too late for it or lost it while they waited, the longest wait, within how many rounds 95 in 100 first tokens came, the tokens read, and the rounds that the middle third of all tokens took. The last one leaves out the start and the end of the game, when places stand empty. Beside it, how many calls went out while another was still under way, of how many in all. Compare the number of all calls too: the tokens to write are the same for every engine, so nearly twice as many calls mean that each carries only about half of the replies.
+* **They are no judgement.** Play two orders: if these numbers are the same, the order has no effect here.
+
+### More chats than the memory holds
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. 16 chats with four turns each on 16 sequences. Every chat has a sequence, but the memory holds only about two thirds of them at their full length. Between two turns a client is silent for a while.
+
+* **What it shows:** whose text is given back when the memory is full. If it's that of a chat that comes back soon, its whole text is read again.
+* **The numbers:** how many tokens of prompts were read, and how many would do if every chat found its text again. Then the longest wait for a first token and the rounds that everything took.
+* **They are no judgement.** Not all chats fit, so something is read again with every rule. Compare two rules in the same back.
+
+### A crowd whose callable has guesses of its own
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. It's the crowd with room for two, with a callable that reports the next tokens as in the load above. So long prompts wait for memory while replies go on with ready tokens.
+
+* **The faults:** a part that keeps new prompts and running replies in different calls held the replies back for a prompt that had no room, again and again. It also forgot what it knew whenever a report came in, and then separated nothing. The other loads show only the first, and only without reports.
+* **The bound:** 20 calls in a row, as in the first load.
+* **The numbers:** how many calls read prompts, and how many of those had running replies in them. An engine that separates them should have hardly any. Then the longest wait in calls and in rounds, and the guesses.
+
+### More clients than places, and guesses of its own
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. The same question from three clients, as in the first load, with a callable that reports the next tokens. There are far more questions than sequences, and every sequence is taken.
+
+* **The fault:** the oldest question may take a sequence that belongs to a reply if that isn't in use at the moment. A reply that waits for its report has such a moment after every call. If it loses its sequence, it has to be read again and can wait very long.
+* **The bound:** 20 calls in a row, as in the first load. Beside it stand the longest wait, the tokens read again, the guesses and the calls.
+
+### Chats that come back alone to a full memory
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. 15 chats have come to rest and nearly fill the memory. One long question comes and needs room. Then the chats return one at a time, the last one first, each when nothing else is under way.
+
+* **The fault:** the engine counts the text of the chat that returns twice, finds that it doesn't fit, and gives back every text at once. Then each chat has to read everything again. All replies stay right, so no proof reports it.
+* **The bound:** one and a half times the tokens that would do if only the long question took room. Above that there's a remark. Beside it stand both numbers.
+
 ### Two more loads, only side by side
 
 `beside` plays two loads more. No fault is known that a bound in them would show, so `played` doesn't speak of them.
@@ -154,6 +241,7 @@ The first line is one number, lower is better. It adds up the rounds of all load
 * **`Fine.`** Nothing was found.
 * **`Number.`** A count and no judgement:
   * how long the short questions waited beside long replies
+  * how many calls the load took in which one answer fails now and then, and the longest wait there. More questions wait than there are sequences, and all prompts share an opening. Many more calls than with another engine mean that sequences lie idle.
   * how many tokens were read again in the load with long prompts beside short ones
   * with shared memory also how many entries went with a message there on average. If that's far lower than with another engine, memory lies idle while questions wait.
   * the two numbers of the loads for shared memory above
