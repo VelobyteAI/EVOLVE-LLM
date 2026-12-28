@@ -275,6 +275,14 @@ assert allowed(masks(thinking, [(5103, begun, 2, [], 1)])[0], 0) == [OPENS], "a 
 thinking.readable = usual
 TAG = {"type": "structural_tag", "structures": [{"begin": "<call>", "schema": LIMITED, "end": "</call>"}], "triggers": ["<call>"]}
 begun = ready(made, json.dumps(TAG).encode(), 0)
+matcher, blank = schemas.xgrammar.GrammarMatcher(begun[0][0], override_stop_tokens=made.ends), lambda: made.blank(1)
+for text, free in (("so < it", True), ("<call>", False), ('{"', False)):
+    assert matcher.accept_string(text)
+    before, after = blank(), blank()
+    matcher.fill_next_token_bitmask(before, 0)
+    assert made.free(matcher) is free, f"after {text} any text may follow, or it may not: {free}"
+    matcher.fill_next_token_bitmask(after, 0)
+    assert torch.equal(before, after), "asking whether any text may follow changes the mask"
 assert TAB in allowed(masks(made, [(5200, begun, 0, tokenizer.encode("so"), 1)])[0], 0), "free text beside a call has lost its tabs"
 begun = ready(thinking, json.dumps({"type": "json_schema", "json_schema": {"name": "x", "schema": LIMITED}}).encode(), 2, [1, OPENS])
 bits, _ = masks(thinking, [(5300, begun, 2, [7, CLOSES], 3)])

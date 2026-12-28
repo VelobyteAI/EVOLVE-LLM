@@ -21,6 +21,7 @@ from vllm.v1.structured_output.request import get_structured_output_key
 
 MENU = {"response_format": {"form": "anything", "state": "same"}, "reply_begins": {"form": [], "state": "same"}}
 MOST, TAIL, NAMED = 256, 16, 10
+FREE = '"\x01'
 CONTROLS = {code for code in range(32) if chr(code) not in "\n\r"}
 UNUSABLE = object()
 
@@ -63,7 +64,7 @@ class Schemas:
         self.backend = XgrammarBackend(settings, tokenizer=tokenizer, vocab_size=vocabulary)
         self.pool, self.known, self.requests = ThreadPoolExecutor(config.get("schema_threads", 4)), {}, {}
         self.width, self.readable = -(-vocabulary // 32), None
-        self.fillings = Fillings(self.blank, self.patience)
+        self.fillings = Fillings(self.blank, self.patience, self.free)
 
     @staticmethod
     def thinks(tokenizer):
@@ -152,6 +153,13 @@ class Schemas:
         except Exception as error:
             print(f"a schema is refused: {type(error).__name__}{f': {error}' if SHOWN else ''}", file=sys.stderr, flush=True)
             return UNUSABLE
+
+    @staticmethod
+    def free(matcher):
+        free = matcher.accept_string(FREE)
+        if free:
+            matcher.rollback(1)
+        return free
 
     def blank(self, count):
         return torch.from_numpy(np.full((count, self.width), -1, np.int32))
