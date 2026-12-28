@@ -178,7 +178,7 @@ Ten chats rest and fill about half of the memory. Then twelve long new questions
 
 ### Newcomers beside chats that come back
 
-Only for backs whose sequences share memory, and only `guard_pool` plays it. One long reply runs throughout, and 15 chats with four turns each take the other 15 sequences. Memory is plentiful, so only sequences are short. Beside every third returning chat a new client asks a short question, just before it.
+Only for backs whose sequences share memory, and only `guard_pool` plays it. One long reply runs throughout, and 15 chats with four turns each take the other 15 sequences. Memory is plentiful, so only sequences are short. All chats come back in the same round, and just before them five new clients ask a short question each.
 
 * **What it shows:** who gives way when a new question needs a sequence. If it takes the one of a chat whose question is already waiting, that chat's text is read again. If it has to wait, it waits until a chat stays away or it is the oldest.
 * **The numbers:** the newcomers' wait for their first token, the chats' wait, and the tokens read beside the new ones.
