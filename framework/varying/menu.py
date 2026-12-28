@@ -1,3 +1,10 @@
+"""menu [--evolve EVOLVE] < ASKED   makes one engine that holds several parts for a place and keeps the ones that its numbers pick
+
+In: one JSON object with `commit`, `problem`, `log` and `places`, which names for each site, such as "(yield 1000000001)", the parts to offer there, or null for all that fit.
+Out: one JSON object with `commit`, `problem` and `log`, ready for on_runners.py, with `engines`, how many it holds, and `places`, what each can be and what was left out and why.
+An exit of 3 says why there is no such menu. EVOLVE is only asked here. What the log says is proved by the EVOLVE that builds it.
+"""
+import argparse
 import json
 import os
 import subprocess
@@ -31,8 +38,10 @@ def field(form, head):
 
 
 class Session:
+    evolve = ROOT / "evolve/evolve"
+
     def __init__(self, problem, log=""):
-        self.process = subprocess.Popen([str(ROOT / "evolve/evolve"), "session", "-p", str(problem)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.process = subprocess.Popen([str(self.evolve), "session", "-p", str(problem)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.send(log)
 
     def __enter__(self):
@@ -294,6 +303,9 @@ def menu(asked):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--evolve", type=lambda word: Path(word).expanduser().resolve(), default=Session.evolve, help="the EVOLVE to ask, which has to answer `place`. This checkout's own if not given")
+    Session.evolve = parser.parse_args().evolve
     os.environ.update(EVOLVE_HOST=str(ROOT), LC_ALL="C.UTF-8")
     try:
         print(json.dumps(menu(json.load(sys.stdin))))
