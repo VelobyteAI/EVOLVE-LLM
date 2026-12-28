@@ -1,0 +1,708 @@
+use Rattle.budget_guesser.specs as BG
+use Rattle.earning.specs as EA
+use Rattle.evenly_cut.specs.Bounds as EB
+use Rattle.evenly_cut.specs.Sharing as ES
+use Rattle.ewma_budget_guesser.specs as EWB
+use Rattle.gain_ewma_guesser.specs as GE
+use Rattle.gain_trimmed_guesser.specs as GT
+use Rattle.guesser_within_laws.specs as GWL
+use Rattle.priority_budget_guesser.specs as PB
+use Rattle.second_chance.specs.Trying as SC
+use Rattle.streak_budget_guesser.specs as SB
+use Rattle.worthwhile.specs.Sifting as WW
+from Rattle.drafting.specs use Bytes, Guesser
+from Rattle.guessed.types use Question
+from Rattle.own_guesses.specs.Owning use Own_text, Whole_or_none
+from Rattle.own_words.specs.Beginning use Begins, Own_words
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, take
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+guesser_ext : (g : Guesser) (f1 f2 : g.State → List Bytes → List Question → List ℕ → g.State × List Bytes) →
+    ((s : g.State) (slots : List Bytes) (qs : List Question) (most : List ℕ) → f1 s slots qs most ≡ f2 s slots qs most) →
+    ◌≡◌ {A = Guesser} (record { State = g.State; first = g.first; step = f1 }) (record { State = g.State; first = g.first; step = f2 })
+guesser_ext g f1 f2 h =
+    ap (λ f. record { State = g.State; first = g.first; step = f })
+      (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most. h s slots qs most)))))
+
+guesser_pair_ext : (g : Guesser) (q0 : ℕ) (f1 f2 : g.State × ℕ → List Bytes → List Question → List ℕ → (g.State × ℕ) × List Bytes) →
+    ((s : g.State × ℕ) (slots : List Bytes) (qs : List Question) (most : List ℕ) → f1 s slots qs most ≡ f2 s slots qs most) →
+    ◌≡◌ {A = Guesser} (record { State = g.State × ℕ; first = (g.first, q0); step = f1 }) (record { State = g.State × ℕ; first = (g.first, q0); step = f2 })
+guesser_pair_ext g q0 f1 f2 h =
+    ap (λ f. record { State = g.State × ℕ; first = (g.first, q0); step = f })
+      (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (λ most. h s slots qs most)))))
+
+pub evenly_cut_within_id : (total least : ℕ) (g : Guesser) → EB.Within total g → ES.evenly_cut total least g ≡ g
+evenly_cut_within_id total least g w =
+    guesser_ext g (ES.evenly_cut total least g).step g.step (λ s slots qs most.
+      EB.unchanged total least g s slots qs most (w s slots qs most))
+
+abbrev silent : List Bytes → List Bytes
+silent [] = []
+silent (_ ∷ gs) = [] ∷ silent gs
+
+abbrev All_zero : List ℕ → Type 0
+All_zero [] = Unit {0}
+All_zero (n ∷ ns) = (n ≡ 0) × All_zero ns
+
+take_zero : (xs : Bytes) → take 0 xs ≡ []
+take_zero [] = refl
+take_zero (_ ∷ _) = refl
+
+smaller_zero_right : (n : ℕ) → ES.smaller n 0 ≡ 0
+smaller_zero_right n =
+    bool_cases (leb n 0)
+      (λ h. let hz : n ≡ 0 = grind only h in rw (h, hz) refl)
+      (λ h. rw h refl)
+
+smaller_zero_left : (m : ℕ) → ES.smaller 0 m ≡ 0
+smaller_zero_left m =
+    let h : leb 0 m ≡ true = grind in
+    rw h refl
+
+cuts_zero_most : (ns : List ℕ) (gs : List Bytes) → length ns ≡ length gs → ES.cuts 0 ns gs ≡ silent gs
+cuts_zero_most [] [] _ = refl
+cuts_zero_most [] (_ ∷ _) h = absurd (omega only h)
+cuts_zero_most (_ ∷ _) [] h = absurd (omega only h)
+cuts_zero_most (n ∷ ns) (g ∷ gs) h =
+    let hs = smaller_zero_right n in
+    let ht = take_zero g in
+    rw (hs, ht) (ap ([] ∷◌) (cuts_zero_most ns gs (omega only h)))
+
+cuts_all_zero : (most : ℕ) (ns : List ℕ) (gs : List Bytes) → All_zero ns → length ns ≡ length gs → ES.cuts most ns gs ≡ silent gs
+cuts_all_zero _ [] [] _ _ = refl
+cuts_all_zero _ [] (_ ∷ _) _ h = absurd (omega only h)
+cuts_all_zero _ (_ ∷ _) [] _ h = absurd (omega only h)
+cuts_all_zero most (n ∷ ns) (g ∷ gs) (hn, hns) h =
+    let hs : ES.smaller n most ≡ 0 = rw hn (smaller_zero_left most) in
+    let ht = take_zero g in
+    rw (hs, ht) (ap ([] ∷◌) (cuts_all_zero most ns gs hns (omega only h)))
+
+chosen_len : (least left : ℕ) (ns : List ℕ) → length (ES.chosen least left ns) ≡ length ns
+chosen_len _ _ [] = refl
+chosen_len least left (n ∷ ns) =
+    bool_cases (leb (ES.smaller n least) left)
+      (λ h. rw h (ap suc (chosen_len least (left - ES.smaller n least) ns)))
+      (λ h. rw h (ap suc (chosen_len least left ns)))
+
+sizes_len : (gs : List Bytes) → length (ES.sizes gs) ≡ length gs
+sizes_len [] = refl
+sizes_len (_ ∷ gs) = ap suc (sizes_len gs)
+
+chosen_suc_zero : (k : ℕ) (ns : List ℕ) → All_zero (ES.chosen (suc k) 0 ns)
+chosen_suc_zero _ [] = tt
+chosen_suc_zero k (n ∷ ns) =
+    bool_cases (leb (ES.smaller n (suc k)) 0)
+      (λ h.
+        let hn : n ≡ 0 = bool_cases (leb n (suc k))
+              (λ hl. let hs : ES.smaller n (suc k) ≡ n = rw hl refl in let hle : n ≤ 0 = grind only (h, hs) in omega only hle)
+              (λ hl. let hs : ES.smaller n (suc k) ≡ suc k = rw hl refl in let hle : suc k ≤ 0 = grind only (h, hs) in absurd (omega only hle)) in
+        let hsub : 0 - ES.smaller n (suc k) ≡ 0 = omega in
+        rw (h, hsub) (hn, chosen_suc_zero k ns))
+      (λ h. rw h (refl, chosen_suc_zero k ns))
+
+evened_zero : (least : ℕ) (gs : List Bytes) → ES.evened 0 least gs ≡ ES.evened 0 0 gs
+evened_zero zero _ = refl
+evened_zero (suc k) gs =
+    bool_cases (ES.fits 1 0 (ES.sizes gs))
+      (λ hf. rw hf refl)
+      (λ hf.
+        let hlen1 = chosen_len (suc k) 0 (ES.sizes gs) ∙ sizes_len gs in
+        let hlen0 = chosen_len 0 0 (ES.sizes gs) ∙ sizes_len gs in
+        let hc1 = cuts_all_zero (ES.level (0 - suc k) 0 (suc k) (ES.chosen (suc k) 0 (ES.sizes gs))) (ES.chosen (suc k) 0 (ES.sizes gs)) gs (chosen_suc_zero k (ES.sizes gs)) hlen1 in
+        let hc0 = cuts_zero_most (ES.chosen 0 0 (ES.sizes gs)) gs hlen0 in
+        rw hf (hc1 ∙ sym hc0))
+
+pub evenly_cut_zero : (least : ℕ) (g : Guesser) → ES.evenly_cut 0 least g ≡ ES.evenly_cut 0 0 g
+evenly_cut_zero least g =
+    guesser_ext g (ES.evenly_cut 0 least g).step (ES.evenly_cut 0 0 g).step (λ s slots qs most.
+      let r = g.step s slots qs most in
+      ap (λ out. (r.0, out)) (evened_zero least r.1))
+
+smaller_gt_left : (n m left : ℕ) → left + 1 ≤ n → left + 1 ≤ m → leb (ES.smaller n m) left ≡ false
+smaller_gt_left n m left hn hm =
+    bool_cases (leb n m)
+      (λ h. rw h (grind only hn))
+      (λ h. rw h (grind only hm))
+
+chosen_high : (total least left : ℕ) (ns : List ℕ) → total + 1 ≤ least → left ≤ total →
+    ES.chosen least left ns ≡ ES.chosen (total + 1) left ns
+chosen_high _ _ _ [] _ _ = refl
+chosen_high total least left (n ∷ ns) hleast hleft =
+    bool_cases (leb n left)
+      (λ hnl.
+        let hsm1 : ES.smaller n least ≡ n =
+            let hl : leb n least ≡ true = grind only (hnl, hleft, hleast) in rw hl refl in
+        let hsm2 : ES.smaller n (total + 1) ≡ n =
+            let hl : leb n (total + 1) ≡ true = grind only (hnl, hleft) in rw hl refl in
+        rw (hsm1, hsm2, hnl) (ap (n ∷◌) (chosen_high total least (left - n) ns hleast (omega only hleft))))
+      (λ hnl.
+        let hgt : left + 1 ≤ n = grind only hnl in
+        let hf1 = smaller_gt_left n least left hgt (omega only (hleft, hleast)) in
+        let hf2 = smaller_gt_left n (total + 1) left hgt (omega only hleft) in
+        rw (hf1, hf2) (ap (0 ∷◌) (chosen_high total least left ns hleast hleft)))
+
+abbrev All_le : ℕ → List ℕ → Type 0
+All_le _ [] = Unit {0}
+All_le b (n ∷ ns) = (n ≤ b) × All_le b ns
+
+chosen_high_all_le : (total left : ℕ) (ns : List ℕ) → left ≤ total → All_le total (ES.chosen (total + 1) left ns)
+chosen_high_all_le _ _ [] _ = tt
+chosen_high_all_le total left (n ∷ ns) hleft =
+    bool_cases (leb (ES.smaller n (total + 1)) left)
+      (λ h.
+        let hn : n ≤ total = bool_cases (leb n (total + 1))
+              (λ hl. let hs : ES.smaller n (total + 1) ≡ n = rw hl refl in grind only (h, hs, hleft))
+              (λ hl. let hs : ES.smaller n (total + 1) ≡ total + 1 = rw hl refl in absurd (grind only (h, hs, hleft))) in
+        rw h (hn, chosen_high_all_le total (left - ES.smaller n (total + 1)) ns (omega only hleft)))
+      (λ h. rw h (omega, chosen_high_all_le total left ns hleft))
+
+cuts_above : (total most : ℕ) (ns : List ℕ) (gs : List Bytes) → total + 1 ≤ most → All_le total ns →
+    ES.cuts most ns gs ≡ ES.cuts (total + 1) ns gs
+cuts_above _ _ [] _ _ _ = refl
+cuts_above _ _ (_ ∷ _) [] _ _ = refl
+cuts_above total most (n ∷ ns) (g ∷ gs) hmost (hn, hns) =
+    let h1 : leb n most ≡ true = grind only (hn, hmost) in
+    let h2 : leb n (total + 1) ≡ true = grind only hn in
+    let hs1 : ES.smaller n most ≡ n = rw h1 refl in
+    let hs2 : ES.smaller n (total + 1) ≡ n = rw h2 refl in
+    rw (hs1, hs2) (ap (take n g ∷◌) (cuts_above total most ns gs hmost hns))
+
+evened_high_least : (total least : ℕ) (gs : List Bytes) → total + 1 ≤ least →
+    ES.evened total least gs ≡ ES.evened total (total + 1) gs
+evened_high_least total least gs hleast =
+    bool_cases (ES.fits (suc total) total (ES.sizes gs))
+      (λ hf. rw hf refl)
+      (λ hf.
+        let hch = chosen_high total least total (ES.sizes gs) hleast omega in
+        let hs1 : total - least ≡ 0 = omega only hleast in
+        let hs2 : total - (total + 1) ≡ 0 = omega in
+        let hall = chosen_high_all_le total total (ES.sizes gs) omega in
+        rw (hf, hch, hs1, hs2) (cuts_above total least (ES.chosen (total + 1) total (ES.sizes gs)) gs hleast hall))
+
+pub evenly_cut_high_least : (total least : ℕ) (g : Guesser) → total + 1 ≤ least →
+    ES.evenly_cut total least g ≡ ES.evenly_cut total (total + 1) g
+evenly_cut_high_least total least g hleast =
+    guesser_ext g (ES.evenly_cut total least g).step (ES.evenly_cut total (total + 1) g).step (λ s slots qs most.
+      let r = g.step s slots qs most in
+      ap (λ out. (r.0, out)) (evened_high_least total least r.1 hleast))
+
+clip_high : (n : ℕ) → 65535 ≤ n → WW.clip n ≡ 65535
+clip_high n hn =
+    bool_cases (leb n 65535)
+      (λ h. let heq : n ≡ 65535 = grind only (h, hn) in rw (h, heq) refl)
+      (λ h. rw h refl)
+
+sifted_high_gain : (gain trial : ℕ) (all : Bool) (qs : List Question) (gs : List Bytes) → 65535 ≤ gain →
+    WW.sifted gain trial all qs gs ≡ WW.sifted 65535 trial all qs gs
+sifted_high_gain _ _ _ [] _ _ = refl
+sifted_high_gain _ _ _ (_ ∷ _) [] _ = refl
+sifted_high_gain gain trial all (q ∷ qs) (g ∷ gs) hg =
+    let hc = clip_high gain hg in
+    rw hc (ap (λ tl. cond (all || WW.pays 65535 trial q g) g [] ∷ tl) (sifted_high_gain gain trial all qs gs hg))
+
+pub second_chance_high_gain : (gain trial often tries : ℕ) (g : Guesser) → 65535 ≤ gain →
+    SC.second_chance gain trial often tries g ≡ SC.second_chance 65535 trial often tries g
+second_chance_high_gain gain trial often tries g hg =
+    guesser_pair_ext g 0 (SC.second_chance gain trial often tries g).step (SC.second_chance 65535 trial often tries g).step (λ s slots qs most.
+      let r = g.step s.0 slots qs most in
+      ap (λ out. ((r.0, SC.after_ask often tries s.1), out)) (sifted_high_gain gain trial (leb often s.1) qs r.1 hg))
+
+sifted_true : (gain trial : ℕ) (qs : List Question) (gs : List Bytes) →
+    WW.sifted gain trial true qs gs ≡ WW.sifted 0 0 true qs gs
+sifted_true _ _ [] _ = refl
+sifted_true _ _ (_ ∷ _) [] = refl
+sifted_true gain trial (_ ∷ qs) (g ∷ gs) = ap (g ∷◌) (sifted_true gain trial qs gs)
+
+pub second_chance_zero_often : (gain trial tries : ℕ) (g : Guesser) →
+    SC.second_chance gain trial 0 tries g ≡ SC.second_chance 0 0 0 tries g
+second_chance_zero_often gain trial tries g =
+    guesser_pair_ext g 0 (SC.second_chance gain trial 0 tries g).step (SC.second_chance 0 0 0 tries g).step (λ s slots qs most.
+      let r = g.step s.0 slots qs most in
+      let h0 : leb 0 s.1 ≡ true = grind in
+      rw h0 (ap (λ out. ((r.0, SC.after_ask 0 tries s.1), out)) (sifted_true gain trial qs r.1)))
+
+abbrev zeros : List Question → List Bytes → List Bytes
+zeros (_ ∷ qs) (_ ∷ gs) = [] ∷ zeros qs gs
+zeros _ _ = []
+
+cap_whole_zero : (qs : List Question) (gs : List Bytes) → BG.cap_whole 0 0 0 qs gs ≡ zeros qs gs
+cap_whole_zero [] _ = refl
+cap_whole_zero (_ ∷ _) [] = refl
+cap_whole_zero (_ ∷ qs) ([] ∷ gs) = ap ([] ∷◌) (cap_whole_zero qs gs)
+cap_whole_zero (q ∷ qs) ((_ ∷ ws) ∷ gs) =
+    let hle : leb (suc (length ws)) 0 ≡ false = grind in
+    let hf : (not (eqb (suc (length ws)) 0) && (BG.passes 0 0 q && false)) ≡ false =
+        bool_cases (not (eqb (suc (length ws)) 0))
+          (λ h1. rw h1 (bool_cases (BG.passes 0 0 q) (λ h2. rw h2 refl) (λ h2. rw h2 refl)))
+          (λ h1. rw h1 refl) in
+    rw (hle, hf) (ap ([] ∷◌) (cap_whole_zero qs gs))
+
+ewb_cap_whole_zero : (qs : List Question) (gs : List Bytes) → EWB.cap_whole 0 0 0 qs gs ≡ zeros qs gs
+ewb_cap_whole_zero [] _ = refl
+ewb_cap_whole_zero (_ ∷ _) [] = refl
+ewb_cap_whole_zero (_ ∷ qs) ([] ∷ gs) = ap ([] ∷◌) (ewb_cap_whole_zero qs gs)
+ewb_cap_whole_zero (q ∷ qs) ((_ ∷ ws) ∷ gs) =
+    let hle : leb (suc (length ws)) 0 ≡ false = grind in
+    let hf : (not (eqb (suc (length ws)) 0) && (EWB.passes 0 0 q && false)) ≡ false =
+        bool_cases (not (eqb (suc (length ws)) 0))
+          (λ h1. rw h1 (bool_cases (EWB.passes 0 0 q) (λ h2. rw h2 refl) (λ h2. rw h2 refl)))
+          (λ h1. rw h1 refl) in
+    rw (hle, hf) (ap ([] ∷◌) (ewb_cap_whole_zero qs gs))
+
+alloc_prop_zero_rem : (b tw mr pw tr : ℕ) (qs : List Question) (gs : List Bytes) →
+    GT.alloc_prop b 0 tw mr pw tr qs gs ≡ zeros qs gs
+alloc_prop_zero_rem _ _ _ _ _ [] _ = refl
+alloc_prop_zero_rem _ _ _ _ _ (_ ∷ _) [] = refl
+alloc_prop_zero_rem b tw mr pw tr (q ∷ qs) (g ∷ gs) =
+    let w = cond (eqb (length g) 0) 0 (GT.weight_of mr pw tr q) in
+    let h0 : ltb 0 0 ≡ false = grind in
+    let hf : (ltb 0 w && false) ≡ false = bool_cases (ltb 0 w) (λ h. rw h refl) (λ h. rw h refl) in
+    rw (h0, hf) (ap ([] ∷◌) (alloc_prop_zero_rem b tw mr pw tr qs gs))
+
+pub gain_trimmed_zero_is_budget_whole : (g : Guesser) → GT.gain_trimmed 0 0 0 0 g ≡ BG.budget_whole 0 0 0 g
+gain_trimmed_zero_is_budget_whole g =
+    guesser_ext g (GT.gain_trimmed 0 0 0 0 g).step (BG.budget_whole 0 0 0 g).step (λ s slots qs most.
+      let r = g.step s slots qs most in
+      let tw = GT.sum_weights 0 0 0 0 qs r.1 in
+      ap (λ out. (r.0, out)) (alloc_prop_zero_rem 0 tw 0 0 0 qs r.1 ∙ sym (cap_whole_zero qs r.1)))
+
+gt_weight_zero_high : (mr tr : ℕ) (q : Question) → 101 ≤ mr → GT.weight_of mr 0 tr q ≡ 0
+gt_weight_zero_high mr tr q hmr =
+    bool_cases (eqb q.tried 0 || ltb q.tried tr)
+      (λ h. rw h refl)
+      (λ h.
+        let tried = GT.cap_num q.tried in
+        let right = GT.cap_num q.right in
+        let r = cond (ltb right tried) right tried in
+        let raw = (r * 100) / tried in
+        let rate = cond (leb raw 100) raw 100 in
+        let hlt : ltb rate mr ≡ true = bool_cases (leb raw 100)
+              (λ hr. let he : rate ≡ raw = rw hr refl in grind only (hr, he, hmr))
+              (λ hr. let he : rate ≡ 100 = rw hr refl in grind only (he, hmr)) in
+        rw (h, hlt) refl)
+
+gt_alloc_zero_probe_high : (b rem tw mr tr : ℕ) (qs : List Question) (gs : List Bytes) → 101 ≤ mr →
+    GT.alloc_prop b rem tw mr 0 tr qs gs ≡ zeros qs gs
+gt_alloc_zero_probe_high _ _ _ _ _ [] _ _ = refl
+gt_alloc_zero_probe_high _ _ _ _ _ (_ ∷ _) [] _ = refl
+gt_alloc_zero_probe_high b rem tw mr tr (q ∷ qs) (g ∷ gs) hmr =
+    let hw = gt_weight_zero_high mr tr q hmr in
+    let hw0 : cond (eqb (length g) 0) 0 (GT.weight_of mr 0 tr q) ≡ 0 =
+        rw hw (bool_cases (eqb (length g) 0) (λ h. rw h refl) (λ h. rw h refl)) in
+    rw hw0 (ap ([] ∷◌) (gt_alloc_zero_probe_high b rem tw mr tr qs gs hmr))
+
+pub gain_trimmed_zero_probe_high_mr : (b mr tr : ℕ) (g : Guesser) → 101 ≤ mr →
+    GT.gain_trimmed b mr 0 tr g ≡ BG.budget_whole 0 0 0 g
+gain_trimmed_zero_probe_high_mr b mr tr g hmr =
+    guesser_ext g (GT.gain_trimmed b mr 0 tr g).step (BG.budget_whole 0 0 0 g).step (λ s slots qs most.
+      let r = g.step s slots qs most in
+      let tw = GT.sum_weights mr 0 tr 0 qs r.1 in
+      ap (λ out. (r.0, out)) (gt_alloc_zero_probe_high b b tw mr tr qs r.1 hmr ∙ sym (cap_whole_zero qs r.1)))
+
+ge_add_cap_eq : (a b : ℕ) → GE.add_cap a (GE.cap_num b) ≡ EWB.add_cap a b
+ge_add_cap_eq a b =
+    bool_cases (ltb b 1048576)
+      (λ h. rw (h, h) refl)
+      (λ h. rw h refl)
+
+ge_sum_tried_eq : (acc : ℕ) (qs : List Question) → GE.sum_tried acc qs ≡ EWB.sum_tried acc qs
+ge_sum_tried_eq _ [] = refl
+ge_sum_tried_eq acc (q ∷ qs) = rw (ge_add_cap_eq acc q.tried) (ge_sum_tried_eq (EWB.add_cap acc q.tried) qs)
+
+ge_sum_right_eq : (acc : ℕ) (qs : List Question) → GE.sum_right acc qs ≡ EWB.sum_right acc qs
+ge_sum_right_eq _ [] = refl
+ge_sum_right_eq acc (q ∷ qs) = rw (ge_add_cap_eq acc q.right) (ge_sum_right_eq (EWB.add_cap acc q.right) qs)
+
+ge_next_ewma_eq : (al prev : ℕ) (qs : List Question) → GE.next_ewma al prev qs ≡ EWB.next_ewma al prev qs
+ge_next_ewma_eq al prev qs = rw (ge_sum_tried_eq 0 qs, ge_sum_right_eq 0 qs) refl
+
+ge_weight_zero_high : (mr tr : ℕ) (q : Question) → 101 ≤ mr → GE.weight_of mr 0 tr q ≡ 0
+ge_weight_zero_high mr tr q hmr =
+    bool_cases (eqb q.tried 0 || ltb q.tried tr)
+      (λ h. rw h refl)
+      (λ h.
+        let tried = GE.cap_num q.tried in
+        let right = GE.cap_num q.right in
+        let r = cond (ltb right tried) right tried in
+        let raw = (r * 100) / tried in
+        let rate = cond (leb raw 100) raw 100 in
+        let hlt : ltb rate mr ≡ true = bool_cases (leb raw 100)
+              (λ hr. let he : rate ≡ raw = rw hr refl in grind only (hr, he, hmr))
+              (λ hr. let he : rate ≡ 100 = rw hr refl in grind only (he, hmr)) in
+        rw (h, hlt) refl)
+
+ge_alloc_zero_probe_high : (b rem tw mr tr : ℕ) (qs : List Question) (gs : List Bytes) → 101 ≤ mr →
+    GE.alloc_prop b rem tw mr 0 tr qs gs ≡ zeros qs gs
+ge_alloc_zero_probe_high _ _ _ _ _ [] _ _ = refl
+ge_alloc_zero_probe_high _ _ _ _ _ (_ ∷ _) [] _ = refl
+ge_alloc_zero_probe_high b rem tw mr tr (q ∷ qs) (g ∷ gs) hmr =
+    let hw = ge_weight_zero_high mr tr q hmr in
+    let hw0 : cond (eqb (length g) 0) 0 (GE.weight_of mr 0 tr q) ≡ 0 =
+        rw hw (bool_cases (eqb (length g) 0) (λ h. rw h refl) (λ h. rw h refl)) in
+    rw hw0 (ap ([] ∷◌) (ge_alloc_zero_probe_high b rem tw mr tr qs gs hmr))
+
+pub gain_ewma_zero_probe_high_mr : (mn mx al mr tr : ℕ) (g : Guesser) → 101 ≤ mr →
+    GE.gain_ewma mn mx al mr 0 tr g ≡ EWB.ewma_budget 0 0 al 0 0 g
+gain_ewma_zero_probe_high_mr mn mx al mr tr g hmr =
+    guesser_pair_ext g 50 (GE.gain_ewma mn mx al mr 0 tr g).step (EWB.ewma_budget 0 0 al 0 0 g).step (λ s slots qs most.
+      let r = g.step s.0 slots qs most in
+      let hne = ge_next_ewma_eq al s.1 qs in
+      let b = GE.eff_budget mn mx (GE.next_ewma al s.1 qs) in
+      let tw = GE.sum_weights mr 0 tr 0 qs r.1 in
+      let hout = ge_alloc_zero_probe_high b b tw mr tr qs r.1 hmr ∙ sym (ewb_cap_whole_zero qs r.1) in
+      rw (hout, hne) refl)
+
+passes_zero_true : (q : Question) → BG.passes 0 0 q ≡ true
+passes_zero_true q =
+    let hl : ltb q.tried 0 ≡ false = grind in
+    let h0 : leb (0 * BG.clip_long q.tried) (100 * BG.clip_long q.right) ≡ true = grind in
+    rw (hl, h0) refl
+
+take_prefix_all : (xs : Bytes) → BG.take_prefix xs (length xs) ≡ xs
+take_prefix_all [] = refl
+take_prefix_all (w ∷ ws) = ap (w ∷◌) (take_prefix_all ws)
+
+cap_whole_id : (rem : ℕ) (qs : List Question) (gs : List Bytes) → EB.all_tokens gs ≤ rem → length gs ≤ length qs →
+    BG.cap_whole rem 0 0 qs gs ≡ gs
+cap_whole_id _ [] [] _ _ = refl
+cap_whole_id _ (_ ∷ _) [] _ _ = refl
+cap_whole_id _ [] (_ ∷ _) _ hlen = absurd (omega only hlen)
+cap_whole_id rem (_ ∷ qs) ([] ∷ gs) htok hlen =
+    ap ([] ∷◌) (cap_whole_id rem qs gs (omega only htok) (omega only hlen))
+cap_whole_id rem (q ∷ qs) ((w ∷ ws) ∷ gs) htok hlen =
+    let hne : eqb (suc (length ws)) 0 ≡ false = grind in
+    let hp = passes_zero_true q in
+    let hle : leb (suc (length ws)) rem ≡ true = grind only htok in
+    rw (hne, hp, hle) (ap ((w ∷ ws) ∷◌) (cap_whole_id (rem - suc (length ws)) qs gs (omega only htok) (omega only hlen)))
+
+cap_trim_id : (rem : ℕ) (qs : List Question) (gs : List Bytes) → EB.all_tokens gs ≤ rem → length gs ≤ length qs →
+    BG.cap_trim rem 0 0 qs gs ≡ gs
+cap_trim_id _ [] [] _ _ = refl
+cap_trim_id _ (_ ∷ _) [] _ _ = refl
+cap_trim_id _ [] (_ ∷ _) _ hlen = absurd (omega only hlen)
+cap_trim_id rem (_ ∷ qs) ([] ∷ gs) htok hlen =
+    ap ([] ∷◌) (cap_trim_id rem qs gs (omega only htok) (omega only hlen))
+cap_trim_id rem (q ∷ qs) ((w ∷ ws) ∷ gs) htok hlen =
+    let hne : eqb (suc (length ws)) 0 ≡ false = grind in
+    let hp = passes_zero_true q in
+    let hpos : ltb 0 rem ≡ true = grind only htok in
+    let hle : leb (suc (length ws)) rem ≡ true = grind only htok in
+    let htp = take_prefix_all ws in
+    rw (hne, hp, hpos, hle, htp) (ap ((w ∷ ws) ∷◌) (cap_trim_id (rem - suc (length ws)) qs gs (omega only htok) (omega only hlen)))
+
+begins_len : (rule : Bytes → ℕ → Bytes) (qs : List Question) (gs : List Bytes) → Begins rule qs gs → length gs ≤ length qs
+begins_len _ _ [] _ = omega
+begins_len _ [] (_ ∷ _) h = absurd h
+begins_len rule (_ ∷ qs) (_ ∷ gs) (_, h) = let hr = begins_len rule qs gs h in omega only hr
+
+whole_len : (rule : Bytes → ℕ → Bytes) (qs : List Question) (most : List ℕ) (gs : List Bytes) → Whole_or_none rule qs most gs → length gs ≤ length qs
+whole_len _ _ _ [] _ = omega
+whole_len _ [] _ (_ ∷ _) h = absurd h
+whole_len _ (_ ∷ _) [] (_ ∷ _) h = absurd h
+whole_len rule (_ ∷ qs) (_ ∷ most) (_ ∷ gs) (_, h) = let hr = whole_len rule qs most gs h in omega only hr
+
+pub budget_whole_within_id : (b : ℕ) (g : Guesser) → EB.Within b g → Own_words g → BG.budget_whole b 0 0 g ≡ g
+budget_whole_within_id b g w ow =
+    guesser_ext g (BG.budget_whole b 0 0 g).step g.step (λ s slots qs most.
+      let r = g.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_whole_id b qs r.1 (w s slots qs most) (begins_len ow.rule qs r.1 (ow.each s slots qs most))))
+
+pub budget_trim_within_id : (b : ℕ) (g : Guesser) → EB.Within b g → Own_words g → BG.budget_trim b 0 0 g ≡ g
+budget_trim_within_id b g w ow =
+    guesser_ext g (BG.budget_trim b 0 0 g).step g.step (λ s slots qs most.
+      let r = g.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_trim_id b qs r.1 (w s slots qs most) (begins_len ow.rule qs r.1 (ow.each s slots qs most))))
+
+pub budget_whole_within_own_text_id : (b : ℕ) (g : Guesser) → EB.Within b g → Own_text g → BG.budget_whole b 0 0 g ≡ g
+budget_whole_within_own_text_id b g w ot =
+    guesser_ext g (BG.budget_whole b 0 0 g).step g.step (λ s slots qs most.
+      let r = g.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_whole_id b qs r.1 (w s slots qs most) (whole_len ot.rule qs most r.1 (ot.each s slots qs most))))
+
+pub budget_trim_within_own_text_id : (b : ℕ) (g : Guesser) → EB.Within b g → Own_text g → BG.budget_trim b 0 0 g ≡ g
+budget_trim_within_own_text_id b g w ot =
+    guesser_ext g (BG.budget_trim b 0 0 g).step g.step (λ s slots qs most.
+      let r = g.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_trim_id b qs r.1 (w s slots qs most) (whole_len ot.rule qs most r.1 (ot.each s slots qs most))))
+
+take_prefix_len_le : (xs : Bytes) (n : ℕ) → n ≤ length xs → length (BG.take_prefix xs n) ≡ n
+take_prefix_len_le [] zero _ = refl
+take_prefix_len_le (_ ∷ _) zero _ = refl
+take_prefix_len_le [] (suc _) h = absurd (omega only h)
+take_prefix_len_le (_ ∷ ws) (suc k) h = ap suc (take_prefix_len_le ws k (omega only h))
+
+take_prefix_min : (xs : Bytes) (n1 n2 : ℕ) → n1 ≤ n2 → BG.take_prefix (BG.take_prefix xs n2) n1 ≡ BG.take_prefix xs n1
+take_prefix_min [] _ _ _ = refl
+take_prefix_min (_ ∷ _) zero zero _ = refl
+take_prefix_min (_ ∷ _) zero (suc _) _ = refl
+take_prefix_min (_ ∷ _) (suc _) zero h = absurd (omega only h)
+take_prefix_min (w ∷ ws) (suc k1) (suc k2) h = ap (w ∷◌) (take_prefix_min ws k1 k2 (omega only h))
+
+cap_trim_zero_rem : (qs : List Question) (gs : List Bytes) → BG.cap_trim 0 0 0 qs gs ≡ zeros qs gs
+cap_trim_zero_rem [] _ = refl
+cap_trim_zero_rem (_ ∷ _) [] = refl
+cap_trim_zero_rem (_ ∷ qs) (g ∷ gs) =
+    let h0 : ltb 0 0 ≡ false = grind in
+    let hf : (not (eqb (length g) 0) && false) ≡ false =
+        bool_cases (not (eqb (length g) 0)) (λ h. rw h refl) (λ h. rw h refl) in
+    rw (h0, hf) (ap ([] ∷◌) (cap_trim_zero_rem qs gs))
+
+zeros_cap_trim : (rem : ℕ) (qs : List Question) (gs : List Bytes) → zeros qs (BG.cap_trim rem 0 0 qs gs) ≡ zeros qs gs
+zeros_cap_trim _ [] _ = refl
+zeros_cap_trim _ (_ ∷ _) [] = refl
+zeros_cap_trim rem (q ∷ qs) (g ∷ gs) =
+    let ok = not (eqb (length g) 0) && (ltb 0 rem && BG.passes 0 0 q) in
+    let n = cond (leb (length g) rem) (length g) rem in
+    ap ([] ∷◌) (zeros_cap_trim (cond ok (rem - n) rem) qs gs)
+
+cap_trim_compose_le : (b1 b2 : ℕ) (qs : List Question) (gs : List Bytes) → b1 ≤ b2 →
+    BG.cap_trim b1 0 0 qs (BG.cap_trim b2 0 0 qs gs) ≡ BG.cap_trim b1 0 0 qs gs
+cap_trim_compose_le _ _ [] _ _ = refl
+cap_trim_compose_le _ _ (_ ∷ _) [] _ = refl
+cap_trim_compose_le b1 b2 (_ ∷ qs) ([] ∷ gs) hle = ap ([] ∷◌) (cap_trim_compose_le b1 b2 qs gs hle)
+cap_trim_compose_le zero b2 (q ∷ qs) ((w ∷ ws) ∷ gs) _ =
+    cap_trim_zero_rem (q ∷ qs) (BG.cap_trim b2 0 0 (q ∷ qs) ((w ∷ ws) ∷ gs)) ∙ zeros_cap_trim b2 (q ∷ qs) ((w ∷ ws) ∷ gs) ∙ sym (cap_trim_zero_rem (q ∷ qs) ((w ∷ ws) ∷ gs))
+cap_trim_compose_le (suc k1) b2 (q ∷ qs) ((w ∷ ws) ∷ gs) hle =
+    let hne : eqb (suc (length ws)) 0 ≡ false = grind in
+    let hp = passes_zero_true q in
+    let hb1 : ltb 0 (suc k1) ≡ true = grind in
+    let hb2 : ltb 0 b2 ≡ true = grind only hle in
+    let n2 = cond (leb (suc (length ws)) b2) (suc (length ws)) b2 in
+    let n1 = cond (leb (suc (length ws)) (suc k1)) (suc (length ws)) (suc k1) in
+    let hn2_le : n2 ≤ suc (length ws) = bool_cases (leb (suc (length ws)) b2) (λ h. rw h omega) (λ h. rw h (grind only h)) in
+    let hn2_pos : 1 ≤ n2 = bool_cases (leb (suc (length ws)) b2) (λ h. rw h omega) (λ h. rw h (omega only hle)) in
+    let hn1_le_n2 : n1 ≤ n2 =
+        bool_cases (leb (suc (length ws)) b2)
+          (λ h2. bool_cases (leb (suc (length ws)) (suc k1)) (λ h1. rw (h1, h2) omega) (λ h1. rw (h1, h2) (grind only h1)))
+          (λ h2. bool_cases (leb (suc (length ws)) (suc k1)) (λ h1. rw (h1, h2) (grind only (h1, hle))) (λ h1. rw (h1, h2) (omega only hle))) in
+    let hrem_le : suc k1 - n1 ≤ b2 - n2 =
+        bool_cases (leb (suc (length ws)) b2)
+          (λ h2. bool_cases (leb (suc (length ws)) (suc k1)) (λ h1. rw (h1, h2) (omega only hle)) (λ h1. rw (h1, h2) omega))
+          (λ h2. bool_cases (leb (suc (length ws)) (suc k1)) (λ h1. rw (h1, h2) (absurd (grind only (h1, h2, hle)))) (λ h1. rw (h1, h2) omega)) in
+    let hlen2 : length (BG.take_prefix (w ∷ ws) n2) ≡ n2 = take_prefix_len_le (w ∷ ws) n2 hn2_le in
+    let hne0 : eqb n2 0 ≡ false = grind only hn2_pos in
+    let hmin : cond (leb n2 (suc k1)) n2 (suc k1) ≡ n1 =
+        bool_cases (leb (suc (length ws)) b2)
+          (λ h2. rw h2 refl)
+          (λ h2.
+            let hl1 : leb (suc (length ws)) (suc k1) ≡ false = grind only (h2, hle) in
+            bool_cases (leb b2 (suc k1))
+              (λ h3. let heq : b2 ≡ suc k1 = grind only (h3, hle) in rw (h2, hl1, h3, heq) refl)
+              (λ h3. rw (h2, hl1, h3) refl)) in
+    let htp = take_prefix_min (w ∷ ws) n1 n2 hn1_le_n2 in
+    rw (hne, hp, hb1, hb2, hlen2, hne0, hmin, htp) (ap (BG.take_prefix (w ∷ ws) n1 ∷◌) (cap_trim_compose_le (suc k1 - n1) (b2 - n2) qs gs hrem_le))
+
+pub budget_trim_compose_le : (b1 b2 : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_trim b1 0 0 (BG.budget_trim b2 0 0 g) ≡ BG.budget_trim b1 0 0 g
+budget_trim_compose_le b1 b2 g hle =
+    guesser_ext g (BG.budget_trim b1 0 0 (BG.budget_trim b2 0 0 g)).step (BG.budget_trim b1 0 0 g).step (λ s slots qs most.
+      let r = g.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_trim_compose_le b1 b2 qs r.1 hle))
+
+ea_clip_le : (n : ℕ) → EA.clip n ≤ n
+ea_clip_le n =
+    bool_cases (leb n 65535)
+      (λ h. rw h omega)
+      (λ h. rw h (grind only h))
+
+ea_plus_le : (a b : ℕ) → EA.plus a b ≤ a + b
+ea_plus_le a b =
+    let hc = ea_clip_le b in
+    bool_cases (leb a (4294967295 - EA.clip b))
+      (λ h. rw h (omega only hc))
+      (λ h. rw h (let hgt : 4294967295 - EA.clip b + 1 ≤ a = grind only h in omega only (hc, hgt)))
+
+ea_weighed_bound : (a0 a1 a2 : ℕ) (qs : List Question) (gs : List Bytes) →
+    (EA.weighed (a0, a1, a2) qs gs).0 ≤ a0 + (EB.all_tokens gs + EB.all_tokens gs)
+ea_weighed_bound _ _ _ [] _ = omega
+ea_weighed_bound _ _ _ (_ ∷ _) [] = omega
+ea_weighed_bound a0 a1 a2 (q ∷ qs) ([] ∷ gs) =
+    let hr = ea_weighed_bound a0 a1 a2 qs gs in
+    omega only hr
+ea_weighed_bound a0 a1 a2 (q ∷ qs) ((w ∷ ws) ∷ gs) =
+    let hne : eqb (suc (length ws)) 0 ≡ false = grind in
+    let b1 = EA.plus a0 (suc (EA.clip (suc (length ws)))) in
+    let h1 = ea_plus_le a0 (suc (EA.clip (suc (length ws)))) in
+    let hc = ea_clip_le (suc (length ws)) in
+    let h2 = ea_weighed_bound b1 (cond (eqb q.tried 0) a1 (EA.plus a1 1)) (cond (eqb q.tried 0) a2 (EA.plus a2 (EA.clip (suc (length ws)) * EA.clip (EA.percent q)))) qs gs in
+    rw hne (omega only (h1, hc, h2))
+
+ea_worth_zero_true : (quiet : ℕ) (s : ℕ × ℕ × ℕ) → EA.worth 0 0 0 quiet s ≡ true
+ea_worth_zero_true quiet s =
+    let h0 : leb 0 quiet ≡ true = grind in
+    rw h0 (bool_cases (leb s.0 0) (λ h. rw h refl) (λ h. rw h refl))
+
+pub earning_within_free : (t share often free : ℕ) (g : Guesser) → EB.Within t g → t + t ≤ free →
+    EA.earning share often free g ≡ EA.earning 0 0 0 g
+earning_within_free t share often free g w hfree =
+    guesser_pair_ext g 0 (EA.earning share often free g).step (EA.earning 0 0 0 g).step (λ s slots qs most.
+      let r = g.step s.0 slots qs most in
+      let wt = w s.0 slots qs most in
+      let hw = ea_weighed_bound 0 0 0 qs r.1 in
+      let hle : leb (EA.weighed (0, 0, 0) qs r.1).0 free ≡ true = grind only (wt, hw, hfree) in
+      let hz = ea_worth_zero_true s.1 (EA.weighed (0, 0, 0) qs r.1) in
+      rw (hle, hz) refl)
+
+pub earning_all_within_free : (t share often free : ℕ) (g : Guesser) → EB.Within t g → t + t ≤ free →
+    EA.earning_all share often free g ≡ EA.earning 0 0 0 g
+earning_all_within_free t share often free g w hfree =
+    guesser_pair_ext g 0 (EA.earning_all share often free g).step (EA.earning 0 0 0 g).step (λ s slots qs most.
+      let r = g.step s.0 slots qs most in
+      let wt = w s.0 slots qs most in
+      let hw = ea_weighed_bound 0 0 0 qs r.1 in
+      let hle : leb (EA.weighed (0, 0, 0) qs r.1).0 free ≡ true = grind only (wt, hw, hfree) in
+      let hz = ea_worth_zero_true s.1 (EA.weighed (0, 0, 0) qs r.1) in
+      rw (hle, hz) refl)
+
+cap_whole_len : (rem mr tr : ℕ) (qs : List Question) (gs : List Bytes) → length (BG.cap_whole rem mr tr qs gs) ≤ length qs
+cap_whole_len _ _ _ [] _ = omega
+cap_whole_len _ _ _ (_ ∷ _) [] = omega
+cap_whole_len rem mr tr (q ∷ qs) (g ∷ gs) =
+    let tk = not (eqb (length g) 0) && (BG.passes mr tr q && leb (length g) rem) in
+    let hr = cap_whole_len (cond tk (rem - length g) rem) mr tr qs gs in
+    omega only hr
+
+cap_trim_len : (rem mr tr : ℕ) (qs : List Question) (gs : List Bytes) → length (BG.cap_trim rem mr tr qs gs) ≤ length qs
+cap_trim_len _ _ _ [] _ = omega
+cap_trim_len _ _ _ (_ ∷ _) [] = omega
+cap_trim_len rem mr tr (q ∷ qs) (g ∷ gs) =
+    let ok = not (eqb (length g) 0) && (ltb 0 rem && BG.passes mr tr q) in
+    let n = cond (leb (length g) rem) (length g) rem in
+    let hr = cap_trim_len (cond ok (rem - n) rem) mr tr qs gs in
+    omega only hr
+
+alloc_two_tier_len : (rh rm hi mn tr : ℕ) (qs : List Question) (gs : List Bytes) → length (PB.alloc_two_tier rh rm hi mn tr qs gs) ≤ length qs
+alloc_two_tier_len _ _ _ _ _ [] _ = omega
+alloc_two_tier_len _ _ _ _ _ (_ ∷ _) [] = omega
+alloc_two_tier_len rh rm hi mn tr (q ∷ qs) (g ∷ gs) =
+    let t = PB.tier_of hi mn tr q in
+    let take_hi = not (eqb (length g) 0) && (eqb t 2 && leb (length g) rh) in
+    let take_mid = not (eqb (length g) 0) && (eqb t 1 && leb (length g) rm) in
+    bool_cases take_hi
+      (λ h. rw h (let hr = alloc_two_tier_len (rh - length g) rm hi mn tr qs gs in omega only hr))
+      (λ h. rw h (bool_cases take_mid
+        (λ hm. rw hm (let hr = alloc_two_tier_len rh (rm - length g) hi mn tr qs gs in omega only hr))
+        (λ hm. rw hm (let hr = alloc_two_tier_len rh rm hi mn tr qs gs in omega only hr))))
+
+alloc_prop_len : (b rem tw mr pw tr : ℕ) (qs : List Question) (gs : List Bytes) → length (GT.alloc_prop b rem tw mr pw tr qs gs) ≤ length qs
+alloc_prop_len _ _ _ _ _ _ [] _ = omega
+alloc_prop_len _ _ _ _ _ _ (_ ∷ _) [] = omega
+alloc_prop_len b rem tw mr pw tr (q ∷ qs) (g ∷ gs) =
+    let w = cond (eqb (length g) 0) 0 (GT.weight_of mr pw tr q) in
+    let ok = ltb 0 w && (ltb 0 rem && ltb 0 tw) in
+    let share = (b * w) / tw in
+    let want = cond (eqb share 0) 1 share in
+    let cap_g = cond (leb want (length g)) want (length g) in
+    let tk = cond (leb cap_g rem) cap_g rem in
+    let hr = alloc_prop_len b (cond ok (rem - tk) rem) tw mr pw tr qs gs in
+    omega only hr
+
+sift_budget_len : (rem gn tr : ℕ) (all : Bool) (qs : List Question) (gs : List Bytes) → length (SB.sift_budget rem gn tr all qs gs) ≤ length qs
+sift_budget_len _ _ _ _ [] _ = omega
+sift_budget_len _ _ _ _ (_ ∷ _) [] = omega
+sift_budget_len rem gn tr all (q ∷ qs) (g ∷ gs) =
+    let tk = not (eqb (length g) 0) && (leb (length g) rem && (all || SB.pays gn tr q g)) in
+    let hr = sift_budget_len (cond tk (rem - length g) rem) gn tr all qs gs in
+    omega only hr
+
+pub budget_whole_absorb_whole : (b1 b2 mr tr : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_whole b2 0 0 (BG.budget_whole b1 mr tr g) ≡ BG.budget_whole b1 mr tr g
+budget_whole_absorb_whole b1 b2 mr tr g hle =
+    let g1 = BG.budget_whole b1 mr tr g in
+    let w = GWL.within_mono b1 b2 g1 hle (GWL.budget_whole_within b1 mr tr g) in
+    guesser_ext g1 (BG.budget_whole b2 0 0 g1).step g1.step (λ s slots qs most.
+      let r = g1.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_whole_id b2 qs r.1 (w s slots qs most) (cap_whole_len b1 mr tr qs (g.step s slots qs most).1)))
+
+pub budget_trim_absorb_whole : (b1 b2 mr tr : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_trim b2 0 0 (BG.budget_whole b1 mr tr g) ≡ BG.budget_whole b1 mr tr g
+budget_trim_absorb_whole b1 b2 mr tr g hle =
+    let g1 = BG.budget_whole b1 mr tr g in
+    let w = GWL.within_mono b1 b2 g1 hle (GWL.budget_whole_within b1 mr tr g) in
+    guesser_ext g1 (BG.budget_trim b2 0 0 g1).step g1.step (λ s slots qs most.
+      let r = g1.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_trim_id b2 qs r.1 (w s slots qs most) (cap_whole_len b1 mr tr qs (g.step s slots qs most).1)))
+
+pub budget_whole_absorb_trim : (b1 b2 mr tr : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_whole b2 0 0 (BG.budget_trim b1 mr tr g) ≡ BG.budget_trim b1 mr tr g
+budget_whole_absorb_trim b1 b2 mr tr g hle =
+    let g1 = BG.budget_trim b1 mr tr g in
+    let w = GWL.within_mono b1 b2 g1 hle (GWL.budget_trim_within b1 mr tr g) in
+    guesser_ext g1 (BG.budget_whole b2 0 0 g1).step g1.step (λ s slots qs most.
+      let r = g1.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_whole_id b2 qs r.1 (w s slots qs most) (cap_trim_len b1 mr tr qs (g.step s slots qs most).1)))
+
+pub budget_trim_absorb_trim : (b1 b2 mr tr : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_trim b2 0 0 (BG.budget_trim b1 mr tr g) ≡ BG.budget_trim b1 mr tr g
+budget_trim_absorb_trim b1 b2 mr tr g hle =
+    let g1 = BG.budget_trim b1 mr tr g in
+    let w = GWL.within_mono b1 b2 g1 hle (GWL.budget_trim_within b1 mr tr g) in
+    guesser_ext g1 (BG.budget_trim b2 0 0 g1).step g1.step (λ s slots qs most.
+      let r = g1.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_trim_id b2 qs r.1 (w s slots qs most) (cap_trim_len b1 mr tr qs (g.step s slots qs most).1)))
+
+pub budget_whole_absorb_priority : (b1 b2 hi mn tr : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_whole b2 0 0 (PB.priority_budget b1 hi mn tr g) ≡ PB.priority_budget b1 hi mn tr g
+budget_whole_absorb_priority b1 b2 hi mn tr g hle =
+    let g1 = PB.priority_budget b1 hi mn tr g in
+    let w = GWL.within_mono b1 b2 g1 hle (GWL.priority_budget_within b1 hi mn tr g) in
+    guesser_ext g1 (BG.budget_whole b2 0 0 g1).step g1.step (λ s slots qs most.
+      let r = g1.step s slots qs most in
+      let gs = (g.step s slots qs most).1 in
+      ap (λ out. (r.0, out)) (cap_whole_id b2 qs r.1 (w s slots qs most) (alloc_two_tier_len b1 (PB.high_left b1 hi mn tr qs gs) hi mn tr qs gs)))
+
+pub budget_trim_absorb_priority : (b1 b2 hi mn tr : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_trim b2 0 0 (PB.priority_budget b1 hi mn tr g) ≡ PB.priority_budget b1 hi mn tr g
+budget_trim_absorb_priority b1 b2 hi mn tr g hle =
+    let g1 = PB.priority_budget b1 hi mn tr g in
+    let w = GWL.within_mono b1 b2 g1 hle (GWL.priority_budget_within b1 hi mn tr g) in
+    guesser_ext g1 (BG.budget_trim b2 0 0 g1).step g1.step (λ s slots qs most.
+      let r = g1.step s slots qs most in
+      let gs = (g.step s slots qs most).1 in
+      ap (λ out. (r.0, out)) (cap_trim_id b2 qs r.1 (w s slots qs most) (alloc_two_tier_len b1 (PB.high_left b1 hi mn tr qs gs) hi mn tr qs gs)))
+
+pub budget_whole_absorb_gain_trimmed : (b1 b2 mr pw tr : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_whole b2 0 0 (GT.gain_trimmed b1 mr pw tr g) ≡ GT.gain_trimmed b1 mr pw tr g
+budget_whole_absorb_gain_trimmed b1 b2 mr pw tr g hle =
+    let g1 = GT.gain_trimmed b1 mr pw tr g in
+    let w = GWL.within_mono b1 b2 g1 hle (GWL.gain_trimmed_within b1 mr pw tr g) in
+    guesser_ext g1 (BG.budget_whole b2 0 0 g1).step g1.step (λ s slots qs most.
+      let r = g1.step s slots qs most in
+      let gs = (g.step s slots qs most).1 in
+      ap (λ out. (r.0, out)) (cap_whole_id b2 qs r.1 (w s slots qs most) (alloc_prop_len b1 b1 (GT.sum_weights mr pw tr 0 qs gs) mr pw tr qs gs)))
+
+pub budget_trim_absorb_gain_trimmed : (b1 b2 mr pw tr : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_trim b2 0 0 (GT.gain_trimmed b1 mr pw tr g) ≡ GT.gain_trimmed b1 mr pw tr g
+budget_trim_absorb_gain_trimmed b1 b2 mr pw tr g hle =
+    let g1 = GT.gain_trimmed b1 mr pw tr g in
+    let w = GWL.within_mono b1 b2 g1 hle (GWL.gain_trimmed_within b1 mr pw tr g) in
+    guesser_ext g1 (BG.budget_trim b2 0 0 g1).step g1.step (λ s slots qs most.
+      let r = g1.step s slots qs most in
+      let gs = (g.step s slots qs most).1 in
+      ap (λ out. (r.0, out)) (cap_trim_id b2 qs r.1 (w s slots qs most) (alloc_prop_len b1 b1 (GT.sum_weights mr pw tr 0 qs gs) mr pw tr qs gs)))
+
+pub budget_whole_absorb_streak : (b1 b2 gn tr of ts : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_whole b2 0 0 (SB.streak_budget b1 gn tr of ts g) ≡ SB.streak_budget b1 gn tr of ts g
+budget_whole_absorb_streak b1 b2 gn tr of ts g hle =
+    let g1 = SB.streak_budget b1 gn tr of ts g in
+    let w = GWL.within_mono b1 b2 g1 hle (GWL.streak_budget_within b1 gn tr of ts g) in
+    guesser_ext g1 (BG.budget_whole b2 0 0 g1).step g1.step (λ s slots qs most.
+      let r = g1.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_whole_id b2 qs r.1 (w s slots qs most) (sift_budget_len b1 gn tr (leb of s.1) qs (g.step s.0 slots qs most).1)))
+
+pub budget_trim_absorb_streak : (b1 b2 gn tr of ts : ℕ) (g : Guesser) → b1 ≤ b2 →
+    BG.budget_trim b2 0 0 (SB.streak_budget b1 gn tr of ts g) ≡ SB.streak_budget b1 gn tr of ts g
+budget_trim_absorb_streak b1 b2 gn tr of ts g hle =
+    let g1 = SB.streak_budget b1 gn tr of ts g in
+    let w = GWL.within_mono b1 b2 g1 hle (GWL.streak_budget_within b1 gn tr of ts g) in
+    guesser_ext g1 (BG.budget_trim b2 0 0 g1).step g1.step (λ s slots qs most.
+      let r = g1.step s slots qs most in
+      ap (λ out. (r.0, out)) (cap_trim_id b2 qs r.1 (w s slots qs most) (sift_budget_len b1 gn tr (leb of s.1) qs (g.step s.0 slots qs most).1)))
