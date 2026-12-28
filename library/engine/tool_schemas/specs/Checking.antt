@@ -1,0 +1,72 @@
+from Rattle.json.specs.Message use equal
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use any, quotes
+from Rattle.ordinary.types use pieces-Piece as Piece
+from Rattle.strict_json.specs.Checking use holds_data, holds_names, scalar, starts
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.today_first.specs.Serving use explained
+from Rattle.tool_schemas.types use Fault, Item, Kind, Swept
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub lacking : Kind → Bytes → Bool
+lacking Kind.Rules name = any name [ bytes "\"multipleOf\"", bytes "\"uniqueItems\"", bytes "\"contains\"", bytes "\"minContains\"", bytes "\"maxContains\"" ]
+lacking Kind.Names name = false
+lacking Kind.Data name = false
+
+abbrev pub below : Kind → Bytes → Kind
+below Kind.Rules name = cond (holds_names name) Kind.Names (cond (holds_data name) Kind.Data Kind.Rules)
+below Kind.Names name = Kind.Rules
+below Kind.Data name = Kind.Data
+
+abbrev pub fields : Kind → List Item → List Piece → Swept
+fields kind out [] = Swept.Next out
+fields kind out (p ∷ ps) = cond (quotes p.name) (cond (lacking kind p.name) (Swept.Bad (Fault.Lacks p.name)) (fields kind (out ++ [ record { kind = below kind p.name; value = p.value } ]) ps)) (Swept.Bad Fault.Broken)
+
+abbrev pub items : Kind → List Item → List Piece → Swept
+items kind out [] = Swept.Next out
+items kind out (p ∷ ps) = items kind (out ++ [ record { kind = kind; value = p.value } ]) ps
+
+abbrev pub open_one : Kind → Bytes → Swept
+open_one kind v =
+    cond (starts 123 v) (elim (pieces true v) [ | none ↦ Swept.Bad Fault.Broken | some ps ↦ fields kind [] ps ])
+      (cond (starts 91 v) (elim (pieces false v) [ | none ↦ Swept.Bad Fault.Broken | some ps ↦ items kind [] ps ])
+        (cond (scalar v) (Swept.Next []) (Swept.Bad Fault.Broken)))
+
+abbrev pub sweep : List Item → List Item → Swept
+sweep out [] = Swept.Next out
+sweep out (i ∷ is) = elim (open_one i.kind i.value) [ | Swept.Bad f ↦ Swept.Bad f | Swept.Next more ↦ sweep (out ++ more) is ]
+
+abbrev pub rounds : ℕ → List Item → Option Fault
+rounds zero level = some Fault.Deep
+rounds (suc left) [] = none
+rounds (suc left) (i ∷ is) = elim (sweep [] (i ∷ is)) [ | Swept.Bad f ↦ some f | Swept.Next more ↦ rounds left more ]
+
+abbrev pub fault : Bytes → Option Fault
+fault v = cond (starts 123 v) (rounds 64 [ record { kind = Kind.Rules; value = v } ]) (some Fault.Shapeless)
+
+abbrev pub bare : Bytes → Bytes
+bare name = take (length name - 2) (drop 1 name)
+
+abbrev pub told : Bytes → Bytes
+told why = explained (bytes "\"tools\"") why
+
+abbrev pub lacks : Bytes → Bytes
+lacks name = (bytes "This server can't apply the keyword " ++ bare name) ++ bytes " in the parameters of a tool with strict. Leave out the keyword or strict."
+
+abbrev pub blamed : Fault → Bytes
+blamed Fault.Broken = told (bytes "The parameters of a tool with strict aren't valid JSON.")
+blamed Fault.Deep = told (bytes "The parameters of a tool with strict are nested more than 64 levels deep.")
+blamed Fault.Shapeless = told (bytes "The parameters of a tool with strict must be a schema for an object.")
+blamed (Fault.Lacks name) = told (lacks name)
+
+abbrev pub blamed_if : Option Fault → Option Bytes
+blamed_if none = none
+blamed_if (some f) = some (blamed f)
+
+abbrev pub refused : Bytes → Option Bytes
+refused v = blamed_if (fault v)

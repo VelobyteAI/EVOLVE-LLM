@@ -1,0 +1,81 @@
+from Rattle.conversing.specs.Wishes use given
+from Rattle.json.specs.Message use equal
+from Rattle.ordinary.specs.Pieces use pieces
+from Rattle.ordinary.specs.Plain use nothing
+from Rattle.ordinary.types use pieces-Piece as Piece
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tag_rules.types use Tool
+from Rattle.tool_schemas.specs.Checking use refused
+from Rattle.tools_forced.specs.Wishing use bare, is, parted, plain, sole, truth
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+abbrev pub default_schema : Bytes
+default_schema = bytes "{\"type\": \"object\", \"properties\": {}}"
+
+abbrev pub schema_or : Option Bytes → Bytes
+schema_or none = default_schema
+schema_or (some v) = cond (nothing v || equal v (bytes "{}")) default_schema v
+
+abbrev pub entry : List Piece → Option Tool
+entry all = elim (sole (given (bytes "\"name\"") all)) [
+    | none ↦ none
+    | some n ↦ cond (plain n) (some (record { name = n; strict = is (bytes "true") (sole (given (bytes "\"strict\"") all)); schema = schema_or (sole (given (bytes "\"parameters\"") all)) })) none ]
+
+abbrev pub of_function : Option Bytes → Option Tool
+of_function none = none
+of_function (some f) = elim (pieces true f) [ | none ↦ none | some all ↦ entry all ]
+
+abbrev pub in_function : List Piece → Option Tool
+in_function all = cond (is (bytes "\"function\"") (sole (given (bytes "\"type\"") all))) (of_function (sole (given (bytes "\"function\"") all))) none
+
+abbrev pub tool_of : Bytes → Option Tool
+tool_of v = elim (pieces true v) [ | none ↦ none | some all ↦ in_function all ]
+
+abbrev pub collect : List Tool → List Piece → Option (List Tool)
+collect out [] = some out
+collect out (p ∷ ps) = elim (tool_of p.value) [ | none ↦ none | some t ↦ collect (out ++ [ t ]) ps ]
+
+abbrev pub has : Bytes → List Piece → Bool
+has _ [] = false
+has name (p ∷ ps) = cond (equal p.name name) true (has name ps)
+
+abbrev pub odd : List Piece → Bool
+odd all = has (bytes "\"$ref\"") all || (has (bytes "\"anyOf\"") all || (has (bytes "\"oneOf\"") all || (has (bytes "\"allOf\"") all || has (bytes "\"minProperties\"") all)))
+
+abbrev pub no_need : List Piece → Bool
+no_need all = not (has (bytes "\"required\"") all) || is (bytes "[]") (sole (given (bytes "\"required\"") all))
+
+abbrev pub easy : Option (List Piece) → Bool
+easy none = false
+easy (some all) = is (bytes "\"object\"") (sole (given (bytes "\"type\"") all)) && (no_need all && not (odd all))
+
+abbrev pub bare_fits : Tool → Bool
+bare_fits t = not t.strict || easy (pieces true t.schema)
+
+abbrev pub full : Tool → Bytes
+full t = bytes "{\"type\": \"sequence\", \"elements\": [{\"type\": \"json_schema\", \"style\": \"qwen_xml\", \"json_schema\": " ++ (cond t.strict t.schema (bytes "true") ++ bytes "}, {\"type\": \"const_string\", \"value\": \"\\n</function>\\n\"}]}")
+
+abbrev pub content : Tool → Bytes
+content t = cond (bare_fits t) (bytes "{\"type\": \"or\", \"elements\": [{\"type\": \"const_string\", \"value\": \"</function>\\n\"}, " ++ (full t ++ bytes "]}")) (full t)
+
+abbrev pub one : Tool → Bytes
+one t = bytes "{\"type\": \"tag\", \"begin\": \"<tool_call>\\n<function=" ++ (bare t.name ++ (bytes ">\\n\", \"content\": " ++ (content t ++ bytes ", \"end\": \"</tool_call>\"}")))
+
+abbrev pub tags : Bytes → List Tool → Bytes
+tags out [] = out
+tags out (t ∷ ts) = tags (out ++ (parted out (bytes ", ") ++ one t)) ts
+
+abbrev pub calls : Bool → Bool → List Tool → Bytes
+calls must once tools = bytes "{\"type\": \"triggered_tags\", \"triggers\": [\"<tool_call>\\n<function=\"], \"at_least_one\": " ++ (truth must ++ (bytes ", \"stop_after_first\": " ++ (truth once ++ (bytes ", \"tags\": [" ++ (tags [] tools ++ bytes "]}")))))
+
+abbrev pub written : Bool → Bool → List Tool → Bytes
+written must once tools =
+    cond must (bytes "{\"type\": \"structural_tag\", \"format\": {\"type\": \"sequence\", \"elements\": [{\"type\": \"optional\", \"content\": {\"type\": \"const_string\", \"value\": \"\\n\\n\"}}, " ++ (calls true once tools ++ bytes "]}}"))
+      (bytes "{\"type\": \"structural_tag\", \"format\": " ++ (calls false once tools ++ bytes "}"))
+
+abbrev pub first_fault : List Tool → Option Bytes
+first_fault [] = none
+first_fault (t ∷ ts) = cond t.strict (elim (refused t.schema) [ | none ↦ first_fault ts | some wire ↦ some wire ]) (first_fault ts)
