@@ -1,0 +1,463 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use asked_among::{Choice, Which};
+use asked_anew::Change;
+use conversing::{Book, Menu};
+use field_parts::{Found, found};
+use http::{Body, body};
+use ordinary::{Piece, pieces};
+use reasoning::Wanted;
+use style_kind::asked;
+
+#[derive(Drop)]
+pub struct Level {
+    pub word: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub struct Known {
+    pub said: Vec<u8>,
+    pub level: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub struct Habits {
+    pub known: Vec<Known>,
+    pub strict: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Switch {
+    Unsaid,
+    On,
+    Off,
+    Odd,
+}
+
+#[derive(Drop)]
+pub enum Said {
+    Nothing,
+    Unclear,
+    Word(Vec<u8>),
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn known(said: &[u8], level: &[u8]) -> Known
+    ensures { result ≡ record { said = said.now; level = level.now } }
+{
+    Known { said: copied(said), level: copied(level) }
+}
+
+#[total]
+pub fn qwen4_habits_open() -> Habits
+    ensures { result ≡ specs.qwen4_habits }
+{
+    let mut all = Vec::new();
+    all.push(known(b"\"minimal\"", b"low"));
+    all.push(known(b"\"low\"", b"low"));
+    all.push(known(b"\"high\"", b"high"));
+    all.push(known(b"\"xhigh\"", b"xhigh"));
+    all.push(known(b"\"none\"", b"off"));
+    all.push(known(b"\"off\"", b"off"));
+    Habits { known: all, strict: true }
+}
+
+#[total]
+pub fn deepseek_habits_open() -> Habits
+    ensures { result ≡ specs.deepseek_habits }
+{
+    let mut all = Vec::new();
+    all.push(known(b"\"minimal\"", b"low"));
+    all.push(known(b"\"low\"", b"low"));
+    all.push(known(b"\"high\"", b"high"));
+    all.push(known(b"\"xhigh\"", b"high"));
+    all.push(known(b"\"max\"", b"max"));
+    all.push(known(b"\"none\"", b"off"));
+    Habits { known: all, strict: false }
+}
+
+#[total]
+pub fn low_open() -> Level
+    ensures { result ≡ specs.low }
+{
+    Level { word: copied(b"low") }
+}
+
+#[total]
+pub fn xhigh_open() -> Level
+    ensures { result ≡ specs.xhigh }
+{
+    Level { word: copied(b"xhigh") }
+}
+
+#[total]
+pub fn most_open() -> Level
+    ensures { result ≡ specs.most }
+{
+    Level { word: copied(b"max") }
+}
+
+#[total]
+pub fn no_thinking_open() -> Level
+    ensures { result ≡ specs.no_thinking }
+{
+    Level { word: copied(b"off") }
+}
+
+#[total]
+fn level_of(known: &[Known], said: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.level_of known.now said.now }
+{
+    let mut rest = known;
+    while !rest.is_empty() {
+        if rest[0].said.as_slice() == said { return Some(copied(&rest[0].level)); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn switch_in(given: Found) -> Switch
+    ensures { result ≡ specs.switch_in given }
+{
+    match given {
+        Found::Missing => Switch::Unsaid,
+        Found::Twice => Switch::Odd,
+        Found::One(v) => if v.as_slice() == b"true" { Switch::On } else if v.as_slice() == b"false" { Switch::Off } else { Switch::Odd },
+    }
+}
+
+#[total]
+fn first_switch(one: Switch, other: Switch) -> Switch
+    ensures { result ≡ specs.first_switch one other }
+{
+    match one {
+        Switch::Unsaid => other,
+        Switch::On => Switch::On,
+        Switch::Off => Switch::Off,
+        Switch::Odd => Switch::Odd,
+    }
+}
+
+#[total]
+fn said_in(given: Found) -> Said
+    ensures { result ≡ specs.said_in given }
+{
+    match given {
+        Found::Missing => Said::Nothing,
+        Found::Twice => Said::Unclear,
+        Found::One(v) => if v.as_slice() == b"null" || v.as_slice() == b"\"medium\"" { Said::Nothing } else { Said::Word(v) },
+    }
+}
+
+#[total]
+fn or_effort(one: Said, other: Said) -> Said
+    ensures { result ≡ specs.or_effort one other }
+{
+    match one {
+        Said::Nothing => other,
+        Said::Unclear => Said::Unclear,
+        Said::Word(v) => Said::Word(v),
+    }
+}
+
+#[total]
+fn known_only(all: &[Piece]) -> bool
+    ensures { result ≡ specs.known_only all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        let name = rest[0].name.as_slice();
+        if !(name == b"\"thinking\"" || (name == b"\"enable_thinking\"" || name == b"\"reasoning_effort\"")) { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn alone(all: Option<Vec<Piece>>) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.alone all }
+{
+    match all {
+        None => None,
+        Some(all) => if known_only(&all) { Some(all) } else { None },
+    }
+}
+
+#[total]
+fn kwargs_in(given: Found) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.kwargs_in given }
+{
+    match given {
+        Found::Missing => Some(Vec::new()),
+        Found::Twice => None,
+        Found::One(v) => if v.as_slice() == b"null" { Some(Vec::new()) } else { alone(pieces(true, &v)) },
+    }
+}
+
+#[total]
+fn on_with(strict: bool, level: Option<Vec<u8>>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.on_with strict level }
+{
+    match level {
+        None => None,
+        Some(level) => if level.as_slice() == b"off" { if strict { None } else { Some(copied(b"high")) } } else { Some(level) },
+    }
+}
+
+#[total]
+fn off_or(strict: bool, level: Option<Vec<u8>>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.off_or strict level }
+{
+    if !strict { return Some(copied(b"off")); }
+    match level {
+        None => None,
+        Some(level) => if level.as_slice() == b"off" { Some(copied(b"off")) } else { None },
+    }
+}
+
+#[total]
+fn turned(habits: &Habits, switch: Switch, level: Option<Vec<u8>>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.turned habits.now switch level }
+{
+    match switch {
+        Switch::Unsaid => level,
+        Switch::On => on_with(habits.strict, level),
+        Switch::Off => off_or(habits.strict, level),
+        Switch::Odd => None,
+    }
+}
+
+#[total]
+fn decide(habits: &Habits, switch: Switch, said: Said) -> Option<Vec<u8>>
+    ensures { result ≡ specs.decide habits.now switch said }
+{
+    match said {
+        Said::Nothing => match switch {
+            Switch::Unsaid => Some(copied(b"high")),
+            Switch::On => Some(copied(b"high")),
+            Switch::Off => Some(copied(b"off")),
+            Switch::Odd => None,
+        },
+        Said::Unclear => match switch {
+            Switch::Unsaid => None,
+            Switch::On => None,
+            Switch::Off => None,
+            Switch::Odd => None,
+        },
+        Said::Word(v) => {
+            let level = level_of(&habits.known, &v);
+            match switch {
+                Switch::Unsaid => turned(habits, Switch::Unsaid, level),
+                Switch::On => turned(habits, Switch::On, level),
+                Switch::Off => turned(habits, Switch::Off, level),
+                Switch::Odd => turned(habits, Switch::Odd, level),
+            }
+        }
+    }
+}
+
+#[total]
+fn with_kwargs(habits: &Habits, rest: &[Piece], kwargs: Option<Vec<Piece>>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.with_kwargs habits.now rest.now kwargs }
+{
+    match kwargs {
+        None => None,
+        Some(all) => decide(habits, first_switch(switch_in(found(b"\"thinking\"", &all)), switch_in(found(b"\"enable_thinking\"", &all))),
+            or_effort(said_in(found(b"\"reasoning_effort\"", rest)), said_in(found(b"\"reasoning_effort\"", &all)))),
+    }
+}
+
+#[total]
+fn level_in(habits: &Habits, rest: Option<Vec<Piece>>) -> Option<Vec<u8>>
+    ensures { result ≡ specs.level_in habits.now rest }
+{
+    match rest {
+        None => None,
+        Some(rest) => with_kwargs(habits, &rest, kwargs_in(found(b"\"chat_template_kwargs\"", &rest))),
+    }
+}
+
+#[total]
+fn which_of(level: Option<Vec<u8>>) -> Which
+    ensures { result ≡ specs.which_of level }
+{
+    match level {
+        None => Which::High,
+        Some(level) => {
+            if level.as_slice() == b"off" { return Which::Off; }
+            if level.as_slice() == b"low" { return Which::Low; }
+            if level.as_slice() == b"high" { return Which::High; }
+            Which::Top
+        }
+    }
+}
+
+#[derive(Drop)]
+struct EffortChoice {
+    book: Book,
+    menu: Menu,
+    habits: Habits,
+}
+
+impl<level l> Choice<l> for EffortChoice
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.effort_choice it.book it.menu it.habits };
+
+    #[total]
+    fn which(&self, raw: &[u8]) -> Which {
+        which_of(level_in(&self.habits, asked(&self.book, &self.menu, raw)))
+    }
+}
+
+#[total]
+pub fn effort_choice_open<level l>(book: Book, menu: Menu, habits: Habits) -> impl Choice<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Choice.meaning result ≡ specs.effort_choice book menu habits }
+{
+    EffortChoice { book, menu, habits }
+}
+
+#[total]
+fn not_off(level: Option<Vec<u8>>) -> bool
+    ensures { result ≡ specs.not_off level }
+{
+    match level {
+        None => false,
+        Some(level) => level.as_slice() != b"off",
+    }
+}
+
+#[derive(Drop)]
+struct EffortThinks {
+    book: Book,
+    menu: Menu,
+    habits: Habits,
+}
+
+impl<level l> Wanted<l> for EffortThinks
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.effort_thinks it.book it.menu it.habits };
+
+    #[total]
+    fn wants(&self, id: u64, raw: &[u8]) -> bool {
+        not_off(level_in(&self.habits, asked(&self.book, &self.menu, raw)))
+    }
+}
+
+#[total]
+pub fn effort_thinks_open<level l>(book: Book, menu: Menu, habits: Habits) -> impl Wanted<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Wanted.meaning result ≡ specs.effort_thinks book menu habits }
+{
+    EffortThinks { book, menu, habits }
+}
+
+#[total]
+fn split(limit: u32, whole: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.split (specs.frame limit whole.now) }
+{
+    match body(limit, whole) {
+        Ok(Body::Whole(text)) => pieces(true, text),
+        Ok(Body::Wait(_need)) => None,
+        Err(()) => None,
+    }
+}
+
+#[total]
+fn all_sent(book: &Book, menu: &Menu, raw: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.all_sent book.now menu.now raw.now }
+{
+    if raw.starts_with(b"GET ") { return None; }
+    if raw.starts_with(b"POST /v1/completions HTTP/1.1\r\n") { return None; }
+    split(book.request, raw)
+}
+
+#[total]
+fn is_switch(name: &[u8]) -> bool
+    ensures { result ≡ specs.is_switch name.now }
+{
+    name == b"\"reasoning_effort\"" || name == b"\"chat_template_kwargs\""
+}
+
+#[total]
+fn says_any(all: &[Piece]) -> bool
+    ensures { result ≡ specs.says_any all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if is_switch(&rest[0].name) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn dropped(all: Vec<Piece>) -> Vec<Piece>
+    ensures { result ≡ specs.dropped all }
+{
+    let mut out = Vec::new();
+    for piece in all {
+        if !is_switch(&piece.name) { out.push(piece); }
+    }
+    out
+}
+
+#[total]
+fn settled_in(level: Option<Vec<u8>>, all: Option<Vec<Piece>>) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.settled_in level all }
+{
+    let Some(level) = level else { return None; };
+    let Some(all) = all else { return None; };
+    if !says_any(&all) { return None; }
+    let mut out = dropped(all);
+    if level.as_slice() == b"off" { out.push(Piece { name: copied(b"\"chat_template_kwargs\""), value: copied(b"{\"enable_thinking\": false}") }); }
+    Some(out)
+}
+
+#[derive(Drop)]
+struct SettledEffort {
+    book: Book,
+    menu: Menu,
+    habits: Habits,
+}
+
+impl<level l> Change<l> for SettledEffort
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.settled_effort it.book it.menu it.habits };
+
+    #[total]
+    fn anew(&self, raw: &[u8]) -> Option<Vec<Piece>> {
+        settled_in(level_in(&self.habits, asked(&self.book, &self.menu, raw)), all_sent(&self.book, &self.menu, raw))
+    }
+}
+
+#[total]
+pub fn settled_effort_open<level l>(book: Book, menu: Menu, habits: Habits) -> impl Change<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Change.meaning result ≡ specs.settled_effort book menu habits }
+{
+    SettledEffort { book, menu, habits }
+}

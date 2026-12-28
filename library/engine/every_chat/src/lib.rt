@@ -1,0 +1,109 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use asked_anew::Change;
+use conversing::{Book, Menu, others};
+use http::{Body, body};
+use ordinary::{Piece, pieces};
+use tools_first::something;
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn again(all: &[Piece]) -> Vec<Piece>
+    ensures { result ≡ all.now }
+{
+    let mut out = Vec::new();
+    let mut rest = all;
+    while !rest.is_empty() {
+        out.push(Piece { name: copied(&rest[0].name), value: copied(&rest[0].value) });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn split(limit: u32, whole: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.split (specs.frame limit whole.now) }
+{
+    match body(limit, whole) {
+        Ok(Body::Whole(text)) => pieces(true, text),
+        Ok(Body::Wait(_need)) => None,
+        Err(()) => None,
+    }
+}
+
+#[total]
+fn all_sent(book: &Book, menu: &Menu, raw: &[u8]) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.all_sent book.now menu.now raw.now }
+{
+    if raw.starts_with(b"GET ") { return None; }
+    if raw.starts_with(b"POST /v1/completions HTTP/1.1\r\n") { return None; }
+    split(book.request, raw)
+}
+
+#[total]
+fn of_calls(name: &[u8]) -> bool
+    ensures { result ≡ specs.of_calls name.now }
+{
+    name == b"\"tools\"" || (name == b"\"tool_choice\"" || name == b"\"parallel_tool_calls\"")
+}
+
+#[total]
+fn plain(all: Vec<Piece>) -> Vec<Piece>
+    ensures { result ≡ specs.plain all }
+{
+    let mut out = Vec::new();
+    for piece in all {
+        if !of_calls(&piece.name) { out.push(piece); }
+    }
+    out
+}
+
+#[total]
+fn with_none(menu: &Menu, all: Option<Vec<Piece>>) -> Option<Vec<Piece>>
+    ensures { result ≡ specs.with_none menu.now all }
+{
+    let Some(all) = all else { return None; };
+    let rest = others(&menu.settings, again(&all));
+    if something(b"\"tools\"", &rest) { return None; }
+    let mut out = plain(all);
+    out.push(Piece { name: copied(b"\"tools\""), value: copied(b"[{\"type\": \"function\", \"function\": {\"name\": \"none\"}}]") });
+    out.push(Piece { name: copied(b"\"tool_choice\""), value: copied(b"\"none\"") });
+    Some(out)
+}
+
+#[derive(Drop)]
+struct EveryChat {
+    book: Book,
+    menu: Menu,
+}
+
+impl<level l> Change<l> for EveryChat
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.every_chat it.book it.menu };
+
+    #[total]
+    fn anew(&self, raw: &[u8]) -> Option<Vec<Piece>> {
+        with_none(&self.menu, all_sent(&self.book, &self.menu, raw))
+    }
+}
+
+#[total]
+pub fn every_chat_open<level l>(book: Book, menu: Menu) -> impl Change<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Change.meaning result ≡ specs.every_chat book menu }
+{
+    EveryChat { book, menu }
+}
