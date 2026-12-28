@@ -32,6 +32,11 @@ pub struct Times {
     prompt: usize,
     issue: usize,
     issue_row: usize,
+    issue_some: usize,
+    issue_many: usize,
+    issue_edge: usize,
+    few_fixed: usize,
+    few_root: usize,
     client: usize,
     seed: usize,
     unit: usize,
@@ -140,6 +145,7 @@ struct Sums {
 
 #[derive(Drop)]
 struct Card {
+    most: usize,
     now: usize,
     free: usize,
     took: usize,
@@ -167,16 +173,16 @@ fn times_of(bytes: &[u8]) -> Times {
     Times {
         again: word(bytes, 0) > 0, apart: word(bytes, 1) > 0, delay: word(bytes, 2), bank: word(bytes, 3), budget: word(bytes, 4), piece: word(bytes, 5),
         chats: word(bytes, 6), rounds: word(bytes, 7), warm: word(bytes, 8), fixed: word(bytes, 9), row: word(bytes, 10), prompt: word(bytes, 11),
-        issue: word(bytes, 12), issue_row: word(bytes, 13), client: word(bytes, 14), seed: word(bytes, 15), unit: if word(bytes, 22) == 64 { 64 } else { 32 }, ramp: word(bytes, 23), luck,
+        issue: word(bytes, 12), issue_row: word(bytes, 13), client: word(bytes, 14), seed: word(bytes, 15), unit: if word(bytes, 22) == 64 { 64 } else { 32 }, ramp: word(bytes, 23), issue_some: word(bytes, 24), issue_many: word(bytes, 25), issue_edge: word(bytes, 26), few_fixed: word(bytes, 27), few_root: word(bytes, 28), luck,
     }
 }
 
 #[total]
 fn turns_of(bytes: &[u8]) -> Vec<Turn> {
     let mut out = Vec::new();
-    let count = word(bytes, 24);
+    let count = word(bytes, 29);
     for i in 0..count {
-        let at = i.saturating_mul(3).saturating_add(25);
+        let at = i.saturating_mul(3).saturating_add(30);
         let out_ = word(bytes, at.saturating_add(1));
         if out_ == 0 { return out; }
         out.push(Turn { read: word(bytes, at), out: out_, first: word(bytes, at.saturating_add(2)) > 0 });
@@ -311,12 +317,12 @@ fn is_same(streams: &[Stream], one: &Query) -> bool {
 }
 
 #[total]
-fn asked_more(streams: &mut Vec<Stream>, one: &Query, same: bool) {
+fn asked_more(streams: &mut Vec<Stream>, one: &Query, same: bool, most: usize) {
     let end = one.keep.saturating_add(one.rest.len());
     if one.slot >= streams.len() { return; }
     if same {
         let guesses = one.rest.len().saturating_sub(1);
-        streams[one.slot].over = guesses > 0 && guesses < streams[one.slot].offered && guesses < 16;
+        streams[one.slot].over = guesses > 0 && guesses < streams[one.slot].offered && guesses < most;
     }
     if end > streams[one.slot].goal { streams[one.slot].goal = end; }
     streams[one.slot].open = streams[one.slot].open.saturating_add(1);
@@ -429,7 +435,8 @@ fn forward(card: &mut Card, words: &[u32], unit: usize) {
                     }
                     placed(&mut card.streams, one.slot, stream, card.births);
                 }
-                asked_more(&mut card.streams, one, same);
+                if same && one.rest.len().saturating_sub(1) > card.most { card.most = one.rest.len().saturating_sub(1); }
+                asked_more(&mut card.streams, one, same, card.most);
                 let end = one.keep.saturating_add(one.rest.len());
                 let wanted = if one.want == 0 { 1 } else { one.want };
                 entries.push(Entry { slot: one.slot, born: born_at(&card.streams, one.slot), first: end.saturating_add(1).saturating_sub(wanted), end, want: one.want });
@@ -574,6 +581,23 @@ fn count_groups(card: &mut Card, writes: &[bool], reads: &[bool]) {
 }
 
 #[total]
+fn root(of: usize) -> usize {
+    let mut found = 0usize;
+    for i in 0..1300usize {
+        if i.saturating_mul(i) <= of { found = i; }
+    }
+    found
+}
+
+#[total]
+fn by_rows(times: &Times, writers: usize) -> usize {
+    let many = times.fixed.saturating_add(times.row.saturating_mul(writers) / 1000);
+    if times.few_root == 0 { return many; }
+    let few = times.few_fixed.saturating_add(times.few_root.saturating_mul(root(writers.saturating_mul(10000))) / 100);
+    if few < many { few } else { many }
+}
+
+#[total]
 fn launch(card: &mut Card, times: &Times) -> bool {
     let mut left = times.budget;
     let mut got: Vec<Got> = Vec::new();
@@ -656,9 +680,10 @@ fn launch(card: &mut Card, times: &Times) -> bool {
         if read < 200 { card.sum.small = card.sum.small.saturating_add(1); }
         count_groups(card, &writes, &reads);
     }
-    let issued = card.now.saturating_add(times.issue).saturating_add(times.issue_row.saturating_mul(rows));
+    let more_issue = if read == 0 { 0 } else if read <= times.issue_edge { times.issue_some } else { times.issue_many };
+    let issued = card.now.saturating_add(times.issue).saturating_add(times.issue_row.saturating_mul(rows)).saturating_add(more_issue);
     let begin = if card.free > card.now { card.free } else { card.now };
-    let ends = begin.saturating_add(times.fixed).saturating_add(times.row.saturating_mul(writers) / 1000).saturating_add(times.prompt.saturating_mul(read) / 1000);
+    let ends = begin.saturating_add(by_rows(times, writers)).saturating_add(times.prompt.saturating_mul(read) / 1000);
     card.free = if ends > issued { ends } else { issued };
     card.rounds.push(Round { ends: card.free, got });
     card.now = issued;
@@ -914,7 +939,7 @@ where
     let mut streams = Vec::new();
     for _ in 0..seats { streams.push(nothing()); }
     let sum = Sums { on: false, since: 0, rounds: 0, writers: 0, prompt: 0, small: 0, kept: 0, chosen: 0, calls: 0, given: 0, groups, waited: 0, begun: 0, next: 0, began: 0, moved: 0, seen, held };
-    let mut card = Card { now: 0, free: 0, took: 0, births: 0, sum, streams, calls: Vec::new(), sent: Vec::new(), rounds: Vec::new() };
+    let mut card = Card { most: 0, now: 0, free: 0, took: 0, births: 0, sum, streams, calls: Vec::new(), sent: Vec::new(), rounds: Vec::new() };
     let mut chats = Vec::new();
     for i in 0..times.chats {
         let mut chat = Chat { name: i, name_of: 0, turn: 0, prompt: Vec::new(), due: 0, waits: false, out: 1, got: 0, came: 0, sent: 0 };
