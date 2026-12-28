@@ -1,0 +1,96 @@
+from Prim.Native.Nat use ℕ
+from Rattle.json_value.specs.Tree use Value
+from Rattle.json_value.specs.Tree.Members use member, no_more
+from Rattle.json_value.specs.Tree.Value use object, string
+from Rattle.rendering.specs.Pieces use Piece, Run, runs
+from Rattle.rendering.specs.Pieces.Piece use fixed, given, said
+from Rattle.rendering.specs.Pieces.Run use ids, words
+from Rattle.rendering.specs.Shape use Call, Message, Speaker, render
+from Rattle.rendering.specs.Shape.Speaker use assistant, system, tool, user
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tooled_qwen4.specs.Form use Signs, Way, plain, qwen4
+from Rattle.tooled_qwen4.specs.Trimming use trimmed
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev signs : Signs
+signs = record { start = 1; stop = 2; call = 3; called = 4; think = 5; thought = 6 }
+
+abbrev name : ℕ → Bytes
+name i =
+    cond (eqb i 1) (bytes "[start]") (cond (eqb i 2) (bytes "[stop]") (cond (eqb i 3) (bytes "[call]") (cond (eqb i 4) (bytes "[called]")
+      (cond (eqb i 5) (bytes "<think>") (bytes "</think>")))))
+
+abbrev names : List ℕ → Bytes
+names [] = []
+names (i ∷ rest) = name i ++ names rest
+
+abbrev flat : List Piece → Bytes
+flat [] = []
+flat (given i ∷ rest) = names i ++ flat rest
+flat (fixed text ∷ rest) = text ++ flat rest
+flat (said text ∷ rest) = text ++ flat rest
+
+abbrev shown : Option (List Piece) → Bytes
+shown none = bytes "refused"
+shown (some pieces) = flat pieces
+
+abbrev way : Bool → Bool → Way
+way thinks keeps = record { signs = signs; effort = cond thinks (bytes "high") (bytes "off"); thinks = thinks; keeps = keeps }
+
+abbrev prompt : Bool → Bool → List Value → List Message → Bytes
+prompt thinks keeps tools ms = shown (render (qwen4 (way thinks keeps)) tools ms)
+
+abbrev says : Speaker → Bytes → Message
+says who text = record { speaker = who; text = text; reasoning = none; calls = []; answers = none }
+
+abbrev thought_first : Bytes → Bytes → List Call → Message
+thought_first thoughts text calls = record { speaker = assistant; text = text; reasoning = some thoughts; calls = calls; answers = none }
+
+abbrev result : Bytes → Bytes → Message
+result id text = record { speaker = tool; text = text; reasoning = none; calls = []; answers = some id }
+
+abbrev get : Value
+get = object (member (bytes "type") (string (bytes "function")) (member (bytes "function")
+    (object (member (bytes "parameters") (object (member (bytes "type") (string (bytes "object")) no_more)) (member (bytes "name") (string (bytes "get")) no_more))) no_more))
+
+a_question : prompt true true [] [ says user (bytes "hi") ] ≡
+    bytes "[start]system\nReasoning effort is set to high.[stop]\n[start]user\nhi[stop]\n[start]assistant\n<think>"
+a_question = refl
+
+without_thinking : prompt false true [] [ says system (bytes "be brief"), says user (bytes "hi") ] ≡
+    bytes "[start]system\nReasoning effort is set to off.[stop]\n[start]system\nbe brief[stop]\n[start]user\nhi[stop]\n[start]assistant\n<think></think>"
+without_thinking = refl
+
+earlier_thoughts_stay : prompt true true [] [ says user (bytes "hi"), thought_first (bytes " hm\n") (bytes "\nyes ") [], says user (bytes "why") ] ≡
+    bytes "[start]system\nReasoning effort is set to high.[stop]\n[start]user\nhi[stop]\n[start]assistant\n<think>hm</think>yes[stop]\n[start]user\nwhy[stop]\n[start]assistant\n<think>"
+earlier_thoughts_stay = refl
+
+unless_told_otherwise : prompt true false [] [ says user (bytes "hi"), thought_first (bytes "hm") (bytes "yes") [], says user (bytes "why") ] ≡
+    bytes "[start]system\nReasoning effort is set to high.[stop]\n[start]user\nhi[stop]\n[start]assistant\n<think></think>yes[stop]\n[start]user\nwhy[stop]\n[start]assistant\n<think>"
+unless_told_otherwise = refl
+
+two_calls_and_a_result : prompt true true []
+    [ says user (bytes "hi"),
+      thought_first (bytes "hm") (bytes "Look.") [ record { id = some (bytes "a"); name = bytes "get"; arguments = bytes "{\"x\": 1}" }, record { id = some (bytes "b"); name = bytes "f"; arguments = bytes "{}" } ],
+      result (bytes "a") (bytes "one") ] ≡
+    bytes "[start]system\nReasoning effort is set to high.[stop]\n[start]user\nhi[stop]\n[start]assistant\n<think>hm</think>Look.[call]\n<function=get>\n<parameter=x>\n1\n</parameter>\n</function>\n[called][call]\n<function=f>\n</function>\n[called][stop]\n[start]tool\none\n[stop]\n[start]assistant\n<think>"
+two_calls_and_a_result = refl
+
+a_tool_is_listed : prompt true true [ get ] [ says user (bytes "hi") ] ≡
+    bytes "[start]system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"parameters\": {\"type\": \"object\"}, \"name\": \"get\"}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n[call]\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n[called][stop]\n[start]user\nhi[stop]\n[start]assistant\n<think>"
+a_tool_is_listed = refl
+
+a_text_that_begins_with_a_line_break : runs (plain (way true true) (bytes "user\n") (bytes "\nhi")) ≡
+    [ ids [ 1 ], words (bytes "user\n"), ids [], words (bytes "\nhi"), ids [ 2 ], words [ 10 ] ]
+a_text_that_begins_with_a_line_break = refl
+
+white_of_every_kind : trimmed (227 ∷ 128 ∷ 128 ∷ 194 ∷ 160 ∷ bytes " \ta b\n" ++ (226 ∷ 128 ∷ 169 ∷ 10 ∷ [])) ≡ bytes "a b"
+white_of_every_kind = refl
+
+ends_with_a_reply : prompt false true [] [ says user (bytes "hi"), says assistant (bytes "yes") ] ≡ bytes "refused"
+ends_with_a_reply = refl

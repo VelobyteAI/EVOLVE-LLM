@@ -1,0 +1,115 @@
+from Prim.Native.Nat use ℕ
+from Rattle.json_value.specs.Tree use Value, print
+from Rattle.rendering.specs.Pieces use Piece
+from Rattle.rendering.specs.Pieces.Piece use fixed, given
+from Rattle.rendering.specs.Qwen use calls_named, is
+from Rattle.rendering.specs.Shape use Call, Form, Message, Speaker
+from Rattle.rendering.specs.Shape.Speaker use assistant, developer, system, tool, user
+from Rattle.strings.specs.Decode use Bytes
+from Rattle.tag_values.specs.Writing use parameters
+from Rattle.tooled_qwen4.specs.Trimming use trimmed
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+pub record Signs : Type 0 where
+  pub start : ℕ
+  pub stop : ℕ
+  pub call : ℕ
+  pub called : ℕ
+  pub think : ℕ
+  pub thought : ℕ
+
+pub record Way : Type 0 where
+  pub signs : Signs
+  pub effort : Bytes
+  pub thinks : Bool
+  pub keeps : Bool
+
+abbrev pub apart : Piece
+apart = given []
+
+abbrev pub ready : Bool → List Message → Bool
+ready owed [] = owed
+ready _ (m ∷ rest) = ready (not (is (some m.speaker) assistant)) rest
+
+abbrev pub asked_again : List Message → Bool
+asked_again [] = false
+asked_again (m ∷ rest) = is (some m.speaker) user || asked_again rest
+
+abbrev pub or_nothing : Option Bytes → Bytes
+or_nothing none = []
+or_nothing (some text) = text
+
+mod _ (w : Way) where
+  abbrev pub begins : Bytes → List Piece
+  begins who = [ given [ w.signs.start ], fixed who, apart ]
+
+  abbrev pub ends : List Piece
+  ends = [ given [ w.signs.stop ], fixed [ 10 ] ]
+
+  abbrev pub plain : Bytes → Bytes → List Piece
+  plain who text = begins who ++ (fixed text ∷ ends)
+
+  abbrev pub schemas : List Bytes → List Piece
+  schemas [] = []
+  schemas (one ∷ rest) = fixed one ∷ apart ∷ fixed [ 10 ] ∷ apart ∷ schemas rest
+
+  abbrev pub instructed : List Piece
+  instructed =
+      fixed (bytes "</tools>\n\nIf you choose to call a function, use exactly this format:\n") ∷ given [ w.signs.call ] ∷ fixed [ 10 ] ∷ apart ∷
+        fixed (bytes "<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n") ∷ [ given [ w.signs.called ] ]
+
+  abbrev pub offered : List Bytes → List Piece
+  offered [] = []
+  offered (one ∷ rest) =
+      apart ∷ fixed [ 10, 10 ] ∷ apart ∷
+        fixed (bytes "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n") ∷ apart ∷
+        (schemas (one ∷ rest) ++ instructed)
+
+  abbrev pub effort_said : Bytes
+  effort_said = bytes "Reasoning effort is set to " ++ (w.effort ++ [ 46 ])
+
+  abbrev pub head : List Bytes → List Piece
+  head tools = begins (bytes "system\n") ++ (fixed effort_said ∷ (offered tools ++ ends))
+
+  abbrev pub one_call : Call → List Piece
+  one_call c = given [ w.signs.call ] ∷ fixed [ 10 ] ∷ apart ∷ fixed (bytes "<function=") ∷ fixed c.name ∷ fixed (bytes ">\n") ∷
+      (parameters c.arguments ++ [ fixed (bytes "</function>\n"), given [ w.signs.called ] ])
+
+  abbrev pub calls : List Call → List Piece
+  calls [] = []
+  calls (c ∷ rest) = one_call c ++ calls rest
+
+  abbrev pub thoughts : Bool → Message → Bytes
+  thoughts again m = cond (w.keeps || not again) (trimmed (or_nothing m.reasoning)) []
+
+  abbrev pub replies : Bool → Message → List Piece
+  replies again m = begins (bytes "assistant\n") ++
+      (given [ w.signs.think ] ∷ fixed (thoughts again m) ∷ given [ w.signs.thought ] ∷ fixed (trimmed m.text) ∷ (calls m.calls ++ ends))
+
+  abbrev pub results : Message → List Piece
+  results m = begins (bytes "tool\n") ++ (fixed m.text ∷ apart ∷ fixed [ 10 ] ∷ ends)
+
+  abbrev pub spoken : Speaker → Bool → Message → List Piece
+  spoken system _ m = plain (bytes "system\n") m.text
+  spoken developer _ m = plain (bytes "system\n") m.text
+  spoken user _ m = plain (bytes "user\n") m.text
+  spoken assistant again m = replies again m
+  spoken tool _ m = results m
+
+  abbrev pub closes : List Piece
+  closes = begins (bytes "assistant\n") ++ (given [ w.signs.think ] ∷ cond w.thinks [] [ given [ w.signs.thought ] ])
+
+  abbrev pub texts : List Value → List Bytes
+  texts [] = []
+  texts (v ∷ rest) = print v ∷ texts rest
+
+  abbrev pub qwen4 : Form
+  qwen4 = record {
+      allows = λ _ ms. ready false ms && calls_named ms;
+      head = λ tools _. head (texts tools);
+      turn = λ _ _ m later. spoken m.speaker (asked_again later) m;
+      closing = λ _ _. closes
+  }
