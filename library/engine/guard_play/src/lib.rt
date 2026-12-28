@@ -12,7 +12,7 @@ use contract::Ground;
 use guard_ground::{ground_storing, ground_with};
 use loads::{Load, OLDER, Wish, chats_come_back, common_beginning, crowd, failing, failing_long, long_beside_short, mixed_lengths, one_alone, passed_over, same_long_prompt, same_question, second_turn, two_for_one, told_ahead, chats_fill_memory, crowd_told_ahead, same_question_told_ahead, chats_return_alone, LATE_IN, not_ready_at_first, not_ready_then_guesses, fails_unseen, all_come_back, come_back_reworded, newcomers_beside_chats, NEW_REPLY, chats_with_pauses, MANY};
 use packing::{Channel, pack, unpack};
-use port::{Desk, Due, Memory, answered, asked, begun_at, begun_count, rests_in_place, empty_desk, follow, never_guessed, warmth};
+use port::{Desk, Due, Memory, answered, asked, begun_at, empty_desk, follow, never_guessed, warmth};
 pub use port::number;
 use serving::Handle;
 use untold::Untold;
@@ -45,7 +45,6 @@ struct Client {
     waited: usize,
     heard: usize,
     pause: usize,
-    missed: usize,
 }
 
 #[derive(Drop)]
@@ -74,9 +73,7 @@ struct Tally {
     unsaved: usize,
     over: usize,
     missed: usize,
-    idle_calls: usize,
-    idle_replies: usize,
-    twice: usize,
+    beside: usize,
     middle: usize,
 }
 
@@ -84,7 +81,7 @@ struct Tally {
 fn clients_of(wishes: Vec<Wish>) -> Vec<Client> {
     let mut out = Vec::new();
     for wish in wishes {
-        out.push(Client { wish, asked: false, over: false, hit: false, leaves: false, ended: 0, fresh: false, got: 0, out: 0, longest: 0, came: 0, waited: 0, heard: 0, pause: 0, missed: 0 });
+        out.push(Client { wish, asked: false, over: false, hit: false, leaves: false, ended: 0, fresh: false, got: 0, out: 0, longest: 0, came: 0, waited: 0, heard: 0, pause: 0 });
     }
     out
 }
@@ -187,13 +184,6 @@ fn sit_out(clients: &mut Vec<Client>) {
 }
 
 #[total]
-fn missing(client: Client, rests: bool) -> Client {
-    let mut client = client;
-    client.missed = if rests { client.missed.saturating_add(1) } else { 0 };
-    client
-}
-
-#[total]
 fn mark_thirds(clients: &[Client], desk: &mut Desk, now: usize) {
     if desk.two_thirds > 0 { return; }
     let mut work = 0usize;
@@ -204,27 +194,6 @@ fn mark_thirds(clients: &[Client], desk: &mut Desk, now: usize) {
     }
     if desk.third == 0 && got.saturating_mul(3) >= work { desk.third = now; }
     if got.saturating_mul(3) >= work.saturating_mul(2) { desk.two_thirds = now; }
-}
-
-#[total]
-fn left_out(clients: &mut Vec<Client>, desk: &mut Desk, nobody_new: bool) {
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    let mut idle = 0usize;
-    let mut twice = 0usize;
-    for client in std::mem::take(clients) {
-        let rests = client.got > 0 && !client.over && rests_in_place(desk, at);
-        if rests { idle = idle.saturating_add(1); }
-        if rests && client.missed == 1 { twice = twice.saturating_add(1); }
-        out.push(missing(client, rests));
-        at = at.saturating_add(1);
-    }
-    *clients = out;
-    desk.twice = desk.twice.saturating_add(twice);
-    if nobody_new && idle > 0 {
-        desk.idle_calls = desk.idle_calls.saturating_add(1);
-        desk.idle_replies = desk.idle_replies.saturating_add(idle);
-    }
 }
 
 #[total]
@@ -288,7 +257,7 @@ fn tally(clients: &[Client], desk: &Desk, rounds: usize, most_calls: usize, leas
         if clients[i].pause > pause { pause = clients[i].pause; }
         if clients[i].longest > longest { longest = clients[i].longest; }
     }
-    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right, read: desk.read.saturating_sub(got), got, least_read, waited, short_waited: if short > 0 { short_waited / short } else { 0 }, work: work.saturating_add(prompts / READ_IN_A_ROUND), seats, pause, saved: desk.shelf.saved, unsaved: desk.shelf.unsaved, over: desk.shelf.over, missed: desk.shelf.missed, idle_calls: desk.idle_calls, idle_replies: desk.idle_replies, twice: desk.twice, middle: desk.two_thirds.saturating_sub(desk.third) }
+    Tally { finished: all_over(clients), failed, rounds, calls: desk.calls, most_calls, longest, again: desk.again, prompts, hit, given_up, guessed: desk.guessed, right: desk.right, read: desk.read.saturating_sub(got), got, least_read, waited, short_waited: if short > 0 { short_waited / short } else { 0 }, work: work.saturating_add(prompts / READ_IN_A_ROUND), seats, pause, saved: desk.shelf.saved, unsaved: desk.shelf.unsaved, over: desk.shelf.over, missed: desk.shelf.missed, beside: desk.beside, middle: desk.two_thirds.saturating_sub(desk.third) }
 }
 
 #[total]
@@ -315,15 +284,10 @@ where
         if all_over(&clients) { return (tally(&clients, &desk, now, most_calls, least_read, seats), clients, desk); }
         if let Some(due) = answered(&mut desk, now) {
             let Due { at: _, message, failed, slots: _ } = due;
-            let calls = desk.calls;
-            let prompts = desk.with_prompts;
-            let begun = begun_count(&desk);
             let acts = back.step(Event::Heard(Either::Left(0), message));
             take(acts, &mut desk, &mut clients, now);
             struck(&mut clients, &failed);
             sit_out(&mut clients);
-            let nobody_new = desk.with_prompts == prompts && begun_count(&desk) == begun;
-            if desk.calls > calls { left_out(&mut clients, &mut desk, nobody_new); }
         }
         let there = clients.len();
         for which in 0..there {
@@ -385,27 +349,14 @@ fn remark(out: &mut Vec<u8>, name: &[u8], words: &[u8]) {
 }
 
 #[total]
-fn say_left_out(out: &mut Vec<u8>, name: &[u8], told: &Tally) {
-    if told.idle_calls > 0 {
-        remark(out, name, b"calls left running replies out though nobody new went.");
-        out.extend_from_slice(b"\nNumber. ");
-        out.extend_from_slice(name);
-        out.extend_from_slice(&number(told.idle_calls as u64));
-        out.extend_from_slice(b" calls left running replies out for nobody, ");
-        out.extend_from_slice(&number(told.idle_replies as u64));
-        out.extend_from_slice(b" times in all.");
-    }
-    if told.twice > 0 {
-        out.extend_from_slice(b"\nNumber. ");
-        out.extend_from_slice(name);
-        out.extend_from_slice(&number(told.twice as u64));
-        out.extend_from_slice(b" times a running reply was left out of two calls in a row.");
-    }
+fn say_beside(out: &mut Vec<u8>, told: &Tally) {
+    out.extend_from_slice(b" ");
+    say_part(out, told.beside, told.calls);
+    out.extend_from_slice(b" calls went out while another was still under way.");
 }
 
 #[total]
 fn say(out: &mut Vec<u8>, name: &[u8], told: &Tally, failing: bool) {
-    say_left_out(out, name, told);
     out.push(10);
     if stops(told) {
         out.extend_from_slice(b"Stop. ");
@@ -918,6 +869,7 @@ where
     text.extend_from_slice(b" are new. The middle third of all tokens took ");
     text.extend_from_slice(&number(told.middle as u64));
     text.extend_from_slice(b" rounds.");
+    say_beside(&mut text, &told);
     text
 }
 
