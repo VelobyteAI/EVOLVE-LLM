@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .built_for import FIRST, engine_of
 from .evolve import ROOT, Evolve
-from .forms import is_number, part_of, put_at, read_forms, subterms, write
+from .forms import is_number, part_of, put_at, read_forms, subterms, swap, write
 from .handed import LARGEST_NUMBER
 from .library import Library
 from .selection import Selection, short_name
@@ -141,16 +141,25 @@ class Asks:
                 yield "state", (condition, term[at])
 
 
+def both(old, new):
+    yield old, new
+    if not isinstance(old, str):
+        for pair in zip(old, new):
+            yield from both(*pair)
+
+
 class Opened:
-    def __init__(self, steps, library):
+    def __init__(self, steps, library, tied=()):
         if any(step[0] in ("name", "rewrite") for step in steps) or [step[0] for step in steps].count("bind") != 1:
             raise CannotOpen("only a log that writes one engine out in a single step can be opened")
         self.engine = next(step for step in steps if step[0] == "bind")[2]
         ranges, selection = Ranges(library), Selection([("bind", "engine", self.engine)], library)
         self.library, self.places = library, [hole for hole in selection.holes if not hole.is_number]
         found = [hole for hole in selection.holes if hole.is_number]
-        self.numbers, self.closed = [], {}
+        self.numbers, self.closed, self.unproved = [], dict(tied), []
         for hole in found:
+            if hole.name in self.closed:
+                continue
             try:
                 self.numbers.append(self.number(hole, ranges))
             except NoRange as why:
@@ -163,14 +172,49 @@ class Opened:
         self.conditions = [("state", (number.condition, number.word)) for number in self.numbers if number.condition]
         self.kept = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
                      if step[0] in ("bind", "pick") or not any(map(is_number, subterms(step)))]
-        self.parts = list(dict.fromkeys(Asks(library).of(self.term, {*words, *fixed})))
+        self.parts = list(dict.fromkeys([*Asks(library).of(self.term, {*words, *fixed}), *self.stated(steps)]))
         built_in = [term for term in subterms(self.term) if is_number(term) and term not in fixed]
         if built_in:
             raise CannotOpen(f"some numbers of the engine have no name: {' '.join(built_in)}")
 
     def steps(self, evolve, problem):
         said = evolve.verdicts(problem, [*self.conditions, *self.parts])[len(self.conditions):]
+        self.unproved = [part[1] for part, holds in zip(self.parts, said) if not holds]
         return [*self.conditions, *(part for part, holds in zip(self.parts, said) if holds), *self.kept]
+
+    def stated(self, steps):
+        """What the log states of parts that hold numbers, said of the same parts with their numbers open"""
+        pairs = [(old, new) for old, new in both(self.engine, self.term) if old != new and not isinstance(old, str)]
+        for step in steps:
+            if step[0] == "state" and any(map(is_number, subterms(step))):
+                for old, new in pairs:
+                    if old in set(subterms(step)):
+                        step = swap(step, old, new)
+                if not any(map(is_number, subterms(step))):
+                    yield step
+
+    def ties(self, evolve, problem):
+        """The numbers that EVOLVE proves something of only while two of them are the same, with the reason. Without any, what it lacks is told"""
+        said = evolve.answers(problem, [("ask", "lacking", atom) for atom in self.unproved]) if self.unproved else []
+        gaps = list(dict.fromkeys(gap[1] for answer in said for gap in answer[1:] if gap[0] == "gap"))
+        named = {number.word: number.name for number in self.numbers}
+        for gap in gaps:
+            own = [word for word in gap[1:] if word in named]
+            pairs = [(one, other) for one in own for other in dict.fromkeys(subterms(gap)) if other in named and other != one]
+            said = evolve.answers(problem, [("ask", "lacking", swap(gap, other, one)) for one, other in pairs]) if pairs else []
+            for (one, other), answer in zip(pairs, said):
+                if answer == ("lacking", "nothing"):
+                    return {named[one]: self.tie(gap, named[other]), named[other]: self.tie(gap, named[one])}
+        raise CannotOpen("EVOLVE does not prove this engine for all of its numbers. " + ("; ".join(map(self.told, gaps)) or "It names nothing that is missing"))
+
+    def tie(self, gap, other):
+        return f"it is tied to {other}: {gap[0]} is proved only while both are the same"
+
+    def told(self, gap):
+        named = {number.word: number.name for number in self.numbers}
+        numbers = [named[word] for word in dict.fromkeys(subterms(gap)) if word in named]
+        parts = dict.fromkeys(short_name(term) for term in gap[1:] if part_of(term))
+        return f"{gap[0]} is not proved of {', '.join(parts) or 'the engine'} with the numbers {', '.join(numbers) or 'it has'}"
 
     def number(self, hole, ranges):
         around = self.engine
@@ -494,9 +538,16 @@ def main():
         if not evolve.standing(asked.path, [("log", *steps)]):
             raise CannotOpen(f"EVOLVE does not accept {engine} for {asked.name}: is it made for another problem?")
         written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
-        opened = Opened(written, Library())
-        made = Written(asked, opened, next(step[2] for step in steps if step[0] == "bind"))
-        made.write_to(out, opened.steps(evolve, evolve.keep("problem", write(made.problem()))))
+        library, as_logged, tied = Library(), next(step[2] for step in steps if step[0] == "bind"), {}
+        while True:
+            opened = Opened(written, library, tied)
+            made = Written(asked, opened, as_logged)
+            problem = evolve.keep("problem", write(made.problem()))
+            found = opened.steps(evolve, problem)
+            if evolve.standing(problem, [("log", *found)]):
+                break
+            tied |= opened.ties(evolve, problem)
+        made.write_to(out, found)
     (out / "made_from").write_text(engine.text)
 
 

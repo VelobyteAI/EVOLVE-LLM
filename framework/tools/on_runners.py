@@ -2,7 +2,7 @@
 """on_runners.py --store DIR < ASKED   has GitHub's runners prove and build one engine, and lets the guard play it here
 
 In: one JSON object with `commit`, `problem` and `log`. Out: one JSON object with the worker, or with the stage that refused it and why.
-`numbers` is what to hand to the worker at its start. If the engine was found in a menu of parts, some of them pick parts, and `parts` says which part stands at each place then. `proved` says for which numbers the promise is proved, and `guard.for` for which it was only played.
+`numbers` is what to hand to the worker at its start. If the engine was found in a menu of parts, some of them pick parts, and `parts` says which part stands at each place then. `proved` says for which numbers the promise is proved, with `closed` for those that stay as they are and why, and `guard.for` for which it was only played.
 An exit other than 0 says that this command failed, and nothing about the engine.
 """
 import argparse
@@ -215,7 +215,7 @@ class Built:
 
     def proved(self, problem):
         why = self.folder / "not_open"
-        return dict(promise=problem, ranges=self.ranges, built_in=None if self.open else first_error(why, self.folder) if why.exists() else "Another engine of this shape could not be opened.")
+        return dict(promise=problem, ranges=self.ranges, closed=self.about.get("closed", {}), built_in=None if self.open else first_error(why, self.folder) if why.exists() else "Another engine of this shape could not be opened.")
 
     def refusal(self):
         if self.told["stage"] != "made":
