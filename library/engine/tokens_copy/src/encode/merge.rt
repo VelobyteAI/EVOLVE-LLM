@@ -1,0 +1,209 @@
+use core::marker::Model;
+use crate::tables::Tables;
+
+#[derive(Drop)]
+struct Facts {
+    ends: Option<(u32, u32)>,
+    seam: Option<(u32, u32)>,
+    join: Option<(u32, u32)>,
+    low: Option<u32>,
+}
+
+#[derive(Drop)]
+#[total]
+enum Rope {
+    Empty,
+    One(u32),
+    Fork(Box<Rope>, Box<Rope>, Facts),
+}
+
+impl Model for Rope {
+    ghost Value = { specs.Tree };
+    ghost Empty = { specs.empty_rope };
+    ghost One = { specs.one };
+    ghost Fork = { λ left right f. specs.fork left right f.ends f.seam f.join f.low };
+}
+
+#[total]
+fn same(a: Option<(u32, u32)>, b: Option<(u32, u32)>) -> bool
+    ensures { result ≡ true → a ≡ b }
+{
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x.0 == y.0 && x.1 == y.1,
+        _ => false,
+    }
+}
+
+#[total]
+fn least(a: Option<u32>, b: Option<u32>) -> Option<u32>
+    ensures { result ≡ specs.least a b }
+{
+    let Some(x) = a else { return b; };
+    let Some(y) = b else { return a; };
+    if y < x { Some(y) } else { Some(x) }
+}
+
+#[total]
+fn rank(join: Option<(u32, u32)>) -> Option<u32>
+    ensures { result ≡ specs.rank join }
+{
+    match join { Some(p) => Some(p.0), None => None }
+}
+
+#[total]
+fn is(a: Option<u32>, m: u32) -> bool
+    ensures { (result ≡ true) ↔ (a ≡ Some m) }
+{
+    match a { Some(x) => x == m, None => false }
+}
+
+#[total]
+fn joined(t: &Tables, seam: Option<(u32, u32)>, old: &Facts) -> Option<(u32, u32)>
+    requires { specs.Joined (specs.pairs t.now.table) old.now.seam old.now.join }
+    ensures { specs.Joined (specs.pairs t.now.table) seam result }
+{
+    if same(seam, old.seam) { return old.join; }
+    let Some(p) = seam else { return None; };
+    t.merge(p.0, p.1)
+}
+
+#[total]
+fn survey(t: &Tables, left: &Rope, right: &Rope, old: &Facts) -> Facts
+    requires {
+        specs.Sound (specs.pairs t.now.table) left.now × specs.Sound (specs.pairs t.now.table) right.now ×
+        specs.Joined (specs.pairs t.now.table) old.now.seam old.now.join
+    }
+    ensures {
+        specs.Sound (specs.pairs t.now.table)
+            (specs.fork left.now right.now result.ends result.seam result.join result.low)
+    }
+{
+    let a = left.ends();
+    let b = right.ends();
+    let (ends, seam) = match (a, b) {
+        (None, _) => (b, None),
+        (Some(_), None) => (a, None),
+        (Some(x), Some(y)) => (Some((x.0, y.1)), Some((x.1, y.0))),
+    };
+    let join = joined(t, seam, old);
+    let low = least(least(left.low(), rank(join)), right.low());
+    Facts { ends, seam, join, low }
+}
+
+#[total]
+fn build(t: &Tables, ids: &[u32]) -> Rope
+    ensures { specs.Sound (specs.pairs t.now.table) result × (specs.flat result ≡ ids.now) }
+{
+    if ids.is_empty() { return Rope::Empty; }
+    if ids.len() == 1 { return Rope::One(ids[0]); }
+    let half = ids.len() / 2;
+    let left = build(t, &ids[..half]);
+    let right = build(t, &ids[half..]);
+    let facts = survey(t, &left, &right, &Facts { ends: None, seam: None, join: None, low: None });
+    Rope::Fork(Box::new(left), Box::new(right), facts)
+}
+
+impl Rope {
+    #[total]
+    fn ends(&self) -> Option<(u32, u32)>
+        ensures { result ≡ specs.edge self.now }
+    {
+        match self {
+            Rope::Empty => None,
+            Rope::One(x) => Some((*x, *x)),
+            Rope::Fork(_, _, facts) => facts.ends,
+        }
+    }
+
+    #[total]
+    fn low(&self) -> Option<u32>
+        ensures { result ≡ specs.lowest self.now }
+    {
+        match self {
+            Rope::Fork(_, _, facts) => facts.low,
+            _ => None,
+        }
+    }
+
+    #[total]
+    fn collect(&self, out: &mut Vec<u32>)
+        ensures { out.new ≡ out.old ++ specs.flat self.now }
+    {
+        match self {
+            Rope::Empty => {}
+            Rope::One(x) => out.push(*x),
+            Rope::Fork(left, right, _) => {
+                left.collect(out);
+                right.collect(out);
+            }
+        }
+    }
+
+    #[total]
+    fn set_last(&mut self, t: &Tables, id: u32)
+        requires { specs.Sound (specs.pairs t.now.table) self.old }
+        ensures { specs.Sound (specs.pairs t.now.table) self.new × (specs.flat self.new ≡ specs.relast id (specs.flat self.old)) }
+    {
+        match self {
+            Rope::Empty => {}
+            Rope::One(x) => { *x = id; }
+            Rope::Fork(left, right, facts) => {
+                if right.ends().is_some() { right.set_last(t, id); } else { left.set_last(t, id); }
+                *facts = survey(t, left, right, facts);
+            }
+        }
+    }
+
+    #[total]
+    fn drop_first(&mut self, t: &Tables)
+        requires { specs.Sound (specs.pairs t.now.table) self.old }
+        ensures { specs.Sound (specs.pairs t.now.table) self.new × (specs.flat self.new ≡ drop 1 (specs.flat self.old)) }
+    {
+        match self {
+            Rope::Empty => {}
+            Rope::One(_) => { *self = Rope::Empty; }
+            Rope::Fork(left, right, facts) => {
+                if left.ends().is_some() { left.drop_first(t); } else { right.drop_first(t); }
+                *facts = survey(t, left, right, facts);
+            }
+        }
+    }
+
+    #[total]
+    fn merge(&mut self, t: &Tables) -> bool
+        requires { specs.Sound (specs.pairs t.now.table) self.old }
+        ensures {
+            specs.Sound (specs.pairs t.now.table) self.new ×
+            specs.Merged (specs.pairs t.now.table) (specs.flat self.old) (specs.flat self.new) result
+        }
+    {
+        let Rope::Fork(left, right, facts) = self else { return false; };
+        let Some(low) = facts.low else { return false; };
+        let done = if is(left.low(), low) {
+            left.merge(t)
+        } else {
+            match facts.join {
+                Some((rank, id)) if rank == low => {
+                    left.set_last(t, id);
+                    right.drop_first(t);
+                    true
+                }
+                _ => right.merge(t),
+            }
+        };
+        *facts = survey(t, left, right, facts);
+        done
+    }
+}
+
+#[total]
+pub fn bpe(t: &Tables, ids: &[u32]) -> Vec<u32>
+    ensures { specs.Encoded (specs.pairs t.now.table) ids.now result }
+{
+    let mut rope = build(t, ids);
+    while rope.merge(t) {}
+    let mut out = Vec::new();
+    rope.collect(&mut out);
+    out
+}
