@@ -1,0 +1,331 @@
+use Rattle.min_l3_two_stores.specs as ML
+use Rattle.prefetch_stores.specs.Noting as PFN
+use Rattle.prefetch_stores.specs.Prefetch as PFP
+use Rattle.s3_prefetch_stores.specs as SP
+use Rattle.s3_two_stores.specs as S3
+use Rattle.tier_evict_stores.specs as TE
+from Rattle.awaited.specs.Queue use arrived, served_all
+from Rattle.awaited.types use Waiting
+from Rattle.contract.types use Ground
+from Rattle.law.specs.Callable use Bytes
+from Rattle.scoring.specs use Score, Stored
+from Rattle.shelved.specs.Following use arriving, leaving, moved, parts, sures, texts, word
+from Rattle.shelved.specs.Keeping use first_store, offered
+from Rattle.shelved.specs.Shelving use Plan, best, finds, nothing, written
+from Rattle.shelved.types use Job, Line, Place, Shelf
+from Rattle.two_stores.specs.Handing use Kept
+from Rattle.two_stores.specs.Keeping use second_store, ticked
+from Rattle.watching.specs.Watching use Watcher
+from Prim.Native.Nat use ℕ, zero, suc
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, fun_ext
+
+abbrev mk_watcher : (w v : Score Stored) →
+    (((w.State × v.State) × ML.Memory) → ℕ → Bytes → ((w.State × v.State) × ML.Memory) × Bytes) → Watcher
+mk_watcher w v nt = record {
+    State = (w.State × v.State) × ML.Memory;
+    first = ((w.first, v.first), ([], ((record { places = []; clock = 0 }, record { places = []; clock = 0 }), [])));
+    waits = λ z letter. (z.0, (z.1.0, (z.1.1.0, arrived z.1.1.1 letter)));
+    hears = λ z _ _. z;
+    notes = nt }
+
+nz_01 : (n : ℕ) → (leb 0 n && not (eqb n 0)) ≡ (leb 1 n && not (eqb n 0))
+nz_01 zero = refl
+nz_01 (suc _) = grind
+
+and_nz_01 : (b : Bool) (n : ℕ) → (b && leb 0 n && not (eqb n 0)) ≡ (b && leb 1 n && not (eqb n 0))
+and_nz_01 true zero = refl
+and_nz_01 false zero = refl
+and_nz_01 true (suc _) = grind
+and_nz_01 false (suc _) = refl
+
+ml_down_01 : (store index clock : ℕ) (p : Place) → ML.down_sized store index clock 0 p ≡ ML.down_sized store index clock 1 p
+ml_down_01 store index clock p =
+    ap (λ b. cond (b && ltb p.last clock) [ record { leaving = true; head = [ 1, store, word index ]; text = p.text } ] []) (nz_01 (length p.text))
+
+ml_down_at_01 : (store index clock : ℕ) (ps : List Place) (i : ℕ) →
+    ML.down_sized_at store index clock 0 ps i ≡ ML.down_sized_at store index clock 1 ps i
+ml_down_at_01 _ _ _ [] _ = refl
+ml_down_at_01 store index clock (p ∷ _) zero = ml_down_01 store index clock p
+ml_down_at_01 store index clock (_ ∷ ps) (suc i) = ml_down_at_01 store index clock ps i
+
+ml_given_01 : (store : ℕ) (sh : Shelf) (idx : ℕ) (whole : Bool) →
+    ML.given_up_sized store sh idx 0 whole ≡ ML.given_up_sized store sh idx 1 whole
+ml_given_01 _ _ _ true = refl
+ml_given_01 store sh idx false = ml_down_at_01 store idx sh.clock sh.places idx
+
+ml_keep_one_01 : (ws : List Waiting) (plan : Plan) (store room lease : ℕ) (w : Score Stored) (m : w.State) (s : Kept) (job : Job) →
+    ML.keep_one ws plan store room lease 0 w m s job ≡ ML.keep_one ws plan store room lease 1 w m s job
+ml_keep_one_01 ws plan store room lease w m s job =
+    let b = best s.0.places job.text 0 nothing in
+    let z = ML.pick ws w m s.0 room lease b in
+    ap (λ gu. cond (eqb room 0) (m, s) (cond (plan.wants (record { leaving = job.leaving; length = length job.text; known = b.share }))
+      (z.0, (written s.0 z.1 b.whole job.text, (s.1.0 ++ (job.head ++ [ store, word z.1 ]), s.1.1 ++ gu))) (m, s)))
+      (ml_given_01 store s.0 z.1 b.whole)
+
+ml_keep_all_01 : (ws : List Waiting) (plan : Plan) (store room lease : ℕ) (w : Score Stored) (m : w.State) (s : Kept) (jobs : List Job) →
+    ML.keep_all ws plan store room lease 0 w m s jobs ≡ ML.keep_all ws plan store room lease 1 w m s jobs
+ml_keep_all_01 _ _ _ _ _ _ _ _ [] = refl
+ml_keep_all_01 ws plan store room lease w m s (job ∷ jobs) =
+    let h1 = ml_keep_one_01 ws plan store room lease w m s job in
+    let z1 = ML.keep_one ws plan store room lease 1 w m s job in
+    ap (λ z. ML.keep_all ws plan store room lease 0 w z.0 z.1 jobs) h1 ∙
+    ml_keep_all_01 ws plan store room lease w z1.0 z1.1 jobs
+
+ml_pf_one_01 : (ws : List Waiting) (us ur ls ms lease : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : Kept) (target : Bytes) →
+    ML.prefetch_one ws us ur ls ms lease 0 far w m s target ≡ ML.prefetch_one ws us ur ls ms lease 1 far w m s target
+ml_pf_one_01 ws us ur ls ms lease far w m s target =
+    let in_far = best far.places target 0 nothing in
+    let in_near = best s.0.places target 0 nothing in
+    let text = ML.text_at far.places in_far.index in
+    let found = best s.0.places text 0 nothing in
+    let z = ML.pick ws w m s.0 ur lease found in
+    ap (λ gu. cond (eqb ur 0) (m, (s.0, (s.1.0, (s.1.1, false))))
+      (cond (ltb in_far.share ms || leb in_far.share in_near.share || leb (length far.places) in_far.index)
+        (m, (s.0, (s.1.0, (s.1.1, false))))
+        (z.0, (written s.0 z.1 found.whole text, (s.1.0 ++ [ 1, ls, word in_far.index, us, word z.1 ], (s.1.1 ++ gu, true))))))
+      (ml_given_01 us s.0 z.1 found.whole)
+
+ml_pf_all_01 : (ws : List Waiting) (us ur ls ms lease : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : Kept) (lim : ℕ) (rest : List Waiting) →
+    ML.prefetch_all ws us ur ls ms lease 0 far w m s lim rest ≡ ML.prefetch_all ws us ur ls ms lease 1 far w m s lim rest
+ml_pf_all_01 _ _ _ _ _ _ _ _ _ _ _ [] = refl
+ml_pf_all_01 _ _ _ _ _ _ _ _ _ _ zero (_ ∷ _) = refl
+ml_pf_all_01 ws us ur ls ms lease far w m s (suc rem) (one ∷ rest) =
+    let h1 = ml_pf_one_01 ws us ur ls ms lease far w m s one.text in
+    let z1 = ML.prefetch_one ws us ur ls ms lease 1 far w m s one.text in
+    let ns1 : Kept = (z1.1.0, (z1.1.1.0, z1.1.1.1.0)) in
+    ap (λ z. ML.prefetch_all ws us ur ls ms lease 0 far w z.0 (z.1.0, (z.1.1.0, z.1.1.1.0)) (cond z.1.1.1.1 rem (suc rem)) rest) h1 ∙
+    ml_pf_all_01 ws us ur ls ms lease far w z1.0 ns1 (cond z1.1.1.1.1 rem (suc rem)) rest
+
+te_prom_all_01 : (ws : List Waiting) (us ur ls ms lease : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : Kept) (lim : ℕ) (rest : List Bytes) →
+    TE.promote_all ws us ur ls ms lease 0 far w m s lim rest ≡ TE.promote_all ws us ur ls ms lease 1 far w m s lim rest
+te_prom_all_01 _ _ _ _ _ _ _ _ _ _ _ [] = refl
+te_prom_all_01 _ _ _ _ _ _ _ _ _ _ zero (_ ∷ _) = refl
+te_prom_all_01 ws us ur ls ms lease far w m s (suc rem) (one ∷ rest) =
+    let h1 = ml_pf_one_01 ws us ur ls ms lease far w m s one in
+    let z1 = ML.prefetch_one ws us ur ls ms lease 1 far w m s one in
+    let ns1 : Kept = (z1.1.0, (z1.1.1.0, z1.1.1.1.0)) in
+    ap (λ z. TE.promote_all ws us ur ls ms lease 0 far w z.0 (z.1.0, (z.1.1.0, z.1.1.1.0)) (cond z.1.1.1.1 rem (suc rem)) rest) h1 ∙
+    te_prom_all_01 ws us ur ls ms lease far w z1.0 ns1 (cond z1.1.1.1.1 rem (suc rem)) rest
+
+te_held_01 : (g : Ground) (up lo : ℕ × ℕ) (ms lim plim sl ls : ℕ) (plan below : Plan) (w v : Score Stored) (m : w.State) (s : ML.Memory) (port : ℕ) (ws : Bytes) →
+    TE.held_up g up lo ms lim plim sl ls 0 plan below w v m s port ws ≡ TE.held_up g up lo ms lim plim sl ls 1 plan below w v m s port ws
+te_held_01 g up lo ms lim plim sl ls plan below w v m s port ws =
+    let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+    let news = texts s.0 port asked in
+    let left = served_all asked news s.1.1 in
+    let coming = arriving 0 (sures asked news) in
+    let ha = ml_keep_all_01 s.1.1 plan up.0 up.1 ls w m (ML.ticked s.1.0.0, ([], [])) (leaving s.0 port asked news) in
+    let a1 = ML.keep_all s.1.1 plan up.0 up.1 ls 1 w m (ML.ticked s.1.0.0, ([], [])) (leaving s.0 port asked news) in
+    let b1 = ML.finds_exclusive left up.0 sl 0 asked news a1.1.0 a1.1.1.0 in
+    let hpr = te_prom_all_01 left up.0 up.1 lo.0 ms ls s.1.0.1 w a1.0 (b1.0, (b1.1, a1.1.1.1)) plim news in
+    let p1 = TE.promote_all left up.0 up.1 lo.0 ms ls 1 s.1.0.1 w a1.0 (b1.0, (b1.1, a1.1.1.1)) plim news in
+    let hc = ml_keep_all_01 left plan up.0 up.1 ls w p1.0 p1.1 coming in
+    let c1 = ML.keep_all left plan up.0 up.1 ls 1 w p1.0 p1.1 coming in
+    let hp = ml_pf_all_01 left up.0 up.1 lo.0 ms ls s.1.0.1 w c1.0 c1.1 lim left in
+    ap (λ a. let b = ML.finds_exclusive left up.0 sl 0 asked news a.1.0 a.1.1.0 in
+             let p = TE.promote_all left up.0 up.1 lo.0 ms ls 0 s.1.0.1 w a.0 (b.0, (b.1, a.1.1.1)) plim news in
+             let c = ML.keep_all left plan up.0 up.1 ls 0 w p.0 p.1 coming in
+             ML.prefetch_all left up.0 up.1 lo.0 ms ls 0 s.1.0.1 w c.0 c.1 lim left) ha ∙
+    ap (λ p. let c = ML.keep_all left plan up.0 up.1 ls 0 w p.0 p.1 coming in
+             ML.prefetch_all left up.0 up.1 lo.0 ms ls 0 s.1.0.1 w c.0 c.1 lim left) hpr ∙
+    ap (λ c. ML.prefetch_all left up.0 up.1 lo.0 ms ls 0 s.1.0.1 w c.0 c.1 lim left) hc ∙ hp
+
+pub tier_evict_zero_ml_is_one : (g : Ground) (plan : Plan) (w : Score Stored) (below : Plan) (v : Score Stored) (ms lim plim sl ls : ℕ) →
+    TE.tier_evict_stores g plan w below v ms lim plim sl ls 0 ≡ TE.tier_evict_stores g plan w below v ms lim plim sl ls 1
+tier_evict_zero_ml_is_one g plan w below v ms lim plim sl ls =
+    let up = first_store g.first.stores in
+    let lo = second_store g.first.stores in
+    ap (mk_watcher w v) (fun_ext (λ s. fun_ext (λ port. fun_ext (λ ws.
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.1.0 port asked in
+      let lines = moved s.1.0 port asked news in
+      let left = served_all asked news s.1.1.1 in
+      ap (λ c. let f = TE.handed g up lo ms lim plim sl ls 0 plan below w v s.0.1 s.1 port ws c.1.1.1 in
+               cond (offered g port up.0 && offered g port lo.0)
+                 (((c.0, f.0), (lines, ((c.1.0, f.1.0), left))), f.1.1 ++ c.1.1.0)
+                 ((s.0, (lines, (s.1.1.0, left))), []))
+        (te_held_01 g up lo ms lim plim sl ls plan below w v s.0.0 s.1 port ws)))))
+
+s3_down_01 : (store index clock mu : ℕ) (p : Place) → S3.down_s3 store index clock 0 mu p ≡ S3.down_s3 store index clock 1 mu p
+s3_down_01 store index clock mu p =
+    ap (λ b. cond (b && ltb p.last clock) [ record { leaving = true; head = [ 1, store, word index ]; text = p.text } ] [])
+      (and_nz_01 (leb mu p.uses) (length p.text))
+
+s3_down_at_01 : (store index clock mu : ℕ) (ps : List Place) (i : ℕ) →
+    S3.down_s3_at store index clock 0 mu ps i ≡ S3.down_s3_at store index clock 1 mu ps i
+s3_down_at_01 _ _ _ _ [] _ = refl
+s3_down_at_01 store index clock mu (p ∷ _) zero = s3_down_01 store index clock mu p
+s3_down_at_01 store index clock mu (_ ∷ ps) (suc i) = s3_down_at_01 store index clock mu ps i
+
+s3_given_01 : (store : ℕ) (sh : Shelf) (idx mu : ℕ) (whole : Bool) →
+    S3.given_up_s3 store sh idx 0 mu whole ≡ S3.given_up_s3 store sh idx 1 mu whole
+s3_given_01 _ _ _ _ true = refl
+s3_given_01 store sh idx mu false = s3_down_at_01 store idx sh.clock mu sh.places idx
+
+s3_keep_one_01 : (ws : List Waiting) (plan : Plan) (store room lease mu : ℕ) (w : Score Stored) (m : w.State) (s : Kept) (job : Job) →
+    S3.keep_one ws plan store room lease 0 mu w m s job ≡ S3.keep_one ws plan store room lease 1 mu w m s job
+s3_keep_one_01 ws plan store room lease mu w m s job =
+    let found = best s.0.places job.text 0 nothing in
+    let p = S3.pick ws w m s.0 room lease found in
+    ap (λ gu. cond (eqb room 0 || not (plan.wants (record { leaving = job.leaving; length = length job.text; known = found.share })))
+      (m, s) (p.0, (written s.0 p.1 found.whole job.text, (s.1.0 ++ job.head ++ [ store, word p.1 ], s.1.1 ++ gu))))
+      (s3_given_01 store s.0 p.1 mu found.whole)
+
+s3_keep_all_01 : (ws : List Waiting) (plan : Plan) (store room lease mu : ℕ) (w : Score Stored) (m : w.State) (s : Kept) (jobs : List Job) →
+    S3.keep_all ws plan store room lease 0 mu w m s jobs ≡ S3.keep_all ws plan store room lease 1 mu w m s jobs
+s3_keep_all_01 _ _ _ _ _ _ _ _ _ [] = refl
+s3_keep_all_01 ws plan store room lease mu w m s (job ∷ jobs) =
+    let h1 = s3_keep_one_01 ws plan store room lease mu w m s job in
+    let z1 = S3.keep_one ws plan store room lease 1 mu w m s job in
+    ap (λ z. S3.keep_all ws plan store room lease 0 mu w z.0 z.1 jobs) h1 ∙
+    s3_keep_all_01 ws plan store room lease mu w z1.0 z1.1 jobs
+
+s3_pf_one_01 : (ws : List Waiting) (us ur ls ms lease mu : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : Kept) (target : Bytes) →
+    S3.prefetch_one ws us ur ls ms lease 0 mu far w m s target ≡ S3.prefetch_one ws us ur ls ms lease 1 mu far w m s target
+s3_pf_one_01 ws us ur ls ms lease mu far w m s target =
+    let in_far = best far.places target 0 nothing in
+    let in_near = best s.0.places target 0 nothing in
+    let text = S3.text_at far.places in_far.index in
+    let found = best s.0.places text 0 nothing in
+    let p = S3.pick ws w m s.0 ur lease found in
+    ap (λ gu. cond (eqb ur 0 || ltb in_far.share ms || leb in_far.share in_near.share || leb (length far.places) in_far.index)
+      (m, (s.0, (s.1.0, (s.1.1, false))))
+      (p.0, (written s.0 p.1 found.whole text, (s.1.0 ++ [ 1, ls, word in_far.index, us, word p.1 ], (s.1.1 ++ gu, true)))))
+      (s3_given_01 us s.0 p.1 mu found.whole)
+
+s3_prom_all_01 : (ws : List Waiting) (us ur ls ms lease mu : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : Kept) (lim : ℕ) (rest : List Bytes) →
+    S3.promote_all ws us ur ls ms lease 0 mu far w m s lim rest ≡ S3.promote_all ws us ur ls ms lease 1 mu far w m s lim rest
+s3_prom_all_01 _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+s3_prom_all_01 _ _ _ _ _ _ _ _ _ _ _ zero (_ ∷ _) = refl
+s3_prom_all_01 ws us ur ls ms lease mu far w m s (suc rem) (one ∷ rest) =
+    let h1 = s3_pf_one_01 ws us ur ls ms lease mu far w m s one in
+    let z1 = S3.prefetch_one ws us ur ls ms lease 1 mu far w m s one in
+    let ns1 : Kept = (z1.1.0, (z1.1.1.0, z1.1.1.1.0)) in
+    ap (λ z. S3.promote_all ws us ur ls ms lease 0 mu far w z.0 (z.1.0, (z.1.1.0, z.1.1.1.0)) (cond z.1.1.1.1 rem (suc rem)) rest) h1 ∙
+    s3_prom_all_01 ws us ur ls ms lease mu far w z1.0 ns1 (cond z1.1.1.1.1 rem (suc rem)) rest
+
+s3_pf_all_01 : (ws : List Waiting) (us ur ls ms lease mu : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : Kept) (lim : ℕ) (rest : List Waiting) →
+    S3.prefetch_all ws us ur ls ms lease 0 mu far w m s lim rest ≡ S3.prefetch_all ws us ur ls ms lease 1 mu far w m s lim rest
+s3_pf_all_01 _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+s3_pf_all_01 _ _ _ _ _ _ _ _ _ _ _ zero (_ ∷ _) = refl
+s3_pf_all_01 ws us ur ls ms lease mu far w m s (suc rem) (one ∷ rest) =
+    let h1 = s3_pf_one_01 ws us ur ls ms lease mu far w m s one.text in
+    let z1 = S3.prefetch_one ws us ur ls ms lease 1 mu far w m s one.text in
+    let ns1 : Kept = (z1.1.0, (z1.1.1.0, z1.1.1.1.0)) in
+    ap (λ z. S3.prefetch_all ws us ur ls ms lease 0 mu far w z.0 (z.1.0, (z.1.1.0, z.1.1.1.0)) (cond z.1.1.1.1 rem (suc rem)) rest) h1 ∙
+    s3_pf_all_01 ws us ur ls ms lease mu far w z1.0 ns1 (cond z1.1.1.1.1 rem (suc rem)) rest
+
+s3_held_01 : (g : Ground) (up lo : ℕ × ℕ) (ms lim plim sl ls mu : ℕ) (plan below : Plan) (w v : Score Stored) (m : w.State) (s : S3.Memory) (port : ℕ) (ws : Bytes) →
+    S3.held_up g up lo ms lim plim sl ls 0 mu plan below w v m s port ws ≡ S3.held_up g up lo ms lim plim sl ls 1 mu plan below w v m s port ws
+s3_held_01 g up lo ms lim plim sl ls mu plan below w v m s port ws =
+    let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+    let news = texts s.0 port asked in
+    let left = served_all asked news s.1.1 in
+    let coming = arriving 0 (sures asked news) in
+    let ha = s3_keep_all_01 s.1.1 plan up.0 up.1 ls mu w m (S3.ticked s.1.0.0, ([], [])) (leaving s.0 port asked news) in
+    let a1 = S3.keep_all s.1.1 plan up.0 up.1 ls 1 mu w m (S3.ticked s.1.0.0, ([], [])) (leaving s.0 port asked news) in
+    let b1 = S3.finds_exclusive left up.0 sl 0 asked news a1.1.0 a1.1.1.0 in
+    let hpr = s3_prom_all_01 left up.0 up.1 lo.0 ms ls mu s.1.0.1 w a1.0 (b1.0, (b1.1, a1.1.1.1)) plim news in
+    let p1 = S3.promote_all left up.0 up.1 lo.0 ms ls 1 mu s.1.0.1 w a1.0 (b1.0, (b1.1, a1.1.1.1)) plim news in
+    let hc = s3_keep_all_01 left plan up.0 up.1 ls mu w p1.0 p1.1 coming in
+    let c1 = S3.keep_all left plan up.0 up.1 ls 1 mu w p1.0 p1.1 coming in
+    let hp = s3_pf_all_01 left up.0 up.1 lo.0 ms ls mu s.1.0.1 w c1.0 c1.1 lim left in
+    ap (λ a. let b = S3.finds_exclusive left up.0 sl 0 asked news a.1.0 a.1.1.0 in
+             let p = S3.promote_all left up.0 up.1 lo.0 ms ls 0 mu s.1.0.1 w a.0 (b.0, (b.1, a.1.1.1)) plim news in
+             let c = S3.keep_all left plan up.0 up.1 ls 0 mu w p.0 p.1 coming in
+             S3.prefetch_all left up.0 up.1 lo.0 ms ls 0 mu s.1.0.1 w c.0 c.1 lim left) ha ∙
+    ap (λ p. let c = S3.keep_all left plan up.0 up.1 ls 0 mu w p.0 p.1 coming in
+             S3.prefetch_all left up.0 up.1 lo.0 ms ls 0 mu s.1.0.1 w c.0 c.1 lim left) hpr ∙
+    ap (λ c. S3.prefetch_all left up.0 up.1 lo.0 ms ls 0 mu s.1.0.1 w c.0 c.1 lim left) hc ∙ hp
+
+pub s3_two_zero_ml_is_one : (g : Ground) (plan : Plan) (w : Score Stored) (below : Plan) (v : Score Stored) (ms lim plim sl ls mu : ℕ) →
+    S3.s3_two_stores g plan w below v ms lim plim sl ls 0 mu ≡ S3.s3_two_stores g plan w below v ms lim plim sl ls 1 mu
+s3_two_zero_ml_is_one g plan w below v ms lim plim sl ls mu =
+    let up = first_store g.first.stores in
+    let lo = second_store g.first.stores in
+    ap (mk_watcher w v) (fun_ext (λ s. fun_ext (λ port. fun_ext (λ ws.
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.1.0 port asked in
+      let lines = moved s.1.0 port asked news in
+      let left = served_all asked news s.1.1.1 in
+      ap (λ c. let f = S3.handed g up lo ms lim plim sl ls 0 mu plan below w v s.0.1 s.1 port ws c.1.1.1 in
+               cond (offered g port up.0 && offered g port lo.0)
+                 (((c.0, f.0), (lines, ((c.1.0, f.1.0), left))), f.1.1 ++ c.1.1.0)
+                 ((s.0, (lines, (s.1.1.0, left))), []))
+        (s3_held_01 g up lo ms lim plim sl ls mu plan below w v s.0.0 s.1 port ws)))))
+
+pf_zero_eq : (ws : List Waiting) (us ur ls ms : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : Kept) (rest : List Waiting) →
+    PFP.prefetch_all ws us ur ls ms far w m s 0 rest ≡ PFP.prefetch_all ws us ur ls 0 far w m s 0 rest
+pf_zero_eq _ _ _ _ _ _ _ _ _ [] = refl
+pf_zero_eq _ _ _ _ _ _ _ _ _ (_ ∷ _) = refl
+
+pub prefetch_stores_zero_limit : (g : Ground) (plan : Plan) (w : Score Stored) (below : Plan) (v : Score Stored) (ms : ℕ) →
+    PFN.prefetch_stores g plan w below v ms 0 ≡ PFN.prefetch_stores g plan w below v 0 0
+prefetch_stores_zero_limit g plan w below v ms =
+    let up = first_store g.first.stores in
+    let lo = second_store g.first.stores in
+    ap (mk_watcher w v) (fun_ext (λ s. fun_ext (λ port. fun_ext (λ ws.
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.1.0 port asked in
+      let lines = moved s.1.0 port asked news in
+      let left = served_all asked news s.1.1.1 in
+      let a = PFP.keep_all s.1.1.1 plan up.0 up.1 w s.0.0 (ticked s.1.1.0.0, ([], [])) (leaving s.1.0 port asked news) in
+      let b = finds up.0 0 asked news a.1.0 a.1.1.0 in
+      let c0 = PFP.keep_all left plan up.0 up.1 w a.0 (b.0, (b.1, a.1.1.1)) (arriving 0 (sures asked news)) in
+      ap (λ c. let f = PFN.handed g up lo ms 0 plan below w v s.0.1 s.1 port ws c.1.1.1 in
+               cond (offered g port up.0 && offered g port lo.0)
+                 (((c.0, f.0), (lines, ((c.1.0, f.1.0), left))), f.1.1 ++ c.1.1.0)
+                 ((s.0, (lines, (s.1.1.0, left))), []))
+        (pf_zero_eq left up.0 up.1 lo.0 ms s.1.1.0.1 w c0.0 c0.1 left)))))
+
+ml_pf_zero_eq : (ws : List Waiting) (us ur ls ms lease ml : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : Kept) (rest : List Waiting) →
+    ML.prefetch_all ws us ur ls ms lease ml far w m s 0 rest ≡ ML.prefetch_all ws us ur ls 0 lease ml far w m s 0 rest
+ml_pf_zero_eq _ _ _ _ _ _ _ _ _ _ _ [] = refl
+ml_pf_zero_eq _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) = refl
+
+pub min_l3_two_zero_limit : (g : Ground) (plan : Plan) (w : Score Stored) (below : Plan) (v : Score Stored) (ms sl ls ml : ℕ) →
+    ML.min_l3_two_stores g plan w below v ms 0 sl ls ml ≡ ML.min_l3_two_stores g plan w below v 0 0 sl ls ml
+min_l3_two_zero_limit g plan w below v ms sl ls ml =
+    let up = first_store g.first.stores in
+    let lo = second_store g.first.stores in
+    ap (mk_watcher w v) (fun_ext (λ s. fun_ext (λ port. fun_ext (λ ws.
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.1.0 port asked in
+      let lines = moved s.1.0 port asked news in
+      let left = served_all asked news s.1.1.1 in
+      let a = ML.keep_all s.1.1.1 plan up.0 up.1 ls ml w s.0.0 (ticked s.1.1.0.0, ([], [])) (leaving s.1.0 port asked news) in
+      let b = ML.finds_exclusive left up.0 sl 0 asked news a.1.0 a.1.1.0 in
+      let c0 = ML.keep_all left plan up.0 up.1 ls ml w a.0 (b.0, (b.1, a.1.1.1)) (arriving 0 (sures asked news)) in
+      ap (λ c. let f = ML.handed g up lo ms 0 sl ls ml plan below w v s.0.1 s.1 port ws c.1.1.1 in
+               cond (offered g port up.0 && offered g port lo.0)
+                 (((c.0, f.0), (lines, ((c.1.0, f.1.0), left))), f.1.1 ++ c.1.1.0)
+                 ((s.0, (lines, (s.1.1.0, left))), []))
+        (ml_pf_zero_eq left up.0 up.1 lo.0 ms ls ml s.1.1.0.1 w c0.0 c0.1 left)))))
+
+sp_pf_zero_eq : (ws : List Waiting) (us ur ls ml mu ms lease : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : Kept) (rest : List Waiting) →
+    SP.prefetch_all ws us ur ls ml mu ms lease far w m s 0 rest ≡ SP.prefetch_all ws us ur ls ml mu 0 lease far w m s 0 rest
+sp_pf_zero_eq _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+sp_pf_zero_eq _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) = refl
+
+pub s3_prefetch_zero_limit : (g : Ground) (plan : Plan) (w : Score Stored) (below : Plan) (v : Score Stored) (ml mu ms sl ls : ℕ) →
+    SP.s3_prefetch_stores g plan w below v ml mu ms 0 sl ls ≡ SP.s3_prefetch_stores g plan w below v ml mu 0 0 sl ls
+s3_prefetch_zero_limit g plan w below v ml mu ms sl ls =
+    let up = first_store g.first.stores in
+    let lo = second_store g.first.stores in
+    ap (mk_watcher w v) (fun_ext (λ s. fun_ext (λ port. fun_ext (λ ws.
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.1.0 port asked in
+      let lines = moved s.1.0 port asked news in
+      let left = served_all asked news s.1.1.1 in
+      let a = SP.keep_all s.1.1.1 plan up.0 up.1 ml mu ls w s.0.0 (ticked s.1.1.0.0, ([], [])) (leaving s.1.0 port asked news) in
+      let b = SP.finds_exclusive left up.0 sl 0 asked news a.1.0 a.1.1.0 in
+      let c0 = SP.keep_all left plan up.0 up.1 ml mu ls w a.0 (b.0, (b.1, a.1.1.1)) (arriving 0 (sures asked news)) in
+      ap (λ c. let f = SP.handed g up lo ml mu ms 0 sl ls plan below w v s.0.1 s.1 port ws c.1.1.1 in
+               cond (offered g port up.0 && offered g port lo.0)
+                 (((c.0, f.0), (lines, ((c.1.0, f.1.0), left))), f.1.1 ++ c.1.1.0)
+                 ((s.0, (lines, (s.1.1.0, left))), []))
+        (sp_pf_zero_eq left up.0 up.1 lo.0 ml mu ms ls s.1.1.0.1 w c0.0 c0.1 left)))))

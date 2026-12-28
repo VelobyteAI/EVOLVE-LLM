@@ -1,0 +1,210 @@
+use Rattle.leased_promote_keeper.specs.Handing as LPH
+use Rattle.leased_promote_keeper.specs.Keeping as LPK
+use Rattle.prompt_shelf.specs.Counting as PSC
+use Rattle.prompt_shelf.specs.Noting as PSN
+use Rattle.state_shelf.specs.Noting as SSN
+use Rattle.turn_states.specs.Looking as TSL
+use Rattle.turn_states.specs.Noting as TSN
+use Rattle.wanted_states.specs.Noting as WSN
+use Rattle.turn_states.specs.Shelving as TSS
+use Rattle.wanted_states.specs.Shelving as WSS
+from Rattle.awaited.specs.Putting use put_each
+from Rattle.awaited.specs.Queue use arrived, served_all
+from Rattle.awaited.types use Waiting
+from Rattle.contract.types use Ground
+from Rattle.followed.specs.Lines use asked_in, line_in, size_at, unknown
+from Rattle.followed.specs.Lines use moved as fmoved
+from Rattle.followed.types use Line as FLine
+from Rattle.law.specs.Callable use Bytes
+from Rattle.scoring.specs use Score, Stored
+from Rattle.shelved.specs.Following use arriving, leaving, moved, parts, reach, sures, texts, word
+from Rattle.shelved.specs.Keeping use first_store, offered
+from Rattle.shelved.specs.Shelving use Plan, finds, stash_all, tick, touched
+from Rattle.shelved.types use Line, Part, Shelf
+from Rattle.turn_states.types use Shelf as TShelf
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌≤◌
+from native.Bool use leb, ltb
+from native.List use drop, get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, ap, sym, fun_ext, ◌∙◌
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+ltb_leb_01 : (a b : ℕ) → (ltb a b && leb 0 (b - a)) ≡ (ltb a b && leb 1 (b - a))
+ltb_leb_01 a b =
+    bool_cases (ltb a b)
+      (λ ht.
+        let h0 : leb 0 (b - a) ≡ true = grind in
+        let h1 : leb 1 (b - a) ≡ true = grind only ht in
+        rw (ht, h0, h1) refl)
+      (λ hf. rw hf refl)
+
+ss_found_01 : (store : ℕ) (lines : List Line) (port i : ℕ) (p : Part) (text : Bytes) (z : Shelf × Bytes) →
+    SSN.found_one store 0 lines port i p text z ≡ SSN.found_one store 1 lines port i p text z
+ss_found_01 store lines port i p text z =
+    let d = SSN.deepest z.0.places text 0 (0, 0) in
+    ap (λ b. cond b (touched z.0 d.0, z.1 ++ [ 2, word i, store, word d.0 ]) z)
+      (ltb_leb_01 (SSN.live lines port p) d.1)
+
+ss_finds_01 : (store : ℕ) (lines : List Line) (port i : ℕ) (ps : List Part) (news : List Bytes) (z : Shelf × Bytes) →
+    SSN.finds_all store 0 lines port i ps news z ≡ SSN.finds_all store 1 lines port i ps news z
+ss_finds_01 store lines port i (p ∷ ps) (text ∷ news) z =
+    ap (SSN.finds_all store 0 lines port (suc i) ps news) (ss_found_01 store lines port i p text z) ∙
+      ss_finds_01 store lines port (suc i) ps news (SSN.found_one store 1 lines port i p text z)
+ss_finds_01 _ _ _ _ [] _ _ = refl
+ss_finds_01 _ _ _ _ (_ ∷ _) [] _ = refl
+
+pub state_shelf_zero_is_one : (n : ℕ) (g : Ground) (plan : Plan) (w : Score Stored) (less : ℕ) →
+    SSN.state_shelf n g plan w less 0 ≡ SSN.state_shelf n g plan w less 1
+state_shelf_zero_is_one n g plan w less =
+    let st = SSN.nth_of g.first.stores n in
+    ap (λ nt. record {
+        State = w.State × SSN.Memory;
+        first = (w.first, ([], record { places = []; clock = 0 }, []));
+        waits = λ z letter. (z.0, (z.1.0, z.1.1, arrived z.1.2 letter));
+        hears = λ z _ _. z;
+        notes = nt })
+      (fun_ext (λ z. fun_ext (λ port. fun_ext (λ ws.
+        let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+        let news = texts z.1.0 port asked in
+        let left = served_all asked news z.1.2 in
+        let lines = moved z.1.0 port asked news in
+        let sh0 : Shelf = record { places = z.1.1.places; clock = tick z.1.1.clock } in
+        let hf = ss_finds_01 st.0 z.1.0 port 0 asked news (sh0, []) in
+        ap (λ f.
+          let c = stash_all plan st.0 st.1 w z.0 f (SSN.marked less z.1.2 0 asked news) in
+          cond (offered g port st.0) ((c.0, (lines, c.1.0, left)), c.1.1) ((z.0, (lines, z.1.1, left)), [])) hf))))
+
+ts_find_one_01 : (store less over : ℕ) (lines : List FLine) (port i : ℕ) (p : Part) (have : ℕ) (f : TSL.Found) →
+    TSL.find_one store (record { less = less; gain = 0; over = over }) lines port i p have f ≡
+    TSL.find_one store (record { less = less; gain = 1; over = over }) lines port i p have f
+ts_find_one_01 store less over lines port i p have f =
+    let most = (reach p (size_at lines port p.seat)).1 in
+    let d = TSL.deepest f.0.kept (line_in lines port p.seat).text most over 0 (0, 0) in
+    let h1 = ltb_leb_01 have most in
+    let h2 = ltb_leb_01 have d.1 in
+    ap (λ b1. cond b1 (cond (ltb have d.1 && leb 0 (d.1 - have)) (TSL.touched f.0 d.0, (f.1.0 ++ [ 2, word i, store, word d.0 ], f.1.1 ++ [ d.0 ])) f) f) h1 ∙
+      ap (λ b2. cond (ltb have most && leb 1 (most - have)) (cond b2 (TSL.touched f.0 d.0, (f.1.0 ++ [ 2, word i, store, word d.0 ], f.1.1 ++ [ d.0 ])) f) f) h2
+
+ts_finds_01 : (store less over : ℕ) (lines : List FLine) (port i : ℕ) (ps : List Part) (haves : List ℕ) (f : TSL.Found) →
+    TSL.finds store (record { less = less; gain = 0; over = over }) lines port i ps haves f ≡
+    TSL.finds store (record { less = less; gain = 1; over = over }) lines port i ps haves f
+ts_finds_01 store less over lines port i (p ∷ ps) (have ∷ haves) f =
+    ap (TSL.finds store (record { less = less; gain = 0; over = over }) lines port (suc i) ps haves)
+      (ts_find_one_01 store less over lines port i p have f) ∙
+      ts_finds_01 store less over lines port (suc i) ps haves
+        (TSL.find_one store (record { less = less; gain = 1; over = over }) lines port i p have f)
+ts_finds_01 _ _ _ _ _ _ [] _ _ = refl
+ts_finds_01 _ _ _ _ _ _ (_ ∷ _) [] _ = refl
+
+ts_looked_01 : (store less over : ℕ) (lines : List FLine) (waiting : List Waiting) (port : ℕ) (ws : Bytes) (s : TShelf × Bytes) →
+    TSL.looked store (record { less = less; gain = 0; over = over }) lines waiting port ws s ≡
+    TSL.looked store (record { less = less; gain = 1; over = over }) lines waiting port ws s
+ts_looked_01 store less over lines waiting port ws s =
+    let asked = asked_in ws in
+    let now = fmoved lines port (get_or ws 0 unknown) asked in
+    let hf = ts_finds_01 store less over now port 0 asked (TSL.havings lines port over asked) (s.0, (s.1, [])) in
+    ap (λ f. (record { lines = now; waiting = TSL.served_on now port asked waiting; jobs = TSL.leaving lines port over asked ++ TSL.points less waiting now port 0 asked; named = f.1.1 }, (f.0, f.1.0))) hf
+
+pub turn_states_zero_is_one : (n : ℕ) (g : Ground) (plan : Plan) (w : Score Stored) (less over : ℕ) →
+    TSN.turn_states n g plan w less 0 over ≡ TSN.turn_states n g plan w less 1 over
+turn_states_zero_is_one n g plan w less over =
+    let st = TSN.nth_of g.first.stores n in
+    ap (λ nt. record {
+        State = w.State × TSN.Memory;
+        first = (w.first, ([], record { kept = []; marks = []; clock = 0 }, []));
+        waits = λ x letter. (x.0, (x.1.0, x.1.1, arrived x.1.2 letter));
+        hears = λ x port ws. (x.0, TSN.heard x.1 port ws);
+        notes = nt })
+      (fun_ext (λ x. fun_ext (λ port. fun_ext (λ ws.
+        let hl = ts_looked_01 st.0 less over x.1.0 x.1.2 port ws (TSN.ticked x.1.1, []) in
+        ap (λ k.
+          let c = TSS.stash_all plan st.0 st.1 over k.0.named w x.0 k.1 k.0.jobs in
+          cond (offered g port st.0) ((c.0, (k.0.lines, c.1.0, k.0.waiting)), c.1.1) (TSN.unnoted plan st.0 st.1 (record { less = less; gain = 1; over = over }) w x.0 x.1 port ws)) hl))))
+
+pub wanted_states_zero_is_one : (n : ℕ) (g : Ground) (plan : Plan) (w : Score Stored) (less over : ℕ) →
+    WSN.wanted_states n g plan w less 0 over ≡ WSN.wanted_states n g plan w less 1 over
+wanted_states_zero_is_one n g plan w less over =
+    let st = TSN.nth_of g.first.stores n in
+    ap (λ nt. record {
+        State = w.State × TSN.Memory;
+        first = (w.first, ([], record { kept = []; marks = []; clock = 0 }, []));
+        waits = λ x letter. (x.0, (x.1.0, x.1.1, arrived x.1.2 letter));
+        hears = λ x port ws. (x.0, TSN.heard x.1 port ws);
+        notes = nt })
+      (fun_ext (λ x. fun_ext (λ port. fun_ext (λ ws.
+        let hl = ts_looked_01 st.0 less over x.1.0 x.1.2 port ws (TSN.ticked x.1.1, []) in
+        ap (λ k.
+          let c = WSS.stash_all plan st.0 st.1 over k.0.named k.0.waiting w x.0 k.1 k.0.jobs in
+          cond (offered g port st.0) ((c.0, (k.0.lines, c.1.0, k.0.waiting)), c.1.1) (WSN.unnoted plan st.0 st.1 (record { less = less; gain = 1; over = over }) w x.0 x.1 port ws)) hl))))
+
+farther_high : (keep gain : ℕ) → 4294967296 ≤ gain → PSC.farther keep gain ≡ PSC.farther keep 0
+farther_high keep gain hg =
+    let h1 : ltb gain 4294967296 ≡ false = grind only hg in
+    let l1 : PSC.farther keep gain ≡ keep =
+        ap (λ b. cond (ltb keep 4294967296 && b) (keep + gain) keep) h1 ∙
+          bool_cases (ltb keep 4294967296) (λ ht. rw ht refl) (λ hf. rw hf refl) in
+    let l2 : PSC.farther keep 0 ≡ keep =
+        bool_cases (ltb keep 4294967296 && ltb 0 4294967296) (λ ht. rw ht omega) (λ hf. rw hf refl) in
+    l1 ∙ sym l2
+
+beyond_high : (gain : ℕ) (ps : List Part) → 4294967296 ≤ gain → PSC.beyond gain ps ≡ PSC.beyond 0 ps
+beyond_high _ [] _ = refl
+beyond_high gain (p ∷ ps) hg =
+    ap (λ k. record { seat = p.seat; source = p.source; keep = k; rest = []; draw = p.draw; want = p.want } ∷ PSC.beyond gain ps) (farther_high p.keep gain hg) ∙
+      ap (record { seat = p.seat; source = p.source; keep = PSC.farther p.keep 0; rest = []; draw = p.draw; want = p.want } ∷◌) (beyond_high gain ps hg)
+
+pub prompt_shelf_high_gain : (g : Ground) (plan : Plan) (w : Score Stored) (less gain : ℕ) → 4294967296 ≤ gain →
+    PSN.prompt_shelf g plan w less gain ≡ PSN.prompt_shelf g plan w less 0
+prompt_shelf_high_gain g plan w less gain hg =
+    let st = first_store g.first.stores in
+    ap (λ nt. record {
+        State = w.State × PSN.Memory;
+        first = (w.first, ([], (record { places = []; clock = 0 }, [])));
+        waits = λ z letter. (z.0, (z.1.0, (z.1.1.0, arrived z.1.1.1 letter)));
+        hears = λ z _ _. z;
+        notes = nt })
+      (fun_ext (λ s. fun_ext (λ port. fun_ext (λ ws.
+        let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+        let news = texts s.1.0 port asked in
+        let lines = moved s.1.0 port (PSC.counted s.1.1.1 s.1.0 port less asked news) news in
+        let left = served_all asked news s.1.1.1 in
+        let a = put_each s.1.1.1 plan st.0 st.1 w s.0 (PSN.ticked s.1.1.0, []) (leaving s.1.0 port asked news) in
+        let hb = beyond_high gain asked hg in
+        ap (λ by.
+          let c = put_each left plan st.0 st.1 w a.0 (finds st.0 0 by news a.1.0 a.1.1) (arriving 0 (sures (PSC.counted s.1.1.1 s.1.0 port less asked news) news)) in
+          cond (offered g port st.0) ((c.0, (lines, (c.1.0, left))), c.1.1) ((s.0, (lines, (s.1.1.0, left))), [])) hb))))
+
+lpk_promote_zero : (leases : List LPH.Lease) (us ur ls ms min_l3 min_uses : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : LPH.Kept) (news : List Bytes) →
+    LPH.promote_all leases us ur ls ms min_l3 min_uses far w m s 0 news ≡ (m, s)
+lpk_promote_zero _ _ _ _ _ _ _ _ _ _ _ [] = refl
+lpk_promote_zero _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) = refl
+
+pub leased_promote_zero_plim : (g : Ground) (plan : Plan) (w : Score Stored) (below : Plan) (v : Score Stored) (ml mu ms sl : ℕ) →
+    LPK.leased_promote_keeper g plan w below v ml mu ms 0 sl ≡
+    LPK.leased_promote_keeper g plan w below v ml mu 0 0 sl
+leased_promote_zero_plim g plan w below v ml mu ms sl =
+    let upper = first_store g.first.stores in
+    let lower = LPK.second_store g.first.stores in
+    ap (λ nt. record {
+        State = (w.State × v.State) × LPK.Memory;
+        first = ((w.first, v.first), ([], ((record { places = []; clock = 0 }, record { places = []; clock = 0 }), [])));
+        hears = λ z port _. (z.0, (z.1.0, (z.1.1.0, LPH.release_one z.1.1.1 port false)));
+        notes = nt })
+      (fun_ext (λ s. fun_ext (λ port. fun_ext (λ ws.
+        let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+        let news = texts s.1.0 port asked in
+        let a = LPH.keep_all plan s.1.1.1 upper.0 upper.1 ml mu w s.0.0 (LPK.ticked s.1.1.0.0, ([], [])) (leaving s.1.0 port asked news) in
+        let b = LPH.finds_leased_ex s.1.1.1 upper.0 sl 0 asked news a.1.0 a.1.1.0 [] in
+        let next_leases = s.1.1.1 ++ [ record { port = port; places = b.1.1 } ] in
+        let hp =
+            lpk_promote_zero next_leases upper.0 upper.1 lower.0 ms ml mu s.1.1.0.1 w a.0 (b.0, (b.1.0, a.1.1.1)) news ∙
+            sym (lpk_promote_zero next_leases upper.0 upper.1 lower.0 0 ml mu s.1.1.0.1 w a.0 (b.0, (b.1.0, a.1.1.1)) news) in
+        ap (λ p.
+          let c = LPH.keep_all plan next_leases upper.0 upper.1 ml mu w p.0 p.1 (arriving 0 (sures asked news)) in
+          let f = LPK.handed g upper lower ml mu 0 0 sl plan below w v s.0.1 s.1 port ws c.1.1.1 in
+          cond (offered g port upper.0 && offered g port lower.0)
+            (((c.0, f.0), (moved s.1.0 port asked news, ((c.1.0, f.1.0), next_leases))), f.1.1 ++ c.1.1.0) (s, [])) hp))))

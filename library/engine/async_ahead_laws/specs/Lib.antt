@@ -1,0 +1,142 @@
+use Rattle.async_ahead.specs as AA
+use Rattle.async_ahead.specs.Hands as AAH
+use Rattle.coalesced.specs.Hands as CH
+use Rattle.guessing.specs as GU
+from Rattle.async_ahead.types use AheadHands, FrontLeg
+from Rattle.contract.specs.Letters use text_in, settings_in
+from Rattle.contract.types use Ground
+from Rattle.guessed.specs.Place use Probe
+from Rattle.guessed.types use Question
+from Rattle.law.specs.Callable use Bytes
+from Rattle.law.specs.Component use Event
+from Rattle.law.specs.Component.Event use idle, heard, ended
+from Rattle.law.specs.Packed use unpack, unpack_four
+from Rattle.packing.types use Limits
+from Rattle.site.specs.Layout use ticket
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, drop, set, replicate
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+pub guessing_alone_is_async : (g : Ground) → GU.Alone g → AA.Alone g
+guessing_alone_is_async _ h = h
+
+pub async_ahead_zero_is_one : (g : Ground) → AA.async_ahead g 0 ≡ AA.async_ahead g 1
+async_ahead_zero_is_one _ = refl
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+opt_eq : {A B : Type 0} → (o : Option A) → {f1 f2 : A → B} → {n1 n2 : B} → n1 ≡ n2 → ((x : A) → f1 x ≡ f2 x) →
+    elim o [ | none ↦ n1 | some x ↦ f1 x ] ≡ elim o [ | none ↦ n2 | some x ↦ f2 x ]
+opt_eq none hn _ = hn
+opt_eq (some x) _ hs = hs x
+
+aa_stopped_eq : (limits : Limits) (mb1 mb2 : ℕ) (slots : List Bytes) (used : List Bool) (turn wl al nl cnt : ℕ) (qs : List Question) →
+    AAH.pick_step limits mb1 slots used turn wl al nl cnt true qs ≡
+    AAH.pick_step limits mb2 slots used turn wl al nl cnt true qs
+aa_stopped_eq _ _ _ _ _ _ _ _ _ _ [] = refl
+aa_stopped_eq limits mb1 mb2 slots used turn wl al nl cnt (q ∷ qs) =
+    let ih = aa_stopped_eq limits mb1 mb2 slots used turn wl al nl cnt qs in
+    ap (λ r. (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3)) ih
+
+aa_step_high : (limits : Limits) (mb : ℕ) (slots : List Bytes) (used : List Bool) (turn wl al nl cnt : ℕ) (stopped : Bool) (qs : List Question) →
+    6 * cnt ≤ wl → 174762 ≤ mb →
+    AAH.pick_step limits mb slots used turn wl al nl cnt stopped qs ≡
+    AAH.pick_step limits 174762 slots used turn wl al nl cnt stopped qs
+aa_step_high _ _ _ _ _ _ _ _ _ _ [] _ _ = refl
+aa_step_high limits mb slots used turn wl al nl cnt true (q ∷ qs) _ _ =
+    aa_stopped_eq limits mb 174762 slots used turn wl al nl cnt (q ∷ qs)
+aa_step_high limits mb slots used turn wl al nl cnt false (q ∷ qs) hwl hmb =
+    bool_cases (leb 174762 cnt)
+      (λ hhi.
+        rw hhi
+          (bool_cases (leb mb cnt)
+            (λ hmb_t.
+              rw hmb_t
+                (ap (λ r. (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3))
+                  (aa_stopped_eq limits mb 174762 slots used turn wl al nl cnt qs)))
+            (λ hmb_f.
+              rw hmb_f
+                (let best = CH.best_of slots q.text 0 (0, 0) in
+                 let keep = CH.lesser best.1 (length q.text - 1) in
+                 let rest_len = length q.text - keep in
+                 let entry_words = 6 + rest_len in
+                 let entry_notes = 1 + length q.settings in
+                 let hfit : AAH.fits_batch (ltb 0 cnt) wl entry_words al nl entry_notes ≡ false = grind only (hwl, hhi) in
+                 rw hfit
+                   (ap (λ r. (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3))
+                     (aa_stopped_eq limits mb 174762 slots used turn wl al nl cnt qs))))))
+      (λ hlo.
+        let hmb_f : leb mb cnt ≡ false = grind only (hlo, hmb) in
+        rw (hlo, hmb_f)
+          (let best = CH.best_of slots q.text 0 (0, 0) in
+           let keep = CH.lesser best.1 (length q.text - 1) in
+           let rest_len = length q.text - keep in
+           let entry_words = 6 + rest_len in
+           let entry_notes = 1 + length q.settings in
+           let chosen = cond (AAH.fits_batch (ltb 0 cnt) wl entry_words al nl entry_notes) (CH.pick_slot slots used turn best.0 best.1) none in
+           opt_eq chosen
+             (ap (λ r. (r.0, r.1, cond (eqb (length qs) 0) turn r.2, q ∷ r.3))
+               (aa_stopped_eq limits mb 174762 slots used turn wl al nl cnt qs))
+             (λ p.
+               let probe : Probe = record { slot = p.0; source = best.0; keep = keep; draw = 0; rest = drop keep q.text; settings = q.settings } in
+               let leg : FrontLeg = record { slot = p.0; wanted = true; known = true; dirty = false; buffered = none; question = q } in
+               let ih = aa_step_high limits mb slots (set used p.0 true) p.1 (wl + entry_words) (suc al) (nl + entry_notes) (suc cnt) false qs (omega only hwl) hmb in
+               ap (λ r. (probe ∷ r.0, leg ∷ r.1, cond (eqb (length qs) 0) p.1 r.2, r.3)) ih)))
+
+aa_pick_front_eq : (limits : Limits) (mb : ℕ) (slots : List Bytes) (turn : ℕ) (qs : List Question) → 174762 ≤ mb →
+    AAH.pick_front limits mb slots turn qs ≡ AAH.pick_front limits 174762 slots turn qs
+aa_pick_front_eq _ _ _ _ [] _ = refl
+aa_pick_front_eq limits mb slots turn (q ∷ qs) hmb =
+    aa_step_high limits mb slots (CH.no_used (length slots)) turn 0 0 0 0 false (q ∷ qs) omega hmb
+
+aa_start_front_eq : (limits : Limits) (later : Bool) (mb : ℕ) (h : AheadHands) → 174762 ≤ mb →
+    AAH.start_front limits later mb h ≡ AAH.start_front limits later 174762 h
+aa_start_front_eq limits later mb h hmb =
+    let hp = aa_pick_front_eq limits mb h.slots h.turn h.waiting hmb in
+    rw hp refl
+
+aa_land_front_eq : (limits : Limits) (later : Bool) (mb : ℕ) (msg : Bytes) (h : AheadHands) → 174762 ≤ mb →
+    AAH.land_front limits later mb msg h ≡ AAH.land_front limits later 174762 msg h
+aa_land_front_eq limits later mb msg h hmb =
+    let words = unpack_four msg in
+    let short = ltb (length words) 2 in
+    let bad = not short && elim words [ | _ ∷ (st ∷ _) ↦ not (eqb st 0) | _ ↦ false ] in
+    let payload = cond short [] (drop 2 words) in
+    let r = AAH.land_front_loop limits short bad payload h.ahead h.slots h.front in
+    let wait2 = r.3 ++ (r.4 ++ h.waiting) in
+    let h1 : AheadHands = record h { slots = r.0; front = []; ahead = []; waiting = wait2 } in
+    let hs = aa_start_front_eq limits later mb h1 hmb in
+    rw hs refl
+
+aa_take_eq : (limits : Limits) (later : Bool) (mb : ℕ) (w : Bytes) (h : AheadHands) → 174762 ≤ mb →
+    AAH.take_letter limits later mb w h ≡ AAH.take_letter limits later 174762 w h
+aa_take_eq _ _ _ [] _ _ = refl
+aa_take_eq _ _ _ (_ ∷ []) _ _ = refl
+aa_take_eq limits later mb (id ∷ (n ∷ raw)) h hmb =
+    let q : Question = record { owner = id; text = text_in raw; left = n; settings = settings_in raw; tried = 0; right = 0; careful = false } in
+    let h1 : AheadHands = record h { waiting = h.waiting ++ [ q ] } in
+    let hs = aa_start_front_eq limits later mb h1 hmb in
+    rw hs refl
+
+aa_handle_eq : (limits : Limits) (later : Bool) (mb : ℕ) (h : AheadHands) (ev : Event CH.Port) → 174762 ≤ mb →
+    AAH.handle_ahead limits later mb h ev ≡ AAH.handle_ahead limits later 174762 h ev
+aa_handle_eq _ _ _ _ (idle _) _ = refl
+aa_handle_eq _ _ _ _ (ended (inr _)) _ = refl
+aa_handle_eq _ _ _ _ (ended (inl _)) _ = refl
+aa_handle_eq limits later mb h (heard (inr _) bs) hmb = aa_take_eq limits later mb (unpack bs) h hmb
+aa_handle_eq limits later mb h (heard (inl _) bs) hmb =
+    let hl = aa_land_front_eq limits later mb bs h hmb in
+    rw hl refl
+
+pub async_ahead_high_mb : (g : Ground) (mb : ℕ) → 174762 ≤ mb → AA.async_ahead g mb ≡ AA.async_ahead g 174762
+async_ahead_high_mb g mb hmb =
+    let hcb : 174762 ≤ AA.clamp_batch mb = grind only hmb in
+    ap (λ f. record { State = AheadHands; first = record { slots = replicate (AA.seats_of g) []; turn = 0; ticket = 0; front = []; ahead = []; waiting = []; gone = false }; step = f })
+      (fun_ext (λ h. fun_ext (λ ev. aa_handle_eq g.limits g.first.later (AA.clamp_batch mb) h ev hcb)))
