@@ -10,3 +10,4 @@
 * `write_back` saves the ends of turns only, no prompts.
 * 1,024 texts are remembered to make the first piece of a returning chat long enough to reach what is stored.
 * `waits` is 0 in `starts_within`: with 1, questions without a sequence aren't shown to the order. The order here is `first_come`; an adviser that sees stored texts goes around `ranking`.
+* `rides_apart` stands at 0: with 1 it still holds running replies back for new questions that find no sequence.
