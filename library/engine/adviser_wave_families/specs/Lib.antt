@@ -1,0 +1,577 @@
+use Rattle.adaptive_wave_adviser.specs as AW
+use Rattle.advised.specs as AD
+use Rattle.lpm_wave_adviser.specs as LW
+use Rattle.piece_budget_adviser.specs as PB
+use Rattle.prefill_budget_adviser.specs as PF
+use Rattle.roofline_wave_adviser.specs as RW
+from Rattle.advised.types use Advice
+from Rattle.drafting.specs use Bytes
+from Rattle.guessed.types use Question
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_left : (a b m : ℕ) → a ≤ b → a * m ≤ b * m
+mul_le_left _ _ zero _ = omega
+mul_le_left a b (suc m) h = let ih = mul_le_left a b m h in omega only (h, ih)
+
+mul_le_right : (m a b : ℕ) → a ≤ b → m * a ≤ m * b
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc m) a b h = let ih = mul_le_right m a b h in omega only (h, ih)
+
+lt_from_mul_lt : (x y m : ℕ) → x * m < y * m → x < y
+lt_from_mul_lt x y m lt =
+    bool_cases (ltb x y)
+      (λ h. grind only h)
+      (λ h.
+        let ge : y ≤ x = grind only h in
+        let mge : y * m ≤ x * m = mul_le_left y x m ge in
+        absurd (omega only (lt, mge)))
+
+div_zero_of_lt : (a b : ℕ) → a < b → a / b ≡ 0
+div_zero_of_lt a b hlt =
+    let hb : 1 ≤ b = omega only hlt in
+    let q = a / b in
+    let p : q * b ≤ a = grind only hb in
+    let q_lt : q < 1 = lt_from_mul_lt q 1 b (omega only (p, hlt)) in
+    omega only q_lt
+
+quad_div_zero : (kc rc qd : ℕ) → kc ≤ 16384 → rc ≤ 16384 → 805306369 ≤ qd →
+    (rc * (2 * kc + rc)) / qd ≡ 0
+quad_div_zero kc rc qd hkc hrc hqd =
+    let hsum : 2 * kc + rc ≤ 49152 = omega only (hkc, hrc) in
+    let h1 : rc * (2 * kc + rc) ≤ 16384 * (2 * kc + rc) = mul_le_left rc 16384 (2 * kc + rc) hrc in
+    let h2 : 16384 * (2 * kc + rc) ≤ 16384 * 49152 = mul_le_right 16384 (2 * kc + rc) 49152 hsum in
+    div_zero_of_lt (rc * (2 * kc + rc)) qd (omega only (h1, h2, hqd))
+
+hit_ok_high_eq : (keep tlen hp : ℕ) → keep ≤ tlen → (tlen ≡ 0 → keep ≡ 0) → 101 ≤ hp →
+    leb (hp * cond (ltb tlen 1048576) tlen 1048576) (cond (ltb keep 1048576) keep 1048576 * 100)
+      ≡ leb (101 * cond (ltb tlen 1048576) tlen 1048576) (cond (ltb keep 1048576) keep 1048576 * 100)
+hit_ok_high_eq keep zero hp _ hz _ =
+    let hk : keep ≡ 0 = hz refl in
+    rw hk grind
+hit_ok_high_eq keep (suc m) hp hle _ hhp =
+    let tc = cond (ltb (suc m) 1048576) (suc m) 1048576 in
+    let kc = cond (ltb keep 1048576) keep 1048576 in
+    let htc : 1 ≤ tc = grind in
+    let hkc : kc ≤ tc = grind only hle in
+    let h1 : kc * 100 ≤ tc * 100 = mul_le_left kc tc 100 hkc in
+    let h2 : 101 * tc ≤ hp * tc = mul_le_left 101 hp tc hhp in
+    let h3 : tc * 100 < 101 * tc = omega only htc in
+    let ha : leb (hp * tc) (kc * 100) ≡ false = grind only (h1, h2, h3) in
+    let hb : leb (101 * tc) (kc * 100) ≡ false = grind only (h1, h3) in
+    rw (ha, hb) refl
+
+hit_ok_high_false : (keep tlen hp : ℕ) → 1 ≤ tlen → keep ≤ tlen → 101 ≤ hp →
+    leb (hp * cond (ltb tlen 1048576) tlen 1048576) (cond (ltb keep 1048576) keep 1048576 * 100) ≡ false
+hit_ok_high_false keep tlen hp ht hle hhp =
+    let tc = cond (ltb tlen 1048576) tlen 1048576 in
+    let kc = cond (ltb keep 1048576) keep 1048576 in
+    let htc : 1 ≤ tc = grind only ht in
+    let hkc : kc ≤ tc = grind only hle in
+    let h1 : kc * 100 ≤ tc * 100 = mul_le_left kc tc 100 hkc in
+    let h2 : 101 * tc ≤ hp * tc = mul_le_left 101 hp tc hhp in
+    let h3 : tc * 100 < 101 * tc = omega only htc in
+    grind only (h1, h2, h3)
+
+abbrev mk_adv : (S : Type 0) → S → (S → List Bytes → List Question → List (List ℕ) → S × List Advice) → AD.Adviser
+mk_adv S init stp = record { State = S; first = init; step = stp }
+
+adv_ext : (S : Type 0) (init : S) (f g : S → List Bytes → List Question → List (List ℕ) → S × List Advice) →
+    ((s : S) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) → f s sl w sh ≡ g s sl w sh) →
+    mk_adv S init f ≡ mk_adv S init g
+adv_ext S init f g h = ap (mk_adv S init) (fun_ext (λ s. fun_ext (λ sl. fun_ext (λ w. fun_ext (h s sl w)))))
+
+pb_cost_high_qd : (keep rest qd : ℕ) → 805306369 ≤ qd → PB.prefill_cost keep rest qd ≡ PB.prefill_cost keep rest 0
+pb_cost_high_qd keep rest qd hqd =
+    let kc = PB.cap_small keep in
+    let rc = PB.cap_small rest in
+    let hkc : kc ≤ 16384 = grind in
+    let hrc : rc ≤ 16384 = grind in
+    let hq : (rc * (2 * kc + rc)) / qd ≡ 0 = quad_div_zero kc rc qd hkc hrc hqd in
+    ap (PB.add_cap rest) hq
+
+pb_loop_high_qd : (cb qd mp sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu pu i k : ℕ) → 805306369 ≤ qd →
+    PB.step_loop cb qd mp sc wm hp sl w sh used idle ch bu pu i k ≡ PB.step_loop cb 0 mp sc wm hp sl w sh used idle ch bu pu i k
+pb_loop_high_qd _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+pb_loop_high_qd cb qd mp sc wm hp sl w sh used idle ch bu pu i (suc k) hqd =
+    let best = cond (ltb i (length sh)) (PB.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i PB.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (PB.lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let hc = pb_cost_high_qd keep rest_len qd hqd in
+    let h1 : PB.step_one cb qd mp sc wm hp sl w sh used idle ch bu pu i ≡ PB.step_one cb 0 mp sc wm hp sl w sh used idle ch bu pu i = rw hc refl in
+    let r = PB.step_one cb 0 mp sc wm hp sl w sh used idle ch bu pu i in
+    ap (λ x. let rest = PB.step_loop cb qd mp sc wm hp sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 x.1.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1.1 ∷ rest.1)) h1
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1.1 ∷ rest.1)) (pb_loop_high_qd cb qd mp sc wm hp sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k hqd)
+
+pub piece_budget_high_qd : (cb qd mp sc wm hp : ℕ) → 805306369 ≤ qd →
+    PB.piece_budget_adviser cb qd mp sc wm hp ≡ PB.piece_budget_adviser cb 0 mp sc wm hp
+piece_budget_high_qd cb qd mp sc wm hp hqd =
+    adv_ext (List ℕ) [] (PB.step_budget cb qd mp sc wm hp) (PB.step_budget cb 0 mp sc wm hp) (λ st sl w sh.
+      pb_loop_high_qd cb qd mp sc wm hp sl w sh (PB.no_used (length sl)) (PB.align_idle_from st 0 (length sl)) [] 0 0 0 (length w) hqd)
+
+pb_loop_high_hp : (cb qd mp sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu pu i k : ℕ) → 101 ≤ hp →
+    PB.step_loop cb qd mp sc wm hp sl w sh used idle ch bu pu i k ≡ PB.step_loop cb qd mp sc wm 101 sl w sh used idle ch bu pu i k
+pb_loop_high_hp _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+pb_loop_high_hp cb qd mp sc wm hp sl w sh used idle ch bu pu i (suc k) hhp =
+    let best = cond (ltb i (length sh)) (PB.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i PB.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (PB.lesser best.1 (tlen - 1)) 0 in
+    let hle : keep ≤ tlen = grind in
+    let hz : tlen ≡ 0 → keep ≡ 0 = λ ht. rw ht refl in
+    let hh : PB.hit_ok keep tlen hp ≡ PB.hit_ok keep tlen 101 = hit_ok_high_eq keep tlen hp hle hz hhp in
+    let h1 : PB.step_one cb qd mp sc wm hp sl w sh used idle ch bu pu i ≡ PB.step_one cb qd mp sc wm 101 sl w sh used idle ch bu pu i = rw hh refl in
+    let r = PB.step_one cb qd mp sc wm 101 sl w sh used idle ch bu pu i in
+    ap (λ x. let rest = PB.step_loop cb qd mp sc wm hp sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 x.1.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1.1 ∷ rest.1)) h1
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1.1 ∷ rest.1)) (pb_loop_high_hp cb qd mp sc wm hp sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k hhp)
+
+pub piece_budget_high_hp : (cb qd mp sc wm hp : ℕ) → 101 ≤ hp →
+    PB.piece_budget_adviser cb qd mp sc wm hp ≡ PB.piece_budget_adviser cb qd mp sc wm 101
+piece_budget_high_hp cb qd mp sc wm hp hhp =
+    adv_ext (List ℕ) [] (PB.step_budget cb qd mp sc wm hp) (PB.step_budget cb qd mp sc wm 101) (λ st sl w sh.
+      pb_loop_high_hp cb qd mp sc wm hp sl w sh (PB.no_used (length sl)) (PB.align_idle_from st 0 (length sl)) [] 0 0 0 (length w) hhp)
+
+pb_loop_high_cb : (cb qd mp sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu pu i k : ℕ) → 1048576 ≤ cb →
+    PB.step_loop cb qd mp sc wm hp sl w sh used idle ch bu pu i k ≡ PB.step_loop 1048576 qd mp sc wm hp sl w sh used idle ch bu pu i k
+pb_loop_high_cb _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+pb_loop_high_cb cb qd mp sc wm hp sl w sh used idle ch bu pu i (suc k) hcb =
+    let best = cond (ltb i (length sh)) (PB.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i PB.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (PB.lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let cost = PB.prefill_cost keep rest_len qd in
+    let next_b = PB.add_cap bu cost in
+    let h1 : leb next_b cb ≡ true = grind only hcb in
+    let h2 : leb next_b 1048576 ≡ true = grind in
+    let hs : PB.step_one cb qd mp sc wm hp sl w sh used idle ch bu pu i ≡ PB.step_one 1048576 qd mp sc wm hp sl w sh used idle ch bu pu i = rw (h1, h2) refl in
+    let r = PB.step_one 1048576 qd mp sc wm hp sl w sh used idle ch bu pu i in
+    ap (λ x. let rest = PB.step_loop cb qd mp sc wm hp sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 x.1.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1.1 ∷ rest.1)) (pb_loop_high_cb cb qd mp sc wm hp sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k hcb)
+
+pub piece_budget_high_cb : (cb qd mp sc wm hp : ℕ) → 1048576 ≤ cb →
+    PB.piece_budget_adviser cb qd mp sc wm hp ≡ PB.piece_budget_adviser 1048576 qd mp sc wm hp
+piece_budget_high_cb cb qd mp sc wm hp hcb =
+    adv_ext (List ℕ) [] (PB.step_budget cb qd mp sc wm hp) (PB.step_budget 1048576 qd mp sc wm hp) (λ st sl w sh.
+      pb_loop_high_cb cb qd mp sc wm hp sl w sh (PB.no_used (length sl)) (PB.align_idle_from st 0 (length sl)) [] 0 0 0 (length w) hcb)
+
+pb_step_one_pu_le : (cb qd mp sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu pu i : ℕ) → pu ≤ 1048576 →
+    (PB.step_one cb qd mp sc wm hp sl w sh used idle ch bu pu i).1.1.1.1.0 ≤ 1048576
+pb_step_one_pu_le cb qd mp sc wm hp sl w sh used idle ch bu pu i hpu =
+    let d = PB.decide_one cb qd mp sc wm hp w sh ch bu pu i in
+    bool_cases d.0
+      (λ hg.
+        let seat = PB.pick_seat_lru sl used idle d.1.1.1.1.0 d.1.1.1.1.1 wm in
+        rw hg (bool_cases (ltb seat (length sl) && not (get_or used seat true))
+          (λ hs. rw hs (bool_cases d.1.0 (λ hc. rw hc grind) (λ hc. rw hc hpu)))
+          (λ hs. rw hs hpu)))
+      (λ hg. rw hg hpu)
+
+pb_loop_high_mp : (cb qd mp sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu pu i k : ℕ) → 1048577 ≤ mp → pu ≤ 1048576 →
+    PB.step_loop cb qd mp sc wm hp sl w sh used idle ch bu pu i k ≡ PB.step_loop cb qd 1048577 sc wm hp sl w sh used idle ch bu pu i k
+pb_loop_high_mp _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ _ = refl
+pb_loop_high_mp cb qd mp sc wm hp sl w sh used idle ch bu pu i (suc k) hmp hpu =
+    let h1 : ltb pu mp ≡ true = grind only (hmp, hpu) in
+    let h2 : ltb pu 1048577 ≡ true = grind only hpu in
+    let hs : PB.step_one cb qd mp sc wm hp sl w sh used idle ch bu pu i ≡ PB.step_one cb qd 1048577 sc wm hp sl w sh used idle ch bu pu i = rw (h1, h2) refl in
+    let r = PB.step_one cb qd 1048577 sc wm hp sl w sh used idle ch bu pu i in
+    let hpu2 : r.1.1.1.1.0 ≤ 1048576 = pb_step_one_pu_le cb qd 1048577 sc wm hp sl w sh used idle ch bu pu i hpu in
+    ap (λ x. let rest = PB.step_loop cb qd mp sc wm hp sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 x.1.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1.1 ∷ rest.1)) (pb_loop_high_mp cb qd mp sc wm hp sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k hmp hpu2)
+
+pub piece_budget_high_mp : (cb qd mp sc wm hp : ℕ) → 1048577 ≤ mp →
+    PB.piece_budget_adviser cb qd mp sc wm hp ≡ PB.piece_budget_adviser cb qd 1048577 sc wm hp
+piece_budget_high_mp cb qd mp sc wm hp hmp =
+    adv_ext (List ℕ) [] (PB.step_budget cb qd mp sc wm hp) (PB.step_budget cb qd 1048577 sc wm hp) (λ st sl w sh.
+      pb_loop_high_mp cb qd mp sc wm hp sl w sh (PB.no_used (length sl)) (PB.align_idle_from st 0 (length sl)) [] 0 0 0 (length w) hmp omega)
+
+pb_loop_high_sc : (cb qd mp sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu1 bu2 pu1 pu2 i k : ℕ) → 1048576 ≤ sc →
+    PB.step_loop cb qd mp sc wm hp sl w sh used idle ch bu1 pu1 i k ≡ PB.step_loop 0 0 0 1048576 wm 0 sl w sh used idle ch bu2 pu2 i k
+pb_loop_high_sc _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+pb_loop_high_sc cb qd mp sc wm hp sl w sh used idle ch bu1 bu2 pu1 pu2 i (suc k) hsc =
+    let best = cond (ltb i (length sh)) (PB.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i PB.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (PB.lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let cost1 = PB.prefill_cost keep rest_len qd in
+    let cost2 = PB.prefill_cost keep rest_len 0 in
+    let hpf1 : ltb sc cost1 ≡ false = grind only hsc in
+    let hpf2 : ltb 1048576 cost2 ≡ false = grind in
+    let is_warm = leb wm keep in
+    let cold_dup = not is_warm && PB.shares_with_chosen w ch txt wm 0 in
+    let wg = eqb i 0 || not cold_dup in
+    let hd1 : (PB.decide_one cb qd mp sc wm hp w sh ch bu1 pu1 i).0 ≡ wg = rw hpf1 grind in
+    let hd2 : (PB.decide_one 0 0 0 1048576 wm 0 w sh ch bu2 pu2 i).0 ≡ wg = rw hpf2 grind in
+    let hdw1 : (PB.decide_one cb qd mp sc wm hp w sh ch bu1 pu1 i).1.1.1.0 ≡ 4294967295 = rw hpf1 refl in
+    let hdw2 : (PB.decide_one 0 0 0 1048576 wm 0 w sh ch bu2 pu2 i).1.1.1.0 ≡ 4294967295 = rw hpf2 refl in
+    let seat = PB.pick_seat_lru sl used idle best.0 best.1 wm in
+    bool_cases wg
+      (λ hwg.
+        let g1 : (PB.decide_one cb qd mp sc wm hp w sh ch bu1 pu1 i).0 ≡ true = hd1 ∙ hwg in
+        let g2 : (PB.decide_one 0 0 0 1048576 wm 0 w sh ch bu2 pu2 i).0 ≡ true = hd2 ∙ hwg in
+        rw (g1, g2, hdw1, hdw2) (bool_cases (ltb seat (length sl) && not (get_or used seat true))
+          (λ hs.
+            rw hs (ap (λ rest. (rest.0, record { go = true; seat = seat; draw = 4294967295 } ∷ rest.1))
+              (pb_loop_high_sc cb qd mp sc wm hp sl w sh (PB.set used seat true) (PB.set idle seat 0) (ch ++ [ true ])
+                (PB.add_cap bu1 cost1) (PB.add_cap bu2 cost2)
+                (cond (PB.decide_one cb qd mp sc wm hp w sh ch bu1 pu1 i).1.0 (PB.bump_cap pu1) pu1)
+                (cond (PB.decide_one 0 0 0 1048576 wm 0 w sh ch bu2 pu2 i).1.0 (PB.bump_cap pu2) pu2)
+                (i + 1) k hsc)))
+          (λ hs.
+            rw hs (ap (λ rest. (rest.0, record { go = false; seat = 0; draw = 4294967295 } ∷ rest.1))
+              (pb_loop_high_sc cb qd mp sc wm hp sl w sh used idle (ch ++ [ false ]) bu1 bu2 pu1 pu2 (i + 1) k hsc)))))
+      (λ hwg.
+        let g1 : (PB.decide_one cb qd mp sc wm hp w sh ch bu1 pu1 i).0 ≡ false = hd1 ∙ hwg in
+        let g2 : (PB.decide_one 0 0 0 1048576 wm 0 w sh ch bu2 pu2 i).0 ≡ false = hd2 ∙ hwg in
+        rw (g1, g2, hdw1, hdw2) (ap (λ rest. (rest.0, record { go = false; seat = 0; draw = 4294967295 } ∷ rest.1))
+          (pb_loop_high_sc cb qd mp sc wm hp sl w sh used idle (ch ++ [ false ]) bu1 bu2 pu1 pu2 (i + 1) k hsc)))
+
+pub piece_budget_high_sc : (cb qd mp sc wm hp : ℕ) → 1048576 ≤ sc →
+    PB.piece_budget_adviser cb qd mp sc wm hp ≡ PB.piece_budget_adviser 0 0 0 1048576 wm 0
+piece_budget_high_sc cb qd mp sc wm hp hsc =
+    adv_ext (List ℕ) [] (PB.step_budget cb qd mp sc wm hp) (PB.step_budget 0 0 0 1048576 wm 0) (λ st sl w sh.
+      pb_loop_high_sc cb qd mp sc wm hp sl w sh (PB.no_used (length sl)) (PB.align_idle_from st 0 (length sl)) [] 0 0 0 0 0 (length w) hsc)
+
+pb_dec_zero_mp : (cb qd sc wm hp : ℕ) (w : List Question) (sh : List (List ℕ)) (ch : List Bool) (bu pu i : ℕ) → 101 ≤ hp →
+    PB.decide_one cb qd 0 sc wm hp w sh ch bu pu i ≡ PB.decide_one 0 qd 0 sc wm 101 w sh ch bu pu i
+pb_dec_zero_mp cb qd sc wm hp w sh ch bu pu i hhp =
+    let best = cond (ltb i (length sh)) (PB.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i PB.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (PB.lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let cost = PB.prefill_cost keep rest_len qd in
+    let hlt0 : ltb pu 0 ≡ false = grind in
+    let hle : keep ≤ tlen = grind in
+    let hz : tlen ≡ 0 → keep ≡ 0 = λ ht. rw ht refl in
+    let hh : PB.hit_ok keep tlen hp ≡ PB.hit_ok keep tlen 101 = hit_ok_high_eq keep tlen hp hle hz hhp in
+    bool_cases (ltb sc cost)
+      (λ hpf.
+        let htpos : 1 ≤ tlen =
+            bool_cases (eqb tlen 0)
+              (λ ht0.
+                let hk0 : keep ≡ 0 = hz (grind only ht0) in
+                let hr0 : rest_len ≡ 0 = rw (grind only ht0, hk0) refl in
+                let hc0 : cost ≡ 0 = rw (hk0, hr0) grind in
+                let hf : ltb sc cost ≡ false = rw hc0 grind in
+                absurd (cc (sym hpf ∙ hf)))
+              (λ ht0. grind only ht0) in
+        let hf1 : PB.hit_ok keep tlen hp ≡ false = hit_ok_high_false keep tlen hp htpos hle hhp in
+        let hf2 : PB.hit_ok keep tlen 101 ≡ false = hit_ok_high_false keep tlen 101 htpos hle omega in
+        let hih1 : (leb wm keep && PB.hit_ok keep tlen hp) ≡ false = rw hf1 grind in
+        let hih2 : (leb wm keep && PB.hit_ok keep tlen 101) ≡ false = rw hf2 grind in
+        rw (hpf, hlt0, hih1, hih2) refl)
+      (λ hpf. rw (hpf, hh) refl)
+
+pb_loop_zero_mp : (cb qd sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu pu i k : ℕ) → 101 ≤ hp →
+    PB.step_loop cb qd 0 sc wm hp sl w sh used idle ch bu pu i k ≡ PB.step_loop 0 qd 0 sc wm 101 sl w sh used idle ch bu pu i k
+pb_loop_zero_mp _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+pb_loop_zero_mp cb qd sc wm hp sl w sh used idle ch bu pu i (suc k) hhp =
+    let hd = pb_dec_zero_mp cb qd sc wm hp w sh ch bu pu i hhp in
+    let h1 : PB.step_one cb qd 0 sc wm hp sl w sh used idle ch bu pu i ≡ PB.step_one 0 qd 0 sc wm 101 sl w sh used idle ch bu pu i = rw hd refl in
+    let r = PB.step_one 0 qd 0 sc wm 101 sl w sh used idle ch bu pu i in
+    ap (λ x. let rest = PB.step_loop cb qd 0 sc wm hp sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 x.1.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1.1 ∷ rest.1)) h1
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1.1 ∷ rest.1)) (pb_loop_zero_mp cb qd sc wm hp sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k hhp)
+
+pub piece_budget_zero_mp_high_hp : (cb qd sc wm hp : ℕ) → 101 ≤ hp →
+    PB.piece_budget_adviser cb qd 0 sc wm hp ≡ PB.piece_budget_adviser 0 qd 0 sc wm 101
+piece_budget_zero_mp_high_hp cb qd sc wm hp hhp =
+    adv_ext (List ℕ) [] (PB.step_budget cb qd 0 sc wm hp) (PB.step_budget 0 qd 0 sc wm 101) (λ st sl w sh.
+      pb_loop_zero_mp cb qd sc wm hp sl w sh (PB.no_used (length sl)) (PB.align_idle_from st 0 (length sl)) [] 0 0 0 (length w) hhp)
+
+pf_loop_high_tb : (tb mp sc wm : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu pu i k : ℕ) → 1048576 ≤ tb →
+    PF.step_loop tb mp sc wm sl w sh used idle ch bu pu i k ≡ PF.step_loop 1048576 mp sc wm sl w sh used idle ch bu pu i k
+pf_loop_high_tb _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+pf_loop_high_tb tb mp sc wm sl w sh used idle ch bu pu i (suc k) htb =
+    let best = cond (ltb i (length sh)) (PF.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i PF.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (PF.lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let next_b = PF.add_cap bu rest_len in
+    let h1 : leb next_b tb ≡ true = grind only htb in
+    let h2 : leb next_b 1048576 ≡ true = grind in
+    let hs : PF.step_one tb mp sc wm sl w sh used idle ch bu pu i ≡ PF.step_one 1048576 mp sc wm sl w sh used idle ch bu pu i = rw (h1, h2) refl in
+    let r = PF.step_one 1048576 mp sc wm sl w sh used idle ch bu pu i in
+    ap (λ x. let rest = PF.step_loop tb mp sc wm sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 x.1.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1.1 ∷ rest.1)) (pf_loop_high_tb tb mp sc wm sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k htb)
+
+pub prefill_budget_high_tb : (tb mp sc wm : ℕ) → 1048576 ≤ tb →
+    PF.prefill_budget_adviser tb mp sc wm ≡ PF.prefill_budget_adviser 1048576 mp sc wm
+prefill_budget_high_tb tb mp sc wm htb =
+    adv_ext (List ℕ) [] (PF.step_budget tb mp sc wm) (PF.step_budget 1048576 mp sc wm) (λ st sl w sh.
+      pf_loop_high_tb tb mp sc wm sl w sh (PF.no_used (length sl)) (PF.align_idle_from st 0 (length sl)) [] 0 0 0 (length w) htb)
+
+pf_step_one_pu_le : (tb mp sc wm : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu pu i : ℕ) → pu ≤ 1048576 →
+    (PF.step_one tb mp sc wm sl w sh used idle ch bu pu i).1.1.1.1.0 ≤ 1048576
+pf_step_one_pu_le tb mp sc wm sl w sh used idle ch bu pu i hpu =
+    let d = PF.decide_one tb mp sc wm w sh ch bu pu i in
+    bool_cases d.0
+      (λ hg.
+        let seat = PF.pick_seat_lru sl used idle d.1.1.1.1.0 d.1.1.1.1.1 wm in
+        rw hg (bool_cases (ltb seat (length sl) && not (get_or used seat true))
+          (λ hs. rw hs (bool_cases d.1.0 (λ hc. rw hc grind) (λ hc. rw hc hpu)))
+          (λ hs. rw hs hpu)))
+      (λ hg. rw hg hpu)
+
+pf_loop_high_mp : (tb mp sc wm : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu pu i k : ℕ) → 1048577 ≤ mp → pu ≤ 1048576 →
+    PF.step_loop tb mp sc wm sl w sh used idle ch bu pu i k ≡ PF.step_loop tb 1048577 sc wm sl w sh used idle ch bu pu i k
+pf_loop_high_mp _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ _ = refl
+pf_loop_high_mp tb mp sc wm sl w sh used idle ch bu pu i (suc k) hmp hpu =
+    let h1 : ltb pu mp ≡ true = grind only (hmp, hpu) in
+    let h2 : ltb pu 1048577 ≡ true = grind only hpu in
+    let hs : PF.step_one tb mp sc wm sl w sh used idle ch bu pu i ≡ PF.step_one tb 1048577 sc wm sl w sh used idle ch bu pu i = rw (h1, h2) refl in
+    let r = PF.step_one tb 1048577 sc wm sl w sh used idle ch bu pu i in
+    let hpu2 : r.1.1.1.1.0 ≤ 1048576 = pf_step_one_pu_le tb 1048577 sc wm sl w sh used idle ch bu pu i hpu in
+    ap (λ x. let rest = PF.step_loop tb mp sc wm sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 x.1.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1.1 ∷ rest.1)) (pf_loop_high_mp tb mp sc wm sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k hmp hpu2)
+
+pub prefill_budget_high_mp_cap : (tb mp sc wm : ℕ) → 1048577 ≤ mp →
+    PF.prefill_budget_adviser tb mp sc wm ≡ PF.prefill_budget_adviser tb 1048577 sc wm
+prefill_budget_high_mp_cap tb mp sc wm hmp =
+    adv_ext (List ℕ) [] (PF.step_budget tb mp sc wm) (PF.step_budget tb 1048577 sc wm) (λ st sl w sh.
+      pf_loop_high_mp tb mp sc wm sl w sh (PF.no_used (length sl)) (PF.align_idle_from st 0 (length sl)) [] 0 0 0 (length w) hmp omega)
+
+pf_loop_zero_mp : (tb sc wm : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu pu i k : ℕ) →
+    PF.step_loop tb 0 sc wm sl w sh used idle ch bu pu i k ≡ PF.step_loop 0 0 sc wm sl w sh used idle ch bu pu i k
+pf_loop_zero_mp _ _ _ _ _ _ _ _ _ _ _ _ zero = refl
+pf_loop_zero_mp tb sc wm sl w sh used idle ch bu pu i (suc k) =
+    let h0 : ltb pu 0 ≡ false = grind in
+    let hs : PF.step_one tb 0 sc wm sl w sh used idle ch bu pu i ≡ PF.step_one 0 0 sc wm sl w sh used idle ch bu pu i = rw h0 refl in
+    let r = PF.step_one 0 0 sc wm sl w sh used idle ch bu pu i in
+    ap (λ x. let rest = PF.step_loop tb 0 sc wm sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 x.1.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1.1 ∷ rest.1)) (pf_loop_zero_mp tb sc wm sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k)
+
+pub prefill_budget_zero_mp : (tb sc wm : ℕ) →
+    PF.prefill_budget_adviser tb 0 sc wm ≡ PF.prefill_budget_adviser 0 0 sc wm
+prefill_budget_zero_mp tb sc wm =
+    adv_ext (List ℕ) [] (PF.step_budget tb 0 sc wm) (PF.step_budget 0 0 sc wm) (λ st sl w sh.
+      pf_loop_zero_mp tb sc wm sl w sh (PF.no_used (length sl)) (PF.align_idle_from st 0 (length sl)) [] 0 0 0 (length w))
+
+aw_loop_high_tb : (pw : Bool) (tb sc wm : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu i k : ℕ) → 1048576 ≤ tb →
+    AW.step_loop pw tb sc wm sl w sh used idle ch bu i k ≡ AW.step_loop pw 1048576 sc wm sl w sh used idle ch bu i k
+aw_loop_high_tb _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+aw_loop_high_tb pw tb sc wm sl w sh used idle ch bu i (suc k) htb =
+    let best = cond (ltb i (length sh)) (AW.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i AW.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (AW.lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let next_b = AW.add_cap bu rest_len in
+    let h1 : leb next_b tb ≡ true = grind only htb in
+    let h2 : leb next_b 1048576 ≡ true = grind in
+    let hs : AW.step_one pw tb sc wm sl w sh used idle ch bu i ≡ AW.step_one pw 1048576 sc wm sl w sh used idle ch bu i = rw (h1, h2) refl in
+    let r = AW.step_one pw 1048576 sc wm sl w sh used idle ch bu i in
+    ap (λ x. let rest = AW.step_loop pw tb sc wm sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1 ∷ rest.1)) (aw_loop_high_tb pw tb sc wm sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 (i + 1) k htb)
+
+pub adaptive_wave_high_tb : (lw hw tb sc wm : ℕ) → 1048576 ≤ tb →
+    AW.adaptive_wave_adviser lw hw tb sc wm ≡ AW.adaptive_wave_adviser lw hw 1048576 sc wm
+adaptive_wave_high_tb lw hw tb sc wm htb =
+    adv_ext (ℕ × List ℕ) (0, []) (AW.step_wave lw hw tb sc wm) (AW.step_wave lw hw 1048576 sc wm) (λ st sl w sh.
+      let n = length sl in
+      let eff = cond (leb (length w) n) lw hw in
+      let pw = leb eff st.0 in
+      let np = cond (ltb st.0 eff) (suc st.0) 0 in
+      ap (λ r. ((np, r.0), r.1)) (aw_loop_high_tb pw tb sc wm sl w sh (AW.no_used n) (AW.align_idle_from st.1 0 n) [] 0 0 (length w) htb))
+
+lw_loop_high_tb : (pw : Bool) (tb sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu i k : ℕ) → 1048576 ≤ tb →
+    LW.step_loop pw tb sc wm hp sl w sh used idle ch bu i k ≡ LW.step_loop pw 1048576 sc wm hp sl w sh used idle ch bu i k
+lw_loop_high_tb _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+lw_loop_high_tb pw tb sc wm hp sl w sh used idle ch bu i (suc k) htb =
+    let best = cond (ltb i (length sh)) (LW.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i LW.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (LW.lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let next_b = LW.add_cap bu rest_len in
+    let h1 : leb next_b tb ≡ true = grind only htb in
+    let h2 : leb next_b 1048576 ≡ true = grind in
+    let hs : LW.step_one pw tb sc wm hp sl w sh used idle ch bu i ≡ LW.step_one pw 1048576 sc wm hp sl w sh used idle ch bu i = rw (h1, h2) refl in
+    let r = LW.step_one pw 1048576 sc wm hp sl w sh used idle ch bu i in
+    ap (λ x. let rest = LW.step_loop pw tb sc wm hp sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1 ∷ rest.1)) (lw_loop_high_tb pw tb sc wm hp sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 (i + 1) k htb)
+
+pub lpm_wave_high_tb : (lw hw tb sc wm hp : ℕ) → 1048576 ≤ tb →
+    LW.lpm_wave_adviser lw hw tb sc wm hp ≡ LW.lpm_wave_adviser lw hw 1048576 sc wm hp
+lpm_wave_high_tb lw hw tb sc wm hp htb =
+    adv_ext (ℕ × List ℕ) (0, []) (LW.step_wave lw hw tb sc wm hp) (LW.step_wave lw hw 1048576 sc wm hp) (λ st sl w sh.
+      let n = length sl in
+      let eff = cond (leb (length w) n) lw hw in
+      let pw = leb eff st.0 in
+      let np = cond (ltb st.0 eff) (suc st.0) 0 in
+      ap (λ r. ((np, r.0), r.1)) (lw_loop_high_tb pw tb sc wm hp sl w sh (LW.no_used n) (LW.align_idle_from st.1 0 n) [] 0 0 (length w) htb))
+
+lw_loop_high_hp : (pw : Bool) (tb sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu i k : ℕ) → 101 ≤ hp →
+    LW.step_loop pw tb sc wm hp sl w sh used idle ch bu i k ≡ LW.step_loop pw tb sc wm 101 sl w sh used idle ch bu i k
+lw_loop_high_hp _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+lw_loop_high_hp pw tb sc wm hp sl w sh used idle ch bu i (suc k) hhp =
+    let best = cond (ltb i (length sh)) (LW.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i LW.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (LW.lesser best.1 (tlen - 1)) 0 in
+    let hle : keep ≤ tlen = grind in
+    let hz : tlen ≡ 0 → keep ≡ 0 = λ ht. rw ht refl in
+    let hh : LW.hit_ok keep tlen hp ≡ LW.hit_ok keep tlen 101 = hit_ok_high_eq keep tlen hp hle hz hhp in
+    let hs : LW.step_one pw tb sc wm hp sl w sh used idle ch bu i ≡ LW.step_one pw tb sc wm 101 sl w sh used idle ch bu i = rw hh refl in
+    let r = LW.step_one pw tb sc wm 101 sl w sh used idle ch bu i in
+    ap (λ x. let rest = LW.step_loop pw tb sc wm hp sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1 ∷ rest.1)) (lw_loop_high_hp pw tb sc wm hp sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 (i + 1) k hhp)
+
+pub lpm_wave_high_hp : (lw hw tb sc wm hp : ℕ) → 101 ≤ hp →
+    LW.lpm_wave_adviser lw hw tb sc wm hp ≡ LW.lpm_wave_adviser lw hw tb sc wm 101
+lpm_wave_high_hp lw hw tb sc wm hp hhp =
+    adv_ext (ℕ × List ℕ) (0, []) (LW.step_wave lw hw tb sc wm hp) (LW.step_wave lw hw tb sc wm 101) (λ st sl w sh.
+      let n = length sl in
+      let eff = cond (leb (length w) n) lw hw in
+      let pw = leb eff st.0 in
+      let np = cond (ltb st.0 eff) (suc st.0) 0 in
+      ap (λ r. ((np, r.0), r.1)) (lw_loop_high_hp pw tb sc wm hp sl w sh (LW.no_used n) (LW.align_idle_from st.1 0 n) [] 0 0 (length w) hhp))
+
+rw_loop_high_cb : (pw : Bool) (cb qd sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu i k : ℕ) → 1048576 ≤ cb →
+    RW.step_loop pw cb qd sc wm hp sl w sh used idle ch bu i k ≡ RW.step_loop pw 1048576 qd sc wm hp sl w sh used idle ch bu i k
+rw_loop_high_cb _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+rw_loop_high_cb pw cb qd sc wm hp sl w sh used idle ch bu i (suc k) hcb =
+    let best = cond (ltb i (length sh)) (RW.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i RW.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (RW.lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let cost = RW.prefill_cost keep rest_len qd in
+    let next_b = RW.add_cap bu cost in
+    let h1 : leb next_b cb ≡ true = grind only hcb in
+    let h2 : leb next_b 1048576 ≡ true = grind in
+    let hs : RW.step_one pw cb qd sc wm hp sl w sh used idle ch bu i ≡ RW.step_one pw 1048576 qd sc wm hp sl w sh used idle ch bu i = rw (h1, h2) refl in
+    let r = RW.step_one pw 1048576 qd sc wm hp sl w sh used idle ch bu i in
+    ap (λ x. let rest = RW.step_loop pw cb qd sc wm hp sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1 ∷ rest.1)) (rw_loop_high_cb pw cb qd sc wm hp sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 (i + 1) k hcb)
+
+pub roofline_wave_high_cb : (lw hw cb qd sc wm hp : ℕ) → 1048576 ≤ cb →
+    RW.roofline_wave_adviser lw hw cb qd sc wm hp ≡ RW.roofline_wave_adviser lw hw 1048576 qd sc wm hp
+roofline_wave_high_cb lw hw cb qd sc wm hp hcb =
+    adv_ext (ℕ × List ℕ) (0, []) (RW.step_wave lw hw cb qd sc wm hp) (RW.step_wave lw hw 1048576 qd sc wm hp) (λ st sl w sh.
+      let n = length sl in
+      let eff = cond (leb (length w) n) lw hw in
+      let pw = leb eff st.0 in
+      let np = cond (ltb st.0 eff) (suc st.0) 0 in
+      ap (λ r. ((np, r.0), r.1)) (rw_loop_high_cb pw cb qd sc wm hp sl w sh (RW.no_used n) (RW.align_idle_from st.1 0 n) [] 0 0 (length w) hcb))
+
+rw_cost_high_qd : (keep rest qd : ℕ) → 805306369 ≤ qd → RW.prefill_cost keep rest qd ≡ RW.prefill_cost keep rest 0
+rw_cost_high_qd keep rest qd hqd =
+    let kc = RW.cap_small keep in
+    let rc = RW.cap_small rest in
+    let hkc : kc ≤ 16384 = grind in
+    let hrc : rc ≤ 16384 = grind in
+    let hq : (rc * (2 * kc + rc)) / qd ≡ 0 = quad_div_zero kc rc qd hkc hrc hqd in
+    ap (RW.add_cap rest) hq
+
+rw_loop_high_qd : (pw : Bool) (cb qd sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu i k : ℕ) → 805306369 ≤ qd →
+    RW.step_loop pw cb qd sc wm hp sl w sh used idle ch bu i k ≡ RW.step_loop pw cb 0 sc wm hp sl w sh used idle ch bu i k
+rw_loop_high_qd _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+rw_loop_high_qd pw cb qd sc wm hp sl w sh used idle ch bu i (suc k) hqd =
+    let best = cond (ltb i (length sh)) (RW.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i RW.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (RW.lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let hc = rw_cost_high_qd keep rest_len qd hqd in
+    let hs : RW.step_one pw cb qd sc wm hp sl w sh used idle ch bu i ≡ RW.step_one pw cb 0 sc wm hp sl w sh used idle ch bu i = rw hc refl in
+    let r = RW.step_one pw cb 0 sc wm hp sl w sh used idle ch bu i in
+    ap (λ x. let rest = RW.step_loop pw cb qd sc wm hp sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1 ∷ rest.1)) (rw_loop_high_qd pw cb qd sc wm hp sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 (i + 1) k hqd)
+
+pub roofline_wave_high_qd : (lw hw cb qd sc wm hp : ℕ) → 805306369 ≤ qd →
+    RW.roofline_wave_adviser lw hw cb qd sc wm hp ≡ RW.roofline_wave_adviser lw hw cb 0 sc wm hp
+roofline_wave_high_qd lw hw cb qd sc wm hp hqd =
+    adv_ext (ℕ × List ℕ) (0, []) (RW.step_wave lw hw cb qd sc wm hp) (RW.step_wave lw hw cb 0 sc wm hp) (λ st sl w sh.
+      let n = length sl in
+      let eff = cond (leb (length w) n) lw hw in
+      let pw = leb eff st.0 in
+      let np = cond (ltb st.0 eff) (suc st.0) 0 in
+      ap (λ r. ((np, r.0), r.1)) (rw_loop_high_qd pw cb qd sc wm hp sl w sh (RW.no_used n) (RW.align_idle_from st.1 0 n) [] 0 0 (length w) hqd))
+
+rw_loop_high_hp : (pw : Bool) (cb qd sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu i k : ℕ) → 101 ≤ hp →
+    RW.step_loop pw cb qd sc wm hp sl w sh used idle ch bu i k ≡ RW.step_loop pw cb qd sc wm 101 sl w sh used idle ch bu i k
+rw_loop_high_hp _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+rw_loop_high_hp pw cb qd sc wm hp sl w sh used idle ch bu i (suc k) hhp =
+    let best = cond (ltb i (length sh)) (RW.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i RW.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (RW.lesser best.1 (tlen - 1)) 0 in
+    let hle : keep ≤ tlen = grind in
+    let hz : tlen ≡ 0 → keep ≡ 0 = λ ht. rw ht refl in
+    let hh : RW.hit_ok keep tlen hp ≡ RW.hit_ok keep tlen 101 = hit_ok_high_eq keep tlen hp hle hz hhp in
+    let hs : RW.step_one pw cb qd sc wm hp sl w sh used idle ch bu i ≡ RW.step_one pw cb qd sc wm 101 sl w sh used idle ch bu i = rw hh refl in
+    let r = RW.step_one pw cb qd sc wm 101 sl w sh used idle ch bu i in
+    ap (λ x. let rest = RW.step_loop pw cb qd sc wm hp sl w sh x.0 x.1.0 x.1.1.0 x.1.1.1.0 (i + 1) k in (rest.0, x.1.1.1.1 ∷ rest.1)) hs
+      ∙ ap (λ rest. (rest.0, r.1.1.1.1 ∷ rest.1)) (rw_loop_high_hp pw cb qd sc wm hp sl w sh r.0 r.1.0 r.1.1.0 r.1.1.1.0 (i + 1) k hhp)
+
+pub roofline_wave_high_hp : (lw hw cb qd sc wm hp : ℕ) → 101 ≤ hp →
+    RW.roofline_wave_adviser lw hw cb qd sc wm hp ≡ RW.roofline_wave_adviser lw hw cb qd sc wm 101
+roofline_wave_high_hp lw hw cb qd sc wm hp hhp =
+    adv_ext (ℕ × List ℕ) (0, []) (RW.step_wave lw hw cb qd sc wm hp) (RW.step_wave lw hw cb qd sc wm 101) (λ st sl w sh.
+      let n = length sl in
+      let eff = cond (leb (length w) n) lw hw in
+      let pw = leb eff st.0 in
+      let np = cond (ltb st.0 eff) (suc st.0) 0 in
+      ap (λ r. ((np, r.0), r.1)) (rw_loop_high_hp pw cb qd sc wm hp sl w sh (RW.no_used n) (RW.align_idle_from st.1 0 n) [] 0 0 (length w) hhp))
+
+rw_loop_high_sc : (pw : Bool) (cb qd sc wm hp : ℕ) (sl : List Bytes) (w : List Question) (sh : List (List ℕ)) (used : List Bool) (idle : List ℕ) (ch : List Bool) (bu1 bu2 i k : ℕ) → 1048576 ≤ sc →
+    RW.step_loop pw cb qd sc wm hp sl w sh used idle ch bu1 i k ≡ RW.step_loop pw 0 0 1048576 wm 0 sl w sh used idle ch bu2 i k
+rw_loop_high_sc _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+rw_loop_high_sc pw cb qd sc wm hp sl w sh used idle ch bu1 bu2 i (suc k) hsc =
+    let best = cond (ltb i (length sh)) (RW.best_row (get_or sh i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or w i RW.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (RW.lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let cost1 = RW.prefill_cost keep rest_len qd in
+    let cost2 = RW.prefill_cost keep rest_len 0 in
+    let hpf1 : ltb sc cost1 ≡ false = grind only hsc in
+    let hpf2 : ltb 1048576 cost2 ≡ false = grind in
+    let is_warm = leb wm keep in
+    let cold_dup = not is_warm && RW.shares_with_chosen w ch txt wm 0 in
+    let wg = eqb i 0 || not cold_dup in
+    let hd1 : (RW.decide_one pw cb qd sc wm hp w sh ch bu1 i).0 ≡ wg = rw hpf1 grind in
+    let hd2 : (RW.decide_one pw 0 0 1048576 wm 0 w sh ch bu2 i).0 ≡ wg = rw hpf2 grind in
+    let hdw1 : (RW.decide_one pw cb qd sc wm hp w sh ch bu1 i).1.1.0 ≡ 4294967295 = rw hpf1 refl in
+    let hdw2 : (RW.decide_one pw 0 0 1048576 wm 0 w sh ch bu2 i).1.1.0 ≡ 4294967295 = rw hpf2 refl in
+    let seat = RW.pick_seat_lpm sl used idle best.0 best.1 wm in
+    bool_cases wg
+      (λ hwg.
+        let g1 : (RW.decide_one pw cb qd sc wm hp w sh ch bu1 i).0 ≡ true = hd1 ∙ hwg in
+        let g2 : (RW.decide_one pw 0 0 1048576 wm 0 w sh ch bu2 i).0 ≡ true = hd2 ∙ hwg in
+        rw (g1, g2, hdw1, hdw2) (bool_cases (ltb seat (length sl) && not (get_or used seat true))
+          (λ hs.
+            rw hs (ap (λ rest. (rest.0, record { go = true; seat = seat; draw = 4294967295 } ∷ rest.1))
+              (rw_loop_high_sc pw cb qd sc wm hp sl w sh (RW.set used seat true) (RW.set idle seat 0) (ch ++ [ true ])
+                (RW.add_cap bu1 cost1) (RW.add_cap bu2 cost2) (i + 1) k hsc)))
+          (λ hs.
+            rw hs (ap (λ rest. (rest.0, record { go = false; seat = 0; draw = 4294967295 } ∷ rest.1))
+              (rw_loop_high_sc pw cb qd sc wm hp sl w sh used idle (ch ++ [ false ]) bu1 bu2 (i + 1) k hsc)))))
+      (λ hwg.
+        let g1 : (RW.decide_one pw cb qd sc wm hp w sh ch bu1 i).0 ≡ false = hd1 ∙ hwg in
+        let g2 : (RW.decide_one pw 0 0 1048576 wm 0 w sh ch bu2 i).0 ≡ false = hd2 ∙ hwg in
+        rw (g1, g2, hdw1, hdw2) (ap (λ rest. (rest.0, record { go = false; seat = 0; draw = 4294967295 } ∷ rest.1))
+          (rw_loop_high_sc pw cb qd sc wm hp sl w sh used idle (ch ++ [ false ]) bu1 bu2 (i + 1) k hsc)))
+
+pub roofline_wave_high_sc : (lw hw cb qd sc wm hp : ℕ) → 1048576 ≤ sc →
+    RW.roofline_wave_adviser lw hw cb qd sc wm hp ≡ RW.roofline_wave_adviser lw hw 0 0 1048576 wm 0
+roofline_wave_high_sc lw hw cb qd sc wm hp hsc =
+    adv_ext (ℕ × List ℕ) (0, []) (RW.step_wave lw hw cb qd sc wm hp) (RW.step_wave lw hw 0 0 1048576 wm 0) (λ st sl w sh.
+      let n = length sl in
+      let eff = cond (leb (length w) n) lw hw in
+      let pw = leb eff st.0 in
+      let np = cond (ltb st.0 eff) (suc st.0) 0 in
+      ap (λ r. ((np, r.0), r.1)) (rw_loop_high_sc pw cb qd sc wm hp sl w sh (RW.no_used n) (RW.align_idle_from st.1 0 n) [] 0 0 0 (length w) hsc))
