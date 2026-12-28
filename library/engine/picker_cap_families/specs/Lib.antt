@@ -1,0 +1,1799 @@
+use Rattle.credit_slice_picker.specs.Spec as CS
+use Rattle.prefix_fair_picker.specs.Spec as PF
+use Rattle.quad_hyst_picker.specs.Spec as QH
+use Rattle.peer_roofline_picker.specs.Spec as PR
+use Rattle.roofline_chunk_picker.specs.Spec as RC
+from Rattle.coalesce_skip.specs.Hands use Held, Track, Air, Kept, Question, Leg, common, best_of, lesser, no_used, flight_shares
+from Rattle.pieced.specs.Picking use Picker
+from Rattle.site.specs.Layout use Entry
+from Rattle.law.specs.Callable use Bytes
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, take, drop, set, get_or
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+cond_same : (x : ℕ) (b : Bool) → cond b x x ≡ x
+cond_same _ true = refl
+cond_same _ false = refl
+
+mul_le_left : (a b m : ℕ) → a ≤ b → a * m ≤ b * m
+mul_le_left _ _ zero _ = omega
+mul_le_left a b (suc m) h = let ih = mul_le_left a b m h in omega only (h, ih)
+
+mul_le_right : (m a b : ℕ) → a ≤ b → m * a ≤ m * b
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc m) a b h = let ih = mul_le_right m a b h in omega only (h, ih)
+
+le_mul_pos : (a b : ℕ) → 1 ≤ a → b ≤ a * b
+le_mul_pos a b ha =
+    let h1 : 1 * b ≤ a * b = mul_le_left 1 a b ha in
+    let h2 : b ≡ 1 * b = grind in
+    rw h2 h1
+
+lt_from_mul_lt : (x y m : ℕ) → x * m < y * m → x < y
+lt_from_mul_lt x y m lt =
+    bool_cases (ltb x y)
+      (λ h. grind only h)
+      (λ h.
+        let ge : y ≤ x = grind only h in
+        let mge : y * m ≤ x * m = mul_le_left y x m ge in
+        absurd (omega only (lt, mge)))
+
+div_zero_of_lt : (a b : ℕ) → a < b → a / b ≡ 0
+div_zero_of_lt a b hlt =
+    let hb : 1 ≤ b = omega only hlt in
+    let q = a / b in
+    let p : q * b ≤ a = grind only hb in
+    let q_lt : q < 1 = lt_from_mul_lt q 1 b (omega only (p, hlt)) in
+    omega only q_lt
+
+div_le_self : (a b : ℕ) → a / b ≤ a
+div_le_self a zero = grind
+div_le_self a (suc k) =
+    let hb : 1 ≤ suc k = omega in
+    let h1 : (a / suc k) * suc k ≤ a = grind only hb in
+    let h2 : a / suc k ≤ (a / suc k) * suc k =
+        let h3 : (a / suc k) * 1 ≤ (a / suc k) * suc k = mul_le_right (a / suc k) 1 (suc k) hb in
+        let h4 : a / suc k ≡ (a / suc k) * 1 = grind in
+        rw h4 h3 in
+    omega only (h1, h2)
+
+quad_div_zero : (kc rc qd : ℕ) → kc ≤ 16384 → rc ≤ 16384 → 805306369 ≤ qd →
+    (rc * (2 * kc + rc)) / qd ≡ 0
+quad_div_zero kc rc qd hkc hrc hqd =
+    let hsum : 2 * kc + rc ≤ 49152 = omega only (hkc, hrc) in
+    let h1 : rc * (2 * kc + rc) ≤ 16384 * (2 * kc + rc) = mul_le_left rc 16384 (2 * kc + rc) hrc in
+    let h2 : 16384 * (2 * kc + rc) ≤ 16384 * 49152 = mul_le_right 16384 (2 * kc + rc) 49152 hsum in
+    div_zero_of_lt (rc * (2 * kc + rc)) qd (omega only (h1, h2, hqd))
+
+depth_div_zero : (kc qd : ℕ) → kc ≤ 16384 → 805306369 ≤ qd → (2 * kc) / qd ≡ 0
+depth_div_zero kc qd hkc hqd = div_zero_of_lt (2 * kc) qd (omega only (hkc, hqd))
+
+hit_ok_high_false : (keep tlen hit : ℕ) → keep ≤ tlen - 1 → 101 ≤ hit →
+    (ltb 0 keep && leb (hit * cond (ltb tlen 1048576) tlen 1048576) (cond (ltb keep 1048576) keep 1048576 * 100)) ≡ false
+hit_ok_high_false zero _ _ _ _ = refl
+hit_ok_high_false (suc k) tlen hit hle hhit =
+    let ht : 2 ≤ tlen = omega only hle in
+    let hklt : suc k ≤ tlen = omega only hle in
+    let tc = cond (ltb tlen 1048576) tlen 1048576 in
+    let kc = cond (ltb (suc k) 1048576) (suc k) 1048576 in
+    let htc : 1 ≤ tc = grind only ht in
+    let hkc : kc ≤ tc = grind only hklt in
+    let h1 : kc * 100 ≤ tc * 100 = mul_le_left kc tc 100 hkc in
+    let h2 : 101 * tc ≤ hit * tc = mul_le_left 101 hit tc hhit in
+    let h3 : tc * 100 < 101 * tc = omega only htc in
+    let hf : leb (hit * tc) (kc * 100) ≡ false = grind only (h1, h2, h3) in
+    rw hf grind
+
+warm_zero_hit_eq : (keep tlen pm : ℕ) →
+    ((ltb 0 keep && leb (0 * cond (ltb tlen 1048576) tlen 1048576) (cond (ltb keep 1048576) keep 1048576 * 100)) || (ltb 0 pm && leb pm keep))
+      ≡ ((ltb 0 keep && leb (0 * cond (ltb tlen 1048576) tlen 1048576) (cond (ltb keep 1048576) keep 1048576 * 100)) || (ltb 0 0 && leb 0 keep))
+warm_zero_hit_eq keep tlen pm =
+    let h0 : leb (0 * cond (ltb tlen 1048576) tlen 1048576) (cond (ltb keep 1048576) keep 1048576 * 100) ≡ true = grind in
+    bool_cases (ltb 0 keep)
+      (λ hk. rw (hk, h0) refl)
+      (λ hk.
+        let hz : keep ≡ 0 = grind only hk in
+        let hp : (ltb 0 pm && leb pm 0) ≡ false = grind in
+        rw (hk, hz, hp) refl)
+
+warm_pm_one_eq : (keep tlen hit : ℕ) →
+    ((ltb 0 keep && leb (hit * cond (ltb tlen 1048576) tlen 1048576) (cond (ltb keep 1048576) keep 1048576 * 100)) || (ltb 0 1 && leb 1 keep))
+      ≡ ((ltb 0 keep && leb (0 * cond (ltb tlen 1048576) tlen 1048576) (cond (ltb keep 1048576) keep 1048576 * 100)) || (ltb 0 0 && leb 0 keep))
+warm_pm_one_eq keep tlen hit =
+    let h0 : leb (0 * cond (ltb tlen 1048576) tlen 1048576) (cond (ltb keep 1048576) keep 1048576 * 100) ≡ true = grind in
+    bool_cases (ltb 0 keep)
+      (λ hk.
+        let h1 : leb 1 keep ≡ true = grind only hk in
+        rw (hk, h1, h0) grind)
+      (λ hk.
+        let h1 : leb 1 keep ≡ false = grind only hk in
+        rw (hk, h1) refl)
+
+res_raw_high : (bud res dec : ℕ) → bud ≤ res →
+    cond (ltb (dec * res) bud) (bud - dec * res) 0 ≡ cond (ltb (dec * bud) bud) (bud - dec * bud) 0
+res_raw_high bud res zero _ =
+    let h1 : 0 * res ≡ 0 = grind in
+    let h2 : 0 * bud ≡ 0 = grind in
+    rw (h1, h2) refl
+res_raw_high bud res (suc d) hbr =
+    let h1 : res ≤ suc d * res = le_mul_pos (suc d) res omega in
+    let h2 : bud ≤ suc d * bud = le_mul_pos (suc d) bud omega in
+    let hf1 : ltb (suc d * res) bud ≡ false = grind only (hbr, h1) in
+    let hf2 : ltb (suc d * bud) bud ≡ false = grind only h2 in
+    rw (hf1, hf2) refl
+
+base_chunk_le : (chk dec : ℕ) (hh : Bool) →
+    cond hh chk (cond (leb 8 dec && leb 4 chk) (chk / 4) (cond (leb 4 dec && leb 2 chk) (chk / 2) chk)) ≤ chk
+base_chunk_le chk dec true = omega
+base_chunk_le chk dec false =
+    bool_cases (leb 8 dec && leb 4 chk)
+      (λ h. rw h grind)
+      (λ h. rw h (bool_cases (leb 4 dec && leb 2 chk) (λ h2. rw h2 grind) (λ h2. rw h2 omega)))
+
+align_chunk_high : (raw blk : ℕ) → raw < blk →
+    cond (ltb 0 ((raw / blk) * blk)) ((raw / blk) * blk) raw ≡ raw
+align_chunk_high raw blk hlt =
+    let hdiv : raw / blk ≡ 0 = div_zero_of_lt raw blk hlt in
+    let hmul : 0 * blk ≡ 0 = grind in
+    rw (hdiv, hmul) refl
+
+align_chunk_one : (raw : ℕ) →
+    cond (ltb 0 ((raw / 1) * 1)) ((raw / 1) * 1) raw ≡ raw
+align_chunk_one raw =
+    let h1 : (raw / 1) * 1 ≡ raw = grind in
+    rw h1 (cond_same raw (ltb 0 raw))
+
+align_chunk_zero : (raw : ℕ) →
+    cond (ltb 0 ((raw / 0) * 0)) ((raw / 0) * 0) raw ≡ raw
+align_chunk_zero raw =
+    let h1 : (raw / 0) * 0 ≡ 0 = grind in
+    rw h1 refl
+
+abbrev mk_picker : (S : Type 0) → S → (S → List Bytes → List Question → S × (List Entry × List Track)) → Picker
+mk_picker S init stp = record { State = S; first = init; step = stp }
+
+picker_ext : (S : Type 0) (init : S) (f g : S → List Bytes → List Question → S × (List Entry × List Track)) →
+    ((idle : S) (sl : List Bytes) (qs : List Question) → f idle sl qs ≡ g idle sl qs) →
+    mk_picker S init f ≡ mk_picker S init g
+picker_ext S init f g h = ap (mk_picker S init) (fun_ext (λ idle. fun_ext (λ sl. fun_ext (h idle sl))))
+
+cs_cost_high_qd : (keep rlen qd : ℕ) → 805306369 ≤ qd →
+    CS.prefill_cost keep rlen qd ≡ CS.prefill_cost keep rlen 805306369
+cs_cost_high_qd keep rlen qd hqd =
+    let kc = CS.cap_small keep in
+    let rc = CS.cap_small rlen in
+    let hkc : kc ≤ 16384 = grind in
+    let hrc : rc ≤ 16384 = grind in
+    let h1 : (rc * (2 * kc + rc)) / qd ≡ 0 = quad_div_zero kc rc qd hkc hrc hqd in
+    let h2 : (rc * (2 * kc + rc)) / 805306369 ≡ 0 = quad_div_zero kc rc 805306369 hkc hrc omega in
+    ap (CS.add_cap rlen) (h1 ∙ sym h2)
+
+cs_scale_high_qd : (keep qd : ℕ) → 805306369 ≤ qd →
+    CS.depth_scale keep qd ≡ CS.depth_scale keep 805306369
+cs_scale_high_qd keep qd hqd =
+    let kc = CS.cap_small keep in
+    let hkc : kc ≤ 16384 = grind in
+    let h1 : (2 * kc) / qd ≡ 0 = depth_div_zero kc qd hkc hqd in
+    let h2 : (2 * kc) / 805306369 ≡ 0 = depth_div_zero kc 805306369 hkc omega in
+    ap (λ x. 1 + x) (h1 ∙ sym h2)
+
+cs_run_high_qd : (sl : List Bytes) (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → 805306369 ≤ qd →
+    CS.run_chunked sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ CS.run_chunked sl bud chk blk res flp hit pm fc mp dc 805306369 cut dup wm fl used idle wl al ic dec pf ha qs
+cs_run_high_qd _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+cs_run_high_qd sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hqd =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let hcost = cs_cost_high_qd keep rlen qd hqd in
+    let hscale = cs_scale_high_qd keep qd hqd in
+    let cost = CS.prefill_cost keep rlen 805306369 in
+    let scale = CS.depth_scale keep 805306369 in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = CS.warm_fast keep tlen rlen hit pm fc in
+    let skip = CS.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let eb = CS.eff_budget bud res flp dec warm in
+    let eff_chunk = CS.eff_chunk_size chk dec scale blk warm in
+    let do_full = CS.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (CS.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let hcl = cs_cost_high_qd keep clen qd hqd in
+    let want_seat = do_full || ltb 0 clen in
+    rw (hcost, hscale) (elim (cond want_seat (CS.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (cs_run_high_qd sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hqd)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (cs_run_high_qd sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (CS.add_cap ic cost) (CS.next_decodes dec is_dec) (CS.next_prefills pf is_dec) true qs hqd)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw (hdf, hcl) (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (cs_run_high_qd sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (CS.add_cap ic (CS.prefill_cost keep clen 805306369)) dec (CS.bump_prefills pf) true qs hqd))) ])
+
+pub credit_slice_high_qd : (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) → 805306369 ≤ qd →
+    CS.credit_slice_picker bud chk blk res flp hit pm fc mp dc qd cut dup wm
+      ≡ CS.credit_slice_picker bud chk blk res flp hit pm fc mp dc 805306369 cut dup wm
+credit_slice_high_qd bud chk blk res flp hit pm fc mp dc qd cut dup wm hqd =
+    picker_ext (List ℕ) []
+      (CS.step_chunked bud chk blk res flp hit pm fc mp dc qd cut dup wm)
+      (CS.step_chunked bud chk blk res flp hit pm fc mp dc 805306369 cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (cs_run_high_qd sl bud chk blk res flp hit pm fc mp dc qd cut dup wm [] (no_used (length sl)) (CS.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hqd))
+
+cs_run_high_hit : (sl : List Bytes) (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → 101 ≤ hit →
+    CS.run_chunked sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ CS.run_chunked sl bud chk blk res flp 101 pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+cs_run_high_hit _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+cs_run_high_hit sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hhit =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let hle : keep ≤ tlen - 1 = grind in
+    let hf1 = hit_ok_high_false keep tlen hit hle hhit in
+    let hf2 = hit_ok_high_false keep tlen 101 hle omega in
+    let hw : CS.warm_fast keep tlen rlen hit pm fc ≡ CS.warm_fast keep tlen rlen 101 pm fc = rw (hf1, hf2) refl in
+    let cost = CS.prefill_cost keep rlen qd in
+    let scale = CS.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = CS.warm_fast keep tlen rlen 101 pm fc in
+    let skip = CS.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let eb = CS.eff_budget bud res flp dec warm in
+    let eff_chunk = CS.eff_chunk_size chk dec scale blk warm in
+    let do_full = CS.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (CS.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hw (elim (cond want_seat (CS.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (cs_run_high_hit sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hhit)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (cs_run_high_hit sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (CS.add_cap ic cost) (CS.next_decodes dec is_dec) (CS.next_prefills pf is_dec) true qs hhit)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (cs_run_high_hit sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (CS.add_cap ic (CS.prefill_cost keep clen qd)) dec (CS.bump_prefills pf) true qs hhit))) ])
+
+pub credit_slice_high_hit : (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) → 101 ≤ hit →
+    CS.credit_slice_picker bud chk blk res flp hit pm fc mp dc qd cut dup wm
+      ≡ CS.credit_slice_picker bud chk blk res flp 101 pm fc mp dc qd cut dup wm
+credit_slice_high_hit bud chk blk res flp hit pm fc mp dc qd cut dup wm hhit =
+    picker_ext (List ℕ) []
+      (CS.step_chunked bud chk blk res flp hit pm fc mp dc qd cut dup wm)
+      (CS.step_chunked bud chk blk res flp 101 pm fc mp dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (cs_run_high_hit sl bud chk blk res flp hit pm fc mp dc qd cut dup wm [] (no_used (length sl)) (CS.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hhit))
+
+cs_run_high_dc : (sl : List Bytes) (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → 9 ≤ dc → dec ≤ 8 →
+    CS.run_chunked sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ CS.run_chunked sl bud chk blk res flp hit pm fc mp 9 qd cut dup wm fl used idle wl al ic dec pf ha qs
+cs_run_high_dc _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ _ = refl
+cs_run_high_dc sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hdc hdec =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = CS.prefill_cost keep rlen qd in
+    let scale = CS.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = CS.warm_fast keep tlen rlen hit pm fc in
+    let hf1 : leb dc dec ≡ false = grind only (hdc, hdec) in
+    let hf2 : leb 9 dec ≡ false = grind only hdec in
+    let hsk : CS.should_skip fl q.text keep dup is_dec warm dec pf mp dc ≡ CS.should_skip fl q.text keep dup is_dec warm dec pf mp 9 = rw (hf1, hf2) refl in
+    let skip = CS.should_skip fl q.text keep dup is_dec warm dec pf mp 9 in
+    let eb = CS.eff_budget bud res flp dec warm in
+    let eff_chunk = CS.eff_chunk_size chk dec scale blk warm in
+    let do_full = CS.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (CS.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hsk (elim (cond want_seat (CS.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (cs_run_high_dc sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hdc hdec)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let hnd : CS.next_decodes dec is_dec ≤ 8 = grind only hdec in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (cs_run_high_dc sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (CS.add_cap ic cost) (CS.next_decodes dec is_dec) (CS.next_prefills pf is_dec) true qs hdc hnd)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (cs_run_high_dc sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (CS.add_cap ic (CS.prefill_cost keep clen qd)) dec (CS.bump_prefills pf) true qs hdc hdec))) ])
+
+pub credit_slice_high_dc : (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) → 9 ≤ dc →
+    CS.credit_slice_picker bud chk blk res flp hit pm fc mp dc qd cut dup wm
+      ≡ CS.credit_slice_picker bud chk blk res flp hit pm fc mp 9 qd cut dup wm
+credit_slice_high_dc bud chk blk res flp hit pm fc mp dc qd cut dup wm hdc =
+    picker_ext (List ℕ) []
+      (CS.step_chunked bud chk blk res flp hit pm fc mp dc qd cut dup wm)
+      (CS.step_chunked bud chk blk res flp hit pm fc mp 9 qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (cs_run_high_dc sl bud chk blk res flp hit pm fc mp dc qd cut dup wm [] (no_used (length sl)) (CS.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hdc omega))
+
+cs_run_zero_dc : (sl : List Bytes) (bud chk blk res flp hit pm fc mp qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) →
+    CS.run_chunked sl bud chk blk res flp hit pm fc mp 0 qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ CS.run_chunked sl bud chk blk res flp hit pm fc 1 0 qd cut dup wm fl used idle wl al ic dec pf ha qs
+cs_run_zero_dc _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+cs_run_zero_dc sl bud chk blk res flp hit pm fc mp qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = CS.prefill_cost keep rlen qd in
+    let scale = CS.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = CS.warm_fast keep tlen rlen hit pm fc in
+    let h0 : leb 0 dec ≡ true = grind in
+    let hsk : CS.should_skip fl q.text keep dup is_dec warm dec pf mp 0 ≡ CS.should_skip fl q.text keep dup is_dec warm dec pf 1 0 = rw h0 refl in
+    let skip = CS.should_skip fl q.text keep dup is_dec warm dec pf 1 0 in
+    let eb = CS.eff_budget bud res flp dec warm in
+    let eff_chunk = CS.eff_chunk_size chk dec scale blk warm in
+    let do_full = CS.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (CS.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hsk (elim (cond want_seat (CS.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (cs_run_zero_dc sl bud chk blk res flp hit pm fc mp qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (cs_run_zero_dc sl bud chk blk res flp hit pm fc mp qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (CS.add_cap ic cost) (CS.next_decodes dec is_dec) (CS.next_prefills pf is_dec) true qs)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (cs_run_zero_dc sl bud chk blk res flp hit pm fc mp qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (CS.add_cap ic (CS.prefill_cost keep clen qd)) dec (CS.bump_prefills pf) true qs))) ])
+
+pub credit_slice_zero_dc : (bud chk blk res flp hit pm fc mp qd cut dup wm : ℕ) →
+    CS.credit_slice_picker bud chk blk res flp hit pm fc mp 0 qd cut dup wm
+      ≡ CS.credit_slice_picker bud chk blk res flp hit pm fc 1 0 qd cut dup wm
+credit_slice_zero_dc bud chk blk res flp hit pm fc mp qd cut dup wm =
+    picker_ext (List ℕ) []
+      (CS.step_chunked bud chk blk res flp hit pm fc mp 0 qd cut dup wm)
+      (CS.step_chunked bud chk blk res flp hit pm fc 1 0 qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (cs_run_zero_dc sl bud chk blk res flp hit pm fc mp qd cut dup wm [] (no_used (length sl)) (CS.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs))
+
+cs_run_high_mp : (sl : List Bytes) (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → 17 ≤ mp → pf ≤ 16 →
+    CS.run_chunked sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ CS.run_chunked sl bud chk blk res flp hit pm fc 17 dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+cs_run_high_mp _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ _ = refl
+cs_run_high_mp sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hmp hpf =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = CS.prefill_cost keep rlen qd in
+    let scale = CS.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = CS.warm_fast keep tlen rlen hit pm fc in
+    let hsk : CS.should_skip fl q.text keep dup is_dec warm dec pf mp dc ≡ CS.should_skip fl q.text keep dup is_dec warm dec pf 17 dc =
+        bool_cases (leb dc dec)
+          (λ hd. rw hd refl)
+          (λ hd.
+            let hf1 : leb mp pf ≡ false = grind only (hmp, hpf) in
+            let hf2 : leb 17 pf ≡ false = grind only hpf in
+            rw (hd, hf1, hf2) refl) in
+    let skip = CS.should_skip fl q.text keep dup is_dec warm dec pf 17 dc in
+    let eb = CS.eff_budget bud res flp dec warm in
+    let eff_chunk = CS.eff_chunk_size chk dec scale blk warm in
+    let do_full = CS.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (CS.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hsk (elim (cond want_seat (CS.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (cs_run_high_mp sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hmp hpf)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let hpf2 : CS.next_prefills pf is_dec ≤ 16 = grind only hpf in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (cs_run_high_mp sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (CS.add_cap ic cost) (CS.next_decodes dec is_dec) (CS.next_prefills pf is_dec) true qs hmp hpf2)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              let hpf2 : CS.bump_prefills pf ≤ 16 = grind only hpf in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (cs_run_high_mp sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (CS.add_cap ic (CS.prefill_cost keep clen qd)) dec (CS.bump_prefills pf) true qs hmp hpf2))) ])
+
+pub credit_slice_high_mp : (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) → 17 ≤ mp →
+    CS.credit_slice_picker bud chk blk res flp hit pm fc mp dc qd cut dup wm
+      ≡ CS.credit_slice_picker bud chk blk res flp hit pm fc 17 dc qd cut dup wm
+credit_slice_high_mp bud chk blk res flp hit pm fc mp dc qd cut dup wm hmp =
+    picker_ext (List ℕ) []
+      (CS.step_chunked bud chk blk res flp hit pm fc mp dc qd cut dup wm)
+      (CS.step_chunked bud chk blk res flp hit pm fc 17 dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (cs_run_high_mp sl bud chk blk res flp hit pm fc mp dc qd cut dup wm [] (no_used (length sl)) (CS.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hmp omega))
+
+cs_run_high_cut : (sl : List Bytes) (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf1 pf2 : ℕ) (ha : Bool) (qs : List Question) → 1048576 ≤ cut →
+    CS.run_chunked sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf1 ha qs
+      ≡ CS.run_chunked sl bud chk blk res flp hit pm fc 17 9 qd 1048576 dup wm fl used idle wl al ic dec pf2 ha qs
+cs_run_high_cut _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+cs_run_high_cut sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf1 pf2 ha (q ∷ qs) hcut =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = CS.prefill_cost keep rlen qd in
+    let scale = CS.depth_scale keep qd in
+    let h1 : leb cost cut ≡ true = grind only hcut in
+    let h2 : leb cost 1048576 ≡ true = grind in
+    let ew_full = 6 + rlen in
+    let warm = CS.warm_fast keep tlen rlen hit pm fc in
+    let skip = ltb keep dup && flight_shares fl q.text dup in
+    let eb = CS.eff_budget bud res flp dec warm in
+    let eff_chunk = CS.eff_chunk_size chk dec scale blk warm in
+    let do_full = CS.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (CS.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw (h1, h2) (elim (cond want_seat (CS.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (cs_run_high_cut sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf1 pf2 ha qs hcut)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (cs_run_high_cut sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (CS.add_cap ic cost) (CS.next_decodes dec true) (CS.next_prefills pf1 true) (CS.next_prefills pf2 true) true qs hcut)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (cs_run_high_cut sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (CS.add_cap ic (CS.prefill_cost keep clen qd)) dec (CS.bump_prefills pf1) (CS.bump_prefills pf2) true qs hcut))) ])
+
+pub credit_slice_high_cut : (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) → 1048576 ≤ cut →
+    CS.credit_slice_picker bud chk blk res flp hit pm fc mp dc qd cut dup wm
+      ≡ CS.credit_slice_picker bud chk blk res flp hit pm fc 17 9 qd 1048576 dup wm
+credit_slice_high_cut bud chk blk res flp hit pm fc mp dc qd cut dup wm hcut =
+    picker_ext (List ℕ) []
+      (CS.step_chunked bud chk blk res flp hit pm fc mp dc qd cut dup wm)
+      (CS.step_chunked bud chk blk res flp hit pm fc 17 9 qd 1048576 dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (cs_run_high_cut sl bud chk blk res flp hit pm fc mp dc qd cut dup wm [] (no_used (length sl)) (CS.align_idle_from idle 0 (length sl)) 0 0 0 0 0 0 false qs hcut))
+
+cs_eb_high_res : (bud res flp dec : ℕ) (hh : Bool) → bud ≤ res →
+    CS.eff_budget bud res flp dec hh ≡ CS.eff_budget bud bud flp dec hh
+cs_eb_high_res bud res flp dec true _ = refl
+cs_eb_high_res bud res flp dec false hbr =
+    let hr = res_raw_high bud res dec hbr in
+    rw hr refl
+
+cs_run_high_res : (sl : List Bytes) (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → bud ≤ res →
+    CS.run_chunked sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ CS.run_chunked sl bud chk blk bud flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+cs_run_high_res _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+cs_run_high_res sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hbr =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = CS.prefill_cost keep rlen qd in
+    let scale = CS.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = CS.warm_fast keep tlen rlen hit pm fc in
+    let skip = CS.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let heb = cs_eb_high_res bud res flp dec warm hbr in
+    let eb = CS.eff_budget bud bud flp dec warm in
+    let eff_chunk = CS.eff_chunk_size chk dec scale blk warm in
+    let do_full = CS.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (CS.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw heb (elim (cond want_seat (CS.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (cs_run_high_res sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hbr)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (cs_run_high_res sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (CS.add_cap ic cost) (CS.next_decodes dec is_dec) (CS.next_prefills pf is_dec) true qs hbr)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (cs_run_high_res sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (CS.add_cap ic (CS.prefill_cost keep clen qd)) dec (CS.bump_prefills pf) true qs hbr))) ])
+
+pub credit_slice_high_res : (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) → bud ≤ res →
+    CS.credit_slice_picker bud chk blk res flp hit pm fc mp dc qd cut dup wm
+      ≡ CS.credit_slice_picker bud chk blk bud flp hit pm fc mp dc qd cut dup wm
+credit_slice_high_res bud chk blk res flp hit pm fc mp dc qd cut dup wm hbr =
+    picker_ext (List ℕ) []
+      (CS.step_chunked bud chk blk res flp hit pm fc mp dc qd cut dup wm)
+      (CS.step_chunked bud chk blk bud flp hit pm fc mp dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (cs_run_high_res sl bud chk blk res flp hit pm fc mp dc qd cut dup wm [] (no_used (length sl)) (CS.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hbr))
+
+cs_eff_chunk_high_blk : (chk dec scale blk : ℕ) (hh : Bool) → chk + 1 ≤ blk →
+    CS.eff_chunk_size chk dec scale blk hh ≡ CS.eff_chunk_size chk dec scale (chk + 1) hh
+cs_eff_chunk_high_blk chk dec scale blk hh hblk =
+    let base = cond hh chk (cond (leb 8 dec && leb 4 chk) (chk / 4) (cond (leb 4 dec && leb 2 chk) (chk / 2) chk)) in
+    let hble : base ≤ chk = base_chunk_le chk dec hh in
+    let hfl1 : lesser base blk ≡ base = grind only (hble, hblk) in
+    let hfl2 : lesser base (chk + 1) ≡ base = grind only hble in
+    rw (hfl1, hfl2) refl
+
+cs_eff_chunk_le_chk : (chk dec scale blk : ℕ) (hh : Bool) → CS.eff_chunk_size chk dec scale blk hh ≤ chk
+cs_eff_chunk_le_chk chk dec scale blk hh =
+    let base = cond hh chk (cond (leb 8 dec && leb 4 chk) (chk / 4) (cond (leb 4 dec && leb 2 chk) (chk / 2) chk)) in
+    let hble : base ≤ chk = base_chunk_le chk dec hh in
+    let hsc : base / scale ≤ base = div_le_self base scale in
+    let hfl : lesser base blk ≤ base = grind in
+    grind only (hble, hsc, hfl)
+
+cs_clen_high_blk : (ha : Bool) (wl al ic rlen eb chk dec scale blk : ℕ) (hh skip : Bool) → chk + 1 ≤ blk →
+    CS.chunk_len ha wl al ic rlen eb (CS.eff_chunk_size chk dec scale (chk + 1) hh) scale blk skip
+      ≡ CS.chunk_len ha wl al ic rlen eb (CS.eff_chunk_size chk dec scale (chk + 1) hh) scale (chk + 1) skip
+cs_clen_high_blk ha wl al ic rlen eb chk dec scale blk hh skip hblk =
+    let ec = CS.eff_chunk_size chk dec scale (chk + 1) hh in
+    let hec : ec ≤ chk = cs_eff_chunk_le_chk chk dec scale (chk + 1) hh in
+    let raw = lesser ec ((eb - ic) / scale) in
+    let hraw : raw ≤ chk = grind only hec in
+    let ha1 : CS.align_chunk raw blk ≡ raw = align_chunk_high raw blk (omega only (hraw, hblk)) in
+    let ha2 : CS.align_chunk raw (chk + 1) ≡ raw = align_chunk_high raw (chk + 1) (omega only hraw) in
+    rw (ha1, ha2) refl
+
+cs_run_high_blk : (sl : List Bytes) (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → chk + 1 ≤ blk →
+    CS.run_chunked sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ CS.run_chunked sl bud chk (chk + 1) res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+cs_run_high_blk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+cs_run_high_blk sl bud chk blk res flp hit pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hblk =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = CS.prefill_cost keep rlen qd in
+    let scale = CS.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = CS.warm_fast keep tlen rlen hit pm fc in
+    let skip = CS.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let eb = CS.eff_budget bud res flp dec warm in
+    let hec = cs_eff_chunk_high_blk chk dec scale blk warm hblk in
+    let hcl = cs_clen_high_blk ha wl al ic rlen eb chk dec scale blk warm skip hblk in
+    let eff_chunk = CS.eff_chunk_size chk dec scale (chk + 1) warm in
+    let do_full = CS.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (CS.chunk_len ha wl al ic rlen eb eff_chunk scale (chk + 1) skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw (hec, hcl) (elim (cond want_seat (CS.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (cs_run_high_blk sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hblk)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (cs_run_high_blk sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (CS.add_cap ic cost) (CS.next_decodes dec is_dec) (CS.next_prefills pf is_dec) true qs hblk)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (cs_run_high_blk sl bud chk blk res flp hit pm fc mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (CS.add_cap ic (CS.prefill_cost keep clen qd)) dec (CS.bump_prefills pf) true qs hblk))) ])
+
+pub credit_slice_high_blk : (bud chk blk res flp hit pm fc mp dc qd cut dup wm : ℕ) → chk + 1 ≤ blk →
+    CS.credit_slice_picker bud chk blk res flp hit pm fc mp dc qd cut dup wm
+      ≡ CS.credit_slice_picker bud chk (chk + 1) res flp hit pm fc mp dc qd cut dup wm
+credit_slice_high_blk bud chk blk res flp hit pm fc mp dc qd cut dup wm hblk =
+    picker_ext (List ℕ) []
+      (CS.step_chunked bud chk blk res flp hit pm fc mp dc qd cut dup wm)
+      (CS.step_chunked bud chk (chk + 1) res flp hit pm fc mp dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (cs_run_high_blk sl bud chk blk res flp hit pm fc mp dc qd cut dup wm [] (no_used (length sl)) (CS.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hblk))
+
+cs_run_zero_hit : (sl : List Bytes) (bud chk blk res flp pm fc mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) →
+    CS.run_chunked sl bud chk blk res flp 0 pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ CS.run_chunked sl bud chk blk res flp 0 0 fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+cs_run_zero_hit _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+cs_run_zero_hit sl bud chk blk res flp pm fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let hw : CS.warm_fast keep tlen rlen 0 pm fc ≡ CS.warm_fast keep tlen rlen 0 0 fc =
+        ap (λ x. x || (ltb 0 fc && leb rlen fc)) (warm_zero_hit_eq keep tlen pm) in
+    let cost = CS.prefill_cost keep rlen qd in
+    let scale = CS.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = CS.warm_fast keep tlen rlen 0 0 fc in
+    let skip = CS.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let eb = CS.eff_budget bud res flp dec warm in
+    let eff_chunk = CS.eff_chunk_size chk dec scale blk warm in
+    let do_full = CS.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (CS.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hw (elim (cond want_seat (CS.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (cs_run_zero_hit sl bud chk blk res flp pm fc mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (cs_run_zero_hit sl bud chk blk res flp pm fc mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (CS.add_cap ic cost) (CS.next_decodes dec is_dec) (CS.next_prefills pf is_dec) true qs)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (cs_run_zero_hit sl bud chk blk res flp pm fc mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (CS.add_cap ic (CS.prefill_cost keep clen qd)) dec (CS.bump_prefills pf) true qs))) ])
+
+pub credit_slice_zero_hit : (bud chk blk res flp pm fc mp dc qd cut dup wm : ℕ) →
+    CS.credit_slice_picker bud chk blk res flp 0 pm fc mp dc qd cut dup wm
+      ≡ CS.credit_slice_picker bud chk blk res flp 0 0 fc mp dc qd cut dup wm
+credit_slice_zero_hit bud chk blk res flp pm fc mp dc qd cut dup wm =
+    picker_ext (List ℕ) []
+      (CS.step_chunked bud chk blk res flp 0 pm fc mp dc qd cut dup wm)
+      (CS.step_chunked bud chk blk res flp 0 0 fc mp dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (cs_run_zero_hit sl bud chk blk res flp pm fc mp dc qd cut dup wm [] (no_used (length sl)) (CS.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs))
+
+cs_run_pm_one : (sl : List Bytes) (bud chk blk res flp hit fc mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) →
+    CS.run_chunked sl bud chk blk res flp hit 1 fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ CS.run_chunked sl bud chk blk res flp 0 0 fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+cs_run_pm_one _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+cs_run_pm_one sl bud chk blk res flp hit fc mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let hw : CS.warm_fast keep tlen rlen hit 1 fc ≡ CS.warm_fast keep tlen rlen 0 0 fc =
+        ap (λ x. x || (ltb 0 fc && leb rlen fc)) (warm_pm_one_eq keep tlen hit) in
+    let cost = CS.prefill_cost keep rlen qd in
+    let scale = CS.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = CS.warm_fast keep tlen rlen 0 0 fc in
+    let skip = CS.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let eb = CS.eff_budget bud res flp dec warm in
+    let eff_chunk = CS.eff_chunk_size chk dec scale blk warm in
+    let do_full = CS.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (CS.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hw (elim (cond want_seat (CS.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (cs_run_pm_one sl bud chk blk res flp hit fc mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (cs_run_pm_one sl bud chk blk res flp hit fc mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (CS.add_cap ic cost) (CS.next_decodes dec is_dec) (CS.next_prefills pf is_dec) true qs)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (cs_run_pm_one sl bud chk blk res flp hit fc mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (CS.add_cap ic (CS.prefill_cost keep clen qd)) dec (CS.bump_prefills pf) true qs))) ])
+
+pub credit_slice_pm_one : (bud chk blk res flp hit fc mp dc qd cut dup wm : ℕ) →
+    CS.credit_slice_picker bud chk blk res flp hit 1 fc mp dc qd cut dup wm
+      ≡ CS.credit_slice_picker bud chk blk res flp 0 0 fc mp dc qd cut dup wm
+credit_slice_pm_one bud chk blk res flp hit fc mp dc qd cut dup wm =
+    picker_ext (List ℕ) []
+      (CS.step_chunked bud chk blk res flp hit 1 fc mp dc qd cut dup wm)
+      (CS.step_chunked bud chk blk res flp 0 0 fc mp dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (cs_run_pm_one sl bud chk blk res flp hit fc mp dc qd cut dup wm [] (no_used (length sl)) (CS.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs))
+
+align_idle_pf_qh : (idle : List ℕ) (k j : ℕ) → PF.align_idle_go idle k j ≡ QH.align_idle_go idle k j
+align_idle_pf_qh _ zero _ = refl
+align_idle_pf_qh idle (suc k) j = ap (λ xs. cond (ltb j (length idle)) (PF.bump_cap (get_or idle j 0)) 0 ∷ xs) (align_idle_pf_qh idle k (suc j))
+
+has_peer_pf_qh : (sl : List Bytes) (idx wm j k : ℕ) → PF.has_peer_from sl idx wm j k ≡ QH.has_peer_from sl idx wm j k
+has_peer_pf_qh _ _ _ _ zero = refl
+has_peer_pf_qh sl idx wm j (suc k) =
+    ap (λ b. cond (not (eqb j idx) && leb wm (common (get_or sl idx []) (get_or sl j []))) true b) (has_peer_pf_qh sl idx wm (suc j) k)
+
+peer_score_pf_qh : (sl : List Bytes) (idle : List ℕ) (i wm : ℕ) → PF.peer_lru_score sl idle i wm ≡ QH.peer_lru_score sl idle i wm
+peer_score_pf_qh sl idle i wm = rw (has_peer_pf_qh sl i wm 0 (length sl)) refl
+
+scan_peer_pf_qh : (sl : List Bytes) (used : List Bool) (idle : List ℕ) (wm k j bs bsc : ℕ) (f : Bool) →
+    PF.scan_peer_go sl used idle wm k j bs bsc f ≡ QH.scan_peer_go sl used idle wm k j bs bsc f
+scan_peer_pf_qh _ _ _ _ zero _ _ _ _ = refl
+scan_peer_pf_qh sl used idle wm (suc k) j bs bsc f =
+    let hsc = peer_score_pf_qh sl idle j wm in
+    rw hsc (bool_cases (not (get_or used j true))
+      (λ hu.
+        let sc = QH.peer_lru_score sl idle j wm in
+        let ti = not f || ltb bsc sc in
+        rw hu (scan_peer_pf_qh sl used idle wm k (suc j) (cond ti j bs) (cond ti sc bsc) true))
+      (λ hu. rw hu (scan_peer_pf_qh sl used idle wm k (suc j) bs bsc f)))
+
+pick_peer_pf_qh : (sl : List Bytes) (used : List Bool) (idle : List ℕ) (src sh wm : ℕ) →
+    PF.pick_peer_seat sl used idle src sh wm ≡ QH.pick_peer_seat sl used idle src sh wm
+pick_peer_pf_qh sl used idle src sh wm =
+    rw (scan_peer_pf_qh sl used idle wm (length sl - 0) 0 0 0 false) refl
+
+pf_cost_high_qd : (keep rlen qd : ℕ) → 805306369 ≤ qd →
+    PF.prefill_cost keep rlen qd ≡ PF.prefill_cost keep rlen 805306369
+pf_cost_high_qd keep rlen qd hqd =
+    let kc = PF.cap_small keep in
+    let rc = PF.cap_small rlen in
+    let hkc : kc ≤ 16384 = grind in
+    let hrc : rc ≤ 16384 = grind in
+    let h1 : (rc * (2 * kc + rc)) / qd ≡ 0 = quad_div_zero kc rc qd hkc hrc hqd in
+    let h2 : (rc * (2 * kc + rc)) / 805306369 ≡ 0 = quad_div_zero kc rc 805306369 hkc hrc omega in
+    ap (PF.add_cap rlen) (h1 ∙ sym h2)
+
+pf_scale_high_qd : (keep qd : ℕ) → 805306369 ≤ qd →
+    PF.depth_scale keep qd ≡ PF.depth_scale keep 805306369
+pf_scale_high_qd keep qd hqd =
+    let kc = PF.cap_small keep in
+    let hkc : kc ≤ 16384 = grind in
+    let h1 : (2 * kc) / qd ≡ 0 = depth_div_zero kc qd hkc hqd in
+    let h2 : (2 * kc) / 805306369 ≡ 0 = depth_div_zero kc 805306369 hkc omega in
+    ap (λ x. 1 + x) (h1 ∙ sym h2)
+
+pf_run_high_qd : (sl : List Bytes) (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → 805306369 ≤ qd →
+    PF.run_chunked sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ PF.run_chunked sl bud chk blk res hit pm mp dc 805306369 cut dup wm fl used idle wl al ic dec pf ha qs
+pf_run_high_qd _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+pf_run_high_qd sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hqd =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let hcost = pf_cost_high_qd keep rlen qd hqd in
+    let hscale = pf_scale_high_qd keep qd hqd in
+    let cost = PF.prefill_cost keep rlen 805306369 in
+    let scale = PF.depth_scale keep 805306369 in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = PF.warm_fast keep tlen hit pm in
+    let skip = PF.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let eb = PF.eff_budget bud res dec warm in
+    let eff_chunk = PF.eff_chunk_size chk dec scale blk warm in
+    let do_full = PF.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (PF.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let hcl = pf_cost_high_qd keep clen qd hqd in
+    let want_seat = do_full || ltb 0 clen in
+    rw (hcost, hscale) (elim (cond want_seat (PF.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pf_run_high_qd sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hqd)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pf_run_high_qd sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (PF.add_cap ic cost) (PF.next_decodes dec is_dec) (PF.next_prefills pf is_dec) true qs hqd)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw (hdf, hcl) (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pf_run_high_qd sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (PF.add_cap ic (PF.prefill_cost keep clen 805306369)) dec (PF.bump_prefills pf) true qs hqd))) ])
+
+pub prefix_fair_high_qd : (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) → 805306369 ≤ qd →
+    PF.prefix_fair_picker bud chk blk res hit pm mp dc qd cut dup wm
+      ≡ PF.prefix_fair_picker bud chk blk res hit pm mp dc 805306369 cut dup wm
+prefix_fair_high_qd bud chk blk res hit pm mp dc qd cut dup wm hqd =
+    picker_ext (List ℕ) []
+      (PF.step_chunked bud chk blk res hit pm mp dc qd cut dup wm)
+      (PF.step_chunked bud chk blk res hit pm mp dc 805306369 cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pf_run_high_qd sl bud chk blk res hit pm mp dc qd cut dup wm [] (no_used (length sl)) (PF.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hqd))
+
+pf_run_high_hit : (sl : List Bytes) (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → 101 ≤ hit →
+    PF.run_chunked sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ PF.run_chunked sl bud chk blk res 101 pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+pf_run_high_hit _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+pf_run_high_hit sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hhit =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let hle : keep ≤ tlen - 1 = grind in
+    let hf1 = hit_ok_high_false keep tlen hit hle hhit in
+    let hf2 = hit_ok_high_false keep tlen 101 hle omega in
+    let hw : PF.warm_fast keep tlen hit pm ≡ PF.warm_fast keep tlen 101 pm = rw (hf1, hf2) refl in
+    let cost = PF.prefill_cost keep rlen qd in
+    let scale = PF.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = PF.warm_fast keep tlen 101 pm in
+    let skip = PF.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let eb = PF.eff_budget bud res dec warm in
+    let eff_chunk = PF.eff_chunk_size chk dec scale blk warm in
+    let do_full = PF.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (PF.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hw (elim (cond want_seat (PF.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pf_run_high_hit sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hhit)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pf_run_high_hit sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (PF.add_cap ic cost) (PF.next_decodes dec is_dec) (PF.next_prefills pf is_dec) true qs hhit)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pf_run_high_hit sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (PF.add_cap ic (PF.prefill_cost keep clen qd)) dec (PF.bump_prefills pf) true qs hhit))) ])
+
+pub prefix_fair_high_hit : (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) → 101 ≤ hit →
+    PF.prefix_fair_picker bud chk blk res hit pm mp dc qd cut dup wm
+      ≡ PF.prefix_fair_picker bud chk blk res 101 pm mp dc qd cut dup wm
+prefix_fair_high_hit bud chk blk res hit pm mp dc qd cut dup wm hhit =
+    picker_ext (List ℕ) []
+      (PF.step_chunked bud chk blk res hit pm mp dc qd cut dup wm)
+      (PF.step_chunked bud chk blk res 101 pm mp dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pf_run_high_hit sl bud chk blk res hit pm mp dc qd cut dup wm [] (no_used (length sl)) (PF.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hhit))
+
+pf_run_zero_dc_qh : (sl : List Bytes) (bud chk blk res hit pm mp qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → pf ≤ 16 →
+    PF.run_chunked sl bud chk blk res hit pm mp 0 qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ QH.run_chunked sl bud chk blk res hit pm 1 qd cut dup wm fl used idle wl al ic dec pf ha qs
+pf_run_zero_dc_qh _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+pf_run_zero_dc_qh sl bud chk blk res hit pm mp qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hpf =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = PF.prefill_cost keep rlen qd in
+    let scale = PF.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = PF.warm_fast keep tlen hit pm in
+    let h0 : leb 0 dec ≡ true = grind in
+    let hsk : PF.should_skip fl q.text keep dup is_dec warm dec pf mp 0 ≡ QH.should_skip fl q.text keep dup is_dec warm pf 1 = rw h0 refl in
+    let skip = QH.should_skip fl q.text keep dup is_dec warm pf 1 in
+    let eb = QH.eff_budget bud res dec warm in
+    let eff_chunk = QH.eff_chunk_size chk dec scale blk warm in
+    let do_full = QH.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (QH.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    let hps = pick_peer_pf_qh sl used idle b.0 b.1 wm in
+    rw (hsk, hps) (elim (cond want_seat (QH.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pf_run_zero_dc_qh sl bud chk blk res hit pm mp qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hpf)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let hpf2 : QH.next_prefills pf is_dec ≤ 16 = grind only hpf in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pf_run_zero_dc_qh sl bud chk blk res hit pm mp qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (QH.add_cap ic cost) (QH.next_decodes dec is_dec) (QH.next_prefills pf is_dec) true qs hpf2)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              let hbp : PF.bump_prefills pf ≡ QH.bump_prefills pf = grind only hpf in
+              let hpf2 : QH.bump_prefills pf ≤ 16 = grind only hpf in
+              rw (hdf, hbp) (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pf_run_zero_dc_qh sl bud chk blk res hit pm mp qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (QH.add_cap ic (QH.prefill_cost keep clen qd)) dec (QH.bump_prefills pf) true qs hpf2))) ])
+
+pub prefix_fair_zero_dc_is_quad_hyst : (bud chk blk res hit pm mp qd cut dup wm : ℕ) →
+    PF.prefix_fair_picker bud chk blk res hit pm mp 0 qd cut dup wm
+      ≡ QH.quad_hyst_picker bud chk blk res hit pm 1 qd cut dup wm
+prefix_fair_zero_dc_is_quad_hyst bud chk blk res hit pm mp qd cut dup wm =
+    picker_ext (List ℕ) []
+      (PF.step_chunked bud chk blk res hit pm mp 0 qd cut dup wm)
+      (QH.step_chunked bud chk blk res hit pm 1 qd cut dup wm)
+      (λ idle sl qs.
+        let hi : PF.align_idle_from idle 0 (length sl) ≡ QH.align_idle_from idle 0 (length sl) = align_idle_pf_qh idle (length sl - 0) 0 in
+        rw hi (ap (λ r. (r.0, (r.1, r.2)))
+          (pf_run_zero_dc_qh sl bud chk blk res hit pm mp qd cut dup wm [] (no_used (length sl)) (QH.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs omega)))
+
+pf_run_high_mp : (sl : List Bytes) (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → 17 ≤ mp → pf ≤ 16 →
+    PF.run_chunked sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ PF.run_chunked sl bud chk blk res hit pm 17 dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+pf_run_high_mp _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ _ = refl
+pf_run_high_mp sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hmp hpf =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = PF.prefill_cost keep rlen qd in
+    let scale = PF.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = PF.warm_fast keep tlen hit pm in
+    let hsk : PF.should_skip fl q.text keep dup is_dec warm dec pf mp dc ≡ PF.should_skip fl q.text keep dup is_dec warm dec pf 17 dc =
+        bool_cases (leb dc dec)
+          (λ hd. rw hd refl)
+          (λ hd.
+            let hf1 : leb mp pf ≡ false = grind only (hmp, hpf) in
+            let hf2 : leb 17 pf ≡ false = grind only hpf in
+            rw (hd, hf1, hf2) refl) in
+    let skip = PF.should_skip fl q.text keep dup is_dec warm dec pf 17 dc in
+    let eb = PF.eff_budget bud res dec warm in
+    let eff_chunk = PF.eff_chunk_size chk dec scale blk warm in
+    let do_full = PF.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (PF.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hsk (elim (cond want_seat (PF.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pf_run_high_mp sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hmp hpf)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let hpf2 : PF.next_prefills pf is_dec ≤ 16 = grind only hpf in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pf_run_high_mp sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (PF.add_cap ic cost) (PF.next_decodes dec is_dec) (PF.next_prefills pf is_dec) true qs hmp hpf2)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              let hpf2 : PF.bump_prefills pf ≤ 16 = grind only hpf in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pf_run_high_mp sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (PF.add_cap ic (PF.prefill_cost keep clen qd)) dec (PF.bump_prefills pf) true qs hmp hpf2))) ])
+
+pub prefix_fair_high_mp : (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) → 17 ≤ mp →
+    PF.prefix_fair_picker bud chk blk res hit pm mp dc qd cut dup wm
+      ≡ PF.prefix_fair_picker bud chk blk res hit pm 17 dc qd cut dup wm
+prefix_fair_high_mp bud chk blk res hit pm mp dc qd cut dup wm hmp =
+    picker_ext (List ℕ) []
+      (PF.step_chunked bud chk blk res hit pm mp dc qd cut dup wm)
+      (PF.step_chunked bud chk blk res hit pm 17 dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pf_run_high_mp sl bud chk blk res hit pm mp dc qd cut dup wm [] (no_used (length sl)) (PF.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hmp omega))
+
+pf_run_high_cut_qh : (sl : List Bytes) (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf1 pf2 : ℕ) (ha : Bool) (qs : List Question) → 1048576 ≤ cut →
+    PF.run_chunked sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf1 ha qs
+      ≡ QH.run_chunked sl bud chk blk res hit pm 17 qd 1048576 dup wm fl used idle wl al ic dec pf2 ha qs
+pf_run_high_cut_qh _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+pf_run_high_cut_qh sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf1 pf2 ha (q ∷ qs) hcut =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = QH.prefill_cost keep rlen qd in
+    let scale = QH.depth_scale keep qd in
+    let h1 : leb cost cut ≡ true = grind only hcut in
+    let h2 : leb cost 1048576 ≡ true = grind in
+    let ew_full = 6 + rlen in
+    let warm = QH.warm_fast keep tlen hit pm in
+    let skip = ltb keep dup && flight_shares fl q.text dup in
+    let eb = QH.eff_budget bud res dec warm in
+    let eff_chunk = QH.eff_chunk_size chk dec scale blk warm in
+    let do_full = QH.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (QH.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    let hps = pick_peer_pf_qh sl used idle b.0 b.1 wm in
+    rw (h1, h2, hps) (elim (cond want_seat (QH.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pf_run_high_cut_qh sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf1 pf2 ha qs hcut)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pf_run_high_cut_qh sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (QH.add_cap ic cost) (QH.next_decodes dec true) (PF.next_prefills pf1 true) (QH.next_prefills pf2 true) true qs hcut)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pf_run_high_cut_qh sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (QH.add_cap ic (QH.prefill_cost keep clen qd)) dec (PF.bump_prefills pf1) (QH.bump_prefills pf2) true qs hcut))) ])
+
+pub prefix_fair_high_cut_is_quad_hyst : (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) → 1048576 ≤ cut →
+    PF.prefix_fair_picker bud chk blk res hit pm mp dc qd cut dup wm
+      ≡ QH.quad_hyst_picker bud chk blk res hit pm 17 qd 1048576 dup wm
+prefix_fair_high_cut_is_quad_hyst bud chk blk res hit pm mp dc qd cut dup wm hcut =
+    picker_ext (List ℕ) []
+      (PF.step_chunked bud chk blk res hit pm mp dc qd cut dup wm)
+      (QH.step_chunked bud chk blk res hit pm 17 qd 1048576 dup wm)
+      (λ idle sl qs.
+        let hi : PF.align_idle_from idle 0 (length sl) ≡ QH.align_idle_from idle 0 (length sl) = align_idle_pf_qh idle (length sl - 0) 0 in
+        rw hi (ap (λ r. (r.0, (r.1, r.2)))
+          (pf_run_high_cut_qh sl bud chk blk res hit pm mp dc qd cut dup wm [] (no_used (length sl)) (QH.align_idle_from idle 0 (length sl)) 0 0 0 0 0 0 false qs hcut)))
+
+pf_eb_high_res : (bud res dec : ℕ) (hh : Bool) → bud ≤ res →
+    PF.eff_budget bud res dec hh ≡ PF.eff_budget bud bud dec hh
+pf_eb_high_res bud res dec true _ = refl
+pf_eb_high_res bud res dec false hbr =
+    let hr = res_raw_high bud res dec hbr in
+    rw hr refl
+
+pf_run_high_res : (sl : List Bytes) (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → bud ≤ res →
+    PF.run_chunked sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ PF.run_chunked sl bud chk blk bud hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+pf_run_high_res _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+pf_run_high_res sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hbr =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = PF.prefill_cost keep rlen qd in
+    let scale = PF.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = PF.warm_fast keep tlen hit pm in
+    let skip = PF.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let heb = pf_eb_high_res bud res dec warm hbr in
+    let eb = PF.eff_budget bud bud dec warm in
+    let eff_chunk = PF.eff_chunk_size chk dec scale blk warm in
+    let do_full = PF.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (PF.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw heb (elim (cond want_seat (PF.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pf_run_high_res sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hbr)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pf_run_high_res sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (PF.add_cap ic cost) (PF.next_decodes dec is_dec) (PF.next_prefills pf is_dec) true qs hbr)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pf_run_high_res sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (PF.add_cap ic (PF.prefill_cost keep clen qd)) dec (PF.bump_prefills pf) true qs hbr))) ])
+
+pub prefix_fair_high_res : (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) → bud ≤ res →
+    PF.prefix_fair_picker bud chk blk res hit pm mp dc qd cut dup wm
+      ≡ PF.prefix_fair_picker bud chk blk bud hit pm mp dc qd cut dup wm
+prefix_fair_high_res bud chk blk res hit pm mp dc qd cut dup wm hbr =
+    picker_ext (List ℕ) []
+      (PF.step_chunked bud chk blk res hit pm mp dc qd cut dup wm)
+      (PF.step_chunked bud chk blk bud hit pm mp dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pf_run_high_res sl bud chk blk res hit pm mp dc qd cut dup wm [] (no_used (length sl)) (PF.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hbr))
+
+pf_run_high_blk : (sl : List Bytes) (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) → chk + 1 ≤ blk →
+    PF.run_chunked sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ PF.run_chunked sl bud chk (chk + 1) res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+pf_run_high_blk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+pf_run_high_blk sl bud chk blk res hit pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) hblk =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let cost = PF.prefill_cost keep rlen qd in
+    let scale = PF.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = PF.warm_fast keep tlen hit pm in
+    let skip = PF.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let eb = PF.eff_budget bud res dec warm in
+    let hec = cs_eff_chunk_high_blk chk dec scale blk warm hblk in
+    let hcl = cs_clen_high_blk ha wl al ic rlen eb chk dec scale blk warm skip hblk in
+    let eff_chunk = PF.eff_chunk_size chk dec scale (chk + 1) warm in
+    let do_full = PF.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (PF.chunk_len ha wl al ic rlen eb eff_chunk scale (chk + 1) skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw (hec, hcl) (elim (cond want_seat (PF.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pf_run_high_blk sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs hblk)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pf_run_high_blk sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (PF.add_cap ic cost) (PF.next_decodes dec is_dec) (PF.next_prefills pf is_dec) true qs hblk)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pf_run_high_blk sl bud chk blk res hit pm mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (PF.add_cap ic (PF.prefill_cost keep clen qd)) dec (PF.bump_prefills pf) true qs hblk))) ])
+
+pub prefix_fair_high_blk : (bud chk blk res hit pm mp dc qd cut dup wm : ℕ) → chk + 1 ≤ blk →
+    PF.prefix_fair_picker bud chk blk res hit pm mp dc qd cut dup wm
+      ≡ PF.prefix_fair_picker bud chk (chk + 1) res hit pm mp dc qd cut dup wm
+prefix_fair_high_blk bud chk blk res hit pm mp dc qd cut dup wm hblk =
+    picker_ext (List ℕ) []
+      (PF.step_chunked bud chk blk res hit pm mp dc qd cut dup wm)
+      (PF.step_chunked bud chk (chk + 1) res hit pm mp dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pf_run_high_blk sl bud chk blk res hit pm mp dc qd cut dup wm [] (no_used (length sl)) (PF.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs hblk))
+
+pf_run_zero_hit : (sl : List Bytes) (bud chk blk res pm mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) →
+    PF.run_chunked sl bud chk blk res 0 pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ PF.run_chunked sl bud chk blk res 0 0 mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+pf_run_zero_hit _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+pf_run_zero_hit sl bud chk blk res pm mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let hw : PF.warm_fast keep tlen 0 pm ≡ PF.warm_fast keep tlen 0 0 = warm_zero_hit_eq keep tlen pm in
+    let cost = PF.prefill_cost keep rlen qd in
+    let scale = PF.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = PF.warm_fast keep tlen 0 0 in
+    let skip = PF.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let eb = PF.eff_budget bud res dec warm in
+    let eff_chunk = PF.eff_chunk_size chk dec scale blk warm in
+    let do_full = PF.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (PF.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hw (elim (cond want_seat (PF.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pf_run_zero_hit sl bud chk blk res pm mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pf_run_zero_hit sl bud chk blk res pm mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (PF.add_cap ic cost) (PF.next_decodes dec is_dec) (PF.next_prefills pf is_dec) true qs)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pf_run_zero_hit sl bud chk blk res pm mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (PF.add_cap ic (PF.prefill_cost keep clen qd)) dec (PF.bump_prefills pf) true qs))) ])
+
+pub prefix_fair_zero_hit : (bud chk blk res pm mp dc qd cut dup wm : ℕ) →
+    PF.prefix_fair_picker bud chk blk res 0 pm mp dc qd cut dup wm
+      ≡ PF.prefix_fair_picker bud chk blk res 0 0 mp dc qd cut dup wm
+prefix_fair_zero_hit bud chk blk res pm mp dc qd cut dup wm =
+    picker_ext (List ℕ) []
+      (PF.step_chunked bud chk blk res 0 pm mp dc qd cut dup wm)
+      (PF.step_chunked bud chk blk res 0 0 mp dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pf_run_zero_hit sl bud chk blk res pm mp dc qd cut dup wm [] (no_used (length sl)) (PF.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs))
+
+pf_run_pm_one : (sl : List Bytes) (bud chk blk res hit mp dc qd cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al ic dec pf : ℕ) (ha : Bool) (qs : List Question) →
+    PF.run_chunked sl bud chk blk res hit 1 mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+      ≡ PF.run_chunked sl bud chk blk res 0 0 mp dc qd cut dup wm fl used idle wl al ic dec pf ha qs
+pf_run_pm_one _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+pf_run_pm_one sl bud chk blk res hit mp dc qd cut dup wm fl used idle wl al ic dec pf ha (q ∷ qs) =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let hw : PF.warm_fast keep tlen hit 1 ≡ PF.warm_fast keep tlen 0 0 = warm_pm_one_eq keep tlen hit in
+    let cost = PF.prefill_cost keep rlen qd in
+    let scale = PF.depth_scale keep qd in
+    let is_dec = leb cost cut in
+    let ew_full = 6 + rlen in
+    let warm = PF.warm_fast keep tlen 0 0 in
+    let skip = PF.should_skip fl q.text keep dup is_dec warm dec pf mp dc in
+    let eb = PF.eff_budget bud res dec warm in
+    let eff_chunk = PF.eff_chunk_size chk dec scale blk warm in
+    let do_full = PF.can_full ha wl ew_full al ic rlen cost eb eff_chunk skip in
+    let clen = cond do_full 0 (PF.chunk_len ha wl al ic rlen eb eff_chunk scale blk skip) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hw (elim (cond want_seat (PF.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pf_run_pm_one sl bud chk blk res hit mp dc qd cut dup wm (fl ++ [ Kept k ]) used idle wl al ic dec pf ha qs)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pf_run_pm_one sl bud chk blk res hit mp dc qd cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (PF.add_cap ic cost) (PF.next_decodes dec is_dec) (PF.next_prefills pf is_dec) true qs)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pf_run_pm_one sl bud chk blk res hit mp dc qd cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (PF.add_cap ic (PF.prefill_cost keep clen qd)) dec (PF.bump_prefills pf) true qs))) ])
+
+pub prefix_fair_pm_one : (bud chk blk res hit mp dc qd cut dup wm : ℕ) →
+    PF.prefix_fair_picker bud chk blk res hit 1 mp dc qd cut dup wm
+      ≡ PF.prefix_fair_picker bud chk blk res 0 0 mp dc qd cut dup wm
+prefix_fair_pm_one bud chk blk res hit mp dc qd cut dup wm =
+    picker_ext (List ℕ) []
+      (PF.step_chunked bud chk blk res hit 1 mp dc qd cut dup wm)
+      (PF.step_chunked bud chk blk res 0 0 mp dc qd cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pf_run_pm_one sl bud chk blk res hit mp dc qd cut dup wm [] (no_used (length sl)) (PF.align_idle_from idle 0 (length sl)) 0 0 0 0 0 false qs))
+
+pr_eff_chunk_le_chk : (chk dec keep ctx : ℕ) (hh : Bool) → PR.eff_chunk_size chk dec keep ctx hh ≤ chk
+pr_eff_chunk_le_chk chk dec keep ctx hh =
+    let base = cond hh chk (cond (leb 8 dec && leb 4 chk) (chk / 4) (cond (leb 4 dec && leb 2 chk) (chk / 2) chk)) in
+    let hble : base ≤ chk = base_chunk_le chk dec hh in
+    bool_cases (ltb 0 ctx && leb (ctx * 2) keep && leb 4 base)
+      (λ h1. rw h1 (grind only hble))
+      (λ h1. rw h1 (bool_cases (ltb 0 ctx && leb ctx keep && leb 2 base) (λ h2. rw h2 (grind only hble)) (λ h2. rw h2 hble)))
+
+pr_clen_high_blk : (ha : Bool) (wl al it rlen eb ec blk : ℕ) (cd : Bool) → ec < blk →
+    PR.chunk_len ha wl al it rlen eb ec blk cd ≡ PR.chunk_len ha wl al it rlen eb ec 1 cd
+pr_clen_high_blk ha wl al it rlen eb ec blk cd hlt =
+    let raw = lesser ec (eb - it) in
+    let hraw : raw < blk = grind only hlt in
+    let h1 = align_chunk_high raw blk hraw in
+    let h2 = align_chunk_one raw in
+    rw (h1, h2) refl
+
+pr_clen_zero_blk : (ha : Bool) (wl al it rlen eb ec : ℕ) (cd : Bool) →
+    PR.chunk_len ha wl al it rlen eb ec 0 cd ≡ PR.chunk_len ha wl al it rlen eb ec 1 cd
+pr_clen_zero_blk ha wl al it rlen eb ec cd =
+    let raw = lesser ec (eb - it) in
+    let h1 = align_chunk_zero raw in
+    let h2 = align_chunk_one raw in
+    rw (h1, h2) refl
+
+pr_run_high_hit : (sl : List Bytes) (bud chk blk res hit ctx cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al it dec : ℕ) (ha : Bool) (qs : List Question) → 101 ≤ hit →
+    PR.run_chunked sl bud chk blk res hit ctx cut dup wm fl used idle wl al it dec ha qs
+      ≡ PR.run_chunked sl bud chk blk res 101 ctx cut dup wm fl used idle wl al it dec ha qs
+pr_run_high_hit _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+pr_run_high_hit sl bud chk blk res hit ctx cut dup wm fl used idle wl al it dec ha (q ∷ qs) hhit =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let hle : keep ≤ tlen - 1 = grind in
+    let hf1 = hit_ok_high_false keep tlen hit hle hhit in
+    let hf2 = hit_ok_high_false keep tlen 101 hle omega in
+    let is_dec = leb rlen cut in
+    let ew_full = 6 + rlen in
+    let cold_dup = ltb keep dup && flight_shares fl q.text dup in
+    let eb = PR.eff_budget bud res dec false in
+    let eff_chunk = PR.eff_chunk_size chk dec keep ctx false in
+    let do_full = PR.can_full ha wl ew_full al it rlen eb eff_chunk cold_dup in
+    let clen = cond do_full 0 (PR.chunk_len ha wl al it rlen eb eff_chunk blk cold_dup) in
+    let want_seat = do_full || ltb 0 clen in
+    rw (hf1, hf2) (elim (cond want_seat (PR.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pr_run_high_hit sl bud chk blk res hit ctx cut dup wm (fl ++ [ Kept k ]) used idle wl al it dec ha qs hhit)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let ndec = cond (ltb dec 8 && is_dec) (dec + 1) dec in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pr_run_high_hit sl bud chk blk res hit ctx cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (it + rlen) ndec true qs hhit)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pr_run_high_hit sl bud chk blk res hit ctx cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (it + clen) dec true qs hhit))) ])
+
+pub peer_roofline_high_hit : (bud chk blk res hit ctx cut dup wm : ℕ) → 101 ≤ hit →
+    PR.peer_roofline_picker bud chk blk res hit ctx cut dup wm
+      ≡ PR.peer_roofline_picker bud chk blk res 101 ctx cut dup wm
+peer_roofline_high_hit bud chk blk res hit ctx cut dup wm hhit =
+    picker_ext (List ℕ) []
+      (PR.step_chunked bud chk blk res hit ctx cut dup wm)
+      (PR.step_chunked bud chk blk res 101 ctx cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pr_run_high_hit sl bud chk blk res hit ctx cut dup wm [] (no_used (length sl)) (PR.align_idle_from idle 0 (length sl)) 0 0 0 0 false qs hhit))
+
+pr_run_high_res : (sl : List Bytes) (bud chk blk res hit ctx cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al it dec : ℕ) (ha : Bool) (qs : List Question) → bud ≤ res →
+    PR.run_chunked sl bud chk blk res hit ctx cut dup wm fl used idle wl al it dec ha qs
+      ≡ PR.run_chunked sl bud chk blk bud hit ctx cut dup wm fl used idle wl al it dec ha qs
+pr_run_high_res _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+pr_run_high_res sl bud chk blk res hit ctx cut dup wm fl used idle wl al it dec ha (q ∷ qs) hbr =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let is_dec = leb rlen cut in
+    let ew_full = 6 + rlen in
+    let cold_dup = ltb keep dup && flight_shares fl q.text dup in
+    let hh = PR.hit_ok keep tlen hit in
+    let heb = pf_eb_high_res bud res dec hh hbr in
+    let eb = PR.eff_budget bud bud dec hh in
+    let eff_chunk = PR.eff_chunk_size chk dec keep ctx hh in
+    let do_full = PR.can_full ha wl ew_full al it rlen eb eff_chunk cold_dup in
+    let clen = cond do_full 0 (PR.chunk_len ha wl al it rlen eb eff_chunk blk cold_dup) in
+    let want_seat = do_full || ltb 0 clen in
+    rw heb (elim (cond want_seat (PR.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pr_run_high_res sl bud chk blk res hit ctx cut dup wm (fl ++ [ Kept k ]) used idle wl al it dec ha qs hbr)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let ndec = cond (ltb dec 8 && is_dec) (dec + 1) dec in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pr_run_high_res sl bud chk blk res hit ctx cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (it + rlen) ndec true qs hbr)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pr_run_high_res sl bud chk blk res hit ctx cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (it + clen) dec true qs hbr))) ])
+
+pub peer_roofline_high_res : (bud chk blk res hit ctx cut dup wm : ℕ) → bud ≤ res →
+    PR.peer_roofline_picker bud chk blk res hit ctx cut dup wm
+      ≡ PR.peer_roofline_picker bud chk blk bud hit ctx cut dup wm
+peer_roofline_high_res bud chk blk res hit ctx cut dup wm hbr =
+    picker_ext (List ℕ) []
+      (PR.step_chunked bud chk blk res hit ctx cut dup wm)
+      (PR.step_chunked bud chk blk bud hit ctx cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pr_run_high_res sl bud chk blk res hit ctx cut dup wm [] (no_used (length sl)) (PR.align_idle_from idle 0 (length sl)) 0 0 0 0 false qs hbr))
+
+pr_run_high_blk : (sl : List Bytes) (bud chk blk res hit ctx cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al it dec : ℕ) (ha : Bool) (qs : List Question) → chk + 1 ≤ blk →
+    PR.run_chunked sl bud chk blk res hit ctx cut dup wm fl used idle wl al it dec ha qs
+      ≡ PR.run_chunked sl bud chk 1 res hit ctx cut dup wm fl used idle wl al it dec ha qs
+pr_run_high_blk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+pr_run_high_blk sl bud chk blk res hit ctx cut dup wm fl used idle wl al it dec ha (q ∷ qs) hblk =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let is_dec = leb rlen cut in
+    let ew_full = 6 + rlen in
+    let cold_dup = ltb keep dup && flight_shares fl q.text dup in
+    let hh = PR.hit_ok keep tlen hit in
+    let eb = PR.eff_budget bud res dec hh in
+    let eff_chunk = PR.eff_chunk_size chk dec keep ctx hh in
+    let hec : eff_chunk ≤ chk = pr_eff_chunk_le_chk chk dec keep ctx hh in
+    let hcl = pr_clen_high_blk ha wl al it rlen eb eff_chunk blk cold_dup (omega only (hec, hblk)) in
+    let do_full = PR.can_full ha wl ew_full al it rlen eb eff_chunk cold_dup in
+    let clen = cond do_full 0 (PR.chunk_len ha wl al it rlen eb eff_chunk 1 cold_dup) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hcl (elim (cond want_seat (PR.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pr_run_high_blk sl bud chk blk res hit ctx cut dup wm (fl ++ [ Kept k ]) used idle wl al it dec ha qs hblk)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let ndec = cond (ltb dec 8 && is_dec) (dec + 1) dec in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pr_run_high_blk sl bud chk blk res hit ctx cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (it + rlen) ndec true qs hblk)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pr_run_high_blk sl bud chk blk res hit ctx cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (it + clen) dec true qs hblk))) ])
+
+pub peer_roofline_high_blk : (bud chk blk res hit ctx cut dup wm : ℕ) → chk + 1 ≤ blk →
+    PR.peer_roofline_picker bud chk blk res hit ctx cut dup wm
+      ≡ PR.peer_roofline_picker bud chk 1 res hit ctx cut dup wm
+peer_roofline_high_blk bud chk blk res hit ctx cut dup wm hblk =
+    picker_ext (List ℕ) []
+      (PR.step_chunked bud chk blk res hit ctx cut dup wm)
+      (PR.step_chunked bud chk 1 res hit ctx cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pr_run_high_blk sl bud chk blk res hit ctx cut dup wm [] (no_used (length sl)) (PR.align_idle_from idle 0 (length sl)) 0 0 0 0 false qs hblk))
+
+pr_run_zero_blk : (sl : List Bytes) (bud chk res hit ctx cut dup wm : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al it dec : ℕ) (ha : Bool) (qs : List Question) →
+    PR.run_chunked sl bud chk 0 res hit ctx cut dup wm fl used idle wl al it dec ha qs
+      ≡ PR.run_chunked sl bud chk 1 res hit ctx cut dup wm fl used idle wl al it dec ha qs
+pr_run_zero_blk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+pr_run_zero_blk sl bud chk res hit ctx cut dup wm fl used idle wl al it dec ha (q ∷ qs) =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let is_dec = leb rlen cut in
+    let ew_full = 6 + rlen in
+    let cold_dup = ltb keep dup && flight_shares fl q.text dup in
+    let hh = PR.hit_ok keep tlen hit in
+    let eb = PR.eff_budget bud res dec hh in
+    let eff_chunk = PR.eff_chunk_size chk dec keep ctx hh in
+    let hcl = pr_clen_zero_blk ha wl al it rlen eb eff_chunk cold_dup in
+    let do_full = PR.can_full ha wl ew_full al it rlen eb eff_chunk cold_dup in
+    let clen = cond do_full 0 (PR.chunk_len ha wl al it rlen eb eff_chunk 1 cold_dup) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hcl (elim (cond want_seat (PR.pick_peer_seat sl used idle b.0 b.1 wm) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (pr_run_zero_blk sl bud chk res hit ctx cut dup wm (fl ++ [ Kept k ]) used idle wl al it dec ha qs)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let ndec = cond (ltb dec 8 && is_dec) (dec + 1) dec in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (pr_run_zero_blk sl bud chk res hit ctx cut dup wm (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (it + rlen) ndec true qs)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (pr_run_zero_blk sl bud chk res hit ctx cut dup wm (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (it + clen) dec true qs))) ])
+
+pub peer_roofline_zero_blk : (bud chk res hit ctx cut dup wm : ℕ) →
+    PR.peer_roofline_picker bud chk 0 res hit ctx cut dup wm
+      ≡ PR.peer_roofline_picker bud chk 1 res hit ctx cut dup wm
+peer_roofline_zero_blk bud chk res hit ctx cut dup wm =
+    picker_ext (List ℕ) []
+      (PR.step_chunked bud chk 0 res hit ctx cut dup wm)
+      (PR.step_chunked bud chk 1 res hit ctx cut dup wm)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (pr_run_zero_blk sl bud chk res hit ctx cut dup wm [] (no_used (length sl)) (PR.align_idle_from idle 0 (length sl)) 0 0 0 0 false qs))
+
+rc_run_high_hit : (sl : List Bytes) (bud chk blk res hit ctx cut dup : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al it dec : ℕ) (ha : Bool) (qs : List Question) → 101 ≤ hit →
+    RC.run_chunked sl bud chk blk res hit ctx cut dup fl used idle wl al it dec ha qs
+      ≡ RC.run_chunked sl bud chk blk res 101 ctx cut dup fl used idle wl al it dec ha qs
+rc_run_high_hit _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+rc_run_high_hit sl bud chk blk res hit ctx cut dup fl used idle wl al it dec ha (q ∷ qs) hhit =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let hle : keep ≤ tlen - 1 = grind in
+    let hf1 = hit_ok_high_false keep tlen hit hle hhit in
+    let hf2 = hit_ok_high_false keep tlen 101 hle omega in
+    let is_dec = leb rlen cut in
+    let ew_full = 6 + rlen in
+    let cold_dup = ltb keep dup && flight_shares fl q.text dup in
+    let eb = RC.eff_budget bud res dec false in
+    let eff_chunk = RC.eff_chunk_size chk dec keep ctx false in
+    let do_full = RC.can_full ha wl ew_full al it rlen eb eff_chunk cold_dup in
+    let clen = cond do_full 0 (RC.chunk_len ha wl al it rlen eb eff_chunk blk cold_dup) in
+    let want_seat = do_full || ltb 0 clen in
+    rw (hf1, hf2) (elim (cond want_seat (RC.pick_lru_seat sl used idle b.0 b.1) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (rc_run_high_hit sl bud chk blk res hit ctx cut dup (fl ++ [ Kept k ]) used idle wl al it dec ha qs hhit)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let ndec = cond (ltb dec 8 && is_dec) (dec + 1) dec in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (rc_run_high_hit sl bud chk blk res hit ctx cut dup (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (it + rlen) ndec true qs hhit)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (rc_run_high_hit sl bud chk blk res hit ctx cut dup (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (it + clen) dec true qs hhit))) ])
+
+pub roofline_chunk_high_hit : (bud chk blk res hit ctx cut dup : ℕ) → 101 ≤ hit →
+    RC.roofline_chunk_picker bud chk blk res hit ctx cut dup
+      ≡ RC.roofline_chunk_picker bud chk blk res 101 ctx cut dup
+roofline_chunk_high_hit bud chk blk res hit ctx cut dup hhit =
+    picker_ext (List ℕ) []
+      (RC.step_chunked bud chk blk res hit ctx cut dup)
+      (RC.step_chunked bud chk blk res 101 ctx cut dup)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (rc_run_high_hit sl bud chk blk res hit ctx cut dup [] (no_used (length sl)) (RC.align_idle_from idle 0 (length sl)) 0 0 0 0 false qs hhit))
+
+rc_run_high_res : (sl : List Bytes) (bud chk blk res hit ctx cut dup : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al it dec : ℕ) (ha : Bool) (qs : List Question) → bud ≤ res →
+    RC.run_chunked sl bud chk blk res hit ctx cut dup fl used idle wl al it dec ha qs
+      ≡ RC.run_chunked sl bud chk blk bud hit ctx cut dup fl used idle wl al it dec ha qs
+rc_run_high_res _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+rc_run_high_res sl bud chk blk res hit ctx cut dup fl used idle wl al it dec ha (q ∷ qs) hbr =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let is_dec = leb rlen cut in
+    let ew_full = 6 + rlen in
+    let cold_dup = ltb keep dup && flight_shares fl q.text dup in
+    let hh = RC.hit_ok keep tlen hit in
+    let heb = pf_eb_high_res bud res dec hh hbr in
+    let eb = RC.eff_budget bud bud dec hh in
+    let eff_chunk = RC.eff_chunk_size chk dec keep ctx hh in
+    let do_full = RC.can_full ha wl ew_full al it rlen eb eff_chunk cold_dup in
+    let clen = cond do_full 0 (RC.chunk_len ha wl al it rlen eb eff_chunk blk cold_dup) in
+    let want_seat = do_full || ltb 0 clen in
+    rw heb (elim (cond want_seat (RC.pick_lru_seat sl used idle b.0 b.1) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (rc_run_high_res sl bud chk blk res hit ctx cut dup (fl ++ [ Kept k ]) used idle wl al it dec ha qs hbr)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let ndec = cond (ltb dec 8 && is_dec) (dec + 1) dec in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (rc_run_high_res sl bud chk blk res hit ctx cut dup (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (it + rlen) ndec true qs hbr)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (rc_run_high_res sl bud chk blk res hit ctx cut dup (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (it + clen) dec true qs hbr))) ])
+
+pub roofline_chunk_high_res : (bud chk blk res hit ctx cut dup : ℕ) → bud ≤ res →
+    RC.roofline_chunk_picker bud chk blk res hit ctx cut dup
+      ≡ RC.roofline_chunk_picker bud chk blk bud hit ctx cut dup
+roofline_chunk_high_res bud chk blk res hit ctx cut dup hbr =
+    picker_ext (List ℕ) []
+      (RC.step_chunked bud chk blk res hit ctx cut dup)
+      (RC.step_chunked bud chk blk bud hit ctx cut dup)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (rc_run_high_res sl bud chk blk res hit ctx cut dup [] (no_used (length sl)) (RC.align_idle_from idle 0 (length sl)) 0 0 0 0 false qs hbr))
+
+rc_run_high_blk : (sl : List Bytes) (bud chk blk res hit ctx cut dup : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al it dec : ℕ) (ha : Bool) (qs : List Question) → chk + 1 ≤ blk →
+    RC.run_chunked sl bud chk blk res hit ctx cut dup fl used idle wl al it dec ha qs
+      ≡ RC.run_chunked sl bud chk 1 res hit ctx cut dup fl used idle wl al it dec ha qs
+rc_run_high_blk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] _ = refl
+rc_run_high_blk sl bud chk blk res hit ctx cut dup fl used idle wl al it dec ha (q ∷ qs) hblk =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let is_dec = leb rlen cut in
+    let ew_full = 6 + rlen in
+    let cold_dup = ltb keep dup && flight_shares fl q.text dup in
+    let hh = RC.hit_ok keep tlen hit in
+    let eb = RC.eff_budget bud res dec hh in
+    let eff_chunk = RC.eff_chunk_size chk dec keep ctx hh in
+    let hec : eff_chunk ≤ chk = pr_eff_chunk_le_chk chk dec keep ctx hh in
+    let hcl = pr_clen_high_blk ha wl al it rlen eb eff_chunk blk cold_dup (omega only (hec, hblk)) in
+    let do_full = RC.can_full ha wl ew_full al it rlen eb eff_chunk cold_dup in
+    let clen = cond do_full 0 (RC.chunk_len ha wl al it rlen eb eff_chunk 1 cold_dup) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hcl (elim (cond want_seat (RC.pick_lru_seat sl used idle b.0 b.1) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (rc_run_high_blk sl bud chk blk res hit ctx cut dup (fl ++ [ Kept k ]) used idle wl al it dec ha qs hblk)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let ndec = cond (ltb dec 8 && is_dec) (dec + 1) dec in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (rc_run_high_blk sl bud chk blk res hit ctx cut dup (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (it + rlen) ndec true qs hblk)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (rc_run_high_blk sl bud chk blk res hit ctx cut dup (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (it + clen) dec true qs hblk))) ])
+
+pub roofline_chunk_high_blk : (bud chk blk res hit ctx cut dup : ℕ) → chk + 1 ≤ blk →
+    RC.roofline_chunk_picker bud chk blk res hit ctx cut dup
+      ≡ RC.roofline_chunk_picker bud chk 1 res hit ctx cut dup
+roofline_chunk_high_blk bud chk blk res hit ctx cut dup hblk =
+    picker_ext (List ℕ) []
+      (RC.step_chunked bud chk blk res hit ctx cut dup)
+      (RC.step_chunked bud chk 1 res hit ctx cut dup)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (rc_run_high_blk sl bud chk blk res hit ctx cut dup [] (no_used (length sl)) (RC.align_idle_from idle 0 (length sl)) 0 0 0 0 false qs hblk))
+
+rc_run_zero_blk : (sl : List Bytes) (bud chk res hit ctx cut dup : ℕ) (fl : List Track) (used : List Bool) (idle : List ℕ) (wl al it dec : ℕ) (ha : Bool) (qs : List Question) →
+    RC.run_chunked sl bud chk 0 res hit ctx cut dup fl used idle wl al it dec ha qs
+      ≡ RC.run_chunked sl bud chk 1 res hit ctx cut dup fl used idle wl al it dec ha qs
+rc_run_zero_blk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+rc_run_zero_blk sl bud chk res hit ctx cut dup fl used idle wl al it dec ha (q ∷ qs) =
+    let b = best_of sl q.text 0 (0, 0) in
+    let tlen = length q.text in
+    let keep = lesser b.1 (tlen - 1) in
+    let rlen = tlen - keep in
+    let is_dec = leb rlen cut in
+    let ew_full = 6 + rlen in
+    let cold_dup = ltb keep dup && flight_shares fl q.text dup in
+    let hh = RC.hit_ok keep tlen hit in
+    let eb = RC.eff_budget bud res dec hh in
+    let eff_chunk = RC.eff_chunk_size chk dec keep ctx hh in
+    let hcl = pr_clen_zero_blk ha wl al it rlen eb eff_chunk cold_dup in
+    let do_full = RC.can_full ha wl ew_full al it rlen eb eff_chunk cold_dup in
+    let clen = cond do_full 0 (RC.chunk_len ha wl al it rlen eb eff_chunk 1 cold_dup) in
+    let want_seat = do_full || ltb 0 clen in
+    rw hcl (elim (cond want_seat (RC.pick_lru_seat sl used idle b.0 b.1) none) [
+      | none ↦
+          let k : Held = record { wanted = true; question = q } in
+          ap (λ r. (r.0, r.1, Kept k ∷ r.2))
+            (rc_run_zero_blk sl bud chk res hit ctx cut dup (fl ++ [ Kept k ]) used idle wl al it dec ha qs)
+      | some s ↦
+          bool_cases do_full
+            (λ hdf.
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep q.text } in
+              let l : Leg = record { slot = s; draw = 0; wanted = true; question = q } in
+              let ndec = cond (ltb dec 8 && is_dec) (dec + 1) dec in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ r.2))
+                (rc_run_zero_blk sl bud chk res hit ctx cut dup (fl ++ [ Air l ]) (set used s true) (set idle s 0) (wl + ew_full) (al + 1) (it + rlen) ndec true qs)))
+            (λ hdf.
+              let cutp = keep + clen in
+              let prefix = take cutp q.text in
+              let pq : Question = record { owner = q.owner; text = prefix; left = q.left } in
+              let e : Entry = record { slot = s; source = b.0; keep = keep; draw = 0; rest = drop keep prefix } in
+              let l : Leg = record { slot = s; draw = 0; wanted = false; question = pq } in
+              let k : Held = record { wanted = true; question = q } in
+              rw hdf (ap (λ r. (r.0, e ∷ r.1, Air l ∷ (Kept k ∷ r.2)))
+                (rc_run_zero_blk sl bud chk res hit ctx cut dup (fl ++ (Air l ∷ [ Kept k ])) (set used s true) (set idle s 0) (wl + (6 + clen)) (al + 1) (it + clen) dec true qs))) ])
+
+pub roofline_chunk_zero_blk : (bud chk res hit ctx cut dup : ℕ) →
+    RC.roofline_chunk_picker bud chk 0 res hit ctx cut dup
+      ≡ RC.roofline_chunk_picker bud chk 1 res hit ctx cut dup
+roofline_chunk_zero_blk bud chk res hit ctx cut dup =
+    picker_ext (List ℕ) []
+      (RC.step_chunked bud chk 0 res hit ctx cut dup)
+      (RC.step_chunked bud chk 1 res hit ctx cut dup)
+      (λ idle sl qs.
+        ap (λ r. (r.0, (r.1, r.2)))
+          (rc_run_zero_blk sl bud chk res hit ctx cut dup [] (no_used (length sl)) (RC.align_idle_from idle 0 (length sl)) 0 0 0 0 false qs))
