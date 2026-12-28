@@ -241,29 +241,68 @@ fn parted(notes: &[Start], refused: &[u64], h: &Flights, second: bool) -> Vec<u6
 }
 
 #[total]
-fn cant_leave(on: &[Choice]) -> bool
-    ensures { result ≡ specs.cant_leave on.now }
+fn cant_leave(r: &Ride) -> bool
+    ensures { result ≡ specs.cant_leave r.now }
 {
-    let mut rest = on;
+    let left = r.question.left.saturating_sub(r.before.len()).saturating_sub(1).saturating_sub(r.draw).saturating_sub(r.guess.len());
+    r.wanted && r.guess.is_empty() && (r.question.careful || left == 1)
+}
+
+#[total]
+fn one_stuck(rides: &[Ride]) -> bool
+    ensures { result ≡ specs.one_stuck rides.now }
+{
+    let mut rest = rides;
     while !rest.is_empty() {
-        let stuck = match &rest[0] {
-            Choice::Fresh(_, _, _, _, _) => false,
-            Choice::Ahead(r) => !ride_leaves(1, r),
-        };
-        if stuck { return true; }
+        if cant_leave(&rest[0]) { return true; }
         rest = &rest[1..];
     }
     false
 }
 
 #[total]
-fn nobody_starts(notes: &[Start], went: bool, refused: &[u64], h: &Flights, on: &[Choice]) -> bool
-    ensures { result ≡ specs.nobody_starts notes.now went refused.now h.now on.now }
+fn held(notes: &[Start], went: bool, refused: &[u64], h: &Flights, other: &[Ride]) -> bool
+    ensures { result ≡ specs.held notes.now went refused.now h.now other.now }
 {
-    if cant_leave(on) { return true; }
-    let out = if h.one.is_empty() { &h.two } else { &h.one };
-    if carries(notes, out) { return !writes(notes, &h.owners, refused, &h.waiting); }
+    if other.is_empty() { return false; }
+    if one_stuck(other) { return true; }
+    if carries(notes, other) { return !writes(notes, &h.owners, refused, &h.waiting); }
     went || !finds_place(notes, &h.owners, refused, open_places(&h.seats, &h.owners), &h.waiting)
+}
+
+#[total]
+fn reads_as(notes: &[Start], owners: &[Berth], owner: u64, waiting: &[Question]) -> bool
+    ensures { result ≡ specs.reads_as notes.now owners.now owner waiting.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == owner && reads(notes, owners, &rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn first_reads(notes: &[Start], owners: &[Berth], turns: &[u64], waiting: &[Question]) -> bool
+    ensures { result ≡ specs.first_reads notes.now owners.now turns.now waiting.now }
+{
+    if turns.is_empty() { return false; }
+    reads_as(notes, owners, turns[0], waiting)
+}
+
+#[total]
+fn only_writes(notes: &[Start], refused: &[u64], h: &Flights, other: &[Ride]) -> bool
+    ensures { result ≡ specs.only_writes notes.now refused.now h.now other.now }
+{
+    (carries(notes, other) || (other.is_empty() && writes(notes, &h.owners, refused, &h.waiting))) && !first_reads(notes, &h.owners, &h.turns, &h.waiting)
+}
+
+#[total]
+fn no_room_needed(notes: &[Start], went: bool, refused: &[u64], h: &Flights, second: bool) -> bool
+    ensures { result ≡ specs.no_room_needed notes.now went refused.now h.now second }
+{
+    let other = if second { &h.one } else { &h.two };
+    held(notes, went, refused, h, other) || only_writes(notes, refused, h, other)
 }
 
 #[total]
@@ -428,7 +467,7 @@ where
         if self.mind.holds_back(h, on) { return true; }
         if self.apart == 0 { return false; }
         let refused = self.mind.stays_out(h, !h.one.is_empty());
-        nobody_starts(&self.notes, self.went, &refused, h, on)
+        held(&self.notes, self.went, &refused, h, if h.one.is_empty() { &h.two } else { &h.one })
     }
 
     #[total]
@@ -445,6 +484,9 @@ where
 
     #[total]
     fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
+        if self.apart == 0 { return self.mind.gives(h, second); }
+        let refused = self.mind.stays_out(h, second);
+        if no_room_needed(&self.notes, self.went, &refused, h, second) { return Vec::new(); }
         self.mind.gives(h, second)
     }
 
