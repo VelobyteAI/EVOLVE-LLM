@@ -70,6 +70,10 @@ struct Reply {
 struct Room {
     held: Vec<Held>,
     shelf: Vec<Held>,
+    card: Vec<Held>,
+    cache: usize,
+    by_card: usize,
+    by_store: usize,
     chats: Vec<Chat>,
     calls: Vec<Reply>,
     busy: usize,
@@ -350,6 +354,42 @@ fn from_store(room: &mut Room, notes: &[Note], entry: usize, text: &[u32]) -> (H
 }
 
 #[total]
+fn drops(room: &mut Room, slot: usize, new: usize) {
+    let one = copy_of(&room.held, slot);
+    let owner = owner_of(&one.text);
+    if room.cache == 0 || one.text.is_empty() || owner == new { return; }
+    let mut others = Vec::new();
+    for old in std::mem::take(&mut room.card) {
+        if owner_of(&old.text) != owner { others.push(old); }
+    }
+    others.push(one);
+    let mut size = 0usize;
+    for i in 0..others.len() { size = size.saturating_add(others[i].text.len()); }
+    let mut out = Vec::new();
+    for old in others {
+        if size > room.cache { size = size.saturating_sub(old.text.len()); } else { out.push(old); }
+    }
+    room.card = out;
+}
+
+#[total]
+fn from_card(room: &Room, text: &[u32]) -> (Held, usize) {
+    let mut best = Held { text: Vec::new(), marks: Vec::new() };
+    let mut deep = 0usize;
+    for i in 0..room.card.len() {
+        let one = copy_of(&room.card, i);
+        let share = common(&one.text, text);
+        let last = text.len().saturating_sub(1);
+        let n = stands(&one, if share < last { share } else { last });
+        if n > deep {
+            deep = n;
+            best = one;
+        }
+    }
+    (best, deep)
+}
+
+#[total]
 fn charge(room: &mut Room, text: &[u32], tokens: usize) {
     let which = owner_of(text);
     if which < room.chats.len() { room.chats[which].cost = room.chats[which].cost.saturating_add(tokens); }
@@ -413,12 +453,17 @@ fn asked(room: &mut Room, message: &[u8]) {
         let text = written(&old.text, &query);
         answer(&text, query.want, &mut out);
         let here = if query.keep == 0 { 0 } else { stands(&old, query.keep) };
-        let (stored, there) = from_store(room, &notes, entry, &text);
+        let (shelved, brought) = from_store(room, &notes, entry, &text);
+        let (carded, lying) = from_card(room, &text);
+        if lying > here && lying >= brought && lying >= 500 { room.by_card = room.by_card.saturating_add(1); }
+        if brought > here && brought > lying && brought >= 500 { room.by_store = room.by_store.saturating_add(1); }
+        let (stored, there) = if lying >= brought { (carded, lying) } else { (shelved, brought) };
         let kept = if there > here { there } else { here };
         if there > here { room.used = room.used.saturating_add(1); }
         let tokens = text.len().saturating_sub(kept);
         let marks = if there > here { marks_after(&stored, kept, text.len(), room.unit) } else { marks_after(&old, kept, text.len(), room.unit) };
         notes_start(room, &text, kept);
+        drops(room, query.slot, owner_of(&text));
         leaves(room, query.slot, owner_of(&text));
         charge(room, &text, tokens);
         read = read.saturating_add(tokens);
@@ -562,7 +607,7 @@ where
         some_words(&mut prompt, (i as u64).wrapping_add(1000), 1000);
         chats.push(Chat { prompt, said: Vec::new(), turn: 0, due: i.saturating_mul(at(&told, 7)), asked: false, came: 0, first: 0, cost: 0 });
     }
-    let mut room = Room { held, shelf, chats, calls: Vec::new(), busy: 0, now: 0, unit: at(&told, 6), count: 0, read: 0, saves: 0, finds: 0, used: 0, empty: 0, back: 0, cheap: 0, wait: 0, worst: 0, tokens: at(&told, 9), left: Vec::new(), warm: 0, missed: 0, fresh_wait: 0, fresh_worst: 0, fresh_count: 0, unseen: 0, cold: 0, seed: at(&told, 8) as u64, broken: 0, over: 0, turns: at(&told, 1), pause: at(&told, 2), ends: at(&told, 3), more: at(&told, 4), same: at(&told, 5) };
+    let mut room = Room { held, shelf, card: Vec::new(), cache: at(&told, 10), by_card: 0, by_store: 0, chats, calls: Vec::new(), busy: 0, now: 0, unit: at(&told, 6), count: 0, read: 0, saves: 0, finds: 0, used: 0, empty: 0, back: 0, cheap: 0, wait: 0, worst: 0, tokens: at(&told, 9), left: Vec::new(), warm: 0, missed: 0, fresh_wait: 0, fresh_worst: 0, fresh_count: 0, unseen: 0, cold: 0, seed: at(&told, 8) as u64, broken: 0, over: 0, turns: at(&told, 1), pause: at(&told, 2), ends: at(&told, 3), more: at(&told, 4), same: at(&told, 5) };
     for now in 0..60000usize {
         room.now = now;
         if room.over < many {
@@ -589,6 +634,8 @@ where
     say(&mut text, b", longest wait ", room.worst);
     say(&mut text, b", new chats mean ", if room.fresh_count > 0 { room.fresh_wait / room.fresh_count } else { 0 });
     say(&mut text, b", new chats longest ", room.fresh_worst);
+    say(&mut text, b", from the card ", room.by_card);
+    say(&mut text, b", only from the store ", room.by_store);
     say(&mut text, b", remembered and found ", room.warm);
     say(&mut text, b", remembered but gone ", room.missed);
     say(&mut text, b", found but not remembered ", room.unseen);
