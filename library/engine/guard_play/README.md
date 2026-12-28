@@ -176,6 +176,14 @@ Ten chats rest and fill about half of the memory. Then twelve long new questions
 * **It is a remark** if a question leaves a sequence that holds its text, although nothing is under way in it, and goes on in another one. The other one is often the sequence of a chat that rests, and that chat's text has to be read again.
 * No reply is wrong because of it.
 
+### Newcomers beside chats that come back
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. One long reply runs throughout, and 15 chats with four turns each take the other 15 sequences. Memory is plentiful, so only sequences are short. Beside every third returning chat a new client asks a short question, just before it.
+
+* **What it shows:** who gives way when a new question needs a sequence. If it takes the one of a chat whose question is already waiting, that chat's text is read again. If it has to wait, it waits until a chat stays away or it is the oldest.
+* **The numbers:** the newcomers' wait for their first token, the chats' wait, and the tokens read beside the new ones.
+* **They are no judgement.** One rule saves reading, the other the newcomer's time.
+
 ### More chats than the memory holds
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. 16 chats with four turns each on 16 sequences. Every chat has a sequence, but the memory holds only about two thirds of them at their full length. Between two turns a client is silent for a while.
