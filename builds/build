@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""build --base COMMIT --proofs ARTIFACT --store DIR < asked.json   proves, builds and guards one engine on GitHub's runners
+
+One JSON object in (commit, problem, log), one out: a worker that can be played, or a refusal with its stage and reason.
+An exit other than 0 means that this command failed, not the engine. The same engine is built once and answered from the store after that.
+"""
+import argparse, fcntl, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPOSITORY = "VelobyteAI/EVOLVE-LLM"
+PROBLEMS = "framework/first/"
+OWN = "library/engine/"
+COUNTS = re.compile(r"\(impl .*drafting\.Count total")
+BRINGS_TOKENS = {"drafted", "hearing_drafts", "hearing_guesser", "learned_guesser"}
+MOST = 2000
+
+
+def git(*arguments, **options):
+    done = subprocess.run(["git", "-C", str(HERE), *arguments], capture_output=True, text=True, **options)
+    if done.returncode:
+        raise RuntimeError(f"git {arguments[0]}: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def there(name):
+    return subprocess.run(["git", "-C", str(HERE), "cat-file", "-e", name], capture_output=True).returncode == 0
+
+
+def gh(*arguments):
+    return subprocess.run(["gh", *arguments, "-R", REPOSITORY], capture_output=True, text=True)
+
+
+def refused(stage, why, seconds=None):
+    return dict(refused=dict(stage=stage, why=why[:MOST]), seconds=seconds or {})
+
+
+def objection(asked, base):
+    commit, log = asked["commit"], asked["log"]
+    if not there(f"{commit}^{{commit}}"):
+        return f"there is no commit {commit} here"
+    if not there(f"{commit}:{asked['problem']}"):
+        return f"the commit holds no {asked['problem']}"
+    known = set(git("ls-tree", "--name-only", base, OWN).splitlines())
+    for path in git("diff", "--name-only", "--no-renames", base, commit).splitlines():
+        package = "/".join(path.split("/")[:3])
+        if path.startswith("engines/") or path.startswith(OWN) and package not in known:
+            continue
+        return f"{path} is there already in {base} and may not be changed: only new packages in {OWN} and files in engines/ may be added"
+    if log.count("(") != log.count(")"):
+        return f"the brackets of the log don't match: {log.count('(')} open and {log.count(')')} close"
+    return guesses(commit, log)
+
+
+def guesses(commit, log):
+    named = set(re.findall(r"[( ]([a-z][a-z0-9_]*)\.[A-Za-z_]", log))
+    if brings := sorted(named & BRINGS_TOKENS):
+        return f"this engine brings tokens of its own through {', '.join(brings)}, and no engine may guess tokens here"
+    for name in sorted(named):
+        path = f"{commit}:{OWN}{name}/package.evolve"
+        if name != "fixed_count" and there(path) and COUNTS.search(git("show", path)):
+            return f"{name} decides how many tokens are guessed, and only fixed_count with 0 guesses may stand there"
+    if some := [count for count in re.findall(r"\(fixed_count\.fixed_count (\S+)", log) if count != "0"]:
+        return f"fixed_count stands with {some[0]} guesses, and only 0 is allowed"
+    return None
+
+
+def place_of(asked, store):
+    held = [git("rev-parse", f"{asked['commit']}:{part}") for part in ("library", "framework", "evolve")]
+    return store / hashlib.sha256(json.dumps([held, asked["problem"], asked["log"].split()]).encode()).hexdigest()[:24]
+
+
+def push(asked, proofs, branch):
+    job = (HERE / "job.yml").read_text().replace("@PROOFS@", str(proofs)).replace("@PROBLEM@", asked["problem"].removeprefix(PROBLEMS))
+    with tempfile.TemporaryDirectory() as folder:
+        index = dict(os.environ, GIT_INDEX_FILE=f"{folder}/index")
+        git("read-tree", asked["commit"], env=index)
+        for path, text in ((".github/workflows/build.yml", job), ("engine.log", asked["log"].strip() + "\n")):
+            git("update-index", "--add", "--cacheinfo", f"100644,{git('hash-object', '-w', '--stdin', input=text)},{path}", env=index)
+        commit = git("commit-tree", git("write-tree", env=index), "-p", asked["commit"], "-m", "Trial, never merge: prove one engine")
+    git("push", "-q", "--no-verify", "origin", f"{commit}:refs/heads/{branch}")
+
+
+def started(branch):
+    for _ in range(45):
+        rows = json.loads(gh("run", "list", "-b", branch, "-L", "5", "--json", "databaseId,name").stdout or "[]")
+        if run := next((row["databaseId"] for row in rows if row["name"] == "build"), None):
+            return run
+        time.sleep(4)
+    raise RuntimeError(f"the runners did not take {branch}")
+
+
+def result(run, folder):
+    while True:
+        gh("run", "watch", str(run), "--interval", "20")
+        state = json.loads(gh("run", "view", str(run), "--json", "status,conclusion").stdout or "{}")
+        if state.get("status") == "completed":
+            break
+        time.sleep(20)
+    got = gh("run", "download", str(run), "-n", "made", "-D", str(folder))
+    if got.returncode:
+        raise RuntimeError(f"run {run} ended with {state['conclusion']!r} and no result: https://github.com/{REPOSITORY}/actions/runs/{run}")
+
+
+def first_error(folder, name, place):
+    lines = [line for line in (folder / name).read_text(errors="replace").splitlines() if line.strip() and not line.startswith("proved")]
+    begins = next((at for at, line in enumerate(lines) if re.search(r"error|refused|unproved|not proved|does not accept|goal", line, re.I)), max(0, len(lines) - 25))
+    where = f"\nThe whole output: {place / name}"
+    return "\n".join(lines[begins:])[:MOST - len(where)] + where
+
+
+def answer_of(made, place):
+    told = json.loads((made / "told.json").read_text())
+    seconds, stage = told["seconds"], told["stage"]
+    if stage in ("prove", "build"):
+        return refused(stage, first_error(made, "said", place), seconds)
+    if stage == "guard":
+        return refused("guard", "the guard could not play it: " + first_error(made, "played", place), seconds)
+    judged = json.loads((made / "judged").read_text())
+    if judged["guard"] != "clean":
+        return refused("guard", judged["guard"][:MOST - 200] + f"\nThe whole output: {place / 'played'}", seconds)
+    (made / "offline.verdict").chmod(0o755)
+    return dict(worker=str(place), numbers=None, guard=dict(verdict="clean", remarks=judged["remarks"]), seconds=seconds)
+
+
+def build(asked, options):
+    place = place_of(asked, options.store)
+    answer, under_way = place / "answer.json", options.store / f"{place.name}.run"
+    with (options.store / f"{place.name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if answer.exists():
+            return dict(json.loads(answer.read_text()), seconds=dict(prove=0, guard=0))
+        if under_way.exists():
+            run = int(under_way.read_text())
+        else:
+            branch = f"build/search/engine-{place.name[:12]}-{int(time.time())}"
+            push(asked, options.proofs, branch)
+            run = started(branch)
+            under_way.write_text(str(run))
+
+        def cancel(*_):
+            gh("run", "cancel", str(run))
+            under_way.unlink(missing_ok=True)
+            os._exit(143)
+
+        signal.signal(signal.SIGTERM, cancel)
+        print(f"run {run}", file=sys.stderr, flush=True)
+        made = Path(tempfile.mkdtemp(dir=options.store, prefix=".made-"))
+        try:
+            result(run, made)
+            said = answer_of(made, place)
+            (made / "answer.json").write_text(json.dumps(said) + "\n")
+            made.chmod(0o755)
+            made.rename(place)
+        finally:
+            under_way.unlink(missing_ok=True)
+            shutil.rmtree(made, ignore_errors=True)
+        return said
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--proofs", required=True, type=int)
+    parser.add_argument("--store", required=True, type=lambda word: Path(word).resolve())
+    options, asked = parser.parse_args(), json.load(sys.stdin)
+    if not re.fullmatch(r"[0-9a-f]{40}", asked["commit"]) or not re.fullmatch(PROBLEMS + r"[a-z0-9_-]+", asked["problem"]):
+        raise SystemExit("asked for no engine: commit has to be 40 hex digits and problem a path like framework/first/conversing")
+    options.store.mkdir(parents=True, exist_ok=True)
+    why = objection(asked, options.base)
+    print(json.dumps(refused("commit", why) if why else build(asked, options)))
+
+
+main()
