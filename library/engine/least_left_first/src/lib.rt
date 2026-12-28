@@ -98,31 +98,28 @@ fn put_in(n: usize, one: (u64, u64), all: Vec<(u64, u64)>) -> Vec<(u64, u64)>
 }
 
 #[total]
-fn sorted_by(seats: &[Seat], gone: &[Vec<u32>], owners: &[Berth], waiting: &[Question], front: bool, ids: &[u64]) -> Vec<(u64, u64)>
-    ensures { result ≡ specs.sorted_by seats.now gone.now owners.now waiting.now front [] ids.now }
+fn sorted_by(seats: &[Seat], gone: &[Vec<u32>], owners: &[Berth], waiting: &[Question], ids: &[u64]) -> Vec<(u64, u64)>
+    ensures { result ≡ specs.sorted_by seats.now gone.now owners.now waiting.now [] ids.now }
 {
     let mut out = Vec::new();
-    let mut front = front;
     let mut rest = ids;
     while !rest.is_empty() {
         let key = key_of(seats, gone, owners, waiting, rest[0]);
-        let mine = if front { 0 } else { key };
-        let n = place_behind(mine, &out);
-        out = put_in(n, (mine, rest[0]), out);
-        front = front && key == 0;
+        let n = place_behind(key, &out);
+        out = put_in(n, (key, rest[0]), out);
         rest = &rest[1..];
     }
     out
 }
 
 #[total]
-fn turns_by(seats: &[Seat], gone: &[Vec<u32>], owners: &[Berth], waiting: &[Question], front: bool, turns: &[u64]) -> Vec<u64>
-    ensures { result ≡ specs.all_turns_by seats.now gone.now owners.now waiting.now front turns.now }
+fn turns_by(seats: &[Seat], gone: &[Vec<u32>], owners: &[Berth], waiting: &[Question], turns: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.all_turns_by seats.now gone.now owners.now waiting.now turns.now }
 {
     let mut out = Vec::new();
     if turns.is_empty() { return out; }
     out.push(turns[0]);
-    let sorted = sorted_by(seats, gone, owners, waiting, front, &turns[1..]);
+    let sorted = sorted_by(seats, gone, owners, waiting, &turns[1..]);
     let mut rest: &[(u64, u64)] = &sorted;
     while !rest.is_empty() {
         out.push(rest[0].1);
@@ -271,6 +268,66 @@ fn oldest_next(every: u64, since: u64) -> bool
 }
 
 #[total]
+fn waits_there(waiting: &[Question], id: u64) -> bool
+    ensures { result ≡ specs.waits_there waiting.now id }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if rest[0].owner == id { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn is_new_one(owners: &[Berth], waiting: &[Question], id: u64) -> bool
+    ensures { result ≡ specs.is_new_one owners.now waiting.now id }
+{
+    waits_there(waiting, id) && !sits_here(owners, id)
+}
+
+#[total]
+fn up_to_the_oldest(owners: &[Berth], waiting: &[Question], turns: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.up_to_the_oldest owners.now waiting.now false turns.now }
+{
+    let mut out = Vec::new();
+    let mut found = false;
+    let mut rest = turns;
+    while !rest.is_empty() {
+        let new = is_new_one(owners, waiting, rest[0]);
+        if !(new && found) { out.push(rest[0]); }
+        found = found || new;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn all_newer(owners: &[Berth], waiting: &[Question], turns: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.all_newer owners.now waiting.now false turns.now }
+{
+    let mut out = Vec::new();
+    let mut found = false;
+    let mut rest = turns;
+    while !rest.is_empty() {
+        let new = is_new_one(owners, waiting, rest[0]);
+        if new && found { out.push(rest[0]); }
+        found = found || new;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn kept_behind(every: u64, since: u64, h: &Flights) -> Vec<u64>
+    requires { since < 18446744073709551615 }
+    ensures { result ≡ specs.kept_behind every since h.now }
+{
+    if every == 1 || !oldest_next(every, since) { return Vec::new(); }
+    all_newer(&h.owners, &h.waiting, &h.turns)
+}
+
+#[total]
 fn with_queue(h: &Flights, waiting: Vec<Question>, turns: Vec<u64>) -> Flights
     ensures { result ≡ specs.with_queue h.now waiting turns }
 {
@@ -283,7 +340,7 @@ fn view(every: u64, gone: &[Vec<u32>], since: u64, h: &Flights) -> Flights
     ensures { result ≡ specs.view every gone.now since h.now }
 {
     if every == 1 { return with_queue(h, copied_questions(&h.waiting), copied_ids(&h.turns)); }
-    let turns = turns_by(&h.seats, gone, &h.owners, &h.waiting, oldest_next(every, since), &h.turns);
+    let turns = if oldest_next(every, since) { up_to_the_oldest(&h.owners, &h.waiting, &h.turns) } else { turns_by(&h.seats, gone, &h.owners, &h.waiting, &h.turns) };
     let waiting = questions_by(&h.waiting, &turns);
     with_queue(h, waiting, turns)
 }
@@ -388,7 +445,10 @@ where
 
     #[total]
     fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
-        self.mind.stays_out(&view(self.every, &self.known.gone, self.since, h), second)
+        let mut out = kept_behind(self.every, self.since, h);
+        let mut others = self.mind.stays_out(&view(self.every, &self.known.gone, self.since, h), second);
+        out.append(&mut others);
+        out
     }
 
     #[total]
