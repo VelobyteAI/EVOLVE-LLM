@@ -62,7 +62,8 @@ class Schemas:
         self.opens = self.opener(tokenizer) if self.after is not None else None
         self.backend = XgrammarBackend(settings, tokenizer=tokenizer, vocab_size=vocabulary)
         self.pool, self.known, self.requests = ThreadPoolExecutor(config.get("schema_threads", 4)), {}, {}
-        self.width, self.readable = -(-vocabulary // 32), None
+        self.width = -(-vocabulary // 32)
+        self.readable = self.without(CONTROLS, self.backend.compiler.compile_regex("a").tokenizer_info.decoded_vocab)
         self.fillings = Fillings(self.blank, self.patience)
 
     @staticmethod
@@ -115,8 +116,6 @@ class Schemas:
         found += sorted(lost)
         if found:
             print(f"a schema is served, but its replies are not held to: {', '.join(found[:NAMED])}{f', and {len(found) - NAMED} more' if len(found) > NAMED else ''}", file=sys.stderr, flush=True)
-        if self.readable is None:
-            self.readable = self.without(CONTROLS, grammar.tokenizer_info.decoded_vocab)
         return grammar, wanted.structural_tag is None
 
     def without(self, codes, vocabulary):
