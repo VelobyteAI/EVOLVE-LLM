@@ -1,0 +1,784 @@
+use Rattle.aimd_guarded.specs.Guarding as AGG
+use Rattle.aimd_guarded.specs.Minding as AGM
+use Rattle.dual_roofline_mind.specs.Guarding as DRG
+use Rattle.dual_roofline_mind.specs.Minding as DRM
+use Rattle.ema_quad_mind.specs.Guarding as EQG
+use Rattle.ema_quad_mind.specs.Minding as EQM
+use Rattle.pid_guarded.specs.Guarding as PIG
+use Rattle.pid_guarded.specs.Minding as PIM
+use Rattle.predicted_guard.specs.Guarding as PRG
+use Rattle.predicted_guard.specs.Minding as PRM
+use Rattle.quad_hyst_mind.specs.Guarding as QHG
+use Rattle.quad_hyst_mind.specs.Minding as QHM
+use Rattle.quad_roofline_mind.specs.Guarding as QRG
+use Rattle.quad_roofline_mind.specs.Minding as QRM
+use Rattle.roofline_aimd_guarded.specs.Guarding as RAG
+use Rattle.roofline_aimd_guarded.specs.Minding as RAM
+use Rattle.roofline_guarded.specs.Guarding as RGG
+use Rattle.roofline_guarded.specs.Minding as RGM
+use Rattle.slo_dual_guarded.specs.Guarding as SDG
+use Rattle.slo_dual_guarded.specs.Minding as SDM
+from Rattle.advised.specs.Advising use Adviser
+from Rattle.advised.specs.Shares use table
+from Rattle.coalesce_skip.specs.Hands use Question, Track
+from Rattle.contract.types use Ground
+from Rattle.feeding.specs use Portion
+from Rattle.law.specs.Callable use Bytes
+from Rattle.listening.specs.Hearing use Mind
+from Rattle.portioned.specs.Portions use portions
+from Rattle.reports.specs use Fact, Room, Holds, Took, Free
+from Rattle.scoring.specs use Score
+from Rattle.site.specs.Layout use Entry
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+mul_le_right : (a b c : ℕ) → b ≤ c → a * b ≤ a * c
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc a) b c h = let rest = mul_le_right a b c h in omega only (h, rest)
+
+div_lt_zero : (a b : ℕ) → a < b → a / b ≡ 0
+div_lt_zero a b hlt =
+    let hpos : 0 < b = omega only hlt in
+    let hle : (a / b) * b ≤ a = grind only hpos in
+    bool_cases (eqb (a / b) 0)
+      (λ h. grind only h)
+      (λ h.
+        let h1 : 1 ≤ a / b = grind only h in
+        let hm : 1 * b ≤ (a / b) * b = mul_le_left 1 (a / b) b h1 in
+        absurd (omega only (hlt, hle, hm)))
+
+div_le_self : (a b : ℕ) → 1 ≤ b → a / b ≤ a
+div_le_self a b hb =
+    let hpos : 0 < b = omega only hb in
+    let hle : (a / b) * b ≤ a = grind only hpos in
+    let hm : (a / b) * 1 ≤ (a / b) * b = mul_le_right (a / b) 1 b hb in
+    omega only (hle, hm)
+
+abbrev mk_mind : (S : Type 0) → S → (S → List Fact → S) →
+    (S → List Bytes → List Question → S × ((List Entry × List Track) × Bytes)) → Mind
+mk_mind S init hr st = record { State = S; first = init; hears = hr; step = st }
+
+mind_ext_hears : (S : Type 0) (init : S) (h1 h2 : S → List Fact → S)
+    (st : S → List Bytes → List Question → S × ((List Entry × List Track) × Bytes)) →
+    ((s : S) (fs : List Fact) → h1 s fs ≡ h2 s fs) →
+    mk_mind S init h1 st ≡ mk_mind S init h2 st
+mind_ext_hears S init h1 h2 st hh = ap (λ h. mk_mind S init h st) (fun_ext (λ s. fun_ext (hh s)))
+
+mind_ext_step : (S : Type 0) (init : S) (hr : S → List Fact → S)
+    (s1 s2 : S → List Bytes → List Question → S × ((List Entry × List Track) × Bytes)) →
+    ((s : S) (slots : List Bytes) (qs : List Question) → s1 s slots qs ≡ s2 s slots qs) →
+    mk_mind S init hr s1 ≡ mk_mind S init hr s2
+mind_ext_step S init hr s1 s2 hs = ap (mk_mind S init hr) (fun_ext (λ s. fun_ext (λ slots. fun_ext (hs s slots))))
+
+clip_least_high : (x pc : ℕ) → 4294967295 ≤ pc →
+    cond (ltb (cond (ltb x pc) x pc) 4294967295) (cond (ltb x pc) x pc) 4294967295 ≡
+    cond (ltb (cond (ltb x 4294967295) x 4294967295) 4294967295) (cond (ltb x 4294967295) x 4294967295) 4294967295
+clip_least_high x pc hpc = grind only hpc
+
+pr_pred_res_high : (tot pc : ℕ) (qs : List Question) → 4294967295 ≤ pc →
+    PRG.predicted_reserve tot pc qs ≡ PRG.predicted_reserve tot 4294967295 qs
+pr_pred_res_high _ _ [] _ = refl
+pr_pred_res_high tot pc (q ∷ qs) hpc =
+    let h = clip_least_high q.left pc hpc in
+    rw h (pr_pred_res_high (PRG.clip (tot + PRG.clip (PRG.least q.left 4294967295))) pc qs hpc)
+
+pub predicted_guard_high_pc : (g : Ground) (a : Adviser) (f : Score Portion) (tg br pc mc : ℕ) → 4294967295 ≤ pc →
+    PRM.predicted_guard g a f tg br pc mc ≡ PRM.predicted_guard g a f tg br 4294967295 mc
+predicted_guard_high_pc g a f tg br pc mc hpc =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h = pr_pred_res_high (PRG.clip br) pc qs hpc in
+      rw h refl)
+
+pi_pred_res_high : (tot pc : ℕ) (qs : List Question) → 4294967295 ≤ pc →
+    PIG.predicted_reserve tot pc qs ≡ PIG.predicted_reserve tot 4294967295 qs
+pi_pred_res_high _ _ [] _ = refl
+pi_pred_res_high tot pc (q ∷ qs) hpc =
+    let h = clip_least_high q.left pc hpc in
+    rw h (pi_pred_res_high (PIG.clip (tot + PIG.clip (PIG.least q.left 4294967295))) pc qs hpc)
+
+pub pid_guarded_high_pc : (g : Ground) (a : Adviser) (f : Score Portion) (tg al kd br pc hy mc : ℕ) → 4294967295 ≤ pc →
+    PIM.pid_guarded g a f tg al kd br pc hy mc ≡ PIM.pid_guarded g a f tg al kd br 4294967295 hy mc
+pid_guarded_high_pc g a f tg al kd br pc hy mc hpc =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h = pi_pred_res_high (PIG.clip br) pc qs hpc in
+      rw h refl)
+
+pub pid_guarded_high_hy : (g : Ground) (a : Adviser) (f : Score Portion) (tg al kd br pc hy mc : ℕ) → 4294967295 ≤ hy →
+    PIM.pid_guarded g a f tg al kd br pc hy mc ≡ PIM.pid_guarded g a f tg al kd br pc 4294967295 mc
+pid_guarded_high_hy g a f tg al kd br pc hy mc hhy =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h : PIG.clip hy ≡ 4294967295 = grind only hhy in
+      rw h refl)
+
+ag_step_mb_le_mc : (tg add dp mb mc bud sent st spent : ℕ) → mb ≤ mc →
+    AGG.step_aimd tg add dp mb mc bud sent st spent ≡ AGG.step_aimd tg 0 0 mb mc bud sent st spent
+ag_step_mb_le_mc tg add dp mb mc bud sent st spent hle =
+    let h1 : AGG.least mb (AGG.at_least mc ((AGG.clip bud * dp) / 100)) ≡ mb = grind only hle in
+    let h2 : AGG.least mb (AGG.at_least mc ((AGG.clip bud * 0) / 100)) ≡ mb = grind only hle in
+    let h3 : AGG.least mb (AGG.at_least mc (AGG.clip bud + cond (leb 2 st) (add * 2) add)) ≡ mb = grind only hle in
+    let h4 : AGG.least mb (AGG.at_least mc (AGG.clip bud + cond (leb 2 st) 0 0)) ≡ mb = grind only hle in
+    rw (h1, h2, h3, h4) refl
+
+ag_hear_mb_le_mc : (tg add dp mb mc : ℕ) → mb ≤ mc → (gd : AGG.Guard) (fs : List Fact) →
+    AGG.hear tg add dp mb mc gd fs ≡ AGG.hear tg 0 0 mb mc gd fs
+ag_hear_mb_le_mc _ _ _ _ _ _ _ [] = refl
+ag_hear_mb_le_mc tg add dp mb mc hle gd (Took spent ∷ fs) =
+    let h = ag_step_mb_le_mc tg add dp mb mc gd.budget gd.sent gd.streak spent hle in
+    let r = AGG.step_aimd tg 0 0 mb mc gd.budget gd.sent gd.streak spent in
+    rw h (ag_hear_mb_le_mc tg add dp mb mc hle (record gd { budget = r.0; streak = r.1; sent = 0 }) fs)
+ag_hear_mb_le_mc tg add dp mb mc hle gd (Free _ toks ∷ fs) =
+    ag_hear_mb_le_mc tg add dp mb mc hle (record gd { known_free = true; free_toks = toks }) fs
+ag_hear_mb_le_mc tg add dp mb mc hle gd (Room _ places ∷ fs) =
+    ag_hear_mb_le_mc tg add dp mb mc hle (record gd { known_room = true; free_places = places }) fs
+ag_hear_mb_le_mc tg add dp mb mc hle gd (Holds _ _ held ∷ fs) =
+    ag_hear_mb_le_mc tg add dp mb mc hle (record gd { known_holds = true; held_toks = held }) fs
+
+pub aimd_guarded_mb_le_mc : (g : Ground) (a : Adviser) (f : Score Portion) (tg add dp mb br pc hy mc : ℕ) → mb ≤ mc →
+    AGM.aimd_guarded g a f tg add dp mb br pc hy mc ≡ AGM.aimd_guarded g a f tg 0 0 mb br pc hy mc
+aimd_guarded_mb_le_mc g a f tg add dp mb br pc hy mc hle =
+    mind_ext_hears _ _ _ _ _ (λ s fs. rw (ag_hear_mb_le_mc (tg * 1000) add dp mb mc hle s.1 fs) refl)
+
+ag_pred_res_high : (tot pc : ℕ) (qs : List Question) → 4294967295 ≤ pc →
+    AGG.predicted_reserve tot pc qs ≡ AGG.predicted_reserve tot 4294967295 qs
+ag_pred_res_high _ _ [] _ = refl
+ag_pred_res_high tot pc (q ∷ qs) hpc =
+    let h = clip_least_high q.left pc hpc in
+    rw h (ag_pred_res_high (AGG.clip (tot + AGG.clip (AGG.least q.left 4294967295))) pc qs hpc)
+
+pub aimd_guarded_high_pc : (g : Ground) (a : Adviser) (f : Score Portion) (tg add dp mb br pc hy mc : ℕ) → 4294967295 ≤ pc →
+    AGM.aimd_guarded g a f tg add dp mb br pc hy mc ≡ AGM.aimd_guarded g a f tg add dp mb br 4294967295 hy mc
+aimd_guarded_high_pc g a f tg add dp mb br pc hy mc hpc =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h = ag_pred_res_high (AGG.clip br) pc qs hpc in
+      rw h refl)
+
+pub aimd_guarded_high_hy : (g : Ground) (a : Adviser) (f : Score Portion) (tg add dp mb br pc hy mc : ℕ) → 4294967295 ≤ hy →
+    AGM.aimd_guarded g a f tg add dp mb br pc hy mc ≡ AGM.aimd_guarded g a f tg add dp mb br pc 4294967295 mc
+aimd_guarded_high_hy g a f tg add dp mb br pc hy mc hhy =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h : AGG.clip hy ≡ 4294967295 = grind only hhy in
+      rw h refl)
+
+sd_hear_same_target : (du pfc au ad mc : ℕ) (gd : SDG.Guard) (fs : List Fact) →
+    SDG.hear du du pfc au ad mc gd fs ≡ SDG.hear du du 0 au ad mc gd fs
+sd_hear_same_target _ _ _ _ _ _ [] = refl
+sd_hear_same_target du pfc au ad mc gd (Took spent ∷ fs) =
+    let h1 : cond (ltb pfc gd.sent) du du ≡ du = grind in
+    let h2 : cond (ltb 0 gd.sent) du du ≡ du = grind in
+    let hl : SDG.learned du du pfc au ad gd.budget gd.sent spent mc ≡ SDG.learned du du 0 au ad gd.budget gd.sent spent mc = rw (h1, h2) refl in
+    rw hl (sd_hear_same_target du pfc au ad mc (record gd { budget = SDG.learned du du 0 au ad gd.budget gd.sent spent mc; sent = 0 }) fs)
+sd_hear_same_target du pfc au ad mc gd (Free _ toks ∷ fs) =
+    sd_hear_same_target du pfc au ad mc (record gd { known_free = true; free_toks = toks }) fs
+sd_hear_same_target du pfc au ad mc gd (Room _ places ∷ fs) =
+    sd_hear_same_target du pfc au ad mc (record gd { known_room = true; free_places = places }) fs
+sd_hear_same_target du pfc au ad mc gd (Holds _ _ held ∷ fs) =
+    sd_hear_same_target du pfc au ad mc (record gd { known_holds = true; held_toks = held }) fs
+
+pub slo_dual_same_target : (g : Ground) (a : Adviser) (f : Score Portion) (dm pfc au ad br pc hy mc : ℕ) →
+    SDM.slo_dual_guarded g a f dm dm pfc au ad br pc hy mc ≡ SDM.slo_dual_guarded g a f dm dm 0 au ad br pc hy mc
+slo_dual_same_target g a f dm pfc au ad br pc hy mc =
+    mind_ext_hears _ _ _ _ _ (λ s fs. rw (sd_hear_same_target (dm * 1000) pfc au ad mc s.1 fs) refl)
+
+sd_pred_res_high : (tot pc : ℕ) (qs : List Question) → 4294967295 ≤ pc →
+    SDG.predicted_reserve tot pc qs ≡ SDG.predicted_reserve tot 4294967295 qs
+sd_pred_res_high _ _ [] _ = refl
+sd_pred_res_high tot pc (q ∷ qs) hpc =
+    let h = clip_least_high q.left pc hpc in
+    rw h (sd_pred_res_high (SDG.clip (tot + SDG.clip (SDG.least q.left 4294967295))) pc qs hpc)
+
+pub slo_dual_high_pc : (g : Ground) (a : Adviser) (f : Score Portion) (dm pm pfc au ad br pc hy mc : ℕ) → 4294967295 ≤ pc →
+    SDM.slo_dual_guarded g a f dm pm pfc au ad br pc hy mc ≡ SDM.slo_dual_guarded g a f dm pm pfc au ad br 4294967295 hy mc
+slo_dual_high_pc g a f dm pm pfc au ad br pc hy mc hpc =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h = sd_pred_res_high (SDG.clip br) pc qs hpc in
+      rw h refl)
+
+pub slo_dual_high_hy : (g : Ground) (a : Adviser) (f : Score Portion) (dm pm pfc au ad br pc hy mc : ℕ) → 4294967295 ≤ hy →
+    SDM.slo_dual_guarded g a f dm pm pfc au ad br pc hy mc ≡ SDM.slo_dual_guarded g a f dm pm pfc au ad br pc 4294967295 mc
+slo_dual_high_hy g a f dm pm pfc au ad br pc hy mc hhy =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h : SDG.clip hy ≡ 4294967295 = grind only hhy in
+      rw h refl)
+
+rg_hear_same_target : (bu du pfc au ad mc : ℕ) (gd : RGG.Guard) (fs : List Fact) →
+    RGG.hear bu du du pfc au ad mc gd fs ≡ RGG.hear bu du du 0 au ad mc gd fs
+rg_hear_same_target _ _ _ _ _ _ _ [] = refl
+rg_hear_same_target bu du pfc au ad mc gd (Took spent ∷ fs) =
+    let h1 : cond (ltb pfc gd.sent) du du ≡ du = grind in
+    let h2 : cond (ltb 0 gd.sent) du du ≡ du = grind in
+    let hl : RGG.learned bu du du pfc au ad gd.budget gd.sent spent mc ≡ RGG.learned bu du du 0 au ad gd.budget gd.sent spent mc = rw (h1, h2) refl in
+    rw hl (rg_hear_same_target bu du pfc au ad mc (record gd { budget = RGG.learned bu du du 0 au ad gd.budget gd.sent spent mc; sent = 0 }) fs)
+rg_hear_same_target bu du pfc au ad mc gd (Free _ toks ∷ fs) =
+    rg_hear_same_target bu du pfc au ad mc (record gd { known_free = true; free_toks = toks }) fs
+rg_hear_same_target bu du pfc au ad mc gd (Room _ places ∷ fs) =
+    rg_hear_same_target bu du pfc au ad mc (record gd { known_room = true; free_places = places }) fs
+rg_hear_same_target bu du pfc au ad mc gd (Holds _ _ held ∷ fs) =
+    rg_hear_same_target bu du pfc au ad mc (record gd { known_holds = true; held_toks = held }) fs
+
+pub roofline_guarded_same_target : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pfc au ad br pc hy mc : ℕ) →
+    RGM.roofline_guarded g a f bm dm dm pfc au ad br pc hy mc ≡ RGM.roofline_guarded g a f bm dm dm 0 au ad br pc hy mc
+roofline_guarded_same_target g a f bm dm pfc au ad br pc hy mc =
+    mind_ext_hears _ _ _ _ _ (λ s fs. rw (rg_hear_same_target (bm * 1000) (dm * 1000) pfc au ad mc s.1 fs) refl)
+
+rg_pred_res_high : (tot pc : ℕ) (qs : List Question) → 4294967295 ≤ pc →
+    RGG.predicted_reserve tot pc qs ≡ RGG.predicted_reserve tot 4294967295 qs
+rg_pred_res_high _ _ [] _ = refl
+rg_pred_res_high tot pc (q ∷ qs) hpc =
+    let h = clip_least_high q.left pc hpc in
+    rw h (rg_pred_res_high (RGG.clip (tot + RGG.clip (RGG.least q.left 4294967295))) pc qs hpc)
+
+pub roofline_guarded_high_pc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc au ad br pc hy mc : ℕ) → 4294967295 ≤ pc →
+    RGM.roofline_guarded g a f bm dm pm pfc au ad br pc hy mc ≡ RGM.roofline_guarded g a f bm dm pm pfc au ad br 4294967295 hy mc
+roofline_guarded_high_pc g a f bm dm pm pfc au ad br pc hy mc hpc =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h = rg_pred_res_high (RGG.clip br) pc qs hpc in
+      rw h refl)
+
+pub roofline_guarded_high_hy : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc au ad br pc hy mc : ℕ) → 4294967295 ≤ hy →
+    RGM.roofline_guarded g a f bm dm pm pfc au ad br pc hy mc ≡ RGM.roofline_guarded g a f bm dm pm pfc au ad br pc 4294967295 mc
+roofline_guarded_high_hy g a f bm dm pm pfc au ad br pc hy mc hhy =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h : RGG.clip hy ≡ 4294967295 = grind only hhy in
+      rw h refl)
+
+ra_hear_ext : (bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 : ℕ) →
+    ((bud sent st spent : ℕ) → RAG.step_aimd bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bud sent st spent ≡ RAG.step_aimd bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 bud sent st spent) →
+    (gd : RAG.Guard) (fs : List Fact) →
+    RAG.hear bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 gd fs ≡ RAG.hear bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 gd fs
+ra_hear_ext _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+ra_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs gd (Took spent ∷ fs) =
+    let h = hs gd.budget gd.sent gd.streak spent in
+    let r = RAG.step_aimd bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 gd.budget gd.sent gd.streak spent in
+    rw h (ra_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs (record gd { budget = r.0; streak = r.1; sent = 0 }) fs)
+ra_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs gd (Free _ toks ∷ fs) =
+    ra_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs (record gd { known_free = true; free_toks = toks }) fs
+ra_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs gd (Room _ places ∷ fs) =
+    ra_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs (record gd { known_room = true; free_places = places }) fs
+ra_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs gd (Holds _ _ held ∷ fs) =
+    ra_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs (record gd { known_holds = true; held_toks = held }) fs
+
+pub roofline_aimd_same_target : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pfc add dp mb br pc hy mc : ℕ) →
+    RAM.roofline_aimd_guarded g a f bm dm dm pfc add dp mb br pc hy mc ≡ RAM.roofline_aimd_guarded g a f bm dm dm 0 add dp mb br pc hy mc
+roofline_aimd_same_target g a f bm dm pfc add dp mb br pc hy mc =
+    mind_ext_hears _ _ _ _ _ (λ s fs.
+      let hh = ra_hear_ext (bm * 1000) (dm * 1000) (dm * 1000) pfc add dp mb mc (bm * 1000) (dm * 1000) (dm * 1000) 0 add dp mb mc (λ _ sent _ _.
+        let h1 : cond (ltb pfc sent) (dm * 1000) (dm * 1000) ≡ dm * 1000 = grind in
+        let h2 : cond (ltb 0 sent) (dm * 1000) (dm * 1000) ≡ dm * 1000 = grind in
+        rw (h1, h2) refl) s.1 fs in
+      rw hh refl)
+
+pub roofline_aimd_mb_le_mc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc : ℕ) → mb ≤ mc →
+    RAM.roofline_aimd_guarded g a f bm dm pm pfc add dp mb br pc hy mc ≡ RAM.roofline_aimd_guarded g a f 0 dm pm pfc 0 0 mb br pc hy mc
+roofline_aimd_mb_le_mc g a f bm dm pm pfc add dp mb br pc hy mc hle =
+    mind_ext_hears _ _ _ _ _ (λ s fs.
+      let hh = ra_hear_ext (bm * 1000) (dm * 1000) (pm * 1000) pfc add dp mb mc 0 (dm * 1000) (pm * 1000) pfc 0 0 mb mc (λ bud sent st spent.
+        let tgt = cond (ltb pfc sent) (pm * 1000) (dm * 1000) in
+        let h0 : RAG.least mb (RAG.at_least mc (RAG.fitting tgt (bm * 1000) sent spent)) ≡ mb = grind only hle in
+        let h0b : RAG.least mb (RAG.at_least mc (RAG.fitting tgt 0 sent spent)) ≡ mb = grind only hle in
+        let h1 : RAG.least mb (RAG.at_least mc ((RAG.clip bud * dp) / 100)) ≡ mb = grind only hle in
+        let h2 : RAG.least mb (RAG.at_least mc ((RAG.clip bud * 0) / 100)) ≡ mb = grind only hle in
+        let h3 : RAG.least mb (RAG.at_least mc (RAG.clip bud + cond (leb 2 st) (add * 2) add)) ≡ mb = grind only hle in
+        let h4 : RAG.least mb (RAG.at_least mc (RAG.clip bud + cond (leb 2 st) 0 0)) ≡ mb = grind only hle in
+        rw (h0, h0b, h1, h2, h3, h4) refl) s.1 fs in
+      rw hh refl)
+
+ra_pred_res_high : (tot pc : ℕ) (qs : List Question) → 4294967295 ≤ pc →
+    RAG.predicted_reserve tot pc qs ≡ RAG.predicted_reserve tot 4294967295 qs
+ra_pred_res_high _ _ [] _ = refl
+ra_pred_res_high tot pc (q ∷ qs) hpc =
+    let h = clip_least_high q.left pc hpc in
+    rw h (ra_pred_res_high (RAG.clip (tot + RAG.clip (RAG.least q.left 4294967295))) pc qs hpc)
+
+pub roofline_aimd_high_pc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc : ℕ) → 4294967295 ≤ pc →
+    RAM.roofline_aimd_guarded g a f bm dm pm pfc add dp mb br pc hy mc ≡ RAM.roofline_aimd_guarded g a f bm dm pm pfc add dp mb br 4294967295 hy mc
+roofline_aimd_high_pc g a f bm dm pm pfc add dp mb br pc hy mc hpc =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h = ra_pred_res_high (RAG.clip br) pc qs hpc in
+      rw h refl)
+
+pub roofline_aimd_high_hy : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc : ℕ) → 4294967295 ≤ hy →
+    RAM.roofline_aimd_guarded g a f bm dm pm pfc add dp mb br pc hy mc ≡ RAM.roofline_aimd_guarded g a f bm dm pm pfc add dp mb br pc 4294967295 mc
+roofline_aimd_high_hy g a f bm dm pm pfc add dp mb br pc hy mc hhy =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h : RAG.clip hy ≡ 4294967295 = grind only hhy in
+      rw h refl)
+
+qr_hear_ext : (bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 : ℕ) →
+    ((bud sent st sl spent : ℕ) → QRG.step_aimd bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bud sent st sl spent ≡ QRG.step_aimd bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 bud sent st sl spent) →
+    (gd : QRG.Guard) (fs : List Fact) →
+    QRG.hear bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 gd fs ≡ QRG.hear bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 gd fs
+qr_hear_ext _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+qr_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs gd (Took spent ∷ fs) =
+    let h = hs gd.budget gd.sent gd.streak gd.slows spent in
+    let r = QRG.step_aimd bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 gd.budget gd.sent gd.streak gd.slows spent in
+    rw h (qr_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs (record gd { budget = r.0; streak = r.1.0; slows = r.1.1; sent = 0 }) fs)
+qr_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs gd (Free _ toks ∷ fs) =
+    qr_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs (record gd { known_free = true; free_toks = toks }) fs
+qr_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs gd (Room _ places ∷ fs) =
+    qr_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs (record gd { known_room = true; free_places = places }) fs
+qr_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs gd (Holds _ _ held ∷ fs) =
+    qr_hear_ext bu1 du1 pu1 pfc1 add1 dp1 mb1 mc1 bu2 du2 pu2 pfc2 add2 dp2 mb2 mc2 hs (record gd { known_holds = true; held_toks = held }) fs
+
+pub quad_roofline_same_target : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pfc add dp mb br pc hy mc ba : ℕ) →
+    QRM.quad_roofline_mind g a f bm dm dm pfc add dp mb br pc hy mc ba ≡ QRM.quad_roofline_mind g a f bm dm dm 0 add dp mb br pc hy mc ba
+quad_roofline_same_target g a f bm dm pfc add dp mb br pc hy mc ba =
+    mind_ext_hears _ _ _ _ _ (λ s fs.
+      let hh = qr_hear_ext (bm * 1000) (dm * 1000) (dm * 1000) pfc add dp mb mc (bm * 1000) (dm * 1000) (dm * 1000) 0 add dp mb mc (λ _ sent _ _ _.
+        let h1 : cond (ltb pfc sent) (dm * 1000) (dm * 1000) ≡ dm * 1000 = grind in
+        let h2 : cond (ltb 0 sent) (dm * 1000) (dm * 1000) ≡ dm * 1000 = grind in
+        rw (h1, h2) refl) s.1 fs in
+      rw hh refl)
+
+pub quad_roofline_mb_le_mc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc ba : ℕ) → mb ≤ mc →
+    QRM.quad_roofline_mind g a f bm dm pm pfc add dp mb br pc hy mc ba ≡ QRM.quad_roofline_mind g a f 0 dm pm pfc 0 0 mb br pc hy mc ba
+quad_roofline_mb_le_mc g a f bm dm pm pfc add dp mb br pc hy mc ba hle =
+    mind_ext_hears _ _ _ _ _ (λ s fs.
+      let hh = qr_hear_ext (bm * 1000) (dm * 1000) (pm * 1000) pfc add dp mb mc 0 (dm * 1000) (pm * 1000) pfc 0 0 mb mc (λ bud sent st sl spent.
+        let tgt = cond (ltb pfc sent) (pm * 1000) (dm * 1000) in
+        let h0 : QRG.least mb (QRG.at_least mc (QRG.fitting tgt (bm * 1000) sent spent)) ≡ mb = grind only hle in
+        let h0b : QRG.least mb (QRG.at_least mc (QRG.fitting tgt 0 sent spent)) ≡ mb = grind only hle in
+        let h1 : QRG.least mb (QRG.at_least mc ((QRG.clip bud * dp) / 100)) ≡ mb = grind only hle in
+        let h2 : QRG.least mb (QRG.at_least mc ((QRG.clip bud * 0) / 100)) ≡ mb = grind only hle in
+        let h3 : QRG.least mb (QRG.at_least mc (QRG.clip bud + cond (leb 2 st) (add * 2) add)) ≡ mb = grind only hle in
+        let h4 : QRG.least mb (QRG.at_least mc (QRG.clip bud + cond (leb 2 st) 0 0)) ≡ mb = grind only hle in
+        rw (h0, h0b, h1, h2, h3, h4) refl) s.1 fs in
+      rw hh refl)
+
+qr_align_high : (raw ba mc : ℕ) → 4294967296 ≤ ba → QRG.align_chunk raw ba mc ≡ QRG.align_chunk raw 0 mc
+qr_align_high raw ba mc hba =
+    let c = QRG.clip raw in
+    let hc : c ≤ 4294967295 = grind in
+    let hlt : c < ba = omega only (hc, hba) in
+    let hd : c / ba ≡ 0 = div_lt_zero c ba hlt in
+    let h1 : (c / ba) * ba ≡ 0 = rw hd omega in
+    let h0 : (c / 0) * 0 ≡ 0 = grind in
+    rw (h1, h0) refl
+
+qr_capped_high_ba : (left mc ba : ℕ) (tg fed : Bool) (ps : List Portion) (sizes : List ℕ) → 4294967296 ≤ ba →
+    QRG.capped left mc ba tg fed ps sizes ≡ QRG.capped left mc 0 tg fed ps sizes
+qr_capped_high_ba _ _ _ _ _ [] _ _ = refl
+qr_capped_high_ba left mc ba tg fed (p ∷ ps) sizes hba =
+    let s = QRG.next_size sizes in
+    let raw = QRG.least s (QRG.share left fed mc) in
+    let ha = qr_align_high raw ba mc hba in
+    let part = QRG.pick_part s left fed mc 0 tg in
+    let ih1 = qr_capped_high_ba left mc ba tg fed ps (QRG.later sizes) hba in
+    let ih2 = qr_capped_high_ba (left - p.fresh) mc ba tg (fed || ltb mc p.fresh) ps (QRG.later sizes) hba in
+    let ih3 = qr_capped_high_ba (left - QRG.least p.fresh part) mc ba tg true ps (QRG.later sizes) hba in
+    rw (ha, ih1, ih2, ih3) refl
+
+pub quad_roofline_high_ba : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc ba : ℕ) → 4294967296 ≤ ba →
+    QRM.quad_roofline_mind g a f bm dm pm pfc add dp mb br pc hy mc ba ≡ QRM.quad_roofline_mind g a f bm dm pm pfc add dp mb br pc hy mc 0
+quad_roofline_high_ba g a f bm dm pm pfc add dp mb br pc hy mc ba hba =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let rows = table slots qs in
+      let t = a.step s.0.0 slots qs rows in
+      let seen = portions 0 qs rows t.1 in
+      let z = f.step s.0.1 seen in
+      let res = QRG.effective_reserve s.1 br pc qs in
+      let tg = QRG.next_tight s.1 res hy in
+      let b = QRG.effective_budget s.1 res mc in
+      rw (qr_capped_high_ba b mc ba tg false seen z.1 hba) refl)
+
+qr_pred_res_high : (tot pc : ℕ) (qs : List Question) → 4294967295 ≤ pc →
+    QRG.predicted_reserve tot pc qs ≡ QRG.predicted_reserve tot 4294967295 qs
+qr_pred_res_high _ _ [] _ = refl
+qr_pred_res_high tot pc (q ∷ qs) hpc =
+    let h = clip_least_high q.left pc hpc in
+    rw h (qr_pred_res_high (QRG.clip (tot + QRG.clip (QRG.least q.left 4294967295))) pc qs hpc)
+
+pub quad_roofline_high_pc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc ba : ℕ) → 4294967295 ≤ pc →
+    QRM.quad_roofline_mind g a f bm dm pm pfc add dp mb br pc hy mc ba ≡ QRM.quad_roofline_mind g a f bm dm pm pfc add dp mb br 4294967295 hy mc ba
+quad_roofline_high_pc g a f bm dm pm pfc add dp mb br pc hy mc ba hpc =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h = qr_pred_res_high (QRG.clip br) pc qs hpc in
+      rw h refl)
+
+pub quad_roofline_high_hy : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc ba : ℕ) → 4294967295 ≤ hy →
+    QRM.quad_roofline_mind g a f bm dm pm pfc add dp mb br pc hy mc ba ≡ QRM.quad_roofline_mind g a f bm dm pm pfc add dp mb br pc 4294967295 mc ba
+quad_roofline_high_hy g a f bm dm pm pfc add dp mb br pc hy mc ba hhy =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h : QRG.clip hy ≡ 4294967295 = grind only hhy in
+      rw h refl)
+
+dr_step_mb_le_mc : (bu tgt add dp mb mc bud sent st sl spent : ℕ) → mb ≤ mc →
+    DRG.step_aimd bu tgt add dp mb mc bud sent st sl spent ≡ DRG.step_aimd 0 tgt 0 0 mb mc bud sent st sl spent
+dr_step_mb_le_mc bu tgt add dp mb mc bud sent st sl spent hle =
+    let h0 : DRG.least mb (DRG.at_least mc (DRG.fitting tgt bu sent spent)) ≡ mb = grind only hle in
+    let h0b : DRG.least mb (DRG.at_least mc (DRG.fitting tgt 0 sent spent)) ≡ mb = grind only hle in
+    let h1 : DRG.least mb (DRG.at_least mc ((DRG.clip bud * dp) / 100)) ≡ mb = grind only hle in
+    let h2 : DRG.least mb (DRG.at_least mc ((DRG.clip bud * 0) / 100)) ≡ mb = grind only hle in
+    let h3 : DRG.least mb (DRG.at_least mc (DRG.clip bud + cond (leb 2 st) (add * 2) add)) ≡ mb = grind only hle in
+    let h4 : DRG.least mb (DRG.at_least mc (DRG.clip bud + cond (leb 2 st) 0 0)) ≡ mb = grind only hle in
+    rw (h0, h0b, h1, h2, h3, h4) refl
+
+dr_hear_mb_le_mc : (bu du pu pfc add dp mb mc : ℕ) → mb ≤ mc → (gd : DRG.Guard) (fs : List Fact) →
+    DRG.hear bu du pu pfc add dp mb mc gd fs ≡ DRG.hear 0 du pu pfc 0 0 mb mc gd fs
+dr_hear_mb_le_mc _ _ _ _ _ _ _ _ _ _ [] = refl
+dr_hear_mb_le_mc bu du pu pfc add dp mb mc hle gd (Took spent ∷ fs) =
+    let h1 = dr_step_mb_le_mc bu du add dp mb mc gd.dec_budget gd.sent gd.dec_streak gd.dec_slows spent hle in
+    let h2 = dr_step_mb_le_mc bu pu add dp mb mc gd.pf_budget gd.sent gd.pf_streak gd.pf_slows spent hle in
+    let r1 = DRG.step_aimd 0 du 0 0 mb mc gd.dec_budget gd.sent gd.dec_streak gd.dec_slows spent in
+    let r2 = DRG.step_aimd 0 pu 0 0 mb mc gd.pf_budget gd.sent gd.pf_streak gd.pf_slows spent in
+    let g2 = cond (gd.was_decode || leb gd.sent pfc)
+      (record gd { dec_budget = r1.0; dec_streak = r1.1.0; dec_slows = r1.1.1; sent = 0 })
+      (record gd { pf_budget = r2.0; pf_streak = r2.1.0; pf_slows = r2.1.1; sent = 0 }) in
+    rw (h1, h2) (dr_hear_mb_le_mc bu du pu pfc add dp mb mc hle g2 fs)
+dr_hear_mb_le_mc bu du pu pfc add dp mb mc hle gd (Free _ toks ∷ fs) =
+    dr_hear_mb_le_mc bu du pu pfc add dp mb mc hle (record gd { known_free = true; free_toks = toks }) fs
+dr_hear_mb_le_mc bu du pu pfc add dp mb mc hle gd (Room _ places ∷ fs) =
+    dr_hear_mb_le_mc bu du pu pfc add dp mb mc hle (record gd { known_room = true; free_places = places }) fs
+dr_hear_mb_le_mc bu du pu pfc add dp mb mc hle gd (Holds _ _ held ∷ fs) =
+    dr_hear_mb_le_mc bu du pu pfc add dp mb mc hle (record gd { known_holds = true; held_toks = held }) fs
+
+pub dual_roofline_mb_le_mc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc ba : ℕ) → mb ≤ mc →
+    DRM.dual_roofline_mind g a f bm dm pm pfc add dp mb br pc hy mc ba ≡ DRM.dual_roofline_mind g a f 0 dm pm pfc 0 0 mb br pc hy mc ba
+dual_roofline_mb_le_mc g a f bm dm pm pfc add dp mb br pc hy mc ba hle =
+    mind_ext_hears _ _ _ _ _ (λ s fs. rw (dr_hear_mb_le_mc (bm * 1000) (dm * 1000) (pm * 1000) pfc add dp mb mc hle s.1 fs) refl)
+
+dr_align_high : (raw ba mc : ℕ) → 4294967296 ≤ ba → DRG.align_chunk raw ba mc ≡ DRG.align_chunk raw 0 mc
+dr_align_high raw ba mc hba =
+    let c = DRG.clip raw in
+    let hc : c ≤ 4294967295 = grind in
+    let hlt : c < ba = omega only (hc, hba) in
+    let hd : c / ba ≡ 0 = div_lt_zero c ba hlt in
+    let h1 : (c / ba) * ba ≡ 0 = rw hd omega in
+    let h0 : (c / 0) * 0 ≡ 0 = grind in
+    rw (h1, h0) refl
+
+dr_capped_high_ba : (left mc ba : ℕ) (tg fed : Bool) (ps : List Portion) (sizes : List ℕ) → 4294967296 ≤ ba →
+    DRG.capped left mc ba tg fed ps sizes ≡ DRG.capped left mc 0 tg fed ps sizes
+dr_capped_high_ba _ _ _ _ _ [] _ _ = refl
+dr_capped_high_ba left mc ba tg fed (p ∷ ps) sizes hba =
+    let s = DRG.next_size sizes in
+    let raw = DRG.least s (DRG.share left fed mc) in
+    let ha = dr_align_high raw ba mc hba in
+    let part = DRG.pick_part s left fed mc 0 tg in
+    let ih1 = dr_capped_high_ba left mc ba tg fed ps (DRG.later sizes) hba in
+    let ih2 = dr_capped_high_ba (left - p.fresh) mc ba tg (fed || ltb mc p.fresh) ps (DRG.later sizes) hba in
+    let ih3 = dr_capped_high_ba (left - DRG.least p.fresh part) mc ba tg true ps (DRG.later sizes) hba in
+    rw (ha, ih1, ih2, ih3) refl
+
+pub dual_roofline_high_ba : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc ba : ℕ) → 4294967296 ≤ ba →
+    DRM.dual_roofline_mind g a f bm dm pm pfc add dp mb br pc hy mc ba ≡ DRM.dual_roofline_mind g a f bm dm pm pfc add dp mb br pc hy mc 0
+dual_roofline_high_ba g a f bm dm pm pfc add dp mb br pc hy mc ba hba =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let rows = table slots qs in
+      let t = a.step s.0.0 slots qs rows in
+      let seen = portions 0 qs rows t.1 in
+      let z = f.step s.0.1 seen in
+      let is_dec = DRG.has_decode seen mc in
+      let res = DRG.effective_reserve s.1 br pc qs in
+      let tg = DRG.next_tight s.1 res hy in
+      let b = DRG.effective_budget s.1 is_dec res mc in
+      rw (dr_capped_high_ba b mc ba tg false seen z.1 hba) refl)
+
+dr_pred_res_high : (tot pc : ℕ) (qs : List Question) → 4294967295 ≤ pc →
+    DRG.predicted_reserve tot pc qs ≡ DRG.predicted_reserve tot 4294967295 qs
+dr_pred_res_high _ _ [] _ = refl
+dr_pred_res_high tot pc (q ∷ qs) hpc =
+    let h = clip_least_high q.left pc hpc in
+    rw h (dr_pred_res_high (DRG.clip (tot + DRG.clip (DRG.least q.left 4294967295))) pc qs hpc)
+
+pub dual_roofline_high_pc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc ba : ℕ) → 4294967295 ≤ pc →
+    DRM.dual_roofline_mind g a f bm dm pm pfc add dp mb br pc hy mc ba ≡ DRM.dual_roofline_mind g a f bm dm pm pfc add dp mb br 4294967295 hy mc ba
+dual_roofline_high_pc g a f bm dm pm pfc add dp mb br pc hy mc ba hpc =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h = dr_pred_res_high (DRG.clip br) pc qs hpc in
+      rw h refl)
+
+pub dual_roofline_high_hy : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc add dp mb br pc hy mc ba : ℕ) → 4294967295 ≤ hy →
+    DRM.dual_roofline_mind g a f bm dm pm pfc add dp mb br pc hy mc ba ≡ DRM.dual_roofline_mind g a f bm dm pm pfc add dp mb br pc 4294967295 mc ba
+dual_roofline_high_hy g a f bm dm pm pfc add dp mb br pc hy mc ba hhy =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h : DRG.clip hy ≡ 4294967295 = grind only hhy in
+      rw h refl)
+
+qh_hear_ext : (bu1 du1 pu1 pfc qd1 add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 : ℕ) →
+    ((bud sent st sl spent : ℕ) → QHG.step_aimd bu1 du1 qd1 add1 dp1 mb1 mc1 bud sent st sl spent ≡ QHG.step_aimd bu2 du2 qd2 add2 dp2 mb2 mc2 bud sent st sl spent) →
+    ((bud sent st sl spent : ℕ) → QHG.step_aimd bu1 pu1 qd1 add1 dp1 mb1 mc1 bud sent st sl spent ≡ QHG.step_aimd bu2 pu2 qd2 add2 dp2 mb2 mc2 bud sent st sl spent) →
+    (gd : QHG.Guard) (fs : List Fact) →
+    QHG.hear bu1 du1 pu1 pfc qd1 add1 dp1 mb1 mc1 gd fs ≡ QHG.hear bu2 du2 pu2 pfc qd2 add2 dp2 mb2 mc2 gd fs
+qh_hear_ext _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+qh_hear_ext bu1 du1 pu1 pfc qd1 add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp gd (Took spent ∷ fs) =
+    let h1 = hd gd.dec_budget gd.sent gd.dec_streak gd.dec_slows spent in
+    let h2 = hp gd.pf_budget gd.sent gd.pf_streak gd.pf_slows spent in
+    let r1 = QHG.step_aimd bu2 du2 qd2 add2 dp2 mb2 mc2 gd.dec_budget gd.sent gd.dec_streak gd.dec_slows spent in
+    let r2 = QHG.step_aimd bu2 pu2 qd2 add2 dp2 mb2 mc2 gd.pf_budget gd.sent gd.pf_streak gd.pf_slows spent in
+    let g2 = cond (gd.was_decode || leb gd.sent pfc)
+      (record gd { dec_budget = r1.0; dec_streak = r1.1.0; dec_slows = r1.1.1; sent = 0 })
+      (record gd { pf_budget = r2.0; pf_streak = r2.1.0; pf_slows = r2.1.1; sent = 0 }) in
+    rw (h1, h2) (qh_hear_ext bu1 du1 pu1 pfc qd1 add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp g2 fs)
+qh_hear_ext bu1 du1 pu1 pfc qd1 add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp gd (Free _ toks ∷ fs) =
+    qh_hear_ext bu1 du1 pu1 pfc qd1 add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp (record gd { known_free = true; free_toks = toks }) fs
+qh_hear_ext bu1 du1 pu1 pfc qd1 add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp gd (Room _ places ∷ fs) =
+    qh_hear_ext bu1 du1 pu1 pfc qd1 add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp (record gd { known_room = true; free_places = places }) fs
+qh_hear_ext bu1 du1 pu1 pfc qd1 add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp gd (Holds _ _ held ∷ fs) =
+    qh_hear_ext bu1 du1 pu1 pfc qd1 add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp (record gd { known_holds = true; held_toks = held }) fs
+
+qh_step_mb_le_mc : (bu tgt qd add dp mb mc bud sent st sl spent : ℕ) → mb ≤ mc →
+    QHG.step_aimd bu tgt qd add dp mb mc bud sent st sl spent ≡ QHG.step_aimd 0 tgt 0 0 0 mb mc bud sent st sl spent
+qh_step_mb_le_mc bu tgt qd add dp mb mc bud sent st sl spent hle =
+    let h0 : QHG.least mb (QHG.at_least mc (QHG.fitting tgt bu qd sent spent)) ≡ mb = grind only hle in
+    let h0b : QHG.least mb (QHG.at_least mc (QHG.fitting tgt 0 0 sent spent)) ≡ mb = grind only hle in
+    let h1 : QHG.least mb (QHG.at_least mc ((QHG.clip bud * dp) / 100)) ≡ mb = grind only hle in
+    let h2 : QHG.least mb (QHG.at_least mc ((QHG.clip bud * 0) / 100)) ≡ mb = grind only hle in
+    let h3 : QHG.least mb (QHG.at_least mc (QHG.clip bud + QHG.quad_gain bud qd add st)) ≡ mb = grind only hle in
+    let h4 : QHG.least mb (QHG.at_least mc (QHG.clip bud + QHG.quad_gain bud 0 0 st)) ≡ mb = grind only hle in
+    rw (h0, h0b, h1, h2, h3, h4) refl
+
+pub quad_hyst_mb_le_mc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd add dp mb br pc hy mc ba : ℕ) → mb ≤ mc →
+    QHM.quad_hyst_mind g a f bm dm pm pfc qd add dp mb br pc hy mc ba ≡ QHM.quad_hyst_mind g a f 0 dm pm pfc 0 0 0 mb br pc hy mc ba
+quad_hyst_mb_le_mc g a f bm dm pm pfc qd add dp mb br pc hy mc ba hle =
+    mind_ext_hears _ _ _ _ _ (λ s fs.
+      rw (qh_hear_ext (bm * 1000) (dm * 1000) (pm * 1000) pfc qd add dp mb mc 0 (dm * 1000) (pm * 1000) 0 0 0 mb mc
+        (λ bud sent st sl spent. qh_step_mb_le_mc (bm * 1000) (dm * 1000) qd add dp mb mc bud sent st sl spent hle)
+        (λ bud sent st sl spent. qh_step_mb_le_mc (bm * 1000) (pm * 1000) qd add dp mb mc bud sent st sl spent hle) s.1 fs) refl)
+
+qh_step_high_qd : (bu tgt qd add dp mb mc bud sent st sl spent : ℕ) → 131073 ≤ qd →
+    QHG.step_aimd bu tgt qd add dp mb mc bud sent st sl spent ≡ QHG.step_aimd bu tgt 0 add dp mb mc bud sent st sl spent
+qh_step_high_qd bu tgt qd add dp mb mc bud sent st sl spent hqd =
+    let ct = QHG.cap_s (QHG.clip sent) in
+    let hct : ct ≤ 65536 = grind in
+    let h1 : (ct * 2) / qd ≡ 0 = div_lt_zero (ct * 2) qd (omega only (hct, hqd)) in
+    let h1b : (ct * 2) / 0 ≡ 0 = grind in
+    let cb = QHG.cap_s bud in
+    let hcb : cb ≤ 65536 = grind in
+    let h2 : cb / qd ≡ 0 = div_lt_zero cb qd (omega only (hcb, hqd)) in
+    let h2b : cb / 0 ≡ 0 = grind in
+    rw (h1, h1b, h2, h2b) refl
+
+pub quad_hyst_high_qd : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd add dp mb br pc hy mc ba : ℕ) → 131073 ≤ qd →
+    QHM.quad_hyst_mind g a f bm dm pm pfc qd add dp mb br pc hy mc ba ≡ QHM.quad_hyst_mind g a f bm dm pm pfc 0 add dp mb br pc hy mc ba
+quad_hyst_high_qd g a f bm dm pm pfc qd add dp mb br pc hy mc ba hqd =
+    mind_ext_hears _ _ _ _ _ (λ s fs.
+      rw (qh_hear_ext (bm * 1000) (dm * 1000) (pm * 1000) pfc qd add dp mb mc (bm * 1000) (dm * 1000) (pm * 1000) 0 add dp mb mc
+        (λ bud sent st sl spent. qh_step_high_qd (bm * 1000) (dm * 1000) qd add dp mb mc bud sent st sl spent hqd)
+        (λ bud sent st sl spent. qh_step_high_qd (bm * 1000) (pm * 1000) qd add dp mb mc bud sent st sl spent hqd) s.1 fs) refl)
+
+qh_gain_low_add : (bud qd add st : ℕ) → add ≤ 4 → QHG.quad_gain bud qd add st ≡ QHG.quad_gain bud qd 0 st
+qh_gain_low_add bud qd add st hadd =
+    let raw = cond (leb 2 st) (add * 2) add in
+    let damp = 1 + QHG.cap_s bud / qd in
+    let hraw : raw ≤ 8 = grind only hadd in
+    let hdiv : raw / damp ≤ raw = div_le_self raw damp omega in
+    let h1 : cond (ltb (raw / damp) 8) 8 (raw / damp) ≡ 8 = grind only (hraw, hdiv) in
+    let h0 : cond (leb 2 st) 0 0 / damp ≡ 0 = grind in
+    rw (h1, h0) refl
+
+pub quad_hyst_low_add : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd add dp mb br pc hy mc ba : ℕ) → add ≤ 4 →
+    QHM.quad_hyst_mind g a f bm dm pm pfc qd add dp mb br pc hy mc ba ≡ QHM.quad_hyst_mind g a f bm dm pm pfc qd 0 dp mb br pc hy mc ba
+quad_hyst_low_add g a f bm dm pm pfc qd add dp mb br pc hy mc ba hadd =
+    mind_ext_hears _ _ _ _ _ (λ s fs.
+      rw (qh_hear_ext (bm * 1000) (dm * 1000) (pm * 1000) pfc qd add dp mb mc (bm * 1000) (dm * 1000) (pm * 1000) qd 0 dp mb mc
+        (λ bud _ st _ _. rw (qh_gain_low_add bud qd add st hadd) refl)
+        (λ bud _ st _ _. rw (qh_gain_low_add bud qd add st hadd) refl) s.1 fs) refl)
+
+qh_align_high : (raw ba mc : ℕ) → 4294967296 ≤ ba → QHG.align_chunk raw ba mc ≡ QHG.align_chunk raw 0 mc
+qh_align_high raw ba mc hba =
+    let c = QHG.clip raw in
+    let hc : c ≤ 4294967295 = grind in
+    let hlt : c < ba = omega only (hc, hba) in
+    let hd : c / ba ≡ 0 = div_lt_zero c ba hlt in
+    let h1 : (c / ba) * ba ≡ 0 = rw hd omega in
+    let h0 : (c / 0) * 0 ≡ 0 = grind in
+    rw (h1, h0) refl
+
+qh_capped_high_ba : (left mc ba : ℕ) (tg fed : Bool) (ps : List Portion) (sizes : List ℕ) → 4294967296 ≤ ba →
+    QHG.capped left mc ba tg fed ps sizes ≡ QHG.capped left mc 0 tg fed ps sizes
+qh_capped_high_ba _ _ _ _ _ [] _ _ = refl
+qh_capped_high_ba left mc ba tg fed (p ∷ ps) sizes hba =
+    let s = QHG.next_size sizes in
+    let raw = QHG.least s (QHG.share left fed mc) in
+    let ha = qh_align_high raw ba mc hba in
+    let part = QHG.pick_part s left fed mc 0 tg in
+    let ih1 = qh_capped_high_ba left mc ba tg fed ps (QHG.later sizes) hba in
+    let ih2 = qh_capped_high_ba (left - p.fresh) mc ba tg (fed || ltb mc p.fresh) ps (QHG.later sizes) hba in
+    let ih3 = qh_capped_high_ba (left - QHG.least p.fresh part) mc ba tg true ps (QHG.later sizes) hba in
+    rw (ha, ih1, ih2, ih3) refl
+
+pub quad_hyst_high_ba : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd add dp mb br pc hy mc ba : ℕ) → 4294967296 ≤ ba →
+    QHM.quad_hyst_mind g a f bm dm pm pfc qd add dp mb br pc hy mc ba ≡ QHM.quad_hyst_mind g a f bm dm pm pfc qd add dp mb br pc hy mc 0
+quad_hyst_high_ba g a f bm dm pm pfc qd add dp mb br pc hy mc ba hba =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let rows = table slots qs in
+      let t = a.step s.0.0 slots qs rows in
+      let seen = portions 0 qs rows t.1 in
+      let z = f.step s.0.1 seen in
+      let is_dec = QHG.has_decode seen mc in
+      let res = QHG.effective_reserve s.1 br pc qs in
+      let tg = QHG.next_tight s.1 res hy in
+      let b = QHG.effective_budget s.1 is_dec res mc in
+      rw (qh_capped_high_ba b mc ba tg false seen z.1 hba) refl)
+
+qh_pred_res_high : (tot pc : ℕ) (qs : List Question) → 4294967295 ≤ pc →
+    QHG.predicted_reserve tot pc qs ≡ QHG.predicted_reserve tot 4294967295 qs
+qh_pred_res_high _ _ [] _ = refl
+qh_pred_res_high tot pc (q ∷ qs) hpc =
+    let h = clip_least_high q.left pc hpc in
+    rw h (qh_pred_res_high (QHG.clip (tot + QHG.clip (QHG.least q.left 4294967295))) pc qs hpc)
+
+pub quad_hyst_high_pc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd add dp mb br pc hy mc ba : ℕ) → 4294967295 ≤ pc →
+    QHM.quad_hyst_mind g a f bm dm pm pfc qd add dp mb br pc hy mc ba ≡ QHM.quad_hyst_mind g a f bm dm pm pfc qd add dp mb br 4294967295 hy mc ba
+quad_hyst_high_pc g a f bm dm pm pfc qd add dp mb br pc hy mc ba hpc =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h = qh_pred_res_high (QHG.clip br) pc qs hpc in
+      rw h refl)
+
+pub quad_hyst_high_hy : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd add dp mb br pc hy mc ba : ℕ) → 4294967295 ≤ hy →
+    QHM.quad_hyst_mind g a f bm dm pm pfc qd add dp mb br pc hy mc ba ≡ QHM.quad_hyst_mind g a f bm dm pm pfc qd add dp mb br pc 4294967295 mc ba
+quad_hyst_high_hy g a f bm dm pm pfc qd add dp mb br pc hy mc ba hhy =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h : QHG.clip hy ≡ 4294967295 = grind only hhy in
+      rw h refl)
+
+eq_hear_ext : (bu1 du1 pu1 pfc qd1 al add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 : ℕ) →
+    ((bud sent st sl em spent : ℕ) → EQG.step_aimd bu1 du1 qd1 al add1 dp1 mb1 mc1 bud sent st sl em spent ≡ EQG.step_aimd bu2 du2 qd2 al add2 dp2 mb2 mc2 bud sent st sl em spent) →
+    ((bud sent st sl em spent : ℕ) → EQG.step_aimd bu1 pu1 qd1 al add1 dp1 mb1 mc1 bud sent st sl em spent ≡ EQG.step_aimd bu2 pu2 qd2 al add2 dp2 mb2 mc2 bud sent st sl em spent) →
+    (gd : EQG.Guard) (fs : List Fact) →
+    EQG.hear bu1 du1 pu1 pfc qd1 al add1 dp1 mb1 mc1 gd fs ≡ EQG.hear bu2 du2 pu2 pfc qd2 al add2 dp2 mb2 mc2 gd fs
+eq_hear_ext _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] = refl
+eq_hear_ext bu1 du1 pu1 pfc qd1 al add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp gd (Took spent ∷ fs) =
+    let h1 = hd gd.dec_budget gd.sent gd.dec_streak gd.dec_slows gd.dec_ema spent in
+    let h2 = hp gd.pf_budget gd.sent gd.pf_streak gd.pf_slows gd.pf_ema spent in
+    let r1 = EQG.step_aimd bu2 du2 qd2 al add2 dp2 mb2 mc2 gd.dec_budget gd.sent gd.dec_streak gd.dec_slows gd.dec_ema spent in
+    let r2 = EQG.step_aimd bu2 pu2 qd2 al add2 dp2 mb2 mc2 gd.pf_budget gd.sent gd.pf_streak gd.pf_slows gd.pf_ema spent in
+    let g2 = cond (gd.was_decode || leb gd.sent pfc)
+      (record gd { dec_budget = r1.0; dec_streak = r1.1.0; dec_slows = r1.1.1.0; dec_ema = r1.1.1.1; sent = 0 })
+      (record gd { pf_budget = r2.0; pf_streak = r2.1.0; pf_slows = r2.1.1.0; pf_ema = r2.1.1.1; sent = 0 }) in
+    rw (h1, h2) (eq_hear_ext bu1 du1 pu1 pfc qd1 al add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp g2 fs)
+eq_hear_ext bu1 du1 pu1 pfc qd1 al add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp gd (Free _ toks ∷ fs) =
+    eq_hear_ext bu1 du1 pu1 pfc qd1 al add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp (record gd { known_free = true; free_toks = toks }) fs
+eq_hear_ext bu1 du1 pu1 pfc qd1 al add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp gd (Room _ places ∷ fs) =
+    eq_hear_ext bu1 du1 pu1 pfc qd1 al add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp (record gd { known_room = true; free_places = places }) fs
+eq_hear_ext bu1 du1 pu1 pfc qd1 al add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp gd (Holds _ _ held ∷ fs) =
+    eq_hear_ext bu1 du1 pu1 pfc qd1 al add1 dp1 mb1 mc1 bu2 du2 pu2 qd2 add2 dp2 mb2 mc2 hd hp (record gd { known_holds = true; held_toks = held }) fs
+
+eq_step_mb_le_mc : (bu tgt qd al add dp mb mc bud sent st sl em spent : ℕ) → mb ≤ mc →
+    EQG.step_aimd bu tgt qd al add dp mb mc bud sent st sl em spent ≡ EQG.step_aimd 0 tgt 0 al 0 0 mb mc bud sent st sl em spent
+eq_step_mb_le_mc bu tgt qd al add dp mb mc bud sent st sl em spent hle =
+    let sm = EQG.ema_step al em spent in
+    let h0 : EQG.least mb (EQG.at_least mc (EQG.fitting tgt bu qd sent sm)) ≡ mb = grind only hle in
+    let h0b : EQG.least mb (EQG.at_least mc (EQG.fitting tgt 0 0 sent sm)) ≡ mb = grind only hle in
+    let h1 : EQG.least mb (EQG.at_least mc ((EQG.clip bud * dp) / 100)) ≡ mb = grind only hle in
+    let h2 : EQG.least mb (EQG.at_least mc ((EQG.clip bud * 0) / 100)) ≡ mb = grind only hle in
+    let h3 : EQG.least mb (EQG.at_least mc (EQG.clip bud + EQG.quad_gain bud qd add st)) ≡ mb = grind only hle in
+    let h4 : EQG.least mb (EQG.at_least mc (EQG.clip bud + EQG.quad_gain bud 0 0 st)) ≡ mb = grind only hle in
+    rw (h0, h0b, h1, h2, h3, h4) refl
+
+pub ema_quad_mb_le_mc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd al add dp mb br pc hy mc ba : ℕ) → mb ≤ mc →
+    EQM.ema_quad_mind g a f bm dm pm pfc qd al add dp mb br pc hy mc ba ≡ EQM.ema_quad_mind g a f 0 dm pm pfc 0 al 0 0 mb br pc hy mc ba
+ema_quad_mb_le_mc g a f bm dm pm pfc qd al add dp mb br pc hy mc ba hle =
+    mind_ext_hears _ _ _ _ _ (λ s fs.
+      rw (eq_hear_ext (bm * 1000) (dm * 1000) (pm * 1000) pfc qd al add dp mb mc 0 (dm * 1000) (pm * 1000) 0 0 0 mb mc
+        (λ bud sent st sl em spent. eq_step_mb_le_mc (bm * 1000) (dm * 1000) qd al add dp mb mc bud sent st sl em spent hle)
+        (λ bud sent st sl em spent. eq_step_mb_le_mc (bm * 1000) (pm * 1000) qd al add dp mb mc bud sent st sl em spent hle) s.1 fs) refl)
+
+eq_step_high_qd : (bu tgt qd al add dp mb mc bud sent st sl em spent : ℕ) → 131073 ≤ qd →
+    EQG.step_aimd bu tgt qd al add dp mb mc bud sent st sl em spent ≡ EQG.step_aimd bu tgt 0 al add dp mb mc bud sent st sl em spent
+eq_step_high_qd bu tgt qd al add dp mb mc bud sent st sl em spent hqd =
+    let ct = EQG.cap_s (EQG.clip sent) in
+    let hct : ct ≤ 65536 = grind in
+    let h1 : (ct * 2) / qd ≡ 0 = div_lt_zero (ct * 2) qd (omega only (hct, hqd)) in
+    let h1b : (ct * 2) / 0 ≡ 0 = grind in
+    let cb = EQG.cap_s bud in
+    let hcb : cb ≤ 65536 = grind in
+    let h2 : cb / qd ≡ 0 = div_lt_zero cb qd (omega only (hcb, hqd)) in
+    let h2b : cb / 0 ≡ 0 = grind in
+    rw (h1, h1b, h2, h2b) refl
+
+pub ema_quad_high_qd : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd al add dp mb br pc hy mc ba : ℕ) → 131073 ≤ qd →
+    EQM.ema_quad_mind g a f bm dm pm pfc qd al add dp mb br pc hy mc ba ≡ EQM.ema_quad_mind g a f bm dm pm pfc 0 al add dp mb br pc hy mc ba
+ema_quad_high_qd g a f bm dm pm pfc qd al add dp mb br pc hy mc ba hqd =
+    mind_ext_hears _ _ _ _ _ (λ s fs.
+      rw (eq_hear_ext (bm * 1000) (dm * 1000) (pm * 1000) pfc qd al add dp mb mc (bm * 1000) (dm * 1000) (pm * 1000) 0 add dp mb mc
+        (λ bud sent st sl em spent. eq_step_high_qd (bm * 1000) (dm * 1000) qd al add dp mb mc bud sent st sl em spent hqd)
+        (λ bud sent st sl em spent. eq_step_high_qd (bm * 1000) (pm * 1000) qd al add dp mb mc bud sent st sl em spent hqd) s.1 fs) refl)
+
+eq_gain_low_add : (bud qd add st : ℕ) → add ≤ 4 → EQG.quad_gain bud qd add st ≡ EQG.quad_gain bud qd 0 st
+eq_gain_low_add bud qd add st hadd =
+    let raw = cond (leb 2 st) (add * 2) add in
+    let damp = 1 + EQG.cap_s bud / qd in
+    let hraw : raw ≤ 8 = grind only hadd in
+    let hdiv : raw / damp ≤ raw = div_le_self raw damp omega in
+    let h1 : cond (ltb (raw / damp) 8) 8 (raw / damp) ≡ 8 = grind only (hraw, hdiv) in
+    let h0 : cond (leb 2 st) 0 0 / damp ≡ 0 = grind in
+    rw (h1, h0) refl
+
+pub ema_quad_low_add : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd al add dp mb br pc hy mc ba : ℕ) → add ≤ 4 →
+    EQM.ema_quad_mind g a f bm dm pm pfc qd al add dp mb br pc hy mc ba ≡ EQM.ema_quad_mind g a f bm dm pm pfc qd al 0 dp mb br pc hy mc ba
+ema_quad_low_add g a f bm dm pm pfc qd al add dp mb br pc hy mc ba hadd =
+    mind_ext_hears _ _ _ _ _ (λ s fs.
+      rw (eq_hear_ext (bm * 1000) (dm * 1000) (pm * 1000) pfc qd al add dp mb mc (bm * 1000) (dm * 1000) (pm * 1000) qd 0 dp mb mc
+        (λ bud _ st _ _ _. rw (eq_gain_low_add bud qd add st hadd) refl)
+        (λ bud _ st _ _ _. rw (eq_gain_low_add bud qd add st hadd) refl) s.1 fs) refl)
+
+eq_align_high : (raw ba mc : ℕ) → 4294967296 ≤ ba → EQG.align_chunk raw ba mc ≡ EQG.align_chunk raw 0 mc
+eq_align_high raw ba mc hba =
+    let c = EQG.clip raw in
+    let hc : c ≤ 4294967295 = grind in
+    let hlt : c < ba = omega only (hc, hba) in
+    let hd : c / ba ≡ 0 = div_lt_zero c ba hlt in
+    let h1 : (c / ba) * ba ≡ 0 = rw hd omega in
+    let h0 : (c / 0) * 0 ≡ 0 = grind in
+    rw (h1, h0) refl
+
+eq_capped_high_ba : (left mc ba : ℕ) (tg fed : Bool) (ps : List Portion) (sizes : List ℕ) → 4294967296 ≤ ba →
+    EQG.capped left mc ba tg fed ps sizes ≡ EQG.capped left mc 0 tg fed ps sizes
+eq_capped_high_ba _ _ _ _ _ [] _ _ = refl
+eq_capped_high_ba left mc ba tg fed (p ∷ ps) sizes hba =
+    let s = EQG.next_size sizes in
+    let raw = EQG.least s (EQG.share left fed mc) in
+    let ha = eq_align_high raw ba mc hba in
+    let part = EQG.pick_part s left fed mc 0 tg in
+    let ih1 = eq_capped_high_ba left mc ba tg fed ps (EQG.later sizes) hba in
+    let ih2 = eq_capped_high_ba (left - p.fresh) mc ba tg (fed || ltb mc p.fresh) ps (EQG.later sizes) hba in
+    let ih3 = eq_capped_high_ba (left - EQG.least p.fresh part) mc ba tg true ps (EQG.later sizes) hba in
+    rw (ha, ih1, ih2, ih3) refl
+
+pub ema_quad_high_ba : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd al add dp mb br pc hy mc ba : ℕ) → 4294967296 ≤ ba →
+    EQM.ema_quad_mind g a f bm dm pm pfc qd al add dp mb br pc hy mc ba ≡ EQM.ema_quad_mind g a f bm dm pm pfc qd al add dp mb br pc hy mc 0
+ema_quad_high_ba g a f bm dm pm pfc qd al add dp mb br pc hy mc ba hba =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let rows = table slots qs in
+      let t = a.step s.0.0 slots qs rows in
+      let seen = portions 0 qs rows t.1 in
+      let z = f.step s.0.1 seen in
+      let is_dec = EQG.has_decode seen mc in
+      let res = EQG.effective_reserve s.1 br pc qs in
+      let tg = EQG.next_tight s.1 res hy in
+      let b = EQG.effective_budget s.1 is_dec res mc in
+      rw (eq_capped_high_ba b mc ba tg false seen z.1 hba) refl)
+
+eq_pred_res_high : (tot pc : ℕ) (qs : List Question) → 4294967295 ≤ pc →
+    EQG.predicted_reserve tot pc qs ≡ EQG.predicted_reserve tot 4294967295 qs
+eq_pred_res_high _ _ [] _ = refl
+eq_pred_res_high tot pc (q ∷ qs) hpc =
+    let h = clip_least_high q.left pc hpc in
+    rw h (eq_pred_res_high (EQG.clip (tot + EQG.clip (EQG.least q.left 4294967295))) pc qs hpc)
+
+pub ema_quad_high_pc : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd al add dp mb br pc hy mc ba : ℕ) → 4294967295 ≤ pc →
+    EQM.ema_quad_mind g a f bm dm pm pfc qd al add dp mb br pc hy mc ba ≡ EQM.ema_quad_mind g a f bm dm pm pfc qd al add dp mb br 4294967295 hy mc ba
+ema_quad_high_pc g a f bm dm pm pfc qd al add dp mb br pc hy mc ba hpc =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h = eq_pred_res_high (EQG.clip br) pc qs hpc in
+      rw h refl)
+
+pub ema_quad_high_hy : (g : Ground) (a : Adviser) (f : Score Portion) (bm dm pm pfc qd al add dp mb br pc hy mc ba : ℕ) → 4294967295 ≤ hy →
+    EQM.ema_quad_mind g a f bm dm pm pfc qd al add dp mb br pc hy mc ba ≡ EQM.ema_quad_mind g a f bm dm pm pfc qd al add dp mb br pc 4294967295 mc ba
+ema_quad_high_hy g a f bm dm pm pfc qd al add dp mb br pc hy mc ba hhy =
+    mind_ext_step _ _ _ _ _ (λ s slots qs.
+      let h : EQG.clip hy ≡ 4294967295 = grind only hhy in
+      rw h refl)
