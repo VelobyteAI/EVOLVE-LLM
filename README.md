@@ -59,6 +59,6 @@ It stops if a request isn't answered. For an engine that may refuse, `./measure 
 * Tools and several replies are refused by name.
 * The server has no keys and no TLS. [Put a proxy in front of it](PROXY.md) to let others reach it.
 * Requests wait when all sequences are in use. The library has parts that refuse instead, which the default selection doesn't use.
-* If the callable is lost, the worker exits with 8, so that whatever supervises it can start it again.
+* If the callable is lost, or all trusted ones if there are several, the worker exits with 8, so that whatever supervises it can start it again.
 
 [Apache 2.0](LICENSE)

@@ -48,5 +48,5 @@ The 512 in the [back](back) goes from 0 to 1,048,576. A smaller one keeps talks 
 
 * It doesn't move a text from one card to another.
 * It knows what it has sent to a card, and not what the card still keeps. If a card has given a text away since, it is read anew there.
-* If the first callable is lost for good, the server ends once the replies under way are finished. [The table under "More than one callable"](../../README.md#more-than-one-callable) says what clients see.
+* If a callable is lost for good, the others take over its replies. When none is left, the server ends. [The table under "More than one callable"](../../README.md#more-than-one-callable) says what clients see.
 * It hasn't been tried with a model on two cards yet.

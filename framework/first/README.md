@@ -213,7 +213,7 @@ Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start)
 | 5 | A callable did not open. Its own message is above. |
 | 6 | Whatever started the worker didn't tell it to go on |
 | 7 | The first callable is untrusted or has fewer sequences than `capacity`, or `capacity` is above 65536 |
-| 8 | The first callable was lost while serving. Start the worker again. |
+| 8 | Every trusted callable was lost while serving. Start the worker again. |
 | 9 | The selected engine isn't made for these callables, such as an engine for one trusted callable with two |
 | 10 | The first callable's [menu of settings](../vendor/CALLABLE.md#the-menu) can't be read, or a setting doesn't say what it does to computed state, or one has to keep texts apart and the engine doesn't promise that, or `always_greedy` stands beside a `temperature` that the engine would pass on. The line above says which it was. |
 | 11 | No callable could keep what the proof assumes of it, so the worker would promise nothing. `context` may be at most 1,048,566 tokens and the vocabulary 2,147,483,648. A callable may have at most 65,536 sequences, an untrusted one too, and has to offer a mode. If its sequences share one memory, that has to hold them all at full length, because today's engines never give a text back. The line above says which it was. |
@@ -227,19 +227,19 @@ The worker takes `model.bin` as it is. If a copy broke off, words of the model's
 
 ## More than one callable
 
-`callable` in the run configuration may be a list. The first is the one the engine relies on. Each may have `"trusted": false`: an engine may use its answers only as guesses that a trusted callable checks. Without that line a callable is trusted, which means that you vouch that it computes the same model.
+`callable` in the run configuration may be a list. The first has to be trusted. Each of the others may have `"trusted": false`: an engine may use its answers only as guesses that a trusted callable checks. Without that line a callable is trusted, which means that you vouch that it computes the same model.
 
 All trusted callables have to give the same menu of settings. If two differ, none is opened (exit 5), and the message names both and the first difference. A setting travels as its place in the menu, so callables with different menus would read the same words differently.
 
-An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` and `conversing` assume one trusted callable and any number of others. [`spreading`](spreading) allows several trusted ones, each with a sequence for every client, and [its selection](spreading-log) shares the requests out among them. It makes [the promise of `conversing`](#an-engine-for-chat-behind-veils), for menus with settings too. Build it with `PROBLEM=spreading SELECTION=framework/first/spreading-log`. If another callable than the first is lost, the worker goes on.
+An engine is proved for what [its problem](welcoming) assumes about the callables. The crate of the same name in [`admits`](admits) checks that once at the start, with a proof that the check is enough. `welcoming` and `conversing` assume one trusted callable and any number of others. [`spreading`](spreading) allows several trusted ones, each with a sequence for every client, and [its selection](spreading-log) shares the requests out among them. It makes [the promise of `conversing`](#an-engine-for-chat-behind-veils), for menus with settings too. Build it with `PROBLEM=spreading SELECTION=framework/first/spreading-log`. As long as one trusted callable is left, the worker goes on. If you write an engine for several trusted ones, let it use each of them: the worker doesn't end when the first is lost, so an engine that asks only that one would refuse every request from then on.
 
 What happens to clients when a trusted callable fails, tried with two copies of a made-up model and many streams at once:
 
 | What fails | What clients see |
 | --- | --- |
 | The process behind any copy, once | [It is started again](../../callables/process/README.md#failure). Replies are late and unchanged. |
-| Any copy but the first, for good | The others take over its open requests. Replies are late and unchanged. |
-| The first copy, for good | The replies under way are finished on the others, whole and unchanged. Then the worker ends with exit 8. A new client is refused at once. |
+| Any copy, for good, while another is left | The others take over its open requests. Replies are late and unchanged. |
+| The last copy, for good | The replies under way end with an error. Then the worker ends with exit 8. A new client is refused at once. |
 
 So watch the process of the worker, start it again on exit 8, and give clients a limit on waiting for the first token.
 
