@@ -1,0 +1,196 @@
+use Rattle.home_or_fetch.specs as HOF
+use Rattle.home_or_free.specs as HF
+use Rattle.least_loaded.specs as LL
+use Rattle.ordering.specs as ORD
+use Rattle.routing.specs as RT
+from Rattle.ordering.types use Rank
+from Rattle.routing.types use Question, Side
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, fun_ext
+
+abbrev mk_router : (Unit {0} → Question → List Side → Unit {0} × ℕ) → RT.Router
+mk_router st = record { State = Unit {0}; first = tt; step = st }
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+lex_ltb : (a1 r1 a2 r2 m w : ℕ) → r1 < m → r2 < m → m ≤ w →
+    ltb (a1 * w + r1) (a2 * w + r2) ≡ (ltb a1 a2 || (eqb a1 a2 && ltb r1 r2))
+lex_ltb a1 r1 a2 r2 m w hr1 hr2 hmw =
+    bool_cases (ltb a1 a2)
+      (λ hlt.
+        let hs : suc a1 ≤ a2 = grind only hlt in
+        let hm : suc a1 * w ≤ a2 * w = mul_le_left (suc a1) a2 w hs in
+        let h1 : ltb (a1 * w + r1) (a2 * w + r2) ≡ true = grind only (hr1, hmw, hm) in
+        rw (hlt, h1) refl)
+      (λ hnlt.
+        bool_cases (eqb a1 a2)
+          (λ heq.
+            let ha : a1 ≡ a2 = grind only heq in
+            rw (hnlt, heq, ha) grind)
+          (λ hneq.
+            let hs : suc a2 ≤ a1 = grind only (hnlt, hneq) in
+            let hm : suc a2 * w ≤ a1 * w = mul_le_left (suc a2) a1 w hs in
+            let h1 : ltb (a1 * w + r1) (a2 * w + r2) ≡ false = grind only (hr2, hmw, hm) in
+            rw (hnlt, hneq, h1) refl))
+
+lex_eqb : (a1 r1 a2 r2 m w : ℕ) → r1 < m → r2 < m → m ≤ w →
+    eqb (a1 * w + r1) (a2 * w + r2) ≡ (eqb a1 a2 && eqb r1 r2)
+lex_eqb a1 r1 a2 r2 m w hr1 hr2 hmw =
+    bool_cases (ltb a1 a2)
+      (λ hlt.
+        let hs : suc a1 ≤ a2 = grind only hlt in
+        let hm : suc a1 * w ≤ a2 * w = mul_le_left (suc a1) a2 w hs in
+        let h1 : eqb (a1 * w + r1) (a2 * w + r2) ≡ false = grind only (hr1, hmw, hm) in
+        let h2 : eqb a1 a2 ≡ false = grind only hlt in
+        rw (h1, h2) refl)
+      (λ hnlt.
+        bool_cases (eqb a1 a2)
+          (λ heq.
+            let ha : a1 ≡ a2 = grind only heq in
+            rw (heq, ha) grind)
+          (λ hneq.
+            let hs : suc a2 ≤ a1 = grind only (hnlt, hneq) in
+            let hm : suc a2 * w ≤ a1 * w = mul_le_left (suc a2) a1 w hs in
+            let h1 : eqb (a1 * w + r1) (a2 * w + r2) ≡ false = grind only (hr2, hmw, hm) in
+            rw (h1, hneq) refl))
+
+cheapest_some : (f1 f2 : Side → ℕ) → ((a b : Side) → ltb (f1 a) (f1 b) ≡ ltb (f2 a) (f2 b)) →
+    (at p : ℕ) (best : Side) (ss : List Side) →
+    RT.place_in (RT.search f1 at (some (p, f1 best)) ss) ≡ RT.place_in (RT.search f2 at (some (p, f2 best)) ss)
+cheapest_some _ _ _ _ _ _ [] = refl
+cheapest_some f1 f2 hf at p best (s ∷ ss) =
+    go s.lost (cheapest_some f1 f2 hf (suc at) p best ss) (cheapest_some f1 f2 hf (suc at) at s ss)
+  where
+    go2 : (c1 c2 : Bool) → c1 ≡ c2 →
+        (RT.place_in (RT.search f1 (suc at) (some (p, f1 best)) ss) ≡ RT.place_in (RT.search f2 (suc at) (some (p, f2 best)) ss)) →
+        (RT.place_in (RT.search f1 (suc at) (some (at, f1 s)) ss) ≡ RT.place_in (RT.search f2 (suc at) (some (at, f2 s)) ss)) →
+        RT.place_in (RT.search f1 (suc at) (cond c1 (some (at, f1 s)) (some (p, f1 best))) ss) ≡
+        RT.place_in (RT.search f2 (suc at) (cond c2 (some (at, f2 s)) (some (p, f2 best))) ss)
+    go2 true true _ _ ih_new = ih_new
+    go2 false false _ ih_same _ = ih_same
+    go2 true false bad _ _ = absurd (cc bad)
+    go2 false true bad _ _ = absurd (cc bad)
+    go : (b : Bool) →
+        (RT.place_in (RT.search f1 (suc at) (some (p, f1 best)) ss) ≡ RT.place_in (RT.search f2 (suc at) (some (p, f2 best)) ss)) →
+        (RT.place_in (RT.search f1 (suc at) (some (at, f1 s)) ss) ≡ RT.place_in (RT.search f2 (suc at) (some (at, f2 s)) ss)) →
+        RT.place_in (RT.search f1 (suc at) (cond b (some (p, f1 best)) (RT.better at (f1 s) (some (p, f1 best)))) ss) ≡
+        RT.place_in (RT.search f2 (suc at) (cond b (some (p, f2 best)) (RT.better at (f2 s) (some (p, f2 best)))) ss)
+    go true ih_same _ = ih_same
+    go false ih_same ih_new = go2 (ltb (f1 s) (f1 best)) (ltb (f2 s) (f2 best)) (hf s best) ih_same ih_new
+
+cheapest_none : (f1 f2 : Side → ℕ) → ((a b : Side) → ltb (f1 a) (f1 b) ≡ ltb (f2 a) (f2 b)) →
+    (at : ℕ) (ss : List Side) →
+    RT.place_in (RT.search f1 at none ss) ≡ RT.place_in (RT.search f2 at none ss)
+cheapest_none _ _ _ _ [] = refl
+cheapest_none f1 f2 hf at (s ∷ ss) =
+    go s.lost (cheapest_none f1 f2 hf (suc at) ss) (cheapest_some f1 f2 hf (suc at) at s ss)
+  where
+    go : (b : Bool) →
+        (RT.place_in (RT.search f1 (suc at) none ss) ≡ RT.place_in (RT.search f2 (suc at) none ss)) →
+        (RT.place_in (RT.search f1 (suc at) (some (at, f1 s)) ss) ≡ RT.place_in (RT.search f2 (suc at) (some (at, f2 s)) ss)) →
+        RT.place_in (RT.search f1 (suc at) (cond b none (some (at, f1 s))) ss) ≡
+        RT.place_in (RT.search f2 (suc at) (cond b none (some (at, f2 s))) ss)
+    go true ih_none _ = ih_none
+    go false _ ih_some = ih_some
+
+ordered_some : (r1 r2 : Side → Rank) → ((a b : Side) → ORD.below (r1 a) (r1 b) ≡ ORD.below (r2 a) (r2 b)) →
+    (at p : ℕ) (best : Side) (ss : List Side) →
+    ORD.place_of (ORD.search (λ _ s. some (r1 s)) at (some (p, r1 best)) ss) ≡
+    ORD.place_of (ORD.search (λ _ s. some (r2 s)) at (some (p, r2 best)) ss)
+ordered_some _ _ _ _ _ _ [] = refl
+ordered_some r1 r2 hr at p best (s ∷ ss) =
+    go s.lost (ordered_some r1 r2 hr (suc at) p best ss) (ordered_some r1 r2 hr (suc at) at s ss)
+  where
+    go2 : (c1 c2 : Bool) → c1 ≡ c2 →
+        (ORD.place_of (ORD.search (λ _ x. some (r1 x)) (suc at) (some (p, r1 best)) ss) ≡ ORD.place_of (ORD.search (λ _ x. some (r2 x)) (suc at) (some (p, r2 best)) ss)) →
+        (ORD.place_of (ORD.search (λ _ x. some (r1 x)) (suc at) (some (at, r1 s)) ss) ≡ ORD.place_of (ORD.search (λ _ x. some (r2 x)) (suc at) (some (at, r2 s)) ss)) →
+        ORD.place_of (ORD.search (λ _ x. some (r1 x)) (suc at) (cond c1 (some (at, r1 s)) (some (p, r1 best))) ss) ≡
+        ORD.place_of (ORD.search (λ _ x. some (r2 x)) (suc at) (cond c2 (some (at, r2 s)) (some (p, r2 best))) ss)
+    go2 true true _ _ ih_new = ih_new
+    go2 false false _ ih_same _ = ih_same
+    go2 true false bad _ _ = absurd (cc bad)
+    go2 false true bad _ _ = absurd (cc bad)
+    go : (b : Bool) →
+        (ORD.place_of (ORD.search (λ _ x. some (r1 x)) (suc at) (some (p, r1 best)) ss) ≡ ORD.place_of (ORD.search (λ _ x. some (r2 x)) (suc at) (some (p, r2 best)) ss)) →
+        (ORD.place_of (ORD.search (λ _ x. some (r1 x)) (suc at) (some (at, r1 s)) ss) ≡ ORD.place_of (ORD.search (λ _ x. some (r2 x)) (suc at) (some (at, r2 s)) ss)) →
+        ORD.place_of (ORD.search (λ _ x. some (r1 x)) (suc at) (cond b (some (p, r1 best)) (ORD.better at (some (r1 s)) (some (p, r1 best)))) ss) ≡
+        ORD.place_of (ORD.search (λ _ x. some (r2 x)) (suc at) (cond b (some (p, r2 best)) (ORD.better at (some (r2 s)) (some (p, r2 best)))) ss)
+    go true ih_same _ = ih_same
+    go false ih_same ih_new = go2 (ORD.below (r1 s) (r1 best)) (ORD.below (r2 s) (r2 best)) (hr s best) ih_same ih_new
+
+ordered_none : (r1 r2 : Side → Rank) → ((a b : Side) → ORD.below (r1 a) (r1 b) ≡ ORD.below (r2 a) (r2 b)) →
+    (at : ℕ) (ss : List Side) →
+    ORD.place_of (ORD.search (λ _ s. some (r1 s)) at none ss) ≡
+    ORD.place_of (ORD.search (λ _ s. some (r2 s)) at none ss)
+ordered_none _ _ _ _ [] = refl
+ordered_none r1 r2 hr at (s ∷ ss) =
+    go s.lost (ordered_none r1 r2 hr (suc at) ss) (ordered_some r1 r2 hr (suc at) at s ss)
+  where
+    go : (b : Bool) →
+        (ORD.place_of (ORD.search (λ _ x. some (r1 x)) (suc at) none ss) ≡ ORD.place_of (ORD.search (λ _ x. some (r2 x)) (suc at) none ss)) →
+        (ORD.place_of (ORD.search (λ _ x. some (r1 x)) (suc at) (some (at, r1 s)) ss) ≡ ORD.place_of (ORD.search (λ _ x. some (r2 x)) (suc at) (some (at, r2 s)) ss)) →
+        ORD.place_of (ORD.search (λ _ x. some (r1 x)) (suc at) (cond b none (some (at, r1 s))) ss) ≡
+        ORD.place_of (ORD.search (λ _ x. some (r2 x)) (suc at) (cond b none (some (at, r2 s))) ss)
+    go true ih_none _ = ih_none
+    go false _ ih_some = ih_some
+
+ll_cmp : (w : ℕ) (q : Question) (a b : Side) → 4294967296 ≤ w →
+    ltb (LL.load w q a) (LL.load w q b) ≡ ltb (LL.load 4294967296 q a) (LL.load 4294967296 q b)
+ll_cmp w q a b hw =
+    let hra : LL.clip a.running < 4294967296 = grind in
+    let hrb : LL.clip b.running < 4294967296 = grind in
+    lex_ltb (LL.clip a.waiting) (LL.clip a.running) (LL.clip b.waiting) (LL.clip b.running) 4294967296 w hra hrb hw ∙
+    sym (lex_ltb (LL.clip a.waiting) (LL.clip a.running) (LL.clip b.waiting) (LL.clip b.running) 4294967296 4294967296 hra hrb omega)
+
+pub least_loaded_high_weight : (w : ℕ) → 4294967296 ≤ w → LL.least_loaded w ≡ LL.least_loaded 4294967296
+least_loaded_high_weight w hw =
+    ap mk_router (fun_ext (λ m. fun_ext (λ q. fun_ext (λ sides. ap (λ i. (m, i)) (cheapest_none (LL.load w q) (LL.load 4294967296 q) (λ a b. ll_cmp w q a b hw) 0 sides)))))
+
+hf_below : (each : ℕ) (q : Question) (a b : Side) → 4294967296 ≤ each →
+    ORD.below (HF.ranked each q a) (HF.ranked each q b) ≡ ORD.below (HF.ranked 4294967296 q a) (HF.ranked 4294967296 q b)
+hf_below each q a b he =
+    let hra : HF.unread q a < 4294967296 = grind in
+    let hrb : HF.unread q b < 4294967296 = grind in
+    let hlt = lex_ltb (HF.opened a) (HF.unread q a) (HF.opened b) (HF.unread q b) 4294967296 each hra hrb he ∙
+              sym (lex_ltb (HF.opened a) (HF.unread q a) (HF.opened b) (HF.unread q b) 4294967296 4294967296 hra hrb omega) in
+    let heq = lex_eqb (HF.opened a) (HF.unread q a) (HF.opened b) (HF.unread q b) 4294967296 each hra hrb he ∙
+              sym (lex_eqb (HF.opened a) (HF.unread q a) (HF.opened b) (HF.unread q b) 4294967296 4294967296 hra hrb omega) in
+    rw (hlt, heq) refl
+
+pub home_or_free_high_each : (each : ℕ) → 4294967296 ≤ each → HF.home_or_free each ≡ HF.home_or_free 4294967296
+home_or_free_high_each each he =
+    ap mk_router (fun_ext (λ m. fun_ext (λ q. fun_ext (λ sides. ap (λ o. (m, ORD.or_first o)) (ordered_none (HF.ranked each q) (HF.ranked 4294967296 q) (λ a b. hf_below each q a b he) 0 sides)))))
+
+abbrev hof_rank : ℕ → ℕ → ℕ → Question → Side → Rank
+hof_rank each load stored q s = record { first = HOF.price each load stored q s; second = ORD.requests s; third = ORD.turn s }
+
+hof_below : (each load stored : ℕ) (q : Question) (a b : Side) → 8589934591 ≤ each →
+    ORD.below (hof_rank each load stored q a) (hof_rank each load stored q b) ≡
+    ORD.below (hof_rank 8589934591 load stored q a) (hof_rank 8589934591 load stored q b)
+hof_below each load stored q a b he =
+    let ra = HOF.computed stored q a + ORD.clip (HOF.fetched stored a * load / 100) in
+    let rb = HOF.computed stored q b + ORD.clip (HOF.fetched stored b * load / 100) in
+    let hra : ra < 8589934591 = grind in
+    let hrb : rb < 8589934591 = grind in
+    let hlt = lex_ltb (HOF.opened a) ra (HOF.opened b) rb 8589934591 each hra hrb he ∙
+              sym (lex_ltb (HOF.opened a) ra (HOF.opened b) rb 8589934591 8589934591 hra hrb omega) in
+    let heq = lex_eqb (HOF.opened a) ra (HOF.opened b) rb 8589934591 each hra hrb he ∙
+              sym (lex_eqb (HOF.opened a) ra (HOF.opened b) rb 8589934591 8589934591 hra hrb omega) in
+    rw (hlt, heq) refl
+
+pub home_or_fetch_high_each : (each load : ℕ) → 8589934591 ≤ each → HOF.home_or_fetch each load ≡ HOF.home_or_fetch 8589934591 load
+home_or_fetch_high_each each load he =
+    ap mk_router (fun_ext (λ m. fun_ext (λ q. fun_ext (λ sides.
+      let st = HOF.most_cached 0 sides in
+      ap (λ o. (m, ORD.or_first o)) (ordered_none (hof_rank each load st q) (hof_rank 8589934591 load st q) (λ a b. hof_below each load st q a b he) 0 sides)))))
