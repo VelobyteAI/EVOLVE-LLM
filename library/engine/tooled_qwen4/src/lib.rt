@@ -1,0 +1,433 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.List use ◌++◌ };
+
+use spelling::{Part, spell};
+use tag_values::parameters;
+use tokens::Tables;
+use tooled::{Call, Message, Rendering, Speaker};
+
+#[derive(Drop)]
+pub struct Signs {
+    pub start: u32,
+    pub stop: u32,
+    pub call: u32,
+    pub called: u32,
+    pub think: u32,
+    pub thought: u32,
+}
+
+#[derive(Drop)]
+pub struct Qwen4 {
+    pub signs: Signs,
+    pub effort: Vec<u8>,
+    pub thinks: bool,
+    pub keeps: bool,
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn user(m: &Message) -> bool
+    ensures { result ≡ specs.is_user (specs.message m.now) }
+{
+    match m.speaker {
+        Speaker::User => true,
+        Speaker::System | Speaker::Developer | Speaker::Assistant | Speaker::Tool => false,
+    }
+}
+
+#[total]
+fn assistant(m: &Message) -> bool
+    ensures { result ≡ specs.is_assistant (specs.message m.now) }
+{
+    match m.speaker {
+        Speaker::Assistant => true,
+        Speaker::System | Speaker::Developer | Speaker::Tool | Speaker::User => false,
+    }
+}
+
+#[total]
+fn lettered(name: &[u8]) -> bool
+    ensures { result ≡ specs.lettered name.now }
+{
+    let mut rest = name;
+    while !rest.is_empty() {
+        let b = rest[0];
+        if !((b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-') { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn named(name: &[u8]) -> bool
+    ensures { result ≡ specs.named name.now }
+{
+    !name.is_empty() && name.len() <= 64 && lettered(name)
+}
+
+#[total]
+fn all_named(calls: &[Call]) -> bool
+    ensures { result ≡ specs.all_named (specs.calls_of calls.now) }
+{
+    let mut rest = calls;
+    while !rest.is_empty() {
+        if !named(rest[0].name.as_bytes()) { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn calls_named(messages: &[Message]) -> bool
+    ensures { result ≡ specs.calls_named (specs.messages messages.now) }
+{
+    let mut rest = messages;
+    while !rest.is_empty() {
+        if !all_named(&rest[0].calls) { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn ready(messages: &[Message]) -> bool
+    ensures { result ≡ specs.ready false (specs.messages messages.now) }
+{
+    let mut owed = false;
+    let mut rest = messages;
+    while !rest.is_empty() {
+        owed = !assistant(&rest[0]);
+        rest = &rest[1..];
+    }
+    owed
+}
+
+#[total]
+fn asked_again(later: &[Message]) -> bool
+    ensures { result ≡ specs.asked_again (specs.messages later.now) }
+{
+    let mut rest = later;
+    while !rest.is_empty() {
+        if user(&rest[0]) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn or_zero(text: &[u8], i: usize) -> u8
+    ensures { result ≡ specs.get_or text.now i 0 }
+{
+    if i < text.len() { text[i] } else { 0 }
+}
+
+#[total]
+fn white_at(text: &[u8]) -> usize
+    ensures { result ≡ specs.white_at text.now }
+{
+    let x = or_zero(text, 0);
+    let y = or_zero(text, 1);
+    let z = or_zero(text, 2);
+    if x == 32 || ((9 <= x && x <= 13) || (28 <= x && x <= 31)) { return 1; }
+    if x == 194 && (y == 133 || y == 160) { return 2; }
+    if (x == 225 && (y == 154 && z == 128))
+        || ((x == 226 && ((y == 128 && ((128 <= z && z <= 138) || (z == 168 || (z == 169 || z == 175)))) || (y == 129 && z == 159)))
+            || (x == 227 && (y == 128 && z == 128)))
+    {
+        return 3;
+    }
+    0
+}
+
+#[total]
+fn lead(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.lead 0 text.now }
+{
+    let mut skip = 0usize;
+    let mut rest = text;
+    while !rest.is_empty() {
+        if skip == 0 {
+            skip = white_at(rest);
+            if skip == 0 { return rest; }
+        }
+        skip -= 1;
+        rest = &rest[1..];
+    }
+    rest
+}
+
+#[total]
+fn trail(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.trail 0 [] text.now }
+{
+    let mut out = Vec::new();
+    let mut held = Vec::new();
+    let mut skip = 0usize;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let size = if skip == 0 { white_at(rest) } else { skip };
+        if size == 0 {
+            out.extend_from_bytes(&held);
+            held = Vec::new();
+            out.push(rest[0]);
+            skip = 0;
+        } else {
+            held.push(rest[0]);
+            skip = size - 1;
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn trimmed(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.trimmed text.now }
+{
+    trail(lead(text))
+}
+
+#[total]
+fn fixed(out: &mut Vec<Part>, text: &[u8])
+    ensures { out.new ≡ out.old ++ [ specs.fixed text.now ] }
+{
+    out.push(Part::Fixed(copied(text)));
+}
+
+#[total]
+fn given(out: &mut Vec<Part>, id: u32)
+    ensures { out.new ≡ out.old ++ [ specs.given [ id ] ] }
+{
+    let mut ids = Vec::new();
+    ids.push(id);
+    out.push(Part::Given(ids));
+}
+
+#[total]
+fn apart(out: &mut Vec<Part>)
+    ensures { out.new ≡ out.old ++ [ specs.apart ] }
+{
+    out.push(Part::Given(Vec::new()));
+}
+
+impl Qwen4 {
+    #[total]
+    fn begins(&self, out: &mut Vec<Part>, who: &[u8])
+        ensures { out.new ≡ out.old ++ specs.begins (specs.way self.now) who.now }
+    {
+        given(out, self.signs.start);
+        fixed(out, who);
+        apart(out);
+    }
+
+    #[total]
+    fn ends(&self, out: &mut Vec<Part>)
+        ensures { out.new ≡ out.old ++ specs.ends (specs.way self.now) }
+    {
+        given(out, self.signs.stop);
+        fixed(out, b"\n");
+    }
+
+    #[total]
+    fn plain(&self, out: &mut Vec<Part>, who: &[u8], text: &[u8])
+        ensures { out.new ≡ out.old ++ specs.plain (specs.way self.now) who.now text.now }
+    {
+        self.begins(out, who);
+        fixed(out, text);
+        self.ends(out);
+    }
+
+    #[total]
+    fn schemas(&self, out: &mut Vec<Part>, tools: &[Vec<u8>])
+        ensures { out.new ≡ out.old ++ specs.schemas (specs.way self.now) tools.now }
+    {
+        let mut rest = tools;
+        while !rest.is_empty() {
+            fixed(out, &rest[0]);
+            apart(out);
+            fixed(out, b"\n");
+            apart(out);
+            rest = &rest[1..];
+        }
+    }
+
+    #[total]
+    fn instructed(&self, out: &mut Vec<Part>)
+        ensures { out.new ≡ out.old ++ specs.instructed (specs.way self.now) }
+    {
+        fixed(out, b"</tools>\n\nIf you choose to call a function, use exactly this format:\n");
+        given(out, self.signs.call);
+        fixed(out, b"\n");
+        apart(out);
+        fixed(out, b"<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n");
+        given(out, self.signs.called);
+    }
+
+    #[total]
+    fn offered(&self, out: &mut Vec<Part>, tools: &[Vec<u8>])
+        ensures { out.new ≡ out.old ++ specs.offered (specs.way self.now) tools.now }
+    {
+        if tools.is_empty() { return; }
+        apart(out);
+        fixed(out, b"\n\n");
+        apart(out);
+        fixed(out, b"# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n");
+        apart(out);
+        self.schemas(out, tools);
+        self.instructed(out);
+    }
+
+    #[total]
+    fn effort_said(&self) -> Vec<u8>
+        ensures { result ≡ specs.effort_said (specs.way self.now) }
+    {
+        let mut text = copied(b"Reasoning effort is set to ");
+        text.extend_from_bytes(&self.effort);
+        text.push(46);
+        text
+    }
+
+    #[total]
+    fn head(&self, out: &mut Vec<Part>, tools: &[Vec<u8>])
+        ensures { out.new ≡ out.old ++ specs.head (specs.way self.now) tools.now }
+    {
+        self.begins(out, b"system\n");
+        fixed(out, &self.effort_said());
+        self.offered(out, tools);
+        self.ends(out);
+    }
+
+    #[total]
+    fn one_call(&self, out: &mut Vec<Part>, call: &Call)
+        ensures { out.new ≡ out.old ++ specs.one_call (specs.way self.now) (specs.call call.now) }
+    {
+        given(out, self.signs.call);
+        fixed(out, b"\n");
+        apart(out);
+        fixed(out, b"<function=");
+        fixed(out, call.name.as_bytes());
+        fixed(out, b">\n");
+        parameters(out, call.arguments.as_bytes());
+        fixed(out, b"</function>\n");
+        given(out, self.signs.called);
+    }
+
+    #[total]
+    fn calls(&self, out: &mut Vec<Part>, all: &[Call])
+        ensures { out.new ≡ out.old ++ specs.calls (specs.way self.now) (specs.calls_of all.now) }
+    {
+        let mut rest = all;
+        while !rest.is_empty() {
+            self.one_call(out, &rest[0]);
+            rest = &rest[1..];
+        }
+    }
+
+    #[total]
+    fn thoughts(&self, again: bool, m: &Message) -> Vec<u8>
+        ensures { result ≡ specs.thoughts (specs.way self.now) again (specs.message m.now) }
+    {
+        if !(self.keeps || !again) { return Vec::new(); }
+        match &m.reasoning {
+            None => trimmed(b""),
+            Some(text) => trimmed(text.as_bytes()),
+        }
+    }
+
+    #[total]
+    fn replies(&self, out: &mut Vec<Part>, again: bool, m: &Message)
+        ensures { out.new ≡ out.old ++ specs.replies (specs.way self.now) again (specs.message m.now) }
+    {
+        self.begins(out, b"assistant\n");
+        given(out, self.signs.think);
+        fixed(out, &self.thoughts(again, m));
+        given(out, self.signs.thought);
+        fixed(out, &trimmed(m.text.as_bytes()));
+        self.calls(out, &m.calls);
+        self.ends(out);
+    }
+
+    #[total]
+    fn results(&self, out: &mut Vec<Part>, m: &Message)
+        ensures { out.new ≡ out.old ++ specs.results (specs.way self.now) (specs.message m.now) }
+    {
+        self.begins(out, b"tool\n");
+        fixed(out, m.text.as_bytes());
+        apart(out);
+        fixed(out, b"\n");
+        self.ends(out);
+    }
+
+    #[total]
+    fn spoken(&self, out: &mut Vec<Part>, again: bool, m: &Message)
+        ensures { out.new ≡ out.old ++ specs.spoken (specs.way self.now) (specs.message m.now).speaker again (specs.message m.now) }
+    {
+        match m.speaker {
+            Speaker::System | Speaker::Developer => self.plain(out, b"system\n", m.text.as_bytes()),
+            Speaker::User => self.plain(out, b"user\n", m.text.as_bytes()),
+            Speaker::Assistant => self.replies(out, again, m),
+            Speaker::Tool => self.results(out, m),
+        }
+    }
+
+    #[total]
+    fn turns(&self, out: &mut Vec<Part>, messages: &[Message])
+        ensures { out.new ≡ out.old ++ specs.turns (specs.way self.now) (specs.messages messages.now) }
+    {
+        let mut rest = messages;
+        while !rest.is_empty() {
+            let later = &rest[1..];
+            self.spoken(out, asked_again(later), &rest[0]);
+            rest = later;
+        }
+    }
+
+    #[total]
+    fn closes(&self, out: &mut Vec<Part>)
+        ensures { out.new ≡ out.old ++ specs.closes (specs.way self.now) }
+    {
+        self.begins(out, b"assistant\n");
+        given(out, self.signs.think);
+        if !self.thinks { given(out, self.signs.thought); }
+    }
+
+    #[total]
+    fn parts(&self, tools: &[Vec<u8>], messages: &[Message]) -> Vec<Part>
+        ensures { result ≡ specs.parts (specs.way self.now) tools.now (specs.messages messages.now) }
+    {
+        let mut out = Vec::new();
+        self.head(&mut out, tools);
+        self.turns(&mut out, messages);
+        self.closes(&mut out);
+        out
+    }
+}
+
+#[total]
+fn allowed(messages: &[Message]) -> bool
+    ensures { result ≡ specs.allowed (specs.messages messages.now) }
+{
+    ready(messages) && calls_named(messages)
+}
+
+impl Rendering for Qwen4 {
+    ghost form = { λ it. specs.qwen4 (specs.way it) };
+    ghost holds = { λ it _. Unit {0} };
+
+    #[total]
+    fn prompt(&mut self, t: &Tables, tools: &[Vec<u8>], messages: &[Message]) -> Option<Vec<u32>> {
+        if !allowed(messages) { return None; }
+        let all = self.parts(tools, messages);
+        spell(t, &all)
+    }
+}
