@@ -169,6 +169,13 @@ Ten chats rest and fill about half of the memory. Then twelve long new questions
 * **It is a remark** if a text is given back that a waiting question goes on from, while more than a quarter of the memory is free and no other sequence holds as much of it. The question has to read all of it again.
 * No reply is wrong because of it, so nothing else shows it.
 
+### Chats that come back reworded
+
+14 chats with four turns each on 16 sequences. What a client sends back as the last reply isn't what the engine wrote, as with a client that cuts out thoughts or rewrites a tool call. So only the prompt before it can be kept. A third of the new questions are longer than a piece.
+
+* **It is a remark** if a question leaves a sequence that holds its text, although nothing is under way in it, and goes on in another one. The other one is often the sequence of a chat that rests, and that chat's text has to be read again.
+* No reply is wrong because of it.
+
 ### More chats than the memory holds
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. 16 chats with four turns each on 16 sequences. Every chat has a sequence, but the memory holds only about two thirds of them at their full length. Between two turns a client is silent for a while.
