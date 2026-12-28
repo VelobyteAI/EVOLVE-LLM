@@ -16,73 +16,37 @@ jobs:
     timeout-minutes: 105
     permissions:
       contents: read
+    outputs:
+      home: ${{ steps.ready.outputs.home }}
+      proofs: ${{ steps.ready.outputs.proofs }}
+      engines: ${{ steps.prove.outputs.engines }}
+      logs: ${{ steps.prove.outputs.logs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
           submodules: true
-      - name: Take today's home branch into a branch that edits a package
-        id: base
+      - uses: ./.github/actions/ready
+        id: ready
+      - name: Prove what this branch changes
+        id: prove
+        timeout-minutes: ${{ steps.ready.outputs.edited == '' && 45 || 90 }}
         env:
           HOME_BRANCH: ${{ github.event.repository.default_branch }}
+          HOME_COMMIT: ${{ steps.ready.outputs.home }}
+          EDITED: ${{ steps.ready.outputs.edited }}
         run: |
-          home="origin/$HOME_BRANCH"
-          edited=()
-          while read -r name; do
-            if git cat-file -e "$home:library/engine/$name/package.evolve" 2> /dev/null; then edited+=("$name"); fi
-          done < <(git diff --name-only "$home...HEAD" -- library/engine ':(exclude)library/engine/*/*.md' | cut -d/ -f3 | sort -u)
-          minutes=45
-          if ((${#edited[@]})); then
-            minutes=90
-            if ! git -c user.name=try -c user.email=try@localhost merge --no-edit "$home"; then
-              echo "::error::this branch edits ${edited[*]} and does not merge with today's $HOME_BRANCH: $(git diff --name-only --diff-filter=U | paste -sd ' ')"
-              exit 1
-            fi
-            git submodule update evolve
-          fi
-          printf 'edited=%s\nminutes=%s\ncommit=%s\n' "${edited[*]}" "$minutes" "$(git rev-parse --short "$home")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        id: proofs
-        with:
-          path: ${{ runner.temp }}/kept-proofs
-          key: evolve-proofs-${{ github.sha }}
-          restore-keys: evolve-proofs-
-      - name: Look again if the kept proofs were replaced while they were being fetched
-        if: steps.proofs.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/kept-proofs
-          key: evolve-proofs-${{ github.sha }}
-          restore-keys: evolve-proofs-
-      - name: Fetch the pinned toolchain
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: evolve/evolve toolchain "$RUNNER_TEMP/toolchain" VelobyteAI/EVOLVE
-      - name: Prove what this branch changes, and the workers
-        timeout-minutes: ${{ fromJSON(steps.base.outputs.minutes) }}
-        env:
-          HOME_BRANCH: ${{ github.event.repository.default_branch }}
-          EDITED: ${{ steps.base.outputs.edited }}
-          COMMIT: ${{ steps.base.outputs.commit }}
-        run: |
-          export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_SDK_DIR="$RUNNER_TEMP/toolchain"
-          export EVOLVE_HOME="$RUNNER_TEMP/evolve" RUN_RESULTS_DIR="$RUNNER_TEMP/results"
-          mkdir -p "$RUN_RESULTS_DIR"
-          if [ -f "$RUNNER_TEMP/kept-proofs" ]; then evolve/evolve kept "$RUNNER_TEMP/kept-proofs"; fi
           framework/tools/lint
-          problems=()
-          for place in framework/first/admits/*/; do
-            problem=$(basename "$place")
-            for file in "$problem" "$problem-log"; do
-              if ! [ -f "framework/first/$file" ]; then
-                echo "::error::$place has no framework/first/$file: every problem there needs its statement and an engine, NAME and NAME-log"
-                exit 1
-              fi
-            done
-            problems+=("$problem")
-          done
-          mapfile -t names < <(git diff --name-only "origin/$HOME_BRANCH...HEAD" -- library/engine ':(exclude)library/engine/*/*.md' | cut -d/ -f3 | sort -u)
+          framework/tools/touched-answers
+          framework/first/guard/all-answers
+          ground="$RUNNER_TEMP/ground"
+          mkdir -p "$ground"
+          engines=$(framework/first/engines)
+          logs=$(framework/first/guard/logs)
+          listed() { jq -Rnc '[inputs]'; }
+          printf 'engines=%s\nlogs=%s\n' "$(cut -d' ' -f1 <<< "$engines" | listed)" "$(listed <<< "$logs")" >> "$GITHUB_OUTPUT"
+          mapfile -t names < <(git diff --name-only "$HOME_COMMIT...HEAD" -- library/engine ':(exclude)library/engine/*/*.md' | cut -d/ -f3 | sort -u)
           chosen=()
           for name in "${names[@]}"; do if [ -f "library/engine/$name/package.evolve" ]; then chosen+=("$name"); fi; done
           resting=()
@@ -106,76 +70,163 @@ jobs:
           fi
           if ((${#chosen[@]} + ${#resting[@]})); then
             framework/first/build admit "${chosen[@]}" "${resting[@]}"
+            evolve/evolve keep "$ground/proofs" "${chosen[@]}" "${resting[@]}"
             proved=$(printf ', %s' "${chosen[@]}")
             proved="proved: ${proved:2}"
-            if [ -n "$EDITED" ]; then proved="proved on $HOME_BRANCH $COMMIT: ${proved:8}, and the ${#resting[@]} packages that rest on $EDITED"; fi
-          elif ! git diff --quiet "origin/$HOME_BRANCH...HEAD" -- library evolve evolve.host ':(exclude)library/engine/*/*.md'; then
+            if [ -n "$EDITED" ]; then proved="proved on $HOME_BRANCH ${HOME_COMMIT:0:8}: ${proved:8}, and the ${#resting[@]} packages that rest on $EDITED"; fi
+          elif ! git diff --quiet "$HOME_COMMIT...HEAD" -- library evolve evolve.host ':(exclude)library/engine/*/*.md'; then
             evolve/evolve check
+            evolve/evolve keep "$ground/proofs"
             proved='proved: the whole library'
           else
             proved="no package changed against $HOME_BRANCH, so none was proved"
           fi
-          if [[ "$GITHUB_REF_NAME" == try/parts/* ]]; then
-            for problem in "${problems[@]}"; do framework/tools/places "$problem"; done
-          fi
-          git diff --name-only --no-renames "origin/$HOME_BRANCH...HEAD" > "$RUNNER_TEMP/files"
-          printf '%s\n' "${names[@]}" "${resting[@]}" | sed '/^$/d' > "$RUNNER_TEMP/packages"
-          framework/tools/touched-answers
-          built=() left=()
-          mkdir -p "$RUNNER_TEMP/workers"
-          for problem in "${problems[@]}"; do
-            framework/first/build realize -p "$PWD/framework/first/$problem" -l "$PWD/framework/first/$problem-log" selected_engine "$RUNNER_TEMP/engine-$problem"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$problem" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$problem"); continue; fi
-            PROBLEM=$problem RUN_RESULTS_DIR="$RUNNER_TEMP/workers/$problem" framework/first/prove "$RUNNER_TEMP/engine-$problem"
-            built+=("$problem ($why)")
-          done
-          for log in framework/first/*-log framework/first/opened/watched/*/*; do
-            problem=$(basename "$log" -log) name=opened-$problem
-            if [ "$log" = "${log%-log}" ]; then problem=$(basename "$(dirname "$log")"); fi
-            if ! [ -d "framework/first/admits/$problem" ]; then continue; fi
-            made="$RUNNER_TEMP/workers/$name/opened" code=0
-            PYTHONPATH=framework python3 -B -m varying.opened "$log" "$made" 2> "$RUNNER_TEMP/cannot" || code=$?
-            if [ "$code" = 3 ] && [ "$log" != "${log%-log}" ]; then left+=("$name ($(tail -n 1 "$RUNNER_TEMP/cannot"))"); continue; fi
-            if [ "$code" != 0 ]; then cat "$RUNNER_TEMP/cannot"; exit 1; fi
-            framework/first/build realize -p "$made/problem" -l "$made/log" selected_engine "$RUNNER_TEMP/engine-$name"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$name" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$name"); rm -r "${made%/opened}"; continue; fi
-            OPENED=$made PROBLEM=opened RUN_RESULTS_DIR="${made%/opened}" framework/first/prove "$RUNNER_TEMP/engine-$name"
-            framework/first/opened/refusals "${made%/opened}"
-            built+=("$name ($why)")
-          done
-          source framework/tools/logs
-          root=$PWD
-          for folder in framework/first/selections/*/; do
-            [ -f "$folder/front" ] || [ -f "$folder/back" ] || continue
-            name=$(basename "$folder") made="$RUNNER_TEMP/workers/$name"
-            mkdir -p "$made"
-            whole "$folder" "$made"
-            framework/first/build realize -p "$PWD/framework/first/$problem" -l "$log" selected_engine "$RUNNER_TEMP/engine-$name"
-            why=$(framework/tools/touched "$RUNNER_TEMP/engine-$name" "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages")
-            if [ -z "$why" ]; then left+=("$name"); rm -r "$made"; continue; fi
-            PROBLEM=$problem RUN_RESULTS_DIR="$made" framework/first/prove "$RUNNER_TEMP/engine-$name"
-            built+=("$name ($why)")
-          done
+          echo "$proved" > "$ground/proved"
+          git diff --name-only --no-renames "$HOME_COMMIT...HEAD" > "$ground/files"
+          printf '%s\n' "${names[@]}" "${resting[@]}" | sed '/^$/d' > "$ground/packages"
+          ls -l "$ground"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ground
+          path: ${{ runner.temp }}/ground
+          compression-level: 0
+          retention-days: 1
+  engine:
+    needs: prove
+    name: engine ${{ matrix.engine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: ${{ fromJSON(needs.prove.outputs.engines) }}
+    runs-on: graphide
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: true
+      - uses: ./.github/actions/ready
+        with:
+          home: ${{ needs.prove.outputs.home }}
+          proofs: ${{ needs.prove.outputs.proofs }}
+          ground: true
+      - name: Assemble the engine, and build its worker if this change concerns it
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: framework/first/engine "$ENGINE" "$RUNNER_TEMP/ground/files" "$RUNNER_TEMP/ground/packages" "$RUNNER_TEMP/workers"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: worker-${{ matrix.engine }}
+          path: ${{ runner.temp }}/workers
+          retention-days: 1
+  game:
+    needs: prove
+    name: game ${{ matrix.log }}
+    strategy:
+      fail-fast: false
+      matrix:
+        log: ${{ fromJSON(needs.prove.outputs.logs) }}
+    runs-on: graphide
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: true
+      - uses: ./.github/actions/ready
+        with:
+          home: ${{ needs.prove.outputs.home }}
+          proofs: ${{ needs.prove.outputs.proofs }}
+          ground: true
+      - name: Play the log if this change concerns its engine
+        env:
+          LOGS: ${{ matrix.log }}
+        run: framework/first/guard/all "$RUNNER_TEMP/ground/files" "$RUNNER_TEMP/ground/packages"
+  workers:
+    needs: [prove, engine]
+    if: ${{ !cancelled() && needs.prove.result == 'success' }}
+    runs-on: graphide
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: worker-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/workers
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ground
+          path: ${{ runner.temp }}/ground
+      - name: Say what was proved and which workers were built
+        env:
+          ENGINES: ${{ needs.prove.outputs.engines }}
+        run: |
+          cd "$RUNNER_TEMP/workers"
+          told() { jq -r '.[]' <<< "$ENGINES" | while read -r name; do sed -n "s/^$1 //p" "said/$name" 2> /dev/null || true; done | awk -v between="$2" '{ printf "%s%s", (NR > 1 ? between : ""), $0 }'; }
+          built=$(told built ', ') left=$(told left ' ')
+          failed=$(jq -r '.[]' <<< "$ENGINES" | while read -r name; do if [ ! -f "said/$name" ]; then echo "$name"; fi; done | paste -sd ' ')
           workers='no worker was built'
-          if ((${#built[@]})); then workers=$(printf ', %s' "${built[@]}"); workers="workers built: ${workers:2}"; fi
-          if ((${#left[@]})); then workers+="; left out, since their engines rest on nothing that changed or for the reason given: ${left[*]}"; fi
-          echo "$proved; $workers" | tee "$RUNNER_TEMP/workers/which" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -n "$built" ]; then workers="workers built: $built"; fi
+          if [ -n "$left" ]; then workers+="; left out, since their engines rest on nothing that changed or for the reason given: $left"; fi
+          if [ -n "$failed" ]; then workers+="; failed: $failed"; fi
+          rm -rf said
+          echo "$(cat "$RUNNER_TEMP/ground/proved"); $workers" | tee which | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: workers
           path: ${{ runner.temp }}/workers
           retention-days: 7
-      - name: Play the logs that this change concerns
-        timeout-minutes: 15
-        run: |
-          export RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve"
-          framework/first/guard/all-answers
-          framework/first/guard/all "$RUNNER_TEMP/files" "$RUNNER_TEMP/packages"
+  instead:
+    runs-on: graphide
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: true
+      - uses: ./.github/actions/ready
       - name: Ask what else could stand in the present selection
-        timeout-minutes: 5
-        run: RATTLE_SDK="$RUNNER_TEMP/toolchain" EVOLVE_HOME="$RUNNER_TEMP/evolve" framework/tools/instead-answers
+        run: framework/tools/instead-answers
+  places:
+    if: startsWith(github.ref_name, 'try/parts/')
+    runs-on: graphide
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: true
+      - uses: ./.github/actions/ready
+      - name: List what fits at every place of the back
+        run: for place in framework/first/admits/*/; do framework/tools/places "$(basename "$place")"; done
+  callables:
+    runs-on: graphide
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: true
+      - uses: ./.github/actions/ready
+        with:
+          toolchain: false
       - name: Build and check the callables and their host
         run: |
           for part in host runner; do gcc -std=gnu11 -c -O2 -march=x86-64-v3 -Wall -Wextra -Werror -I framework/vendor -o "$RUNNER_TEMP/$part.o" "framework/calling/host/$part.c"; done

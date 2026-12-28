@@ -10,29 +10,27 @@ trap 'rm -rf "$work"' EXIT
 stops='lost still unflagged'
 clean=() stopped=() noticed=() unplayed=() left=()
 
-rests_on() {
-    local packages
-    packages=$(cat "$1" $here/problem $here/problem_sharing | grep -oE '[a-z0-9_]+\.[A-Za-z_]' | cut -d. -f1 | sort -u | while read -r one; do if [ -d "library/engine/$one" ]; then echo "(ask closure $one)"; fi; done)
-    mkdir -p "$work/engine"
-    evolve/evolve session -p $here/problem <<< "$packages" | tr -s '\n ' ' ' | grep -oE '\(closure [^()]*\)' | tr -d '()' | tr ' ' '\n' | grep -vx closure | sort -u | sed 's/^/lib /' > "$work/engine/order"
-}
 front_of() {
     [[ "$1" != */back ]] || printf 'framework/first/%s-log\n' "$(cat "${1%/*}/problem")"
+}
+rebuilt() {
+    [ "$asked_for" = some ] && [ -s "$files" ] || return 0
+    grep -xF -e "$1" -e "$(front_of "$1")" -e "$1.unplayable" -e framework/first/build -e evolve -e evolve.host "$files" > "$work/files" || true
+    grep -E "^(library|$here)/" "$files" | grep -v '\.md$' >> "$work/files" || true
+    [ -s "$work/files" ]
+}
+assembled() {
+    rm -rf "$work/guard"
+    [[ "$1" == */back ]] || $here/back_of "$1" > /dev/null 2>&1 || { echo 'it names no back' > "$work/why"; return 1; }
+    $here/assemble "$1" "$work/guard" 2> "$work/said" && return
+    rm -rf "$work/guard"
+    grep -m 1 '^(\(refused\|unmet\) ' "$work/said" > "$work/why" || { cat "$work/said" >&2; echo "::error file=$1::$1 could not be played, and EVOLVE gives no reason in its log" >&2; exit 1; }
+    return 1
 }
 concerns() {
     [ "$asked_for" = some ] || { echo 'all were asked for'; return; }
     [ -s "$files" ] || { echo 'what changed is not known'; return; }
-    grep -xF -e "$1" -e "$(front_of "$1")" -e "$1.unplayable" -e framework/first/build -e evolve -e evolve.host "$files" > "$work/files" || true
-    grep -E "^(library|$here)/" "$files" >> "$work/files" || true
-    [ -s "$work/files" ] || return 0
-    rests_on "$1"
-    framework/tools/touched "$work/engine" "$work/files" "$packages"
-}
-played() {
-    [[ "$1" == */back ]] || $here/back_of "$1" > /dev/null 2>&1 || { echo 'it names no back' > "$work/why"; return 1; }
-    if $here/play "$1" $(seq "$draws") > "$work/played" 2> "$work/said"; then return; fi
-    grep -m 1 '^(\(refused\|unmet\) ' "$work/said" > "$work/why" || { cat "$work/said" >&2; echo "::error file=$1::$1 could not be played, and EVOLVE gives no reason in its log" >&2; exit 1; }
-    return 1
+    framework/tools/touched "$work/guard" "$work/files" "$packages"
 }
 told() {
     sed -nE "s/^draw ([0-9]+): ($1)/\\1\t\\2/p" "$work/played" |
@@ -72,21 +70,25 @@ flagged() {
 
 asked_for=$([ $# = 0 ] && echo all || echo some)
 files=${1:-} packages=${2:-} draws=${DRAWS:-200}
-if [ -n "${LOGS:-}" ]; then read -r -a logs <<< "$LOGS"; else mapfile -t logs < <(ls framework/first/*-log framework/first/selections/*/{log,back} 2> /dev/null); fi
-faulty=()
-for one in $here/flagged/*.says; do faulty+=("${one%.says}"); done
-for log in "${logs[@]}" "${faulty[@]}"; do
-    why=$(concerns "$log")
+if [ -n "${LOGS:-}" ]; then read -r -a logs <<< "$LOGS"; else mapfile -t logs < <($here/logs); fi
+for log in "${logs[@]}"; do
+    if ! rebuilt "$log"; then left+=("$log"); continue; fi
+    stands=yes
+    assembled "$log" || stands=
+    why=$(concerns)
     if [ -z "$why" ]; then left+=("$log"); continue; fi
     echo "$log ($why)"
-    if ! played "$log"; then
+    if [ -z "$stands" ]; then
         echo "  not played: $(cat "$work/why")"
         if [ -f "$log.unplayable" ]; then unplayed+=("$log"); continue; fi
         if [ -f "$log.says" ]; then found unflagged "$log" "the back in $log has a fault and can't be played, so nothing shows it"; continue; fi
         found unplayed "$log" "$log can't be played, and no $log.unplayable says why that is so"
     elif [ -f "$log.unplayable" ]; then
         found outdated "$log.unplayable" "$log can be played after all, so take $log.unplayable away"
-    elif [ -f "$log.says" ]; then flagged "$log"; else judge "$log"; fi
+    else
+        $here/draws "$work/guard/guard.run" /dev/null $(seq "$draws") > "$work/played" || { echo "::error file=$log::the game with $log ended before its time" >&2; exit 1; }
+        if [ -f "$log.says" ]; then flagged "$log"; else judge "$log"; fi
+    fi
 done
 echo "${#clean[@]} as they should be; ${#stopped[@]} times a stop: ${stopped[*]:-none}; ${#noticed[@]} times a warning: ${noticed[*]:-none}; not played: ${unplayed[*]:-none}; left out, since nothing they rest on changed: ${left[*]:-none}"
 [ ${#stopped[@]} = 0 ]
