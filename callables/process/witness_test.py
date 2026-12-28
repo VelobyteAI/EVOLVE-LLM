@@ -29,4 +29,7 @@ assert said(("in", PROMPT + entry(1, 0, [7, 8, 9])), ("out", [5, 4]), ("in", ent
 cut = (("in", entry(0, 0, [7, 8])), ("out", [5]), ("in", entry(0, 2, [9])), ("out", [4]))
 assert said(*cut) == 0, "a prompt cut where a choice was told"
 assert said(*cut, prompts=([7, 8],)) == 1, "the same token where the prompt was over"
+copies = (("in", PROMPT), ("out", [7]), ("in", entry(0, 3, [7, 8, 9], want=3)), ("out", [8, 9, 7]))
+assert said(*copies) == 2, "guesses copied from the prompt, and right"
+assert said(("in", PROMPT), ("out", [5]), ("in", entry(0, 3, [5, 9], want=2)), ("out", [1, 2])) == 1, "a token of the prompt at another place"
 print("ok")
