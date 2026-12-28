@@ -1015,6 +1015,7 @@ pub struct Count {
     pub homes_kept: Vec<Option<usize>>,
     pub weights: Vec<u64>,
     pub total: u64,
+    pub comes: usize,
 }
 
 #[total]
@@ -1142,6 +1143,36 @@ fn kept_out(waits: u64, over: u64, least: u64, h: &Flights) -> Vec<u64>
 }
 
 #[total]
+fn left_outside(refused: &[u64], homes: &[Option<usize>], waiting: &[Question]) -> bool
+    ensures { result ≡ specs.left_outside refused.now homes.now waiting.now }
+{
+    let mut left = homes;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if among(rest[0].owner, refused) && has_home(left) { return true; }
+        left = later(left);
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn comes_new(refused: &[u64], out: &[u64], owners: &[Berth], homes: &[Option<usize>], waiting: &[Question]) -> usize
+    ensures { result ≡ specs.comes_new 0 refused.now out.now owners.now homes.now waiting.now }
+{
+    let mut n: usize = 0;
+    let mut left = homes;
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        let id = rest[0].owner;
+        if !(has_place(id, owners) || has_home(left) || among(id, refused) || among(id, out)) { n += 1; }
+        left = later(left);
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
 fn counted(memory: &Memory, over: u64, least: u64, grow: usize, reads: usize, waits: u64, ends: &[(u64, u64)], refused: &[u64], h: &Flights) -> Count
     requires { least ≤ 100 }
     ensures { result ≡ specs.counted memory.now over least grow reads waits ends.now refused.now h.now }
@@ -1157,7 +1188,8 @@ fn counted(memory: &Memory, over: u64, least: u64, grow: usize, reads: usize, wa
     let costs = paid_for(step, grow, &h.turns, &h.owners, leads_alone(h), &h.waiting, &costs_let_in(room, step, grow, refused, &out, h, news, open_seats, t));
     let weights = weights_of(step, &homes, &costs, &h.owners);
     let total = loose_beside(step, &homes, &costs, let_in(room, step, grow, refused, &out, h, news, open_seats, t), &h.owners);
-    Count { yields, homes_kept: homes, weights, total }
+    let comes = if left_outside(refused, &homes, &h.waiting) { comes_new(refused, &out, &h.owners, &homes, news) } else { 0 };
+    Count { yields, homes_kept: homes, weights, total, comes }
 }
 
 #[total]
@@ -1282,6 +1314,58 @@ fn loose_given(room: u64, worths: &[u64], seats: &[Seat], owners: &[Berth], coun
 }
 
 #[total]
+fn cheapest(worths: &[u64], count: usize, ready: Vec<bool>) -> Vec<usize>
+    ensures { result ≡ specs.cheapest worths.now count ready }
+{
+    let mut out = Vec::new();
+    let mut turns = count;
+    let mut free = ready;
+    while turns > 0 {
+        let Some(p) = lowest(worths, &free) else { return out; };
+        mark(&mut free, p, false);
+        out.push(p);
+        turns -= 1;
+    }
+    out
+}
+
+#[total]
+fn barred(places: &[usize], ready: Vec<bool>) -> Vec<bool>
+    ensures { result ≡ specs.barred places.now ready }
+{
+    let mut free = ready;
+    let mut rest = places;
+    while !rest.is_empty() {
+        mark(&mut free, rest[0], false);
+        rest = &rest[1..];
+    }
+    free
+}
+
+#[total]
+fn empty_places(places: &[Spot]) -> usize
+    ensures { result ≡ specs.empty_places 0 places.now }
+{
+    let mut n: usize = 0;
+    let mut rest = places;
+    while !rest.is_empty() {
+        if !rest[0].shut && rest[0].size == 0 { n += 1; }
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[total]
+fn making_way(waits: u64, worths: &[u64], seats: &[Seat], owners: &[Berth], count: &Count, gone: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.making_way waits worths.now seats.now owners.now count.now gone.now }
+{
+    if waits == 0 { return Vec::new(); }
+    let n = count.comes.saturating_sub(empty_places(&spots(seats, owners))).saturating_sub(gone.len());
+    if n == 0 { return Vec::new(); }
+    cheapest(worths, n, barred(gone, open_now(false, &count.homes_kept, seats, owners, &count.weights)))
+}
+
+#[total]
 fn giving(memory: &Memory, over: u64, least: u64, grow: usize, reads: usize, waits: u64, marks: &[Mark], worths: &[u64], refused: &[u64], h: &Flights, second: bool) -> Vec<usize>
     requires { least ≤ 100 }
     ensures { result ≡ specs.giving memory.now over least grow reads waits marks.now worths.now refused.now h.now second }
@@ -1289,9 +1373,12 @@ fn giving(memory: &Memory, over: u64, least: u64, grow: usize, reads: usize, wai
     if flying(h, second) { return Vec::new(); }
     let ends = ends_of(h);
     let count = counted(memory, over, least, grow, reads, waits, &ends, refused, h);
-    let mut loose = loose_given(room_of(memory), &worths_now(marks, worths, &h.seats), &h.seats, &h.owners, &count);
+    let now = worths_now(marks, worths, &h.seats);
+    let mut loose = loose_given(room_of(memory), &now, &h.seats, &h.owners, &count);
+    let mut more = making_way(waits, &now, &h.seats, &h.owners, &count, &loose);
     let mut out = count.yields;
     out.append(&mut loose);
+    out.append(&mut more);
     out
 }
 
