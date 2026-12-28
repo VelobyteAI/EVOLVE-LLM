@@ -14,6 +14,7 @@ from vllm.config import ModelConfig
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.entrypoints.openai.completion.protocol import CompletionRequest
 
+NEEDS, SECONDS = ("vllm", "model"), 120
 VOCABULARY, NAMES = 151936, ("temperature", "top_p", "top_k", "min_p")
 FILES = [
     {"do_sample": True, "temperature": 0.6, "top_k": 20, "top_p": 0.95}, {}, {"do_sample": False}, {"do_sample": False, "temperature": 0.7}, {"top_p": 0.8}, {"temperature": 0.0, "top_k": 5}, {"temperature": 1.0, "top_k": 50, "top_p": 1.0},

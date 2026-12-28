@@ -9,6 +9,7 @@ from os.path import abspath, dirname
 sys.path[:0] = [dirname(abspath(__file__)), f"{dirname(abspath(__file__))}/../process"]
 import serve
 
+NEEDS, SECONDS = ("vllm", "card"), 180
 ROWS, LENGTH, VOCABULARY, ROOM = 8, 256, 151936, 4
 WARM = [0, 3, *b"0.8", 1, 3, *b"0.9", 4, 2, *b"42"]
 limits, budget, dice = [ROWS, LENGTH, VOCABULARY], 2048, random.Random(5)

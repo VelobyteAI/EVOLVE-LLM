@@ -14,6 +14,7 @@ import schemas
 import serve
 from transformers import AutoTokenizer
 
+NEEDS, SECONDS = ("vllm", "tokenizer"), 180
 VOCABULARY, LENGTH, PIECE, LONG, OTHERS = 151936, 8192, 256, 4000, 4
 OPENS, CLOSES = 151667, 151668
 tokenizer = AutoTokenizer.from_pretrained(sys.argv[1])

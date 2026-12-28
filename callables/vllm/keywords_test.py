@@ -18,6 +18,7 @@ from keywords import BINDING, FIELDS, KNOWN, NOTES, UNREADABLE, loose, loose_tag
 from patterns import held as simple, readable, settled, spelt
 from zod import PAIRS
 
+NEEDS, SECONDS = ("vllm", "jsonschema"), 180
 STRING, INTEGER, OBJECT, ARRAY = ({"type": kind} for kind in ("string", "integer", "object", "array"))
 AB = {"a": INTEGER, "b": INTEGER}
 HOLDS = [

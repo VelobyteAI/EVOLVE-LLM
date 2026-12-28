@@ -20,6 +20,7 @@ from spans import spans
 from vllm.v1.structured_output.backend_xgrammar import STRING_SUPPORTED_FORMATS
 from zod import PAIRS
 
+NEEDS, SECONDS = ("vllm", "tokenizer"), 180
 tokenizer = AutoTokenizer.from_pretrained(sys.argv[1])
 VOCABULARY, dice = 151936, random.Random(3)
 schemas.cached_tokenizer_from_config = lambda model: tokenizer
