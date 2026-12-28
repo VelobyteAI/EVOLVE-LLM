@@ -12,6 +12,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`conversing`](conversing), [`conversing-log`](conversing-log) | The same for [chat behind veils](#an-engine-for-chat-behind-veils), and its selection. **The worker is built for this one by default.** |
 | [`sharing`](sharing), [`sharing-log`](sharing-log) | The same for a callable whose sequences [share one memory](#an-engine-whose-texts-share-memory) |
 | [`answering`](answering), [`answering-log`](answering-log) | Chat that [answers more kinds of request](#an-engine-that-answers-more-kinds-of-request), and its selection. It stands beside the default, and you get it only by asking for it. |
+| [`answering_qwen4`](answering_qwen4), [`answering_qwen4-log`](answering_qwen4-log) | The same for [Qwen 4 with tools and thinking](#an-agent-on-qwen-4), and its selection |
 | [`drawing-log`](drawing-log) | Another selection for `welcoming`. It doesn't guess the next tokens from the text, and lets the callable draw several in one call where it offers that. For callables where a check of several tokens costs much more than one token, such as [vLLM's with its default attention backend](../../callables/vllm/README.md). |
 | [`build`](build) | The whole worker: the realized selection and `prove`. One worker serves every configuration. With `SERVE_CONFIG` it also makes the files of that one beside it, ready for `serve`. The workflow for `build/` branches runs it. |
 | [`prove`](prove) | Proving and linking the connector, the provider and the worker around a realized engine. The workflow for `try/` branches runs it, and keeps the workers it builds for a week, as the artifact `workers` with a folder for each. The file `which` in it says which were built and which were left out, because [nothing they rest on had changed](../tools/touched). Those you get from a `build/` branch. Put `model.bin`, `tokens.bin` and `callable.conf` from [`profile.py`](../tools/profile.py) beside it to run it. |
@@ -201,6 +202,16 @@ If they don't fit, `serve` ends with exit 3 before the worker starts. Nothing of
 Its numbers [can be handed over at the start](#numbers-handed-over-at-the-start) as those of `conversing-log`: `PROBLEM=opened SELECTION=framework/first/answering-log`.
 
 **With all three entries it has served a small real model,** Qwen3-0.6B in float32, always with the most likely token, through `serve` and the [vLLM callable](../../callables/vllm) with `"schemas": true`. Replies with several stop texts were the plain reply cut at the right place. Every reply under a schema that came to its end kept to it, whole and streamed: objects, nested objects, arrays, fixed choices, patterns, shared definitions and `json_object`. Every call for a tool had an offered name and a JSON object as its arguments, also with two calls in one reply and in second turns with results. A reply broken off inside a call, by a stop text, by `max_tokens` or by the model's own end, was never marked `tool_calls`. The model's own end inside a call was put in by the script. Requests with tools, with stop texts and plain ones, served side by side, each got the reply they get alone, and so did requests with schemas beside plain ones. The refusals were as the table says, with the field named, except that a schema only the compiler refuses gets an error 500. Not tried: a larger model, bfloat16, a temperature above 0, and a model that thinks first together with a schema.
+
+## An agent on Qwen 4
+
+**You run an agent on Qwen 4.** [`answering_qwen4`](answering_qwen4) answers conversations with tools in the model's own form, and the model thinks before it answers or calls. Build it with `PROBLEM=answering_qwen4 SELECTION=framework/first/answering_qwen4-log framework/first/build`.
+
+* **What is different:** a request that offers tools, or has earlier calls or results in it. All others are answered as in the [first two entries](#an-engine-that-answers-more-kinds-of-request) of `answering`, without thinking.
+* **Thoughts** come in `reasoning`, unless the client says `include_reasoning: false`. A call inside them stays a thought. A reply that runs out of tokens there ends with `length`, and its `content` is `null`. The configuration's `default_tokens` counts thoughts too.
+* **Refused with the reason, in such a conversation:** `enable_thinking: false`, `reasoning_effort`, a `response_format`, a forced call and `parallel_tool_calls: false`.
+* **Not looked at:** `strict` in a tool, as in `answering`. The client has to check the arguments.
+* **Only for Qwen 4.** The model has no chat template in `tokenizer_config.json`. So `serve` compares less than for Qwen3: only that there is none, and how a prompt ends.
 
 ## When the worker stops
 

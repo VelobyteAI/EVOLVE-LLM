@@ -17,7 +17,8 @@ THREES = PLAIN.replace(r"\p{N}|", r"\p{N}{1,3}|")
 RULES = {PLAIN: {}, MARKED: {"M": 1}, THREES: {"N": 5}}
 FORM = 23
 NEVER = 0xffffffff
-TOOLS = {"qwen3": ("a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8", [151644, 77091, 198, 151667, 271, 151668, 271])}
+TOOLS = {"qwen3": ("a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8", [151644, 77091, 198, 151667, 271, 151668, 271]),
+         "qwen4": (None, [248045, 74455, 198, 248068, 248069])}
 SIGNS = (b"<|im_start|>", b"<|im_end|>", b"<tool_call>", b"</tool_call>", b"<tool_response>", b"</tool_response>", b"<think>", b"</think>")
 SILENT = {"before": [], "lead": "", "after": [], "next": []}
 
