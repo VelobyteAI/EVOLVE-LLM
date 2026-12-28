@@ -1,0 +1,148 @@
+use Rattle.first_in.specs as FI
+use Rattle.greedy_dual.specs as GD
+use Rattle.last_in.specs as LI
+use Rattle.least_recent.specs as LR
+use Rattle.least_used.specs as LU
+use Rattle.most_recent.specs as MR
+use Rattle.quad_lrfu.specs as QL
+use Rattle.scan_lfu_lru.specs as SL
+use Rattle.turn_states.specs.Noting as TN
+use Rattle.turn_states.specs.Shelving as TS
+use Rattle.two_segment.specs as TW
+use Rattle.wanted_lfu_lru.specs as WL
+use Rattle.wanted_states.specs.Noting as WN
+use Rattle.wanted_states.specs.Shelving as WS
+from Rattle.awaited.specs.Queue use arrived
+from Rattle.awaited.types use Waiting
+from Rattle.contract.types use Ground
+from Rattle.followed.types use Line
+from Rattle.law.specs.Callable use Bytes
+from Rattle.scoring.specs use Score, Stored, below, one_by_one, rates
+from Rattle.shelved.specs use Plan, nothing
+from Rattle.shelved.specs.Shelving use since
+from Rattle.shelved.types use Best
+from Rattle.turn_states.specs.Looking use looked
+from Rattle.turn_states.types use Job, Mark, Shelf, Sizes
+from Rattle.watching.specs use Watcher
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from native.Bool use ltb
+from native.List use length
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, fun_ext, ◌∙◌
+
+abbrev zero_stored : Stored → Stored
+zero_stored v = record { length = v.length; idle = v.idle; age = v.age; uses = v.uses; wanted = 0 }
+
+abbrev pub clear_wanted : List Stored → List Stored
+clear_wanted [] = []
+clear_wanted (v ∷ vs) = zero_stored v ∷ clear_wanted vs
+
+abbrev pub Ignores_wanted : Score Stored → Type 0
+Ignores_wanted w = (m : w.State) (vs : List Stored) → w.step m vs ≡ w.step m (clear_wanted vs)
+
+abbrev mk_watcher : (w : Score Stored) → (w.State × TN.Memory → ℕ → Bytes → (w.State × TN.Memory) × Bytes) → Watcher
+mk_watcher w nt = record {
+    State = w.State × TN.Memory;
+    first = (w.first, ([], record { kept = []; marks = []; clock = 0 }, []));
+    waits = λ x letter. (x.0, (x.1.0, x.1.1, arrived x.1.2 letter));
+    hears = λ x port ws. (x.0, TN.heard x.1 port ws);
+    notes = nt }
+
+mul_zero : (a : ℕ) → a * 0 ≡ 0
+mul_zero _ = grind
+
+clear_seen : (ws : List Waiting) (clock : ℕ) (ls : List Line) (ms : List Mark) → clear_wanted (WS.seen_all ws clock ls ms) ≡ TS.seen_all clock ls ms
+clear_seen _ _ [] _ = refl
+clear_seen _ _ (_ ∷ _) [] = refl
+clear_seen ws clock (l ∷ ls) (m ∷ ms) =
+    ap (record { length = length l.text; idle = since clock m.last; age = since clock m.made; uses = m.uses; wanted = 0 } ∷◌) (clear_seen ws clock ls ms)
+
+choose_eq : (w : Score Stored) → Ignores_wanted w → (ws : List Waiting) (m : w.State) (s : Shelf) (room : ℕ) (b : Best) → WS.choose ws w m s room b ≡ TS.choose w m s room b
+choose_eq w ign ws m s room b =
+    let step_eq = ign m (WS.seen_all ws s.clock s.kept s.marks) ∙ ap (w.step m) (clear_seen ws s.clock s.kept s.marks) in
+    rw step_eq refl
+
+stash_eq : (w : Score Stored) → Ignores_wanted w → (plan : Plan) (store room over : ℕ) (named : List ℕ) (ws : List Waiting) (m : w.State) (s : Shelf × Bytes) (job : Job) →
+    WS.stash plan store room over named ws w m s job ≡ TS.stash plan store room over named w m s job
+stash_eq w ign plan store room over named ws m s job =
+    let b = TS.nearest s.0.kept s.0.marks over job.ends job.line.text 0 nothing in
+    rw (choose_eq w ign ws m s.0 room b) refl
+
+stash_all_eq : (w : Score Stored) → Ignores_wanted w → (plan : Plan) (store room over : ℕ) (named : List ℕ) (ws : List Waiting) (m : w.State) (s : Shelf × Bytes) (jobs : List Job) →
+    WS.stash_all plan store room over named ws w m s jobs ≡ TS.stash_all plan store room over named w m s jobs
+stash_all_eq _ _ _ _ _ _ _ _ _ [] = refl
+stash_all_eq w ign plan store room over named ws m s (job ∷ jobs) =
+    let z = WS.stash plan store room over named ws w m s job in
+    let z2 = TS.stash plan store room over named w m s job in
+    let hz : z ≡ z2 = stash_eq w ign plan store room over named ws m s job in
+    ap (λ r. WS.stash_all plan store room over named ws w r.0 r.1 jobs) hz ∙
+    stash_all_eq w ign plan store room over named ws z2.0 z2.1 jobs
+
+pub wanted_states_is_turn_states : (n : ℕ) (g : Ground) (plan : Plan) (w : Score Stored) (less gain over : ℕ) →
+    Ignores_wanted w →
+    WN.wanted_states n g plan w less gain over ≡ TN.turn_states n g plan w less gain over
+wanted_states_is_turn_states n g plan w less gain over ign =
+    let store = (TN.nth_of g.first.stores n).0 in
+    let room = (TN.nth_of g.first.stores n).1 in
+    let z : Sizes = record { less = less; gain = gain; over = over } in
+    ap (mk_watcher w) (fun_ext (λ x. fun_ext (λ port. fun_ext (λ ws.
+      let k = looked store z x.1.0 x.1.2 port ws (TN.ticked x.1.1, []) in
+      let h = stash_all_eq w ign plan store room over k.0.named k.0.waiting x.0 k.1 k.0.jobs in
+      rw h refl))))
+
+rates_eq : (f : Stored → ℕ) → ((v : Stored) → f v ≡ f (zero_stored v)) → (vs : List Stored) → rates f vs ≡ rates f (clear_wanted vs)
+rates_eq _ _ [] = refl
+rates_eq f hf (v ∷ vs) = rw (hf v) (ap (f (zero_stored v) ∷◌) (rates_eq f hf vs))
+
+one_by_one_ignores : (f : Stored → ℕ) → ((v : Stored) → f v ≡ f (zero_stored v)) → Ignores_wanted (one_by_one f)
+one_by_one_ignores f hf m vs = ap (λ r. (m, r)) (rates_eq f hf vs)
+
+pub first_in_ignores_wanted : Ignores_wanted FI.first_in
+first_in_ignores_wanted = one_by_one_ignores FI.rate (λ _. refl)
+
+pub last_in_ignores_wanted : Ignores_wanted LI.last_in
+last_in_ignores_wanted = one_by_one_ignores LI.rate (λ _. refl)
+
+pub least_recent_ignores_wanted : Ignores_wanted LR.least_recent
+least_recent_ignores_wanted = one_by_one_ignores LR.rate (λ _. refl)
+
+pub most_recent_ignores_wanted : Ignores_wanted MR.most_recent
+most_recent_ignores_wanted = one_by_one_ignores MR.rate (λ _. refl)
+
+pub least_used_ignores_wanted : Ignores_wanted LU.least_used
+least_used_ignores_wanted = one_by_one_ignores LU.rate (λ _. refl)
+
+pub two_segment_ignores_wanted : Ignores_wanted TW.two_segment
+two_segment_ignores_wanted = one_by_one_ignores TW.rate (λ _. refl)
+
+gd_given_up : (most : ℕ) (ks : List GD.Kept) (vs : List Stored) → GD.given_up most ks vs ≡ GD.given_up most ks (clear_wanted vs)
+gd_given_up _ [] _ = refl
+gd_given_up _ (_ ∷ _) [] = refl
+gd_given_up most (k ∷ ks) (v ∷ vs) = gd_given_up (cond (GD.is_gone k v && ltb most k.worth) k.worth most) ks vs
+
+gd_renewed : (factor deep extra lost : ℕ) (ks : List GD.Kept) (vs : List Stored) → GD.renewed factor deep extra lost ks vs ≡ GD.renewed factor deep extra lost ks (clear_wanted vs)
+gd_renewed _ _ _ _ _ [] = refl
+gd_renewed factor deep extra lost ks (v ∷ vs) =
+    ap (GD.one_renewed factor deep extra lost (GD.next_kept ks) v ∷◌) (gd_renewed factor deep extra lost (GD.rest_of ks) vs)
+
+gd_scores : (ks : List GD.Kept) (vs : List Stored) → GD.scores ks vs ≡ GD.scores ks (clear_wanted vs)
+gd_scores _ [] = refl
+gd_scores ks (v ∷ vs) = ap ((GD.lesser (GD.next_kept ks).worth 2147483647 * 4294967296 + below v.idle) ∷◌) (gd_scores (GD.rest_of ks) vs)
+
+pub greedy_dual_ignores_wanted : (factor deep extra : ℕ) → Ignores_wanted (GD.greedy_dual factor deep extra)
+greedy_dual_ignores_wanted factor deep extra ks vs =
+    let hgu = gd_given_up 0 ks vs in
+    let hren = ap (λ l. GD.renewed factor deep extra l ks vs) hgu ∙ gd_renewed factor deep extra (GD.given_up 0 ks (clear_wanted vs)) ks vs in
+    let now = GD.renewed factor deep extra (GD.given_up 0 ks (clear_wanted vs)) ks (clear_wanted vs) in
+    let hsc = ap (λ n. GD.scores n vs) hren ∙ gd_scores now vs in
+    rw (hren, hsc) refl
+
+pub wanted_lfu_lru_zero_ignores_wanted : (uw ld : ℕ) → Ignores_wanted (WL.wanted_lfu_lru 0 uw ld)
+wanted_lfu_lru_zero_ignores_wanted uw ld = one_by_one_ignores (WL.rate 0 uw ld) (λ v. rw (mul_zero (WL.few v.wanted)) refl)
+
+pub scan_lfu_lru_zero_ignores_wanted : (gi rw lw : ℕ) → Ignores_wanted (SL.scan_lfu_lru gi rw lw 0)
+scan_lfu_lru_zero_ignores_wanted gi rw lw = one_by_one_ignores (SL.rate gi rw lw 0) (λ s. rw (mul_zero (SL.cap_w s.wanted)) refl)
+
+pub quad_lrfu_zero_ignores_wanted : (lw qw ds : ℕ) → Ignores_wanted (QL.quad_lrfu 0 lw qw ds)
+quad_lrfu_zero_ignores_wanted lw qw ds = one_by_one_ignores (QL.rate 0 lw qw ds) (λ v. rw (mul_zero (QL.cap_w v.wanted)) refl)
