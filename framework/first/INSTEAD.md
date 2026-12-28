@@ -188,7 +188,7 @@ framework/first/guard/all
 | A log can't be played, and no `LOG.unplayable` beside it says why, as for [`drawing-log`](drawing-log.unplayable) | warns |
 | A log with such a file can be played after all | warns |
 
-With two files, the names of the changed files and of the changed packages, it plays only the logs whose engines rest on something that changed. `try` runs it that way.
+With two files, the names of the changed files and of the changed packages, it plays only the logs whose engines rest on something that changed. It assembles each engine first and looks at what is in it, since a log doesn't name every package that EVOLVE puts in. `try` runs it that way, with a job for each log that [`guard/logs`](guard/logs) lists.
 
 **What did my change do?** [`guard/beside`](guard/beside) sets two logs side by side. Both engines hear the same letters and the same answers, and at the first call that isn't equal it says what each one sends:
 
