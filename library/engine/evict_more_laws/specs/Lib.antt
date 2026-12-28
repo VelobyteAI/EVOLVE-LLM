@@ -1,0 +1,196 @@
+use Rattle.clock_pro_evict.specs as CP
+use Rattle.rate_lrfu_evict.specs as RL
+use Rattle.slo_decay_evict.specs as SD
+from Rattle.goes_out.specs use Idle_out, Old_out, Rarely_used_out, Unwanted_out
+from Rattle.scoring.specs use Stored, one_by_one, rates
+from Rattle.wanted_states_laws.specs use Ignores_wanted, clear_wanted
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_zero : (a : ℕ) → a * 0 ≡ 0
+mul_zero _ = grind
+
+cond_same : (b : Bool) → cond b 0 0 ≡ 0
+cond_same true = refl
+cond_same false = refl
+
+mul_le_left : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc a) zero _ wrong = absurd (omega only wrong)
+mul_le_left (suc a) (suc b) c less = let rest = mul_le_left a b c (omega only less) in omega only rest
+
+mul_le_right : (a b c : ℕ) → b ≤ c → a * b ≤ a * c
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc a) b c less = let rest = mul_le_right a b c less in omega only (rest, less)
+
+div_le_self : (a d : ℕ) → a / d ≤ a
+div_le_self _ zero = omega
+div_le_self a (suc d) =
+    let le1 : (a / suc d) * 1 ≤ (a / suc d) * suc d = mul_le_right (a / suc d) 1 (suc d) omega in
+    let mul_le : (a / suc d) * suc d ≤ a = grind in
+    omega only (le1, mul_le)
+
+div_lt_of_gap : (a b d : ℕ) → 0 < d → a + d ≤ b → a / d < b / d
+div_lt_of_gap a b d hpos hgap =
+    let qa = a / d in
+    let qb = b / d in
+    let bound : suc qa * d ≤ a + d =
+        let top : a < suc qa * d = grind only hpos in
+        let low : qa * d ≤ a = grind only hpos in
+        omega only (top, low) in
+    let sub_le : suc qa * d ≤ b = omega only (bound, hgap) in
+    let b_lt : b < suc qb * d = grind only hpos in
+    let lt_prod : suc qa * d < suc qb * d = omega only (sub_le, b_lt) in
+    omega only (le_from_mul (suc qa) (suc qb) d lt_prod)
+  where
+    le_from_mul : (x y m : ℕ) → x * m < y * m → x < y
+    le_from_mul x y m lt =
+        bool_cases (ltb x y)
+          (λ h. grind only h)
+          (λ h.
+            let ge : y ≤ x = grind only h in
+            let mge : y * m ≤ x * m = mul_le_left y x m ge in
+            absurd (omega only (lt, mge)))
+
+div_anti_le : (n d1 d2 : ℕ) → 0 < d1 → d1 ≤ d2 → n / d2 ≤ n / d1
+div_anti_le n d1 d2 hpos hle =
+    let q2 = n / d2 in
+    let q1 = n / d1 in
+    let p2 : q2 * d2 ≤ n = grind only (hpos, hle) in
+    let p1 : q2 * d1 ≤ q2 * d2 = mul_le_right q2 d1 d2 hle in
+    let b_lt : n < suc q1 * d1 = grind only hpos in
+    let lt_prod : q2 * d1 < suc q1 * d1 = omega only (p1, p2, b_lt) in
+    le_from_mul q2 q1 d1 lt_prod
+  where
+    le_from_mul : (x y m : ℕ) → x * m < suc y * m → x ≤ y
+    le_from_mul x y m lt =
+        bool_cases (leb x y)
+          (λ h. grind only h)
+          (λ h.
+            let ge : suc y ≤ x = grind only h in
+            let mge : suc y * m ≤ x * m = mul_le_left (suc y) x m ge in
+            absurd (omega only (lt, mge)))
+
+abbrev zero_stored : Stored → Stored
+zero_stored v = record { length = v.length; idle = v.idle; age = v.age; uses = v.uses; wanted = 0 }
+
+rates_eq : (f : Stored → ℕ) → ((v : Stored) → f v ≡ f (zero_stored v)) → (vs : List Stored) → rates f vs ≡ rates f (clear_wanted vs)
+rates_eq _ _ [] = refl
+rates_eq f hf (v ∷ vs) = rw (hf v) (ap (f (zero_stored v) ∷◌) (rates_eq f hf vs))
+
+pub rate_lrfu_zero_ignores_wanted : (rw rs sg : ℕ) → Ignores_wanted (RL.rate_lrfu_evict rw rs 0 0 sg)
+rate_lrfu_zero_ignores_wanted rw rs sg m vs = ap (λ r. (m, r)) (rates_eq (RL.rate rw rs 0 0 sg) one vs)
+  where
+    one : (v : Stored) → RL.rate rw rs 0 0 sg v ≡ RL.rate rw rs 0 0 sg (zero_stored v)
+    one v =
+        let h1 = mul_zero (RL.cap_l v.wanted) in
+        let h2 = mul_zero (RL.cap_l v.length) in
+        let sg1 = cond (leb sg 256) sg 256 in
+        let idle = RL.cap_t v.idle in
+        let hc1 = cond_same (leb v.uses 1 && (eqb v.wanted 0 && leb sg1 idle)) in
+        let hc2 = cond_same (leb v.uses 1 && (true && leb sg1 idle)) in
+        rw (h1, h2, hc1, hc2) refl
+
+pub rate_lrfu_old_out : (rw rs ww lw sg : ℕ) → 1 ≤ rw → Old_out (RL.rate_lrfu_evict rw rs ww lw sg)
+rate_lrfu_old_out rw rs ww lw sg hrw =
+    let rw1 = cond (leb rw 64) rw 64 in
+    let rw_lo : 1 ≤ rw1 = grind only hrw in
+    omega only rw_lo
+
+slo_decay_old_core : (qd af hl dw : ℕ) → 2 + 4096 / (2000 + af) ≤ 4096 / (200 + af) → hl ≤ 28 → Old_out (SD.slo_decay_evict qd af hl dw)
+slo_decay_old_core qd af hl dw hdiff hhl =
+    let cost = 1 + 1000 / qd in
+    let c_hi : cost ≤ 1001 = let d = div_le_self 1000 qd in omega only d in
+    let fo = 4096 / (2000 + af) in
+    let fy = 4096 / (200 + af) in
+    let fy_hi : fy ≤ 20 =
+        let anti : 4096 / (200 + af) ≤ 4096 / 200 = div_anti_le 4096 200 (200 + af) omega omega in
+        omega only anti in
+    let no = (fo + 1) * cost * 64 in
+    let ny = (fy + 1) * cost * 64 in
+    let gap : no + (100 + hl) ≤ ny =
+        let m1 : (fo + 3) * cost ≤ (fy + 1) * cost = mul_le_left (fo + 3) (fy + 1) cost (omega only hdiff) in
+        omega only (m1, hhl) in
+    let lt : no / (100 + hl) < ny / (100 + hl) = div_lt_of_gap no ny (100 + hl) omega gap in
+    let ny_hi : ny < 4294967295 =
+        let m1 : (fy + 1) * cost ≤ 21 * cost = mul_le_left (fy + 1) 21 cost (omega only fy_hi) in
+        omega only (m1, c_hi) in
+    let qy_hi : ny / (100 + hl) ≤ ny = div_le_self ny (100 + hl) in
+    let qo_hi : no / (100 + hl) ≤ no = div_le_self no (100 + hl) in
+    grind only (lt, ny_hi, qy_hi, qo_hi, gap)
+
+pub slo_decay_old_out_short : (qd af hl dw : ℕ) → af ≤ 64 → hl ≤ 732 → Old_out (SD.slo_decay_evict qd af hl dw)
+slo_decay_old_out_short qd af hl dw haf hhl =
+    let cost = 1 + 1000 / qd in
+    let c_hi : cost ≤ 1001 = let d = div_le_self 1000 qd in omega only d in
+    let fo = 4096 / (2000 + af) in
+    let fy = 4096 / (200 + af) in
+    let fo_hi : fo ≤ 2 =
+        let anti : 4096 / (2000 + af) ≤ 4096 / 2000 = div_anti_le 4096 2000 (2000 + af) omega omega in
+        omega only anti in
+    let fy_lo : 15 ≤ fy =
+        let anti : 4096 / 264 ≤ 4096 / (200 + af) = div_anti_le 4096 (200 + af) 264 omega (omega only haf) in
+        omega only anti in
+    let fy_hi : fy ≤ 20 =
+        let anti : 4096 / (200 + af) ≤ 4096 / 200 = div_anti_le 4096 200 (200 + af) omega omega in
+        omega only anti in
+    let no = (fo + 1) * cost * 64 in
+    let ny = (fy + 1) * cost * 64 in
+    let gap : no + (100 + hl) ≤ ny =
+        let m1 : (fo + 14) * cost ≤ (fy + 1) * cost = mul_le_left (fo + 14) (fy + 1) cost (omega only (fo_hi, fy_lo)) in
+        omega only (m1, hhl) in
+    let lt : no / (100 + hl) < ny / (100 + hl) = div_lt_of_gap no ny (100 + hl) omega gap in
+    let ny_hi : ny < 4294967295 =
+        let m1 : (fy + 1) * cost ≤ 21 * cost = mul_le_left (fy + 1) 21 cost (omega only fy_hi) in
+        omega only (m1, c_hi) in
+    let qy_hi : ny / (100 + hl) ≤ ny = div_le_self ny (100 + hl) in
+    let qo_hi : no / (100 + hl) ≤ no = div_le_self no (100 + hl) in
+    grind only (lt, ny_hi, qy_hi, qo_hi, gap)
+
+pub slo_decay_old_out_wide : (qd af hl dw : ℕ) → af ≤ 1024 → hl ≤ 28 → Old_out (SD.slo_decay_evict qd af hl dw)
+slo_decay_old_out_wide qd af hl dw haf hhl =
+    let hdiff : 2 + 4096 / (2000 + af) ≤ 4096 / (200 + af) =
+        bool_cases (leb af 48)
+          (λ hle.
+            let af_le : af ≤ 48 = grind only hle in
+            let fo_hi : 4096 / (2000 + af) ≤ 2 =
+                let anti : 4096 / (2000 + af) ≤ 4096 / 2000 = div_anti_le 4096 2000 (2000 + af) omega omega in
+                omega only anti in
+            let fy_lo : 16 ≤ 4096 / (200 + af) =
+                let anti : 4096 / 248 ≤ 4096 / (200 + af) = div_anti_le 4096 (200 + af) 248 omega (omega only af_le) in
+                omega only anti in
+            omega only (fo_hi, fy_lo))
+          (λ hgt.
+            let af_ge : 49 ≤ af = grind only hgt in
+            let fo_hi : 4096 / (2000 + af) ≤ 1 =
+                let anti : 4096 / (2000 + af) ≤ 4096 / 2049 = div_anti_le 4096 2049 (2000 + af) omega (omega only af_ge) in
+                omega only anti in
+            let fy_lo : 3 ≤ 4096 / (200 + af) =
+                let anti : 4096 / 1224 ≤ 4096 / (200 + af) = div_anti_le 4096 (200 + af) 1224 omega (omega only haf) in
+                omega only anti in
+            omega only (fo_hi, fy_lo)) in
+    slo_decay_old_core qd af hl dw hdiff hhl
+
+pub clock_pro_unwanted_cold : (cm rb cw dw : ℕ) → 4 ≤ cm → Unwanted_out (CP.clock_pro_evict cm rb cw dw)
+clock_pro_unwanted_cold cm rb cw dw hcm =
+    let h : leb 4 cm ≡ true = grind only hcm in
+    rw h omega
+
+pub clock_pro_idle_cold : (cm rb cw dw : ℕ) → 4 ≤ cm → Idle_out (CP.clock_pro_evict cm rb cw dw)
+clock_pro_idle_cold cm rb cw dw hcm =
+    let h : leb 4 cm ≡ true = grind only hcm in
+    rw h omega
+
+pub rate_lrfu_rarely_used_scan : (rw rs ww lw sg : ℕ) → 1 ≤ lw → sg ≤ 100 → Rarely_used_out (RL.rate_lrfu_evict rw rs ww lw sg)
+rate_lrfu_rarely_used_scan rw rs ww lw sg hlw hsg =
+    let lw1 = cond (leb lw 16) lw 16 in
+    let lw_lo : 1 ≤ lw1 = grind only hlw in
+    let sg_le : leb (cond (leb sg 256) sg 256) 100 ≡ true = grind only hsg in
+    rw sg_le (omega only lw_lo)
