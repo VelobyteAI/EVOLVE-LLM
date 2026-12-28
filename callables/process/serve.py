@@ -158,9 +158,10 @@ class Entry:
         self.text.waited = None
         del self.text.tokens[self.keep :], self.text.chosen[self.keep + 1 :]
 
-    def feed(self, tokens, asked):
-        self.text.tokens += tokens
-        self.text.chosen += [FAILED] * (len(tokens) - asked) + [OPEN] * asked
+    def feed(self, tokens, asked, drawn=0):
+        self.text.tokens += tokens + [OPEN] * drawn
+        self.text.chosen += [FAILED] * (len(tokens) + drawn - asked) + [OPEN] * asked
+        self.drawn, self.draw = drawn, self.draw - drawn
         self.text.unread, self.end = self.text.unread + 1, len(self.text.tokens)
         self.tokens, self.skip = self.tokens[len(tokens) :], max(0, self.skip - len(tokens))
 
@@ -178,8 +179,9 @@ class Entry:
         if chosen is False or self.text.waited is not None:
             return self.wait()
         self.text.chosen[self.end + 1 - len(chosen) : self.end + 1] = chosen
-        if self.text.tokens[self.end : self.end + 1] == [OPEN]:
-            self.text.tokens[self.end] = chosen[-1]
+        for place in range(self.end - self.drawn, min(self.end + 1, len(self.text.tokens))):
+            if self.text.tokens[place] == OPEN:
+                self.text.tokens[place] = self.text.chosen[place]
         self.answer += chosen
         if not self.tokens and self.draw:
             self.tokens = self.answer[-1:]
@@ -234,8 +236,8 @@ def compared(menu):
 
 
 class Sequences:
-    def __init__(self, forward, limits, budget, tell, stores=(), carry=None, memory=None, pulse=lambda: None, kinds=None):
-        self.pulse, self.kinds = pulse, kinds or {}
+    def __init__(self, forward, limits, budget, tell, stores=(), carry=None, memory=None, pulse=lambda: None, kinds=None, draws=False):
+        self.pulse, self.kinds, self.draws = pulse, kinds or {}, draws
         self.forward, self.limits, self.budget, self.tell, self.carry = forward, limits, budget, tell, carry
         self.places, self.shelf = {name: places for name, places, _ in stores}, {}
         self.texts = {}
@@ -274,7 +276,7 @@ class Sequences:
             if entry:
                 entry.settings, entry.kind = own, self.kind(own)
         notes = list(asked(words))
-        once = not notes and not any(e.draw for e in entries) and sum(len(e.tokens) for e in entries) <= self.budget
+        once = not notes and (self.draws or not any(e.draw for e in entries)) and sum(len(e.tokens) for e in entries) <= self.budget
         once = once and len(entries) <= (self.rows or len(entries))
         if not once or not all(entry.ready() for entry in entries):
             self.finish()
@@ -359,14 +361,15 @@ class Sequences:
     def launch(self, mode, moves, pending, fits=True):
         now, rest = pending[: self.rows], pending[self.rows or len(pending) :]
         sizes = shares([len(entry.tokens) for entry in now], self.budget)
-        rows = [(e.sequence, e.text.tokens, e.tokens[:n], max(0, n - e.skip), e.settings) for e, n in zip(now, sizes)]
+        drawn = [e.draw if self.draws and n == len(e.tokens) else 0 for e, n in zip(now, sizes)]
+        rows = [(e.sequence, e.text.tokens, e.tokens[:n], max(0, n + d - e.skip), e.settings, *([d] if self.draws else [])) for e, n, d in zip(now, sizes, drawn)]
         try:
             results = fits and (self.forward(mode, moves, rows) if rows else [])
         except Exception as error:
             tell(error)
             results = False
-        for entry, (_, _, tokens, wanted, _) in zip(now, rows):
-            entry.feed(tokens, wanted)
+        for entry, (_, _, tokens, wanted, *_), more in zip(now, rows, drawn):
+            entry.feed(tokens, wanted, more)
         return now, rest, results
 
     def look(self):
@@ -465,7 +468,7 @@ def session(line, model):
     finally:
         pulse(0)
     chosen = config.get("menu", True) and getattr(model.module, "MENU", None) or {}
-    sequences = Sequences(model.forward, limits, budget, line.reply, *model.stores, pulse=pulse, kinds=compared(chosen))
+    sequences = Sequences(model.forward, limits, budget, line.reply, *model.stores, pulse=pulse, kinds=compared(chosen), draws=getattr(model.module, "DRAWS", False))
     pulse()
     pulse(0)
     menu = json.dumps(model.module.MENU).encode() if config.get("menu", True) and hasattr(model.module, "MENU") else b""
