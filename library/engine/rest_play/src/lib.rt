@@ -85,6 +85,12 @@ struct Room {
     cheap: usize,
     wait: usize,
     worst: usize,
+    tokens: usize,
+    left: Vec<(usize, usize)>,
+    warm: usize,
+    missed: usize,
+    unseen: usize,
+    cold: usize,
     seed: u64,
     broken: usize,
     over: usize,
@@ -347,6 +353,46 @@ fn charge(room: &mut Room, text: &[u32], tokens: usize) {
 }
 
 #[total]
+fn leaves(room: &mut Room, slot: usize, new: usize) {
+    if slot >= room.held.len() { return; }
+    let size = room.held[slot].text.len();
+    let owner = owner_of(&room.held[slot].text);
+    if size == 0 || owner == new { return; }
+    let mut out = Vec::new();
+    for one in std::mem::take(&mut room.left) {
+        if one.0 != owner { out.push(one); }
+    }
+    out.push((owner, size));
+    room.left = out;
+}
+
+#[total]
+fn remembered(room: &Room, owner: usize) -> bool {
+    let mut left = room.tokens;
+    let count = room.left.len();
+    for i in 0..count {
+        let one = &room.left[count - 1 - i];
+        if one.1 > left { return false; }
+        if one.0 == owner { return true; }
+        left = left.saturating_sub(one.1);
+    }
+    false
+}
+
+#[total]
+fn notes_start(room: &mut Room, text: &[u32], kept: usize) {
+    let owner = owner_of(text);
+    if owner >= room.chats.len() { return; }
+    if room.chats[owner].cost != 0 || room.chats[owner].turn <= 1 { return; }
+    let known = remembered(room, owner);
+    let found = kept >= SHARED.saturating_add(500);
+    if known && found { room.warm = room.warm.saturating_add(1); }
+    if known && !found { room.missed = room.missed.saturating_add(1); }
+    if !known && found { room.unseen = room.unseen.saturating_add(1); }
+    if !known && !found { room.cold = room.cold.saturating_add(1); }
+}
+
+#[total]
 fn asked(room: &mut Room, message: &[u8]) {
     let words = unpack_four(message);
     if words.len() < 3 { return; }
@@ -369,6 +415,8 @@ fn asked(room: &mut Room, message: &[u8]) {
         if there > here { room.used = room.used.saturating_add(1); }
         let tokens = text.len().saturating_sub(kept);
         let marks = if there > here { marks_after(&stored, kept, text.len(), room.unit) } else { marks_after(&old, kept, text.len(), room.unit) };
+        notes_start(room, &text, kept);
+        leaves(room, query.slot, owner_of(&text));
         charge(room, &text, tokens);
         read = read.saturating_add(tokens);
         made.push(Held { text, marks });
@@ -506,7 +554,7 @@ where
         some_words(&mut prompt, (i as u64).wrapping_add(1000), 1000);
         chats.push(Chat { prompt, said: Vec::new(), turn: 0, due: i.saturating_mul(at(&told, 7)), asked: false, came: 0, first: 0, cost: 0 });
     }
-    let mut room = Room { held, shelf, chats, calls: Vec::new(), busy: 0, now: 0, unit: at(&told, 6), count: 0, read: 0, saves: 0, finds: 0, used: 0, empty: 0, back: 0, cheap: 0, wait: 0, worst: 0, seed: at(&told, 8) as u64, broken: 0, over: 0, turns: at(&told, 1), pause: at(&told, 2), ends: at(&told, 3), more: at(&told, 4), same: at(&told, 5) };
+    let mut room = Room { held, shelf, chats, calls: Vec::new(), busy: 0, now: 0, unit: at(&told, 6), count: 0, read: 0, saves: 0, finds: 0, used: 0, empty: 0, back: 0, cheap: 0, wait: 0, worst: 0, tokens: at(&told, 9), left: Vec::new(), warm: 0, missed: 0, unseen: 0, cold: 0, seed: at(&told, 8) as u64, broken: 0, over: 0, turns: at(&told, 1), pause: at(&told, 2), ends: at(&told, 3), more: at(&told, 4), same: at(&told, 5) };
     for now in 0..60000usize {
         room.now = now;
         if room.over < many {
@@ -531,6 +579,10 @@ where
     say(&mut text, b", rounds ", room.busy);
     say(&mut text, b", mean wait ", if room.back > 0 { room.wait / room.back } else { 0 });
     say(&mut text, b", longest wait ", room.worst);
+    say(&mut text, b", remembered and found ", room.warm);
+    say(&mut text, b", remembered but gone ", room.missed);
+    say(&mut text, b", found but not remembered ", room.unseen);
+    say(&mut text, b", neither ", room.cold);
     say(&mut text, b", calls ", room.count);
     say(&mut text, b", saved ", room.saves);
     say(&mut text, b", saved empty ", room.empty);
