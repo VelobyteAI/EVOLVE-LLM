@@ -1,0 +1,157 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use scoring::{Score, Stored, below};
+
+#[derive(Drop)]
+pub struct Kept {
+    pub worth: u64,
+    pub length: usize,
+    pub age: usize,
+    pub stood: usize,
+}
+
+#[total]
+fn lesser(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.lesser a b }
+    ensures low { (result ≤ a) × (result ≤ b) }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn worth_of(factor: u64, deep: u64, extra: u64, length: usize) -> u64
+    ensures { result ≡ specs.worth_of factor deep extra length }
+{
+    let f = lesser(factor, 1024);
+    let d = lesser(deep, 1048576);
+    let h = lesser(extra, 1048576);
+    let n = lesser(length as u64, 1048576);
+    let base = d * (n + h);
+    if f == 0 || base == 0 { return 0; }
+    lesser((f * n) * (d + n) / base, 2147483647)
+}
+
+#[total]
+fn less(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if b < a { a - b } else { 0 }
+}
+
+#[total]
+fn is_gone(kept: &Kept, seen: &Stored) -> bool
+    ensures { result ≡ specs.is_gone kept.now seen.now }
+{
+    seen.age < kept.age || seen.length < kept.length
+}
+
+#[total]
+fn is_used(kept: &Kept, seen: &Stored) -> bool
+    ensures { result ≡ specs.is_used kept.now seen.now }
+{
+    is_gone(kept, seen) || kept.stood < less(seen.age, seen.idle) || seen.length != kept.length
+}
+
+#[total]
+fn given_up(kept: &[Kept], seen: &[Stored]) -> u64
+    ensures { result ≡ specs.given_up 0 kept.now seen.now }
+{
+    let mut most = 0;
+    let mut left = kept;
+    let mut rest = seen;
+    while !left.is_empty() && !rest.is_empty() {
+        if is_gone(&left[0], &rest[0]) && most < left[0].worth { most = left[0].worth; }
+        left = &left[1..];
+        rest = &rest[1..];
+    }
+    most
+}
+
+#[total]
+fn rest_of(kept: &[Kept]) -> &[Kept]
+    ensures { result.now ≡ specs.rest_of kept.now }
+{
+    if kept.is_empty() { kept } else { &kept[1..] }
+}
+
+#[total]
+fn worth_at(kept: &[Kept]) -> u64
+    ensures { result ≡ (specs.next_kept kept.now).worth }
+{
+    if kept.is_empty() { 0 } else { kept[0].worth }
+}
+
+#[total]
+fn used_at(kept: &[Kept], seen: &Stored) -> bool
+    ensures { result ≡ specs.is_used (specs.next_kept kept.now) seen.now }
+{
+    if kept.is_empty() { is_used(&Kept { worth: 0, length: 0, age: 18446744073709551615, stood: 0 }, seen) } else { is_used(&kept[0], seen) }
+}
+
+#[total]
+fn renewed(factor: u64, deep: u64, extra: u64, lost: u64, kept: &[Kept], seen: &[Stored]) -> Vec<Kept>
+    ensures { result ≡ specs.renewed factor deep extra lost kept.now seen.now }
+{
+    let mut out = Vec::new();
+    let mut left = kept;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        let used = used_at(left, &rest[0]);
+        let worth = if used { worth_of(factor, deep, extra, rest[0].length) } else { worth_at(left).saturating_sub(lost) };
+        out.push(Kept { worth, length: rest[0].length, age: rest[0].age, stood: less(rest[0].age, rest[0].idle) });
+        left = rest_of(left);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn scores(kept: &[Kept], seen: &[Stored]) -> Vec<u64>
+    ensures { result ≡ specs.scores kept.now seen.now }
+{
+    let mut out = Vec::new();
+    let mut left = kept;
+    let mut rest = seen;
+    while !rest.is_empty() {
+        out.push(lesser(worth_at(left), 2147483647) * 4294967296 + below(rest[0].idle));
+        left = rest_of(left);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Aging {
+    factor: u64,
+    deep: u64,
+    extra: u64,
+    kept: Vec<Kept>,
+}
+
+impl<level l> Score<l, Stored> for Aging
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.aging it.factor it.deep it.extra it.kept };
+
+    #[total]
+    fn score(&mut self, seen: &[Stored]) -> Vec<u64> {
+        let kept = std::mem::take(&mut self.kept);
+        let now = renewed(self.factor, self.deep, self.extra, given_up(&kept, seen), &kept, seen);
+        let out = scores(&now, seen);
+        self.kept = now;
+        out
+    }
+}
+
+#[total]
+pub fn greedy_dual_open<level l>(factor: u64, deep: u64, extra: u64) -> impl Score<l, Stored> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Factor factor × specs.Deep deep × specs.Extra extra }
+    ensures { result-Score.meaning result ≡ specs.greedy_dual factor deep extra }
+{
+    Aging { factor, deep, extra, kept: Vec::new() }
+}

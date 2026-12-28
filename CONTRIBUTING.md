@@ -45,7 +45,7 @@ With write access you can have a branch proved on GitHub's runners instead: push
 
 So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection. After that it serves two models with the worker, derives their profiles again and stops it amid long replies. To leave these three out, for example for one of many engines to compare, call the branch `build/short/NAME`.
 
-After a merge, [Graphide](.github/workflows/graphide.yml) proves the packages of `main` again on its own machines and signs the result for the shared library on evocompiler.com. Merges that follow each other quickly share one run. It holds up nothing.
+[Graphide](.github/workflows/graphide.yml) proves the packages of every pull request again on its own machines and signs the result for the shared library on evocompiler.com. A package is listed there as soon as that run passes, also if the pull request is never merged. It holds up nothing.
 
 ### Show that a new statement can be met
 

@@ -1,0 +1,752 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+ghost { from std.List use ◌++◌ };
+
+mod json;
+
+use bytewise::Reader;
+use channels::call;
+use json::is_json;
+use qwen_calls::Offered;
+
+#[derive(Drop)]
+pub struct Names {
+    pub block: Vec<u8>,
+    pub other: Vec<u8>,
+    pub call: Vec<u8>,
+    pub parameter: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub struct Tag {
+    pub which: u64,
+    pub left: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Place {
+    Block,
+    Call,
+    Name,
+    Body,
+    Key,
+}
+
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Aside,
+    Text,
+    Hunts,
+    Spells,
+    Streams,
+    Keeps,
+}
+
+#[derive(Drop)]
+pub struct Caller {
+    pub offered: bool,
+    pub index: u64,
+    pub told: bool,
+    pub mode: Mode,
+    pub place: Place,
+    pub fresh: bool,
+    pub gap: u64,
+    pub held: Vec<u8>,
+    pub left: Vec<Tag>,
+    pub name: Vec<u8>,
+    pub value: Vec<u8>,
+    pub again: bool,
+    pub keys: Vec<Vec<u8>>,
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn longer(text: &[u8], byte: u8) -> Vec<u8>
+    ensures { result ≡ text.now ++ [ byte ] }
+{
+    let mut out = copied(text);
+    out.push(byte);
+    out
+}
+
+#[total]
+fn all_copied(texts: &[Vec<u8>]) -> Vec<Vec<u8>>
+    ensures { result ≡ texts.now }
+{
+    let mut out = Vec::new();
+    let mut rest = texts;
+    while !rest.is_empty() {
+        out.push(copied(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn tags_copied(tags: &[Tag]) -> Vec<Tag>
+    ensures { result ≡ tags.now }
+{
+    let mut out = Vec::new();
+    let mut rest = tags;
+    while !rest.is_empty() {
+        out.push(Tag { which: rest[0].which, left: copied(&rest[0].left) });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn tick(n: u64) -> u64
+    ensures { result ≡ specs.tick n }
+{
+    if n < 4611686018427387904 { n + 1 } else { n }
+}
+
+#[total]
+fn white(byte: u8) -> bool
+    ensures { result ≡ specs.white byte }
+{
+    byte == 32 || byte == 10 || byte == 13 || byte == 9
+}
+
+#[total]
+fn blank(text: &[u8]) -> bool
+    ensures { result ≡ specs.blank text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if !white(rest[0]) { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn sign(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.sign }
+{
+    out.push(239);
+    out.push(189);
+    out.push(156);
+    out.push(68);
+    out.push(83);
+    out.push(77);
+    out.push(76);
+    out.push(239);
+    out.push(189);
+    out.push(156);
+}
+
+#[total]
+fn opens(name: &[u8], after: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.opens name.now after.now }
+{
+    let mut out = Vec::new();
+    out.push(60);
+    sign(&mut out);
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(after);
+    out
+}
+
+#[total]
+fn shuts(name: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.shuts name.now }
+{
+    let mut out = Vec::new();
+    out.push(60);
+    out.push(47);
+    sign(&mut out);
+    out.extend_from_bytes(name);
+    out.push(62);
+    out
+}
+
+#[total]
+fn block_opens(names: &Names) -> Vec<Tag>
+    ensures { result ≡ specs.block_opens names.now }
+{
+    let mut out = Vec::new();
+    out.push(Tag { which: 0, left: opens(&names.block, b">") });
+    out.push(Tag { which: 0, left: opens(&names.other, b">") });
+    out
+}
+
+#[total]
+fn block_goes(names: &Names) -> Vec<Tag>
+    ensures { result ≡ specs.block_goes names.now }
+{
+    let mut out = Vec::new();
+    out.push(Tag { which: 0, left: opens(&names.call, b" name=\"") });
+    out.push(Tag { which: 1, left: shuts(&names.block) });
+    out.push(Tag { which: 1, left: shuts(&names.other) });
+    out
+}
+
+#[total]
+fn call_goes(names: &Names) -> Vec<Tag>
+    ensures { result ≡ specs.call_goes names.now }
+{
+    let mut out = Vec::new();
+    out.push(Tag { which: 0, left: opens(&names.parameter, b" name=\"") });
+    out.push(Tag { which: 1, left: shuts(&names.call) });
+    out
+}
+
+#[total]
+fn value_ends(names: &Names) -> Vec<Tag>
+    ensures { result ≡ specs.value_ends names.now }
+{
+    let mut out = Vec::new();
+    out.push(Tag { which: 0, left: shuts(&names.parameter) });
+    out
+}
+
+#[total]
+fn ends_of(place: Place) -> Vec<Tag>
+    ensures { result ≡ specs.ends_of place }
+{
+    let mut out = Vec::new();
+    match place {
+        Place::Name => out.push(Tag { which: 0, left: copied(b">") }),
+        Place::Key => {
+            out.push(Tag { which: 0, left: copied(b" string=\"true\">") });
+            out.push(Tag { which: 1, left: copied(b" string=\"false\">") });
+            out.push(Tag { which: 1, left: copied(b">") });
+        }
+        Place::Block | Place::Call | Place::Body => {}
+    }
+    out
+}
+
+#[total]
+fn kept(byte: u8, tags: &[Tag]) -> Vec<Tag>
+    ensures { result ≡ specs.kept byte tags.now }
+{
+    let mut out = Vec::new();
+    let mut rest = tags;
+    while !rest.is_empty() {
+        let one = &rest[0];
+        if !one.left.is_empty() && one.left[0] == byte { out.push(Tag { which: one.which, left: copied(&one.left[1..]) }); }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn done(tags: &[Tag]) -> Option<u64>
+    ensures { result ≡ specs.done tags.now }
+{
+    let mut rest = tags;
+    while !rest.is_empty() {
+        if rest[0].left.is_empty() { return Some(rest[0].which); }
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn within(name: &[u8], all: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.within name.now all.now }
+{
+    let mut rest = all;
+    while !rest.is_empty() {
+        if rest[0].as_slice() == name { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn lead(told: bool, held: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.lead told held.now }
+{
+    if told {
+        if blank(held) { return; }
+        out.push(248);
+    }
+    out.extend_from_bytes(held);
+}
+
+#[total]
+fn hex(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ specs.hex n }
+{
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+#[total]
+fn letter(out: &mut Vec<u8>, b: u8)
+    ensures { out.new ≡ out.old ++ specs.letter b }
+{
+    match b {
+        b'"' => out.extend_from_bytes(b"\\\""),
+        b'\\' => out.extend_from_bytes(b"\\\\"),
+        0x08 => out.extend_from_bytes(b"\\b"),
+        0x0C => out.extend_from_bytes(b"\\f"),
+        b'\n' => out.extend_from_bytes(b"\\n"),
+        b'\r' => out.extend_from_bytes(b"\\r"),
+        b'\t' => out.extend_from_bytes(b"\\t"),
+        0x00..=0x1F => {
+            out.extend_from_bytes(b"\\u00");
+            out.push(hex(b / 16));
+            out.push(hex(b % 16));
+        }
+        _ => out.push(b),
+    }
+}
+
+#[total]
+fn letters(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ specs.letters text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        letter(out, rest[0]);
+        rest = &rest[1..];
+    }
+}
+
+#[total]
+fn quote(out: &mut Vec<u8>, text: &[u8])
+    ensures { out.new ≡ out.old ++ specs.quote text.now }
+{
+    out.push(34);
+    letters(out, text);
+    out.push(34);
+}
+
+#[total]
+fn as_json(out: &mut Vec<u8>, value: &[u8])
+    ensures { out.new ≡ out.old ++ specs.as_json value.now }
+{
+    if is_json(value) { out.extend_from_bytes(value); } else { quote(out, value); }
+}
+
+#[total]
+fn texts(offered: bool, index: u64, told: bool, mode: Mode, held: Vec<u8>) -> Caller
+    ensures { result ≡ specs.texts offered index told mode held }
+{
+    Caller {
+        offered, index, told, mode, place: Place::Block, fresh: false, gap: 0, held, left: Vec::new(),
+        name: Vec::new(), value: Vec::new(), again: false, keys: Vec::new(),
+    }
+}
+
+#[total]
+fn hunts(s: Caller, place: Place, held: Vec<u8>, fresh: bool, left: Vec<Tag>) -> Caller
+    ensures { result ≡ specs.hunts s place held fresh left }
+{
+    Caller {
+        offered: s.offered, index: s.index, told: s.told, mode: Mode::Hunts, place, fresh, gap: 0, held, left,
+        name: s.name, value: Vec::new(), again: false, keys: s.keys,
+    }
+}
+
+#[total]
+fn spells(s: Caller, place: Place, held: Vec<u8>, name: Vec<u8>) -> Caller
+    ensures { result ≡ specs.spells s place held name }
+{
+    Caller {
+        offered: s.offered, index: s.index, told: s.told, mode: Mode::Spells, place, fresh: false, gap: 0, held, left: Vec::new(),
+        name, value: Vec::new(), again: false, keys: s.keys,
+    }
+}
+
+#[total]
+fn streams(s: Caller, held: Vec<u8>, left: Vec<Tag>) -> Caller
+    ensures { result ≡ specs.streams s held left }
+{
+    Caller {
+        offered: s.offered, index: s.index, told: s.told, mode: Mode::Streams, place: Place::Key, fresh: false, gap: 0, held, left,
+        name: Vec::new(), value: Vec::new(), again: false, keys: s.keys,
+    }
+}
+
+#[total]
+fn keeps(s: Caller, value: Vec<u8>, held: Vec<u8>, left: Vec<Tag>, again: bool) -> Caller
+    ensures { result ≡ specs.keeps s value held left again }
+{
+    Caller {
+        offered: s.offered, index: s.index, told: s.told, mode: Mode::Keeps, place: Place::Key, fresh: false, gap: 0, held, left,
+        name: s.name, value, again, keys: s.keys,
+    }
+}
+
+#[total]
+fn in_text(names: &Names, offered: bool, index: u64, told: bool, held: &[u8], byte: u8, out: &mut Vec<u8>) -> Caller
+    ensures { result ≡ (specs.in_text names.now offered index told held.now byte).0 }
+    ensures says { out.new ≡ out.old ++ (specs.in_text names.now offered index told held.now byte).1 }
+{
+    if byte == 10 {
+        if held.len() < 2 { return texts(offered, index, told, Mode::Text, longer(held, byte)); }
+        if !told { out.push(held[0]); }
+        return texts(offered, index, told && blank(held), Mode::Text, longer(&held[1..], byte));
+    }
+    let more = longer(held, byte);
+    if byte == 60 {
+        let tags = kept(byte, &block_opens(names));
+        return hunts(texts(offered, index, told, Mode::Text, Vec::new()), Place::Block, more, false, tags);
+    }
+    lead(told, &more, out);
+    texts(offered, index, told && blank(&more), Mode::Text, Vec::new())
+}
+
+#[total]
+fn spills(names: &Names, offered: bool, index: u64, told: bool, held: &[u8], byte: u8, out: &mut Vec<u8>) -> Caller
+    ensures { result ≡ (specs.spills names.now offered index told held.now byte).0 }
+    ensures says { out.new ≡ out.old ++ (specs.spills names.now offered index told held.now byte).1 }
+{
+    lead(told, held, out);
+    in_text(names, offered, index, told && blank(held), b"", byte, out)
+}
+
+#[total]
+fn in_call(place: Place) -> bool
+    ensures { result ≡ specs.in_call place }
+{
+    match place {
+        Place::Body | Place::Key => true,
+        Place::Block | Place::Call | Place::Name => false,
+    }
+}
+
+#[total]
+fn gives_up(names: &Names, s: &Caller, byte: u8, out: &mut Vec<u8>) -> Caller
+    ensures { result ≡ (specs.gives_up names.now s.now byte).0 }
+    ensures says { out.new ≡ out.old ++ (specs.gives_up names.now s.now byte).1 }
+{
+    if in_call(s.place) {
+        out.push(125);
+        return spills(names, s.offered, tick(s.index), true, &s.held, byte, out);
+    }
+    spills(names, s.offered, s.index, s.told, &s.held, byte, out)
+}
+
+#[total]
+fn keyed(s: &Caller, out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.keyed s.now }
+{
+    if !s.keys.is_empty() {
+        out.push(44);
+        out.push(32);
+    }
+    quote(out, &s.name);
+    out.push(58);
+    out.push(32);
+}
+
+#[total]
+fn with_key(s: Caller) -> Caller
+    ensures { result ≡ specs.with_key s }
+{
+    let mut keys = s.keys;
+    keys.push(s.name);
+    Caller {
+        offered: s.offered, index: s.index, told: s.told, mode: s.mode, place: s.place, fresh: s.fresh, gap: s.gap, held: s.held, left: s.left,
+        name: Vec::new(), value: Vec::new(), again: false, keys,
+    }
+}
+
+#[total]
+fn opened(s: &Caller) -> Caller
+    ensures { result ≡ specs.opened s.now }
+{
+    Caller {
+        offered: s.offered, index: s.index, told: s.told, mode: s.mode, place: s.place, fresh: s.fresh, gap: s.gap, held: Vec::new(), left: Vec::new(),
+        name: Vec::new(), value: Vec::new(), again: false, keys: Vec::new(),
+    }
+}
+
+#[total]
+fn reaches(names: &Names, s: Caller, held: Vec<u8>, which: u64, out: &mut Vec<u8>) -> Caller
+    ensures { result ≡ (specs.reaches names.now s s.place held which).0 }
+    ensures says { out.new ≡ out.old ++ (specs.reaches names.now s s.place held which).1 }
+{
+    match s.place {
+        Place::Block => hunts(s, Place::Call, held, true, block_goes(names)),
+        Place::Call => {
+            if which == 0 { return spells(s, Place::Name, held, Vec::new()); }
+            if s.told { return texts(s.offered, s.index, true, Mode::Text, Vec::new()); }
+            out.extend_from_bytes(&held);
+            texts(s.offered, s.index, false, Mode::Text, Vec::new())
+        }
+        Place::Name => {
+            call(out, s.index, &s.name);
+            out.push(123);
+            hunts(opened(&s), Place::Body, Vec::new(), true, call_goes(names))
+        }
+        Place::Body => {
+            if which == 0 { return spells(s, Place::Key, held, Vec::new()); }
+            out.push(125);
+            hunts(texts(s.offered, tick(s.index), true, Mode::Text, Vec::new()), Place::Call, Vec::new(), true, block_goes(names))
+        }
+        Place::Key => {
+            let again = within(&s.name, &s.keys);
+            if which == 0 && !again {
+                keyed(&s, out);
+                out.push(34);
+                return streams(with_key(s), Vec::new(), value_ends(names));
+            }
+            keeps(s, Vec::new(), Vec::new(), value_ends(names), again)
+        }
+    }
+}
+
+#[total]
+fn hunting(names: &Names, s: Caller, byte: u8, out: &mut Vec<u8>) -> Caller
+    ensures { result ≡ (specs.hunting names.now s byte).0 }
+    ensures says { out.new ≡ out.old ++ (specs.hunting names.now s byte).1 }
+{
+    let now = kept(byte, &s.left);
+    if now.is_empty() {
+        if s.fresh && (white(byte) && s.gap < 16) {
+            return Caller {
+                offered: s.offered, index: s.index, told: s.told, mode: Mode::Hunts, place: s.place, fresh: true, gap: s.gap + 1, held: longer(&s.held, byte), left: s.left,
+                name: s.name, value: Vec::new(), again: false, keys: s.keys,
+            };
+        }
+        return gives_up(names, &s, byte, out);
+    }
+    let held = longer(&s.held, byte);
+    match done(&now) {
+        None => {
+            let place = s.place;
+            hunts(s, place, held, false, now)
+        }
+        Some(which) => reaches(names, s, held, which, out),
+    }
+}
+
+#[total]
+fn in_name(byte: u8) -> bool
+    ensures { result ≡ specs.in_name byte }
+{
+    byte >= 32 && byte < 248 && byte != 60 && byte != 92
+}
+
+#[total]
+fn spelling(names: &Names, s: Caller, byte: u8, out: &mut Vec<u8>) -> Caller
+    ensures { result ≡ (specs.spelling names.now s byte).0 }
+    ensures says { out.new ≡ out.old ++ (specs.spelling names.now s byte).1 }
+{
+    if byte == 34 {
+        if s.name.is_empty() { return gives_up(names, &s, byte, out); }
+        let held = longer(&s.held, byte);
+        let place = s.place;
+        return hunts(s, place, held, false, ends_of(place));
+    }
+    if in_name(byte) && s.name.len() < 256 {
+        let held = longer(&s.held, byte);
+        let name = longer(&s.name, byte);
+        let place = s.place;
+        return spells(s, place, held, name);
+    }
+    gives_up(names, &s, byte, out)
+}
+
+#[total]
+fn goes_on(names: &Names, s: Caller) -> Caller
+    ensures { result ≡ specs.goes_on names.now s }
+{
+    hunts(s, Place::Body, Vec::new(), true, call_goes(names))
+}
+
+#[total]
+fn only(byte: u8) -> Vec<u8>
+    ensures { result ≡ [ byte ] }
+{
+    let mut out = Vec::new();
+    out.push(byte);
+    out
+}
+
+#[total]
+fn streaming(names: &Names, s: Caller, byte: u8, out: &mut Vec<u8>) -> Caller
+    ensures { result ≡ (specs.streaming names.now s byte).0 }
+    ensures says { out.new ≡ out.old ++ (specs.streaming names.now s byte).1 }
+{
+    let now = kept(byte, &s.left);
+    if now.is_empty() {
+        if byte == 60 {
+            letters(out, &s.held);
+            return streams(s, only(byte), kept(byte, &value_ends(names)));
+        }
+        let all = longer(&s.held, byte);
+        letters(out, &all);
+        return streams(s, Vec::new(), value_ends(names));
+    }
+    match done(&now) {
+        None => {
+            let held = longer(&s.held, byte);
+            streams(s, held, now)
+        }
+        Some(_which) => {
+            out.push(34);
+            goes_on(names, s)
+        }
+    }
+}
+
+#[total]
+fn keeping(names: &Names, s: Caller, byte: u8, out: &mut Vec<u8>) -> Caller
+    ensures { result ≡ (specs.keeping names.now s byte).0 }
+    ensures says { out.new ≡ out.old ++ (specs.keeping names.now s byte).1 }
+{
+    let now = kept(byte, &s.left);
+    let mut s = s;
+    if now.is_empty() {
+        let mut value = std::mem::take(&mut s.value);
+        value.extend_from_bytes(&s.held);
+        let again = s.again;
+        if byte == 60 { return keeps(s, value, only(byte), kept(byte, &value_ends(names)), again); }
+        value.push(byte);
+        return keeps(s, value, Vec::new(), value_ends(names), again);
+    }
+    match done(&now) {
+        None => {
+            let held = longer(&s.held, byte);
+            let value = std::mem::take(&mut s.value);
+            let again = s.again;
+            keeps(s, value, held, now, again)
+        }
+        Some(_which) => {
+            if s.again { return goes_on(names, s); }
+            keyed(&s, out);
+            as_json(out, &s.value);
+            goes_on(names, with_key(s))
+        }
+    }
+}
+
+#[total]
+fn inside(s: &Caller) -> bool
+    ensures { result ≡ specs.inside s.now s.now.mode }
+{
+    match s.mode {
+        Mode::Aside | Mode::Text => false,
+        Mode::Hunts | Mode::Spells => in_call(s.place),
+        Mode::Streams | Mode::Keeps => true,
+    }
+}
+
+#[total]
+fn rest(s: &Caller, out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.rest s.now }
+{
+    match s.mode {
+        Mode::Aside | Mode::Keeps => {}
+        Mode::Text => lead(s.told, &s.held, out),
+        Mode::Hunts | Mode::Spells => if !in_call(s.place) { lead(s.told, &s.held, out); },
+        Mode::Streams => letters(out, &s.held),
+    }
+}
+
+#[total]
+fn step(names: &Names, s: Caller, byte: u8, out: &mut Vec<u8>) -> Caller
+    ensures { result ≡ (specs.step names.now s byte).0 }
+    ensures says { out.new ≡ out.old ++ (specs.step names.now s byte).1 }
+{
+    if byte >= 248 {
+        rest(&s, out);
+        out.push(byte);
+        let index = if inside(&s) { tick(s.index) } else { s.index };
+        let mode = if s.offered && (byte == 248 || byte == 252) { Mode::Text } else { Mode::Aside };
+        return texts(s.offered, index, false, mode, Vec::new());
+    }
+    match s.mode {
+        Mode::Aside => {
+            out.push(byte);
+            texts(s.offered, s.index, s.told, Mode::Aside, Vec::new())
+        }
+        Mode::Text => in_text(names, s.offered, s.index, s.told, &s.held, byte, out),
+        Mode::Hunts => hunting(names, s, byte, out),
+        Mode::Spells => spelling(names, s, byte, out),
+        Mode::Streams => streaming(names, s, byte, out),
+        Mode::Keeps => keeping(names, s, byte, out),
+    }
+}
+
+#[derive(Drop)]
+struct DsmlCalls<O> {
+    offered: O,
+    names: Names,
+}
+
+impl<level l, O: Offered<l>> Reader<l> for DsmlCalls<O>
+where
+    l >= 1,
+{
+    type Kept = Caller;
+    ghost State = { specs.Caller };
+    ghost view = { λ x. x };
+    ghost rules = { λ it. specs.rules (O-Offered.meaning it.offered) it.names };
+    ghost meaning = { λ it. specs.dsml_calls (O-Offered.meaning it.offered) it.names };
+    ghost whole = { λ it. refl };
+
+    #[total]
+    fn first(&self, id: u64, raw: &[u8]) -> Caller {
+        texts(self.offered.offers(id, raw), 0, false, Mode::Aside, Vec::new())
+    }
+
+    #[total]
+    fn step(&self, kept: Caller, byte: u8, out: &mut Vec<u8>) -> Caller {
+        step(&self.names, kept, byte, out)
+    }
+
+    #[total]
+    fn copy(&self, kept: &Caller) -> Caller {
+        Caller {
+            offered: kept.offered, index: kept.index, told: kept.told, mode: kept.mode, place: kept.place, fresh: kept.fresh, gap: kept.gap,
+            held: copied(&kept.held), left: tags_copied(&kept.left), name: copied(&kept.name), value: copied(&kept.value), again: kept.again, keys: all_copied(&kept.keys),
+        }
+    }
+
+    #[total]
+    fn rest(&self, kept: &Caller) -> Vec<u8> {
+        let mut out = Vec::new();
+        rest(kept, &mut out);
+        out
+    }
+}
+
+#[total]
+pub fn dsml_calls_open<level l, O: Offered<l> + Drop<l>>(offered: O, names: Names) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Reader.meaning result ≡ specs.dsml_calls (O-Offered.meaning offered) names }
+{
+    DsmlCalls { offered, names }
+}
+
+#[total]
+pub fn spaced_open() -> Names
+    ensures { result ≡ specs.spaced }
+{
+    Names { block: copied(b" calls"), other: copied(b" tool_calls"), call: copied(b" invoke"), parameter: copied(b" parameter") }
+}
+
+#[total]
+pub fn joined_open() -> Names
+    ensures { result ≡ specs.joined }
+{
+    Names { block: copied(b"tool_calls"), other: copied(b"function_calls"), call: copied(b"invoke"), parameter: copied(b"parameter") }
+}
+
+#[total]
+pub fn functions_open() -> Names
+    ensures { result ≡ specs.functions }
+{
+    Names { block: copied(b"function_calls"), other: copied(b"tool_calls"), call: copied(b"invoke"), parameter: copied(b"parameter") }
+}

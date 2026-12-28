@@ -1,0 +1,496 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use advised::{Advice, best_row, later};
+use feeding::Portion;
+use gathering::Crowd;
+use hearing_guesser::Draft as Heard;
+use overlapped::Seat;
+use passes::{Ask, Draft, Line, Pass, View};
+use portioned::portion;
+use reckoning::Reckoner;
+use running_ahead::{Berth, Choice, Considered, Flights, Thinker};
+use scoring::Asked;
+use shared_memory::Memory;
+use view_facts::Began;
+
+#[derive(Drop)]
+pub struct Given {
+    pub place: usize,
+    pub tokens: usize,
+}
+
+#[total]
+fn shared_by(rows: &[Vec<usize>]) -> usize
+    ensures { result ≡ specs.shared_by rows.now }
+{
+    if rows.is_empty() { return 0; }
+    let (_, shared) = best_row(&rows[0]);
+    shared
+}
+
+#[total]
+fn short_of(shared: usize, size: usize, whole: usize) -> usize
+    ensures { result ≡ specs.short_of shared size whole }
+{
+    if size == 0 || whole <= shared { return 0; }
+    if size < whole - shared { shared + size } else { 0 }
+}
+
+#[total]
+fn next_cut(cuts: &[usize]) -> usize
+    ensures { result ≡ specs.next_cap cuts.now }
+{
+    if cuts.is_empty() { 0 } else { cuts[0] }
+}
+
+#[total]
+fn next_size(sizes: &[u64]) -> usize
+    ensures { result ≡ specs.next_cap sizes.now }
+{
+    if sizes.is_empty() { 0 } else { sizes[0] as usize }
+}
+
+#[total]
+fn next_advice(told: &[Advice]) -> Advice
+    ensures { result ≡ specs.next_advice told.now }
+{
+    if told.is_empty() { Advice { go: false, seat: 0, draw: 0 } } else { Advice { go: told[0].go, seat: told[0].seat, draw: told[0].draw } }
+}
+
+#[total]
+fn lead_on(choices: &[Choice], rows: &[Vec<usize>], up: &[Vec<usize>], cuts: &[usize]) -> usize
+    ensures { result ≡ specs.lead_on choices.now rows.now up.now cuts.now }
+{
+    if choices.is_empty() { return 0; }
+    match &choices[0] {
+        Choice::Fresh(q, _, _, _, _) => short_of(shared_by(up), next_cut(cuts).saturating_sub(shared_by(rows)), q.text.len()),
+        Choice::Ahead(_) => 0,
+    }
+}
+
+#[total]
+fn portion_by(place: usize, lead: usize, choice: &Choice, rows: &[Vec<usize>], told: &[Advice]) -> Portion
+    ensures { result ≡ specs.portion_by place lead choice.now rows.now told.now }
+{
+    let (length, left) = match choice {
+        Choice::Fresh(q, _, _, _, _) => (q.text.len(), q.left),
+        Choice::Ahead(r) => (r.question.text.len(), r.question.left.saturating_sub(r.before.len())),
+    };
+    let part = place == 0 && lead > 0;
+    portion(place, place == 0 || next_advice(told).go, shared_by(rows), if part { lead } else { length }, if part { 1 } else { left })
+}
+
+#[total]
+fn all_portions(lead: usize, choices: &[Choice], rows: &[Vec<usize>], told: &[Advice]) -> Vec<Portion>
+    ensures { result ≡ specs.all_portions 0 lead choices.now rows.now told.now }
+{
+    let mut out = Vec::new();
+    let mut place = 0;
+    let mut rest = choices;
+    let mut shares = rows;
+    let mut hints = told;
+    while !rest.is_empty() {
+        out.push(portion_by(place, lead, &rest[0], shares, hints));
+        place += 1;
+        rest = &rest[1..];
+        shares = later(shares);
+        hints = later(hints);
+    }
+    out
+}
+
+#[total]
+fn one_missing(shared: usize, whole: usize) -> bool
+    ensures { result ≡ specs.one_missing shared whole }
+{
+    whole == 0 || whole - 1 <= shared
+}
+
+#[total]
+fn told_one(choice: &Choice, shared: usize, a: Advice, size: usize) -> Advice
+    ensures { result ≡ specs.told_one choice.now shared a size }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => Advice { go: a.go && (size > 0 || one_missing(shared, q.text.len())), seat: a.seat, draw: a.draw },
+        Choice::Ahead(_) => a,
+    }
+}
+
+#[total]
+fn all_told(choices: &[Choice], rows: &[Vec<usize>], told: &[Advice], sizes: &[u64]) -> Vec<Advice>
+    ensures { result ≡ specs.all_told choices.now rows.now told.now sizes.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut shares = rows;
+    let mut hints = told;
+    let mut left = sizes;
+    while !rest.is_empty() {
+        out.push(told_one(&rest[0], shared_by(shares), next_advice(hints), next_size(left)));
+        rest = &rest[1..];
+        shares = later(shares);
+        hints = later(hints);
+        left = later(left);
+    }
+    out
+}
+
+#[total]
+fn cut_one(choice: &Choice, rows: &[Vec<usize>], sizes: &[u64]) -> usize
+    ensures { result ≡ specs.cut_one choice.now rows.now sizes.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => short_of(shared_by(rows), next_size(sizes), q.text.len()),
+        Choice::Ahead(_) => 0,
+    }
+}
+
+#[total]
+fn all_cuts(lead: usize, choices: &[Choice], rows: &[Vec<usize>], sizes: &[u64]) -> Vec<usize>
+    ensures { result ≡ specs.all_cuts 0 lead choices.now rows.now sizes.now }
+{
+    let mut out = Vec::new();
+    let mut place: usize = 0;
+    let mut rest = choices;
+    let mut shares = rows;
+    let mut left = sizes;
+    while !rest.is_empty() {
+        out.push(if place == 0 { lead } else { cut_one(&rest[0], shares, left) });
+        place += 1;
+        rest = &rest[1..];
+        shares = later(shares);
+        left = later(left);
+    }
+    out
+}
+
+
+#[total]
+fn rides_on(choice: &Choice) -> bool
+    ensures { result ≡ specs.rides_on choice.now }
+{
+    match choice {
+        Choice::Fresh(_, _, _, _, _) => false,
+        Choice::Ahead(_) => true,
+    }
+}
+
+#[total]
+fn known_of(choice: &Choice) -> (u64, usize)
+    ensures { result ≡ specs.known_of choice.now }
+{
+    match choice {
+        Choice::Fresh(q, _, _, _, _) => (q.owner, q.text.len()),
+        Choice::Ahead(r) => (r.question.owner, r.question.text.len()),
+    }
+}
+
+#[total]
+fn tick(n: usize) -> usize
+    ensures { result ≡ specs.tick n }
+{
+    if n < 4294967295 { n + 1 } else { n }
+}
+
+#[total]
+fn began_at(owner: u64, length: usize, began: &[Began]) -> usize
+    ensures { result ≡ specs.began_at owner length began.now }
+{
+    let mut rest = began;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return rest[0].length; }
+        rest = &rest[1..];
+    }
+    length
+}
+
+#[total]
+fn waited_at(owner: u64, began: &[Began]) -> usize
+    ensures { result ≡ specs.waited_at owner began.now }
+{
+    let mut rest = began;
+    while !rest.is_empty() {
+        if rest[0].owner == owner { return rest[0].waited; }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn first_served(v: &Portion) -> bool
+    ensures { result ≡ specs.first_served v.now }
+{
+    v.place == 0 || (v.goes && v.fresh <= 1)
+}
+
+#[total]
+fn wishes_for(v: &Portion) -> bool
+    ensures { result ≡ specs.wishes_for v.now }
+{
+    v.goes && !first_served(v)
+}
+
+#[total]
+fn smaller(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.smaller a b }
+{
+    if a < b { a } else { b }
+}
+
+#[total]
+fn remaining(tokens: usize, portions: &[Portion]) -> usize
+    ensures { result ≡ specs.remaining tokens portions.now }
+{
+    let mut left = tokens;
+    let mut rest = portions;
+    while !rest.is_empty() {
+        if first_served(&rest[0]) { left = left.saturating_sub(rest[0].fresh); }
+        rest = &rest[1..];
+    }
+    left
+}
+
+#[total]
+fn ask_one(choice: &Choice, v: &Portion) -> Ask
+    ensures { result ≡ specs.ask_one choice.now v.now }
+{
+    let (owner, _) = known_of(choice);
+    let mut shared = Vec::new();
+    shared.push(v.cached);
+    Ask { owner, unread: v.fresh, shared, rides: rides_on(choice) }
+}
+
+#[total]
+fn asks_in(choices: &[Choice], portions: &[Portion]) -> Vec<Ask>
+    ensures { result ≡ specs.asks_in choices.now portions.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut left = portions;
+    while !rest.is_empty() && !left.is_empty() {
+        out.push(ask_one(&rest[0], &left[0]));
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[total]
+fn asked_one(began: &[Began], choice: &Choice, v: &Portion) -> Asked
+    ensures { result ≡ specs.asked_one began.now choice.now v.now }
+{
+    let (owner, length) = known_of(choice);
+    Asked { place: v.place, waited: waited_at(owner, began), length, cached: v.cached, given: length.saturating_sub(began_at(owner, length, began)), allowance: v.allowance }
+}
+
+#[total]
+fn asked_in(began: &[Began], choices: &[Choice], portions: &[Portion]) -> Vec<Asked>
+    ensures { result ≡ specs.asked_in began.now choices.now portions.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut left = portions;
+    while !rest.is_empty() && !left.is_empty() {
+        out.push(asked_one(began, &rest[0], &left[0]));
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[total]
+fn wish(choice: &Choice, v: &Portion) -> Line
+    ensures { result ≡ specs.wish choice.now v.now }
+{
+    let (owner, _) = known_of(choice);
+    Line { ask: owner, goes: true, seat: 0, read: v.fresh, guess: Vec::new(), draw: 0, at: v.place }
+}
+
+#[total]
+fn wishes(choices: &[Choice], portions: &[Portion]) -> Vec<Line>
+    ensures { result ≡ specs.wishes choices.now portions.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut left = portions;
+    while !rest.is_empty() && !left.is_empty() {
+        if wishes_for(&left[0]) { out.push(wish(&rest[0], &left[0])); }
+        rest = &rest[1..];
+        left = &left[1..];
+    }
+    out
+}
+
+#[total]
+fn view_in(began: &[Began], choices: &[Choice], portions: &[Portion]) -> View
+    ensures { result ≡ specs.view_in began.now choices.now portions.now }
+{
+    View { texts: Vec::new(), marks: Vec::new(), asks: asks_in(choices, portions), questions: Vec::new(), asked: asked_in(began, choices, portions), stored: Vec::new(), seen: Vec::new() }
+}
+
+#[total]
+fn part_of(left: usize, line: &Line) -> usize
+    ensures { result ≡ specs.part_of left line.now }
+{
+    if line.goes { smaller(line.read, left) } else { 0 }
+}
+
+#[total]
+fn dealt(tokens: usize, lines: &[Line]) -> Vec<Given>
+    ensures { result ≡ specs.dealt tokens lines.now }
+{
+    let mut out = Vec::new();
+    let mut left = tokens;
+    let mut rest = lines;
+    while !rest.is_empty() {
+        let part = part_of(left, &rest[0]);
+        out.push(Given { place: rest[0].at, tokens: part });
+        left = left.saturating_sub(part);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn given_at(place: usize, given: &[Given]) -> usize
+    ensures { result ≡ specs.given_at place given.now }
+{
+    let mut rest = given;
+    while !rest.is_empty() {
+        if rest[0].place == place { return rest[0].tokens; }
+        rest = &rest[1..];
+    }
+    0
+}
+
+#[total]
+fn sizes_from(given: &[Given], portions: &[Portion]) -> Vec<u64>
+    ensures { result ≡ specs.sizes_from given.now portions.now }
+{
+    let mut out = Vec::new();
+    let mut rest = portions;
+    while !rest.is_empty() {
+        let size = if first_served(&rest[0]) { rest[0].fresh } else { given_at(rest[0].place, given) };
+        out.push(size as u64);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn waits_on(began: &[Began], choice: &Choice, size: usize) -> Began
+    ensures { result ≡ specs.waits_on began.now choice.now size }
+{
+    let (owner, length) = known_of(choice);
+    Began { owner, length: began_at(owner, length, began), waited: if size == 0 { tick(waited_at(owner, began)) } else { 0 } }
+}
+
+#[total]
+fn later_sizes(sizes: &[u64]) -> &[u64]
+    ensures { result.now ≡ specs.given_later sizes.now }
+{
+    if sizes.is_empty() { sizes } else { &sizes[1..] }
+}
+
+#[total]
+fn all_wait(began: &[Began], choices: &[Choice], sizes: &[u64]) -> Vec<Began>
+    ensures { result ≡ specs.all_wait began.now choices.now sizes.now }
+{
+    let mut out = Vec::new();
+    let mut rest = choices;
+    let mut left = sizes;
+    while !rest.is_empty() {
+        out.push(waits_on(began, &rest[0], next_size(left)));
+        rest = &rest[1..];
+        left = later_sizes(left);
+    }
+    out
+}
+
+#[total]
+fn ran<level l, P: Pass<l>>(row: &mut P, tokens: usize, began: &[Began], choices: &[Choice], portions: &[Portion]) -> Vec<u64>
+where
+    l >= 1,
+    logic l
+    ensures state { P-Pass.meaning row.new ≡ specs.pass_after (P-Pass.meaning row.old) (specs.view_in began.now choices.now portions.now) (specs.draft_in choices.now portions.now) }
+    ensures sizes { result ≡ specs.sizes_of tokens (specs.lines_by (P-Pass.meaning row.old) began.now choices.now portions.now) portions.now }
+{
+    let view = view_in(began, choices, portions);
+    let made = row.pass(&view, Draft { lines: wishes(choices, portions), kept: Vec::new() });
+    sizes_from(&dealt(remaining(tokens, portions), &made.lines), portions)
+}
+
+#[derive(Drop)]
+struct Dealing<P, K, M> {
+    tokens: usize,
+    row: P,
+    reckoner: K,
+    began: Vec<Began>,
+    mind: M,
+}
+
+impl<level l, P: Pass<l>, K: Reckoner<l>, M: Thinker<l>> Thinker<l> for Dealing<P, K, M>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.dealing_from it.tokens (P-Pass.meaning it.row) (K-Reckoner.meaning it.reckoner) it.began (M-Thinker.meaning it.mind) };
+
+    #[total]
+    fn gathers(&self, seen: &Crowd) -> bool {
+        self.mind.gathers(seen)
+    }
+
+    #[total]
+    fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
+        self.mind.holds_back(h, on)
+    }
+
+    #[total]
+    fn memory(&self) -> Memory {
+        self.mind.memory()
+    }
+
+    #[total]
+    fn longest(&self) -> usize {
+        self.mind.longest()
+    }
+
+    #[total]
+    fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
+        self.mind.gives(h, second)
+    }
+
+    #[total]
+    fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
+        self.mind.stays_out(h, second)
+    }
+
+    #[total]
+    fn hears(&mut self, drafts: &[Heard]) {
+        self.mind.hears(drafts);
+    }
+
+    #[total]
+    fn think(&mut self, small: u32, seats: &mut Vec<Seat>, owners: &[Berth], choices: Vec<Choice>) -> Considered {
+        let Considered { goes, rows, told, cuts } = self.mind.think(small, seats, owners, choices);
+        let up = self.reckoner.reckon(seats, &goes, &rows);
+        let lead = lead_on(&goes, &rows, &up, &cuts);
+        let portions = all_portions(lead, &goes, &up, &told);
+        let sizes = ran(&mut self.row, self.tokens, &self.began, &goes, &portions);
+        self.began = all_wait(&self.began, &goes, &sizes);
+        let told = all_told(&goes, &up, &told, &sizes);
+        let cuts = all_cuts(lead, &goes, &up, &sizes);
+        Considered { goes, rows, told, cuts }
+    }
+}
+
+#[total]
+pub fn dealing_open<level l, P: Pass<l> + Drop<l>, K: Reckoner<l> + Drop<l>, M: Thinker<l> + Drop<l>>(tokens: u64, row: P, reckoner: K, thinker: M) -> impl Thinker<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Thinker.meaning result ≡ specs.dealing tokens (P-Pass.meaning row) (K-Reckoner.meaning reckoner) (M-Thinker.meaning thinker) }
+{
+    Dealing { tokens: tokens as usize, row, reckoner, began: Vec::new(), mind: thinker }
+}
