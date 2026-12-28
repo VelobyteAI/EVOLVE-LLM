@@ -1,12 +1,11 @@
 import re
 import sys
-from pathlib import Path
 
 from .evolve import ROOT
 from .forms import read_forms, subterms, write
-from .library import Library
+from .library import Library, folder_of, packages
 
-LIBRARY = ROOT / "library/engine"
+SHELF = "library/engine"
 PROOFS = """from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use with_elements
@@ -25,7 +24,7 @@ class Interface:
 
     def __init__(self, package, name):
         self.package, self.name = package, name
-        text = "\n".join(path.read_text() for path in sorted((LIBRARY / package / "src").rglob("*.rt")))
+        text = "\n".join(path.read_text() for path in sorted((folder_of(package) / "src").rglob("*.rt")))
         found = re.search(rf"^pub trait {name}<level l(?:, (\w+))?> where l >= 1, logic l \{{\n(.*?)^\}}", text, re.M | re.S)
         if not found:
             raise NoChooser(f"{package} declares no trait {name} over a level")
@@ -52,8 +51,7 @@ class Interface:
 
 def facts_about(sort, library):
     """The properties that some package defines for parts of this sort"""
-    for path in sorted(LIBRARY.glob("*/package.evolve")):
-        package = path.parent.name
+    for package in packages():
         for entry in library.entries(package):
             if entry[0] == "mean" and entry[2] == () and library.qualified(entry[3], package) == ("fn", sort, "Prop"):
                 yield package, entry[1]
@@ -159,8 +157,16 @@ where
 """
 
     def files(self):
-        return {f"library/engine/{self.name}/{path}": text for path, text in
+        return {f"{self.name}/{path}": text for path, text in
                 {"package.evolve": self.package(), "specs/Lib.antt": self.specs(), "proofs/Lib.antt": PROOFS, "src/lib.rt": self.source()}.items()}
+
+
+def put(files, shelf):
+    for path, text in files.items():
+        if (shelf / path).exists():
+            raise SystemExit(f"{shelf / path} is there already")
+        (shelf / path).parent.mkdir(parents=True, exist_ok=True)
+        (shelf / path).write_text(text)
 
 
 def main():
@@ -170,13 +176,8 @@ def main():
         files = Chooser(read_forms(sys.argv[1])[0], Library()).files()
     except NoChooser as why:
         raise SystemExit(str(why))
-    here = next(iter(files)).rpartition("/")[0]
-    if (ROOT / here).exists():
-        raise SystemExit(f"{here} is there already")
-    for path, text in files.items():
-        (ROOT / path).parent.mkdir(parents=True, exist_ok=True)
-        (ROOT / path).write_text(text)
-        print(path)
+    put(files, ROOT / SHELF)
+    print("\n".join(files))
 
 
 if __name__ == "__main__":

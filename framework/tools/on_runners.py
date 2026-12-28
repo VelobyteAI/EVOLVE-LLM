@@ -203,7 +203,7 @@ class Built:
         (self.folder / "made_in.json").write_text(json.dumps(kept) + "\n")
 
     def holds(self, asked):
-        """Whether a part of the choices here is the engine that was asked for, with numbers for which it is proved"""
+        """Whether this is the engine that was asked for, with other numbers or with other parts picked"""
         made_in = self.folder / "made_in.json"
         if not made_in.exists():
             return False
@@ -211,8 +211,7 @@ class Built:
         same = kept["problem"] == asked.problem and all(asked.rests_on[part] == tree for part, tree in kept["rests_on"].items())
         if not same or any(asked.packages.get(name) != tree for name, tree in kept["packages"].items()):
             return False
-        numbers = self.matched(asked)
-        return bool(numbers) and not outside(numbers, self.ranges)
+        return self.matched(asked) is not None
 
     def proved(self, problem):
         why = self.folder / "not_open"
@@ -294,9 +293,8 @@ def made_by_runners(asked, built_in, store):
         engine = Built(made)
         if engine.open:
             engine.remember(asked)
-        place = store / (asked.shape if engine.matched(asked) else asked.whole)
-        made.rename(place)
-        return place
+        made.rename(store / asked.whole)
+        return store / asked.whole
     except (SystemExit, KeyboardInterrupt):
         if run:
             gh("run", "cancel", run)
@@ -308,10 +306,10 @@ def made_by_runners(asked, built_in, store):
 
 
 def built(asked, store):
-    places, never_opens = [store / asked.whole, store / asked.shape], store / f"{asked.shape}.built_in"
+    whole, never_opens = store / asked.whole, store / f"{asked.shape}.built_in"
 
     def there():
-        return next((place for place in places if place.exists()), None) or next((made.parent for made in sorted(store.glob("*/made_in.json")) if Built(made.parent).holds(asked)), None)
+        return whole if whole.exists() else next((made.parent for made in sorted(store.glob("*/made_in.json")) if Built(made.parent).holds(asked)), None)
 
     while not (place := there()):
         built_in = never_opens.exists()

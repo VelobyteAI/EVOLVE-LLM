@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from math import prod
 from pathlib import Path
 
+from .chooser import SHELF, Chooser, NoChooser, put
 from .evolve import ROOT
 from .forms import is_number, put_at, read_forms, short_name, subterms, swap, write
+from .library import Library
 
 PICK = "picking.Pick"
 HOLE = "_"
@@ -146,8 +148,6 @@ class Choice:
     def __init__(self, problem, site, place, wanted, work):
         self.place, self.steps, self.left_out = place, [], {}
         asked = [(ask[1], member) for ask in place.asks for member in map(Member, headed(ask, "member")) if member.is_chooser]
-        if not asked:
-            raise NoMenu(f"no chooser of the library fits at (yield {site}), which is asked for {', '.join(write(ask[1]) for ask in place.asks) or 'nothing'}")
         self.atom, self.chooser = min(asked, key=lambda each: len(write(each[0])))
         offered = {short_name(member.term): member for member in place.members() if not member.is_chooser}
         if unknown := sorted(set(wanted or ()) - offered.keys()):
@@ -197,6 +197,56 @@ class Choice:
         return term
 
 
+def git(*words, text=True, **options):
+    return subprocess.run(["git", "-C", str(ROOT), *words], check=True, capture_output=True, text=text, **options).stdout
+
+
+def names_in(commit):
+    return set(git("ls-tree", "--name-only", f"{commit}:{SHELF}").split())
+
+
+def packages_of(commit, shelf):
+    """The packages that this commit has beside those of this checkout, laid out where EVOLVE finds them"""
+    shelf.mkdir()
+    if added := sorted(names_in(commit) - {path.name for path in (ROOT / SHELF).iterdir()}):
+        subprocess.run(["tar", "-x", "-C", str(shelf)], input=git("archive", f"{commit}:{SHELF}", *added, text=False), check=True)
+
+
+def committed(commit, files):
+    """A commit on this one that adds these files to the library. No branch is moved"""
+    with tempfile.TemporaryDirectory() as work:
+        index = dict(os.environ, GIT_INDEX_FILE=f"{work}/index")
+        git("read-tree", commit, env=index)
+        for path, text in files.items():
+            git("update-index", "--add", "--cacheinfo", f"100644,{git('hash-object', '-w', '--stdin', input=text).strip()},{SHELF}/{path}", env=index)
+        return git("commit-tree", git("write-tree", env=index).strip(), "-p", commit, "-m", "Add the choosers that a menu needs").strip()
+
+
+def kind_asked(place, library):
+    """The sort of what stands here, by the first property it is asked for"""
+    for ask in sorted(place.asks, key=lambda ask: len(write(ask[1]))):
+        head, *given = ask[1] if not isinstance(ask[1], str) else ("",)
+        if HOLE in given:
+            package, _, name = head.partition(".")
+            sort = next((entry[3] for entry in library.entries(package) if entry[0] == "mean" and entry[1] == name and entry[2] == ()), None)
+            for _ in range(given.index(HOLE)):
+                sort = sort and sort[2]
+            if sort:
+                return library.qualified(sort[1], package)
+    raise NoMenu(f"no property of its own is asked of {write(place.term)}")
+
+
+def missing_choosers(places, library):
+    files = {}
+    for place in places:
+        if not any(member.is_chooser for member in place.members()):
+            try:
+                files |= Chooser(kind_asked(place, library), library).files()
+            except NoChooser as why:
+                raise NoMenu(f"no chooser can be made for {write(place.term)}: {why}")
+    return files
+
+
 def with_choices(steps, choices):
     """The log with each choice in its place, and with what is known of its parts stated before the first step that needs it"""
     steps = list(steps)
@@ -217,18 +267,29 @@ def within(step, around):
 
 
 def menu(asked):
-    problem, log = ROOT / asked["problem"], asked["log"]
-    steps = read_forms(log)[0][1:]
-    with tempfile.TemporaryDirectory() as work, Session(problem, log) as session:
-        sites = [read_forms(site)[0][1] for site in asked["places"]]
-        entries = read_forms(problem.read_text())[0][1:]
-        choices = {site: Choice(entries, site, session.place(f"(yield {site})"), wanted, work) for site, wanted in zip(sites, asked["places"].values())}
-        made = with_choices(steps, choices)
-        with Session(problem) as other:
-            stands = other.ask(f"(ask standing {made})")
+    problem, log, commit = ROOT / asked["problem"], asked["log"], asked["commit"]
+    steps, entries = read_forms(log)[0][1:], read_forms(problem.read_text())[0][1:]
+    wanted = {read_forms(site)[0][1]: members for site, members in asked["places"].items()}
+    with tempfile.TemporaryDirectory() as work:
+        shelf = Path(work, "library")
+        packages_of(commit, shelf)
+        os.environ["EVOLVE_LIBRARY"] = str(shelf)
+
+        def seen():
+            with Session(problem, log) as session:
+                return {site: session.place(f"(yield {site})") for site in wanted}
+
+        places = seen()
+        if made := missing_choosers(places.values(), Library()):
+            put(made, shelf)
+            commit, places = committed(commit, made), seen()
+        choices = {site: Choice(entries, site, places[site], members, work) for site, members in wanted.items()}
+        log = with_choices(steps, choices)
+        with Session(problem) as session:
+            stands = session.ask(f"(ask standing {log})")
         if not headed(stands, "log"):
             raise NoMenu(f"EVOLVE does not accept the menu: {write(stands)[-500:]}")
-    return dict(commit=asked["commit"], problem=asked["problem"], log=made, engines=prod(len(choice.terms) for choice in choices.values()),
+    return dict(commit=commit, problem=asked["problem"], log=log, engines=prod(len(choice.terms) for choice in choices.values()),
                 places={f"(yield {site})": dict(members=list(choice.terms), left_out=choice.left_out) for site, choice in choices.items()})
 
 

@@ -41,6 +41,10 @@ class CannotOpen(SystemExit):
     pass
 
 
+class NoRange(Exception):
+    pass
+
+
 def whole(name, package):
     return name if "." in name else f"{package}.{name}"
 
@@ -109,10 +113,10 @@ class Ranges:
         if not premises:
             return Range(0, LARGEST_NUMBER), None
         if len(premises) > 1 or len(premises[0]) != 2:
-            raise CannotOpen(f"{name} is bound to more than a range of its own: {' '.join(map(write, premises))}")
+            raise NoRange(f"{name} is bound to more than a range of its own: {' '.join(map(write, premises))}")
         condition = whole(premises[0][0], part.partition(".")[0])
         if condition not in self.found:
-            raise CannotOpen(f"{name} has no range: no line in the library says for which numbers ({condition} {number}) holds")
+            raise NoRange(f"{name} has no range: no line in the library says for which numbers ({condition} {number}) holds")
         return self.found[condition], condition
 
 
@@ -138,20 +142,23 @@ class Asks:
 
 
 class Opened:
-    def __init__(self, steps, library, closed=()):
+    def __init__(self, steps, library):
         if any(step[0] in ("name", "rewrite") for step in steps) or [step[0] for step in steps].count("bind") != 1:
             raise CannotOpen("only a log that writes one engine out in a single step can be opened")
         self.engine = next(step for step in steps if step[0] == "bind")[2]
         ranges, selection = Ranges(library), Selection([("bind", "engine", self.engine)], library)
         self.library, self.places = library, [hole for hole in selection.holes if not hole.is_number]
         found = [hole for hole in selection.holes if hole.is_number]
-        if unknown := sorted(set(closed) - {hole.name for hole in found}):
-            raise CannotOpen(f"these are to stay closed and are no numbers of the engine: {' '.join(unknown)}")
-        self.numbers = [self.number(hole, ranges) for hole in found if hole.name not in closed]
-        fixed = {hole.today for hole in found if hole.name in closed}
+        self.numbers, self.closed = [], {}
+        for hole in found:
+            try:
+                self.numbers.append(self.number(hole, ranges))
+            except NoRange as why:
+                self.closed[hole.name] = str(why)
+        fixed = {hole.today for hole in found if hole.name in self.closed}
         words = [number.word for number in self.numbers]
         if not words or len(set(words)) != len(words):
-            raise CannotOpen(f"these numbers can't be told apart by name: {' '.join(sorted(words))}")
+            raise CannotOpen("; ".join(self.closed.values()) if self.closed and not words else f"these numbers can't be told apart by name: {' '.join(sorted(words))}")
         self.term = self.with_each([number.word for number in self.numbers])
         self.conditions = [("state", (number.condition, number.word)) for number in self.numbers if number.condition]
         self.kept = [(*step[:2], self.term) if step[0] == "bind" else step for step in steps
@@ -229,11 +236,6 @@ class Asked:
             raise CannotOpen(f"{self.name} takes {', '.join(self.inputs)}, and a worker with open numbers hands over {', '.join(HANDED)}, where all but {', '.join(ALWAYS)} may be left out")
         if len(self.parts.get("params", ())) != 1:
             raise CannotOpen(f"{self.name} has to leave the engine open and nothing else")
-
-
-def closed_beside(log):
-    path = (log if log.is_dir() else log.parent) / "closed"
-    return path.read_text().split() if path.is_file() else ()
 
 
 def names_opened(session):
@@ -463,6 +465,7 @@ opened-handed-returns h = λ i. record {{ {each} }}
             "log": write(("log", *steps)) + "\n",
             "numbers.json": json.dumps({"numbers": [number.name for number in self.numbers],
                                         "ranges": {number.name: [number.range.least, number.range.most] for number in self.numbers},
+                                        "closed": self.opened.closed,
                                         "choices": self.opened.choices()}, indent=1) + "\n",
             "today.toml": "[numbers]\n" + "".join(f'"{number.name}" = {int(number.today)}\n' for number in self.numbers),
             "numbers/src/lib.rt": self.numbers_source(),
@@ -491,7 +494,7 @@ def main():
         if not evolve.standing(asked.path, [("log", *steps)]):
             raise CannotOpen(f"EVOLVE does not accept {engine} for {asked.name}: is it made for another problem?")
         written = read_forms(evolve.helper("written_out", text="\n".join(map(write, steps))))
-        opened = Opened(written, Library(), closed_beside(log))
+        opened = Opened(written, Library())
         made = Written(asked, opened, next(step[2] for step in steps if step[0] == "bind"))
         made.write_to(out, opened.steps(evolve, evolve.keep("problem", write(made.problem()))))
     (out / "made_from").write_text(engine.text)
