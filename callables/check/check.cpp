@@ -649,7 +649,7 @@ struct Flight : Dice {
     const std::string &config, &reference;
     const Words &settings;
     Supply supply;
-    uint32_t block = 0;
+    uint32_t block = 0, groups = 1;
     std::vector<std::vector<Planned>> calls = {};
     std::vector<size_t> starts{0};
 
@@ -658,14 +658,19 @@ struct Flight : Dice {
         const uint32_t longest = block + 12;
         const uint32_t sizes[] = {1, 1, 2, 3, longest};
         std::vector<std::vector<bool>> held(supply.sequences);
-        Words order(supply.sequences);
-        for (uint32_t s = 0; s < supply.sequences; ++s) order[s] = s;
+        std::vector<Words> members(groups);
+        for (uint32_t s = 0; s < supply.sequences; ++s) members[s % groups].push_back(s);
+        auto orders = members;
         for (int call = 0; call < 200; ++call) {
             std::vector<Planned> entries;
+            const uint32_t group = groups > 1 ? below(groups) : 0;
+            const auto &near = members[group];
+            auto &order = orders[group];
+            const auto there = static_cast<uint32_t>(order.size());
             const auto before = held;
             const bool ahead = block && below(2), draws = !ahead && !below(4);
-            for (uint32_t i = supply.sequences; i > 1; --i) std::swap(order[i - 1], order[below(i)]);
-            for (uint32_t i = 0, count = between(1, supply.sequences); i < count; ++i) {
+            for (uint32_t i = there; i > 1; --i) std::swap(order[i - 1], order[below(i)]);
+            for (uint32_t i = 0, count = between(1, there); i < count; ++i) {
                 Planned entry;
                 entry.sequence = order[i];
                 if (auto &own = before[order[i]]; ahead && !own.empty() && own.back() && own.size() < supply.length) {
@@ -678,7 +683,7 @@ struct Flight : Dice {
                     entries.push_back(entry);
                 }
                 if (ahead) continue;
-                entry.source = below(4) ? order[i] : below(supply.sequences);
+                entry.source = below(4) ? order[i] : near[below(there)];
                 auto &asked = before[entry.source];
                 auto whole = static_cast<uint32_t>(asked.size());
                 const uint32_t keeps[] = {0, whole, whole, between(0, whole)};
@@ -747,6 +752,7 @@ struct Flight : Dice {
         auto watch = supply.begin(&later);
         if (watch < 0 || !later) stop("it cannot name later tokens");
         std::vector<bool> seen(calls.size());
+        size_t oldest = 0, early = 0;
         for (size_t sent = 0, done = 0; done < calls.size();) {
             if (sent < std::min(calls.size(), done + window)) {
                 std::vector<Entry> entries(calls[sent].begin(), calls[sent].end());
@@ -766,7 +772,9 @@ struct Flight : Dice {
                 if (count < own || count > got.size()) stop("a call with another number of answers");
                 std::copy_n(got.begin(), own, answers + starts[ticket]);
                 if (!guessed(calls[ticket], slice(got, own, count))) stop("guesses that nobody can use");
+                early += ticket != oldest;
                 seen[ticket] = true;
+                while (oldest < seen.size() && seen[oldest]) ++oldest;
                 ++done;
             } else if (state) {
                 stop("the callable died");
@@ -775,6 +783,7 @@ struct Flight : Dice {
                 if (poll(&event, 1, 60000) <= 0) stop("no answer came");
             }
         }
+        fprintf(stderr, "%zu calls answered before an older one\n", early);
     }
 
     template <class Work> bool apart(const std::string &config, uint32_t *answers, Work work) {
@@ -839,7 +848,7 @@ struct Flight : Dice {
 
 int usage() {
     fprintf(stderr, "check [--allow COUNT] [--illegal] [--settings WORDS [--waits]] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
-                    "check --flight [--failing] [--block TOKENS] [--settings WORDS] [--against CONFIG] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
+                    "check --flight [--failing] [--block TOKENS] [--groups COUNT] [--settings WORDS] [--against CONFIG] LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n"
                     "check --leave LIBRARY CONFIG SEQUENCES LENGTH VOCABULARY\n");
     return 2;
 }
@@ -847,7 +856,7 @@ int usage() {
 
 int main(int count, char **words) {
     size_t allowed = 0;
-    uint32_t block = 0;
+    uint32_t block = 0, groups = 1;
     Words settings;
     bool illegal = false, waits = false, flight = false, failing = false, leave = false;
     const char *against = nullptr;
@@ -864,6 +873,7 @@ int main(int count, char **words) {
         }
         else if (!strcmp(words[at], "--against") && at + 1 < count) against = words[++at];
         else if (!strcmp(words[at], "--block") && at + 1 < count) block = static_cast<uint32_t>(strtoul(words[++at], nullptr, 10));
+        else if (!strcmp(words[at], "--groups") && at + 1 < count) groups = static_cast<uint32_t>(strtoul(words[++at], nullptr, 10));
         else if (!strcmp(words[at], "--allow") && at + 1 < count) allowed = strtoul(words[++at], nullptr, 10);
         else return usage();
     }
@@ -874,6 +884,7 @@ int main(int count, char **words) {
         fprintf(stderr, "use at least 3 sequences, 16 tokens and a vocabulary of 2\n");
         return 2;
     }
+    if (!groups || groups > limits[0]) return usage();
     std::ifstream file(words[at + 1], std::ios::binary), other(against ? against : words[at + 1], std::ios::binary);
     std::string config{std::istreambuf_iterator<char>(file), {}}, reference{std::istreambuf_iterator<char>(other), {}};
     if (!file || !other) {
@@ -882,7 +893,7 @@ int main(int count, char **words) {
     }
     Supply supply{limits[0], limits[1], limits[2]};
     supply.waits = waits;
-    if (flight) return Flight{{}, words[at], config, reference, settings, supply, block}.agrees(failing) ? 0 : 1;
+    if (flight) return Flight{{}, words[at], config, reference, settings, supply, block, groups}.agrees(failing) ? 0 : 1;
     if (leave) return Flight{{}, words[at], config, reference, settings, supply}.leaves() ? 0 : 1;
     if (auto why = supply.load(words[at])) {
         fprintf(stderr, "%s\n", why);
