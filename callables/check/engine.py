@@ -15,6 +15,7 @@ class Engine:
         self.known, self.cells, self.host, self.last, self.calls = {}, {}, {}, {}, {}
         self.heads, self.stored, self.faults, self.drafted = {}, {}, set(settings.faults), 0
         self.enough, self.open = settings.enough, None
+        self.forgetful, self.failed = settings.planted == "forgetful", False
 
     def collective_rpc(self, work, args=()):
         return [getattr(self, work.__name__)(*args)]
@@ -32,6 +33,9 @@ class Engine:
         return True
 
     def launch(self, output, updates, changes, wants, vocabulary, plain, turn, held, masks, early=False, most=None):
+        if self.forgetful and self.failed:
+            output.finished_req_ids = set()
+        self.failed = True
         assert self.open is None, "a pass begins before the choice of the one before is made"
         self.launches, self.open = self.launches + 1, turn if masks is None else None
         troubled = self.trouble and self.launches > 9 and self.launches % self.trouble == 0
@@ -70,7 +74,7 @@ class Engine:
             text, want = [self.cells.get(spot) for spot in spots[name][: start + len(new)]], max(1, wants[name])
             chosen = [hash(tuple(text[: end + 1])) % self.vocabulary for end in range(len(text) - want, len(text))]
             self.last[name], answers[name] = chosen[-1], chosen[: wants[name]]
-        self.calls[turn] = [self.late, answers, guesses]
+        self.calls[turn], self.failed = [self.late, answers, guesses], False
 
     def choose(self, bits, firsts):
         self.open = None
@@ -89,13 +93,30 @@ def put(name, **values):
     vars(sys.modules[name]).update(values)
 
 
+class Params(dict):
+    __getattr__ = dict.__getitem__
+
+
+def misplaced(forward):
+    def planted(*call):
+        def read():
+            answers = given()
+            read.guesses = {row: (place + 1, tokens) for row, (place, tokens) in getattr(given, "guesses", {}).items()}
+            return answers
+
+        given = forward(*call)
+        return read if callable(given) else given
+
+    return planted
+
+
 def open(config, limits, budget):
     global SIZE
     SIZE = config.get("size", SIZE)
-    settings = Made(parallel_config=Made(world_size=1, world_size_across_dp=1, tensor_parallel_size=1), num_speculative_tokens=config.get("head", 0), speculative_config=Made(draft_model_config=Made()) if config.get("head") else None, model_config=config.get("dtype") and Made(dtype=config["dtype"]), faults=config.get("faults", ()), enough=config.get("enough", 10**9), vocabulary=limits[2], late=config.get("late", 3), blocks=config["blocks"], trouble=config.get("trouble", 0),
-                    compilation_config=Made(cudagraph_mode=None, max_prefill_cudagraph_capture_tokens=0, max_cudagraph_capture_size=0, prefill_cudagraph_capture_token_sizes=None))
+    settings = Made(parallel_config=Made(world_size=1, world_size_across_dp=1, tensor_parallel_size=1), num_speculative_tokens=config.get("head", 0), speculative_config=Made(draft_model_config=Made()) if config.get("head") else None, model_config=Made(dtype=config.get("dtype"), get_diff_sampling_param=lambda: config.get("own", {})), faults=config.get("faults", ()), enough=config.get("enough", 10**9), vocabulary=limits[2], late=config.get("late", 3), blocks=config["blocks"], trouble=config.get("trouble", 0), planted=config.get("planted"),
+                    compilation_config=Made(cudagraph_mode=Made(name="FULL") if config.get("early_room") else None, max_prefill_cudagraph_capture_tokens=512 if config.get("early_room") else 0, max_cudagraph_capture_size=0, prefill_cudagraph_capture_token_sizes=None))
     put("vllm.engine.arg_utils", EngineArgs=lambda **given: Made(create_engine_config=lambda: Made(**vars(settings), most=given["max_num_seqs"])))
-    put("vllm.sampling_params", SamplingParams=lambda **given: given)
+    put("vllm.sampling_params", SamplingParams=Params)
     put("vllm.utils.torch_utils", async_tensor_h2d=None)
     put("vllm.v1.core.kv_cache_utils", KVCacheBlockCopy=lambda *pair: pair)
     empty = dict(finished_req_ids=(), scheduled_new_reqs=(), scheduled_cached_reqs=None, kv_cache_block_copies=())
@@ -107,4 +128,5 @@ def open(config, limits, budget):
     model = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(model)
     model.suits = model.whole = lambda *_: None
-    return model.open({**config, "model": "", "dtype": ""}, limits, budget)
+    forward, *rest = model.open({**config, "model": "", "dtype": ""}, limits, budget)
+    return misplaced(forward) if config.get("planted") == "misplaced" else forward, *rest
