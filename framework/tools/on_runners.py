@@ -70,6 +70,10 @@ def push(commit, problem, log, branch):
     git("push", "--quiet", "origin", f"{pushed}:refs/heads/{branch}")
 
 
+def forget(branch):
+    subprocess.run(["git", "-C", str(ROOT), "push", "--quiet", "origin", "--delete", branch], capture_output=True)
+
+
 def begun(branch):
     for _ in range(60):
         listed = gh("run", "list", "--branch", branch, "--workflow", f"{WORKFLOW}.yml", "--limit", "1", "--json", "databaseId")
@@ -123,11 +127,16 @@ def built(commit, problem, log, store):
         if not under_way.exists():
             branch = f"{WORKFLOW}/{place.name}-{int(time.time())}"
             push(commit, problem, log, branch)
-            under_way.write_text(begun(branch))
-        run = under_way.read_text()
+            try:
+                under_way.write_text(f"{begun(branch)} {branch}")
+            except RuntimeError:
+                forget(branch)
+                raise
+        run, branch = under_way.read_text().split()
 
         def cancelled(*_):
             gh("run", "cancel", run)
+            forget(branch)
             under_way.unlink(missing_ok=True)
             os._exit(143)
 
@@ -141,6 +150,7 @@ def built(commit, problem, log, store):
             made.chmod(0o755)
             made.rename(place)
         finally:
+            forget(branch)
             under_way.unlink(missing_ok=True)
             shutil.rmtree(made, ignore_errors=True)
         return said

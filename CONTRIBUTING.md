@@ -62,7 +62,7 @@ jq -n --arg commit "$(git rev-parse HEAD)" --rawfile log framework/first/convers
     framework/tools/on_runners.py --store ~/engines
 ```
 
-It answers with `worker`, a folder that [`prepare`](prepare) takes, and with what the guard said. Or it answers with `refused`: the `stage`, which is `commit`, `prove`, `build` or `guard`, and `why`. Any exit but 0 says that the command failed, not the engine. The commit doesn't have to be pushed, but the command pushes it as a branch `asked/...`, so whoever can see the repository can see it. It may add packages and change none. Several copies can run side by side, and an engine that is in the store isn't built again. It needs `gh`, with leave to push.
+It answers with `worker`, a folder that [`prepare`](prepare) takes, and with what the guard said. Or it answers with `refused`: the `stage`, which is `commit`, `prove`, `build` or `guard`, and `why`. Any exit but 0 says that the command failed, not the engine. The commit doesn't have to be pushed, but the command pushes it as a branch `asked/...`, so whoever can see the repository can see it. The branch goes once the answer is here. It may add packages and change none. Several copies can run side by side, and an engine that is in the store isn't built again. It needs `gh`, with leave to push.
 
 [Graphide](.github/workflows/graphide.yml) proves the packages of every pull request again on its own machines and signs the result for the shared library on evocompiler.com. A package is listed there as soon as that run passes, also if the pull request is never merged. It holds up nothing.
 
