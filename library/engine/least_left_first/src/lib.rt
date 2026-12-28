@@ -8,7 +8,7 @@ use guessed::Question;
 use hearing_guesser::Draft;
 use overlapped::Seat;
 use remembers_left::{longest, newest};
-use running_ahead::{Berth, Choice, Considered, Flights, Ride, Thinker};
+use running_ahead::{Berth, Choice, Considered, Flights, Thinker};
 use shared_memory::Memory;
 use whole_loads::{Known, learned};
 
@@ -56,29 +56,54 @@ fn sits_here(owners: &[Berth], id: u64) -> bool
 }
 
 #[total]
-fn key_of(seats: &[Seat], gone: &[Vec<u32>], owners: &[Berth], waiting: &[Question], id: u64) -> u64
-    ensures { result ≡ specs.key_of seats.now gone.now owners.now waiting.now id }
+fn key_for(seats: &[Seat], gone: &[Vec<u32>], owners: &[Berth], q: &Question) -> u64
+    ensures { result ≡ specs.key_for seats.now gone.now owners.now q.now }
 {
+    if sits_here(owners, q.owner) { return 0; }
+    left_to_read(seats, gone, q) as u64 + 1
+}
+
+#[total]
+fn keyed(seats: &[Seat], gone: &[Vec<u32>], owners: &[Berth], waiting: &[Question]) -> Vec<(u64, u64)>
+    ensures { result ≡ specs.keyed seats.now gone.now owners.now waiting.now }
+{
+    let mut out = Vec::new();
     let mut rest = waiting;
     while !rest.is_empty() {
-        if rest[0].owner == id {
-            if sits_here(owners, id) { return 0; }
-            return left_to_read(seats, gone, &rest[0]) as u64 + 1;
-        }
+        out.push((rest[0].owner, key_for(seats, gone, owners, &rest[0])));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn look_up(keys: &[(u64, u64)], id: u64) -> u64
+    ensures { result ≡ specs.look_up keys.now id }
+{
+    let mut rest = keys;
+    while !rest.is_empty() {
+        if rest[0].0 == id { return rest[0].1; }
         rest = &rest[1..];
     }
     0
 }
 
 #[total]
-fn place_behind(key: u64, sorted: &[(u64, u64)]) -> usize
+fn first_key(keys: &[(u64, u64)]) -> u64
+    ensures { result ≡ specs.first_key keys.now }
+{
+    if keys.is_empty() { 0 } else { keys[0].1 }
+}
+
+#[total]
+fn place_behind(key: u64, sorted: &[u64]) -> usize
     ensures { result ≡ specs.place_behind key sorted.now }
     ensures inside { result ≤ length sorted.now }
 {
     let mut n = 0;
     let mut rest = sorted;
     while !rest.is_empty() {
-        if rest[0].0 > key { return n; }
+        if rest[0] > key { return n; }
         n += 1;
         rest = &rest[1..];
     }
@@ -86,9 +111,10 @@ fn place_behind(key: u64, sorted: &[(u64, u64)]) -> usize
 }
 
 #[total]
-fn put_in(n: usize, one: (u64, u64), all: Vec<(u64, u64)>) -> Vec<(u64, u64)>
+fn put_in<T>(n: usize, one: T, all: Vec<T>) -> Vec<T>
     requires { n ≤ length all }
     ensures { result ≡ specs.put_in n one all }
+    ensures longer { length result ≡ suc (length all) }
 {
     let mut all = all;
     let mut behind = all.split_off(n);
@@ -98,173 +124,108 @@ fn put_in(n: usize, one: (u64, u64), all: Vec<(u64, u64)>) -> Vec<(u64, u64)>
 }
 
 #[total]
-fn sorted_by(seats: &[Seat], gone: &[Vec<u32>], owners: &[Berth], waiting: &[Question], ids: &[u64]) -> Vec<(u64, u64)>
-    ensures { result ≡ specs.sorted_by seats.now gone.now owners.now waiting.now [] ids.now }
+fn mark_first(n: usize, marks: Vec<usize>) -> Vec<usize>
+    ensures { result ≡ n ∷ marks }
+{
+    let mut marks = marks;
+    let mut out = Vec::new();
+    out.push(n);
+    out.append(&mut marks);
+    out
+}
+
+#[total]
+fn laid<T>(keys: &[(u64, u64)], all: Vec<T>) -> (Vec<T>, Vec<usize>)
+    ensures { result.0 ≡ specs.laid keys.now [] [] all }
+    ensures back { specs.undone result.1 result.0 [] ≡ all }
+{
+    let mut sorted: Vec<u64> = Vec::new();
+    let mut out = Vec::new();
+    let mut marks = Vec::new();
+    let mut rest = keys;
+    for one in all {
+        let key = first_key(rest);
+        let n = place_behind(key, &sorted);
+        sorted = put_in(n, key, sorted);
+        out = put_in(n, one, out);
+        marks = mark_first(n, marks);
+        rest = later(rest);
+    }
+    (out, marks)
+}
+
+#[total]
+fn nearer(n: usize, most: usize) -> usize
+    ensures { result ≡ specs.nearer n most }
+    ensures inside { result ≤ most }
+{
+    if n <= most { n } else { most }
+}
+
+#[total]
+fn taken_out(n: usize, all: Vec<Question>) -> (Vec<Question>, Vec<Question>)
+    ensures { result ≡ specs.taken_out n all }
+{
+    let mut all = all;
+    if all.is_empty() { return (Vec::new(), all); }
+    let at = nearer(n, all.len() - 1);
+    let mut one = all.split_off(at);
+    let mut behind = one.split_off(1);
+    all.append(&mut behind);
+    (one, all)
+}
+
+#[total]
+fn undone(marks: &[usize], sorted: Vec<Question>) -> Vec<Question>
+    ensures { result ≡ specs.undone marks.now sorted [] }
+{
+    let mut out = sorted;
+    let mut back = Vec::new();
+    let mut rest = marks;
+    while !rest.is_empty() {
+        let (one, others) = taken_out(rest[0], out);
+        let mut one = one;
+        one.append(&mut back);
+        back = one;
+        out = others;
+        rest = &rest[1..];
+    }
+    back
+}
+
+#[total]
+fn keys_for(keys: &[(u64, u64)], ids: &[u64]) -> Vec<(u64, u64)>
+    ensures { result ≡ specs.keys_for keys.now ids.now }
 {
     let mut out = Vec::new();
     let mut rest = ids;
     while !rest.is_empty() {
-        let key = key_of(seats, gone, owners, waiting, rest[0]);
-        let n = place_behind(key, &out);
-        out = put_in(n, (key, rest[0]), out);
+        out.push((rest[0], look_up(keys, rest[0])));
         rest = &rest[1..];
     }
     out
 }
 
 #[total]
-fn turns_by(seats: &[Seat], gone: &[Vec<u32>], owners: &[Berth], waiting: &[Question], turns: &[u64]) -> Vec<u64>
-    ensures { result ≡ specs.all_turns_by seats.now gone.now owners.now waiting.now turns.now }
+fn copied_ids(ids: &[u64]) -> Vec<u64>
+    ensures { result ≡ ids.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(ids);
+    out
+}
+
+#[total]
+fn turns_by(keys: &[(u64, u64)], turns: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.turns_by keys.now turns.now }
 {
     let mut out = Vec::new();
     if turns.is_empty() { return out; }
     out.push(turns[0]);
-    let sorted = sorted_by(seats, gone, owners, waiting, &turns[1..]);
-    let mut rest: &[(u64, u64)] = &sorted;
-    while !rest.is_empty() {
-        out.push(rest[0].1);
-        rest = &rest[1..];
-    }
+    let others = &turns[1..];
+    let (mut sorted, _) = laid(&keys_for(keys, others), copied_ids(others));
+    out.append(&mut sorted);
     out
-}
-
-#[total]
-fn copied(words: &[u32]) -> Vec<u32>
-    ensures { result ≡ words.now }
-{
-    let mut out = Vec::new();
-    out.extend_from_slice(words);
-    out
-}
-
-#[total]
-fn copied_question(q: &Question) -> Question
-    ensures { result ≡ q.now }
-{
-    Question { owner: q.owner, text: copied(&q.text), left: q.left, settings: copied(&q.settings), tried: q.tried, right: q.right, careful: q.careful }
-}
-
-#[total]
-fn copied_pairs(all: &[(usize, usize)]) -> Vec<(usize, usize)>
-    ensures { result ≡ all.now }
-{
-    let mut out = Vec::new();
-    let mut rest = all;
-    while !rest.is_empty() {
-        out.push((rest[0].0, rest[0].1));
-        rest = &rest[1..];
-    }
-    out
-}
-
-#[total]
-fn copied_ride(r: &Ride) -> Ride
-    ensures { result ≡ r.now }
-{
-    Ride { slot: r.slot, draw: r.draw, before: copied_pairs(&r.before), guess: copied(&r.guess), leans: r.leans, wanted: r.wanted, question: copied_question(&r.question) }
-}
-
-#[total]
-fn copied_seats(all: &[Seat]) -> Vec<Seat>
-    ensures { result ≡ all.now }
-{
-    let mut out = Vec::new();
-    let mut rest = all;
-    while !rest.is_empty() {
-        out.push(Seat { text: copied(&rest[0].text), owed: copied_pairs(&rest[0].owed), last: rest[0].last });
-        rest = &rest[1..];
-    }
-    out
-}
-
-#[total]
-fn copied_rides(all: &[Ride]) -> Vec<Ride>
-    ensures { result ≡ all.now }
-{
-    let mut out = Vec::new();
-    let mut rest = all;
-    while !rest.is_empty() {
-        out.push(copied_ride(&rest[0]));
-        rest = &rest[1..];
-    }
-    out
-}
-
-#[total]
-fn copied_berths(all: &[Berth]) -> Vec<Berth>
-    ensures { result ≡ all.now }
-{
-    let mut out = Vec::new();
-    let mut rest = all;
-    while !rest.is_empty() {
-        out.push(Berth { owner: rest[0].owner, size: rest[0].size, leaving: rest[0].leaving });
-        rest = &rest[1..];
-    }
-    out
-}
-
-#[total]
-fn copied_questions(all: &[Question]) -> Vec<Question>
-    ensures { result ≡ all.now }
-{
-    let mut out = Vec::new();
-    let mut rest = all;
-    while !rest.is_empty() {
-        out.push(copied_question(&rest[0]));
-        rest = &rest[1..];
-    }
-    out
-}
-
-#[total]
-fn copied_ids(all: &[u64]) -> Vec<u64>
-    ensures { result ≡ all.now }
-{
-    let mut out = Vec::new();
-    let mut rest = all;
-    while !rest.is_empty() {
-        out.push(rest[0]);
-        rest = &rest[1..];
-    }
-    out
-}
-
-#[total]
-fn questions_by(waiting: &[Question], ids: &[u64]) -> Vec<Question>
-    ensures { result ≡ specs.questions_by waiting.now ids.now }
-{
-    let mut out = Vec::new();
-    let mut rest = ids;
-    while !rest.is_empty() {
-        let mut one = question_of(waiting, rest[0]);
-        out.append(&mut one);
-        rest = &rest[1..];
-    }
-    out
-}
-
-#[total]
-fn question_of(waiting: &[Question], id: u64) -> Vec<Question>
-    ensures { result ≡ specs.question_of waiting.now id }
-{
-    let mut out = Vec::new();
-    let mut rest = waiting;
-    while !rest.is_empty() {
-        if rest[0].owner == id {
-            out.push(copied_question(&rest[0]));
-            return out;
-        }
-        rest = &rest[1..];
-    }
-    out
-}
-
-#[total]
-fn oldest_next(every: u64, since: u64) -> bool
-    requires { since < 18446744073709551615 }
-    ensures { result ≡ specs.oldest_next every since }
-{
-    every > 0 && every <= since + 1
 }
 
 #[total]
@@ -319,30 +280,117 @@ fn all_newer(owners: &[Berth], waiting: &[Question], turns: &[u64]) -> Vec<u64>
 }
 
 #[total]
+fn named_in(id: u64, ids: &[u64]) -> bool
+    ensures { result ≡ specs.named_in id ids.now }
+{
+    let mut rest = ids;
+    while !rest.is_empty() {
+        if rest[0] == id { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn newer_last(newer: &[u64], waiting: &[Question]) -> Vec<(u64, u64)>
+    ensures { result ≡ specs.newer_last newer.now waiting.now }
+{
+    let mut out = Vec::new();
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        out.push((rest[0].owner, if named_in(rest[0].owner, newer) { 1 } else { 0 }));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn how_many_at_0(keys: &[(u64, u64)]) -> usize
+    ensures { result ≡ specs.how_many_at_0 keys.now }
+{
+    let mut n = 0;
+    let mut rest = keys;
+    while !rest.is_empty() {
+        if rest[0].1 == 0 { n += 1; }
+        rest = &rest[1..];
+    }
+    n
+}
+
+#[derive(Drop)]
+struct Hidden {
+    marks: Vec<usize>,
+    rest: Vec<Question>,
+    turns: Vec<u64>,
+}
+
+#[total]
+fn split_at(most: usize, all: Vec<Question>) -> (Vec<Question>, Vec<Question>)
+    ensures { result.0 ≡ specs.take most all }
+    ensures whole { result.0 ++ result.1 ≡ all }
+{
+    let mut all = all;
+    if all.len() <= most { return (all, Vec::new()); }
+    let behind = all.split_off(most);
+    (all, behind)
+}
+
+#[total]
+fn show(h: &mut Flights, keys: &[(u64, u64)], most: usize, turns: Vec<u64>) -> Hidden
+    ensures seen { h.new ≡ specs.shown_as keys.now most turns h.old }
+    ensures back { specs.put_back result.marks result.rest result.turns h.new ≡ h.old }
+{
+    let (sorted, marks) = laid(keys, std::mem::take(&mut h.waiting));
+    let (shown, rest) = split_at(most, sorted);
+    h.waiting = shown;
+    let before = std::mem::replace(&mut h.turns, turns);
+    Hidden { marks, rest, turns: before }
+}
+
+#[total]
+fn put_back(h: &mut Flights, hidden: Hidden)
+    ensures { h.new ≡ specs.put_back hidden.marks hidden.rest hidden.turns h.old }
+{
+    let Hidden { marks, rest, turns } = hidden;
+    let mut rest = rest;
+    let mut sorted = std::mem::take(&mut h.waiting);
+    sorted.append(&mut rest);
+    h.waiting = undone(&marks, sorted);
+    h.turns = turns;
+}
+
+#[total]
+fn arrange(alone: bool, gone: &[Vec<u32>], h: &mut Flights) -> Hidden
+    ensures seen { h.new ≡ specs.arranged alone gone.now h.old }
+    ensures back { specs.put_back result.marks result.rest result.turns h.new ≡ h.old }
+{
+    if alone {
+        let keys = newer_last(&all_newer(&h.owners, &h.waiting, &h.turns), &h.waiting);
+        let turns = up_to_the_oldest(&h.owners, &h.waiting, &h.turns);
+        show(h, &keys, how_many_at_0(&keys), turns)
+    } else {
+        let keys = keyed(&h.seats, gone, &h.owners, &h.waiting);
+        let turns = turns_by(&keys, &h.turns);
+        let most = h.waiting.len();
+        show(h, &keys, most, turns)
+    }
+}
+
+#[total]
+fn oldest_next(every: u64, since: u64) -> bool
+    requires { since < 18446744073709551615 }
+    ensures { result ≡ specs.oldest_next every since }
+{
+    every > 0 && every <= since + 1
+}
+
+#[total]
 fn kept_behind(every: u64, since: u64, h: &Flights) -> Vec<u64>
     requires { since < 18446744073709551615 }
     ensures { result ≡ specs.kept_behind every since h.now }
 {
     if every == 1 || !oldest_next(every, since) { return Vec::new(); }
     all_newer(&h.owners, &h.waiting, &h.turns)
-}
-
-#[total]
-fn with_queue(h: &Flights, waiting: Vec<Question>, turns: Vec<u64>) -> Flights
-    ensures { result ≡ specs.with_queue h.now waiting turns }
-{
-    Flights { seats: copied_seats(&h.seats), one: copied_rides(&h.one), two: copied_rides(&h.two), waiting, turns, gone: h.gone, led: h.led, led_for: h.led_for, owners: copied_berths(&h.owners) }
-}
-
-#[total]
-fn view(every: u64, gone: &[Vec<u32>], since: u64, h: &Flights) -> Flights
-    requires { since < 18446744073709551615 }
-    ensures { result ≡ specs.view every gone.now since h.now }
-{
-    if every == 1 { return with_queue(h, copied_questions(&h.waiting), copied_ids(&h.turns)); }
-    let turns = if oldest_next(every, since) { up_to_the_oldest(&h.owners, &h.waiting, &h.turns) } else { turns_by(&h.seats, gone, &h.owners, &h.waiting, &h.turns) };
-    let waiting = questions_by(&h.waiting, &turns);
-    with_queue(h, waiting, turns)
 }
 
 #[total]
@@ -424,8 +472,12 @@ where
     }
 
     #[total]
-    fn holds_back(&self, h: &Flights, on: &[Choice]) -> bool {
-        self.mind.holds_back(h, on)
+    fn holds_back(&self, h: &mut Flights, on: &[Choice]) -> bool {
+        if self.every == 1 { return self.mind.holds_back(h, on); }
+        let hidden = arrange(oldest_next(self.every, self.since), &self.known.gone, h);
+        let out = self.mind.holds_back(h, on);
+        put_back(h, hidden);
+        out
     }
 
     #[total]
@@ -439,14 +491,21 @@ where
     }
 
     #[total]
-    fn gives(&self, h: &Flights, second: bool) -> Vec<usize> {
-        self.mind.gives(&view(self.every, &self.known.gone, self.since, h), second)
+    fn gives(&self, h: &mut Flights, second: bool) -> Vec<usize> {
+        if self.every == 1 { return self.mind.gives(h, second); }
+        let hidden = arrange(oldest_next(self.every, self.since), &self.known.gone, h);
+        let out = self.mind.gives(h, second);
+        put_back(h, hidden);
+        out
     }
 
     #[total]
-    fn stays_out(&self, h: &Flights, second: bool) -> Vec<u64> {
+    fn stays_out(&self, h: &mut Flights, second: bool) -> Vec<u64> {
+        if self.every == 1 { return self.mind.stays_out(h, second); }
         let mut out = kept_behind(self.every, self.since, h);
-        let mut others = self.mind.stays_out(&view(self.every, &self.known.gone, self.since, h), second);
+        let hidden = arrange(oldest_next(self.every, self.since), &self.known.gone, h);
+        let mut others = self.mind.stays_out(h, second);
+        put_back(h, hidden);
         out.append(&mut others);
         out
     }
