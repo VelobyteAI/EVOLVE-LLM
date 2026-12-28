@@ -1,0 +1,466 @@
+use Rattle.block_quad_plan.specs as BQ
+use Rattle.block_write_plan.specs as BW
+use Rattle.cost_banded_write.specs as CB
+use Rattle.min_write_back.specs as MWB
+use Rattle.min_write_through.specs as MWT
+use Rattle.ratio_tiered_write.specs as RT
+use Rattle.shelved.specs as SH
+use Rattle.tiered_write.specs as TW
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌, refl, ap, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_left : (a b m : ℕ) → a ≤ b → a * m ≤ b * m
+mul_le_left _ _ zero _ = omega
+mul_le_left a b (suc m) h = let ih = mul_le_left a b m h in omega only (h, ih)
+
+mul_le_right : (m a b : ℕ) → a ≤ b → m * a ≤ m * b
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc m) a b h = let ih = mul_le_right m a b h in omega only (h, ih)
+
+mul_comm : (a b : ℕ) → a * b ≡ b * a
+mul_comm zero _ = grind
+mul_comm (suc a) b =
+    let ih = mul_comm a b in
+    let h1 : suc a * b ≡ b + a * b = grind in
+    let h2 : b * suc a ≡ b + b * a = grind in
+    omega only (ih, h1, h2)
+
+mul_add_left : (a b m : ℕ) → (a + b) * m ≡ a * m + b * m
+mul_add_left _ _ zero = grind
+mul_add_left a b (suc m) =
+    let ih = mul_add_left a b m in
+    let h1 : (a + b) * suc m ≡ (a + b) + (a + b) * m = grind in
+    let h2 : a * suc m ≡ a + a * m = grind in
+    let h3 : b * suc m ≡ b + b * m = grind in
+    omega only (ih, h1, h2, h3)
+
+sub1_mul : (ab bs : ℕ) → 1 ≤ ab → (ab - 1) * bs + bs ≡ ab * bs
+sub1_mul zero _ hab = absurd (omega only hab)
+sub1_mul (suc a) bs _ =
+    let h1 : suc a * bs ≡ bs + a * bs = grind in
+    omega only h1
+
+lt_from_mul_lt : (x y m : ℕ) → x * m < y * m → x < y
+lt_from_mul_lt x y m lt =
+    bool_cases (ltb x y)
+      (λ h. grind only h)
+      (λ h.
+        let ge : y ≤ x = grind only h in
+        let mge : y * m ≤ x * m = mul_le_left y x m ge in
+        absurd (omega only (lt, mge)))
+
+density_ge_g : (g l k : ℕ) → 1 ≤ l → g ≤ (g * (l + k)) / l
+density_ge_g g l k hl =
+    let q = (g * (l + k)) / l in
+    let p : g * (l + k) < suc q * l = grind only hl in
+    let hm : g * l ≤ g * (l + k) = mul_le_right g l (l + k) omega in
+    let hlt : g < suc q = lt_from_mul_lt g (suc q) l (omega only (p, hm)) in
+    omega only hlt
+
+density_lt_2097153 : (l k g : ℕ) → 1 ≤ l → k ≤ l → g ≤ 1048576 → (g * (l + k)) / cond (eqb l 0) 1 l < 2097153
+density_lt_2097153 l k g hl hkl hg =
+    let heq : eqb l 0 ≡ false = grind only hl in
+    let h1 : g * (l + k) ≤ g * (l * 2) = mul_le_right g (l + k) (l * 2) (omega only hkl) in
+    let h2 : g * (l * 2) ≤ 1048576 * (l * 2) = mul_le_left g 1048576 (l * 2) hg in
+    let q = (g * (l + k)) / l in
+    let hq : q * l ≤ g * (l + k) = grind only hl in
+    let hlt : q * l < 2097153 * l = omega only (hq, h1, h2, hl) in
+    rw heq (lt_from_mul_lt q 2097153 l hlt)
+
+div_lt_of_lt_mul : (l bs nb : ℕ) → l < bs * nb → l / bs < nb
+div_lt_of_lt_mul l zero nb hlt =
+    let h0 : 0 * nb ≡ 0 = grind in
+    absurd (omega only (hlt, h0))
+div_lt_of_lt_mul l (suc bs) nb hlt =
+    let q = l / suc bs in
+    let p : q * suc bs ≤ l = grind in
+    let hc : suc bs * nb ≡ nb * suc bs = mul_comm (suc bs) nb in
+    lt_from_mul_lt q nb (suc bs) (omega only (p, hlt, hc))
+
+div_le_self : (l bs : ℕ) → l / bs ≤ l
+div_le_self l zero =
+    let h : l / 0 ≡ 0 = grind in
+    omega only h
+div_le_self l (suc bs) =
+    let q = l / suc bs in
+    let h : q * suc bs ≤ l = grind in
+    let hm : q * 1 ≤ q * suc bs = mul_le_right q 1 (suc bs) omega in
+    omega only (h, hm)
+
+cap_diff_le : (len kn : ℕ) → BW.cap_m len - BW.cap_m kn ≤ BW.cap_m (len - kn)
+cap_diff_le len kn = grind
+
+block_gap_ge : (l k bs nb : ℕ) → 1 ≤ bs → 1 ≤ nb → nb ≤ l / bs - k / bs → (nb - 1) * bs + 1 ≤ l - k
+block_gap_ge l k bs nb hbs hnb hgap =
+    let hk : k < suc (k / bs) * bs = grind only hbs in
+    let hl : (l / bs) * bs ≤ l = grind only hbs in
+    let hsum : suc (k / bs) + (nb - 1) ≤ l / bs = omega only (hnb, hgap) in
+    let hm1 : (suc (k / bs) + (nb - 1)) * bs ≤ (l / bs) * bs = mul_le_left (suc (k / bs) + (nb - 1)) (l / bs) bs hsum in
+    let hm2 : (suc (k / bs) + (nb - 1)) * bs ≡ suc (k / bs) * bs + (nb - 1) * bs = mul_add_left (suc (k / bs)) (nb - 1) bs in
+    omega only (hk, hl, hm1, hm2)
+
+bw_mp_high_false : (l g mp : ℕ) → 1 ≤ l → g ≤ l → 101 ≤ mp → leb (mp * l) (g * 100) ≡ false
+bw_mp_high_false l g mp hl hgl hmp =
+    let h1 : g * 100 ≤ l * 100 = mul_le_left g l 100 hgl in
+    let h2 : 101 * l ≤ mp * l = mul_le_left 101 mp l hmp in
+    let h3 : l * 100 < 101 * l = omega only hl in
+    grind only (h1, h2, h3)
+
+abbrev mk_plan : (SH.Seen → Bool) → SH.Plan
+mk_plan w = record { wants = w }
+
+plan_ext : (f g : SH.Seen → Bool) → ((s : SH.Seen) → f s ≡ g s) → mk_plan f ≡ mk_plan g
+plan_ext f g h = ap mk_plan (fun_ext h)
+
+pub min_write_back_low_ml : (ml mg : ℕ) → ml ≤ mg →
+    MWB.min_write_back ml mg ≡ MWB.min_write_back 0 mg
+min_write_back_low_ml ml mg hle =
+    plan_ext (MWB.min_write_back ml mg).wants (MWB.min_write_back 0 mg).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv. rw hlv (grind only hle))
+        (λ hlv. rw hlv refl))
+
+pub min_write_through_low_ml : (ml mg : ℕ) → ml ≤ mg →
+    MWT.min_write_through ml mg ≡ MWT.min_write_through 0 mg
+min_write_through_low_ml ml mg hle =
+    plan_ext (MWT.min_write_through ml mg).wants (MWT.min_write_through 0 mg).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv. rw hlv refl)
+        (λ hlv. rw hlv (grind only hle)))
+
+pub tiered_write_low_mt : (mt mb mg : ℕ) → mt ≤ mg →
+    TW.tiered_write mt mb mg ≡ TW.tiered_write 0 mb mg
+tiered_write_low_mt mt mb mg hle =
+    plan_ext (TW.tiered_write mt mb mg).wants (TW.tiered_write 0 mb mg).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv. rw hlv refl)
+        (λ hlv. rw hlv (grind only hle)))
+
+pub tiered_write_low_mb : (mt mb mg : ℕ) → mb ≤ mg →
+    TW.tiered_write mt mb mg ≡ TW.tiered_write mt 0 mg
+tiered_write_low_mb mt mb mg hle =
+    plan_ext (TW.tiered_write mt mb mg).wants (TW.tiered_write mt 0 mg).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv. rw hlv (grind only hle))
+        (λ hlv. rw hlv refl))
+
+pub ratio_tiered_low_mt : (mt mb mg td bd : ℕ) → mt ≤ mg →
+    RT.ratio_tiered_write mt mb mg td bd ≡ RT.ratio_tiered_write 0 mb mg td bd
+ratio_tiered_low_mt mt mb mg td bd hle =
+    plan_ext (RT.ratio_tiered_write mt mb mg td bd).wants (RT.ratio_tiered_write 0 mb mg td bd).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv. rw hlv refl)
+        (λ hlv.
+          bool_cases (ltb s.known s.length)
+            (λ hlt.
+              bool_cases (leb mg (s.length - s.known))
+                (λ hg.
+                  let h1 : leb mt s.length ≡ true = grind only (hle, hg) in
+                  let h2 : leb 0 s.length ≡ true = grind in
+                  rw (hlv, hlt, hg, h1, h2) refl)
+                (λ hg. rw (hlv, hlt, hg) grind))
+            (λ hlt. rw (hlv, hlt) grind)))
+
+pub ratio_tiered_low_mb : (mt mb mg td bd : ℕ) → mb ≤ mg →
+    RT.ratio_tiered_write mt mb mg td bd ≡ RT.ratio_tiered_write mt 0 mg td bd
+ratio_tiered_low_mb mt mb mg td bd hle =
+    plan_ext (RT.ratio_tiered_write mt mb mg td bd).wants (RT.ratio_tiered_write mt 0 mg td bd).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv.
+          bool_cases (ltb s.known s.length)
+            (λ hlt.
+              bool_cases (leb mg (s.length - s.known))
+                (λ hg.
+                  let h1 : leb mb s.length ≡ true = grind only (hle, hg) in
+                  let h2 : leb 0 s.length ≡ true = grind in
+                  rw (hlv, hlt, hg, h1, h2) refl)
+                (λ hg. rw (hlv, hlt, hg) grind))
+            (λ hlt. rw (hlv, hlt) grind))
+        (λ hlv. rw hlv refl))
+
+pub ratio_tiered_huge_mg_is_tiered : (mt mb mg td bd : ℕ) → 72057594037927936 ≤ mg →
+    RT.ratio_tiered_write mt mb mg td bd ≡ TW.tiered_write mt mb mg
+ratio_tiered_huge_mg_is_tiered mt mb mg td bd hmg =
+    plan_ext (RT.ratio_tiered_write mt mb mg td bd).wants (TW.tiered_write mt mb mg).wants (λ s.
+      bool_cases (leb mg (s.length - s.known))
+        (λ hg.
+          let hlt : ltb s.known s.length ≡ true = grind only (hg, hmg) in
+          let hle : leb s.known s.length ≡ true = grind only (hg, hmg) in
+          let hbig : leb 72057594037927936 (s.length - s.known) ≡ true = grind only (hg, hmg) in
+          bool_cases s.leaving
+            (λ hlv. rw (hlv, hg, hlt, hle, hbig) grind)
+            (λ hlv. rw (hlv, hg, hlt, hle, hbig) grind))
+        (λ hg. rw hg grind))
+
+pub cost_banded_low_ml : (ml mt ag lg ad ld : ℕ) → ml ≤ ag → ml ≤ lg →
+    CB.cost_banded_write ml mt ag lg ad ld ≡ CB.cost_banded_write 0 mt ag lg ad ld
+cost_banded_low_ml ml mt ag lg ad ld hag hlg =
+    plan_ext (CB.cost_banded_write ml mt ag lg ad ld).wants (CB.cost_banded_write 0 mt ag lg ad ld).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv.
+          bool_cases (leb lg (s.length - s.known))
+            (λ hg.
+              let h1 : leb ml s.length ≡ true = grind only (hlg, hg) in
+              let h2 : leb 0 s.length ≡ true = grind in
+              rw (hlv, hg, h1, h2) refl)
+            (λ hg. rw (hlv, hg) grind))
+        (λ hlv.
+          bool_cases (leb ag (s.length - s.known))
+            (λ hg.
+              let h1 : leb ml s.length ≡ true = grind only (hag, hg) in
+              let h2 : leb 0 s.length ≡ true = grind in
+              rw (hlv, hg, h1, h2) refl)
+            (λ hg. rw (hlv, hg) grind)))
+
+pub cost_banded_zero_mt : (ml ag lg ad ld : ℕ) →
+    CB.cost_banded_write ml 0 ag lg ad ld ≡ CB.cost_banded_write ml 0 8 lg 1 ld
+cost_banded_zero_mt ml ag lg ad ld =
+    plan_ext (CB.cost_banded_write ml 0 ag lg ad ld).wants (CB.cost_banded_write ml 0 8 lg 1 ld).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv. rw hlv refl)
+        (λ hlv.
+          bool_cases (ltb s.known s.length)
+            (λ hlt.
+              let h0 : leb s.length 0 ≡ false = grind only hlt in
+              rw (hlv, hlt, h0) grind)
+            (λ hlt. rw (hlv, hlt) grind)))
+
+pub cost_banded_redundant_ad : (ml mt ag lg ad ld : ℕ) → mt ≤ ag * ad →
+    CB.cost_banded_write ml mt ag lg ad ld ≡ CB.cost_banded_write ml mt ag lg mt ld
+cost_banded_redundant_ad ml mt ag lg ad ld hle =
+    plan_ext (CB.cost_banded_write ml mt ag lg ad ld).wants (CB.cost_banded_write ml mt ag lg mt ld).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv. rw hlv refl)
+        (λ hlv.
+          bool_cases (leb ml s.length && ltb s.known s.length)
+            (λ hmk.
+              bool_cases (leb s.length mt)
+                (λ hmt.
+                  bool_cases (leb ag (s.length - s.known))
+                    (λ hag.
+                      let g = s.length - s.known in
+                      let h1 : ag * ad ≤ g * ad = mul_le_left ag g ad (grind only hag) in
+                      let hlhs : leb s.length (g * ad) ≡ true = grind only (hmt, hle, h1) in
+                      let h2 : 1 * mt ≤ g * mt = mul_le_left 1 g mt (grind only hmk) in
+                      let hrhs : leb s.length (g * mt) ≡ true = grind only (hmt, h2) in
+                      rw (hlv, hmk, hmt, hag, hlhs, hrhs) grind)
+                    (λ hag. rw (hlv, hmk, hmt, hag) refl))
+                (λ hmt. rw (hlv, hmk, hmt) refl))
+            (λ hmk. rw (hlv, hmk) refl)))
+
+pub cost_banded_huge_ag : (ml mt ag lg ad ld : ℕ) → 72057594037927936 ≤ ag →
+    CB.cost_banded_write ml mt ag lg ad ld ≡ CB.cost_banded_write ml mt ag lg 1 ld
+cost_banded_huge_ag ml mt ag lg ad ld hag =
+    plan_ext (CB.cost_banded_write ml mt ag lg ad ld).wants (CB.cost_banded_write ml mt ag lg 1 ld).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv. rw hlv refl)
+        (λ hlv.
+          bool_cases (leb ag (s.length - s.known))
+            (λ hg.
+              let hbig : leb 72057594037927936 (s.length - s.known) ≡ true = grind only (hg, hag) in
+              rw (hlv, hg, hbig) refl)
+            (λ hg. rw (hlv, hg) grind)))
+
+pub cost_banded_huge_lg : (ml mt ag lg ad ld : ℕ) → 72057594037927936 ≤ lg →
+    CB.cost_banded_write ml mt ag lg ad ld ≡ CB.cost_banded_write ml mt ag lg ad 1
+cost_banded_huge_lg ml mt ag lg ad ld hlg =
+    plan_ext (CB.cost_banded_write ml mt ag lg ad ld).wants (CB.cost_banded_write ml mt ag lg ad 1).wants (λ s.
+      bool_cases s.leaving
+        (λ hlv.
+          bool_cases (leb lg (s.length - s.known))
+            (λ hg.
+              let hbig : leb 72057594037927936 (s.length - s.known) ≡ true = grind only (hg, hlg) in
+              rw (hlv, hg, hbig) refl)
+            (λ hg. rw (hlv, hg) grind))
+        (λ hlv. rw hlv refl))
+
+pub block_quad_zero_ath : (bs ml ab lb lth : ℕ) →
+    BQ.block_quad_plan bs ml ab lb 0 lth ≡ BQ.block_quad_plan bs ml ab lb 1 lth
+block_quad_zero_ath bs ml ab lb lth =
+    plan_ext (BQ.wants_one bs ml ab lb 0 lth) (BQ.wants_one bs ml ab lb 1 lth) (λ s.
+      bool_cases (ltb s.length ml || leb s.length s.known)
+        (λ h0. rw h0 refl)
+        (λ h0.
+          bool_cases s.leaving
+            (λ hlv. rw (h0, hlv) refl)
+            (λ hlv.
+              let l = BQ.cap_m s.length in
+              let k = BQ.cap_m s.known in
+              let g = BQ.cap_m (s.length - s.known) in
+              let nb = cond (ltb (k / bs) (l / bs)) (l / bs - k / bs) 0 in
+              bool_cases (ltb nb ab)
+                (λ hlt. rw (h0, hlv, hlt) refl)
+                (λ hlt.
+                  let hl1 : 1 ≤ l = grind only h0 in
+                  let hnz : eqb l 0 ≡ false = grind only hl1 in
+                  let hg1 : 1 ≤ g = grind only h0 in
+                  let hd : g ≤ (g * (l + k)) / l = density_ge_g g l k hl1 in
+                  let h1 : leb 0 ((g * (l + k)) / l) ≡ true = grind in
+                  let h2 : leb 1 ((g * (l + k)) / l) ≡ true = grind only (hg1, hd) in
+                  rw (h0, hlv, hlt, hnz, h1, h2) refl))))
+
+pub block_quad_zero_lth : (bs ml ab lb ath : ℕ) →
+    BQ.block_quad_plan bs ml ab lb ath 0 ≡ BQ.block_quad_plan bs ml ab lb ath 1
+block_quad_zero_lth bs ml ab lb ath =
+    plan_ext (BQ.wants_one bs ml ab lb ath 0) (BQ.wants_one bs ml ab lb ath 1) (λ s.
+      bool_cases (ltb s.length ml || leb s.length s.known)
+        (λ h0. rw h0 refl)
+        (λ h0.
+          bool_cases s.leaving
+            (λ hlv.
+              let l = BQ.cap_m s.length in
+              let k = BQ.cap_m s.known in
+              let g = BQ.cap_m (s.length - s.known) in
+              let nb = cond (ltb (k / bs) (l / bs)) (l / bs - k / bs) 0 in
+              bool_cases (ltb nb lb)
+                (λ hlt. rw (h0, hlv, hlt) refl)
+                (λ hlt.
+                  let hl1 : 1 ≤ l = grind only h0 in
+                  let hnz : eqb l 0 ≡ false = grind only hl1 in
+                  let hg1 : 1 ≤ g = grind only h0 in
+                  let hd : g ≤ (g * (l + k)) / l = density_ge_g g l k hl1 in
+                  let h1 : leb 0 ((g * (l + k)) / l) ≡ true = grind in
+                  let h2 : leb 1 ((g * (l + k)) / l) ≡ true = grind only (hg1, hd) in
+                  rw (h0, hlv, hlt, hnz, h1, h2) refl))
+            (λ hlv. rw (h0, hlv) refl)))
+
+pub block_quad_high_bs_ab : (bs ml ab lb ath lth : ℕ) → 1048577 ≤ bs * ab →
+    BQ.block_quad_plan bs ml ab lb ath lth ≡ BQ.block_quad_plan bs ml 1 lb 2097153 lth
+block_quad_high_bs_ab bs ml ab lb ath lth hab =
+    plan_ext (BQ.wants_one bs ml ab lb ath lth) (BQ.wants_one bs ml 1 lb 2097153 lth) (λ s.
+      bool_cases (ltb s.length ml || leb s.length s.known)
+        (λ h0. rw h0 refl)
+        (λ h0.
+          let hlt : s.known < s.length = grind only h0 in
+          bool_cases s.leaving
+            (λ hlv. rw (h0, hlv) refl)
+            (λ hlv.
+              let l = BQ.cap_m s.length in
+              let k = BQ.cap_m s.known in
+              let g = BQ.cap_m (s.length - s.known) in
+              let hlm : l ≤ 1048576 = grind in
+              let hdiv : l / bs < ab = div_lt_of_lt_mul l bs ab (omega only (hlm, hab)) in
+              let nb = cond (ltb (k / bs) (l / bs)) (l / bs - k / bs) 0 in
+              let hnb : ltb nb ab ≡ true = grind only hdiv in
+              let hl1 : 1 ≤ l = grind only hlt in
+              let hkl : k ≤ l = grind only hlt in
+              let hgm : g ≤ 1048576 = grind in
+              let hd = density_lt_2097153 l k g hl1 hkl hgm in
+              let hf : leb 2097153 ((g * (l + k)) / cond (eqb l 0) 1 l) ≡ false = grind only hd in
+              rw (h0, hlv, hnb) (bool_cases (ltb nb 1) (λ hb. rw hb refl) (λ hb. rw (hb, hf) refl)))))
+
+pub block_quad_high_bs_lb : (bs ml ab lb ath lth : ℕ) → 1048577 ≤ bs * lb →
+    BQ.block_quad_plan bs ml ab lb ath lth ≡ BQ.block_quad_plan bs ml ab 1 ath 2097153
+block_quad_high_bs_lb bs ml ab lb ath lth hlb =
+    plan_ext (BQ.wants_one bs ml ab lb ath lth) (BQ.wants_one bs ml ab 1 ath 2097153) (λ s.
+      bool_cases (ltb s.length ml || leb s.length s.known)
+        (λ h0. rw h0 refl)
+        (λ h0.
+          let hlt : s.known < s.length = grind only h0 in
+          bool_cases s.leaving
+            (λ hlv.
+              let l = BQ.cap_m s.length in
+              let k = BQ.cap_m s.known in
+              let g = BQ.cap_m (s.length - s.known) in
+              let hlm : l ≤ 1048576 = grind in
+              let hdiv : l / bs < lb = div_lt_of_lt_mul l bs lb (omega only (hlm, hlb)) in
+              let nb = cond (ltb (k / bs) (l / bs)) (l / bs - k / bs) 0 in
+              let hnb : ltb nb lb ≡ true = grind only hdiv in
+              let hl1 : 1 ≤ l = grind only hlt in
+              let hkl : k ≤ l = grind only hlt in
+              let hgm : g ≤ 1048576 = grind in
+              let hd = density_lt_2097153 l k g hl1 hkl hgm in
+              let hf : leb 2097153 ((g * (l + k)) / cond (eqb l 0) 1 l) ≡ false = grind only hd in
+              rw (h0, hlv, hnb) (bool_cases (ltb nb 1) (λ hb. rw hb refl) (λ hb. rw (hb, hf) refl)))
+            (λ hlv. rw (h0, hlv) refl)))
+
+pub block_write_high_bs_ab : (bs ml ab lb mp : ℕ) → 1048577 ≤ bs * ab →
+    BW.block_write_plan bs ml ab lb mp ≡ BW.block_write_plan bs ml 1 lb 101
+block_write_high_bs_ab bs ml ab lb mp hab =
+    plan_ext (BW.wants_one bs ml ab lb mp) (BW.wants_one bs ml 1 lb 101) (λ s.
+      bool_cases (ltb s.length ml || leb s.length s.known)
+        (λ h0. rw h0 refl)
+        (λ h0.
+          let hlt : s.known < s.length = grind only h0 in
+          bool_cases s.leaving
+            (λ hlv. rw (h0, hlv) refl)
+            (λ hlv.
+              let l = BW.cap_m s.length in
+              let k = BW.cap_m s.known in
+              let g = BW.cap_m (s.length - s.known) in
+              let hlm : l ≤ 1048576 = grind in
+              let hdiv : l / bs < ab = div_lt_of_lt_mul l bs ab (omega only (hlm, hab)) in
+              let nb = cond (ltb (k / bs) (l / bs)) (l / bs - k / bs) 0 in
+              let hnb : leb ab nb ≡ false = grind only hdiv in
+              let hl1 : 1 ≤ l = grind only hlt in
+              let hgl : g ≤ l = grind only hlt in
+              let hf = bw_mp_high_false l g 101 hl1 hgl omega in
+              rw (h0, hlv, hnb, hf) grind)))
+
+pub block_write_high_bs_lb : (bs ml ab lb mp : ℕ) → 1048577 ≤ bs * lb →
+    BW.block_write_plan bs ml ab lb mp ≡ BW.block_write_plan bs ml ab 1048577 mp
+block_write_high_bs_lb bs ml ab lb mp hlb =
+    plan_ext (BW.wants_one bs ml ab lb mp) (BW.wants_one bs ml ab 1048577 mp) (λ s.
+      bool_cases (ltb s.length ml || leb s.length s.known)
+        (λ h0. rw h0 refl)
+        (λ h0.
+          bool_cases s.leaving
+            (λ hlv.
+              let l = BW.cap_m s.length in
+              let k = BW.cap_m s.known in
+              let hlm : l ≤ 1048576 = grind in
+              let hdiv : l / bs < lb = div_lt_of_lt_mul l bs lb (omega only (hlm, hlb)) in
+              let hle : l / bs ≤ l = div_le_self l bs in
+              let nb = cond (ltb (k / bs) (l / bs)) (l / bs - k / bs) 0 in
+              let hf1 : leb lb nb ≡ false = grind only hdiv in
+              let hf2 : leb 1048577 nb ≡ false = grind only (hle, hlm) in
+              rw (h0, hlv, hf1, hf2) refl)
+            (λ hlv. rw (h0, hlv) refl)))
+
+pub block_write_low_mp : (bs ml ab lb mp : ℕ) → 1 ≤ ab → mp * 1048576 + bs * 100 ≤ (ab * bs + 1) * 100 →
+    BW.block_write_plan bs ml ab lb mp ≡ BW.block_write_plan bs ml ab lb 0
+block_write_low_mp zero ml ab lb mp hab _ =
+    plan_ext (BW.wants_one 0 ml ab lb mp) (BW.wants_one 0 ml ab lb 0) (λ s.
+      bool_cases (ltb s.length ml || leb s.length s.known)
+        (λ h0. rw h0 refl)
+        (λ h0.
+          bool_cases s.leaving
+            (λ hlv. rw (h0, hlv) refl)
+            (λ hlv.
+              let h1 : BW.cap_m s.length / 0 ≡ 0 = grind in
+              let h2 : BW.cap_m s.known / 0 ≡ 0 = grind in
+              let hf : leb ab 0 ≡ false = grind only hab in
+              rw (h0, hlv, h1, h2, hf) refl)))
+block_write_low_mp (suc bs) ml ab lb mp hab hmp =
+    plan_ext (BW.wants_one (suc bs) ml ab lb mp) (BW.wants_one (suc bs) ml ab lb 0) (λ s.
+      bool_cases (ltb s.length ml || leb s.length s.known)
+        (λ h0. rw h0 refl)
+        (λ h0.
+          bool_cases s.leaving
+            (λ hlv. rw (h0, hlv) refl)
+            (λ hlv.
+              let l = BW.cap_m s.length in
+              let k = BW.cap_m s.known in
+              let g = BW.cap_m (s.length - s.known) in
+              let nb = cond (ltb (k / suc bs) (l / suc bs)) (l / suc bs - k / suc bs) 0 in
+              bool_cases (leb ab nb)
+                (λ hnb.
+                  let hgap : ab ≤ l / suc bs - k / suc bs = grind only (hnb, hab) in
+                  let hlk : (ab - 1) * suc bs + 1 ≤ l - k = block_gap_ge l k (suc bs) ab omega hab hgap in
+                  let hg : l - k ≤ g = cap_diff_le s.length s.known in
+                  let hsub : (ab - 1) * suc bs + suc bs ≡ ab * suc bs = sub1_mul ab (suc bs) hab in
+                  let hgbs : ab * suc bs + 1 ≤ g + suc bs = omega only (hlk, hg, hsub) in
+                  let hm1 : (ab * suc bs + 1) * 100 ≤ (g + suc bs) * 100 = mul_le_left (ab * suc bs + 1) (g + suc bs) 100 hgbs in
+                  let hm2 : (g + suc bs) * 100 ≡ g * 100 + suc bs * 100 = mul_add_left g (suc bs) 100 in
+                  let hlm : l ≤ 1048576 = grind in
+                  let hm3 : mp * l ≤ mp * 1048576 = mul_le_right mp l 1048576 hlm in
+                  let h1 : leb (mp * l) (g * 100) ≡ true = grind only (hmp, hm1, hm2, hm3) in
+                  let h2 : leb (0 * l) (g * 100) ≡ true = grind in
+                  rw (h0, hlv, hnb, h1, h2) refl)
+                (λ hnb. rw (h0, hlv, hnb) refl))))
