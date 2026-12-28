@@ -158,6 +158,7 @@ The first line is one number, lower is better. It adds up the rounds of all load
   * with shared memory also how many entries went with a message there on average. If that's far lower than with another engine, memory lies idle while questions wait.
   * the two numbers of the loads for shared memory above
   * what the engine did with the store, in the load of chats that come back
+  * how many tokens the engine guessed, and in which call the first went out. A token is guessed if it goes into a call although it is neither in the prompt nor told to the engine as the model's choice for that text, whether it turns out right or not. A name for a choice still to come is no guess. The line is missing if there was none.
 
 The last line begins with `Over.` and says how many loads were played. If it is missing, or fewer loads were spoken of, the answer is worth nothing. A line that begins with anything else counts as a stop. [`judged`](../../../framework/first/guard/judged) reads the lines that way, so ask it and don't look for sentences.
 
