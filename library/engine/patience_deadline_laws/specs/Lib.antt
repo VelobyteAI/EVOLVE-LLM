@@ -1,0 +1,132 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.deadline.specs use deadline, overdue
+from Rattle.expiring.specs use Asker, Patience
+from Rattle.heavy_shed_patience.specs as HS
+from Rattle.sla_burst_patience.specs as SL
+from native.Bool use leb, ltb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.Fun use fun_ext
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, ◌∙◌, ap, refl, sym
+
+bool_cases : {P : Bool → Type 0} (b : Bool) → (b ≡ true → P true) → (b ≡ false → P false) → P b
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+cond_eq : {A : Type 0} (b : Bool) {x1 x2 y1 y2 : A} → x1 ≡ x2 → y1 ≡ y2 → cond b x1 y1 ≡ cond b x2 y2
+cond_eq true hx _ = hx
+cond_eq false _ hy = hy
+
+cond_same : {A : Type 0} (b : Bool) (x : A) → cond b x x ≡ x
+cond_same true _ = refl
+cond_same false _ = refl
+
+mk_pat : (S : Type 0) (f : S) → (S → ℕ × List Asker → S × Option ℕ) → Patience
+mk_pat S f st = record { State = S; first = f; step = st }
+
+hs_add_cap_le : (a b : ℕ) → HS.add_cap a b ≤ 16777216
+hs_add_cap_le a b =
+    let ca = cond (ltb a 16777216) a 16777216 in
+    let cb = cond (ltb b 16777216) b 16777216 in
+    bool_cases (ltb (ca + cb) 16777216)
+      (λ ht. rw ht (grind only ht))
+      (λ hf. rw hf omega)
+
+hs_sum_work_le : (ow acc : ℕ) (l : List Asker) → acc ≤ 16777216 → HS.sum_work ow acc l ≤ 16777216
+hs_sum_work_le _ _ [] h = h
+hs_sum_work_le ow acc (a ∷ l) _ = hs_sum_work_le ow (HS.add_cap acc (HS.work_of ow a)) l (hs_add_cap_le acc (HS.work_of ow a))
+
+hs_cap_m_le : (n : ℕ) → HS.cap_m n ≤ 1048576
+hs_cap_m_le n =
+    bool_cases (ltb n 1048576)
+      (λ ht. rw ht (grind only ht))
+      (λ hf. rw hf omega)
+
+hs_score_false_le : (hs now : ℕ) (a : Asker) → HS.score_of false hs 0 0 now a ≤ 17825792
+hs_score_false_le hs now a =
+    bool_cases a.free
+      (λ hf.
+        rw hf
+          (bool_cases (leb hs (HS.waited_of now a.since))
+            (λ hle. rw hle (omega only (hs_cap_m_le (HS.waited_of now a.since))))
+            (λ hgt. rw hgt omega)))
+      (λ hf. rw hf omega)
+
+hs_pick_found : (hs now best_idx bs pl : ℕ) (l : List Asker) → 17825792 ≤ bs →
+    HS.pick_heavy false hs 0 0 now true best_idx bs pl l ≡ some best_idx
+hs_pick_found _ _ _ _ _ [] _ = refl
+hs_pick_found hs now best_idx bs pl (a ∷ l) hbs =
+    let s = HS.score_of false hs 0 0 now a in
+    let hsle : s ≤ 17825792 = hs_score_false_le hs now a in
+    let hlt : ltb bs s ≡ false = grind only (hsle, hbs) in
+    bool_cases (ltb 0 s)
+      (λ hpos. rw (hpos, hlt) (hs_pick_found hs now best_idx bs (suc pl) l hbs))
+      (λ hz. rw hz (hs_pick_found hs now best_idx bs (suc pl) l hbs))
+
+waited_eq_sub : (now since : ℕ) → HS.waited_of now since ≡ now - since
+waited_eq_sub now since =
+    bool_cases (ltb since now)
+      (λ ht. rw ht refl)
+      (λ hf. rw hf (grind only hf))
+
+hs_pick_eq_overdue : (hs now pl : ℕ) (l : List Asker) → 1048576 ≤ hs →
+    HS.pick_heavy false hs 0 0 now false 0 0 pl l ≡ overdue hs now pl l
+hs_pick_eq_overdue _ _ _ [] _ = refl
+hs_pick_eq_overdue hs now pl (a ∷ l) hhs =
+    bool_cases a.free
+      (λ hfree.
+        let hw : HS.waited_of now a.since ≡ now - a.since = waited_eq_sub now a.since in
+        rw (hfree, hw)
+          (bool_cases (leb hs (now - a.since))
+            (λ hle.
+              let hbig : ltb (now - a.since) 1048576 ≡ false = grind only (hle, hhs) in
+              rw (hle, hbig) (hs_pick_found hs now pl 17825792 (suc pl) l omega))
+            (λ hgt. rw hgt (hs_pick_eq_overdue hs now (suc pl) l hhs))))
+      (λ hfree. rw hfree (hs_pick_eq_overdue hs now (suc pl) l hhs))
+
+pub heavy_shed_high_hs_is_deadline : (hs : ℕ) → 1048576 ≤ hs →
+    HS.heavy_shed_patience hs 0 16777217 0 ≡ deadline hs
+heavy_shed_high_hs_is_deadline hs hhs =
+    ap (mk_pat (Unit {0}) tt) (fun_ext (λ s. fun_ext (λ seen.
+      let hsw : HS.sum_work 0 0 seen.1 ≤ 16777216 = hs_sum_work_le 0 0 seen.1 omega in
+      let hov : leb 16777217 (HS.sum_work 0 0 seen.1) ≡ false = grind only hsw in
+      let hpk = hs_pick_eq_overdue hs seen.0 0 seen.1 hhs in
+      rw (hov, hpk) refl)))
+
+sl_qstats_le : (now cnt mw : ℕ) (l : List Asker) → cnt ≤ 1048576 → (SL.queue_stats now cnt mw l).0 ≤ 1048576
+sl_qstats_le _ _ _ [] h = h
+sl_qstats_le now cnt mw (a ∷ l) h =
+    bool_cases a.free
+      (λ ht.
+        let hnc : cond (ltb cnt 1048576) (suc cnt) cnt ≤ 1048576 =
+            bool_cases (ltb cnt 1048576)
+              (λ hlt. rw hlt (grind only hlt))
+              (λ hge. rw hge h) in
+        rw ht (sl_qstats_le now (cond (ltb cnt 1048576) (suc cnt) cnt) (cond (ltb mw (SL.waited_of now a.since)) (SL.waited_of now a.since) mw) l hnc))
+      (λ hf. rw hf (sl_qstats_le now cnt mw l h))
+
+sl_overdue_same_sec : (s sc now : ℕ) (has : Bool) (idx bo pl : ℕ) (l : List Asker) →
+    SL.pick_overdue s s sc 0 false now has idx bo pl l ≡ SL.pick_overdue s s 0 0 false now has idx bo pl l
+sl_overdue_same_sec _ _ _ _ _ _ _ [] = refl
+sl_overdue_same_sec s sc now has idx bo pl (a ∷ l) =
+    let h1 : cond (leb a.prompt sc) s s ≡ s = cond_same (leb a.prompt sc) s in
+    let h2 : cond (leb a.prompt 0) s s ≡ s = cond_same (leb a.prompt 0) s in
+    let w = SL.waited_of now a.since in
+    rw (h1, h2)
+      (cond_eq a.free
+        (cond_eq (leb s w)
+          (cond_eq (not has || ltb bo (w - s))
+            (sl_overdue_same_sec s sc now true pl (w - s) (suc pl) l)
+            (sl_overdue_same_sec s sc now has idx bo (suc pl) l))
+          (sl_overdue_same_sec s sc now has idx bo (suc pl) l))
+        (sl_overdue_same_sec s sc now has idx bo (suc pl) l))
+
+pub sla_burst_high_qt_same_sec : (s sc : ℕ) →
+    SL.sla_burst_patience s s sc 0 0 0 1048577 0 0 0 ≡ SL.sla_burst_patience s s 0 0 0 0 1048577 0 0 0
+sla_burst_high_qt_same_sec s sc =
+    ap (mk_pat SL.BurstCodelState SL.fresh_state) (fun_ext (λ st. fun_ext (λ seen.
+      let hq : (SL.queue_stats seen.0 0 0 seen.1).0 ≤ 1048576 = sl_qstats_le seen.0 0 0 seen.1 omega in
+      let h1 : leb 1048577 (SL.queue_stats seen.0 0 0 seen.1).0 ≡ false = grind only hq in
+      let hpk = sl_overdue_same_sec s sc seen.0 false 0 0 0 seen.1 in
+      rw (h1, hpk) refl)))
