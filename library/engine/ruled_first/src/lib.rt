@@ -1,0 +1,239 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use conversing::{Meant, Menu, Reader, Setting, Wanted};
+use reply::{json_response, push_u64};
+
+#[derive(Drop)]
+pub struct Ruling {
+    pub raw: Vec<u8>,
+    pub must: bool,
+    pub rule: Result<Vec<u8>, Vec<u8>>,
+}
+
+pub trait Rules<level l> where l >= 1, logic l {
+    ghost meaning: { Self → specs.Rules };
+
+    fn rules(&self, raw: &[u8]) -> Option<Ruling>
+        ensures { result ≡ (meaning self.now).rules raw.now };
+}
+
+#[total]
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(text);
+    out
+}
+
+#[total]
+fn explained(name: &[u8], why: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.explained name.now why.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_bytes(b"{\"error\":{\"message\":\"");
+    out.extend_from_bytes(why);
+    out.extend_from_bytes(b"\",\"type\":\"invalid_request_error\",\"param\":");
+    out.extend_from_bytes(name);
+    out.extend_from_bytes(b",\"code\":\"unsupported_value\"}}");
+    json_response(b"HTTP/1.1 400 Bad Request\r\n", &out)
+}
+
+#[total]
+fn crowded() -> Vec<u8>
+    ensures { result ≡ specs.crowded }
+{
+    explained(b"\"tools\"", b"The rule for calls of these tools is too long for this server.")
+}
+
+#[total]
+fn typed(text: &[u8]) -> bool
+    ensures { result ≡ specs.typed 256 text.now }
+{
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest[0] as u32 >= 256 { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn place_of(settings: &[Setting], name: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.place_of 0 settings.now name.now }
+    ensures small { elim result [ Some p ↦ p < length settings.now | None ↦ ⊤ ] }
+{
+    let mut at = 0usize;
+    let mut rest = settings;
+    while !rest.is_empty() {
+        if rest[0].name.as_slice() == name { return Some(at); }
+        at += 1;
+        rest = &rest[1..];
+    }
+    None
+}
+
+#[total]
+fn offered(menu: &Menu) -> bool
+    ensures { result ≡ specs.offered menu.now }
+{
+    match place_of(&menu.settings, b"\"response_format\"") {
+        None => false,
+        Some(_one) => match place_of(&menu.settings, b"\"reply_begins\"") {
+            None => false,
+            Some(_two) => true,
+        },
+    }
+}
+
+#[total]
+fn begins(prompt: usize) -> Vec<u8>
+    ensures { result ≡ specs.begins prompt }
+{
+    let mut out = copied(b"{\"from\": ");
+    push_u64(&mut out, prompt as u64);
+    out.push(b'}');
+    out
+}
+
+#[total]
+fn widened(text: &[u8]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        out.push(rest[0] as u32);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn put(longest: u32, mut settings: Vec<u32>, place: usize, v: &[u8]) -> Option<Vec<u32>>
+    requires { place < 4294967296 }
+    ensures { result ≡ specs.put longest settings place v.now }
+{
+    let left = (longest as usize).saturating_sub(settings.len());
+    if left < 2 || v.len() > left - 2 { return None; }
+    settings.push(place as u32);
+    settings.push(v.len() as u32);
+    settings.append(&mut widened(v));
+    Some(settings)
+}
+
+#[total]
+fn bound(menu: &Menu, settings: Vec<u32>, text: &[u8]) -> Option<Vec<u32>>
+    requires { specs.Sensible menu.now }
+    ensures { result ≡ specs.bound menu.now.longest settings text.now (specs.place_of 0 menu.now.settings specs.format_name) }
+{
+    match place_of(&menu.settings, b"\"response_format\"") {
+        None => None,
+        Some(place) => put(menu.longest, settings, place, text),
+    }
+}
+
+#[total]
+fn begun(menu: &Menu, prompt: usize, settings: Option<Vec<u32>>) -> Option<Vec<u32>>
+    requires { specs.Sensible menu.now }
+    ensures { result ≡ specs.begun_at menu.now.longest prompt (specs.place_of 0 menu.now.settings specs.begins_name) settings }
+{
+    match place_of(&menu.settings, b"\"reply_begins\"") {
+        None => None,
+        Some(place) => match settings {
+            None => None,
+            Some(settings) => put(menu.longest, settings, place, &begins(prompt)),
+        },
+    }
+}
+
+#[total]
+fn unreadable() -> Vec<u8>
+    ensures { result ≡ specs.unreadable }
+{
+    explained(b"\"messages\"", b"This request can't be read by this server.")
+}
+
+#[total]
+fn again(words: &[u32]) -> Vec<u32>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::new();
+    let mut rest = words;
+    while !rest.is_empty() {
+        out.push(rest[0]);
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn bound_to(menu: &Menu, settings: Vec<u32>, prompt: usize, text: &[u8]) -> Option<Vec<u32>>
+    requires { specs.Sensible menu.now }
+    ensures { result ≡ specs.bound_to menu.now settings prompt text.now }
+{
+    if !typed(text) { return None; }
+    begun(menu, prompt, bound(menu, settings, text))
+}
+
+#[total]
+fn by_text(menu: &Menu, must: bool, wanted: Wanted, rule: Result<Vec<u8>, Vec<u8>>) -> Result<Wanted, Vec<u8>>
+    requires { specs.Sensible menu.now }
+    ensures { specs.Follows menu.now must wanted rule result }
+{
+    let Wanted { settings, notes, text, budget, stream, stop } = wanted;
+    match rule {
+        Err(wire) => Err(wire),
+        Ok(made) => {
+            let prompt = text.len();
+            match bound_to(menu, again(&settings), prompt, &made) {
+                Some(settings) => Ok(Wanted { settings, notes, text, budget, stream, stop }),
+                None => if must { Err(crowded()) } else { Ok(Wanted { settings, notes, text, budget, stream, stop }) },
+            }
+        }
+    }
+}
+
+#[derive(Drop)]
+struct RuledFirst<S, R> {
+    menu: Menu,
+    rules: S,
+    inner: R,
+    ghost ready: { specs.Sensible menu },
+}
+
+impl<level l, S: Rules<l>, R: Reader<l>> Reader<l> for RuledFirst<S, R>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.ruled_first it.menu (S-Rules.meaning it.rules) (R-Reader.meaning it.inner) };
+
+    #[total]
+    fn read(&mut self, id: u64, raw: &[u8]) -> Meant {
+        let first = self.inner.read(id, raw);
+        if let Meant::Waits(need) = first { return Meant::Waits(need); }
+        if !offered(&self.menu) { return first; }
+        let Some(ruling) = self.rules.rules(raw) else { return first; };
+        let Ruling { raw: other, must, rule } = ruling;
+        match self.inner.read(id, &other) {
+            Meant::Waits(_need) => Meant::Tells(unreadable()),
+            Meant::Tells(wire) => Meant::Tells(wire),
+            Meant::Wants(wanted) => match by_text(&self.menu, must, wanted, rule) {
+                Err(wire) => Meant::Tells(wire),
+                Ok(wanted) => Meant::Wants(wanted),
+            },
+        }
+    }
+}
+
+#[total]
+pub fn ruled_first_open<level l, S: Rules<l> + Drop<l>, R: Reader<l> + Drop<l>>(menu: Menu, rules: S, inner: R) -> impl Reader<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Sensible menu }
+    ensures { result-Reader.meaning result ≡ specs.ruled_first menu (S-Rules.meaning rules) (R-Reader.meaning inner) }
+{
+    RuledFirst { menu, rules, inner }
+}
