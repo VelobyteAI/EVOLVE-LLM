@@ -193,6 +193,14 @@ Only for backs whose sequences share memory, and only `guard_pool` plays it. 48 
 * **The numbers:** how many of those let in while others waited were the oldest waiting, how many returning turns found their text, came too late for it or lost it while they waited, the longest wait, and the tokens read.
 * **They are no judgement.** Play two orders: if these numbers are the same, the order has no effect here.
 
+### Running replies left out
+
+Played in every load. After an answer that leads to a call, the guard looks for replies that are running, stand in a sequence and are in no call.
+
+* **It is a remark** if nobody new goes in that call either: the replies wait for nobody.
+* **It is a number** how often a reply is left out of two calls in a row. An engine that reads prompts in calls of their own may leave replies out once.
+* A reply that gave its sequence back is not counted.
+
 ### More chats than the memory holds
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. 16 chats with four turns each on 16 sequences. Every chat has a sequence, but the memory holds only about two thirds of them at their full length. Between two turns a client is silent for a while.
