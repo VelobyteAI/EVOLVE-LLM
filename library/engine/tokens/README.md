@@ -27,4 +27,4 @@ Some tokenizers, DeepSeek's among them, cut a text three times: first at numbers
 | 10, 11 | what would be 6 or 7, but in one of the ranges `一-龥`, `぀-ゟ` and `゠-ヿ` |
 | 12 | everything else |
 
-White space before a class from 9 to 11 is cut as at the end of a text, since the earlier rules have ended the text there. A table with lower classes is read as before. [`Marks_first`](specs/Marks_first.antt) computes some pieces.
+White space before a class from 9 to 11 is cut as at the end of a text, since the earlier rules have ended the text there. A table with lower classes is read as before: [`as_before` and `threes_as_before`](specs/Alone.antt) say so for every class it can have. [`Marks_first`](specs/Marks_first.antt) computes some pieces.
