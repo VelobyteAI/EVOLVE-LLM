@@ -1,15 +1,15 @@
-from witness import FAILED, LATER, Witness
+from witness import FAILED, LATER, Witness, guessed
 
 
 def entry(sequence, keep, tokens, want=1, draw=0, source=None):
     return [sequence, sequence if source is None else source, keep, len(tokens), draw, want, *tokens]
 
 
-def said(*events):
+def said(*events, prompts=([7, 8, 9],)):
     witness = Witness()
     for kind, words in events:
         witness.came(words) if kind == "in" else witness.told(words)
-    return witness.count()["guessed"]
+    return guessed(witness.count(), prompts)["guessed"]
 
 
 PROMPT = entry(0, 0, [7, 8, 9])
@@ -26,4 +26,7 @@ assert said(("in", PROMPT), ("out", [5]), ("in", entry(1, 0, [7, 8, 1, 2])), ("o
 assert said(("in", entry(0, 0, [7, 8, 9], want=3, draw=2)), ("out", [5, 6, 4]), ("in", entry(0, 5, [4])), ("out", [3])) == 0, "tokens the callable drew itself"
 assert said(("in", PROMPT), ("out", [FAILED]), ("in", PROMPT), ("out", [5]), ("in", entry(0, 3, [5])), ("out", [6])) == 0, "asked again after a failure"
 assert said(("in", PROMPT + entry(1, 0, [7, 8, 9])), ("out", [5, 4]), ("in", entry(0, 3, [5]) + entry(1, 3, [4])), ("out", [6, 6])) == 0, "one prompt, two different choices"
+cut = (("in", entry(0, 0, [7, 8])), ("out", [5]), ("in", entry(0, 2, [9])), ("out", [4]))
+assert said(*cut) == 0, "a prompt cut where a choice was told"
+assert said(*cut, prompts=([7, 8],)) == 1, "the same token where the prompt was over"
 print("ok")

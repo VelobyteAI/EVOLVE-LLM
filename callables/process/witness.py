@@ -1,7 +1,9 @@
-"""Counts the tokens that an engine guessed: those it put into a call although the callable was asked for the token at that place and had not told it that one.
+"""Finds the tokens that an engine guessed: those it put into a call although they are neither in a prompt nor told to it as the model's choice for that text.
 
 It keeps what comes in and what goes out, and reads it only when the session is over, so that nothing waits for it.
-A token of a prompt stands where nobody asked for a choice, so it is no guess. Neither is a name for a choice still to come.
+The callable doesn't know the prompts. An engine that cuts a prompt into pieces may be told a choice at the end of each and go on with the prompt all the same.
+So the callable names every token that wasn't told where a choice had been asked for, each by a mark of its text up to there. Whoever sent the prompts takes out those that
+stand in one, with `guessed`. A name for a choice still to come is no guess.
 """
 import json
 
@@ -34,7 +36,7 @@ class Witness:
 
     def count(self):
         answers = [(at, words) for at, (came, words) in enumerate(self.events) if not came]
-        texts, choices, guesses, first, call = {}, {}, 0, None, 0
+        texts, choices, untold, call = {}, {}, [], 0
         for now, (came, batch) in enumerate(self.events):
             if not came:
                 continue
@@ -58,8 +60,7 @@ class Witness:
                         known = choices.get(mark)
                         here = at > len(tokens) - asked
                         if (here or known is not None) and not (known and known.get(token, now) < now):
-                            guesses += 1
-                            first = first or call
+                            untold.append((call, onward(mark, token)))
                     marks.append(onward(mark, token))
                 begin = len(marks) - asked
                 for turn in range(want):
@@ -70,7 +71,19 @@ class Witness:
                     if chosen < AGAIN:
                         there.setdefault(chosen, when)
                 texts[sequence] = marks
-        return dict(calls=call, guessed=guesses, first_in_call=first)
+        return dict(calls=call, untold=untold)
+
+
+def guessed(line, prompts):
+    """The tokens of one line of the record that stand in none of the prompts, given as lists of token ids: how many, and in which call the first."""
+    known = set()
+    for prompt in prompts:
+        mark = 0
+        for token in prompt:
+            mark = onward(mark, token)
+            known.add(mark)
+    calls = [call for call, mark in line["untold"] if mark not in known]
+    return dict(calls=line["calls"], guessed=len(calls), first_in_call=calls[0] if calls else None)
 
 
 def written(path, witness):
