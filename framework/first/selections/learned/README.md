@@ -20,15 +20,20 @@ hf download RedHatAI/Qwen3-8B-speculator.eagle3 --revision 1bd6def50bb39f6376035
 **3. Write the configuration.** It has 16 places of 2,048 tokens each:
 
 ```bash
-jq '.model = "qwen3-8b"
-  | .assets = "~/.cache/huggingface/hub/models--Qwen--Qwen3-8B/snapshots/b968826d9c46dd6066d109eabc6255188de91218"
-  | .callable.config.engine += {
-      "kv_cache_memory_bytes": 6000000000,
-      "speculative_config": {
-        "method": "eagle3",
-        "model": "RedHatAI/Qwen3-8B-speculator.eagle3",
-        "revision": "1bd6def50bb39f63760358017b4ce070929a5fb7",
-        "num_speculative_tokens": 3}}' configs/qwen3-gpu-vllm-16.json > configs/qwen3-8b-eagle3.json
+cp configs/qwen3-gpu-vllm-16.toml configs/qwen3-8b-eagle3.toml
+cat >> configs/qwen3-8b-eagle3.toml <<'END'
+
+[callable.config.engine.speculative_config]
+method = "eagle3"
+model = "RedHatAI/Qwen3-8B-speculator.eagle3"
+revision = "1bd6def50bb39f63760358017b4ce070929a5fb7"
+num_speculative_tokens = 3
+
+[model]
+model = "qwen3-8b"
+assets = "~/.cache/huggingface/hub/models--Qwen--Qwen3-8B/snapshots/b968826d9c46dd6066d109eabc6255188de91218"
+END
+sed -i 's/^gpu_memory_utilization/kv_cache_memory_bytes = 6000000000\n&/' configs/qwen3-8b-eagle3.toml
 ```
 
 **4. Build this engine:**
@@ -36,13 +41,13 @@ jq '.model = "qwen3-8b"
 ```bash
 mkdir "$WORK/learned"
 SELECTION=framework/first/selections/learned RUN_RESULTS_DIR=$WORK/learned framework/first/build
-./prepare "$WORK/learned" configs/qwen3-8b-eagle3.json "$WORK/learned-image"
+./prepare "$WORK/learned" configs/qwen3-8b-eagle3.toml "$WORK/learned-image"
 ```
 
 **5. Serve:**
 
 ```bash
-./serve "$WORK/learned-image" configs/qwen3-8b-eagle3.json
+./serve "$WORK/learned-image" configs/qwen3-8b-eagle3.toml
 ```
 
 Before `ready`, vLLM's callable prints `the drafter ... was made for ..., and the model is ...`. If that line is missing, no head runs. [Then ask](../../../../START.md#4-ask), with `Qwen/Qwen3-8B` as the model.

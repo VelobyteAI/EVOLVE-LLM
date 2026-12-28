@@ -21,11 +21,11 @@ To add your own, export the three functions from a shared library, or write a Py
 
 | Configuration | What it asks for |
 | --- | --- |
-| [deepseek-r1-distill-gpu.json](../configs/deepseek-r1-distill-gpu.json) | DeepSeek-R1-Distill-Qwen-1.5B through [torch](torch/README.md) on `cuda:0` in `float32` |
-| [qwen3-gpu-vllm.json](../configs/qwen3-gpu-vllm.json) | Qwen3-0.6B through [vLLM](vllm/README.md) in `bfloat16` |
-| [qwen3-gpu-vllm-16.json](../configs/qwen3-gpu-vllm-16.json) | The same with 16 sequences and compiled graphs, for a card with 12 GB |
+| [deepseek-r1-distill-gpu.toml](../configs/deepseek-r1-distill-gpu.toml) | DeepSeek-R1-Distill-Qwen-1.5B through [torch](torch/README.md) on `cuda:0` in `float32` |
+| [qwen3-gpu-vllm.toml](../configs/qwen3-gpu-vllm.toml) | Qwen3-0.6B through [vLLM](vllm/README.md) in `bfloat16` |
+| [qwen3-gpu-vllm-16.toml](../configs/qwen3-gpu-vllm-16.toml) | The same with 16 sequences and compiled graphs, for a card with 12 GB |
 
-[qwen3-cpu.json](../configs/qwen3-cpu.json) uses the torch callable on a CPU, which is what the checks here have run.
+[The contract's own](../contract/settings.toml) uses the torch callable on a CPU, which is what the checks here have run.
 
 To try several workers without loading the model each time, [let it stay](process/README.md#a-model-that-stays).
 
@@ -33,5 +33,5 @@ Before you use one on a node:
 
 1. Download the model at the `revision` in its [profile](../models). The files listed there must match its hashes. Point `assets` at them if they are not in the default Hugging Face cache.
 2. Replace `python3` in `command` with the interpreter of an environment that has `torch` and `transformers`, or vLLM. `{root}` becomes the path of this repository.
-3. Copy the callable's `config` object to a file with `{root}` filled in, and run [check](check/README.md) on it. This tests the callable without the worker.
+3. Write the callable's `config` to a file as JSON, with `{root}` and `{assets}` filled in: `framework/tools/settings CONFIG | jq '.callable[0].config'` prints it. Then run [check](check/README.md) on it. This tests the callable without the worker.
 4. Expect the vLLM one to need `--allow`, since `bfloat16` answers can change with the batch. [What that costs you](../framework/vendor/CALLABLE.md#what-the-answers-depend-on) is a decision to make before serving.

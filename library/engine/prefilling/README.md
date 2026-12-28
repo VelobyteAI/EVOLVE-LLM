@@ -21,7 +21,7 @@ As the plan for `shelved`, take `write_steps`. `write_through` also writes at ev
 
 ## Two engines
 
-More than one decoding port, each with a back that guesses. [`spreading`](../../../framework/first/spreading) takes this engine, also for chats with settings and notes of their own: [`noted_prefilling`](../noted_prefilling) says that `prefilling` keeps the promise of the back it stands around.
+More than one decoding port, each with a back that guesses. [`spreading`](../../../contract/promises/spreading) takes this engine, also for chats with settings and notes of their own: [`noted_prefilling`](../noted_prefilling) says that `prefilling` keeps the promise of the back it stands around.
 
 ```
 (log
@@ -42,7 +42,7 @@ A back that goes ahead, such as `overlapped`, only has `contract.Always_backs_wi
 
 [`running_ahead`](../running_ahead) goes in the same way, with the `back_for` line of [`spread_ahead`](../../../framework/first/selections/spread_ahead/log). The line about `advising.Advises` has to name the same adviser. Set the last number of `running_ahead`, `reach`, to `0` here. Then it takes prompts whole, which suits a prefill port better, as said above. The price is that a question can't start from a reply that is still running.
 
-For [`welcoming`](../../../framework/first/welcoming), with one decoding port:
+For [`welcoming`](../../../contract/promises/welcoming), with one decoding port:
 
 ```
 (log
