@@ -1,0 +1,360 @@
+use Rattle.by_length.specs as BL
+use Rattle.by_role.specs.Parting as BR
+use Rattle.circuit_router.specs as CR
+use Rattle.cost_aware_router.specs as CA
+use Rattle.fewest_tokens.specs as FT
+use Rattle.free_first.specs as FF
+use Rattle.het_cache_router.specs as HC
+use Rattle.home_or_free.specs as HF
+use Rattle.kv_pressure_router.specs as KP
+use Rattle.least_loaded.specs as LL
+use Rattle.ordering.specs as ORD
+use Rattle.pd_cache_router.specs as PC
+use Rattle.pd_pool_router.specs as PP
+use Rattle.phase_split_router.specs as PS
+use Rattle.pressed_load.specs as PL
+use Rattle.quad_burst_router.specs as QB
+use Rattle.quad_load_router.specs as QL
+use Rattle.rank_router.specs as RK
+use Rattle.roomiest.specs.Program as RM
+use Rattle.routing.specs as RT
+use Rattle.session_cache_router.specs as SC
+use Rattle.slo_ratio_router.specs as SR
+use Rattle.tail_guard_router.specs as TG
+use Rattle.ttft_router.specs as TT
+from Rattle.ordering.types use Rank
+from Rattle.routing.specs use Question, Router, Side
+from Rattle.shared_memory.types use Memory
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, not, true, true≢false
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, ap, fun_ext, refl, subst, sym, ◌∙◌
+
+abbrev mk_router : (S : Type 0) → S → (S → Question → List Side → S × ℕ) → Router
+mk_router S fst stp = record { State = S; first = fst; step = stp }
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+cond_same : {A : Type 0} → (b : Bool) → (x : A) → cond b x x ≡ x
+cond_same true _ = refl
+cond_same false _ = refl
+
+hide_zero_true : (at : ℕ) (ss : List Side) → BR.any_live (BR.hide true 0 at ss) ≡ false
+hide_zero_true _ [] = refl
+hide_zero_true at (_ ∷ ss) =
+    let hlt : ltb at 0 ≡ false = grind in
+    rw hlt (hide_zero_true (suc at) ss)
+
+hide_zero_false : (at : ℕ) (ss : List Side) → BR.hide false 0 at ss ≡ ss
+hide_zero_false _ [] = refl
+hide_zero_false at (s ∷ ss) =
+    let hlt : ltb at 0 ≡ false = grind in
+    rw hlt (ap (s ∷◌) (hide_zero_false (suc at) ss))
+
+shown_zero : (q : Question) (ss : List Side) → BR.shown 0 q ss ≡ ss
+shown_zero q ss =
+    bool_cases (BR.reads q)
+      (λ ht. rw (ht, hide_zero_true 0 ss) refl)
+      (λ hf. rw (hf, hide_zero_false 0 ss) (cond_same (BR.any_live ss) ss))
+
+pub by_role_zero : (rule : Router) → BR.by_role 0 rule ≡ rule
+by_role_zero rule =
+    ap (mk_router rule.State rule.first) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss. ap (rule.step m q) (shown_zero q ss)))))
+
+hide_idem : (rd : Bool) (readers at : ℕ) (ss : List Side) → BR.hide rd readers at (BR.hide rd readers at ss) ≡ BR.hide rd readers at ss
+hide_idem _ _ _ [] = refl
+hide_idem rd readers at (s ∷ ss) =
+    bool_cases (BR.alike (ltb at readers) rd)
+      (λ ht. rw ht (ap (BR.seen_as s.lost s ∷◌) (hide_idem rd readers (suc at) ss)))
+      (λ hf. rw hf (ap (BR.seen_as true s ∷◌) (hide_idem rd readers (suc at) ss)))
+
+shown_idem : (readers : ℕ) (q : Question) (ss : List Side) → BR.shown readers q (BR.shown readers q ss) ≡ BR.shown readers q ss
+shown_idem readers q ss =
+    bool_cases (BR.any_live (BR.hide (BR.reads q) readers 0 ss))
+      (λ ht. rw (ht, hide_idem (BR.reads q) readers 0 ss, ht) refl)
+      (λ hf. rw (hf, hf) refl)
+
+pub by_role_idem : (readers : ℕ) (rule : Router) → BR.by_role readers (BR.by_role readers rule) ≡ BR.by_role readers rule
+by_role_idem readers rule =
+    ap (mk_router rule.State rule.first) (fun_ext (λ m. fun_ext (λ q. fun_ext (λ ss. ap (rule.step m q) (shown_idem readers q ss)))))
+
+same_kind : (a b : Bool) → BR.alike a b ≡ true → a ≡ b
+same_kind true true _ = refl
+same_kind true false wrong = absurd (true≢false (sym wrong))
+same_kind false true wrong = absurd (true≢false (sym wrong))
+same_kind false false _ = refl
+
+hidden_at : (reading : Bool) (readers at : ℕ) (sides : List Side) (k : ℕ) → BR.live_at (BR.hide reading readers at sides) k ≡ true → (ltb (at + k) readers ≡ reading) × (BR.live_at sides k ≡ true)
+hidden_at _ _ _ [] _ wrong = absurd (true≢false (sym wrong))
+hidden_at reading readers at (s ∷ _) zero live =
+    subst (λ x. (ltb x readers ≡ reading) × (not s.lost ≡ true)) omega (go (BR.alike (ltb at readers) reading) refl live)
+  where
+    go : (z : Bool) → BR.alike (ltb at readers) reading ≡ z → not (cond z s.lost true) ≡ true → (ltb at readers ≡ reading) × (not s.lost ≡ true)
+    go true kind lv = (same_kind (ltb at readers) reading kind, lv)
+    go false _ wrong = absurd (true≢false (sym wrong))
+hidden_at reading readers at (_ ∷ ss) (suc k) live =
+    subst (λ x. (ltb x readers ≡ reading) × (BR.live_at ss k ≡ true)) omega (hidden_at reading readers (suc at) ss k live)
+
+pub by_role_keeps_apart_any : (readers : ℕ) (rule : Router) → BR.Takes_live rule → BR.Keeps_apart readers (BR.by_role readers rule)
+by_role_keeps_apart_any readers rule takes m q sides some =
+    let own = BR.hide (BR.reads q) readers 0 sides in
+    let same : BR.shown readers q sides ≡ own = ap (λ z. cond z own sides) some in
+    let there = subst (λ l. BR.live_at own (rule.step m q l).1 ≡ true) (sym same) (takes m q own some) in
+    let p = (rule.step m q (BR.shown readers q sides)).1 in
+    let r = hidden_at (BR.reads q) readers 0 sides p there in
+    (subst (λ x. ltb x readers ≡ BR.reads q) omega r.0, r.1)
+
+pub by_role_takes_live_any : (readers : ℕ) (rule : Router) → BR.Takes_live rule → BR.Takes_live (BR.by_role readers rule)
+by_role_takes_live_any readers rule takes m q sides live = go (BR.any_live (BR.hide (BR.reads q) readers 0 sides)) refl
+  where
+    go : (z : Bool) → BR.any_live (BR.hide (BR.reads q) readers 0 sides) ≡ z → BR.live_at sides (rule.step m q (BR.shown readers q sides)).1 ≡ true
+    go true some = (by_role_keeps_apart_any readers rule takes m q sides some).1
+    go false none_there = subst (λ l. BR.live_at sides (rule.step m q l).1 ≡ true) (sym (ap (λ z. cond z (BR.hide (BR.reads q) readers 0 sides) sides) none_there)) (takes m q sides live)
+
+free_any_live : (ss : List Side) → FF.any_free ss ≡ true → BR.any_live (FF.hide_full ss) ≡ true
+free_any_live [] wrong = absurd (cc wrong)
+free_any_live (s ∷ ss) h =
+    bool_cases s.lost
+      (λ hl. rw hl (free_any_live ss (subst (λ b. cond b (FF.any_free ss) (cond (FF.is_full s) (FF.any_free ss) true) ≡ true) hl h)))
+      (λ hl.
+        bool_cases (FF.is_full s)
+          (λ hf. rw (hl, hf) (free_any_live ss (subst (λ b. cond false (FF.any_free ss) (cond b (FF.any_free ss) true) ≡ true) hf (subst (λ b. cond b (FF.any_free ss) (cond (FF.is_full s) (FF.any_free ss) true) ≡ true) hl h))))
+          (λ hf. rw (hl, hf) refl))
+
+free_live_at : (ss : List Side) (k : ℕ) → BR.live_at (FF.hide_full ss) k ≡ true → BR.live_at ss k ≡ true
+free_live_at [] _ wrong = absurd (cc wrong)
+free_live_at (s ∷ _) zero h =
+    bool_cases s.lost
+      (λ hl. absurd (cc (subst (λ b. not (cond b true (FF.is_full s)) ≡ true) hl h)))
+      (λ hl. rw hl refl)
+free_live_at (_ ∷ ss) (suc k) h = free_live_at ss k h
+
+pub free_first_takes_live : (rule : Router) → BR.Takes_live rule → BR.Takes_live (FF.free_first rule)
+free_first_takes_live rule takes m q ss live =
+    bool_cases (FF.any_free ss)
+      (λ ht. rw ht (free_live_at ss _ (takes m q (FF.hide_full ss) (free_any_live ss ht))))
+      (λ hf. rw hf (takes m q ss live))
+
+abbrev is_some_rk : Option Rank → Bool
+is_some_rk none = false
+is_some_rk (some _) = true
+
+abbrev is_some_opt : {A : Type 0} → Option A → Bool
+is_some_opt none = false
+is_some_opt (some _) = true
+
+mod _ (rank : ℕ → Side → Option Rank) (tot : (at : ℕ) (s : Side) → is_some_rk (rank at s) ≡ true) where
+  abbrev Best : Type 0
+  Best = Option (ℕ × Rank)
+
+  abbrev next : ℕ → Best → Side → Best
+  next at best s = cond s.lost best (ORD.better at (rank at s) best)
+
+  abbrev Named : ℕ → Best → List Side → Best → Type 0
+  Named at best ss r = (r ≡ best) ⊎ ((k : ℕ) × (least : Rank) × (r ≡ some (at + k, least)) × (BR.live_at ss k ≡ true))
+
+  taken_or_not : (at : ℕ) (best : Best) (s : Side) → (next at best s ≡ best) ⊎ ((rk : Rank) × (next at best s ≡ some (at, rk)) × (not s.lost ≡ true))
+  taken_or_not at best s = go s.lost (rank at s) (tot at s) best
+    where
+      go : (z : Bool) (o : Option Rank) → is_some_rk o ≡ true → (best : Best) →
+          (cond z best (ORD.better at o best) ≡ best) ⊎ ((rk : Rank) × (cond z best (ORD.better at o best) ≡ some (at, rk)) × (not z ≡ true))
+      go true _ _ best = inl refl
+      go false none wrong _ = absurd (cc wrong)
+      go false (some rk) _ none = inr (rk, refl, refl)
+      go false (some rk) _ (some (place, least)) = by (ORD.below rk least)
+        where
+          by : (b : Bool) → (cond {A = Best} b (some (at, rk)) (some (place, least)) ≡ some (place, least)) ⊎ ((rk2 : Rank) × (cond {A = Best} b (some (at, rk)) (some (place, least)) ≡ some (at, rk2)) × (true ≡ true))
+          by true = inr (rk, refl, refl)
+          by false = inl refl
+
+  named : (at : ℕ) (best : Best) (ss : List Side) → Named at best ss (ORD.search rank at best ss)
+  named _ _ [] = inl refl
+  named at best (s ∷ ss) = elim (named (suc at) (next at best s) ss) [
+      | inl same ↦ elim (taken_or_not at best s) [
+          | inl kept ↦ inl (same ∙ kept)
+          | inr (rk, new, live) ↦ inr (0, rk, same ∙ new ∙ ap (λ x. some (x, rk)) omega, live) ]
+      | inr (k, least, is, live) ↦ inr (suc k, least, is ∙ ap (λ x. some (x, least)) omega, live) ]
+
+  still_some : (at : ℕ) (best : Best) (s : Side) → is_some_opt best ≡ true → is_some_opt (next at best s) ≡ true
+  still_some _ none _ wrong = absurd (cc wrong)
+  still_some at (some (place, least)) s _ = go s.lost (rank at s)
+    where
+      go : (z : Bool) (o : Option Rank) → is_some_opt (cond z (some (place, least)) (ORD.better at o (some (place, least)))) ≡ true
+      go true _ = refl
+      go false none = refl
+      go false (some rk) = by (ORD.below rk least)
+        where
+          by : (b : Bool) → is_some_opt (cond b (some (at, rk)) (some (place, least))) ≡ true
+          by true = refl
+          by false = refl
+
+  stays_some : (at : ℕ) (best : Best) (ss : List Side) → is_some_opt best ≡ true → is_some_opt (ORD.search rank at best ss) ≡ true
+  stays_some _ _ [] there = there
+  stays_some at best (s ∷ ss) there = stays_some (suc at) (next at best s) ss (still_some at best s there)
+
+  new_some : (at : ℕ) (best : Best) (s : Side) → not s.lost ≡ true → is_some_opt (next at best s) ≡ true
+  new_some at best s = go s.lost (rank at s) (tot at s) best
+    where
+      go : (z : Bool) (o : Option Rank) → is_some_rk o ≡ true → (best : Best) → not z ≡ true → is_some_opt (cond z best (ORD.better at o best)) ≡ true
+      go true _ _ _ wrong = absurd (cc wrong)
+      go false none wrong _ _ = absurd (cc wrong)
+      go false (some _) _ none _ = refl
+      go false (some rk) _ (some (place, least)) _ = by (ORD.below rk least)
+        where
+          by : (b : Bool) → is_some_opt (cond b (some (at, rk)) (some (place, least))) ≡ true
+          by true = refl
+          by false = refl
+
+  finds_some : (at : ℕ) (best : Best) (ss : List Side) → BR.any_live ss ≡ true → is_some_opt (ORD.search rank at best ss) ≡ true
+  finds_some _ _ [] wrong = absurd (cc wrong)
+  finds_some at best (s ∷ ss) live = go (not s.lost) refl live (λ more. finds_some (suc at) (next at best s) ss more)
+    where
+      go : (z : Bool) → not s.lost ≡ z → cond z true (BR.any_live ss) ≡ true → (BR.any_live ss ≡ true → is_some_opt (ORD.search rank (suc at) (next at best s) ss) ≡ true) → is_some_opt (ORD.search rank (suc at) (next at best s) ss) ≡ true
+      go true here _ _ = stays_some (suc at) (next at best s) ss (new_some at best s here)
+      go false _ more ih = ih more
+
+  ord_best_lives : (ss : List Side) → BR.any_live ss ≡ true → BR.live_at ss (ORD.or_first (ORD.place_of (ORD.search rank 0 none ss))) ≡ true
+  ord_best_lives ss live = elim (named 0 none ss) [
+      | inl nothing ↦ absurd (true≢false (sym (finds_some 0 none ss live) ∙ ap is_some_opt nothing))
+      | inr (k, _, is, there) ↦ subst (λ r. BR.live_at ss (ORD.or_first (ORD.place_of r)) ≡ true) (sym is) (subst (λ x. BR.live_at ss x ≡ true) omega there) ]
+
+ordered_takes_live : (rank : Question → ℕ → Side → Option Rank) →
+    ((q : Question) (at : ℕ) (s : Side) → is_some_rk (rank q at s) ≡ true) →
+    BR.Takes_live (ORD.ordered rank)
+ordered_takes_live rank tot _ q sides live = ord_best_lives (rank q) (tot q) sides live
+
+mod _ (price : Side → ℕ) where
+  abbrev CBest : Type 0
+  CBest = Option (ℕ × ℕ)
+
+  abbrev cnext : ℕ → CBest → Side → CBest
+  cnext at best s = cond s.lost best (RT.better at (price s) best)
+
+  abbrev CNamed : ℕ → CBest → List Side → CBest → Type 0
+  CNamed at best ss r = (r ≡ best) ⊎ ((k : ℕ) × (least : ℕ) × (r ≡ some (at + k, least)) × (BR.live_at ss k ≡ true))
+
+  ctaken_or_not : (at : ℕ) (best : CBest) (s : Side) → (cnext at best s ≡ best) ⊎ ((cnext at best s ≡ some (at, price s)) × (not s.lost ≡ true))
+  ctaken_or_not at best s = go s.lost best
+    where
+      go : (z : Bool) (best : CBest) → (cond z best (RT.better at (price s) best) ≡ best) ⊎ ((cond z best (RT.better at (price s) best) ≡ some (at, price s)) × (not z ≡ true))
+      go true _ = inl refl
+      go false none = inr (refl, refl)
+      go false (some (place, least)) = by (ltb (price s) least)
+        where
+          by : (b : Bool) → (cond {A = CBest} b (some (at, price s)) (some (place, least)) ≡ some (place, least)) ⊎ ((cond {A = CBest} b (some (at, price s)) (some (place, least)) ≡ some (at, price s)) × (true ≡ true))
+          by true = inr (refl, refl)
+          by false = inl refl
+
+  cnamed : (at : ℕ) (best : CBest) (ss : List Side) → CNamed at best ss (RT.search price at best ss)
+  cnamed _ _ [] = inl refl
+  cnamed at best (s ∷ ss) = elim (cnamed (suc at) (cnext at best s) ss) [
+      | inl same ↦ elim (ctaken_or_not at best s) [
+          | inl kept ↦ inl (same ∙ kept)
+          | inr (new, live) ↦ inr (0, price s, same ∙ new ∙ ap (λ x. some (x, price s)) omega, live) ]
+      | inr (k, least, is, live) ↦ inr (suc k, least, is ∙ ap (λ x. some (x, least)) omega, live) ]
+
+  cstill_some : (at : ℕ) (best : CBest) (s : Side) → is_some_opt best ≡ true → is_some_opt (cnext at best s) ≡ true
+  cstill_some _ none _ wrong = absurd (cc wrong)
+  cstill_some at (some (place, least)) s _ = go s.lost (ltb (price s) least)
+    where
+      go : (z b : Bool) → is_some_opt (cond z (some (place, least)) (cond b (some (at, price s)) (some (place, least)))) ≡ true
+      go true _ = refl
+      go false true = refl
+      go false false = refl
+
+  cstays_some : (at : ℕ) (best : CBest) (ss : List Side) → is_some_opt best ≡ true → is_some_opt (RT.search price at best ss) ≡ true
+  cstays_some _ _ [] there = there
+  cstays_some at best (s ∷ ss) there = cstays_some (suc at) (cnext at best s) ss (cstill_some at best s there)
+
+  cnew_some : (at : ℕ) (best : CBest) (s : Side) → not s.lost ≡ true → is_some_opt (cnext at best s) ≡ true
+  cnew_some at best s = go s.lost best
+    where
+      go : (z : Bool) (best : CBest) → not z ≡ true → is_some_opt (cond z best (RT.better at (price s) best)) ≡ true
+      go true _ wrong = absurd (cc wrong)
+      go false none _ = refl
+      go false (some (place, least)) _ = by (ltb (price s) least)
+        where
+          by : (b : Bool) → is_some_opt (cond b (some (at, price s)) (some (place, least))) ≡ true
+          by true = refl
+          by false = refl
+
+  cfinds_some : (at : ℕ) (best : CBest) (ss : List Side) → BR.any_live ss ≡ true → is_some_opt (RT.search price at best ss) ≡ true
+  cfinds_some _ _ [] wrong = absurd (cc wrong)
+  cfinds_some at best (s ∷ ss) live = go (not s.lost) refl live (λ more. cfinds_some (suc at) (cnext at best s) ss more)
+    where
+      go : (z : Bool) → not s.lost ≡ z → cond z true (BR.any_live ss) ≡ true → (BR.any_live ss ≡ true → is_some_opt (RT.search price (suc at) (cnext at best s) ss) ≡ true) → is_some_opt (RT.search price (suc at) (cnext at best s) ss) ≡ true
+      go true here _ _ = cstays_some (suc at) (cnext at best s) ss (cnew_some at best s here)
+      go false _ more ih = ih more
+
+  ch_best_lives : (ss : List Side) → BR.any_live ss ≡ true → BR.live_at ss (RT.cheapest_of price ss) ≡ true
+  ch_best_lives ss live = elim (cnamed 0 none ss) [
+      | inl nothing ↦ absurd (true≢false (sym (cfinds_some 0 none ss live) ∙ ap is_some_opt nothing))
+      | inr (k, _, is, there) ↦ subst (λ r. BR.live_at ss (RT.place_in r) ≡ true) (sym is) (subst (λ x. BR.live_at ss x ≡ true) omega there) ]
+
+cheapest_takes_live : (price : Question → Side → ℕ) → BR.Takes_live (RT.cheapest price)
+cheapest_takes_live price _ q sides live = ch_best_lives (price q) sides live
+
+pub home_or_free_takes_live_any : (each : ℕ) → BR.Takes_live (HF.home_or_free each)
+home_or_free_takes_live_any each = ordered_takes_live (HF.home each) (λ _ _ _. refl)
+
+pub fewest_tokens_takes_live : BR.Takes_live FT.fewest_tokens
+fewest_tokens_takes_live = ordered_takes_live FT.tokens (λ _ _ _. refl)
+
+pub least_loaded_takes_live : (weight : ℕ) → BR.Takes_live (LL.least_loaded weight)
+least_loaded_takes_live weight = cheapest_takes_live (LL.load weight)
+
+pub pressed_load_takes_live : (capacity : ℕ) → BR.Takes_live (PL.pressed_load capacity)
+pressed_load_takes_live capacity = ordered_takes_live (PL.pressed capacity) (λ _ _ _. refl)
+
+pub by_length_takes_live : (most short : ℕ) → BR.Takes_live (BL.by_length most short)
+by_length_takes_live most short = ordered_takes_live (BL.group most short) (λ _ _ _. refl)
+
+pub roomiest_takes_live : (memory : Memory) (share grow each : ℕ) → BR.Takes_live (RM.roomiest memory share grow each)
+roomiest_takes_live memory share grow each = ordered_takes_live (RM.at_place (ORD.clip memory.whole) share grow each) (λ _ _ _. refl)
+
+pub circuit_router_takes_live : (trip_rate fail_weight : ℕ) → BR.Takes_live (CR.circuit_router trip_rate fail_weight)
+circuit_router_takes_live trip_rate fail_weight = ordered_takes_live (CR.circuit trip_rate fail_weight) (λ _ _ _. refl)
+
+pub cost_aware_router_takes_live : (spf dpr ow rp kw tw : ℕ) → BR.Takes_live (CA.cost_aware_router spf dpr ow rp kw tw)
+cost_aware_router_takes_live spf dpr ow rp kw tw = ordered_takes_live (CA.cost_rank spf dpr ow rp kw tw) (λ _ _ _. refl)
+
+pub het_cache_router_takes_live : (sc uw fw ow : ℕ) → BR.Takes_live (HC.het_cache_router sc uw fw ow)
+het_cache_router_takes_live sc uw fw ow = ordered_takes_live (HC.het_rank sc uw fw ow) (λ _ _ _. refl)
+
+pub kv_pressure_router_takes_live : (sc kw qw fw : ℕ) → BR.Takes_live (KP.kv_pressure_router sc kw qw fw)
+kv_pressure_router_takes_live sc kw qw fw = ordered_takes_live (KP.kv_rank sc kw qw fw) (λ _ _ _. refl)
+
+pub pd_cache_router_takes_live : (sc pc pw fw : ℕ) → BR.Takes_live (PC.pd_cache_router sc pc pw fw)
+pd_cache_router_takes_live sc pc pw fw = ordered_takes_live (PC.pd_rank sc pc pw fw) (λ _ _ _. refl)
+
+pub pd_pool_router_takes_live : (sp dp rp ow : ℕ) → BR.Takes_live (PP.pd_pool_router sp dp rp ow)
+pd_pool_router_takes_live sp dp rp ow = ordered_takes_live (PP.pd_rank sp dp rp ow) (λ _ _ _. refl)
+
+pub phase_split_router_takes_live : (prefill_ratio decode_scale : ℕ) → BR.Takes_live (PS.phase_split_router prefill_ratio decode_scale)
+phase_split_router_takes_live prefill_ratio decode_scale = ordered_takes_live (PS.phase_split prefill_ratio decode_scale) (λ _ _ _. refl)
+
+pub quad_burst_router_takes_live : (spf dpr ow rp kw qw fw tr : ℕ) → BR.Takes_live (QB.quad_burst_router spf dpr ow rp kw qw fw tr)
+quad_burst_router_takes_live spf dpr ow rp kw qw fw tr = ordered_takes_live (QB.quad_burst_rank spf dpr ow rp kw qw fw tr) (λ _ _ _. refl)
+
+pub quad_load_router_takes_live : (sc qw tw fw : ℕ) → BR.Takes_live (QL.quad_load_router sc qw tw fw)
+quad_load_router_takes_live sc qw tw fw = ordered_takes_live (QL.quad_rank sc qw tw fw) (λ _ _ _. refl)
+
+pub rank_router_takes_live : (usual lanes pen uw fw : ℕ) → BR.Takes_live (RK.rank_router usual lanes pen uw fw)
+rank_router_takes_live usual lanes pen uw fw = ordered_takes_live (RK.rank_order usual lanes pen uw fw) (λ _ _ _. refl)
+
+pub session_cache_router_takes_live : (rem_pct owed_weight pressure_pct : ℕ) → BR.Takes_live (SC.session_cache_router rem_pct owed_weight pressure_pct)
+session_cache_router_takes_live rem_pct owed_weight pressure_pct = ordered_takes_live (SC.session_cache rem_pct owed_weight pressure_pct) (λ _ _ _. refl)
+
+pub slo_ratio_router_takes_live : (hm qd spf dpr ow rp kw tw : ℕ) → BR.Takes_live (SR.slo_ratio_router hm qd spf dpr ow rp kw tw)
+slo_ratio_router_takes_live hm qd spf dpr ow rp kw tw = ordered_takes_live (SR.slo_rank hm qd spf dpr ow rp kw tw) (λ _ _ _. refl)
+
+pub tail_guard_router_takes_live : (so sd sp qw sc fw : ℕ) → BR.Takes_live (TG.tail_guard_router so sd sp qw sc fw)
+tail_guard_router_takes_live so sd sp qw sc fw = ordered_takes_live (TG.tail_rank so sd sp qw sc fw) (λ _ _ _. refl)
+
+pub ttft_router_takes_live : (pw dw qw : ℕ) → BR.Takes_live (TT.ttft_router pw dw qw)
+ttft_router_takes_live pw dw qw = ordered_takes_live (TT.ttft pw dw qw) (λ _ _ _. refl)
