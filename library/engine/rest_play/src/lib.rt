@@ -1,0 +1,611 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use component::{Act, Component, Either, Event};
+use contract::Ground;
+use guard_ground::ground_storing;
+use hearing_ahead::sharing_hearing_open;
+use packing::{Channel, pack, pack_four, unpack, unpack_four};
+use running_ahead::Thinker;
+use serving::Handle;
+use untold::Untold;
+use watching::{Watcher, watching_open};
+
+type Port = Either<Handle, Channel>;
+
+const LATER: u32 = 2147483648;
+const NOTES: u32 = 4294967295;
+const SHARED: usize = 1300;
+const ROUND: usize = 256;
+
+#[derive(Drop)]
+struct Query {
+    slot: usize,
+    source: usize,
+    keep: usize,
+    want: usize,
+    rest: Vec<u32>,
+}
+
+#[derive(Drop)]
+enum Kind {
+    Save(u32),
+    Find,
+    Keep,
+}
+
+#[derive(Drop)]
+struct Note {
+    kind: Kind,
+    which: usize,
+    store: u32,
+    place: usize,
+}
+
+#[derive(Drop)]
+struct Held {
+    text: Vec<u32>,
+    marks: Vec<usize>,
+}
+
+#[derive(Drop)]
+struct Chat {
+    prompt: Vec<u32>,
+    said: Vec<u32>,
+    turn: usize,
+    due: usize,
+    asked: bool,
+    came: usize,
+    first: usize,
+    cost: usize,
+}
+
+#[derive(Drop)]
+struct Reply {
+    at: usize,
+    message: Vec<u8>,
+}
+
+#[derive(Drop)]
+struct Room {
+    held: Vec<Held>,
+    shelf: Vec<Held>,
+    chats: Vec<Chat>,
+    calls: Vec<Reply>,
+    busy: usize,
+    now: usize,
+    unit: usize,
+    count: usize,
+    read: usize,
+    saves: usize,
+    finds: usize,
+    used: usize,
+    empty: usize,
+    back: usize,
+    cheap: usize,
+    wait: usize,
+    worst: usize,
+    tokens: usize,
+    left: Vec<(usize, usize)>,
+    warm: usize,
+    missed: usize,
+    unseen: usize,
+    cold: usize,
+    seed: u64,
+    broken: usize,
+    over: usize,
+    pause: usize,
+    turns: usize,
+    ends: usize,
+    more: usize,
+    same: usize,
+}
+
+#[total]
+fn number(value: usize) -> Vec<u8> {
+    let mut left = value;
+    let mut digits: Vec<u8> = Vec::new();
+    for i in 0..20usize {
+        if i == 0 || left > 0 {
+            digits.push(48 + (left % 10) as u8);
+            left = left / 10;
+        }
+    }
+    let mut out = Vec::new();
+    let count = digits.len();
+    for i in 0..count {
+        out.push(digits[count - 1 - i]);
+    }
+    out
+}
+
+#[total]
+fn queries(words: &[u32]) -> Vec<Query> {
+    let mut out = Vec::new();
+    let mut rest = words;
+    while rest.len() >= 6 {
+        if rest[0] == NOTES { return out; }
+        let room = rest.len() - 6;
+        let told = rest[3] as usize;
+        let count = if told < room { told } else { room };
+        out.push(Query { slot: rest[0] as usize, source: rest[1] as usize, keep: rest[2] as usize, want: rest[5] as usize, rest: rest[6..6 + count].to_vec() });
+        rest = &rest[6 + count..];
+    }
+    out
+}
+
+#[total]
+fn front<'a>(text: &'a [u32], count: usize) -> &'a [u32] {
+    if count < text.len() { &text[..count] } else { text }
+}
+
+#[total]
+fn next_token(text: &[u32]) -> u32 {
+    let n = text.len();
+    let last = if n > 0 { text[n - 1] } else { 0 };
+    let before = if n > 1 { text[n - 2] } else { 0 };
+    (last % 1000 * 31 + before % 1000 * 17 + 7 + (n % 13) as u32) % 800 + 150
+}
+
+#[total]
+fn written(old: &[u32], query: &Query) -> Vec<u32> {
+    let mut text = front(old, query.keep).to_vec();
+    for i in 0..query.rest.len() {
+        let word = query.rest[i];
+        if word >= LATER { text.push(next_token(front(old, (word - LATER) as usize))); } else { text.push(word); }
+    }
+    text
+}
+
+#[total]
+fn past_settings(words: &[u32], entries: usize) -> &[u32] {
+    let mut rest = words;
+    for _ in 0..entries {
+        if rest.is_empty() { return rest; }
+        let size = rest[0] as usize;
+        if size >= rest.len() { return &rest[..0]; }
+        rest = &rest[1 + size..];
+    }
+    rest
+}
+
+#[total]
+fn behind(words: &[u32]) -> &[u32] {
+    let mut rest = words;
+    let mut entries = 0usize;
+    for _ in 0..words.len() {
+        if rest.is_empty() { return rest; }
+        if rest[0] == NOTES { return past_settings(&rest[1..], entries); }
+        if rest.len() < 6 { return &rest[..0]; }
+        let room = rest.len() - 6;
+        let told = rest[3] as usize;
+        let count = if told < room { told } else { room };
+        rest = &rest[6 + count..];
+        entries = entries.saturating_add(1);
+    }
+    &rest[..0]
+}
+
+#[total]
+fn notes_of(words: &[u32]) -> Vec<Note> {
+    let mut out = Vec::new();
+    let mut rest = behind(words);
+    for _ in 0..words.len() {
+        if rest.is_empty() { return out; }
+        let kind = rest[0];
+        if kind == 4 {
+            rest = &rest[1..];
+        } else if kind == 1 {
+            if rest.len() < 5 { return out; }
+            out.push(Note { kind: Kind::Save(rest[1]), which: rest[2] as usize, store: rest[3], place: rest[4] as usize });
+            rest = &rest[5..];
+        } else {
+            if rest.len() < 4 { return out; }
+            if kind == 2 {
+                out.push(Note { kind: Kind::Find, which: rest[1] as usize, store: rest[2], place: rest[3] as usize });
+            } else if kind == 3 {
+                out.push(Note { kind: Kind::Keep, which: rest[1] as usize, store: rest[2], place: rest[3] as usize });
+            } else {
+                return out;
+            }
+            rest = &rest[4..];
+        }
+    }
+    out
+}
+
+#[total]
+fn told(input: &[u8]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut one = 0usize;
+    let mut open = false;
+    for i in 0..input.len() {
+        if input[i] >= 48 && input[i] <= 57 {
+            one = one.wrapping_mul(10).wrapping_add((input[i] - 48) as usize);
+            open = true;
+        } else {
+            if open { out.push(one); }
+            one = 0;
+            open = false;
+        }
+    }
+    if open { out.push(one); }
+    out
+}
+
+#[total]
+fn at(told: &[usize], i: usize) -> usize {
+    if i < told.len() { told[i] } else { 0 }
+}
+
+#[total]
+fn stirred(seed: u64) -> u64 {
+    seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+}
+
+#[total]
+fn some_words(text: &mut Vec<u32>, seed: u64, count: usize) {
+    let mut seed = stirred(stirred(seed));
+    for _ in 0..count {
+        seed = stirred(seed);
+        text.push(100 + (seed / 4294967296 % 900) as u32);
+    }
+}
+
+#[total]
+fn copy_of(held: &[Held], slot: usize) -> Held {
+    if slot < held.len() { Held { text: held[slot].text.to_vec(), marks: held[slot].marks.to_vec() } } else { Held { text: Vec::new(), marks: Vec::new() } }
+}
+
+#[total]
+fn put(held: &mut Vec<Held>, slot: usize, one: Held) {
+    if slot < held.len() { held[slot] = one; }
+}
+
+#[total]
+fn common(a: &[u32], b: &[u32]) -> usize {
+    for i in 0..a.len() {
+        if i >= b.len() { return i; }
+        if a[i] != b[i] { return i; }
+    }
+    a.len()
+}
+
+#[total]
+fn stands(held: &Held, limit: usize) -> usize {
+    let size = held.text.len();
+    if size <= limit { return size; }
+    if size - limit <= 32 { return limit; }
+    let mut best = 0usize;
+    for i in 0..held.marks.len() {
+        if held.marks[i] <= limit && held.marks[i] > best { best = held.marks[i]; }
+    }
+    best
+}
+
+#[total]
+fn marks_after(from: &Held, reused: usize, size: usize, unit: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    for i in 0..from.marks.len() {
+        if from.marks[i] <= reused { out.push(from.marks[i]); }
+    }
+    if unit > 1 && size.saturating_sub(reused) > 32 {
+        let mark = size.saturating_sub(1) / unit;
+        out.push(mark.saturating_mul(unit));
+    }
+    out
+}
+
+#[total]
+fn owner_of(text: &[u32]) -> usize {
+    if text.len() <= SHARED || text[SHARED] < 100 { return 1000; }
+    (text[SHARED] - 100) as usize
+}
+
+#[total]
+fn answer(text: &[u32], want: usize, out: &mut Vec<u32>) {
+    let end = text.len();
+    let begin = if want < end { end - want } else { 0 };
+    for i in begin..end {
+        out.push(next_token(front(text, i + 1)));
+    }
+}
+
+#[total]
+fn all_saved(room: &mut Room, notes: &[Note]) {
+    for i in 0..notes.len() {
+        if let Kind::Save(from) = &notes[i].kind {
+            if *from == 0 {
+                let one = copy_of(&room.held, notes[i].which);
+                if one.text.is_empty() { room.empty = room.empty.saturating_add(1); }
+                room.saves = room.saves.saturating_add(1);
+                put(&mut room.shelf, notes[i].place, one);
+            }
+        }
+    }
+}
+
+#[total]
+fn from_store(room: &mut Room, notes: &[Note], entry: usize, text: &[u32]) -> (Held, usize) {
+    let mut best = Held { text: Vec::new(), marks: Vec::new() };
+    let mut deep = 0usize;
+    for i in 0..notes.len() {
+        let finds = match &notes[i].kind { Kind::Find => true, _ => false };
+        if finds && notes[i].which == entry {
+            room.finds = room.finds.saturating_add(1);
+            let one = copy_of(&room.shelf, notes[i].place);
+            let share = common(&one.text, text);
+            let last = text.len().saturating_sub(1);
+            let n = stands(&one, if share < last { share } else { last });
+            if n > deep {
+                deep = n;
+                best = one;
+            }
+        }
+    }
+    (best, deep)
+}
+
+#[total]
+fn charge(room: &mut Room, text: &[u32], tokens: usize) {
+    let which = owner_of(text);
+    if which < room.chats.len() { room.chats[which].cost = room.chats[which].cost.saturating_add(tokens); }
+}
+
+#[total]
+fn leaves(room: &mut Room, slot: usize, new: usize) {
+    if slot >= room.held.len() { return; }
+    let size = room.held[slot].text.len();
+    let owner = owner_of(&room.held[slot].text);
+    if size == 0 || owner == new { return; }
+    let mut out = Vec::new();
+    for one in std::mem::take(&mut room.left) {
+        if one.0 != owner { out.push(one); }
+    }
+    out.push((owner, size));
+    room.left = out;
+}
+
+#[total]
+fn remembered(room: &Room, owner: usize) -> bool {
+    let mut left = room.tokens;
+    let count = room.left.len();
+    for i in 0..count {
+        let one = &room.left[count - 1 - i];
+        if one.1 > left { return false; }
+        if one.0 == owner { return true; }
+        left = left.saturating_sub(one.1);
+    }
+    false
+}
+
+#[total]
+fn notes_start(room: &mut Room, text: &[u32], kept: usize) {
+    let owner = owner_of(text);
+    if owner >= room.chats.len() { return; }
+    if room.chats[owner].cost != 0 || room.chats[owner].turn <= 1 { return; }
+    let known = remembered(room, owner);
+    let found = kept >= SHARED.saturating_add(500);
+    if known && found { room.warm = room.warm.saturating_add(1); }
+    if known && !found { room.missed = room.missed.saturating_add(1); }
+    if !known && found { room.unseen = room.unseen.saturating_add(1); }
+    if !known && !found { room.cold = room.cold.saturating_add(1); }
+}
+
+#[total]
+fn asked(room: &mut Room, message: &[u8]) {
+    let words = unpack_four(message);
+    if words.len() < 3 { return; }
+    let mut out = Vec::new();
+    out.push(words[0]);
+    out.push(0);
+    let notes = notes_of(&words[3..]);
+    all_saved(room, &notes);
+    let mut made: Vec<Held> = Vec::new();
+    let mut slots: Vec<usize> = Vec::new();
+    let mut entry = 0usize;
+    let mut read = 0usize;
+    for query in queries(&words[3..]) {
+        let old = copy_of(&room.held, query.source);
+        let text = written(&old.text, &query);
+        answer(&text, query.want, &mut out);
+        let here = if query.keep == 0 { 0 } else { stands(&old, query.keep) };
+        let (stored, there) = from_store(room, &notes, entry, &text);
+        let kept = if there > here { there } else { here };
+        if there > here { room.used = room.used.saturating_add(1); }
+        let tokens = text.len().saturating_sub(kept);
+        let marks = if there > here { marks_after(&stored, kept, text.len(), room.unit) } else { marks_after(&old, kept, text.len(), room.unit) };
+        notes_start(room, &text, kept);
+        leaves(room, query.slot, owner_of(&text));
+        charge(room, &text, tokens);
+        read = read.saturating_add(tokens);
+        made.push(Held { text, marks });
+        slots.push(query.slot);
+        entry = entry.saturating_add(1);
+    }
+    let mut i = 0usize;
+    for one in made {
+        if i < slots.len() { put(&mut room.held, slots[i], one); }
+        i = i.saturating_add(1);
+    }
+    let begin = if room.busy > room.now { room.busy } else { room.now };
+    room.busy = begin.saturating_add(1).saturating_add(read / ROUND);
+    room.read = room.read.saturating_add(read);
+    room.count = room.count.saturating_add(1);
+    room.calls.push(Reply { at: room.busy, message: pack_four(&out) });
+}
+
+#[total]
+fn all_words(text: &[u32], words: &mut Vec<u64>) {
+    for i in 0..text.len() {
+        words.push(text[i] as u64);
+    }
+}
+
+#[total]
+fn finished(room: &mut Room, which: usize) {
+    if which >= room.chats.len() { return; }
+    let first = room.chats[which].turn <= 1;
+    let few = room.more.saturating_add(room.ends.saturating_mul(2)).saturating_add(100);
+    if !first {
+        room.back = room.back.saturating_add(1);
+        if room.chats[which].cost <= few { room.cheap = room.cheap.saturating_add(1); }
+        let waited = room.chats[which].first.saturating_sub(room.chats[which].came);
+        room.wait = room.wait.saturating_add(waited);
+        if waited > room.worst { room.worst = waited; }
+    }
+    let seed = (which as u64).wrapping_mul(7919).wrapping_add(room.chats[which].turn as u64).wrapping_add(room.seed.wrapping_mul(1000003));
+    if room.same == 1 {
+        let said = room.chats[which].said.to_vec();
+        if which < room.chats.len() { room.chats[which].prompt.extend_from_slice(&said); }
+    } else {
+        some_words(&mut room.chats[which].prompt, seed.wrapping_add(5000000), room.ends);
+    }
+    if which >= room.chats.len() { return; }
+    some_words(&mut room.chats[which].prompt, seed.wrapping_add(9000000), room.more);
+    if which >= room.chats.len() { return; }
+    room.chats[which].asked = false;
+    room.chats[which].due = room.now.saturating_add(room.pause / 2).saturating_add((stirred(stirred(seed)) / 4294967296 % if room.pause == 0 { 1 } else { room.pause as u64 }) as usize);
+    if room.chats[which].turn >= room.turns { room.over = room.over.saturating_add(1); }
+}
+
+#[total]
+fn hears(room: &mut Room, words: &[u64]) {
+    if words.is_empty() { return; }
+    let which = words[0] as usize;
+    if which >= room.chats.len() { return; }
+    if !room.chats[which].asked { return; }
+    if words.len() == 1 { room.broken = room.broken.saturating_add(1); }
+    if room.chats[which].said.is_empty() { room.chats[which].first = room.now; }
+    for i in 1..words.len() {
+        if which < room.chats.len() { room.chats[which].said.push((words[i] % 4294967296) as u32); }
+    }
+    if which < room.chats.len() && (words.len() == 1 || room.chats[which].said.len() >= room.ends) { finished(room, which); }
+}
+
+#[total]
+fn take(acts: Vec<Act<Port>>, room: &mut Room) {
+    for act in acts {
+        match act {
+            Act::Say(Either::Left(_), message) => asked(room, &message),
+            Act::Say(Either::Right(_), message) => hears(room, &unpack(&message)),
+            Act::Finish(_) => {}
+        }
+    }
+}
+
+#[total]
+fn letter(room: &mut Room, which: usize) -> Vec<u8> {
+    let mut words: Vec<u64> = Vec::new();
+    words.push(which as u64);
+    words.push(room.ends as u64);
+    if which < room.chats.len() {
+        room.chats[which].asked = true;
+        room.chats[which].turn = room.chats[which].turn.saturating_add(1);
+        room.chats[which].said = Vec::new();
+        room.chats[which].cost = 0;
+        room.chats[which].came = room.now;
+        room.chats[which].first = room.now;
+        all_words(&room.chats[which].prompt, &mut words);
+    }
+    pack(&words)
+}
+
+#[total]
+fn comes(room: &Room, which: usize) -> bool {
+    which < room.chats.len() && !room.chats[which].asked && room.chats[which].turn < room.turns && room.chats[which].due <= room.now
+}
+
+#[total]
+fn lands(room: &mut Room) -> Option<Vec<u8>> {
+    if room.calls.is_empty() { return None; }
+    if room.calls[0].at > room.now { return None; }
+    let Reply { at: _, message } = room.calls.remove(0);
+    Some(message)
+}
+
+#[total]
+fn say(text: &mut Vec<u8>, name: &[u8], value: usize) {
+    text.extend_from_slice(name);
+    text.extend_from_slice(&number(value));
+}
+
+#[total]
+fn rests<level l, C: Component<l, Port>>(back: &mut C, input: &[u8]) -> Vec<u8>
+where
+    l >= 1,
+    logic l
+{
+    let told = told(input);
+    let mut held = Vec::new();
+    for _ in 0..16usize {
+        held.push(Held { text: Vec::new(), marks: Vec::new() });
+    }
+    let mut shelf = Vec::new();
+    for _ in 0..40usize {
+        shelf.push(Held { text: Vec::new(), marks: Vec::new() });
+    }
+    let mut chats = Vec::new();
+    let many = at(&told, 0);
+    for i in 0..many {
+        let mut prompt = Vec::new();
+        some_words(&mut prompt, 5, SHARED);
+        prompt.push((i % 900) as u32 + 100);
+        some_words(&mut prompt, (i as u64).wrapping_add(1000), 1000);
+        chats.push(Chat { prompt, said: Vec::new(), turn: 0, due: i.saturating_mul(at(&told, 7)), asked: false, came: 0, first: 0, cost: 0 });
+    }
+    let mut room = Room { held, shelf, chats, calls: Vec::new(), busy: 0, now: 0, unit: at(&told, 6), count: 0, read: 0, saves: 0, finds: 0, used: 0, empty: 0, back: 0, cheap: 0, wait: 0, worst: 0, tokens: at(&told, 9), left: Vec::new(), warm: 0, missed: 0, unseen: 0, cold: 0, seed: at(&told, 8) as u64, broken: 0, over: 0, turns: at(&told, 1), pause: at(&told, 2), ends: at(&told, 3), more: at(&told, 4), same: at(&told, 5) };
+    for now in 0..60000usize {
+        room.now = now;
+        if room.over < many {
+            for which in 0..many {
+                if comes(&room, which) {
+                    let message = letter(&mut room, which);
+                    let acts = back.step(Event::Heard(Either::Right(()), message));
+                    take(acts, &mut room);
+                }
+            }
+            if let Some(message) = lands(&mut room) {
+                let acts = back.step(Event::Heard(Either::Left(0), message));
+                take(acts, &mut room);
+            }
+        }
+    }
+    let mut text = Vec::new();
+    say(&mut text, b"chats done ", room.over);
+    say(&mut text, b", returning turns ", room.back);
+    say(&mut text, b", found their text ", room.cheap);
+    say(&mut text, b", read ", room.read);
+    say(&mut text, b", rounds ", room.busy);
+    say(&mut text, b", mean wait ", if room.back > 0 { room.wait / room.back } else { 0 });
+    say(&mut text, b", longest wait ", room.worst);
+    say(&mut text, b", remembered and found ", room.warm);
+    say(&mut text, b", remembered but gone ", room.missed);
+    say(&mut text, b", found but not remembered ", room.unseen);
+    say(&mut text, b", neither ", room.cold);
+    say(&mut text, b", calls ", room.count);
+    say(&mut text, b", saved ", room.saves);
+    say(&mut text, b", saved empty ", room.empty);
+    say(&mut text, b", looked ", room.finds);
+    say(&mut text, b", used ", room.used);
+    say(&mut text, b", broken ", room.broken);
+    text.push(10);
+    text
+}
+
+#[total]
+pub fn here_open() -> Ground
+    ensures { result ≡ specs.here }
+{
+    ground_storing(16)
+}
+
+#[total]
+pub fn played_open<level l, M: Thinker<l> + Drop<l>, W: Watcher<l> + Drop<l>>(thinker: M, watcher: W, input: Vec<u8>) -> impl Untold<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    ensures { result-Untold.meaning result ≡ specs.played (M-Thinker.meaning thinker) (W-Watcher.meaning watcher) input }
+{
+    untold::keep(rests(&mut watching_open(sharing_hearing_open(here_open(), thinker), watcher), &input))
+}
