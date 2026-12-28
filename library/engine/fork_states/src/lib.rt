@@ -1,0 +1,474 @@
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use awaited::{Waiting, arrived, starts};
+use coalesced::common;
+use contract::Port as Gate;
+use contract::{Ground, Store};
+use ends_at_forks::{Past, Rule, Shelf, deepest, forget, has_room, is_fork, last_ones, place_for, put, used};
+use followed::{Line, asked_in, from_line, moved, size_at, told};
+use serving::Handle;
+use shelved::{Part, offered, reach, tick};
+use watching::Watcher;
+
+#[total]
+fn copied(text: &[u32]) -> Vec<u32>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(text);
+    out
+}
+
+#[total]
+fn word(n: usize) -> u32
+    ensures { result ≡ specs.word n }
+{
+    if n < 4294967295 { n as u32 } else { 4294967295 }
+}
+
+#[total]
+fn place_word(base: usize, n: usize) -> u32
+    ensures { result ≡ specs.place_word base n }
+{
+    if n < 4294967295usize.saturating_sub(base) { (base + n) as u32 } else { 4294967295 }
+}
+
+#[total]
+fn having(lines: &[Line], port: u32, over: usize, part: &Part) -> usize
+    ensures { result ≡ specs.having lines.now port over part.now }
+{
+    if size_at(lines, port, part.source).saturating_sub(part.keep) <= over { part.keep } else { 0 }
+}
+
+#[total]
+fn most_at(lines: &[Line], port: u32, part: &Part) -> usize
+    ensures { result ≡ (specs.reach part.now (specs.size_at lines.now port part.now.seat)).1 }
+{
+    reach(part, size_at(lines, port, part.seat)).1
+}
+
+#[total]
+fn find_in(store: u32, base: usize, i: usize, text: &[u32], most: usize, have: usize, shelf: Shelf, out: &mut Vec<u32>) -> Shelf
+    ensures { (result, out.new) ≡ specs.find_in store base i text.now most have (shelf, out.old) }
+{
+    let (index, deep) = deepest(&shelf.places, text, most);
+    if deep <= have { return shelf; }
+    out.extend_from_slice(&[2, word(i), store, place_word(base, index)]);
+    used(shelf, text, most)
+}
+
+#[total]
+fn find_one(store: u32, base: usize, lines: &[Line], port: u32, i: usize, part: &Part, have: usize, shelf: Shelf, out: &mut Vec<u32>) -> Shelf
+    ensures { (result, out.new) ≡ specs.find_one store base lines.now port i part.now have (shelf, out.old) }
+{
+    let most = most_at(lines, port, part);
+    if have >= most { return shelf; }
+    let found = from_line(lines, port, part.seat);
+    if found.is_empty() { return find_in(store, base, i, &[], most, have, shelf, out); }
+    find_in(store, base, i, &found[0].text, most, have, shelf, out)
+}
+
+#[total]
+fn havings(lines: &[Line], port: u32, over: usize, asked: &[Part]) -> Vec<usize>
+    ensures { result ≡ specs.havings lines.now port over asked.now }
+{
+    let mut out = Vec::new();
+    let mut rest = asked;
+    while !rest.is_empty() {
+        out.push(having(lines, port, over, &rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn finds(store: u32, base: usize, lines: &[Line], port: u32, asked: &[Part], haves: &[usize], shelf: Shelf, out: &mut Vec<u32>) -> Shelf
+    ensures { (result, out.new) ≡ specs.finds store base lines.now port 0 asked.now haves.now (shelf, out.old) }
+{
+    let mut now = shelf;
+    let mut i = 0;
+    let mut rest = asked;
+    let mut have = haves;
+    while !rest.is_empty() {
+        if have.is_empty() { return now; }
+        now = find_one(store, base, lines, port, i, &rest[0], have[0], now, out);
+        i += 1;
+        rest = &rest[1..];
+        have = &have[1..];
+    }
+    now
+}
+
+#[total]
+fn is_point(rule: &Rule, pasts: &[Past], waiting: &[Waiting], text: &[u32]) -> bool
+    ensures { result ≡ specs.is_point rule.now pasts.now waiting.now text.now }
+{
+    let mut rest = waiting;
+    while !rest.is_empty() {
+        if text.len() < rest[0].text.len() && common(text, &rest[0].text) == text.len() && is_fork(rule, pasts, &rest[0].text, text.len()) { return true; }
+        rest = &rest[1..];
+    }
+    false
+}
+
+#[total]
+fn trial_of(line: &Line) -> Trial
+    ensures { result ≡ specs.trial_of line.now }
+{
+    Trial { port: line.port, ticket: line.due.ticket, start: line.due.start, want: line.due.want, text: copied(&line.text) }
+}
+
+#[total]
+fn keep_one(store: u32, base: usize, room: usize, i: usize, line: &Line, shelf: Shelf, out: &mut Vec<u32>, trials: &mut Vec<Trial>) -> Shelf
+    ensures { specs.kept_now result out.new trials.new ≡ specs.keep_one store base room i line.now (specs.kept_now shelf out.old trials.old) }
+{
+    if !has_room(room, &shelf, &line.text) { return shelf; }
+    out.extend_from_slice(&[3, word(i), store, place_word(base, place_for(room, &shelf.places))]);
+    trials.push(trial_of(line));
+    put(room, shelf, &line.text)
+}
+
+#[total]
+fn keep_at(store: u32, base: usize, room: usize, rule: &Rule, pasts: &[Past], waiting: &[Waiting], lines: &[Line], port: u32, i: usize, part: &Part, shelf: Shelf, out: &mut Vec<u32>, trials: &mut Vec<Trial>) -> Shelf
+    ensures { specs.kept_now result out.new trials.new ≡ specs.keep_at store base room rule.now pasts.now waiting.now lines.now port i part.now (specs.kept_now shelf out.old trials.old) }
+{
+    let found = from_line(lines, port, part.seat);
+    if found.is_empty() { return shelf; }
+    if part.draw == 0 && found[0].text.len() > 0 && is_point(rule, pasts, waiting, &found[0].text) { keep_one(store, base, room, i, &found[0], shelf, out, trials) } else { shelf }
+}
+
+#[total]
+fn keeps(store: u32, base: usize, room: usize, rule: &Rule, pasts: &[Past], waiting: &[Waiting], lines: &[Line], port: u32, asked: &[Part], shelf: Shelf, out: &mut Vec<u32>, trials: &mut Vec<Trial>) -> Shelf
+    ensures { specs.kept_now result out.new trials.new ≡ specs.keeps store base room rule.now pasts.now waiting.now lines.now port 0 asked.now (specs.kept_now shelf out.old trials.old) }
+{
+    let mut now = shelf;
+    let mut i = 0;
+    let mut rest = asked;
+    while !rest.is_empty() {
+        now = keep_at(store, base, room, rule, pasts, waiting, lines, port, i, &rest[0], now, out, trials);
+        i += 1;
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+fn word_at(words: &[u32], place: usize) -> u32
+    ensures { result ≡ specs.get_or words.now place specs.unknown }
+{
+    if place < words.len() { words[place] } else { 2147483648 }
+}
+
+#[total]
+fn is_told(trial: &Trial, port: u32, words: &[u32]) -> bool
+    ensures { result ≡ specs.is_told trial.now port words.now }
+{
+    trial.port == port && trial.ticket == word_at(words, 0)
+}
+
+#[total]
+fn after(words: &[u32], count: usize) -> &[u32]
+    ensures { result.now ≡ specs.drop count words.now }
+{
+    if count < words.len() { &words[count..] } else { &[] }
+}
+
+#[total]
+fn first_of(words: &[u32], count: usize) -> &[u32]
+    ensures { result.now ≡ specs.take count words.now }
+{
+    if count < words.len() { &words[..count] } else { words }
+}
+
+#[total]
+fn all_tokens(words: &[u32]) -> bool
+    ensures { result ≡ specs.all_tokens words.now }
+{
+    let mut rest = words;
+    while !rest.is_empty() {
+        if rest[0] >= 2147483648 { return false; }
+        rest = &rest[1..];
+    }
+    true
+}
+
+#[total]
+fn well_told(trial: &Trial, words: &[u32]) -> bool
+    ensures { result ≡ specs.well_told trial.now words.now }
+{
+    let said = first_of(after(after(words, 2), trial.start), trial.want);
+    word_at(words, 1) == 0 && said.len() == trial.want && all_tokens(said)
+}
+
+#[total]
+fn judged(trial: &Trial, port: u32, words: &[u32], shelf: Shelf) -> Shelf
+    ensures { result ≡ specs.cond (specs.is_told trial.now port words.now) (specs.cond (specs.well_told trial.now words.now) shelf (specs.forget shelf trial.now.text)) shelf }
+{
+    if is_told(trial, port, words) && !well_told(trial, words) { forget(shelf, &trial.text) } else { shelf }
+}
+
+#[total]
+fn all_judged(trials: &[Trial], port: u32, words: &[u32], shelf: Shelf) -> Shelf
+    ensures { result ≡ specs.all_judged trials.now port words.now shelf }
+{
+    let mut now = shelf;
+    let mut rest = trials;
+    while !rest.is_empty() {
+        now = judged(&rest[0], port, words, now);
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+fn still_tried(trials: Vec<Trial>, port: u32, words: &[u32]) -> Vec<Trial>
+    ensures { result ≡ specs.still_tried trials port words.now }
+{
+    let mut out = Vec::new();
+    for trial in trials {
+        if !is_told(&trial, port, words) { out.push(trial); }
+    }
+    out
+}
+
+#[total]
+fn starts_here(part: &Part, text: &[u32], own: &[u32]) -> bool
+    ensures { result ≡ specs.starts part.now text.now own.now }
+{
+    starts(part, text, own)
+}
+
+#[total]
+fn served(part: &Part, text: &[u32], waiting: Vec<Waiting>) -> Vec<Waiting>
+    ensures { result ≡ specs.served part.now text.now waiting }
+{
+    let mut out = Vec::new();
+    let mut found = false;
+    for one in waiting {
+        if !found && starts_here(part, text, &one.text) { found = true; } else { out.push(one); }
+    }
+    out
+}
+
+#[total]
+fn served_at(lines: &[Line], port: u32, part: &Part, waiting: Vec<Waiting>) -> Vec<Waiting>
+    ensures { result ≡ specs.served part.now (specs.line_in lines.now port part.now.seat).text waiting }
+{
+    let found = from_line(lines, port, part.seat);
+    if found.is_empty() { return served(part, &[], waiting); }
+    served(part, &found[0].text, waiting)
+}
+
+#[total]
+fn served_on(lines: &[Line], port: u32, asked: &[Part], waiting: Vec<Waiting>) -> Vec<Waiting>
+    ensures { result ≡ specs.served_on lines.now port asked.now waiting }
+{
+    let mut now = waiting;
+    let mut rest = asked;
+    while !rest.is_empty() {
+        now = served_at(lines, port, &rest[0], now);
+        rest = &rest[1..];
+    }
+    now
+}
+
+#[total]
+fn learned(texts: usize, pasts: Vec<Past>, new: Vec<Waiting>) -> Vec<Past>
+    ensures { result ≡ specs.learned texts pasts new }
+{
+    if new.is_empty() { return pasts; }
+    let mut all = pasts;
+    all.push(Past { owner: new[0].number, text: copied(&new[0].text) });
+    last_ones(texts, all)
+}
+
+#[total]
+fn first_word(words: &[u32]) -> u32
+    ensures { result ≡ specs.get_or words.now 0 specs.unknown }
+{
+    if words.is_empty() { 2147483648 } else { words[0] }
+}
+
+#[total]
+pub fn nth_of(stores: &[Store], number: u64) -> (u32, u32)
+    ensures { result ≡ specs.nth_of stores.now number }
+{
+    let mut left = number;
+    let mut rest = stores;
+    while !rest.is_empty() {
+        if left == 0 { return (rest[0].name, rest[0].places); }
+        left -= 1;
+        rest = &rest[1..];
+    }
+    (0, 0)
+}
+
+#[total]
+fn own_count(places: usize, own: usize) -> usize
+    ensures { result ≡ specs.own_count places own }
+{
+    if own == 0 || places < own { places } else { own }
+}
+
+#[total]
+fn fewer(number: usize, own: u32, stores: &[Store]) -> Vec<Store>
+    ensures { result ≡ specs.fewer number own 0 stores.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut rest = stores;
+    while !rest.is_empty() {
+        let places = if i == number { rest[0].places.saturating_sub(own) } else { rest[0].places };
+        out.push(Store { name: rest[0].name, places, lasting: rest[0].lasting });
+        i += 1;
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn all_stores(stores: &[Store]) -> Vec<Store>
+    ensures { result ≡ stores.now }
+{
+    let mut out = Vec::new();
+    let mut rest = stores;
+    while !rest.is_empty() {
+        out.push(Store { name: rest[0].name, places: rest[0].places, lasting: rest[0].lasting });
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+fn same_port(port: &Gate) -> Gate
+    ensures { result ≡ port.now }
+{
+    Gate { trusted: port.trusted, seats: port.seats, draws: port.draws, modes: port.modes, later: port.later, stores: all_stores(&port.stores) }
+}
+
+#[total]
+fn same_ports(ports: &[Gate]) -> Vec<Gate>
+    ensures { result ≡ ports.now }
+{
+    let mut out = Vec::new();
+    let mut rest = ports;
+    while !rest.is_empty() {
+        out.push(same_port(&rest[0]));
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[total]
+pub fn but_last_open(ground: &Ground, number: &u64, own: &u64) -> Ground
+    requires { specs.Number number.now × specs.Own own.now }
+    ensures { result ≡ specs.but_last ground.now number.now own.now }
+{
+    let port = &ground.first;
+    let first = Gate { trusted: port.trusted, seats: port.seats, draws: port.draws, modes: port.modes, later: port.later, stores: fewer(*number as usize, *own as u32, &port.stores) };
+    Ground { limits: ground.limits, settings: ground.settings, clients: ground.clients, first, rest: same_ports(&ground.rest) }
+}
+
+#[derive(Drop)]
+struct ForkStates<W> {
+    watcher: W,
+    ground: Ground,
+    store: u32,
+    base: usize,
+    room: usize,
+    rule: Rule,
+    texts: usize,
+    over: usize,
+    memory: Memory,
+}
+
+#[derive(Drop)]
+pub struct Memory {
+    pub lines: Vec<Line>,
+    pub waiting: Vec<Waiting>,
+    pub pasts: Vec<Past>,
+    pub shelf: Shelf,
+    pub trials: Vec<Trial>,
+}
+
+#[derive(Drop)]
+pub struct Trial {
+    pub port: u32,
+    pub ticket: u32,
+    pub start: usize,
+    pub want: usize,
+    pub text: Vec<u32>,
+}
+
+#[total]
+fn noted(ground: &Ground, store: u32, base: usize, room: usize, rule: &Rule, over: usize, memory: Memory, port: u32, words: &[u32]) -> (Memory, Vec<u32>)
+    ensures { result ≡ specs.noted ground.now store base room rule.now over memory port words.now }
+{
+    let Memory { lines: old, waiting, pasts, shelf, trials } = memory;
+    let mut trials = trials;
+    let asked = asked_in(words);
+    let mut shelf = shelf;
+    let mut out = Vec::new();
+    let haves = havings(&old, port, over, &asked);
+    let lines = moved(old, port, first_word(words), &asked);
+    if offered(ground, port, store) {
+        shelf.clock = tick(shelf.clock);
+        shelf = finds(store, base, &lines, port, &asked, &haves, shelf, &mut out);
+        shelf = keeps(store, base, room, rule, &pasts, &waiting, &lines, port, &asked, shelf, &mut out, &mut trials);
+    }
+    let left = served_on(&lines, port, &asked, waiting);
+    (Memory { lines, waiting: left, pasts, shelf, trials }, out)
+}
+
+impl<level l, W: Watcher<l>> Watcher<l> for ForkStates<W>
+where
+    l >= 1,
+{
+    ghost meaning = { λ it. specs.keeping it.ground it.store it.base it.room it.rule it.texts it.over (W-Watcher.meaning it.watcher) it.memory };
+
+    #[total]
+    fn waits(&mut self, letter: &[u64]) {
+        self.watcher.waits(letter);
+        let waiting = std::mem::take(&mut self.memory.waiting);
+        self.memory.waiting = arrived(waiting, letter);
+        let pasts = std::mem::take(&mut self.memory.pasts);
+        self.memory.pasts = learned(self.texts, pasts, arrived(Vec::new(), letter));
+    }
+
+    #[total]
+    fn hears(&mut self, port: Handle, words: &[u32]) {
+        self.watcher.hears(port, words);
+        let lines = std::mem::take(&mut self.memory.lines);
+        self.memory.lines = told(lines, port, words);
+        let shelf = Shelf { places: std::mem::take(&mut self.memory.shelf.places), clock: self.memory.shelf.clock };
+        self.memory.shelf = all_judged(&self.memory.trials, port, words, shelf);
+        let trials = std::mem::take(&mut self.memory.trials);
+        self.memory.trials = still_tried(trials, port, words);
+    }
+
+    #[total]
+    fn notes(&mut self, port: Handle, words: &[u32]) -> Vec<u32> {
+        let mut out = self.watcher.notes(port, words);
+        let memory = Memory { lines: std::mem::take(&mut self.memory.lines), waiting: std::mem::take(&mut self.memory.waiting), pasts: std::mem::take(&mut self.memory.pasts), shelf: Shelf { places: std::mem::take(&mut self.memory.shelf.places), clock: self.memory.shelf.clock }, trials: std::mem::take(&mut self.memory.trials) };
+        let (memory, mut more) = noted(&self.ground, self.store, self.base, self.room, &self.rule, self.over, memory, port, words);
+        self.memory = memory;
+        out.append(&mut more);
+        out
+    }
+}
+
+#[total]
+pub fn fork_states_open<level l, W: Watcher<l> + Drop<l>>(watcher: W, number: u64, ground: Ground, unit: u64, past: u64, least: u64, texts: u64, over: u64, own: u64) -> impl Watcher<l> + Drop<l>
+where
+    l >= 1,
+    logic l
+    requires { specs.Number number × specs.Unit_size unit × specs.Past_size past × specs.Least least × specs.Texts texts × specs.Over over × specs.Own own }
+    ensures { result-Watcher.meaning result ≡ specs.fork_states (W-Watcher.meaning watcher) number ground unit past least texts over own }
+{
+    let (store, places) = nth_of(&ground.first.stores, number);
+    let rule = Rule { unit: unit as usize, past: past as usize, least: least as usize };
+    let memory = Memory { lines: Vec::new(), waiting: Vec::new(), pasts: Vec::new(), shelf: Shelf { places: Vec::new(), clock: 0 }, trials: Vec::new() };
+    let room = own_count(places as usize, own as usize);
+    ForkStates { watcher, ground, store, base: (places as usize).saturating_sub(room), room, rule, texts: texts as usize, over: over as usize, memory }
+}
