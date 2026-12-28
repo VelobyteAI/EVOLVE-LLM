@@ -1,5 +1,13 @@
 # vLLM
 
+There are two ways to run a model with vLLM's kernels. Both use its loader, its model code and its attention, and never its scheduler.
+
+| File | Take it for |
+| --- | --- |
+| [forward.py](forward.py) | The kernels and nothing else: a call runs one forward pass and returns the most likely tokens. Calls may overlap, and guesses are checked. Use it to compare or search engines, and as the start of a connection of your own. It takes no settings, so a request with a temperature above 0 is refused. It needs vLLM's nightly build of 26 December 2026: 0.34.0 numbers its blocks in another way. |
+| [model.py](model.py) | A server for clients: temperatures, adapters, replies held to a schema, a trained drafter, stored texts and shared memory. The rest of this page is about it. |
+
+
 **[model.py](model.py) has been verified on vLLM 0.34.0 (`Qwen/Qwen3-0.6B`, `bfloat16`, RTX 3080 Ti, `gpu_memory_utilization: 0.28`, ~3.26 GiB VRAM).** It uses internal interfaces, which change between versions. Run the [checker](../check/README.md) on your node before you serve with it. On `Qwen3-0.6B` `bfloat16` (`5` sequences of `64` tokens, `--allow 50`), all 13 checks passed on both default `FLASH_ATTN` (`forks` 0/400, `draws` 0/208, `wants` 0/106, `answered` 0/520, `form` 0/1824, `close` 0/2) and `TRITON_ATTN` with `cudagraph_mode: "FULL"` (`draws` 0/208, `answered` 0/520, `form` 0/1824, `close` 0/2; `bfloat16` rounding diffs `1–15` across `chunks`/`rollback`/`reuse`/`idle`/`forks`/`wants`/`modes`/`batches`).
 
 ```json
