@@ -78,7 +78,7 @@ class Play:
 
 
 ALONE = Play("guard_play", ("SEATS", "1", *["SEATS"] * 10), "contract.Always_backs_within", stores=True)
-SHARING = Play("guard_pool", ("SEATS", "1", *["SEATS"] * 20), "shared_memory.Always_backs_sharing", (("shared_memory.only", "guard_pool.small_memory"),))
+SHARING = Play("guard_pool", ("SEATS", "1", *["SEATS"] * 22), "shared_memory.Always_backs_sharing", (("shared_memory.only", "guard_pool.small_memory"),))
 
 
 class OpenBack:

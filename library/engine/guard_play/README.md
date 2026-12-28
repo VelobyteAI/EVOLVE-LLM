@@ -176,6 +176,23 @@ Ten chats rest and fill about half of the memory. Then twelve long new questions
 * **It is a remark** if a question leaves a sequence that holds its text, although nothing is under way in it, and goes on in another one. The other one is often the sequence of a chat that rests, and that chat's text has to be read again.
 * No reply is wrong because of it.
 
+### Newcomers beside chats that come back
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. One long reply runs throughout, and 15 chats with four turns each take the other 15 sequences. Memory is plentiful, so only sequences are short. All chats come back in the same round, and just before them five new clients ask a short question each.
+
+* **What it shows:** who gives way when a new question needs a sequence. If it takes the one of a chat whose question is already waiting, that chat's text is read again. If it has to wait, it waits until a chat stays away or it is the oldest.
+* **The numbers:** the newcomers' wait for their first token, the chats' wait, and the tokens read beside the new ones.
+* **They are no judgement.** One rule saves reading, the other the newcomer's time.
+
+### Many chats with pauses on few sequences
+
+Only for backs whose sequences share memory, and only `guard_pool` plays it. 48 chats with four turns each on 16 sequences. A reply ends well before the most it may write, then the client is silent for 60 to 140 rounds and comes back with other words in place of the reply. The callable keeps a text, up to the end of its last prompt, when it leaves its sequence. What it keeps and what stands in sequences share one room, and what was kept longest ago goes first. A new text that begins with a kept one is read only from there on.
+
+* **What it shows:** who is let in when more questions wait than there are sequences.
+* **It is a stop** if somebody still waits long after all the others are done.
+* **The numbers:** how many of those let in while others waited were the oldest waiting, how many returning turns found their text, came too late for it or lost it while they waited, the longest wait, and the tokens read.
+* **They are no judgement.** Play two orders: if these numbers are the same, the order has no effect here.
+
 ### More chats than the memory holds
 
 Only for backs whose sequences share memory, and only `guard_pool` plays it. 16 chats with four turns each on 16 sequences. Every chat has a sequence, but the memory holds only about two thirds of them at their full length. Between two turns a client is silent for a while.

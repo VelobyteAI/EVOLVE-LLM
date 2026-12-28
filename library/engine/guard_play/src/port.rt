@@ -65,6 +65,10 @@ struct Question {
     first: Option<usize>,
     entries: usize,
     guesses: usize,
+    prompt: usize,
+    there: usize,
+    taken: usize,
+    counted: bool,
 }
 
 #[derive(Drop)]
@@ -76,6 +80,8 @@ pub struct Memory {
 #[derive(Drop)]
 pub struct Desk {
     held: Vec<Held>,
+    left: Vec<Vec<u32>>,
+    keeps: usize,
     questions: Vec<Question>,
     due: Vec<Due>,
     busy_until: usize,
@@ -103,6 +109,8 @@ pub struct Desk {
     pub late_guesses: usize,
     pub other_entries: usize,
     pub other_guesses: usize,
+    pub let_in: usize,
+    pub oldest_in: usize,
 }
 
 #[total]
@@ -124,12 +132,12 @@ pub fn number(value: u64) -> Vec<u8> {
 }
 
 #[total]
-pub fn empty_desk(seats: usize, places: usize, memory: Memory, rule: Rule, faults: Faults, tells: usize) -> Desk {
+pub fn empty_desk(seats: usize, places: usize, memory: Memory, rule: Rule, faults: Faults, tells: usize, keeps: usize) -> Desk {
     let mut held = Vec::new();
     for _ in 0..seats {
         held.push(Held { text: Vec::new(), lost: false, waits: false });
     }
-    Desk { held, questions: Vec::new(), due: Vec::new(), busy_until: 0, memory, shelf: empty_shelf(places), rule, faults, tells, calls: 0, read: 0, again: 0, guessed: 0, right: 0, mixed: 0, with_prompts: 0, spread: 0, pieces: 0, silently: 0, given_back: 0, missed_later: 0, missed_tokens: 0, strayed: 0, stayed: 0, late_entries: 0, late_guesses: 0, other_entries: 0, other_guesses: 0 }
+    Desk { held, left: Vec::new(), keeps, questions: Vec::new(), due: Vec::new(), busy_until: 0, memory, shelf: empty_shelf(places), rule, faults, tells, calls: 0, read: 0, again: 0, guessed: 0, right: 0, mixed: 0, with_prompts: 0, spread: 0, pieces: 0, silently: 0, given_back: 0, missed_later: 0, missed_tokens: 0, strayed: 0, stayed: 0, late_entries: 0, late_guesses: 0, other_entries: 0, other_guesses: 0, let_in: 0, oldest_in: 0 }
 }
 
 #[total]
@@ -322,7 +330,10 @@ pub fn yardstick(prompt: &[u32], budget: usize, rule: &Rule) -> usize {
 #[total]
 pub fn follow(desk: &mut Desk, client: usize, prompt: &[u32], budget: usize) {
     let text = whole_text(prompt, budget, &desk.rule);
-    desk.questions.push(Question { client, text, stored: 0, begun: None, first: None, entries: 0, guesses: 0 });
+    let beside = held_beside(&desk.held, desk.held.len(), prompt);
+    let kept = longest_left(&desk.left, prompt);
+    let there = if kept > beside { kept } else { beside };
+    desk.questions.push(Question { client, text, stored: 0, begun: None, first: None, entries: 0, guesses: 0, prompt: prompt.len(), there, taken: 0, counted: false });
 }
 
 #[total]
@@ -369,7 +380,10 @@ fn read_again(questions: &mut Vec<Question>, now: usize, text: &[u32], kept: usi
     if which >= questions.len() { return started_over(questions, text, kept); }
     let before = questions[which].stored;
     questions[which].stored = right;
-    if questions[which].begun.is_none() { questions[which].begun = Some(now); }
+    if questions[which].begun.is_none() {
+        questions[which].begun = Some(now);
+        questions[which].taken = kept;
+    }
     before.saturating_sub(kept)
 }
 
@@ -645,6 +659,111 @@ fn count_strays(desk: &mut Desk, asked: &[Query]) {
 }
 
 #[total]
+fn longest_left(left: &[Vec<u32>], text: &[u32]) -> usize {
+    let mut most = 0usize;
+    for i in 0..left.len() {
+        if left[i].len() > most && left[i].len() < text.len() && common(&left[i], text) == left[i].len() { most = left[i].len(); }
+    }
+    most
+}
+
+#[total]
+fn take_up(left: &mut Vec<Vec<u32>>, text: &[u32]) -> usize {
+    let most = longest_left(left, text);
+    if most == 0 { return 0; }
+    let mut out = Vec::new();
+    for one in std::mem::take(left) {
+        if one.len() != most || common(&one, text) < most { out.push(one); }
+    }
+    *left = out;
+    most
+}
+
+#[total]
+fn prompt_in(questions: &[Question], text: &[u32]) -> usize {
+    let mut most = 0usize;
+    for i in 0..questions.len() {
+        let ends = questions[i].prompt;
+        if ends > most && common(text, &questions[i].text) >= ends { most = ends; }
+    }
+    most
+}
+
+#[total]
+fn leaves(desk: &Desk, made: &[Written]) -> Vec<Vec<u32>> {
+    let mut out = Vec::new();
+    if desk.keeps == 0 { return out; }
+    for i in 0..made.len() {
+        let slot = made[i].slot;
+        if slot < desk.held.len() && !desk.held[slot].lost {
+            let ends = prompt_in(&desk.questions, &desk.held[slot].text);
+            if ends > 0 && common(&desk.held[slot].text, &made[i].held.text) < ends { out.push(front(&desk.held[slot].text, ends).to_vec()); }
+        }
+    }
+    out
+}
+
+#[total]
+fn keep_left(desk: &mut Desk, leaving: Vec<Vec<u32>>) {
+    if desk.keeps == 0 { return; }
+    for one in leaving {
+        if held_beside(&desk.held, desk.held.len(), &one) < one.len() { desk.left.push(one); }
+    }
+    let mut taken = 0usize;
+    for i in 0..desk.held.len() { taken = taken.saturating_add(desk.held[i].text.len()); }
+    let texts = std::mem::take(&mut desk.left);
+    let count = texts.len();
+    let mut first = count;
+    for back in 0..count {
+        let at = count - 1 - back;
+        taken = taken.saturating_add(texts[at].len());
+        if taken <= desk.keeps { first = at; }
+    }
+    let mut kept = Vec::new();
+    let mut at = 0usize;
+    for one in texts {
+        if at >= first { kept.push(one); }
+        at = at.saturating_add(1);
+    }
+    desk.left = kept;
+}
+
+#[total]
+fn count_let_in(desk: &mut Desk) {
+    let mut waits = false;
+    for i in 0..desk.questions.len() {
+        if desk.questions[i].begun.is_none() { waits = true; }
+    }
+    let mut earlier = false;
+    for i in 0..desk.questions.len() {
+        if desk.questions[i].begun.is_none() {
+            earlier = true;
+        } else if !desk.questions[i].counted {
+            desk.questions[i].counted = true;
+            if waits {
+                desk.let_in = desk.let_in.saturating_add(1);
+                if !earlier { desk.oldest_in = desk.oldest_in.saturating_add(1); }
+            }
+        }
+    }
+}
+
+#[total]
+pub fn warmth(desk: &Desk, from: usize) -> (usize, usize, usize) {
+    let mut warm = 0usize;
+    let mut cold = 0usize;
+    let mut cooled = 0usize;
+    for i in 0..desk.questions.len() {
+        if desk.questions[i].client >= from && desk.questions[i].begun.is_some() {
+            if desk.questions[i].taken >= STRAYS_FROM { warm = warm.saturating_add(1); }
+            else if desk.questions[i].there >= STRAYS_FROM { cooled = cooled.saturating_add(1); }
+            else { cold = cold.saturating_add(1); }
+        }
+    }
+    (warm, cold, cooled)
+}
+
+#[total]
 pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     let words = unpack_four(message);
     if words.len() < 3 { return; }
@@ -704,6 +823,8 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
             let stored = loaded(&mut desk.shelf, &notes, entry, &text, query.want);
             let kept = if stored > there { stored } else { there };
             let kept = if known > 0 && kept < query.keep.saturating_add(known) { query.keep.saturating_add(known) } else { kept };
+            let left = if query.keep == 0 { take_up(&mut desk.left, &text) } else { 0usize };
+            let kept = if left > kept { left } else { kept };
             count_guess(desk, &query, &text);
             if stored > there { desk.shelf.copied = desk.shelf.copied.saturating_add(stored); }
             miss(&mut desk.shelf, &text, query.want, kept);
@@ -718,9 +839,12 @@ pub fn asked(desk: &mut Desk, now: usize, message: &[u8]) {
     }
     out.append(&mut report);
     keep_all(&mut desk.shelf, &notes, &made);
+    let leaving = leaves(desk, &made);
     for one in made {
         put(&mut desk.held, one.slot, one.held);
     }
+    keep_left(desk, leaving);
+    count_let_in(desk);
     count_spread(desk);
     let begin = if desk.busy_until > now { desk.busy_until } else { now };
     let copied = desk.shelf.copied.saturating_sub(copied_before);
