@@ -1,0 +1,457 @@
+use Rattle.awaited.specs.Putting as AP
+use Rattle.block_quad_plan.specs as BQ
+use Rattle.block_write_plan.specs as BW
+use Rattle.cost_banded_write.specs as CB
+use Rattle.leased_promote_keeper.specs.Handing as LPH
+use Rattle.leased_promote_keeper.specs.Keeping as LPK
+use Rattle.min_write_back.specs as WB
+use Rattle.min_write_through.specs as WT
+use Rattle.promote_s3_keeper.specs.Handing as PSH
+use Rattle.promote_s3_keeper.specs.Keeping as PSK
+use Rattle.quad_write_plan.specs as QW
+use Rattle.ratio_tiered_write.specs as RT
+use Rattle.s3_prefetch_stores.specs as S3P
+use Rattle.s3_promote_prefetch_stores.specs as SPP
+use Rattle.shelved.specs.Shelving as SH
+use Rattle.tiered_write.specs as TW
+from Rattle.awaited.specs.Queue use arrived, served_all
+from Rattle.awaited.types use Waiting
+from Rattle.contract.types use Ground
+from Rattle.law.specs.Callable use Bytes
+from Rattle.scoring.specs use Score, Stored
+from Rattle.shelved.specs.Following use arriving, leaving, moved, parts, sures, texts
+from Rattle.shelved.specs.Keeping use first_store, offered
+from Rattle.shelved.types use Job, Place, Seen, Shelf
+from Rattle.storing.specs use Keeper
+from Rattle.two_stores.specs.Keeping use second_store
+from Rattle.watching.specs.Watching use Watcher
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+option_cases : {A : Type 0} {P : Type 0} → (o : Option A) → ((x : A) → o ≡ some x → P) → (o ≡ none → P) → P
+option_cases (some x) hs _ = hs x refl
+option_cases none _ hn = hn refl
+
+abbrev All_leaving : List Job → Type 0
+All_leaving [] = Unit {0}
+All_leaving (j ∷ js) = (j.leaving ≡ true) × All_leaving js
+
+all_leaving_append : (xs ys : List Job) → All_leaving xs → All_leaving ys → All_leaving (xs ++ ys)
+all_leaving_append [] _ _ hy = hy
+all_leaving_append (_ ∷ xs) ys hx hy = (hx.0, all_leaving_append xs ys hx.1 hy)
+
+ps_down_s3_all : (store index clock ml mu : ℕ) (p : Place) → All_leaving (PSH.down_s3 store index clock ml mu p)
+ps_down_s3_all store index clock ml mu p =
+    bool_cases (ltb p.last clock && leb ml (length p.text) && leb mu p.uses)
+      (λ h. rw h (refl, tt))
+      (λ h. rw h tt)
+
+ps_down_s3_at_all : (store index clock ml mu : ℕ) (ps : List Place) (i : ℕ) → All_leaving (PSH.down_s3_at store index clock ml mu ps i)
+ps_down_s3_at_all _ _ _ _ _ [] _ = tt
+ps_down_s3_at_all store index clock ml mu (p ∷ _) zero = ps_down_s3_all store index clock ml mu p
+ps_down_s3_at_all store index clock ml mu (_ ∷ ps) (suc i) = ps_down_s3_at_all store index clock ml mu ps i
+
+ps_given_up_all : (store : ℕ) (shelf : Shelf) (index ml mu : ℕ) (whole : Bool) → All_leaving (PSH.given_up_s3 store shelf index ml mu whole)
+ps_given_up_all _ _ _ _ _ true = tt
+ps_given_up_all store shelf index ml mu false = ps_down_s3_at_all store index shelf.clock ml mu shelf.places index
+
+ps_keep_one_all : (plan : SH.Plan) (store room ml mu : ℕ) (w : Score Stored) (m : w.State) (s : PSH.Kept) (job : Job) →
+    All_leaving s.1.1 → All_leaving (PSH.keep_one plan store room ml mu w m s job).1.1.1
+ps_keep_one_all plan store room ml mu w m s job hs =
+    bool_cases (eqb room 0)
+      (λ h. rw h hs)
+      (λ h.
+        let b = SH.best s.0.places job.text 0 SH.nothing in
+        bool_cases (plan.wants (record { leaving = job.leaving; length = length job.text; known = b.share }))
+          (λ hw. rw (h, hw) (all_leaving_append s.1.1 _ hs (ps_given_up_all store s.0 (SH.choose w m s.0 room b).1 ml mu b.whole)))
+          (λ hw. rw (h, hw) hs))
+
+ps_keep_all_all : (plan : SH.Plan) (store room ml mu : ℕ) (w : Score Stored) (m : w.State) (s : PSH.Kept) (jobs : List Job) →
+    All_leaving s.1.1 → All_leaving (PSH.keep_all plan store room ml mu w m s jobs).1.1.1
+ps_keep_all_all _ _ _ _ _ _ _ _ [] hs = hs
+ps_keep_all_all plan store room ml mu w m s (job ∷ jobs) hs =
+    let z = PSH.keep_one plan store room ml mu w m s job in
+    ps_keep_all_all plan store room ml mu w z.0 z.1 jobs (ps_keep_one_all plan store room ml mu w m s job hs)
+
+ps_promote_one_all : (us ur ls ms ml mu : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : PSH.Kept) (target : Bytes) →
+    All_leaving s.1.1 → All_leaving (PSH.promote_one us ur ls ms ml mu far w m s target).1.1.1.0
+ps_promote_one_all us ur ls ms ml mu far w m s target hs =
+    let in_far = SH.best far.places target 0 SH.nothing in
+    let in_near = SH.best s.0.places target 0 SH.nothing in
+    bool_cases (eqb ur 0 || ltb in_far.share ms || leb in_far.share in_near.share || leb (length far.places) in_far.index)
+      (λ h. rw h hs)
+      (λ h.
+        let text = PSH.text_at far.places in_far.index in
+        let found = SH.best s.0.places text 0 SH.nothing in
+        let z = SH.choose w m s.0 ur found in
+        rw h (all_leaving_append s.1.1 _ hs (ps_given_up_all us s.0 z.1 ml mu found.whole)))
+
+ps_promote_all_all : (us ur ls ms ml mu : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : PSH.Kept) (lim : ℕ) (xs : List Bytes) →
+    All_leaving s.1.1 → All_leaving (PSH.promote_all us ur ls ms ml mu far w m s lim xs).1.1.1
+ps_promote_all_all _ _ _ _ _ _ _ _ _ _ _ [] hs = hs
+ps_promote_all_all _ _ _ _ _ _ _ _ _ _ zero (_ ∷ _) hs = hs
+ps_promote_all_all us ur ls ms ml mu far w m s (suc rem) (one ∷ rest) hs =
+    let z = PSH.promote_one us ur ls ms ml mu far w m s one in
+    let next_s : PSH.Kept = (z.1.0, (z.1.1.0, z.1.1.1.0)) in
+    ps_promote_all_all us ur ls ms ml mu far w z.0 next_s (cond z.1.1.1.1 rem (suc rem)) rest
+      (ps_promote_one_all us ur ls ms ml mu far w m s one hs)
+
+lp_down_s3_all : (store index clock ml mu : ℕ) (p : Place) → All_leaving (LPH.down_s3 store index clock ml mu p)
+lp_down_s3_all store index clock ml mu p =
+    bool_cases (ltb p.last clock && leb ml (length p.text) && leb mu p.uses)
+      (λ h. rw h (refl, tt))
+      (λ h. rw h tt)
+
+lp_down_s3_at_all : (store index clock ml mu : ℕ) (ps : List Place) (i : ℕ) → All_leaving (LPH.down_s3_at store index clock ml mu ps i)
+lp_down_s3_at_all _ _ _ _ _ [] _ = tt
+lp_down_s3_at_all store index clock ml mu (p ∷ _) zero = lp_down_s3_all store index clock ml mu p
+lp_down_s3_at_all store index clock ml mu (_ ∷ ps) (suc i) = lp_down_s3_at_all store index clock ml mu ps i
+
+lp_given_up_all : (store : ℕ) (shelf : Shelf) (index ml mu : ℕ) (whole : Bool) → All_leaving (LPH.given_up_s3 store shelf index ml mu whole)
+lp_given_up_all _ _ _ _ _ true = tt
+lp_given_up_all store shelf index ml mu false = lp_down_s3_at_all store index shelf.clock ml mu shelf.places index
+
+lp_keep_one_all : (plan : SH.Plan) (leases : List LPH.Lease) (store room ml mu : ℕ) (w : Score Stored) (m : w.State) (s : LPH.Kept) (job : Job) →
+    All_leaving s.1.1 → All_leaving (LPH.keep_one plan leases store room ml mu w m s job).1.1.1
+lp_keep_one_all plan leases store room ml mu w m s job hs =
+    bool_cases (eqb room 0)
+      (λ h. rw h hs)
+      (λ h.
+        let b = SH.best s.0.places job.text 0 SH.nothing in
+        bool_cases (plan.wants (record { leaving = job.leaving; length = length job.text; known = b.share }))
+          (λ hw.
+            option_cases (LPH.choose_leased_ex w m s.0 leases room b).1
+              (λ idx ho. rw (h, hw, ho) (all_leaving_append s.1.1 _ hs (lp_given_up_all store s.0 idx ml mu b.whole)))
+              (λ ho. rw (h, hw, ho) hs))
+          (λ hw. rw (h, hw) hs))
+
+lp_keep_all_all : (plan : SH.Plan) (leases : List LPH.Lease) (store room ml mu : ℕ) (w : Score Stored) (m : w.State) (s : LPH.Kept) (jobs : List Job) →
+    All_leaving s.1.1 → All_leaving (LPH.keep_all plan leases store room ml mu w m s jobs).1.1.1
+lp_keep_all_all _ _ _ _ _ _ _ _ _ [] hs = hs
+lp_keep_all_all plan leases store room ml mu w m s (job ∷ jobs) hs =
+    let z = LPH.keep_one plan leases store room ml mu w m s job in
+    lp_keep_all_all plan leases store room ml mu w z.0 z.1 jobs (lp_keep_one_all plan leases store room ml mu w m s job hs)
+
+lp_promote_one_all : (leases : List LPH.Lease) (us ur ls ms ml mu : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : LPH.Kept) (target : Bytes) →
+    All_leaving s.1.1 → All_leaving (LPH.promote_one leases us ur ls ms ml mu far w m s target).1.1.1.0
+lp_promote_one_all leases us ur ls ms ml mu far w m s target hs =
+    let in_far = SH.best far.places target 0 SH.nothing in
+    let in_near = SH.best s.0.places target 0 SH.nothing in
+    bool_cases (eqb ur 0 || ltb in_far.share ms || leb in_far.share in_near.share || leb (length far.places) in_far.index)
+      (λ h. rw h hs)
+      (λ h.
+        let text = LPH.text_at far.places in_far.index in
+        let found = SH.best s.0.places text 0 SH.nothing in
+        option_cases (LPH.choose_leased_ex w m s.0 leases ur found).1
+          (λ dst ho. rw (h, ho) (all_leaving_append s.1.1 _ hs (lp_given_up_all us s.0 dst ml mu found.whole)))
+          (λ ho. rw (h, ho) hs))
+
+lp_promote_all_all : (leases : List LPH.Lease) (us ur ls ms ml mu : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : LPH.Kept) (lim : ℕ) (xs : List Bytes) →
+    All_leaving s.1.1 → All_leaving (LPH.promote_all leases us ur ls ms ml mu far w m s lim xs).1.1.1
+lp_promote_all_all _ _ _ _ _ _ _ _ _ _ _ _ [] hs = hs
+lp_promote_all_all _ _ _ _ _ _ _ _ _ _ _ zero (_ ∷ _) hs = hs
+lp_promote_all_all leases us ur ls ms ml mu far w m s (suc rem) (one ∷ rest) hs =
+    let z = LPH.promote_one leases us ur ls ms ml mu far w m s one in
+    let next_s : LPH.Kept = (z.1.0, (z.1.1.0, z.1.1.1.0)) in
+    lp_promote_all_all leases us ur ls ms ml mu far w z.0 next_s (cond z.1.1.1.1 rem (suc rem)) rest
+      (lp_promote_one_all leases us ur ls ms ml mu far w m s one hs)
+
+s3p_keep_one_all : (ws : List Waiting) (plan : SH.Plan) (store room ml mu lease : ℕ) (w : Score Stored) (m : w.State) (s : S3P.Kept) (job : Job) →
+    All_leaving s.1.1 → All_leaving (S3P.keep_one ws plan store room ml mu lease w m s job).1.1.1
+s3p_keep_one_all ws plan store room ml mu lease w m s job hs =
+    bool_cases (eqb room 0)
+      (λ h. rw h hs)
+      (λ h.
+        let b = SH.best s.0.places job.text 0 SH.nothing in
+        bool_cases (plan.wants (record { leaving = job.leaving; length = length job.text; known = b.share }))
+          (λ hw. rw (h, hw) (all_leaving_append s.1.1 _ hs (ps_given_up_all store s.0 (S3P.pick ws w m s.0 room lease b).1 ml mu b.whole)))
+          (λ hw. rw (h, hw) hs))
+
+s3p_keep_all_all : (ws : List Waiting) (plan : SH.Plan) (store room ml mu lease : ℕ) (w : Score Stored) (m : w.State) (s : S3P.Kept) (jobs : List Job) →
+    All_leaving s.1.1 → All_leaving (S3P.keep_all ws plan store room ml mu lease w m s jobs).1.1.1
+s3p_keep_all_all _ _ _ _ _ _ _ _ _ _ [] hs = hs
+s3p_keep_all_all ws plan store room ml mu lease w m s (job ∷ jobs) hs =
+    let z = S3P.keep_one ws plan store room ml mu lease w m s job in
+    s3p_keep_all_all ws plan store room ml mu lease w z.0 z.1 jobs (s3p_keep_one_all ws plan store room ml mu lease w m s job hs)
+
+s3p_prefetch_one_all : (ws : List Waiting) (us ur ls ml mu ms lease : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : S3P.Kept) (target : Bytes) →
+    All_leaving s.1.1 → All_leaving (S3P.prefetch_one ws us ur ls ml mu ms lease far w m s target).1.1.1.0
+s3p_prefetch_one_all ws us ur ls ml mu ms lease far w m s target hs =
+    let in_far = SH.best far.places target 0 SH.nothing in
+    let in_near = SH.best s.0.places target 0 SH.nothing in
+    bool_cases (eqb ur 0)
+      (λ h. rw h hs)
+      (λ h.
+        bool_cases (ltb in_far.share ms || leb in_far.share in_near.share || leb (length far.places) in_far.index)
+          (λ h2. rw (h, h2) hs)
+          (λ h2.
+            let text = S3P.text_at far.places in_far.index in
+            let found = SH.best s.0.places text 0 SH.nothing in
+            let z = S3P.pick ws w m s.0 ur lease found in
+            rw (h, h2) (all_leaving_append s.1.1 _ hs (ps_given_up_all us s.0 z.1 ml mu found.whole))))
+
+s3p_prefetch_all_all : (ws : List Waiting) (us ur ls ml mu ms lease : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : S3P.Kept) (lim : ℕ) (xs : List Waiting) →
+    All_leaving s.1.1 → All_leaving (S3P.prefetch_all ws us ur ls ml mu ms lease far w m s lim xs).1.1.1
+s3p_prefetch_all_all _ _ _ _ _ _ _ _ _ _ _ _ _ [] hs = hs
+s3p_prefetch_all_all _ _ _ _ _ _ _ _ _ _ _ _ zero (_ ∷ _) hs = hs
+s3p_prefetch_all_all ws us ur ls ml mu ms lease far w m s (suc rem) (one ∷ rest) hs =
+    let z = S3P.prefetch_one ws us ur ls ml mu ms lease far w m s one.text in
+    let next_s : S3P.Kept = (z.1.0, (z.1.1.0, z.1.1.1.0)) in
+    s3p_prefetch_all_all ws us ur ls ml mu ms lease far w z.0 next_s (cond z.1.1.1.1 rem (suc rem)) rest
+      (s3p_prefetch_one_all ws us ur ls ml mu ms lease far w m s one.text hs)
+
+spp_promote_all_all : (ws : List Waiting) (us ur ls ml mu ms lease : ℕ) (far : Shelf) (w : Score Stored) (m : w.State) (s : S3P.Kept) (lim : ℕ) (xs : List Bytes) →
+    All_leaving s.1.1 → All_leaving (SPP.promote_all ws us ur ls ml mu ms lease far w m s lim xs).1.1.1
+spp_promote_all_all _ _ _ _ _ _ _ _ _ _ _ _ _ [] hs = hs
+spp_promote_all_all _ _ _ _ _ _ _ _ _ _ _ _ zero (_ ∷ _) hs = hs
+spp_promote_all_all ws us ur ls ml mu ms lease far w m s (suc rem) (one ∷ rest) hs =
+    let z = S3P.prefetch_one ws us ur ls ml mu ms lease far w m s one in
+    let next_s : S3P.Kept = (z.1.0, (z.1.1.0, z.1.1.1.0)) in
+    spp_promote_all_all ws us ur ls ml mu ms lease far w z.0 next_s (cond z.1.1.1.1 rem (suc rem)) rest
+      (s3p_prefetch_one_all ws us ur ls ml mu ms lease far w m s one hs)
+
+stash_all_eq_leaving : (p1 p2 : SH.Plan) → ((s : Seen) → s.leaving ≡ true → p1.wants s ≡ p2.wants s) →
+    (store room : ℕ) (w : Score Stored) (m : w.State) (sh : Shelf × Bytes) (jobs : List Job) → All_leaving jobs →
+    SH.stash_all p1 store room w m sh jobs ≡ SH.stash_all p2 store room w m sh jobs
+stash_all_eq_leaving _ _ _ _ _ _ _ _ [] _ = refl
+stash_all_eq_leaving p1 p2 hp store room w m sh (job ∷ jobs) hall =
+    let b = SH.best sh.0.places job.text 0 SH.nothing in
+    let seen : Seen = record { leaving = job.leaving; length = length job.text; known = b.share } in
+    let hw : p1.wants seen ≡ p2.wants seen = hp seen hall.0 in
+    let h1 : SH.stash p1 store room w m sh job ≡ SH.stash p2 store room w m sh job = rw hw refl in
+    let z = SH.stash p2 store room w m sh job in
+    ap (λ r. SH.stash_all p1 store room w r.0 r.1 jobs) h1
+      ∙ stash_all_eq_leaving p1 p2 hp store room w z.0 z.1 jobs hall.1
+
+put_each_eq_leaving : (ws : List Waiting) (p1 p2 : SH.Plan) → ((s : Seen) → s.leaving ≡ true → p1.wants s ≡ p2.wants s) →
+    (store room : ℕ) (w : Score Stored) (m : w.State) (sh : Shelf × Bytes) (jobs : List Job) → All_leaving jobs →
+    AP.put_each ws p1 store room w m sh jobs ≡ AP.put_each ws p2 store room w m sh jobs
+put_each_eq_leaving _ _ _ _ _ _ _ _ _ [] _ = refl
+put_each_eq_leaving ws p1 p2 hp store room w m sh (job ∷ jobs) hall =
+    let b = SH.best sh.0.places job.text 0 SH.nothing in
+    let seen : Seen = record { leaving = job.leaving; length = length job.text; known = b.share } in
+    let hw : p1.wants seen ≡ p2.wants seen = hp seen hall.0 in
+    let h1 : AP.put_one ws p1 store room w m sh job ≡ AP.put_one ws p2 store room w m sh job = rw hw refl in
+    let z = AP.put_one ws p2 store room w m sh job in
+    ap (λ r. AP.put_each ws p1 store room w r.0 r.1 jobs) h1
+      ∙ put_each_eq_leaving ws p1 p2 hp store room w z.0 z.1 jobs hall.1
+
+promote_s3_eq_leaving : (b1 b2 : SH.Plan) → ((s : Seen) → s.leaving ≡ true → b1.wants s ≡ b2.wants s) →
+    (g : Ground) (plan : SH.Plan) (w : Score Stored) (v : Score Stored) (ml mu ms pl : ℕ) →
+    PSK.promote_s3_keeper g plan w b1 v ml mu ms pl ≡ PSK.promote_s3_keeper g plan w b2 v ml mu ms pl
+promote_s3_eq_leaving b1 b2 hb g plan w v ml mu ms pl =
+    let upper = first_store g.first.stores in
+    let lower = second_store g.first.stores in
+    let init_mem : PSK.Memory = ([], (record { places = []; clock = 0 }, record { places = []; clock = 0 })) in
+    let mk : (((w.State × v.State) × PSK.Memory) → ℕ → Bytes → ((w.State × v.State) × PSK.Memory) × Bytes) → Keeper = λ fn.
+      record { State = (w.State × v.State) × PSK.Memory; first = ((w.first, v.first), init_mem); hears = λ z _ _. z; notes = fn } in
+    ap mk (fun_ext (λ s. fun_ext (λ port. fun_ext (λ ws.
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.1.0 port asked in
+      let a = PSH.keep_all plan upper.0 upper.1 ml mu w s.0.0 (PSK.ticked s.1.1.0, ([], [])) (leaving s.1.0 port asked news) in
+      let ha = ps_keep_all_all plan upper.0 upper.1 ml mu w s.0.0 (PSK.ticked s.1.1.0, ([], [])) (leaving s.1.0 port asked news) tt in
+      let b = SH.finds upper.0 0 asked news a.1.0 a.1.1.0 in
+      let p = PSH.promote_all upper.0 upper.1 lower.0 ms ml mu s.1.1.1 w a.0 (b.0, (b.1, a.1.1.1)) pl news in
+      let hp_all = ps_promote_all_all upper.0 upper.1 lower.0 ms ml mu s.1.1.1 w a.0 (b.0, (b.1, a.1.1.1)) pl news ha in
+      let c = PSH.keep_all plan upper.0 upper.1 ml mu w p.0 p.1 (arriving 0 (sures asked news)) in
+      let hc = ps_keep_all_all plan upper.0 upper.1 ml mu w p.0 p.1 (arriving 0 (sures asked news)) hp_all in
+      let hf = stash_all_eq_leaving b1 b2 hb lower.0 lower.1 v s.0.1 (PSK.ticked s.1.1.1, []) c.1.1.1 hc in
+      ap (λ (x : v.State × (Shelf × Bytes)).
+        let f : v.State × (Shelf × Bytes) = (x.0, SH.finds lower.0 0 asked news x.1.0 x.1.1) in
+        cond (offered g port upper.0 && offered g port lower.0)
+          (((c.0, f.0), (moved s.1.0 port asked (texts s.1.0 port asked), (c.1.0, f.1.0))), f.1.1 ++ c.1.1.0) (s, [])) hf))))
+
+leased_promote_eq_leaving : (b1 b2 : SH.Plan) → ((s : Seen) → s.leaving ≡ true → b1.wants s ≡ b2.wants s) →
+    (g : Ground) (plan : SH.Plan) (w : Score Stored) (v : Score Stored) (ml mu ms pl sl : ℕ) →
+    LPK.leased_promote_keeper g plan w b1 v ml mu ms pl sl ≡ LPK.leased_promote_keeper g plan w b2 v ml mu ms pl sl
+leased_promote_eq_leaving b1 b2 hb g plan w v ml mu ms pl sl =
+    let upper = first_store g.first.stores in
+    let lower = second_store g.first.stores in
+    let init_mem : LPK.Memory = ([], ((record { places = []; clock = 0 }, record { places = []; clock = 0 }), [])) in
+    let mk : (((w.State × v.State) × LPK.Memory) → ℕ → Bytes → ((w.State × v.State) × LPK.Memory) × Bytes) → Keeper = λ fn.
+      record {
+        State = (w.State × v.State) × LPK.Memory;
+        first = ((w.first, v.first), init_mem);
+        hears = λ z port _. (z.0, (z.1.0, (z.1.1.0, LPH.release_one z.1.1.1 port false)));
+        notes = fn } in
+    ap mk (fun_ext (λ s. fun_ext (λ port. fun_ext (λ ws.
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.1.0 port asked in
+      let a = LPH.keep_all plan s.1.1.1 upper.0 upper.1 ml mu w s.0.0 (LPK.ticked s.1.1.0.0, ([], [])) (leaving s.1.0 port asked news) in
+      let ha = lp_keep_all_all plan s.1.1.1 upper.0 upper.1 ml mu w s.0.0 (LPK.ticked s.1.1.0.0, ([], [])) (leaving s.1.0 port asked news) tt in
+      let b = LPH.finds_leased_ex s.1.1.1 upper.0 sl 0 asked news a.1.0 a.1.1.0 [] in
+      let next_leases = s.1.1.1 ++ [ record { port = port; places = b.1.1 } ] in
+      let p = LPH.promote_all next_leases upper.0 upper.1 lower.0 ms ml mu s.1.1.0.1 w a.0 (b.0, (b.1.0, a.1.1.1)) pl news in
+      let hp_all = lp_promote_all_all next_leases upper.0 upper.1 lower.0 ms ml mu s.1.1.0.1 w a.0 (b.0, (b.1.0, a.1.1.1)) pl news ha in
+      let c = LPH.keep_all plan next_leases upper.0 upper.1 ml mu w p.0 p.1 (arriving 0 (sures asked news)) in
+      let hc = lp_keep_all_all plan next_leases upper.0 upper.1 ml mu w p.0 p.1 (arriving 0 (sures asked news)) hp_all in
+      let hf = stash_all_eq_leaving b1 b2 hb lower.0 lower.1 v s.0.1 (LPK.ticked s.1.1.0.1, []) c.1.1.1 hc in
+      ap (λ (x : v.State × (Shelf × Bytes)).
+        let f : v.State × (Shelf × Bytes) = (x.0, SH.finds lower.0 0 asked news x.1.0 x.1.1) in
+        cond (offered g port upper.0 && offered g port lower.0)
+          (((c.0, f.0), (moved s.1.0 port asked (texts s.1.0 port asked), ((c.1.0, f.1.0), next_leases))), f.1.1 ++ c.1.1.0) (s, [])) hf))))
+
+s3_promote_prefetch_eq_leaving : (b1 b2 : SH.Plan) → ((s : Seen) → s.leaving ≡ true → b1.wants s ≡ b2.wants s) →
+    (g : Ground) (plan : SH.Plan) (w : Score Stored) (v : Score Stored) (ml mu ms pl lim sl ls : ℕ) →
+    SPP.s3_promote_prefetch_stores g plan w b1 v ml mu ms pl lim sl ls ≡ SPP.s3_promote_prefetch_stores g plan w b2 v ml mu ms pl lim sl ls
+s3_promote_prefetch_eq_leaving b1 b2 hb g plan w v ml mu ms pl lim sl ls =
+    let upper = first_store g.first.stores in
+    let lower = second_store g.first.stores in
+    let init_mem : S3P.Memory = ([], ((record { places = []; clock = 0 }, record { places = []; clock = 0 }), [])) in
+    let mk : (((w.State × v.State) × S3P.Memory) → ℕ → Bytes → ((w.State × v.State) × S3P.Memory) × Bytes) → Watcher = λ fn.
+      record {
+        State = (w.State × v.State) × S3P.Memory;
+        first = ((w.first, v.first), init_mem);
+        waits = λ z letter. (z.0, (z.1.0, (z.1.1.0, arrived z.1.1.1 letter)));
+        hears = λ z _ _. z;
+        notes = fn } in
+    ap mk (fun_ext (λ s. fun_ext (λ port. fun_ext (λ ws.
+      let asked = parts (length (drop 3 ws)) (drop 3 ws) in
+      let news = texts s.1.0 port asked in
+      let lines = moved s.1.0 port asked news in
+      let left = served_all asked news s.1.1.1 in
+      let a = S3P.keep_all s.1.1.1 plan upper.0 upper.1 ml mu ls w s.0.0 (S3P.ticked s.1.1.0.0, ([], [])) (leaving s.1.0 port asked news) in
+      let ha = s3p_keep_all_all s.1.1.1 plan upper.0 upper.1 ml mu ls w s.0.0 (S3P.ticked s.1.1.0.0, ([], [])) (leaving s.1.0 port asked news) tt in
+      let b = S3P.finds_exclusive left upper.0 sl 0 asked news a.1.0 a.1.1.0 in
+      let p = SPP.promote_all left upper.0 upper.1 lower.0 ml mu ms ls s.1.1.0.1 w a.0 (b.0, (b.1, a.1.1.1)) pl news in
+      let hp_all = spp_promote_all_all left upper.0 upper.1 lower.0 ml mu ms ls s.1.1.0.1 w a.0 (b.0, (b.1, a.1.1.1)) pl news ha in
+      let c = S3P.keep_all left plan upper.0 upper.1 ml mu ls w p.0 p.1 (arriving 0 (sures asked news)) in
+      let hc = s3p_keep_all_all left plan upper.0 upper.1 ml mu ls w p.0 p.1 (arriving 0 (sures asked news)) hp_all in
+      let d = S3P.prefetch_all left upper.0 upper.1 lower.0 ml mu ms ls s.1.1.0.1 w c.0 c.1 lim left in
+      let hd = s3p_prefetch_all_all left upper.0 upper.1 lower.0 ml mu ms ls s.1.1.0.1 w c.0 c.1 lim left hc in
+      let hf = put_each_eq_leaving left b1 b2 hb lower.0 lower.1 v s.0.1 (S3P.ticked s.1.1.0.1, []) d.1.1.1 hd in
+      ap (λ (x : v.State × (Shelf × Bytes)).
+        let f : v.State × (Shelf × Bytes) = (x.0, SH.finds lower.0 0 asked news x.1.0 x.1.1) in
+        cond (offered g port upper.0 && offered g port lower.0)
+          (((d.0, f.0), (lines, ((d.1.0, f.1.0), left))), f.1.1 ++ d.1.1.0)
+          ((s.0, (lines, (s.1.1.0, left))), [])) hf))))
+
+bq_never_false : (s : Seen) → BQ.wants_one 4096 1 4096 4096 1 1 s ≡ false
+bq_never_false s =
+    bool_cases (ltb s.length 1 || leb s.length s.known)
+      (λ h. rw h refl)
+      (λ h.
+        let l = BQ.cap_m s.length in
+        let hl : l ≤ 1048576 = grind in
+        let hbl : l / 4096 ≤ 256 = grind only hl in
+        let b_len = l / 4096 in
+        let b_known = BQ.cap_m s.known / 4096 in
+        let nb = cond (ltb b_known b_len) (b_len - b_known) 0 in
+        let hnb : ltb nb 4096 ≡ true = grind only hbl in
+        bool_cases s.leaving
+          (λ hlv. rw (h, hlv, hnb) refl)
+          (λ hlv. rw (h, hlv, hnb) refl))
+
+pub promote_s3_tiered_is_write_back : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mt mb mg : ℕ) (v : Score Stored) (ml mu ms pl : ℕ) →
+    PSK.promote_s3_keeper g plan w (TW.tiered_write mt mb mg) v ml mu ms pl ≡ PSK.promote_s3_keeper g plan w (WB.min_write_back mb mg) v ml mu ms pl
+promote_s3_tiered_is_write_back g plan w mt mb mg v ml mu ms pl =
+    promote_s3_eq_leaving (TW.tiered_write mt mb mg) (WB.min_write_back mb mg) (λ s hlv. rw hlv grind) g plan w v ml mu ms pl
+
+pub promote_s3_write_through_is_never : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mll mg : ℕ) (v : Score Stored) (ml mu ms pl : ℕ) →
+    PSK.promote_s3_keeper g plan w (WT.min_write_through mll mg) v ml mu ms pl ≡ PSK.promote_s3_keeper g plan w (BQ.block_quad_plan 4096 1 4096 4096 1 1) v ml mu ms pl
+promote_s3_write_through_is_never g plan w mll mg v ml mu ms pl =
+    promote_s3_eq_leaving (WT.min_write_through mll mg) (BQ.block_quad_plan 4096 1 4096 4096 1 1) (λ s hlv. let h0 : (WT.min_write_through mll mg).wants s ≡ false = rw hlv refl in h0 ∙ sym (bq_never_false s)) g plan w v ml mu ms pl
+
+pub promote_s3_cost_banded_is_ratio_tiered : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mll mt ag lg ad ld : ℕ) (v : Score Stored) (ml mu ms pl : ℕ) →
+    PSK.promote_s3_keeper g plan w (CB.cost_banded_write mll mt ag lg ad ld) v ml mu ms pl ≡ PSK.promote_s3_keeper g plan w (RT.ratio_tiered_write 64 mll lg 1 ld) v ml mu ms pl
+promote_s3_cost_banded_is_ratio_tiered g plan w mll mt ag lg ad ld v ml mu ms pl =
+    promote_s3_eq_leaving (CB.cost_banded_write mll mt ag lg ad ld) (RT.ratio_tiered_write 64 mll lg 1 ld) (λ s hlv. rw hlv grind) g plan w v ml mu ms pl
+
+pub promote_s3_ratio_tiered_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mt mb mg td bd : ℕ) (v : Score Stored) (ml mu ms pl : ℕ) →
+    PSK.promote_s3_keeper g plan w (RT.ratio_tiered_write mt mb mg td bd) v ml mu ms pl ≡ PSK.promote_s3_keeper g plan w (RT.ratio_tiered_write 64 mb mg 1 bd) v ml mu ms pl
+promote_s3_ratio_tiered_arrive g plan w mt mb mg td bd v ml mu ms pl =
+    promote_s3_eq_leaving (RT.ratio_tiered_write mt mb mg td bd) (RT.ratio_tiered_write 64 mb mg 1 bd) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl
+
+pub promote_s3_quad_write_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mll mg at ltv : ℕ) (v : Score Stored) (ml mu ms pl : ℕ) →
+    PSK.promote_s3_keeper g plan w (QW.quad_write_plan mll mg at ltv) v ml mu ms pl ≡ PSK.promote_s3_keeper g plan w (QW.quad_write_plan mll mg 1 ltv) v ml mu ms pl
+promote_s3_quad_write_arrive g plan w mll mg at ltv v ml mu ms pl =
+    promote_s3_eq_leaving (QW.quad_write_plan mll mg at ltv) (QW.quad_write_plan mll mg 1 ltv) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl
+
+pub promote_s3_block_quad_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (bs mll ab lb ath lth : ℕ) (v : Score Stored) (ml mu ms pl : ℕ) →
+    PSK.promote_s3_keeper g plan w (BQ.block_quad_plan bs mll ab lb ath lth) v ml mu ms pl ≡ PSK.promote_s3_keeper g plan w (BQ.block_quad_plan bs mll 1 lb 1 lth) v ml mu ms pl
+promote_s3_block_quad_arrive g plan w bs mll ab lb ath lth v ml mu ms pl =
+    promote_s3_eq_leaving (BQ.block_quad_plan bs mll ab lb ath lth) (BQ.block_quad_plan bs mll 1 lb 1 lth) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl
+
+pub promote_s3_block_write_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (bs mll ab lb mp : ℕ) (v : Score Stored) (ml mu ms pl : ℕ) →
+    PSK.promote_s3_keeper g plan w (BW.block_write_plan bs mll ab lb mp) v ml mu ms pl ≡ PSK.promote_s3_keeper g plan w (BW.block_write_plan bs mll 1 lb 0) v ml mu ms pl
+promote_s3_block_write_arrive g plan w bs mll ab lb mp v ml mu ms pl =
+    promote_s3_eq_leaving (BW.block_write_plan bs mll ab lb mp) (BW.block_write_plan bs mll 1 lb 0) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl
+
+pub leased_promote_tiered_is_write_back : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mt mb mg : ℕ) (v : Score Stored) (ml mu ms pl sl : ℕ) →
+    LPK.leased_promote_keeper g plan w (TW.tiered_write mt mb mg) v ml mu ms pl sl ≡ LPK.leased_promote_keeper g plan w (WB.min_write_back mb mg) v ml mu ms pl sl
+leased_promote_tiered_is_write_back g plan w mt mb mg v ml mu ms pl sl =
+    leased_promote_eq_leaving (TW.tiered_write mt mb mg) (WB.min_write_back mb mg) (λ s hlv. rw hlv grind) g plan w v ml mu ms pl sl
+
+pub leased_promote_write_through_is_never : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mll mg : ℕ) (v : Score Stored) (ml mu ms pl sl : ℕ) →
+    LPK.leased_promote_keeper g plan w (WT.min_write_through mll mg) v ml mu ms pl sl ≡ LPK.leased_promote_keeper g plan w (BQ.block_quad_plan 4096 1 4096 4096 1 1) v ml mu ms pl sl
+leased_promote_write_through_is_never g plan w mll mg v ml mu ms pl sl =
+    leased_promote_eq_leaving (WT.min_write_through mll mg) (BQ.block_quad_plan 4096 1 4096 4096 1 1) (λ s hlv. let h0 : (WT.min_write_through mll mg).wants s ≡ false = rw hlv refl in h0 ∙ sym (bq_never_false s)) g plan w v ml mu ms pl sl
+
+pub leased_promote_cost_banded_is_ratio_tiered : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mll mt ag lg ad ld : ℕ) (v : Score Stored) (ml mu ms pl sl : ℕ) →
+    LPK.leased_promote_keeper g plan w (CB.cost_banded_write mll mt ag lg ad ld) v ml mu ms pl sl ≡ LPK.leased_promote_keeper g plan w (RT.ratio_tiered_write 64 mll lg 1 ld) v ml mu ms pl sl
+leased_promote_cost_banded_is_ratio_tiered g plan w mll mt ag lg ad ld v ml mu ms pl sl =
+    leased_promote_eq_leaving (CB.cost_banded_write mll mt ag lg ad ld) (RT.ratio_tiered_write 64 mll lg 1 ld) (λ s hlv. rw hlv grind) g plan w v ml mu ms pl sl
+
+pub leased_promote_ratio_tiered_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mt mb mg td bd : ℕ) (v : Score Stored) (ml mu ms pl sl : ℕ) →
+    LPK.leased_promote_keeper g plan w (RT.ratio_tiered_write mt mb mg td bd) v ml mu ms pl sl ≡ LPK.leased_promote_keeper g plan w (RT.ratio_tiered_write 64 mb mg 1 bd) v ml mu ms pl sl
+leased_promote_ratio_tiered_arrive g plan w mt mb mg td bd v ml mu ms pl sl =
+    leased_promote_eq_leaving (RT.ratio_tiered_write mt mb mg td bd) (RT.ratio_tiered_write 64 mb mg 1 bd) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl sl
+
+pub leased_promote_quad_write_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mll mg at ltv : ℕ) (v : Score Stored) (ml mu ms pl sl : ℕ) →
+    LPK.leased_promote_keeper g plan w (QW.quad_write_plan mll mg at ltv) v ml mu ms pl sl ≡ LPK.leased_promote_keeper g plan w (QW.quad_write_plan mll mg 1 ltv) v ml mu ms pl sl
+leased_promote_quad_write_arrive g plan w mll mg at ltv v ml mu ms pl sl =
+    leased_promote_eq_leaving (QW.quad_write_plan mll mg at ltv) (QW.quad_write_plan mll mg 1 ltv) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl sl
+
+pub leased_promote_block_quad_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (bs mll ab lb ath lth : ℕ) (v : Score Stored) (ml mu ms pl sl : ℕ) →
+    LPK.leased_promote_keeper g plan w (BQ.block_quad_plan bs mll ab lb ath lth) v ml mu ms pl sl ≡ LPK.leased_promote_keeper g plan w (BQ.block_quad_plan bs mll 1 lb 1 lth) v ml mu ms pl sl
+leased_promote_block_quad_arrive g plan w bs mll ab lb ath lth v ml mu ms pl sl =
+    leased_promote_eq_leaving (BQ.block_quad_plan bs mll ab lb ath lth) (BQ.block_quad_plan bs mll 1 lb 1 lth) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl sl
+
+pub leased_promote_block_write_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (bs mll ab lb mp : ℕ) (v : Score Stored) (ml mu ms pl sl : ℕ) →
+    LPK.leased_promote_keeper g plan w (BW.block_write_plan bs mll ab lb mp) v ml mu ms pl sl ≡ LPK.leased_promote_keeper g plan w (BW.block_write_plan bs mll 1 lb 0) v ml mu ms pl sl
+leased_promote_block_write_arrive g plan w bs mll ab lb mp v ml mu ms pl sl =
+    leased_promote_eq_leaving (BW.block_write_plan bs mll ab lb mp) (BW.block_write_plan bs mll 1 lb 0) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl sl
+
+pub s3_promote_prefetch_tiered_is_write_back : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mt mb mg : ℕ) (v : Score Stored) (ml mu ms pl lim sl ls : ℕ) →
+    SPP.s3_promote_prefetch_stores g plan w (TW.tiered_write mt mb mg) v ml mu ms pl lim sl ls ≡ SPP.s3_promote_prefetch_stores g plan w (WB.min_write_back mb mg) v ml mu ms pl lim sl ls
+s3_promote_prefetch_tiered_is_write_back g plan w mt mb mg v ml mu ms pl lim sl ls =
+    s3_promote_prefetch_eq_leaving (TW.tiered_write mt mb mg) (WB.min_write_back mb mg) (λ s hlv. rw hlv grind) g plan w v ml mu ms pl lim sl ls
+
+pub s3_promote_prefetch_write_through_is_never : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mll mg : ℕ) (v : Score Stored) (ml mu ms pl lim sl ls : ℕ) →
+    SPP.s3_promote_prefetch_stores g plan w (WT.min_write_through mll mg) v ml mu ms pl lim sl ls ≡ SPP.s3_promote_prefetch_stores g plan w (BQ.block_quad_plan 4096 1 4096 4096 1 1) v ml mu ms pl lim sl ls
+s3_promote_prefetch_write_through_is_never g plan w mll mg v ml mu ms pl lim sl ls =
+    s3_promote_prefetch_eq_leaving (WT.min_write_through mll mg) (BQ.block_quad_plan 4096 1 4096 4096 1 1) (λ s hlv. let h0 : (WT.min_write_through mll mg).wants s ≡ false = rw hlv refl in h0 ∙ sym (bq_never_false s)) g plan w v ml mu ms pl lim sl ls
+
+pub s3_promote_prefetch_cost_banded_is_ratio_tiered : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mll mt ag lg ad ld : ℕ) (v : Score Stored) (ml mu ms pl lim sl ls : ℕ) →
+    SPP.s3_promote_prefetch_stores g plan w (CB.cost_banded_write mll mt ag lg ad ld) v ml mu ms pl lim sl ls ≡ SPP.s3_promote_prefetch_stores g plan w (RT.ratio_tiered_write 64 mll lg 1 ld) v ml mu ms pl lim sl ls
+s3_promote_prefetch_cost_banded_is_ratio_tiered g plan w mll mt ag lg ad ld v ml mu ms pl lim sl ls =
+    s3_promote_prefetch_eq_leaving (CB.cost_banded_write mll mt ag lg ad ld) (RT.ratio_tiered_write 64 mll lg 1 ld) (λ s hlv. rw hlv grind) g plan w v ml mu ms pl lim sl ls
+
+pub s3_promote_prefetch_ratio_tiered_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mt mb mg td bd : ℕ) (v : Score Stored) (ml mu ms pl lim sl ls : ℕ) →
+    SPP.s3_promote_prefetch_stores g plan w (RT.ratio_tiered_write mt mb mg td bd) v ml mu ms pl lim sl ls ≡ SPP.s3_promote_prefetch_stores g plan w (RT.ratio_tiered_write 64 mb mg 1 bd) v ml mu ms pl lim sl ls
+s3_promote_prefetch_ratio_tiered_arrive g plan w mt mb mg td bd v ml mu ms pl lim sl ls =
+    s3_promote_prefetch_eq_leaving (RT.ratio_tiered_write mt mb mg td bd) (RT.ratio_tiered_write 64 mb mg 1 bd) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl lim sl ls
+
+pub s3_promote_prefetch_quad_write_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (mll mg at ltv : ℕ) (v : Score Stored) (ml mu ms pl lim sl ls : ℕ) →
+    SPP.s3_promote_prefetch_stores g plan w (QW.quad_write_plan mll mg at ltv) v ml mu ms pl lim sl ls ≡ SPP.s3_promote_prefetch_stores g plan w (QW.quad_write_plan mll mg 1 ltv) v ml mu ms pl lim sl ls
+s3_promote_prefetch_quad_write_arrive g plan w mll mg at ltv v ml mu ms pl lim sl ls =
+    s3_promote_prefetch_eq_leaving (QW.quad_write_plan mll mg at ltv) (QW.quad_write_plan mll mg 1 ltv) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl lim sl ls
+
+pub s3_promote_prefetch_block_quad_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (bs mll ab lb ath lth : ℕ) (v : Score Stored) (ml mu ms pl lim sl ls : ℕ) →
+    SPP.s3_promote_prefetch_stores g plan w (BQ.block_quad_plan bs mll ab lb ath lth) v ml mu ms pl lim sl ls ≡ SPP.s3_promote_prefetch_stores g plan w (BQ.block_quad_plan bs mll 1 lb 1 lth) v ml mu ms pl lim sl ls
+s3_promote_prefetch_block_quad_arrive g plan w bs mll ab lb ath lth v ml mu ms pl lim sl ls =
+    s3_promote_prefetch_eq_leaving (BQ.block_quad_plan bs mll ab lb ath lth) (BQ.block_quad_plan bs mll 1 lb 1 lth) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl lim sl ls
+
+pub s3_promote_prefetch_block_write_arrive : (g : Ground) (plan : SH.Plan) (w : Score Stored) (bs mll ab lb mp : ℕ) (v : Score Stored) (ml mu ms pl lim sl ls : ℕ) →
+    SPP.s3_promote_prefetch_stores g plan w (BW.block_write_plan bs mll ab lb mp) v ml mu ms pl lim sl ls ≡ SPP.s3_promote_prefetch_stores g plan w (BW.block_write_plan bs mll 1 lb 0) v ml mu ms pl lim sl ls
+s3_promote_prefetch_block_write_arrive g plan w bs mll ab lb mp v ml mu ms pl lim sl ls =
+    s3_promote_prefetch_eq_leaving (BW.block_write_plan bs mll ab lb mp) (BW.block_write_plan bs mll 1 lb 0) (λ s hlv. rw hlv refl) g plan w v ml mu ms pl lim sl ls
