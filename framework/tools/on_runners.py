@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""on_runners.py --store DIR < ASKED   has GitHub's runners prove and build one engine and let the guard play it
+"""on_runners.py --store DIR < ASKED   has GitHub's runners prove and build one engine, and lets the guard play it here
 
 In: one JSON object with `commit`, `problem` and `log`. Out: one JSON object with the worker, or with the stage that refused it and why.
+`numbers` is what to hand to the worker at its start. `proved` says for which numbers the promise is proved, and `guard.for` for which it was only played.
 An exit other than 0 says that this command failed, and nothing about the engine.
 """
 import argparse
@@ -17,8 +18,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
+sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "framework"))
+from varying.forms import is_number, read_forms, subterms, write
+
+GUARD = ROOT / "framework/first/guard"
+DRAWS = 1, 2, 3
 WORKFLOW = "asked"
 JOB = f".github/workflows/{WORKFLOW}.yml"
 PROBLEMS, LIBRARY = "contract/promises/", "library/engine/"
@@ -57,14 +65,17 @@ def objection(commit, problem, log, base):
             return f"The commit changes {path}, on which other engines rest. Write packages of your own beside those in {LIBRARY}."
     if log.count("(") != log.count(")"):
         return f"The brackets of the log don't match: {log.count('(')} open and {log.count(')')} close."
+    said = read_forms(log)
+    if len(said) != 1 or said[0][:1] != ("log",) or any(isinstance(step, str) for step in said[0][1:]):
+        return "The log is not one form like (log (bind engine TERM))."
     return None
 
 
-def push(commit, problem, log, branch):
+def push(commit, asked, branch):
     with tempfile.TemporaryDirectory() as folder:
         index = dict(os.environ, GIT_INDEX_FILE=f"{folder}/index")
         git("read-tree", commit, env=index)
-        for path, text in (("asked/problem", problem.removeprefix(PROBLEMS)), ("asked/log", log)):
+        for path, text in asked.items():
             git("update-index", "--add", "--cacheinfo", f"100644,{git('hash-object', '-w', '--stdin', input=text)},{path}", env=index)
         pushed = git("commit-tree", git("write-tree", env=index), "-p", commit, "-m", "Asked of the runners, not to be merged")
     git("push", "--quiet", "origin", f"{pushed}:refs/heads/{branch}")
@@ -95,25 +106,11 @@ def fetched(run, folder):
         raise RuntimeError(f"The run ended with {state['conclusion']} and without an answer: {state['url']}")
 
 
-def first_error(made, name, place):
-    lines = [line for line in (made / name).read_text(errors="replace").splitlines() if line.strip() and not line.startswith("proved")]
+def first_error(said, place):
+    lines = [line for line in said.read_text(errors="replace").splitlines() if line.strip() and not line.startswith("proved")]
     begins = next((at for at, line in enumerate(lines) if re.search(r"error|refused|unproved|does not accept", line)), max(0, len(lines) - 20))
-    where = f"\nAll of it: {place / name}"
+    where = f"\nAll of it: {place / said.name}"
     return "\n".join(lines[begins:])[:LONGEST - len(where)] + where
-
-
-def answered(made, place):
-    told = json.loads((made / "told.json").read_text())
-    seconds, stage = told["seconds"], told["stage"]
-    if stage != "made":
-        return refused(stage, first_error(made, "played" if stage == "guard" else "said", place), seconds)
-    judged = json.loads((made / "judged").read_text())
-    if judged["guard"] != "clean":
-        where = f"\nAll of it: {place / 'played'}"
-        return refused("guard", judged["guard"][:LONGEST - len(where)] + where, seconds)
-    (made / "offline.verdict").chmod(0o755)
-    numbers = [line for line in (made / "played").read_text().splitlines() if re.match(r"(draw \d+: )?Number\. ", line)]
-    return dict(worker=str(place), numbers=None, guard=dict(verdict="clean", remarks=judged["remarks"], numbers=numbers), seconds=seconds)
 
 
 def stopped(*_):
@@ -121,37 +118,167 @@ def stopped(*_):
     raise SystemExit(143)
 
 
-def built(commit, problem, log, store):
-    held = [git("rev-parse", f"{commit}:{part}") for part in RESTS_ON]
-    place = store / hashlib.sha256(json.dumps([held, problem, log.split()]).encode()).hexdigest()[:24]
-    answer, under_way = place / "answer.json", store / f"{place.name}.run"
-    with (store / f"{place.name}.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if answer.exists():
-            return dict(json.loads(answer.read_text()), seconds=dict(prove=0, guard=0))
-        signal.signal(signal.SIGTERM, stopped)
-        made = Path(tempfile.mkdtemp(dir=store, prefix=".made-"))
-        run, branch = under_way.read_text().split() if under_way.exists() else (None, f"{WORKFLOW}/{place.name}-{int(time.time())}")
+def masked(step):
+    if step[0] == "bind":
+        return "(bind {} {})".format(step[1], re.sub(r"(?<=[ (])\d+(?=[ )])", "#", write(step[2])))
+    return write(step)
+
+
+def values(open_term, term, words):
+    """The numbers of `term` by the words that stand in their places in `open_term`, or None if the two differ in anything else"""
+    if open_term in words:
+        return {open_term: int(term)} if is_number(term) else None
+    if isinstance(open_term, str) or isinstance(term, str) or len(open_term) != len(term):
+        return {} if open_term == term else None
+    found = [values(*pair, words) for pair in zip(open_term, term)]
+    return None if None in found else {word: value for one in found for word, value in one.items()}
+
+
+class Asked:
+    """An engine as it is asked for: its shape, which one worker can serve with any numbers, and the numbers that stand in it"""
+
+    def __init__(self, commit, problem, log):
+        self.commit, self.problem, self.log = commit, problem, log
+        self.held = [git("rev-parse", f"{commit}:{part}") for part in RESTS_ON]
+        steps = read_forms(log)[0][1:]
+        self.engine = next((step[2] for step in steps if step[0] == "bind"), None)
+        kept = [step for step in steps if step[0] != "state" or not any(map(is_number, subterms(step)))]
+        self.whole, self.shape = self.key("whole", " ".join(log.split())), self.key("shape", *map(masked, kept))
+
+    def key(self, *words):
+        return hashlib.sha256(json.dumps([self.held, self.problem, *words]).encode()).hexdigest()[:24]
+
+    def files(self, built_in):
+        return {"asked/problem": self.problem.removeprefix(PROBLEMS), "asked/log": self.log} | ({"asked/built_in": ""} if built_in else {})
+
+
+class Built:
+    """What the runners made of one engine. If its numbers are open, it is every engine of that shape"""
+
+    def __init__(self, folder):
+        self.folder, self.told = folder, json.loads((folder / "told.json").read_text())
+        self.open = self.told["open"]
+        self.ranges = json.loads((folder / "numbers.json").read_text())["ranges"] if self.open else None
+
+    def matched(self, asked):
+        if not self.open:
+            return None
+        parts = {entry[0]: entry[1:] for entry in read_forms((self.folder / "problem").read_text())[0][1:]}
+        term = next(entry[2] for entry in parts["ensure"] if entry[:2] == ("same", "result"))
+        words = [name for name, sort in parts["inputs"] if sort == "Nat"]
+        found = values(term, asked.engine, words)
+        return found and {name: found[word] for name, word in zip(json.loads((self.folder / "numbers.json").read_text())["numbers"], words, strict=True)}
+
+    def numbers_of(self, asked):
+        return self.matched(asked) or (tomllib.loads((self.folder / "opened/today.toml").read_text())["numbers"] if self.open else None)
+
+    def proved(self, problem):
+        why = self.folder / "not_open"
+        return dict(promise=problem, ranges=self.ranges, built_in=None if self.open else first_error(why, self.folder) if why.exists() else "Another engine of this shape could not be opened.")
+
+    def refusal(self):
+        if self.told["stage"] != "made":
+            return self.told["stage"], first_error(self.folder / ("played" if self.told["stage"] == "guard" else "said"), self.folder)
+
+
+def outside(numbers, ranges):
+    return [f"{name} is proved from {ranges[name][0]} to {ranges[name][1]}, and is {value}" for name, value in numbers.items() if not ranges[name][0] <= value <= ranges[name][1]]
+
+
+def played(folder, numbers):
+    with tempfile.TemporaryDirectory() as work:
+        said, handed = Path(work, "said"), Path(work, "handed")
+        handed.write_text(json.dumps(numbers))
+        program = [GUARD / "draws", folder / "guard.run", "/dev/null"] if numbers is None else [GUARD / "play_open", folder, handed]
+        with said.open("w") as out:
+            game = subprocess.Popen([*program, *map(str, DRAWS)], stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            if not run:
-                push(commit, problem, log, branch)
-                run = begun(branch)
-                under_way.write_text(f"{run} {branch}")
-            print(f"run {run}", file=sys.stderr, flush=True)
-            fetched(run, made)
-            said = answered(made, place)
-            (made / "answer.json").write_text(json.dumps(said) + "\n")
-            made.chmod(0o755)
-            made.rename(place)
-        except (SystemExit, KeyboardInterrupt):
-            if run:
-                gh("run", "cancel", run)
+            code = game.wait()
+        except BaseException:
+            os.killpg(game.pid, signal.SIGKILL)
             raise
-        finally:
-            forget(branch)
-            under_way.unlink(missing_ok=True)
-            shutil.rmtree(made, ignore_errors=True)
-        return said
+        judged = subprocess.run([GUARD / "judged", said], capture_output=True, text=True)
+        lines = said.read_text().splitlines()
+    if code or judged.returncode:
+        raise RuntimeError("The guard could not play {}: {}".format(folder, "\n".join([judged.stderr.strip(), *lines[-20:]])))
+    return dict(json.loads(judged.stdout), figures=[line for line in lines if re.match(r"(draw \d+: )?Number\. ", line)])
+
+
+def judgement(built, numbers):
+    plays = built.folder.with_suffix(".plays")
+    plays.mkdir(exist_ok=True)
+    kept = plays / f"{hashlib.sha256(json.dumps(numbers).encode()).hexdigest()[:24]}.json"
+    with kept.with_suffix(".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if kept.exists():
+            return json.loads(kept.read_text()), 0
+        began = time.time()
+        judged = played(built.folder, numbers)
+        kept.with_suffix(".new").write_text(json.dumps(judged) + "\n")
+        kept.with_suffix(".new").rename(kept)
+        return judged, round(time.time() - began)
+
+
+def answered(built, asked, spent):
+    if refusal := built.refusal():
+        return refused(*refusal, spent)
+    numbers, proved = built.numbers_of(asked), built.proved(asked.problem)
+    if built.open and (wrong := outside(numbers, built.ranges)):
+        return refused("prove", "\n".join(wrong), spent)
+    judged, took = judgement(built, numbers)
+    spent = dict(spent, guard=spent["guard"] + took)
+    seen = {"for": numbers, "draws": DRAWS}
+    if judged["guard"] != "clean":
+        return dict(refused("guard", judged["guard"][:LONGEST], spent), proved=proved, guard=seen)
+    guard = dict(verdict="clean", **seen, remarks=judged["remarks"], figures=judged["figures"])
+    return dict(worker=str(built.folder), numbers=numbers, proved=proved, guard=guard, seconds=spent)
+
+
+def made_by_runners(asked, built_in, store):
+    under_way = store / f"{asked.whole}.run"
+    made = Path(tempfile.mkdtemp(dir=store, prefix=".made-"))
+    run, branch = under_way.read_text().split() if under_way.exists() else (None, f"{WORKFLOW}/{asked.whole}-{int(time.time())}")
+    try:
+        if not run:
+            push(asked.commit, asked.files(built_in), branch)
+            run = begun(branch)
+            under_way.write_text(f"{run} {branch}")
+        print(f"run {run}", file=sys.stderr, flush=True)
+        fetched(run, made)
+        for program in "offline.verdict", "guard.run":
+            if (made / program).exists():
+                (made / program).chmod(0o755)
+        made.chmod(0o755)
+        place = store / (asked.shape if Built(made).matched(asked) else asked.whole)
+        made.rename(place)
+        return place
+    except (SystemExit, KeyboardInterrupt):
+        if run:
+            gh("run", "cancel", run)
+        raise
+    finally:
+        forget(branch)
+        under_way.unlink(missing_ok=True)
+        shutil.rmtree(made, ignore_errors=True)
+
+
+def built(asked, store):
+    places, never_opens = [store / asked.whole, store / asked.shape], store / f"{asked.shape}.built_in"
+
+    def there():
+        return next((place for place in places if place.exists()), None)
+
+    while not (place := there()):
+        built_in = never_opens.exists()
+        with (store / f"{asked.whole if built_in else asked.shape}.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if there() or never_opens.exists() != built_in:
+                continue
+            made = Built(made_by_runners(asked, built_in, store))
+            if made.told["stage"] == "made" and not made.open:
+                never_opens.touch()
+            return made, made.told["seconds"]
+    return Built(place), dict(prove=0, guard=0)
 
 
 def main():
@@ -164,7 +291,12 @@ def main():
         raise SystemExit(f"`commit` has to be 40 hex digits and `problem` a path like {PROBLEMS}conversing")
     options.store.mkdir(parents=True, exist_ok=True)
     why = objection(commit, problem, log, options.base)
-    print(json.dumps(refused("commit", why, {}) if why else built(commit, problem, log, options.store)))
+    if why:
+        return print(json.dumps(refused("commit", why, {})))
+    signal.signal(signal.SIGTERM, stopped)
+    asked = Asked(commit, problem, log)
+    engine, spent = built(asked, options.store)
+    print(json.dumps(answered(engine, asked, spent)))
 
 
 if __name__ == "__main__":
