@@ -55,14 +55,24 @@ With write access you can have a branch proved on GitHub's runners instead: push
 
 So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection. After that it serves two models with the worker, derives their profiles again and stops it amid long replies. To leave these three out, for example for one of many engines to compare, call the branch `build/short/NAME`.
 
-**One engine from its log, without a toolchain of your own:** [`on_runners.py`](framework/tools/on_runners.py) hands a commit and a log to the runners and waits. They prove and build the engine and let [the guard](framework/first/guard) play it.
+**One engine from its log, without a toolchain of your own:** [`on_runners.py`](framework/tools/on_runners.py) hands a commit and a log to the runners and waits. They prove and build the engine. Then [the guard](framework/first/guard) plays it on your machine, which takes seconds.
 
 ```bash
 jq -n --arg commit "$(git rev-parse HEAD)" --rawfile log framework/first/conversing-log '{commit: $commit, problem: "contract/promises/conversing", log: $log}' |
     framework/tools/on_runners.py --store ~/engines
 ```
 
-It answers with `worker`, a folder that [`prepare`](prepare) takes, and with what the guard said. Or it answers with `refused`: the `stage`, which is `commit`, `prove`, `build` or `guard`, and `why`. Any exit but 0 says that the command failed, not the engine. The commit doesn't have to be pushed, but the command pushes it as a branch `asked/...`, so whoever can see the repository can see it. The branch goes once the answer is here. It may add packages and change none. Several copies can run side by side, and an engine that is in the store isn't built again. It needs `gh`, with leave to push.
+| In the answer | |
+| --- | --- |
+| `worker` | A folder that [`prepare`](prepare) takes |
+| `numbers` | What to write under `[numbers]` in the configuration. `null` if they are built in. |
+| `proved` | The promise, and in `ranges` the numbers it's **proved** for: every one from the first to the last. `built_in` says why an engine's numbers couldn't be left open. The proof then holds for the numbers in the log and no others. |
+| `guard` | What the guard saw when it **played** the numbers in `for`, in the draws in `draws`. It says nothing about other numbers. |
+| `refused` | Instead of a worker: the `stage`, which is `commit`, `prove`, `build` or `guard`, and `why` |
+
+**The same engine with other numbers isn't built again.** If they are in range, the worker in the store takes them and the guard plays them. In range isn't enough: with `shared_budget.tokens` at 0 the promise is proved, but replies stand still and the guard stops it. An engine whose texts share memory can't leave its numbers open yet, so each set is a build of its own.
+
+Any exit but 0 says that the command failed, not the engine. The commit doesn't have to be pushed, but the command pushes it as a branch `asked/...`, so whoever can see the repository can see it. The branch goes once the answer is here. The commit may add packages and change none. Several copies can run side by side. It needs `jq`, and `gh` with leave to push.
 
 [Graphide](.github/workflows/graphide.yml) proves the packages of every pull request again on its own machines and signs the result for the shared library on evocompiler.com. A package is listed there as soon as that run passes, also if the pull request is never merged. It holds up nothing.
 
