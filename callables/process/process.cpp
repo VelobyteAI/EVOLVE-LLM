@@ -15,7 +15,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 extern char **environ;
@@ -222,10 +221,21 @@ struct Part {
 
 struct Text {
     std::vector<uint32_t> tokens, chosen{CALLABLE_FAILED};
+    bool waits = false;
 
     void cut(size_t keep) {
         tokens.resize(keep);
         chosen.resize(keep + 1);
+    }
+
+    uint32_t choice(size_t place) const { return place < chosen.size() ? chosen[place] : waits ? CALLABLE_AGAIN : CALLABLE_FAILED; }
+
+    void wait(size_t keep, const uint32_t *fed, size_t count) {
+        if (keep > tokens.size()) count = 0;
+        else cut(keep);
+        tokens.insert(tokens.end(), fed, std::find_if(fed, fed + count, [](uint32_t token) { return token >= CALLABLE_LATER; }));
+        chosen.assign(tokens.size() + 1, CALLABLE_AGAIN);
+        waits = true;
     }
 };
 
@@ -268,7 +278,6 @@ channel flight{-1, 0, 1, {}, {}};
 std::deque<Call> calls;
 std::unordered_map<uint32_t, Text> texts;
 std::unordered_map<uint32_t, bool> held;
-std::unordered_set<uint32_t> unready;
 bool starting, begun, over, probing;
 int starts;
 size_t stale;
@@ -316,9 +325,8 @@ bool read(Call &call) {
 }
 
 uint32_t choice(uint32_t source, uint32_t place) {
-    if (unready.count(source)) return CALLABLE_AGAIN;
     auto text = texts.find(source);
-    return text != texts.end() && place < text->second.chosen.size() ? text->second.chosen[place] : CALLABLE_FAILED;
+    return text == texts.end() ? CALLABLE_FAILED : text->second.choice(place);
 }
 
 uint32_t named(uint32_t token, uint32_t source, size_t before) {
@@ -399,10 +407,7 @@ void push() {
 }
 
 void settle(const Call &call) {
-    for (auto sequence : call.given) {
-        texts.erase(sequence);
-        unready.erase(sequence);
-    }
+    for (auto sequence : call.given) texts.erase(sequence);
     std::vector<Text> made(call.entries.size());
     std::vector<uint32_t> fed;
     for (size_t i = 0; i < made.size(); ++i) {
@@ -420,10 +425,11 @@ void settle(const Call &call) {
         auto &text = texts[entry.sequence];
         if (!entry.keep || entry.source != entry.sequence) text = std::move(made[i]);
         size_t total = size_t{entry.count} + entry.draw;
-        bool good = entry.keep <= text.tokens.size() && entry.want <= total && !(entry.want && *answer >= CALLABLE_AGAIN);
-        if (entry.want && *answer == CALLABLE_AGAIN) unready.insert(entry.sequence);
-        else unready.erase(entry.sequence);
-        if (good) {
+        bool whole = entry.keep <= text.tokens.size() && entry.want <= total;
+        if (entry.want && *answer == CALLABLE_AGAIN) {
+            text.wait(entry.keep, fed.data() + (token - fed.begin()), entry.count);
+        } else if (whole && !(entry.want && *answer == CALLABLE_FAILED)) {
+            text.waits = false;
             text.cut(entry.keep);
             text.tokens.insert(text.tokens.end(), token, token + entry.count);
             text.tokens.insert(text.tokens.end(), answer + entry.want - std::min(entry.want, entry.draw + 1), answer + entry.want - (entry.want ? 1 : 0));
