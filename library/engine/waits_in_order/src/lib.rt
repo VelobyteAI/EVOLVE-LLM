@@ -2,12 +2,11 @@
 #![never_panics]
 
 use advised::{Advice, later};
-use coalesced::common;
 use gathering::Crowd;
 use guessed::Question;
 use hearing_guesser::Draft;
 use overlapped::Seat;
-use remembers_left::{longest, newest};
+use remembers_left::{longest, more_shared, newest};
 use running_ahead::{Berth, Choice, Considered, Flights, Thinker};
 use scoring::{Asked, Score};
 use shared_memory::Memory;
@@ -20,8 +19,7 @@ fn in_places(seats: &[Seat], text: &[u32], first: usize) -> usize
     let mut found = first;
     let mut rest = seats;
     while !rest.is_empty() {
-        let share = common(&rest[0].text, text);
-        if found < share { found = share; }
+        found = more_shared(&rest[0].text, text, found);
         rest = &rest[1..];
     }
     found
@@ -362,13 +360,14 @@ fn oldest_next(every: u64, since: u64) -> bool
 }
 
 #[total]
-fn overdue(limit: u64, clock: u64, came: &[(u64, u64)], owners: &[Berth], waiting: &[Question], turns: &[u64]) -> Vec<u64>
-    ensures { result ≡ specs.overdue limit clock came.now owners.now waiting.now turns.now }
+fn overdue(limit: u64, clock: u64, came: &[(u64, u64)], owners: &[Berth], waiting: &[Question]) -> Vec<u64>
+    ensures { result ≡ specs.overdue limit clock came.now owners.now waiting.now }
 {
     let mut out = Vec::new();
-    let mut rest = turns;
+    let mut rest = waiting;
     while !rest.is_empty() {
-        if is_new_one(owners, waiting, rest[0]) && limit <= clock.saturating_sub(noted_or(clock, came, rest[0])) { out.push(rest[0]); }
+        let id = rest[0].owner;
+        if !sits_here(owners, id) && limit <= clock.saturating_sub(noted_or(clock, came, id)) { out.push(id); }
         rest = &rest[1..];
     }
     out
@@ -395,7 +394,7 @@ fn too_long(limit: u64, clock: u64, came: &[(u64, u64)], h: &Flights) -> Vec<u64
     ensures { result ≡ specs.too_long limit clock came.now h.now }
 {
     if limit == 0 { return Vec::new(); }
-    overdue(limit, clock, came, &h.owners, &h.waiting, &h.turns)
+    overdue(limit, clock, came, &h.owners, &h.waiting)
 }
 
 #[total]
@@ -410,13 +409,14 @@ fn front_of(every: u64, limit: u64, since: u64, clock: u64, came: &[(u64, u64)],
 }
 
 #[total]
-fn not_in(front: &[u64], owners: &[Berth], waiting: &[Question], turns: &[u64]) -> Vec<u64>
-    ensures { result ≡ specs.not_in front.now owners.now waiting.now turns.now }
+fn not_in(front: &[u64], owners: &[Berth], waiting: &[Question]) -> Vec<u64>
+    ensures { result ≡ specs.not_in front.now owners.now waiting.now }
 {
     let mut out = Vec::new();
-    let mut rest = turns;
+    let mut rest = waiting;
     while !rest.is_empty() {
-        if is_new_one(owners, waiting, rest[0]) && !named_in(rest[0], front) { out.push(rest[0]); }
+        let id = rest[0].owner;
+        if !named_in(id, front) && !sits_here(owners, id) { out.push(id); }
         rest = &rest[1..];
     }
     out
@@ -427,7 +427,7 @@ fn kept_out(front: &[u64], h: &Flights) -> Vec<u64>
     ensures { result ≡ specs.kept_out front.now h.now }
 {
     if front.is_empty() { return Vec::new(); }
-    not_in(front, &h.owners, &h.waiting, &h.turns)
+    not_in(front, &h.owners, &h.waiting)
 }
 
 #[total]
@@ -486,12 +486,12 @@ fn put_back(h: &mut Flights, hidden: Hidden)
 }
 
 #[total]
-fn arrange(keys: &[(u64, u64)], front: &[u64], h: &mut Flights) -> Hidden
-    ensures seen { h.new ≡ specs.shown keys.now front.now h.old }
+fn arrange(keys: &[(u64, u64)], line: &[u64], front: &[u64], h: &mut Flights) -> Hidden
+    ensures seen { h.new ≡ specs.shown keys.now line.now front.now h.old }
     ensures back { specs.put_back result.marks result.rest result.turns h.new ≡ h.old }
 {
     if front.is_empty() {
-        let turns = turns_by(keys, &h.turns);
+        let turns = copied_ids(line);
         let most = h.waiting.len();
         show(h, keys, most, turns)
     } else {
@@ -567,6 +567,7 @@ pub struct Notes {
     pub came: Vec<(u64, u64)>,
     pub read: Vec<(u64, u64)>,
     pub keys: Vec<(u64, u64)>,
+    pub line: Vec<u64>,
     pub front: Vec<u64>,
 }
 
@@ -574,17 +575,38 @@ pub struct Notes {
 fn no_notes() -> Notes
     ensures { result ≡ specs.no_notes }
 {
-    Notes { known: nothing(), since: 0, clock: 0, came: Vec::new(), read: Vec::new(), keys: Vec::new(), front: Vec::new() }
+    Notes { known: nothing(), since: 0, clock: 0, came: Vec::new(), read: Vec::new(), keys: Vec::new(), line: Vec::new(), front: Vec::new() }
 }
 
 #[total]
 fn prepared(notes: Notes, h: &Flights) -> Notes
     ensures { result ≡ specs.prepared notes h.now }
 {
-    let Notes { known, since, clock, came, read, keys, front } = notes;
+    let Notes { known, since, clock, came, read, keys, line, front } = notes;
     let now = came_at(clock, &came, &h.turns);
     let left = reads(&h.seats, &known.gone, &read, &h.waiting);
-    Notes { known, since, clock, came: now, read: left, keys, front }
+    Notes { known, since, clock, came: now, read: left, keys, line, front }
+}
+
+#[total]
+fn line_by(front: &[u64], keys: &[(u64, u64)], turns: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.line_by front.now keys.now turns.now }
+{
+    if !front.is_empty() { return Vec::new(); }
+    turns_by(keys, turns)
+}
+
+#[total]
+fn still_known(clock: u64, read: &[(u64, u64)]) -> Vec<(u64, u64)>
+    ensures { result ≡ specs.still_known clock read.now }
+{
+    let mut out = Vec::new();
+    let mut rest = read;
+    while !rest.is_empty() {
+        if rest[0].0 % 16 != clock % 16 { out.push(rest[0]); }
+        rest = &rest[1..];
+    }
+    out
 }
 
 #[total]
@@ -595,7 +617,8 @@ fn placed(every: u64, limit: u64, rates: &[u64], notes: Notes, h: &Flights) -> N
     let Notes { known, since, clock, came, read, .. } = notes;
     let keys = keyed(&h.owners, rates, &h.waiting);
     let front = front_of(every, limit, since, clock, &came, h);
-    Notes { known, since, clock, came, read, keys, front }
+    let line = line_by(&front, &keys, &h.turns);
+    Notes { known, since, clock, came, read, keys, line, front }
 }
 
 #[total]
@@ -613,11 +636,12 @@ fn after_a_call(tokens: usize, every: u64, let_in: bool, notes: Notes, seats: &[
     ensures { result ≡ specs.after_a_call tokens every let_in notes seats.now }
     ensures small { (result.since ≤ 4294967295) × (result.clock ≤ 4294967295) }
 {
-    let Notes { known, since, clock, came, keys, front, .. } = notes;
+    let Notes { known, since, clock, came, read, keys, line, front } = notes;
+    let read = still_known(clock, &read);
     let known = known_now(tokens, known, seats);
     let since = since_then(every, since, let_in);
     let clock = one_more(clock);
-    Notes { known, since, clock, came, read: Vec::new(), keys, front }
+    Notes { known, since, clock, came, read, keys, line, front }
 }
 
 #[derive(Drop)]
@@ -645,7 +669,7 @@ where
     #[total]
     fn holds_back(&self, h: &mut Flights, on: &[Choice]) -> bool {
         if self.every == 1 { return self.mind.holds_back(h, on); }
-        let hidden = arrange(&self.notes.keys, &self.notes.front, h);
+        let hidden = arrange(&self.notes.keys, &self.notes.line, &self.notes.front, h);
         let out = self.mind.holds_back(h, on);
         put_back(h, hidden);
         out
@@ -673,7 +697,7 @@ where
     #[total]
     fn gives(&self, h: &mut Flights, second: bool) -> Vec<usize> {
         if self.every == 1 { return self.mind.gives(h, second); }
-        let hidden = arrange(&self.notes.keys, &self.notes.front, h);
+        let hidden = arrange(&self.notes.keys, &self.notes.line, &self.notes.front, h);
         let out = self.mind.gives(h, second);
         put_back(h, hidden);
         out
@@ -683,7 +707,7 @@ where
     fn stays_out(&self, h: &mut Flights, second: bool) -> Vec<u64> {
         if self.every == 1 { return self.mind.stays_out(h, second); }
         let mut out = kept_out(&self.notes.front, h);
-        let hidden = arrange(&self.notes.keys, &self.notes.front, h);
+        let hidden = arrange(&self.notes.keys, &self.notes.line, &self.notes.front, h);
         let mut others = self.mind.stays_out(h, second);
         put_back(h, hidden);
         out.append(&mut others);
