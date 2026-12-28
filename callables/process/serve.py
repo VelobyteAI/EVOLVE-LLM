@@ -14,6 +14,7 @@ from array import array
 from contextlib import contextmanager, suppress
 
 from errors import SHOWN, tell
+from witness import Witness, written
 
 FAILED = 0xFFFFFFFF
 AGAIN = 0xFFFFFFFE
@@ -465,7 +466,14 @@ def session(line, model):
     finally:
         pulse(0)
     chosen = config.get("menu", True) and getattr(model.module, "MENU", None) or {}
-    sequences = Sequences(model.forward, limits, budget, line.reply, *model.stores, pulse=pulse, kinds=compared(chosen))
+    record, witness = os.environ.get("CALLS_WITNESSED"), Witness()
+
+    def answer(status, words=()):
+        if record:
+            witness.told(() if status else words)
+        line.reply(status, words)
+
+    sequences = Sequences(model.forward, limits, budget, answer, *model.stores, pulse=pulse, kinds=compared(chosen))
     pulse()
     pulse(0)
     menu = json.dumps(model.module.MENU).encode() if config.get("menu", True) and hasattr(model.module, "MENU") else b""
@@ -481,11 +489,16 @@ def session(line, model):
             while not line.waiting():
                 pass
             mode, size = line.words(2)
-            sequences.step(mode, line.words(size))
+            batch = line.words(size)
+            if record:
+                witness.came(batch)
+            sequences.step(mode, batch)
     finally:
         pulse()
         sequences.leave()
         pulse(0)
+        if record:
+            written(record, witness)
 
 
 def child(model):
