@@ -1,0 +1,446 @@
+use Rattle.adaptive_wave_adviser.specs as AW
+use Rattle.even_ranks.specs as ER
+use Rattle.hrrn_adviser.specs as HR
+use Rattle.lpm_wave_adviser.specs as LW
+use Rattle.piece_budget_adviser.specs as PB
+use Rattle.preempt_adviser.specs as PA
+use Rattle.prefill_budget_adviser.specs as PFB
+use Rattle.prefill_hold.specs as PH
+use Rattle.ranked.specs.Admitting as RA
+use Rattle.ranked.specs.Ranker as RK
+use Rattle.ranked.specs.Seating as RS
+use Rattle.ranked.specs.Seeing as RSe
+use Rattle.ranking.specs as RG
+use Rattle.remembers_left.specs.Showing as RL
+use Rattle.roofline_wave_adviser.specs as RW
+use Rattle.smart_apex_adviser.specs as SA
+use Rattle.wave_adviser.specs as WA
+from Rattle.advised.specs use Advice, Adviser, later, next_advice
+from Rattle.coalesced.specs.Hands use lesser
+from Rattle.coalesced.types use Question
+from Rattle.law.specs.Callable use Bytes
+from Rattle.own_seat.specs use home_seat
+from Rattle.remembers_left.types use Notes
+from Rattle.scoring.specs use Asked, Score, Stored
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, get_or, replicate, set, length-replicate, length-set
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+and_false_r : (b : Bool) → (b && false) ≡ false
+and_false_r true = refl
+and_false_r false = refl
+
+or_true_r : (a b : Bool) → (a || (b || true)) ≡ true
+or_true_r true _ = refl
+or_true_r false true = refl
+or_true_r false false = refl
+
+cond_same_choice : (b : Bool) (c : ER.Choice) → cond b c c ≡ c
+cond_same_choice true _ = refl
+cond_same_choice false _ = refl
+
+abbrev mk_adviser : (S : Type 0) → S → (S → List Bytes → List Question → List (List ℕ) → S × List Advice) → Adviser
+mk_adviser S init stp = record { State = S; first = init; step = stp }
+
+adviser_ext : (S : Type 0) (init : S) (f g : S → List Bytes → List Question → List (List ℕ) → S × List Advice) →
+    ((s : S) (slots : List Bytes) (qs : List Question) (rows : List (List ℕ)) → f s slots qs rows ≡ g s slots qs rows) →
+    mk_adviser S init f ≡ mk_adviser S init g
+adviser_ext S init f g h = ap (mk_adviser S init) (fun_ext (λ s. fun_ext (λ slots. fun_ext (λ qs. fun_ext (h s slots qs)))))
+
+abbrev take_pad : List Question → List Advice → List Advice
+take_pad [] _ = []
+take_pad (_ ∷ qs) adv = next_advice adv ∷ take_pad qs (later adv)
+
+take_pad_id : (qs : List Question) (adv : List Advice) → length adv ≡ length qs → take_pad qs adv ≡ adv
+take_pad_id [] [] _ = refl
+take_pad_id [] (_ ∷ _) h = absurd (omega only h)
+take_pad_id (_ ∷ _) [] h = absurd (omega only h)
+take_pad_id (_ ∷ qs) (a ∷ adv) h = ap (a ∷◌) (take_pad_id qs adv (omega only h))
+
+lighter_max_id : (best : ER.Choice) (rank : ℕ) (opt : Option (ℕ × ℕ)) (fresh : ℕ) → best.cost ≤ 4294967295 →
+    ER.lighter best rank opt fresh 4294967295 ≡ best
+lighter_max_id _ _ none _ _ = refl
+lighter_max_id best _ (some (_, _)) _ hbest =
+    let hf : ltb 4294967295 best.cost ≡ false = grind only hbest in
+    rw hf refl
+
+lightest_max_id : (slots : List Bytes) (used : List Bool) (row : List ℕ) (size : ℕ) (ns : List ℕ) (rank : ℕ) (best : ER.Choice) →
+    best.cost ≤ 4294967295 →
+    ER.lightest 1 4294967295 slots used row size ns rank best ≡ best
+lightest_max_id _ _ _ _ [] _ _ _ = refl
+lightest_max_id slots used row size (n ∷ ns) rank best hbest =
+    let fresh = ER.unread 1 rank row size in
+    let hp : ER.plus (ER.plus n fresh) 4294967295 ≡ 4294967295 = grind in
+    let hl : ER.lighter best rank (ER.vacant 1 rank slots used 0 none) fresh 4294967295 ≡ best =
+        lighter_max_id best rank (ER.vacant 1 rank slots used 0 none) fresh hbest in
+    rw (hp, hl) (lightest_max_id slots used row size ns (suc rank) best hbest)
+
+chosen_max_id : (slots : List Bytes) (used : List Bool) (loads : List ℕ) (row : List ℕ) (size seat : ℕ) →
+    ER.chosen 1 4294967295 slots used loads row size seat ≡ ER.at_home 1 loads row size seat
+chosen_max_id slots used loads row size seat =
+    let home = ER.at_home 1 loads row size seat in
+    let hcost : home.cost ≤ 4294967295 = grind in
+    let hl = lightest_max_id slots used row size loads 0 home hcost in
+    rw hl (cond_same_choice (leb home.fresh 1) home)
+
+settled_max_adv : (first : Bool) (loads : List ℕ) (used : List Bool) (c : ER.Choice) (draw : ℕ) →
+    (ER.settled 4294967295 first loads used c draw).2 ≡ record { go = true; seat = c.seat; draw = draw }
+settled_max_adv first loads used c draw =
+    let total = ER.plus (get_or loads c.rank 0) c.fresh in
+    let ht : total ≤ 4294967295 = grind in
+    let hleb : leb total 4294967295 ≡ true = grind only ht in
+    let hor : (first || (leb c.fresh 1 || leb total 4294967295)) ≡ true = rw hleb (or_true_r first (leb c.fresh 1)) in
+    rw hor refl
+
+placed_one_max_id : (slots : List Bytes) (first : Bool) (loads : List ℕ) (used : List Bool) (size : ℕ) (row : List ℕ) (a : Advice) →
+    (ER.placed_one 1 4294967295 4294967295 slots first loads used size row a).2 ≡ a
+placed_one_max_id slots first loads used size row a =
+    bool_cases a.go
+      (λ hgo. bool_cases (ltb a.seat (length slots))
+        (λ hlt.
+          let hcond : (a.go && ltb a.seat (length slots)) ≡ true = rw (hgo, hlt) refl in
+          let hch = chosen_max_id slots used loads row size a.seat in
+          let hset = settled_max_adv first loads used (ER.at_home 1 loads row size a.seat) a.draw in
+          let hrec : record { go = true; seat = a.seat; draw = a.draw } ≡ a =
+              ap (λ b. record { go = b; seat = a.seat; draw = a.draw }) (sym hgo) in
+          let hstep : ER.placed_one 1 4294967295 4294967295 slots first loads used size row a ≡
+                      ER.settled 4294967295 first loads used (ER.chosen 1 4294967295 slots used loads row size a.seat) a.draw =
+              rw hcond refl in
+          ap (λ z. z.2) hstep ∙ ap (λ c. (ER.settled 4294967295 first loads used c a.draw).2) hch ∙ hset ∙ hrec)
+        (λ hlt.
+          let hcond : (a.go && ltb a.seat (length slots)) ≡ false = rw (hgo, hlt) refl in
+          rw hcond refl))
+      (λ hgo.
+        let hcond : (a.go && ltb a.seat (length slots)) ≡ false = rw hgo refl in
+        rw hcond refl)
+
+placed_max_take : (slots : List Bytes) (first : Bool) (loads : List ℕ) (used : List Bool) (qs : List Question) (rows : List (List ℕ)) (adv : List Advice) →
+    ER.placed 1 4294967295 4294967295 slots first loads used qs rows adv ≡ take_pad qs adv
+placed_max_take _ _ _ _ [] _ _ = refl
+placed_max_take slots first loads used (q ∷ qs) rows adv =
+    let z = ER.placed_one 1 4294967295 4294967295 slots first loads used (length q.text) (ER.next_row rows) (next_advice adv) in
+    let h1 = placed_one_max_id slots first loads used (length q.text) (ER.next_row rows) (next_advice adv) in
+    let h2 = placed_max_take slots false z.0 z.1 qs (later rows) (later adv) in
+    ap (λ x. x ∷ ER.placed 1 4294967295 4294967295 slots false z.0 z.1 qs (later rows) (later adv)) h1 ∙ ap (next_advice adv ∷◌) h2
+
+even_max_take : (slots : List Bytes) (qs : List Question) (rows : List (List ℕ)) (adv : List Advice) →
+    ER.even 1 4294967295 4294967295 slots qs rows adv ≡ take_pad qs adv
+even_max_take slots qs rows adv =
+    placed_max_take slots true (replicate (length slots / 1 + 1) 0) (ER.named adv (length slots) (ER.no_used (length slots))) qs rows adv
+
+even_ranks_max_id_of_len : (a : Adviser) →
+    ((s : a.State) (slots : List Bytes) (qs : List Question) (rows : List (List ℕ)) → length (a.step s slots qs rows).1 ≡ length qs) →
+    ER.even_ranks 1 4294967295 4294967295 a ≡ a
+even_ranks_max_id_of_len a hlen =
+    adviser_ext a.State a.first
+      (λ s slots qs rows. let z = a.step s slots qs rows in (z.0, ER.even 1 4294967295 4294967295 slots qs rows z.1))
+      a.step
+      (λ s slots qs rows.
+        let z = a.step s slots qs rows in
+        let he : ER.even 1 4294967295 4294967295 slots qs rows z.1 ≡ z.1 =
+            even_max_take slots qs rows z.1 ∙ take_pad_id qs z.1 (hlen s slots qs rows) in
+        ap (λ x. (z.0, x)) he)
+
+er_placed_len : (seats bud sl : ℕ) (slots : List Bytes) (first : Bool) (loads : List ℕ) (used : List Bool) (qs : List Question) (rows : List (List ℕ)) (adv : List Advice) →
+    length (ER.placed seats bud sl slots first loads used qs rows adv) ≡ length qs
+er_placed_len _ _ _ _ _ _ _ [] _ _ = refl
+er_placed_len seats bud sl slots first loads used (q ∷ qs) rows adv =
+    let z = ER.placed_one seats bud sl slots first loads used (length q.text) (ER.next_row rows) (next_advice adv) in
+    ap suc (er_placed_len seats bud sl slots false z.0 z.1 qs (later rows) (later adv))
+
+pub even_ranks_max_idem : (seats bud sl : ℕ) (adv : Adviser) →
+    ER.even_ranks 1 4294967295 4294967295 (ER.even_ranks seats bud sl adv) ≡ ER.even_ranks seats bud sl adv
+even_ranks_max_idem seats bud sl adv =
+    even_ranks_max_id_of_len (ER.even_ranks seats bud sl adv)
+      (λ s slots qs rows.
+        let z = adv.step s slots qs rows in
+        er_placed_len (ER.width seats) bud sl slots true (replicate (length slots / ER.width seats + 1) 0) (ER.named z.1 (length slots) (ER.no_used (length slots))) qs rows z.1)
+
+pub even_ranks_max_remembers_comm : (adv : Adviser) (toks : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (RL.remembers_left adv toks) ≡ RL.remembers_left (ER.even_ranks 1 4294967295 4294967295 adv) toks
+even_ranks_max_remembers_comm adv toks =
+    adviser_ext (adv.State × Notes) (adv.first, record { held = []; gone = [] })
+      (λ s slots qs rows.
+        let notes = RL.notes_now toks s.1 slots in
+        let made = adv.step s.0 slots qs (RL.rows_now toks notes.gone qs rows) in
+        ((made.0, notes), ER.even 1 4294967295 4294967295 slots qs rows made.1))
+      (λ s slots qs rows.
+        let notes = RL.notes_now toks s.1 slots in
+        let r = RL.rows_now toks notes.gone qs rows in
+        let made = adv.step s.0 slots qs r in
+        ((made.0, notes), ER.even 1 4294967295 4294967295 slots qs r made.1))
+      (λ s slots qs rows.
+        let notes = RL.notes_now toks s.1 slots in
+        let r = RL.rows_now toks notes.gone qs rows in
+        let made = adv.step s.0 slots qs r in
+        let h1 = even_max_take slots qs rows made.1 in
+        let h2 = even_max_take slots qs r made.1 in
+        ap (λ x. ((made.0, notes), x)) (h1 ∙ sym h2))
+
+advise_all_len : (seats : ℕ) (ss : List ℕ) → length (RS.advise_all seats ss) ≡ length ss
+advise_all_len _ [] = refl
+advise_all_len seats (_ ∷ ss) = ap suc (advise_all_len seats ss)
+
+go_home_len : (slots : List Bytes) (qs : List Question) (rows : List (List ℕ)) (picked : List ℕ) (z : List Bool × List ℕ) →
+    length (RS.go_home slots qs rows picked z).1 ≡ length z.1
+go_home_len _ _ _ [] _ = refl
+go_home_len slots qs rows (j ∷ js) z =
+    go (go_home_len slots qs rows js) (home_seat (RS.keep_of qs rows j) z.0 (get_or rows j []) slots)
+  where
+    go : ((z' : List Bool × List ℕ) → length (RS.go_home slots qs rows js z').1 ≡ length z'.1) → (o : Option ℕ) →
+        length (RS.go_home slots qs rows js (elim o [ | none ↦ z | some seat ↦ (set z.0 seat false, set z.1 j seat) ])).1 ≡ length z.1
+    go rec none = rec z
+    go rec (some seat) = rec (set z.0 seat false, set z.1 j seat) ∙ length-set z.1 j seat
+
+take_cheapest_len : (worths : List ℕ) (j : ℕ) (z : RS.Placing) → length (RS.take_cheapest worths j z).1 ≡ length z.1
+take_cheapest_len worths j z = go (RA.lowest worths z.0 0 none)
+  where
+    go : (o : Option (ℕ × ℕ)) →
+        let p : RS.Placing = elim o [ | none ↦ z | some b ↦ (set z.0 b.0 false, set z.1 j b.0, set z.2 b.0 true) ] in
+        length p.1 ≡ length z.1
+    go none = refl
+    go (some b) = length-set z.1 j b.0
+
+find_seats_len : (seats : ℕ) (worths : List ℕ) (picked : List ℕ) (z : RS.Placing) →
+    length (RS.find_seats seats worths picked z).1 ≡ length z.1
+find_seats_len _ _ [] _ = refl
+find_seats_len seats worths (j ∷ js) z =
+    bool_cases (ltb (get_or z.1 j seats) seats)
+      (λ ht. rw ht (find_seats_len seats worths js z))
+      (λ hf. rw hf (find_seats_len seats worths js (RS.take_cheapest worths j z) ∙ take_cheapest_len worths j z))
+
+pub even_ranks_max_ranking : (places : ℕ) (order : Score Asked) (worth : Score Stored) (bud sh : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (RG.ranking places order worth bud sh) ≡ RG.ranking places order worth bud sh
+even_ranks_max_ranking places order worth bud sh =
+    even_ranks_max_id_of_len (RG.ranking places order worth bud sh)
+      (λ s slots qs rows.
+        let n = RK.noticed slots s.2 in
+        let o = order.step s.0 (RSe.asked_from 0 qs rows n.waits) in
+        let w = worth.step s.1 (RSe.stored_from 0 slots rows n.idle n.ages n.uses) in
+        let picked = RA.admitted qs (RSe.asked_from 0 qs rows n.waits) o.1 bud sh (length slots) in
+        let init : List Bool × List ℕ = (replicate (length slots) true, replicate (length qs) (length slots)) in
+        let home = RS.go_home slots qs rows picked init in
+        let pl = RS.find_seats (length slots) (RS.empty_first slots w.1) picked (home.0, home.1, n.planned) in
+        advise_all_len (length slots) pl.1 ∙ find_seats_len (length slots) (RS.empty_first slots w.1) picked (home.0, home.1, n.planned) ∙ go_home_len slots qs rows picked init ∙ length-replicate (length qs) (length slots))
+
+pb_loop_len : (cb qd mp sc wm hp : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (bu pu i k : ℕ) →
+    length (PB.step_loop cb qd mp sc wm hp slots waiting shares used idle chosen bu pu i k).1 ≡ k
+pb_loop_len _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero = refl
+pb_loop_len cb qd mp sc wm hp slots waiting shares used idle chosen bu pu i (suc k) =
+    let r = PB.step_one cb qd mp sc wm hp slots waiting shares used idle chosen bu pu i in
+    ap suc (pb_loop_len cb qd mp sc wm hp slots waiting shares r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k)
+
+pub even_ranks_max_piece_budget : (cb qd mp sc wm hp : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (PB.piece_budget_adviser cb qd mp sc wm hp) ≡ PB.piece_budget_adviser cb qd mp sc wm hp
+even_ranks_max_piece_budget cb qd mp sc wm hp =
+    even_ranks_max_id_of_len (PB.piece_budget_adviser cb qd mp sc wm hp)
+      (λ st slots waiting shares.
+        let n = length slots in
+        pb_loop_len cb qd mp sc wm hp slots waiting shares (ER.no_used n) (PB.align_idle_from st 0 n) [] 0 0 0 (length waiting))
+
+pfb_loop_len : (tb mp sc wm : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (bu pu i k : ℕ) →
+    length (PFB.step_loop tb mp sc wm slots waiting shares used idle chosen bu pu i k).1 ≡ k
+pfb_loop_len _ _ _ _ _ _ _ _ _ _ _ _ _ zero = refl
+pfb_loop_len tb mp sc wm slots waiting shares used idle chosen bu pu i (suc k) =
+    let r = PFB.step_one tb mp sc wm slots waiting shares used idle chosen bu pu i in
+    ap suc (pfb_loop_len tb mp sc wm slots waiting shares r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k)
+
+pub even_ranks_max_prefill_budget : (tb mp sc wm : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (PFB.prefill_budget_adviser tb mp sc wm) ≡ PFB.prefill_budget_adviser tb mp sc wm
+even_ranks_max_prefill_budget tb mp sc wm =
+    even_ranks_max_id_of_len (PFB.prefill_budget_adviser tb mp sc wm)
+      (λ st slots waiting shares.
+        let n = length slots in
+        pfb_loop_len tb mp sc wm slots waiting shares (ER.no_used n) (PFB.align_idle_from st 0 n) [] 0 0 0 (length waiting))
+
+aw_loop_len : (pw : Bool) (tb sc wm : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (bu i k : ℕ) →
+    length (AW.step_loop pw tb sc wm slots waiting shares used idle chosen bu i k).1 ≡ k
+aw_loop_len _ _ _ _ _ _ _ _ _ _ _ _ zero = refl
+aw_loop_len pw tb sc wm slots waiting shares used idle chosen bu i (suc k) =
+    let r = AW.step_one pw tb sc wm slots waiting shares used idle chosen bu i in
+    ap suc (aw_loop_len pw tb sc wm slots waiting shares r.0 r.1.0 r.1.1.0 r.1.1.1.0 (i + 1) k)
+
+pub even_ranks_max_adaptive_wave : (lw hw tb sc wm : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (AW.adaptive_wave_adviser lw hw tb sc wm) ≡ AW.adaptive_wave_adviser lw hw tb sc wm
+even_ranks_max_adaptive_wave lw hw tb sc wm =
+    even_ranks_max_id_of_len (AW.adaptive_wave_adviser lw hw tb sc wm)
+      (λ st slots waiting shares.
+        let n = length slots in
+        let ew = cond (leb (length waiting) n) lw hw in
+        aw_loop_len (leb ew st.0) tb sc wm slots waiting shares (ER.no_used n) (AW.align_idle_from st.1 0 n) [] 0 0 (length waiting))
+
+lw_loop_len : (pw : Bool) (tb sc wm hp : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (bu i k : ℕ) →
+    length (LW.step_loop pw tb sc wm hp slots waiting shares used idle chosen bu i k).1 ≡ k
+lw_loop_len _ _ _ _ _ _ _ _ _ _ _ _ _ zero = refl
+lw_loop_len pw tb sc wm hp slots waiting shares used idle chosen bu i (suc k) =
+    let r = LW.step_one pw tb sc wm hp slots waiting shares used idle chosen bu i in
+    ap suc (lw_loop_len pw tb sc wm hp slots waiting shares r.0 r.1.0 r.1.1.0 r.1.1.1.0 (i + 1) k)
+
+pub even_ranks_max_lpm_wave : (lw hw tb sc wm hp : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (LW.lpm_wave_adviser lw hw tb sc wm hp) ≡ LW.lpm_wave_adviser lw hw tb sc wm hp
+even_ranks_max_lpm_wave lw hw tb sc wm hp =
+    even_ranks_max_id_of_len (LW.lpm_wave_adviser lw hw tb sc wm hp)
+      (λ st slots waiting shares.
+        let n = length slots in
+        let ew = cond (leb (length waiting) n) lw hw in
+        lw_loop_len (leb ew st.0) tb sc wm hp slots waiting shares (ER.no_used n) (LW.align_idle_from st.1 0 n) [] 0 0 (length waiting))
+
+rw_loop_len : (pw : Bool) (cb qd sc wm hp : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (bu i k : ℕ) →
+    length (RW.step_loop pw cb qd sc wm hp slots waiting shares used idle chosen bu i k).1 ≡ k
+rw_loop_len _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero = refl
+rw_loop_len pw cb qd sc wm hp slots waiting shares used idle chosen bu i (suc k) =
+    let r = RW.step_one pw cb qd sc wm hp slots waiting shares used idle chosen bu i in
+    ap suc (rw_loop_len pw cb qd sc wm hp slots waiting shares r.0 r.1.0 r.1.1.0 r.1.1.1.0 (i + 1) k)
+
+pub even_ranks_max_roofline_wave : (lw hw cb qd sc wm hp : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (RW.roofline_wave_adviser lw hw cb qd sc wm hp) ≡ RW.roofline_wave_adviser lw hw cb qd sc wm hp
+even_ranks_max_roofline_wave lw hw cb qd sc wm hp =
+    even_ranks_max_id_of_len (RW.roofline_wave_adviser lw hw cb qd sc wm hp)
+      (λ st slots waiting shares.
+        let n = length slots in
+        let ew = cond (leb (length waiting) n) lw hw in
+        rw_loop_len (leb ew st.0) cb qd sc wm hp slots waiting shares (ER.no_used n) (RW.align_idle_from st.1 0 n) [] 0 0 (length waiting))
+
+ph_loop_len : (sc wm : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (hp : Bool) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (i k : ℕ) →
+    length (PH.step_loop sc wm slots waiting shares hp used idle chosen i k).1 ≡ k
+ph_loop_len _ _ _ _ _ _ _ _ _ _ zero = refl
+ph_loop_len sc wm slots waiting shares hp used idle chosen i (suc k) =
+    let r = PH.step_one sc wm slots waiting shares hp used idle chosen i in
+    ap suc (ph_loop_len sc wm slots waiting shares hp r.0 r.1 r.2 (i + 1) k)
+
+pub even_ranks_max_prefill_hold : (hc mg sc wm : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (PH.prefill_hold hc mg sc wm) ≡ PH.prefill_hold hc mg sc wm
+even_ranks_max_prefill_hold hc mg sc wm =
+    even_ranks_max_id_of_len (PH.prefill_hold hc mg sc wm)
+      (λ st slots waiting shares.
+        let n = length slots in
+        let q = PH.count_queue waiting shares sc in
+        let hp = ltb 0 q.0 && ltb 0 q.1 && ltb q.1 mg && ltb st.1 hc in
+        ph_loop_len sc wm slots waiting shares hp (ER.no_used n) (PH.align_idle_from st.0 0 n) [] 0 (length waiting))
+
+pa_loop_len : (fc sc ds : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (wanted : List ℕ) (urg : Bool) (used : List Bool) (idle uses : List ℕ) (chosen : List Bool) (had : Bool) (i k : ℕ) →
+    length (PA.step_loop fc sc ds slots waiting shares wanted urg used idle uses chosen had i k).1 ≡ k
+pa_loop_len _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero = refl
+pa_loop_len fc sc ds slots waiting shares wanted urg used idle uses chosen had i (suc k) =
+    let r = PA.step_one fc sc ds slots waiting shares wanted urg used idle uses chosen had i in
+    ap suc (pa_loop_len fc sc ds slots waiting shares wanted urg r.0 r.1 r.2 r.3 r.5 (i + 1) k)
+
+pub even_ranks_max_preempt : (fc sc ds : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (PA.preempt_adviser fc sc ds) ≡ PA.preempt_adviser fc sc ds
+even_ranks_max_preempt fc sc ds =
+    even_ranks_max_id_of_len (PA.preempt_adviser fc sc ds)
+      (λ st slots waiting shares.
+        let n = length slots in
+        let urg = ltb 1 (length waiting) && PA.any_finishing (drop 1 waiting) fc in
+        pa_loop_len fc sc ds slots waiting shares (PA.all_wanted_from shares 0 n) urg (ER.no_used n) (PA.align_idle_from st.0 0 n) (PA.align_uses_from st.1 0 n) [] false 0 (length waiting))
+
+wa_loop_len : (sc wm : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (dp : Bool) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (cp : Bool) (i k : ℕ) →
+    length (WA.step_loop sc wm slots waiting shares dp used idle chosen cp i k).1 ≡ k
+wa_loop_len _ _ _ _ _ _ _ _ _ _ _ zero = refl
+wa_loop_len sc wm slots waiting shares dp used idle chosen cp i (suc k) =
+    let r = WA.step_one sc wm slots waiting shares dp used idle chosen cp i in
+    ap suc (wa_loop_len sc wm slots waiting shares dp r.0 r.1 r.2 r.4 (i + 1) k)
+
+pub even_ranks_max_wave : (dw sc wm : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (WA.wave_adviser dw sc wm) ≡ WA.wave_adviser dw sc wm
+even_ranks_max_wave dw sc wm =
+    even_ranks_max_id_of_len (WA.wave_adviser dw sc wm)
+      (λ st slots waiting shares.
+        let n = length slots in
+        let dp = WA.has_decode_tail waiting shares sc 1 && ltb st.1 dw in
+        wa_loop_len sc wm slots waiting shares dp (ER.no_used n) (WA.align_idle_from st.0 0 n) [] false 0 (length waiting))
+
+hr_build_len : (chosen : List Bool) (seats draws : List ℕ) (p k : ℕ) →
+    length (HR.build_advice chosen seats draws p k) ≡ k
+hr_build_len _ _ _ _ zero = refl
+hr_build_len chosen seats draws p (suc k) = ap suc (hr_build_len chosen seats draws (p + 1) k)
+
+pub even_ranks_max_hrrn : (bb cw ds : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (HR.hrrn_adviser bb cw ds) ≡ HR.hrrn_adviser bb cw ds
+even_ranks_max_hrrn bb cw ds =
+    even_ranks_max_id_of_len (HR.hrrn_adviser bb cw ds)
+      (λ st slots waiting shares.
+        let n = length slots in
+        let m = length waiting in
+        let pr = HR.prep_from waiting shares st.1 st.2 cw 0 m in
+        let db = cond (leb m 2) bb (bb / 2) in
+        let init = HR.seed_first slots pr.0 pr.1 pr.3 (ER.no_used n) (HR.align_idle_from st.0 0 n) (ER.no_used m) (HR.zeros m) pr.7 in
+        let rounds = cond (ltb 0 m && ltb 0 n) (lesser (m - 1) (n - 1)) 0 in
+        let fin = HR.greedy_loop slots waiting pr.0 pr.1 pr.2 pr.3 pr.5 db ds init.0 init.1 init.2 init.3 init.4 init.5 rounds in
+        hr_build_len fin.1 fin.2 pr.4 0 m)
+
+sa_build_len : (chosen : List Bool) (seats draws : List ℕ) (k i n : ℕ) → n - i ≡ k →
+    length (SA.build_advice chosen seats draws i n) ≡ k
+sa_build_len _ _ _ zero _ _ h = rw h refl
+sa_build_len chosen seats draws (suc k) i n h =
+    let hk : n - suc i ≡ k = omega only h in
+    let ih = sa_build_len chosen seats draws k (suc i) n hk in
+    let ih' = rw hk at ih in
+    rw h (ap suc ih')
+
+pub even_ranks_max_smart_apex : (pb fc zc ds : ℕ) →
+    ER.even_ranks 1 4294967295 4294967295 (SA.smart_apex_adviser pb fc zc ds) ≡ SA.smart_apex_adviser pb fc zc ds
+even_ranks_max_smart_apex pb fc zc ds =
+    even_ranks_max_id_of_len (SA.smart_apex_adviser pb fc zc ds)
+      (λ st slots waiting shares.
+        let n = length slots in
+        let m = length waiting in
+        let pr = SA.prep_all waiting shares st.2 st.3 fc zc 0 m in
+        let sd = SA.seed_first slots pr.0 pr.1 pr.3 (ER.no_used n) (SA.align_idle_from st.0 0 n) (SA.align_uses_from st.1 0 n) (ER.no_used m) (SA.zeros m) pr.7 in
+        let rem = cond (ltb 0 m && ltb 0 n) (lesser (m - 1) (n - 1)) 0 in
+        let gl = SA.greedy_loop slots waiting pr.0 pr.1 pr.2 pr.3 pr.5 pb ds sd.0 sd.1 sd.2 sd.3 sd.4 sd.5 sd.6 rem in
+        sa_build_len gl.2 gl.3 pr.4 m 0 m omega)
+
+pb_decide_zero_wm_hp : (cb qd mp sc : ℕ) (waiting : List Question) (shares : List (List ℕ)) (chosen : List Bool) (bu pu i : ℕ) →
+    PB.decide_one cb qd mp sc 0 0 waiting shares chosen bu pu i ≡ PB.decide_one cb qd 0 sc 0 0 waiting shares chosen bu pu i
+pb_decide_zero_wm_hp cb qd mp sc waiting shares chosen bu pu i =
+    let best = cond (ltb i (length shares)) (PB.best_row (get_or shares i []) 0 (0, 0)) (0, 0) in
+    let txt = (get_or waiting i PB.empty_q).text in
+    let tlen = length txt in
+    let keep = cond (ltb 0 tlen) (lesser best.1 (tlen - 1)) 0 in
+    let rest_len = tlen - keep in
+    let cost = PB.prefill_cost keep rest_len qd in
+    let is_pf = ltb sc cost in
+    let hw : leb 0 keep ≡ true = grind in
+    let hh : PB.hit_ok keep tlen 0 ≡ true = grind in
+    let hc : (is_pf && false) ≡ false = and_false_r is_pf in
+    rw (hw, hh, hc) refl
+
+pb_step_one_zero_wm_hp : (cb qd mp sc : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (bu pu i : ℕ) →
+    PB.step_one cb qd mp sc 0 0 slots waiting shares used idle chosen bu pu i ≡ PB.step_one cb qd 0 sc 0 0 slots waiting shares used idle chosen bu pu i
+pb_step_one_zero_wm_hp cb qd mp sc slots waiting shares used idle chosen bu pu i =
+    let h = pb_decide_zero_wm_hp cb qd mp sc waiting shares chosen bu pu i in
+    ap (λ (d : Bool × (Bool × (ℕ × (ℕ × (ℕ × ℕ))))).
+      cond d.0
+        (let seat = PB.pick_seat_lru slots used idle d.1.1.1.1.0 d.1.1.1.1.1 0 in
+         cond (ltb seat (length slots) && not (get_or used seat true))
+           (set used seat true, (set idle seat 0, (chosen ++ [ true ], (PB.add_cap bu d.1.1.0, (cond d.1.0 (PB.bump_cap pu) pu, record { go = true; seat = seat; draw = d.1.1.1.0 })))))
+           (used, (idle, (chosen ++ [ false ], (bu, (pu, record { go = false; seat = 0; draw = d.1.1.1.0 }))))))
+        (used, (idle, (chosen ++ [ false ], (bu, (pu, record { go = false; seat = 0; draw = d.1.1.1.0 })))))) h
+
+pb_step_loop_zero_wm_hp : (cb qd mp sc : ℕ) (slots : List Bytes) (waiting : List Question) (shares : List (List ℕ)) (used : List Bool) (idle : List ℕ) (chosen : List Bool) (bu pu i k : ℕ) →
+    PB.step_loop cb qd mp sc 0 0 slots waiting shares used idle chosen bu pu i k ≡ PB.step_loop cb qd 0 sc 0 0 slots waiting shares used idle chosen bu pu i k
+pb_step_loop_zero_wm_hp _ _ _ _ _ _ _ _ _ _ _ _ _ zero = refl
+pb_step_loop_zero_wm_hp cb qd mp sc slots waiting shares used idle chosen bu pu i (suc k) =
+    let h1 = pb_step_one_zero_wm_hp cb qd mp sc slots waiting shares used idle chosen bu pu i in
+    let r = PB.step_one cb qd 0 sc 0 0 slots waiting shares used idle chosen bu pu i in
+    let h2 = pb_step_loop_zero_wm_hp cb qd mp sc slots waiting shares r.0 r.1.0 r.1.1.0 r.1.1.1.0 r.1.1.1.1.0 (i + 1) k in
+    rw h1 (ap (λ z. (z.0, r.1.1.1.1.1 ∷ z.1)) h2)
+
+pub piece_budget_zero_wm_hp : (cb qd mp sc : ℕ) →
+    PB.piece_budget_adviser cb qd mp sc 0 0 ≡ PB.piece_budget_adviser cb qd 0 sc 0 0
+piece_budget_zero_wm_hp cb qd mp sc =
+    adviser_ext (List ℕ) []
+      (PB.step_budget cb qd mp sc 0 0)
+      (PB.step_budget cb qd 0 sc 0 0)
+      (λ st slots waiting shares.
+        let n = length slots in
+        pb_step_loop_zero_wm_hp cb qd mp sc slots waiting shares (ER.no_used n) (PB.align_idle_from st 0 n) [] 0 0 0 (length waiting))
