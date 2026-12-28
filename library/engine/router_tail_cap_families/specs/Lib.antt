@@ -1,0 +1,318 @@
+use Rattle.ewma_tail_router.specs as ET
+use Rattle.lpm_ratio_router.specs as LR
+use Rattle.pd_offload_router.specs as PD
+use Rattle.prefix_ring_router.specs as PR
+use Rattle.quad_burst_router.specs as QB
+from Rattle.ordering.specs use ordered
+from Rattle.routing.specs use Question, Router, Side
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_or
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_left : (a b m : ℕ) → a ≤ b → a * m ≤ b * m
+mul_le_left _ _ zero _ = omega
+mul_le_left a b (suc m) h = let ih = mul_le_left a b m h in omega only (h, ih)
+
+mul_le_right : (m a b : ℕ) → a ≤ b → m * a ≤ m * b
+mul_le_right zero _ _ _ = omega
+mul_le_right (suc m) a b h = let ih = mul_le_right m a b h in omega only (h, ih)
+
+mul_add_right : (a b c : ℕ) → a * (b + c) ≡ a * b + a * c
+mul_add_right zero _ _ = grind
+mul_add_right (suc a) b c = let ih = mul_add_right a b c in omega only ih
+
+sq_diff_le : (e m : ℕ) → m * (e * 2 + m) ≤ (e + m) * (e + m)
+sq_diff_le zero m =
+    let h1 : 0 * 2 + m ≡ m = grind in
+    let h2 : 0 + m ≡ m = grind in
+    rw (h1, h2) omega
+sq_diff_le (suc e) m =
+    let ih : m * (e * 2 + m) ≤ (e + m) * (e + m) = sq_diff_le e m in
+    let h1 : m * (suc e * 2 + m) ≡ m * (e * 2 + m) + m * 2 =
+        let ha : suc e * 2 + m ≡ (e * 2 + m) + 2 = omega in
+        rw ha (mul_add_right m (e * 2 + m) 2) in
+    let h2 : (suc e + m) * (suc e + m) ≡ (e + m) * (e + m) + (e + m) * 2 + 1 =
+        let hb : suc e + m ≡ (e + m) + 1 = omega in
+        let hc : ((e + m) + 1) * ((e + m) + 1) ≡ ((e + m) + 1) * (e + m) + ((e + m) + 1) * 1 = mul_add_right ((e + m) + 1) (e + m) 1 in
+        rw hb (rw hc omega) in
+    omega only (ih, h1, h2)
+
+lt_from_mul_lt : (x y m : ℕ) → x * m < y * m → x < y
+lt_from_mul_lt x y m lt =
+    bool_cases (ltb x y)
+      (λ h. grind only h)
+      (λ h.
+        let ge : y ≤ x = grind only h in
+        let mge : y * m ≤ x * m = mul_le_left y x m ge in
+        absurd (omega only (lt, mge)))
+
+div_zero_of_lt : (a b : ℕ) → a < b → a / b ≡ 0
+div_zero_of_lt a b hlt =
+    let hb : 1 ≤ b = omega only hlt in
+    let q = a / b in
+    let p : q * b ≤ a = grind only hb in
+    let q_lt : q < 1 = lt_from_mul_lt q 1 b (omega only (p, hlt)) in
+    omega only q_lt
+
+le_div_of_mul_le : (a b c : ℕ) → 1 ≤ c → a * c ≤ b → a ≤ b / c
+le_div_of_mul_le a b c hc hle =
+    bool_cases (ltb (b / c) a)
+      (λ hlt.
+        let h1 : b / c + 1 ≤ a = grind only hlt in
+        let h2 : (b / c + 1) * c ≤ a * c = mul_le_left (b / c + 1) a c h1 in
+        let h3 : b < (b / c) * c + c = grind only hc in
+        absurd (omega only (h2, h3, hle)))
+      (λ hge. grind only hge)
+
+abbrev mk_router : (S : Type 0) → S → (S → Question → List Side → S × ℕ) → Router
+mk_router S init stp = record { State = S; first = init; step = stp }
+
+router_ext : (S : Type 0) (init : S) (f g : S → Question → List Side → S × ℕ) →
+    ((s : S) (q : Question) (ss : List Side) → f s q ss ≡ g s q ss) →
+    mk_router S init f ≡ mk_router S init g
+router_ext S init f g h = ap (mk_router S init) (fun_ext (λ s. fun_ext (λ q. fun_ext (h s q))))
+
+pub ewma_tail_high_ow : (ow rp kw tw : ℕ) → 16 ≤ ow →
+    ET.ewma_tail_router ow rp kw tw ≡ ET.ewma_tail_router 16 rp kw tw
+ewma_tail_high_ow ow rp kw tw how =
+    let h : cond (leb ow 16) ow 16 ≡ 16 = grind only how in
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s. rw h refl))))
+
+pub ewma_tail_high_rp : (ow rp kw tw : ℕ) → 100 ≤ rp →
+    ET.ewma_tail_router ow rp kw tw ≡ ET.ewma_tail_router ow 100 kw tw
+ewma_tail_high_rp ow rp kw tw hrp =
+    let h : cond (leb rp 100) rp 100 ≡ 100 = grind only hrp in
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s. rw h refl))))
+
+pub ewma_tail_high_kw : (ow rp kw tw : ℕ) → 64 ≤ kw →
+    ET.ewma_tail_router ow rp kw tw ≡ ET.ewma_tail_router ow rp 64 tw
+ewma_tail_high_kw ow rp kw tw hkw =
+    let h : cond (leb kw 64) kw 64 ≡ 64 = grind only hkw in
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s. rw h refl))))
+
+pub ewma_tail_high_tw : (ow rp kw tw : ℕ) → 4096 ≤ tw →
+    ET.ewma_tail_router ow rp kw tw ≡ ET.ewma_tail_router ow rp kw 4096
+ewma_tail_high_tw ow rp kw tw htw =
+    let h : cond (leb tw 4096) tw 4096 ≡ 4096 = grind only htw in
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s. rw h refl))))
+
+qb_eff_miss_high_rp : (rp : ℕ) (q : Question) (s : Side) → 104857600 ≤ rp →
+    QB.eff_miss rp q s ≡ QB.eff_miss 104857600 q s
+qb_eff_miss_high_rp rp q s hrp =
+    let sz = QB.cap_m (length q.text) in
+    let hsz : sz ≤ 1048576 = grind in
+    bool_cases (eqb s.remembered 0)
+      (λ hz.
+        let h0 : QB.cap_m s.remembered ≡ 0 = grind only hz in
+        let hm1 : (0 * rp) / 100 ≡ 0 = grind in
+        let hm2 : (0 * 104857600) / 100 ≡ 0 = grind in
+        rw (h0, hm1, hm2) refl)
+      (λ hpos.
+        let hcm : 1 ≤ QB.cap_m s.remembered = grind only hpos in
+        let hm1 : 1048576 * 100 ≤ QB.cap_m s.remembered * rp =
+            let ha : 1 * rp ≤ QB.cap_m s.remembered * rp = mul_le_left 1 (QB.cap_m s.remembered) rp hcm in
+            omega only (ha, hrp) in
+        let hm2 : 1048576 * 100 ≤ QB.cap_m s.remembered * 104857600 =
+            let ha : 1 * 104857600 ≤ QB.cap_m s.remembered * 104857600 = mul_le_left 1 (QB.cap_m s.remembered) 104857600 hcm in
+            omega only ha in
+        let hd1 : 1048576 ≤ (QB.cap_m s.remembered * rp) / 100 = le_div_of_mul_le 1048576 (QB.cap_m s.remembered * rp) 100 omega hm1 in
+        let hd2 : 1048576 ≤ (QB.cap_m s.remembered * 104857600) / 100 = le_div_of_mul_le 1048576 (QB.cap_m s.remembered * 104857600) 100 omega hm2 in
+        let hb1 : sz - (QB.cap_m s.cached + (QB.cap_m s.remembered * rp) / 100) ≡ 0 = omega only (hsz, hd1) in
+        let hb2 : sz - (QB.cap_m s.cached + (QB.cap_m s.remembered * 104857600) / 100) ≡ 0 = omega only (hsz, hd2) in
+        rw (hb1, hb2) refl)
+
+pub quad_burst_high_rp : (spf dpr ow rp kw qw fw tr : ℕ) → 104857600 ≤ rp →
+    QB.quad_burst_router spf dpr ow rp kw qw fw tr ≡ QB.quad_burst_router spf dpr ow 104857600 kw qw fw tr
+quad_burst_high_rp spf dpr ow rp kw qw fw tr hrp =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      rw (qb_eff_miss_high_rp rp q s hrp) refl))))
+
+qb_breaker_high_tr : (tr : ℕ) (s : Side) → 26214400 ≤ tr →
+    QB.breaker_pen tr s ≡ QB.breaker_pen 26214400 s
+qb_breaker_high_tr tr s htr =
+    let told = QB.cap_m s.told in
+    let failed = QB.cap_m s.failed in
+    let hf : failed ≤ 1048576 = grind in
+    bool_cases (leb 4 told)
+      (λ ht.
+        let ht4 : 4 ≤ told = grind only ht in
+        let h1 : 4 * tr ≤ told * tr = mul_le_left 4 told tr ht4 in
+        let h2 : 4 * 26214400 ≤ told * 26214400 = mul_le_left 4 told 26214400 ht4 in
+        let hl1 : ltb (told * tr) (failed * 100) ≡ false = grind only (hf, htr, h1) in
+        let hl2 : ltb (told * 26214400) (failed * 100) ≡ false = grind only (hf, h2) in
+        rw (ht, hl1, hl2) refl)
+      (λ ht. rw ht refl)
+
+pub quad_burst_high_tr : (spf dpr ow rp kw qw fw tr : ℕ) → 26214400 ≤ tr →
+    QB.quad_burst_router spf dpr ow rp kw qw fw tr ≡ QB.quad_burst_router spf dpr ow rp kw qw fw 26214400
+quad_burst_high_tr spf dpr ow rp kw qw fw tr htr =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      rw (qb_breaker_high_tr tr s htr) refl))))
+
+lr_hit_pct_lt_101 : (hit sz : ℕ) → hit ≤ sz → (hit * 100) / cond (eqb sz 0) 1 sz < 101
+lr_hit_pct_lt_101 hit zero hle =
+    let hh : hit ≡ 0 = omega only hle in
+    rw hh grind
+lr_hit_pct_lt_101 hit (suc m) hle =
+    let h1 : hit * 100 ≤ suc m * 100 = mul_le_left hit (suc m) 100 hle in
+    let q = (hit * 100) / suc m in
+    let hq : q * suc m ≤ hit * 100 = grind in
+    let hlt : q * suc m < 101 * suc m = omega only (hq, h1) in
+    lt_from_mul_lt q 101 (suc m) hlt
+
+lr_qpf_high_hm : (hm qd rp : ℕ) (q : Question) (s : Side) → 101 ≤ hm →
+    LR.quad_prefill hm qd rp q s ≡ LR.quad_prefill 101 qd 0 q s
+lr_qpf_high_hm hm qd rp q s hhm =
+    let sz = LR.cap_l (length q.text) in
+    let raw1 = LR.cap_l s.cached + (LR.cap_l s.remembered * rp) / 100 in
+    let hit1 = cond (ltb raw1 sz) raw1 sz in
+    let raw2 = LR.cap_l s.cached + (LR.cap_l s.remembered * 0) / 100 in
+    let hit2 = cond (ltb raw2 sz) raw2 sz in
+    let denom = cond (eqb sz 0) 1 sz in
+    let h1 : (hit1 * 100) / denom < 101 = lr_hit_pct_lt_101 hit1 sz grind in
+    let h2 : (hit2 * 100) / denom < 101 = lr_hit_pct_lt_101 hit2 sz grind in
+    let hf1 : leb hm ((hit1 * 100) / denom) ≡ false = grind only (hhm, h1) in
+    let hf2 : leb 101 ((hit2 * 100) / denom) ≡ false = grind only h2 in
+    rw (hf1, hf2) refl
+
+pub lpm_ratio_high_hm : (hm qd ow rp kw tw : ℕ) → 101 ≤ hm →
+    LR.lpm_ratio_router hm qd ow rp kw tw ≡ LR.lpm_ratio_router 101 qd ow 0 kw tw
+lpm_ratio_high_hm hm qd ow rp kw tw hhm =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      rw (lr_qpf_high_hm hm qd rp q s hhm) refl))))
+
+lr_qpf_high_qd : (hm qd rp : ℕ) (q : Question) (s : Side) → 4294836226 ≤ qd →
+    LR.quad_prefill hm qd rp q s ≡ LR.quad_prefill hm 0 rp q s
+lr_qpf_high_qd hm qd rp q s hqd =
+    let sz = LR.cap_l (length q.text) in
+    let rem_hit = (LR.cap_l s.remembered * rp) / 100 in
+    let raw_hit = LR.cap_l s.cached + rem_hit in
+    let hit = cond (ltb raw_hit sz) raw_hit sz in
+    let denom = cond (eqb sz 0) 1 sz in
+    let hit_pct = (hit * 100) / denom in
+    let eff_hit = cond (leb hm hit_pct) hit 0 in
+    let miss = sz - eff_hit in
+    let area = miss * (eff_hit * 2 + miss) in
+    let hsz : sz ≤ 65535 = grind in
+    let he : eff_hit ≤ sz = grind in
+    let hsum : eff_hit + miss ≡ sz = omega only he in
+    let ha1 : area ≤ (eff_hit + miss) * (eff_hit + miss) = sq_diff_le eff_hit miss in
+    let ha2 : sz * sz ≤ 65535 * 65535 =
+        let h1 : sz * sz ≤ 65535 * sz = mul_le_left sz 65535 sz hsz in
+        let h2 : 65535 * sz ≤ 65535 * 65535 = mul_le_right 65535 sz 65535 hsz in
+        omega only (h1, h2) in
+    let ha3 : area < qd = omega only (ha1, hsum, ha2, hqd) in
+    let hd1 : area / qd ≡ 0 = div_zero_of_lt area qd ha3 in
+    let hd2 : area / 0 ≡ 0 = grind in
+    rw (hd1, hd2) refl
+
+pub lpm_ratio_high_qd : (hm qd ow rp kw tw : ℕ) → 4294836226 ≤ qd →
+    LR.lpm_ratio_router hm qd ow rp kw tw ≡ LR.lpm_ratio_router hm 0 ow rp kw tw
+lpm_ratio_high_qd hm qd ow rp kw tw hqd =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      rw (lr_qpf_high_qd hm qd rp q s hqd) refl))))
+
+lr_qpf_high_rp : (hm qd rp : ℕ) (q : Question) (s : Side) → 6553500 ≤ rp →
+    LR.quad_prefill hm qd rp q s ≡ LR.quad_prefill hm qd 6553500 q s
+lr_qpf_high_rp hm qd rp q s hrp =
+    let sz = LR.cap_l (length q.text) in
+    let hsz : sz ≤ 65535 = grind in
+    bool_cases (eqb s.remembered 0)
+      (λ hz.
+        let h0 : LR.cap_l s.remembered ≡ 0 = grind only hz in
+        let hm1 : (0 * rp) / 100 ≡ 0 = grind in
+        let hm2 : (0 * 6553500) / 100 ≡ 0 = grind in
+        rw (h0, hm1, hm2) refl)
+      (λ hpos.
+        let hcl : 1 ≤ LR.cap_l s.remembered = grind only hpos in
+        let hm1 : 65535 * 100 ≤ LR.cap_l s.remembered * rp =
+            let ha : 1 * rp ≤ LR.cap_l s.remembered * rp = mul_le_left 1 (LR.cap_l s.remembered) rp hcl in
+            omega only (ha, hrp) in
+        let hm2 : 65535 * 100 ≤ LR.cap_l s.remembered * 6553500 =
+            let ha : 1 * 6553500 ≤ LR.cap_l s.remembered * 6553500 = mul_le_left 1 (LR.cap_l s.remembered) 6553500 hcl in
+            omega only ha in
+        let hd1 : 65535 ≤ (LR.cap_l s.remembered * rp) / 100 = le_div_of_mul_le 65535 (LR.cap_l s.remembered * rp) 100 omega hm1 in
+        let hd2 : 65535 ≤ (LR.cap_l s.remembered * 6553500) / 100 = le_div_of_mul_le 65535 (LR.cap_l s.remembered * 6553500) 100 omega hm2 in
+        let raw1 = LR.cap_l s.cached + (LR.cap_l s.remembered * rp) / 100 in
+        let raw2 = LR.cap_l s.cached + (LR.cap_l s.remembered * 6553500) / 100 in
+        let hl1 : ltb raw1 sz ≡ false = grind only (hsz, hd1) in
+        let hl2 : ltb raw2 sz ≡ false = grind only (hsz, hd2) in
+        rw (hl1, hl2) refl)
+
+pub lpm_ratio_high_rp : (hm qd ow rp kw tw : ℕ) → 6553500 ≤ rp →
+    LR.lpm_ratio_router hm qd ow rp kw tw ≡ LR.lpm_ratio_router hm qd ow 6553500 kw tw
+lpm_ratio_high_rp hm qd ow rp kw tw hrp =
+    ap ordered (fun_ext (λ q. fun_ext (λ i. fun_ext (λ s.
+      rw (lr_qpf_high_rp hm qd rp q s hrp) refl))))
+
+pd_ratio_high_eq : (qlen uncached mr : ℕ) → uncached ≤ qlen → 101 ≤ mr →
+    (eqb mr 0 || leb (qlen * mr) (uncached * 100)) ≡ (eqb 101 0 || leb (qlen * 101) (uncached * 100))
+pd_ratio_high_eq zero uncached mr hle _ =
+    let hu : uncached ≡ 0 = omega only hle in
+    let h1 : eqb mr 0 || leb (0 * mr) (0 * 100) ≡ true = grind in
+    let h2 : eqb 101 0 || leb (0 * 101) (0 * 100) ≡ true = grind in
+    rw hu (h1 ∙ sym h2)
+pd_ratio_high_eq (suc m) uncached mr hle hmr =
+    let h1 : uncached * 100 ≤ suc m * 100 = mul_le_left uncached (suc m) 100 hle in
+    let h2 : suc m * 101 ≤ suc m * mr = mul_le_right (suc m) 101 mr hmr in
+    let h3 : suc m * 100 < suc m * 101 = omega in
+    let hf1 : leb (suc m * mr) (uncached * 100) ≡ false = grind only (h1, h2, h3) in
+    let hf2 : leb (suc m * 101) (uncached * 100) ≡ false = grind only (h1, h3) in
+    let hz1 : eqb mr 0 ≡ false = grind only hmr in
+    rw (hz1, hf1, hf2) refl
+
+pd_choose_high_mr : (mp mw mq mr : ℕ) (q : Question) (ss : List Side) → 101 ≤ mr →
+    PD.choose_offload mp mw mq mr q ss ≡ PD.choose_offload mp mw mq 101 q ss
+pd_choose_high_mr _ _ _ _ _ [] _ = refl
+pd_choose_high_mr _ _ _ _ _ (_ ∷ []) _ = refl
+pd_choose_high_mr mp mw mq mr q (_ ∷ pf ∷ _) hmr =
+    let qlen = PD.clip (length q.text) in
+    let hit = PD.clip pf.cached + PD.clip pf.remembered / 2 in
+    let uncached = qlen - hit in
+    let hr = pd_ratio_high_eq qlen uncached mr omega hmr in
+    rw hr refl
+
+pub pd_offload_high_mr : (mp mw mq mr : ℕ) → 101 ≤ mr →
+    PD.pd_offload_router mp mw mq mr ≡ PD.pd_offload_router mp mw mq 101
+pd_offload_high_mr mp mw mq mr hmr =
+    router_ext (Unit {0}) tt
+      (λ _ q ss. (tt, PD.choose_offload mp mw mq mr q ss))
+      (λ _ q ss. (tt, PD.choose_offload mp mw mq 101 q ss))
+      (λ _ q ss. ap (λ n. (tt, n)) (pd_choose_high_mr mp mw mq mr q ss hmr))
+
+pr_within_high_mu : (ic mu ow ml : ℕ) (s : Side) → 209715200 ≤ mu →
+    PR.within_bound ic mu ow ml s ≡ PR.within_bound ic 209715200 ow ml s
+pr_within_high_mu ic mu ow ml s hmu =
+    let seats = PR.clip s.seats in
+    let active = PR.clip s.running + PR.clip s.waiting in
+    let hact : active ≤ 2097152 = grind in
+    bool_cases (eqb seats 0)
+      (λ hz. rw hz refl)
+      (λ hpos.
+        let hs : 1 ≤ seats = grind only hpos in
+        let h1 : 1 * mu ≤ seats * mu = mul_le_left 1 seats mu hs in
+        let h2 : 1 * 209715200 ≤ seats * 209715200 = mul_le_left 1 seats 209715200 hs in
+        let ht1 : leb (active * 100) (seats * mu) ≡ true = grind only (hact, hmu, h1) in
+        let ht2 : leb (active * 100) (seats * 209715200) ≡ true = grind only (hact, h2) in
+        rw (hpos, ht1, ht2) refl)
+
+pub prefix_ring_high_mu : (pl dc ic mu ow : ℕ) → 209715200 ≤ mu →
+    PR.prefix_ring_router pl dc ic mu ow ≡ PR.prefix_ring_router pl dc ic 209715200 ow
+prefix_ring_high_mu pl dc ic mu ow hmu =
+    router_ext (List (ℕ × ℕ)) []
+      (PR.step_router pl dc ic mu ow)
+      (PR.step_router pl dc ic 209715200 ow)
+      (λ dir q ss.
+        let n = length ss in
+        let fp = PR.fingerprint q.text pl in
+        let idx = PR.find_dir dir fp 0 in
+        let target = cond (not (eqb fp 0) && ltb idx (length dir) && ltb (get_or dir idx (0, 0)).1 n) (get_or dir idx (0, 0)).1 (fp % n) in
+        let min_l = PR.min_healthy_load ow ss in
+        rw (pr_within_high_mu ic mu ow min_l (get_or ss target PR.dummy_side) hmu) refl)
