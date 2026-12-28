@@ -55,6 +55,15 @@ With write access you can have a branch proved on GitHub's runners instead: push
 
 So `try` can't show how an old state of an edited package behaves. Push that one as `build/NAME`: [the workflow](.github/workflows/build.yml) takes the branch as it is, and proves and builds the worker of one selection. After that it serves two models with the worker, derives their profiles again and stops it amid long replies. To leave these three out, for example for one of many engines to compare, call the branch `build/short/NAME`.
 
+**One engine from its log, without a toolchain of your own:** [`on_runners.py`](framework/tools/on_runners.py) hands a commit and a log to the runners and waits. They prove and build the engine and let [the guard](framework/first/guard) play it.
+
+```bash
+jq -n --arg commit "$(git rev-parse HEAD)" --rawfile log framework/first/conversing-log '{commit: $commit, problem: "contract/promises/conversing", log: $log}' |
+    framework/tools/on_runners.py --store ~/engines
+```
+
+It answers with `worker`, a folder that [`prepare`](prepare) takes, and with what the guard said. Or it answers with `refused`: the `stage`, which is `commit`, `prove`, `build` or `guard`, and `why`. Any exit but 0 says that the command failed, not the engine. The commit doesn't have to be pushed, but the command pushes it as a branch `asked/...`, so whoever can see the repository can see it. The branch goes once the answer is here. It may add packages and change none. Several copies can run side by side, and an engine that is in the store isn't built again. It needs `gh`, with leave to push.
+
 [Graphide](.github/workflows/graphide.yml) proves the packages of every pull request again on its own machines and signs the result for the shared library on evocompiler.com. A package is listed there as soon as that run passes, also if the pull request is never merged. It holds up nothing.
 
 ### Show that a new statement can be met
