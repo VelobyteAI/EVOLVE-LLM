@@ -1,0 +1,821 @@
+use Rattle.adaptive_budget_count.specs as AB
+use Rattle.drafting.specs as DR
+use Rattle.finishing_two_pass_count.specs as FT
+use Rattle.roofline_surge_count.specs as RS
+use Rattle.streak_adaptive_count.specs as SA
+use Rattle.two_pass_count.specs as TP
+use Rattle.ultra_convex_count.specs as UC
+from Rattle.drafting.types use Seen
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+
+bool_cases : {P : Type 0} → (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+bool_cases true ht _ = ht refl
+bool_cases false _ hf = hf refl
+
+mul_le_left : (a b m : ℕ) → a ≤ b → a * m ≤ b * m
+mul_le_left _ _ zero _ = omega
+mul_le_left a b (suc m) h = let ih = mul_le_left a b m h in omega only (h, ih)
+
+lt_from_mul_lt : (x y m : ℕ) → x * m < y * m → x < y
+lt_from_mul_lt x y m lt =
+    bool_cases (ltb x y)
+      (λ h. grind only h)
+      (λ h.
+        let ge : y ≤ x = grind only h in
+        let mge : y * m ≤ x * m = mul_le_left y x m ge in
+        absurd (omega only (lt, mge)))
+
+rate_le_100 : (r t : ℕ) → 1 ≤ t → r ≤ t → (r * 100) / t ≤ 100
+rate_le_100 r t ht hle =
+    let q = (r * 100) / t in
+    let p : q * t ≤ r * 100 = grind only ht in
+    let q_lt : q < 101 = lt_from_mul_lt q 101 t (omega only (p, hle, ht)) in
+    omega only q_lt
+
+div100_le : (d b : ℕ) → b ≤ 100 → (d * b) / 100 ≤ d
+div100_le d b hb =
+    let m : d * b ≤ d * 100 = mul_le_left b 100 d hb in
+    let q = (d * b) / 100 in
+    let p : q * 100 ≤ d * b = grind in
+    omega only (p, m)
+
+abbrev mk_count : (S : Type 0) → S → (S → List Seen → S × List ℕ) → DR.Count
+mk_count S init stp = record { State = S; first = init; step = stp }
+
+count_ext : (S : Type 0) (init : S) (f g : S → List Seen → S × List ℕ) →
+    ((s : S) (seen : List Seen) → f s seen ≡ g s seen) →
+    mk_count S init f ≡ mk_count S init g
+count_ext S init f g h = ap (mk_count S init) (fun_ext (λ s. fun_ext (h s)))
+
+sum_fresh_le : (acc : ℕ) (seen : List Seen) → acc ≤ 1048576 → UC.sum_fresh acc seen ≤ 1048576
+sum_fresh_le acc [] h = h
+sum_fresh_le acc (s ∷ ss) _ = sum_fresh_le (UC.add_cap_u acc s.fresh) ss grind
+
+clamp_zero : (left : ℕ) → AB.clamp_left 0 left ≡ 0
+clamp_zero left =
+    bool_cases (leb left 1)
+      (λ h. rw h refl)
+      (λ h. bool_cases (ltb 0 (left - 1)) (λ h2. rw (h, h2) refl) (λ h2. rw (h, h2) (grind only (h, h2))))
+
+lesser_ge : (a b : ℕ) → b ≤ a → UC.lesser a b ≡ b
+lesser_ge a b h = let hf : ltb a b ≡ false = grind only h in rw hf refl
+
+req_rate_ge_le100 : (mt ewma : ℕ) (s : Seen) → mt ≤ s.tried → UC.req_rate mt ewma s ≤ 100
+req_rate_ge_le100 mt ewma s hle =
+    let hf : ltb s.tried mt ≡ false = grind only hle in
+    rw hf grind
+
+rate_ok_4_eq : (mr ewma : ℕ) (s : Seen) → AB.rate_ok mr s ≡ (ltb s.tried 4 || leb mr (SA.req_rate ewma s))
+rate_ok_4_eq mr ewma s =
+    bool_cases (ltb s.tried 4)
+      (λ h. rw h refl)
+      (λ h.
+        let h4 : 4 ≤ s.tried = grind only h in
+        let t = AB.cap_num s.tried in
+        let r = cond (ltb (AB.cap_num s.right) t) (AB.cap_num s.right) t in
+        let ht : 1 ≤ t = grind only h4 in
+        let hr : r ≤ t = grind in
+        let h100 : (r * 100) / t ≤ 100 = rate_le_100 r t ht hr in
+        let hle : leb ((r * 100) / t) 100 ≡ true = grind only h100 in
+        bool_cases (eqb mr 0)
+          (λ h0.
+            let hz : mr ≡ 0 = grind only h0 in
+            rw (h, h0, hz) (let h0t : leb 0 (SA.req_rate ewma s) ≡ true = grind in rw h0t refl))
+          (λ h0. rw (h, h0, hle) refl))
+
+pub ultra_convex_sg_le_mr : (al gc pc mn mx cd nd sg mt mr : ℕ) → sg ≤ mr →
+    UC.ultra_convex_count al gc pc mn mx cd nd sg mt mr ≡
+    UC.ultra_convex_count al gc pc 0 mx cd nd 0 mt mr
+ultra_convex_sg_le_mr al gc pc mn mx cd nd sg mt mr hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = UC.next_ewma al ewma seen in
+      let base = UC.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      ap (λ l. (ne, l)) (go ne sup (gc - base) seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (rem : ℕ) (ss : List Seen) →
+        UC.alloc_ultra mn mx cd nd sg mt mr ewma sup rem ss ≡
+        UC.alloc_ultra 0 mx cd nd 0 mt mr ewma sup rem ss
+    go _ _ _ [] = refl
+    go ewma sup rem (s ∷ ss) =
+        let rr = UC.req_rate mt ewma s in
+        let cok = ltb s.tried mt || leb mr rr in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || not cok || eqb rem 0)
+          (λ h. rw h (ap (0 ∷◌) (go ewma sup rem ss)))
+          (λ h.
+            let hcok : cok ≡ true = grind only h in
+            let hw : UC.ultra_depth mn mx cd nd sg mt s.tried s.left rr ewma ≡
+                     UC.ultra_depth 0 mx cd nd 0 mt s.tried s.left rr ewma =
+                bool_cases (leb s.left nd)
+                  (λ hnd. rw hnd refl)
+                  (λ hnd. bool_cases (ltb s.tried mt)
+                    (λ hmt. rw (hnd, hmt) refl)
+                    (λ hmt.
+                      let hmr : leb mr rr ≡ true = grind only (hcok, hmt) in
+                      let hsg : leb sg rr ≡ true = grind only (hmr, hle) in
+                      let h0 : leb 0 rr ≡ true = grind in
+                      rw (hnd, hmt, hsg, h0) refl)) in
+            let w1 = UC.ultra_depth mn mx cd nd sg mt s.tried s.left rr ewma in
+            let take1 = UC.clamp_left (UC.lesser w1 rem) s.left in
+            rw (h, hw) (ap (take1 ∷◌) (go ewma sup (rem - take1) ss)))
+
+pub ultra_convex_eq_mn_mx : (al gc pc mn cd nd sg mt mr : ℕ) →
+    UC.ultra_convex_count al gc pc mn mn cd nd sg mt mr ≡
+    UC.ultra_convex_count al gc pc mn mn cd nd 0 mt mr
+ultra_convex_eq_mn_mx al gc pc mn cd nd sg mt mr =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = UC.next_ewma al ewma seen in
+      let base = UC.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      ap (λ l. (ne, l)) (go ne sup (gc - base) seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (rem : ℕ) (ss : List Seen) →
+        UC.alloc_ultra mn mn cd nd sg mt mr ewma sup rem ss ≡
+        UC.alloc_ultra mn mn cd nd 0 mt mr ewma sup rem ss
+    go _ _ _ [] = refl
+    go ewma sup rem (s ∷ ss) =
+        let rr = UC.req_rate mt ewma s in
+        let cok = ltb s.tried mt || leb mr rr in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || not cok || eqb rem 0)
+          (λ h. rw h (ap (0 ∷◌) (go ewma sup rem ss)))
+          (λ h.
+            let hle : leb mn mn ≡ true = grind in
+            let h0 : leb 0 rr ≡ true = grind in
+            let hw : UC.ultra_depth mn mn cd nd sg mt s.tried s.left rr ewma ≡
+                     UC.ultra_depth mn mn cd nd 0 mt s.tried s.left rr ewma =
+                bool_cases (leb s.left nd) (λ hnd. rw hnd refl)
+                  (λ hnd. bool_cases (ltb s.tried mt) (λ hmt. rw (hnd, hmt) refl)
+                    (λ hmt. bool_cases (leb sg rr) (λ hsg. rw (hnd, hmt, hsg, h0) refl) (λ hsg. rw (hnd, hmt, hsg, h0, hle) refl))) in
+            let w1 = UC.ultra_depth mn mn cd nd sg mt s.tried s.left rr ewma in
+            let take1 = UC.clamp_left (UC.lesser w1 rem) s.left in
+            rw (h, hw) (ap (take1 ∷◌) (go ewma sup (rem - take1) ss)))
+
+pub ultra_convex_eq_mn_mx_cd : (al gc pc mn nd sg mt mr : ℕ) →
+    UC.ultra_convex_count al gc pc mn mn mn nd sg mt mr ≡
+    UC.ultra_convex_count al gc pc mn mn mn 0 0 mt mr
+ultra_convex_eq_mn_mx_cd al gc pc mn nd sg mt mr =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = UC.next_ewma al ewma seen in
+      let base = UC.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      ap (λ l. (ne, l)) (go ne sup (gc - base) seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (rem : ℕ) (ss : List Seen) →
+        UC.alloc_ultra mn mn mn nd sg mt mr ewma sup rem ss ≡
+        UC.alloc_ultra mn mn mn 0 0 mt mr ewma sup rem ss
+    go _ _ _ [] = refl
+    go ewma sup rem (s ∷ ss) =
+        let rr = UC.req_rate mt ewma s in
+        let cok = ltb s.tried mt || leb mr rr in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || not cok || eqb rem 0)
+          (λ h. rw h (ap (0 ∷◌) (go ewma sup rem ss)))
+          (λ h.
+            let hle : leb mn mn ≡ true = grind in
+            let h0 : leb 0 rr ≡ true = grind in
+            let hw : UC.ultra_depth mn mn mn nd sg mt s.tried s.left rr ewma ≡ mn =
+                bool_cases (leb s.left nd) (λ h1. rw h1 refl)
+                  (λ h1. bool_cases (ltb s.tried mt) (λ h2. rw (h1, h2) refl)
+                    (λ h2. bool_cases (leb sg rr) (λ h3. rw (h1, h2, h3) refl) (λ h3. rw (h1, h2, h3, hle) refl))) in
+            let hw2 : UC.ultra_depth mn mn mn 0 0 mt s.tried s.left rr ewma ≡ mn =
+                bool_cases (leb s.left 0) (λ h1. rw h1 refl)
+                  (λ h1. bool_cases (ltb s.tried mt) (λ h2. rw (h1, h2) refl)
+                    (λ h2. rw (h1, h2, h0) refl)) in
+            let take1 = UC.clamp_left (UC.lesser mn rem) s.left in
+            rw (h, hw, hw2) (ap (take1 ∷◌) (go ewma sup (rem - take1) ss)))
+
+pub ultra_convex_eq_mx_cd_sg_le_mr : (al gc pc mn mx nd sg mt mr : ℕ) → sg ≤ mr →
+    UC.ultra_convex_count al gc pc mn mx mx nd sg mt mr ≡
+    UC.ultra_convex_count al gc pc 0 mx mx 0 0 mt mr
+ultra_convex_eq_mx_cd_sg_le_mr al gc pc mn mx nd sg mt mr hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = UC.next_ewma al ewma seen in
+      let base = UC.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      ap (λ l. (ne, l)) (go ne sup (gc - base) seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (rem : ℕ) (ss : List Seen) →
+        UC.alloc_ultra mn mx mx nd sg mt mr ewma sup rem ss ≡
+        UC.alloc_ultra 0 mx mx 0 0 mt mr ewma sup rem ss
+    go _ _ _ [] = refl
+    go ewma sup rem (s ∷ ss) =
+        let rr = UC.req_rate mt ewma s in
+        let cok = ltb s.tried mt || leb mr rr in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || not cok || eqb rem 0)
+          (λ h. rw h (ap (0 ∷◌) (go ewma sup rem ss)))
+          (λ h.
+            let hcok : cok ≡ true = grind only h in
+            let h0 : leb 0 rr ≡ true = grind in
+            let hw : UC.ultra_depth mn mx mx nd sg mt s.tried s.left rr ewma ≡ mx =
+                bool_cases (leb s.left nd) (λ h1. rw h1 refl)
+                  (λ h1. bool_cases (ltb s.tried mt) (λ h2. rw (h1, h2) refl)
+                    (λ h2.
+                      let hmr : leb mr rr ≡ true = grind only (hcok, h2) in
+                      let hsg : leb sg rr ≡ true = grind only (hmr, hle) in
+                      rw (h1, h2, hsg) refl)) in
+            let hw2 : UC.ultra_depth 0 mx mx 0 0 mt s.tried s.left rr ewma ≡ mx =
+                bool_cases (leb s.left 0) (λ h1. rw h1 refl)
+                  (λ h1. bool_cases (ltb s.tried mt) (λ h2. rw (h1, h2) refl)
+                    (λ h2. rw (h1, h2, h0) refl)) in
+            let take1 = UC.clamp_left (UC.lesser mx rem) s.left in
+            rw (h, hw, hw2) (ap (take1 ∷◌) (go ewma sup (rem - take1) ss)))
+
+pub ultra_convex_gc_le_drafts : (al gc pc mn mx cd nd sg mt mr : ℕ) → gc ≤ mn → gc ≤ mx → gc ≤ cd →
+    UC.ultra_convex_count al gc pc mn mx cd nd sg mt mr ≡
+    UC.ultra_convex_count al gc pc gc gc gc 0 0 mt mr
+ultra_convex_gc_le_drafts al gc pc mn mx cd nd sg mt mr hmn hmx hcd =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = UC.next_ewma al ewma seen in
+      let base = UC.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      ap (λ l. (ne, l)) (go ne sup (gc - base) omega seen))
+  where
+    depth_ge : (mn0 mx0 cd0 nd0 sg0 mt0 tr lt rr ew : ℕ) → gc ≤ mn0 → gc ≤ mx0 → gc ≤ cd0 →
+        gc ≤ UC.ultra_depth mn0 mx0 cd0 nd0 sg0 mt0 tr lt rr ew
+    depth_ge mn0 mx0 cd0 nd0 sg0 mt0 tr lt rr ew g1 g2 g3 =
+        bool_cases (leb lt nd0) (λ h. rw h g2)
+          (λ h. bool_cases (ltb tr mt0) (λ h2. rw (h, h2) g3)
+            (λ h2. bool_cases (leb sg0 rr) (λ h3. rw (h, h2, h3) g2)
+              (λ h3. bool_cases (leb mx0 mn0) (λ h4. rw (h, h2, h3, h4) g1)
+                (λ h4. rw (h, h2, h3, h4) (omega only g1)))))
+
+    go : (ewma : ℕ) (sup : Bool) (rem : ℕ) → rem ≤ gc → (ss : List Seen) →
+        UC.alloc_ultra mn mx cd nd sg mt mr ewma sup rem ss ≡
+        UC.alloc_ultra gc gc gc 0 0 mt mr ewma sup rem ss
+    go _ _ _ _ [] = refl
+    go ewma sup rem hrem (s ∷ ss) =
+        let rr = UC.req_rate mt ewma s in
+        let cok = ltb s.tried mt || leb mr rr in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || not cok || eqb rem 0)
+          (λ h. rw h (ap (0 ∷◌) (go ewma sup rem hrem ss)))
+          (λ h.
+            let w1 = UC.ultra_depth mn mx cd nd sg mt s.tried s.left rr ewma in
+            let w2 = UC.ultra_depth gc gc gc 0 0 mt s.tried s.left rr ewma in
+            let h1 : UC.lesser w1 rem ≡ rem = lesser_ge w1 rem (omega only (hrem, depth_ge mn mx cd nd sg mt s.tried s.left rr ewma hmn hmx hcd)) in
+            let h2 : UC.lesser w2 rem ≡ rem = lesser_ge w2 rem (omega only (hrem, depth_ge gc gc gc 0 0 mt s.tried s.left rr ewma omega omega omega)) in
+            let take1 = UC.clamp_left rem s.left in
+            rw (h, h1, h2) (ap (take1 ∷◌) (go ewma sup (rem - take1) (omega only hrem) ss)))
+
+pub roofline_surge_zero_sg_zero_mt : (al gc rc pc mn md mx cd mf : ℕ) →
+    RS.roofline_surge_count al gc rc pc mn md mx cd mf 0 0 ≡
+    UC.ultra_convex_count al gc pc 0 mx 0 0 0 0 0
+roofline_surge_zero_sg_zero_mt al gc rc pc mn md mx cd mf =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = RS.next_ewma al ewma seen in
+      let base = RS.sum_fresh 0 seen in
+      let nd = RS.count_decodes 0 seen in
+      let sup = ltb pc base || leb gc base in
+      let frem = rc - base in
+      let fs = cond (eqb nd 0) 0 (frem / nd) in
+      ap (λ l. (ne, l)) (go ne sup fs frem (gc - base) seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (fs frem srem : ℕ) (ss : List Seen) →
+        RS.alloc_roof mn md mx cd mf 0 0 ewma sup fs frem srem ss ≡
+        UC.alloc_ultra 0 mx 0 0 0 0 0 ewma sup srem ss
+    go _ _ _ _ _ [] = refl
+    go ewma sup fs frem srem (s ∷ ss) =
+        let rr = RS.req_rate 0 ewma s in
+        let h0 : leb 0 rr ≡ true = grind in
+        let h0t : leb 0 s.tried ≡ true = grind in
+        let hlt0 : ltb s.tried 0 ≡ false = grind in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || eqb srem 0)
+          (λ h.
+            let hu : (sup || ltb 1 s.fresh || leb s.left 1 || not (ltb s.tried 0 || leb 0 rr) || eqb srem 0) ≡ true = grind only (h, h0) in
+            rw (h, hu) (ap (0 ∷◌) (go ewma sup fs frem srem ss)))
+          (λ h.
+            let hu : (sup || ltb 1 s.fresh || leb s.left 1 || not (ltb s.tried 0 || leb 0 rr) || eqb srem 0) ≡ false = grind only (h, h0) in
+            let hl0 : leb s.left 0 ≡ false = grind only h in
+            let take1 = RS.clamp_left (RS.lesser mx srem) s.left in
+            rw (h, hu, h0t, h0, hl0, hlt0) (ap (take1 ∷◌) (go ewma sup fs (frem - take1) (srem - take1) ss)))
+
+pub roofline_surge_high_mf_is_ultra_convex : (al gc rc pc mn mx cd mf sg mt : ℕ) → gc ≤ mf →
+    RS.roofline_surge_count al gc rc pc mn mx mx cd mf sg mt ≡
+    UC.ultra_convex_count al gc pc mn mx cd 0 sg mt 0
+roofline_surge_high_mf_is_ultra_convex al gc rc pc mn mx cd mf sg mt hmf =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = RS.next_ewma al ewma seen in
+      let base = RS.sum_fresh 0 seen in
+      let nd = RS.count_decodes 0 seen in
+      let sup = ltb pc base || leb gc base in
+      let frem = rc - base in
+      let fs = cond (eqb nd 0) 0 (frem / nd) in
+      ap (λ l. (ne, l)) (go ne sup fs frem (gc - base) omega seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (fs frem srem : ℕ) → srem ≤ gc → (ss : List Seen) →
+        RS.alloc_roof mn mx mx cd mf sg mt ewma sup fs frem srem ss ≡
+        UC.alloc_ultra mn mx cd 0 sg mt 0 ewma sup srem ss
+    go _ _ _ _ _ _ [] = refl
+    go ewma sup fs frem srem hrem (s ∷ ss) =
+        let rr = RS.req_rate mt ewma s in
+        let h0 : leb 0 rr ≡ true = grind in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || eqb srem 0)
+          (λ h.
+            let hu : (sup || ltb 1 s.fresh || leb s.left 1 || not (ltb s.tried mt || leb 0 rr) || eqb srem 0) ≡ true = grind only (h, h0) in
+            rw (h, hu) (ap (0 ∷◌) (go ewma sup fs frem srem hrem ss)))
+          (λ h.
+            let hu : (sup || ltb 1 s.fresh || leb s.left 1 || not (ltb s.tried mt || leb 0 rr) || eqb srem 0) ≡ false = grind only (h, h0) in
+            let hl0 : leb s.left 0 ≡ false = grind only h in
+            let allow = RS.larger (RS.lesser fs frem) mf in
+            let ha : RS.lesser allow srem ≡ srem = lesser_ge allow srem (grind only (hrem, hmf)) in
+            bool_cases (ltb s.tried mt)
+              (λ hlt.
+                let hge : leb mt s.tried ≡ false = grind only hlt in
+                let take1 = RS.clamp_left (RS.lesser cd srem) s.left in
+                rw (h, hu, hl0, hlt, hge, ha) (ap (take1 ∷◌) (go ewma sup fs (frem - take1) (srem - take1) (omega only hrem) ss)))
+              (λ hlt.
+                let hge : leb mt s.tried ≡ true = grind only hlt in
+                bool_cases (leb sg rr)
+                  (λ hsg.
+                    let take1 = RS.clamp_left (RS.lesser mx srem) s.left in
+                    rw (h, hu, hl0, hlt, hge, hsg) (ap (take1 ∷◌) (go ewma sup fs (frem - take1) (srem - take1) (omega only hrem) ss)))
+                  (λ hsg.
+                    let w = RS.mid_depth mn mx cd mt s.tried rr ewma in
+                    let take1 = RS.clamp_left (RS.lesser w srem) s.left in
+                    rw (h, hu, hl0, hlt, hge, hsg, ha) (ap (take1 ∷◌) (go ewma sup fs (frem - take1) (srem - take1) (omega only hrem) ss)))))
+
+pub roofline_surge_high_mf_drop_rc : (al gc rc pc mn md mx cd mf sg mt : ℕ) → gc ≤ mf →
+    RS.roofline_surge_count al gc rc pc mn md mx cd mf sg mt ≡
+    RS.roofline_surge_count al gc 0 pc mn md mx cd gc sg mt
+roofline_surge_high_mf_drop_rc al gc rc pc mn md mx cd mf sg mt hmf =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = RS.next_ewma al ewma seen in
+      let base = RS.sum_fresh 0 seen in
+      let nd = RS.count_decodes 0 seen in
+      let sup = ltb pc base || leb gc base in
+      let frem1 = rc - base in
+      let frem2 = 0 - base in
+      let fs1 = cond (eqb nd 0) 0 (frem1 / nd) in
+      let fs2 = cond (eqb nd 0) 0 (frem2 / nd) in
+      ap (λ l. (ne, l)) (go ne sup fs1 frem1 fs2 frem2 (gc - base) omega seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (fs1 frem1 fs2 frem2 srem : ℕ) → srem ≤ gc → (ss : List Seen) →
+        RS.alloc_roof mn md mx cd mf sg mt ewma sup fs1 frem1 srem ss ≡
+        RS.alloc_roof mn md mx cd gc sg mt ewma sup fs2 frem2 srem ss
+    go _ _ _ _ _ _ _ _ [] = refl
+    go ewma sup fs1 frem1 fs2 frem2 srem hrem (s ∷ ss) =
+        let rr = RS.req_rate mt ewma s in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || eqb srem 0)
+          (λ h. rw h (ap (0 ∷◌) (go ewma sup fs1 frem1 fs2 frem2 srem hrem ss)))
+          (λ h. bool_cases (leb mt s.tried && leb sg rr)
+            (λ hs.
+              let take1 = RS.clamp_left (RS.lesser mx srem) s.left in
+              rw (h, hs) (ap (take1 ∷◌) (go ewma sup fs1 (frem1 - take1) fs2 (frem2 - take1) (srem - take1) (omega only hrem) ss)))
+            (λ hs.
+              let a1 = RS.larger (RS.lesser fs1 frem1) mf in
+              let a2 = RS.larger (RS.lesser fs2 frem2) gc in
+              let ha1 : RS.lesser a1 srem ≡ srem = lesser_ge a1 srem (grind only (hrem, hmf)) in
+              let ha2 : RS.lesser a2 srem ≡ srem = lesser_ge a2 srem (grind only hrem) in
+              let w = RS.mid_depth mn md cd mt s.tried rr ewma in
+              let take1 = RS.clamp_left (RS.lesser w srem) s.left in
+              rw (h, hs, ha1, ha2) (ap (take1 ∷◌) (go ewma sup fs1 (frem1 - take1) fs2 (frem2 - take1) (srem - take1) (omega only hrem) ss))))
+
+pub roofline_surge_md_le_mn : (al gc rc pc mn md mx cd mf sg mt : ℕ) → md ≤ mn →
+    RS.roofline_surge_count al gc rc pc mn md mx cd mf sg mt ≡
+    RS.roofline_surge_count al gc rc pc mn mn mx cd mf sg mt
+roofline_surge_md_le_mn al gc rc pc mn md mx cd mf sg mt hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = RS.next_ewma al ewma seen in
+      let base = RS.sum_fresh 0 seen in
+      let nd = RS.count_decodes 0 seen in
+      let sup = ltb pc base || leb gc base in
+      let frem = rc - base in
+      let fs = cond (eqb nd 0) 0 (frem / nd) in
+      ap (λ l. (ne, l)) (go ne sup fs frem (gc - base) seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (fs frem srem : ℕ) (ss : List Seen) →
+        RS.alloc_roof mn md mx cd mf sg mt ewma sup fs frem srem ss ≡
+        RS.alloc_roof mn mn mx cd mf sg mt ewma sup fs frem srem ss
+    go _ _ _ _ _ [] = refl
+    go ewma sup fs frem srem (s ∷ ss) =
+        let rr = RS.req_rate mt ewma s in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || eqb srem 0)
+          (λ h. rw h (ap (0 ∷◌) (go ewma sup fs frem srem ss)))
+          (λ h. bool_cases (leb mt s.tried && leb sg rr)
+            (λ hs.
+              let take1 = RS.clamp_left (RS.lesser mx srem) s.left in
+              rw (h, hs) (ap (take1 ∷◌) (go ewma sup fs (frem - take1) (srem - take1) ss)))
+            (λ hs.
+              let h1 : leb md mn ≡ true = grind only hle in
+              let h2 : leb mn mn ≡ true = grind in
+              let hw : RS.mid_depth mn md cd mt s.tried rr ewma ≡ RS.mid_depth mn mn cd mt s.tried rr ewma =
+                  bool_cases (ltb s.tried mt) (λ ht. rw ht refl) (λ ht. rw (ht, h1, h2) refl) in
+              let w = RS.mid_depth mn mn cd mt s.tried rr ewma in
+              let allow = RS.larger (RS.lesser fs frem) mf in
+              let take1 = RS.clamp_left (RS.lesser w (RS.lesser allow srem)) s.left in
+              rw (h, hs, hw) (ap (take1 ∷◌) (go ewma sup fs (frem - take1) (srem - take1) ss))))
+
+pub streak_adaptive_mx_le_mn : (al gc pc mn mx mr : ℕ) → mx ≤ mn →
+    SA.streak_adaptive_count al gc pc mn mx mr ≡
+    SA.streak_adaptive_count al gc pc mn mn mr
+streak_adaptive_mx_le_mn al gc pc mn mx mr hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = SA.next_ewma al ewma seen in
+      let base = SA.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      ap (λ l. (ne, l)) (go ne sup (gc - base) seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (rem : ℕ) (ss : List Seen) →
+        SA.alloc_streak mn mx mr ewma sup rem ss ≡
+        SA.alloc_streak mn mn mr ewma sup rem ss
+    go _ _ _ [] = refl
+    go ewma sup rem (s ∷ ss) =
+        let h1 : leb mx mn ≡ true = grind only hle in
+        let h2 : leb mn mn ≡ true = grind in
+        rw (h1, h2)
+          (let rr = SA.req_rate ewma s in
+           let cok = ltb s.tried 4 || leb mr rr in
+           bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || not cok || eqb rem 0)
+             (λ h. rw h (ap (0 ∷◌) (go ewma sup rem ss)))
+             (λ h.
+               let take1 = SA.clamp_left (SA.lesser mn rem) s.left in
+               rw h (ap (take1 ∷◌) (go ewma sup (rem - take1) ss))))
+
+pub streak_adaptive_gc_le_mn : (al gc pc mn mx mr : ℕ) → gc ≤ mn →
+    SA.streak_adaptive_count al gc pc mn mx mr ≡
+    SA.streak_adaptive_count al gc pc gc gc mr
+streak_adaptive_gc_le_mn al gc pc mn mx mr hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = SA.next_ewma al ewma seen in
+      let base = SA.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      ap (λ l. (ne, l)) (go ne sup (gc - base) omega seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (rem : ℕ) → rem ≤ gc → (ss : List Seen) →
+        SA.alloc_streak mn mx mr ewma sup rem ss ≡
+        SA.alloc_streak gc gc mr ewma sup rem ss
+    go _ _ _ _ [] = refl
+    go ewma sup rem hrem (s ∷ ss) =
+        let rr = SA.req_rate ewma s in
+        let cok = ltb s.tried 4 || leb mr rr in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1 || not cok || eqb rem 0)
+          (λ h. rw h (ap (0 ∷◌) (go ewma sup rem hrem ss)))
+          (λ h.
+            let w1 = SA.prop_depth mn mx rr ewma in
+            let hw1 : gc ≤ w1 = bool_cases (leb mx mn) (λ hb. rw hb hle) (λ hb. rw hb (omega only hle)) in
+            let h1 : SA.lesser w1 rem ≡ rem = lesser_ge w1 rem (omega only (hrem, hw1)) in
+            let hgg : leb gc gc ≡ true = grind in
+            let h2 : SA.lesser gc rem ≡ rem = lesser_ge gc rem hrem in
+            let take1 = SA.clamp_left rem s.left in
+            rw (h, h1, hgg, h2) (ap (take1 ∷◌) (go ewma sup (rem - take1) (omega only hrem) ss)))
+
+pub adaptive_budget_mx_le_mn : (al gc mn mx fl mr hr : ℕ) → mx ≤ mn →
+    AB.adaptive_budget_count al gc mn mx fl mr hr ≡
+    AB.adaptive_budget_count al gc mn mn fl mr 0
+adaptive_budget_mx_le_mn al gc mn mx fl mr hr hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = AB.next_ewma al ewma seen in
+      let h1 : leb mx mn ≡ true = grind only hle in
+      let h2 : leb mn mn ≡ true = grind in
+      let base = AB.sum_fresh 0 seen in
+      ap (λ l. (ne, l)) (rw (h1, h2) (go (leb gc base) (gc - base) seen)))
+  where
+    go : (over : Bool) (rem : ℕ) (ss : List Seen) →
+        AB.alloc_adaptive mn mn fl mr hr over rem ss ≡
+        AB.alloc_adaptive mn mn fl mr 0 over rem ss
+    go _ _ [] = refl
+    go over rem (s ∷ ss) =
+        bool_cases (ltb 1 s.fresh || leb s.left 1 || not (AB.rate_ok mr s))
+          (λ h. rw h (ap (0 ∷◌) (go over rem ss)))
+          (λ h. bool_cases over
+            (λ ho. rw (h, ho) (ap (AB.clamp_left fl s.left ∷◌) (go over rem ss)))
+            (λ ho.
+              let hc1 : cond (AB.rate_ok hr s) mn mn ≡ mn = bool_cases (AB.rate_ok hr s) (λ hx. rw hx refl) (λ hx. rw hx refl) in
+              let hc2 : cond (AB.rate_ok 0 s) mn mn ≡ mn = bool_cases (AB.rate_ok 0 s) (λ hx. rw hx refl) (λ hx. rw hx refl) in
+              let take1 = AB.clamp_left (AB.lesser mn rem) s.left in
+              rw (h, ho, hc1, hc2) (ap (take1 ∷◌) (go over (rem - take1) ss))))
+
+pub adaptive_budget_hr_le_mr : (al gc mn mx fl mr hr : ℕ) → hr ≤ mr →
+    AB.adaptive_budget_count al gc mn mx fl mr hr ≡
+    AB.adaptive_budget_count al gc mn mx fl mr 0
+adaptive_budget_hr_le_mr al gc mn mx fl mr hr hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = AB.next_ewma al ewma seen in
+      let depth = AB.eff_depth mn mx ne in
+      let base = AB.sum_fresh 0 seen in
+      ap (λ l. (ne, l)) (go depth (leb gc base) (gc - base) seen))
+  where
+    go : (depth : ℕ) (over : Bool) (rem : ℕ) (ss : List Seen) →
+        AB.alloc_adaptive depth mn fl mr hr over rem ss ≡
+        AB.alloc_adaptive depth mn fl mr 0 over rem ss
+    go _ _ _ [] = refl
+    go depth over rem (s ∷ ss) =
+        bool_cases (ltb 1 s.fresh || leb s.left 1 || not (AB.rate_ok mr s))
+          (λ h. rw h (ap (0 ∷◌) (go depth over rem ss)))
+          (λ h.
+            let hmr : AB.rate_ok mr s ≡ true = grind only h in
+            let hhr : AB.rate_ok hr s ≡ true =
+                bool_cases (ltb s.tried 4)
+                  (λ h4. rw h4 refl)
+                  (λ h4. bool_cases (eqb mr 0)
+                    (λ h0.
+                      let hz : hr ≡ 0 = grind only (h0, hle) in
+                      rw (h4, hz) refl)
+                    (λ h0.
+                      let hge : leb mr ((cond (ltb (AB.cap_num s.right) (AB.cap_num s.tried)) (AB.cap_num s.right) (AB.cap_num s.tried) * 100) / AB.cap_num s.tried) ≡ true =
+                          rw (h4, h0) hmr in
+                      bool_cases (eqb hr 0) (λ hh0. rw (h4, hh0) refl)
+                        (λ hh0. rw (h4, hh0) (grind only (hge, hle))))) in
+            let h0t : AB.rate_ok 0 s ≡ true = bool_cases (ltb s.tried 4) (λ h4. rw h4 refl) (λ h4. rw h4 refl) in
+            bool_cases over
+              (λ ho. rw (h, ho) (ap (AB.clamp_left fl s.left ∷◌) (go depth over rem ss)))
+              (λ ho.
+                let take1 = AB.clamp_left (AB.lesser depth rem) s.left in
+                rw (h, ho, hhr, h0t) (ap (take1 ∷◌) (go depth over (rem - take1) ss))))
+
+pub adaptive_budget_high_mr : (al gc mn mx fl mr hr : ℕ) → 101 ≤ mr →
+    AB.adaptive_budget_count al gc mn mx fl mr hr ≡
+    AB.adaptive_budget_count al gc mn mx fl 101 0
+adaptive_budget_high_mr al gc mn mx fl mr hr hmr =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = AB.next_ewma al ewma seen in
+      let depth = AB.eff_depth mn mx ne in
+      let base = AB.sum_fresh 0 seen in
+      ap (λ l. (ne, l)) (go depth (leb gc base) (gc - base) seen))
+  where
+    rok_high : (k : ℕ) (s : Seen) → 101 ≤ k → AB.rate_ok k s ≡ ltb s.tried 4
+    rok_high k s hk =
+        bool_cases (ltb s.tried 4) (λ h4. rw h4 refl)
+          (λ h4.
+            let h0 : eqb k 0 ≡ false = grind only hk in
+            let t = AB.cap_num s.tried in
+            let r = cond (ltb (AB.cap_num s.right) t) (AB.cap_num s.right) t in
+            let h100 : (r * 100) / t ≤ 100 = rate_le_100 r t (grind only h4) grind in
+            let hf : leb k ((r * 100) / t) ≡ false = grind only (h100, hk) in
+            rw (h4, h0, hf) refl)
+
+    go : (depth : ℕ) (over : Bool) (rem : ℕ) (ss : List Seen) →
+        AB.alloc_adaptive depth mn fl mr hr over rem ss ≡
+        AB.alloc_adaptive depth mn fl 101 0 over rem ss
+    go _ _ _ [] = refl
+    go depth over rem (s ∷ ss) =
+        let e1 : AB.rate_ok mr s ≡ ltb s.tried 4 = rok_high mr s hmr in
+        let e2 : AB.rate_ok 101 s ≡ ltb s.tried 4 = rok_high 101 s omega in
+        rw (e1, e2)
+          (bool_cases (ltb 1 s.fresh || leb s.left 1 || not (ltb s.tried 4))
+            (λ h. rw h (ap (0 ∷◌) (go depth over rem ss)))
+            (λ h.
+              let h4 : ltb s.tried 4 ≡ true = grind only h in
+              let hhr : AB.rate_ok hr s ≡ true = rw h4 refl in
+              let h0 : AB.rate_ok 0 s ≡ true = rw h4 refl in
+              bool_cases over
+                (λ ho. rw (h, ho) (ap (AB.clamp_left fl s.left ∷◌) (go depth over rem ss)))
+                (λ ho.
+                  let take1 = AB.clamp_left (AB.lesser depth rem) s.left in
+                  rw (h, ho, hhr, h0) (ap (take1 ∷◌) (go depth over (rem - take1) ss)))))
+
+pub adaptive_budget_flat_zero_fl_is_streak : (al gc mn mx mr hr : ℕ) → mx ≤ mn →
+    AB.adaptive_budget_count al gc mn mx 0 mr hr ≡
+    SA.streak_adaptive_count al gc 1048576 mn mn mr
+adaptive_budget_flat_zero_fl_is_streak al gc mn mx mr hr hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = AB.next_ewma al ewma seen in
+      let h1 : leb mx mn ≡ true = grind only hle in
+      let base = AB.sum_fresh 0 seen in
+      let hb : base ≤ 1048576 = sum_fresh_le 0 seen omega in
+      let hlt : ltb 1048576 base ≡ false = grind only hb in
+      ap (λ l. (ne, l)) (rw (h1, hlt) (go ne (leb gc base) (gc - base) seen)))
+  where
+    go : (ewma : ℕ) (over : Bool) (rem : ℕ) (ss : List Seen) →
+        AB.alloc_adaptive mn mn 0 mr hr over rem ss ≡
+        SA.alloc_streak mn mn mr ewma over rem ss
+    go _ _ _ [] = refl
+    go ewma over rem (s ∷ ss) =
+        let erok : AB.rate_ok mr s ≡ (ltb s.tried 4 || leb mr (SA.req_rate ewma s)) = rate_ok_4_eq mr ewma s in
+        let hmn : leb mn mn ≡ true = grind in
+        rw (erok, hmn)
+          (bool_cases (ltb 1 s.fresh || leb s.left 1 || not (ltb s.tried 4 || leb mr (SA.req_rate ewma s)))
+            (λ h.
+              let hs : (over || ltb 1 s.fresh || leb s.left 1 || not (ltb s.tried 4 || leb mr (SA.req_rate ewma s)) || eqb rem 0) ≡ true = grind only h in
+              rw (h, hs) (ap (0 ∷◌) (go ewma over rem ss)))
+            (λ h. bool_cases over
+              (λ ho.
+                let hz : AB.clamp_left 0 s.left ≡ 0 = clamp_zero s.left in
+                rw (h, ho, hz) (ap (0 ∷◌) (go ewma true rem ss)))
+              (λ ho.
+                let hc : cond (AB.rate_ok hr s) mn mn ≡ mn = bool_cases (AB.rate_ok hr s) (λ hx. rw hx refl) (λ hx. rw hx refl) in
+                bool_cases (eqb rem 0)
+                  (λ hr0.
+                    let hrz : rem ≡ 0 = grind only hr0 in
+                    let hls : AB.lesser mn 0 ≡ 0 = let hf : ltb mn 0 ≡ false = grind in rw hf refl in
+                    let hz : AB.clamp_left 0 s.left ≡ 0 = clamp_zero s.left in
+                    let hsub : 0 - 0 ≡ 0 = refl in
+                    let hs : (false || ltb 1 s.fresh || leb s.left 1 || not (ltb s.tried 4 || leb mr (SA.req_rate ewma s)) || eqb 0 0) ≡ true = grind in
+                    rw (h, ho, hc, hrz, hls, hz, hsub, hs) (ap (0 ∷◌) (go ewma false 0 ss)))
+                  (λ hr0.
+                    let hs : (false || ltb 1 s.fresh || leb s.left 1 || not (ltb s.tried 4 || leb mr (SA.req_rate ewma s)) || eqb rem 0) ≡ false = grind only (h, hr0) in
+                    let take1 = AB.clamp_left (AB.lesser mn rem) s.left in
+                    rw (h, ho, hc, hs) (ap (take1 ∷◌) (go ewma false (rem - take1) ss))))))
+
+pub two_pass_mx_le_mn : (al gc pc mn mx hp mr pb : ℕ) → mx ≤ mn →
+    TP.two_pass_count al gc pc mn mx hp mr pb ≡
+    TP.two_pass_count al gc pc mn mn hp mr pb
+two_pass_mx_le_mn al gc pc mn mx hp mr pb hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = TP.next_ewma al ewma seen in
+      let base = TP.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      let rem = gc - base in
+      let ehn : TP.high_need mn mx hp ne 0 seen ≡ TP.high_need mn mn hp ne 0 seen = hn_eq ne 0 seen in
+      let need = TP.high_need mn mn hp ne 0 seen in
+      let hi = TP.lesser rem need in
+      let lo = rem - hi in
+      ap (λ l. (ne, l)) (rw ehn (go ne sup hi lo seen)))
+  where
+    hn_eq : (ewma acc : ℕ) (ss : List Seen) → TP.high_need mn mx hp ewma acc ss ≡ TP.high_need mn mn hp ewma acc ss
+    hn_eq _ _ [] = refl
+    hn_eq ewma acc (s ∷ ss) =
+        let h1 : leb mx mn ≡ true = grind only hle in
+        let h2 : leb mn mn ≡ true = grind in
+        rw (h1, h2) (hn_eq ewma (cond (TP.is_hot hp ewma s) (TP.add_cap_u acc (TP.clamp_left mn s.left)) acc) ss)
+
+    go : (ewma : ℕ) (sup : Bool) (hi lo : ℕ) (ss : List Seen) →
+        TP.alloc_two_pass mn mx hp mr pb ewma sup hi lo ss ≡
+        TP.alloc_two_pass mn mn hp mr pb ewma sup hi lo ss
+    go _ _ _ _ [] = refl
+    go ewma sup hi lo (s ∷ ss) =
+        let h1 : leb mx mn ≡ true = grind only hle in
+        let h2 : leb mn mn ≡ true = grind in
+        rw (h1, h2)
+          (bool_cases (sup || ltb 1 s.fresh || leb s.left 1)
+            (λ h. rw h (ap (0 ∷◌) (go ewma sup hi lo ss)))
+            (λ h. bool_cases (TP.is_hot hp ewma s)
+              (λ hh.
+                let take1 = TP.clamp_left (TP.lesser mn hi) s.left in
+                rw (h, hh) (ap (take1 ∷◌) (go ewma sup (hi - take1) lo ss)))
+              (λ hh.
+                let rr = TP.req_rate ewma s in
+                let cok = ltb s.tried 4 || leb mr rr in
+                bool_cases (not cok || eqb lo 0)
+                  (λ hc. rw (h, hh, hc) (ap (0 ∷◌) (go ewma sup hi lo ss)))
+                  (λ hc.
+                    let take1 = TP.clamp_left (TP.lesser (TP.lesser mn pb) lo) s.left in
+                    rw (h, hh, hc) (ap (take1 ∷◌) (go ewma sup hi (lo - take1) ss))))))
+
+pub two_pass_hp_le_mr : (al gc pc mn mx hp mr pb : ℕ) → hp ≤ mr →
+    TP.two_pass_count al gc pc mn mx hp mr pb ≡
+    TP.two_pass_count al gc pc mn mx hp 101 pb
+two_pass_hp_le_mr al gc pc mn mx hp mr pb hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = TP.next_ewma al ewma seen in
+      let base = TP.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      let rem = gc - base in
+      let need = TP.high_need mn mx hp ne 0 seen in
+      let hi = TP.lesser rem need in
+      let lo = rem - hi in
+      ap (λ l. (ne, l)) (go ne sup hi lo seen))
+  where
+    go : (ewma : ℕ) (sup : Bool) (hi lo : ℕ) (ss : List Seen) →
+        TP.alloc_two_pass mn mx hp mr pb ewma sup hi lo ss ≡
+        TP.alloc_two_pass mn mx hp 101 pb ewma sup hi lo ss
+    go _ _ _ _ [] = refl
+    go ewma sup hi lo (s ∷ ss) =
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1)
+          (λ h. rw h (ap (0 ∷◌) (go ewma sup hi lo ss)))
+          (λ h. bool_cases (TP.is_hot hp ewma s)
+            (λ hh.
+              let take1 = TP.clamp_left (TP.lesser (TP.prop_depth mn mx (TP.req_rate ewma s) ewma) hi) s.left in
+              rw (h, hh) (ap (take1 ∷◌) (go ewma sup (hi - take1) lo ss)))
+            (λ hh.
+              let rr = TP.req_rate ewma s in
+              let ecok : (ltb s.tried 4 || leb mr rr) ≡ (ltb s.tried 4 || leb 101 rr) =
+                  bool_cases (ltb s.tried 4) (λ h4. rw h4 refl)
+                    (λ h4.
+                      let hge4 : leb 4 s.tried ≡ true = grind only h4 in
+                      let hf1 : leb hp rr ≡ false = grind only (h, hh, hge4) in
+                      let hf2 : leb mr rr ≡ false = grind only (hf1, hle) in
+                      let hrr : rr ≤ 100 = req_rate_ge_le100 4 ewma s (grind only h4) in
+                      let hf3 : leb 101 rr ≡ false = grind only hrr in
+                      rw (h4, hf2, hf3) refl) in
+              rw (h, hh, ecok)
+                (bool_cases (not (ltb s.tried 4 || leb 101 rr) || eqb lo 0)
+                  (λ hc. rw hc (ap (0 ∷◌) (go ewma sup hi lo ss)))
+                  (λ hc.
+                    let take1 = TP.clamp_left (TP.lesser (TP.lesser (TP.prop_depth mn mx rr ewma) pb) lo) s.left in
+                    rw hc (ap (take1 ∷◌) (go ewma sup hi (lo - take1) ss))))))
+
+pub two_pass_high_hp_high_pb_is_streak : (al gc pc mn mx hp mr pb : ℕ) → 101 ≤ hp → mn ≤ pb → mx ≤ pb →
+    TP.two_pass_count al gc pc mn mx hp mr pb ≡
+    SA.streak_adaptive_count al gc pc mn mx mr
+two_pass_high_hp_high_pb_is_streak al gc pc mn mx hp mr pb hhp hmn hmx =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = TP.next_ewma al ewma seen in
+      let base = TP.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      let rem = gc - base in
+      let ehn : TP.high_need mn mx hp ne 0 seen ≡ 0 = hn_zero ne seen in
+      let hhi : TP.lesser rem 0 ≡ 0 = let hf : ltb rem 0 ≡ false = grind in rw hf refl in
+      let hlo : rem - 0 ≡ rem = omega in
+      ap (λ l. (ne, l)) (rw (ehn, hhi, hlo) (go ne sup rem seen)))
+  where
+    hot_false : (ewma : ℕ) (s : Seen) → TP.is_hot hp ewma s ≡ false
+    hot_false ewma s =
+        bool_cases (leb 4 s.tried)
+          (λ h4.
+            let hrr : TP.req_rate ewma s ≤ 100 = req_rate_ge_le100 4 ewma s (grind only h4) in
+            let hf : leb hp (TP.req_rate ewma s) ≡ false = grind only (hrr, hhp) in
+            grind only hf)
+          (λ h4. grind only h4)
+
+    hn_zero : (ewma : ℕ) (ss : List Seen) → TP.high_need mn mx hp ewma 0 ss ≡ 0
+    hn_zero _ [] = refl
+    hn_zero ewma (s ∷ ss) = rw (hot_false ewma s) (hn_zero ewma ss)
+
+    pd_le_pb : (rr ewma : ℕ) → TP.prop_depth mn mx rr ewma ≤ pb
+    pd_le_pb rr ewma =
+        bool_cases (leb mx mn)
+          (λ h. rw h hmn)
+          (λ h.
+            let blend = cond (leb ((rr * 3 + ewma) / 4) 100) ((rr * 3 + ewma) / 4) 100 in
+            let hb : blend ≤ 100 = grind in
+            let hd : ((mx - mn) * blend) / 100 ≤ mx - mn = div100_le (mx - mn) blend hb in
+            rw h (omega only (h, hd, hmx)))
+
+    go : (ewma : ℕ) (sup : Bool) (rem : ℕ) (ss : List Seen) →
+        TP.alloc_two_pass mn mx hp mr pb ewma sup 0 rem ss ≡
+        SA.alloc_streak mn mx mr ewma sup rem ss
+    go _ _ _ [] = refl
+    go ewma sup rem (s ∷ ss) =
+        let hh = hot_false ewma s in
+        let rr = TP.req_rate ewma s in
+        let cok = ltb s.tried 4 || leb mr rr in
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1)
+          (λ h.
+            let hs : (sup || ltb 1 s.fresh || leb s.left 1 || not cok || eqb rem 0) ≡ true = grind only h in
+            rw (h, hs) (ap (0 ∷◌) (go ewma sup rem ss)))
+          (λ h. bool_cases (not cok || eqb rem 0)
+            (λ hc.
+              let hs : (sup || ltb 1 s.fresh || leb s.left 1 || not cok || eqb rem 0) ≡ true = grind only hc in
+              rw (h, hh, hc, hs) (ap (0 ∷◌) (go ewma sup rem ss)))
+            (λ hc.
+              let hs : (sup || ltb 1 s.fresh || leb s.left 1 || not cok || eqb rem 0) ≡ false = grind only (h, hc) in
+              let pd = TP.prop_depth mn mx rr ewma in
+              let hpb : TP.lesser pd pb ≡ pd =
+                  bool_cases (ltb pd pb) (λ hl. rw hl refl) (λ hl. rw hl (omega only (hl, pd_le_pb rr ewma))) in
+              let take1 = TP.clamp_left (TP.lesser pd rem) s.left in
+              rw (h, hh, hc, hs, hpb) (ap (take1 ∷◌) (go ewma sup (rem - take1) ss))))
+
+pub finishing_hp_le_mr : (al gc pc mn mx nd hp mr pb : ℕ) → hp ≤ mr →
+    FT.finishing_two_pass_count al gc pc mn mx nd hp mr pb ≡
+    FT.finishing_two_pass_count al gc pc mn mx nd hp 101 pb
+finishing_hp_le_mr al gc pc mn mx nd hp mr pb hle =
+    count_ext ℕ 50 _ _ (λ ewma seen.
+      let ne = FT.next_ewma al ewma seen in
+      let base = FT.sum_fresh 0 seen in
+      let sup = ltb pc base || leb gc base in
+      let rem = gc - base in
+      let est : FT.scan_tiers mn mx nd hp mr ne 0 0 seen ≡ FT.scan_tiers mn mx nd hp 101 ne 0 0 seen = st_eq ne 0 0 seen in
+      let st = FT.scan_tiers mn mx nd hp 101 ne 0 0 seen in
+      let hi = FT.lesser rem st.0 in
+      let lo = rem - hi in
+      let lsh = cond (eqb st.1 0) pb (FT.most pb (lo / st.1)) in
+      ap (λ l. (ne, l)) (rw est (go ne lsh sup hi lo seen)))
+  where
+    ok_eq : (ewma : ℕ) (s : Seen) → leb s.fresh 1 && ltb 1 s.left ≡ true → FT.is_prio nd hp ewma s ≡ false →
+        (ltb s.tried 4 || leb mr (FT.req_rate ewma s)) ≡ (ltb s.tried 4 || leb 101 (FT.req_rate ewma s))
+    ok_eq ewma s hfl hnp =
+        let rr = FT.req_rate ewma s in
+        bool_cases (ltb s.tried 4) (λ h4. rw h4 refl)
+          (λ h4.
+            let hge4 : leb 4 s.tried ≡ true = grind only h4 in
+            let hf1 : leb hp rr ≡ false = grind only (hfl, hnp, hge4) in
+            let hf2 : leb mr rr ≡ false = grind only (hf1, hle) in
+            let hrr : rr ≤ 100 = req_rate_ge_le100 4 ewma s (grind only h4) in
+            let hf3 : leb 101 rr ≡ false = grind only hrr in
+            rw (h4, hf2, hf3) refl)
+
+    st_eq : (ewma need lc : ℕ) (ss : List Seen) →
+        FT.scan_tiers mn mx nd hp mr ewma need lc ss ≡ FT.scan_tiers mn mx nd hp 101 ewma need lc ss
+    st_eq _ _ _ [] = refl
+    st_eq ewma need lc (s ∷ ss) =
+        bool_cases (leb s.fresh 1 && ltb 1 s.left)
+          (λ hfl. bool_cases (FT.is_prio nd hp ewma s)
+            (λ hp1. rw (hfl, hp1) (st_eq ewma (FT.add_cap_u need (FT.clamp_left (FT.prio_want mn mx nd ewma s) s.left)) lc ss))
+            (λ hp1.
+              let eok = ok_eq ewma s hfl hp1 in
+              rw (hfl, hp1, eok) (st_eq ewma need (cond (ltb s.tried 4 || leb 101 (FT.req_rate ewma s)) (FT.add_cap_u lc 1) lc) ss)))
+          (λ hfl. rw hfl (st_eq ewma need lc ss))
+
+    go : (ewma lsh : ℕ) (sup : Bool) (hi lo : ℕ) (ss : List Seen) →
+        FT.alloc_finishing mn mx nd hp mr lsh ewma sup hi lo ss ≡
+        FT.alloc_finishing mn mx nd hp 101 lsh ewma sup hi lo ss
+    go _ _ _ _ _ [] = refl
+    go ewma lsh sup hi lo (s ∷ ss) =
+        bool_cases (sup || ltb 1 s.fresh || leb s.left 1)
+          (λ h. rw h (ap (0 ∷◌) (go ewma lsh sup hi lo ss)))
+          (λ h. bool_cases (FT.is_prio nd hp ewma s)
+            (λ hp1.
+              let take1 = FT.clamp_left (FT.lesser (FT.prio_want mn mx nd ewma s) hi) s.left in
+              rw (h, hp1) (ap (take1 ∷◌) (go ewma lsh sup (hi - take1) lo ss)))
+            (λ hp1.
+              let hfl : leb s.fresh 1 && ltb 1 s.left ≡ true = grind only h in
+              let eok = ok_eq ewma s hfl hp1 in
+              rw (h, hp1, eok)
+                (bool_cases (not (ltb s.tried 4 || leb 101 (FT.req_rate ewma s)) || eqb lo 0)
+                  (λ hc. rw hc (ap (0 ∷◌) (go ewma lsh sup hi lo ss)))
+                  (λ hc.
+                    let take1 = FT.clamp_left (FT.lesser (FT.lesser (FT.prop_depth mn mx (FT.req_rate ewma s) ewma) lsh) lo) s.left in
+                    rw hc (ap (take1 ∷◌) (go ewma lsh sup hi (lo - take1) ss))))))
