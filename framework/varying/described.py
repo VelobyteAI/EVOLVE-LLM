@@ -6,18 +6,22 @@ Each scheduler needs a description, and each part of a kind that the library has
 A place has one if its part says it. After the words of a part come the numbers that the library lists first for it, read from its package.
 Out: one JSON object with the descriptions, by PACKAGE.PART and by PACKAGE.PART.PARAMETER, also of parts that need none and have one.
 An exit of 1 names those that are missing or too long, that call the arguments of a part otherwise than its package, or that leave a number unexplained.
+Parts whose pages still do that are listed in `unexplained`, beside this file. That list only gets shorter: a part that explains all its numbers has to leave it.
 Whether a text is true, nothing here can tell.
 """
 import json
 import re
 import sys
+from pathlib import Path
 
 from .chooser import CHOOSERS, chooses
+from .evolve import ROOT
 from .forms import part_of
 from .library import Library, folder_of, packages
 
 SCHEDULER = ("component.Component", ("component.Either", "serving.Handle", "packing.Channel"))
 LONGEST = 420
+OPEN = Path(__file__).with_name("unexplained")
 
 
 def description(word):
@@ -91,7 +95,11 @@ def main():
     wrong = [f"{part} has no description: library/engine/{part.partition('.')[0]}/README.md needs a paragraph that begins with `{part.partition('.')[2]}` and says what it does, which numbers matter, when it helps and what it costs"
              for part, words in said.items() if not words]
     wrong += [f"the description of {part} has {len(words)} characters, and {LONGEST} are the most" for part, words in (said | places).items() if words and len(words) > LONGEST]
-    wrong += [lack for part, needs in asked.items() if needs for lack in unclear(part, library)]
+    known = OPEN.read_text().split()
+    lacks = {part: unclear(part, library) for part in asked}
+    wrong += [lack for part, found in lacks.items() if part not in known for lack in found]
+    wrong += [f"{part} explains all its numbers now: take it off {OPEN.relative_to(ROOT)}, which only gets shorter" for part in known
+              if not lacks.get(part) and (part in asked or not sys.argv[1:])]
     if wrong:
         raise SystemExit("\n".join(wrong) + "\nRead what a number decides off the code: whether a text is true, nothing here can tell")
 
