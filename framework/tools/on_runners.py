@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """on_runners.py --store DIR < ASKED   has GitHub's runners prove and build one engine, and lets the guard play it here
 
-In: one JSON object with `commit`, `problem` and `log`. Out: one JSON object with the worker, or with the stage that refused it and why.
+In: one JSON object with `commit`, `problem` and `log`, and with `checkout` if another folder than this one holds the commit, such as an older version that is installed. Out: one JSON object with the worker, or with the stage that refused it and why.
 The runners and all they write are public. They get the engine with the library's own first numbers, and the real ones stay here: the worker they build takes any, and the guard plays it here with the real ones. An engine whose numbers can't be left out is refused as `numbers`, unless --publish-numbers says that they may be read by anybody.
 `numbers` is what to hand to the worker at its start, and the same for one engine however it was asked for. If the engine was found in a menu of parts, some of them pick parts, and `parts` says which part stands at each place then. `proved` says for which numbers the promise is proved, with `closed` for those that stay as they are and why, and `guard.for` for which it was only played.
 With --only-here an engine that the store doesn't hold is refused as `here`, and nothing leaves this machine.
@@ -29,7 +29,8 @@ from varying.forms import is_number, read_forms, write
 from varying.library import Library
 from varying.plain import HasNoPlain, Plain
 
-GUARD = ROOT / "framework/first/guard"
+CHECKOUT = ROOT
+GUARD = "framework/first/guard"
 DRAWS = 1, 2, 3
 WORKFLOW = "asked"
 JOB = f".github/workflows/{WORKFLOW}.yml"
@@ -45,18 +46,18 @@ LONGEST = 2000
 
 
 def git(*words, **options):
-    done = subprocess.run(["git", "-C", str(ROOT), *words], capture_output=True, text=True, **options)
+    done = subprocess.run(["git", "-C", str(CHECKOUT), *words], capture_output=True, text=True, **options)
     if done.returncode:
         raise RuntimeError(f"git {words[0]}: {done.stderr.strip()}")
     return done.stdout.strip()
 
 
 def holds(name):
-    return subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", name], capture_output=True).returncode == 0
+    return subprocess.run(["git", "-C", str(CHECKOUT), "cat-file", "-e", name], capture_output=True).returncode == 0
 
 
 def gh(*words):
-    return subprocess.run(["gh", *words], cwd=ROOT, capture_output=True, text=True)
+    return subprocess.run(["gh", *words], cwd=CHECKOUT, capture_output=True, text=True)
 
 
 def plain_log(commit, log):
@@ -78,7 +79,7 @@ def refused(stage, why, seconds):
 
 def objection(commit, problem, log, base):
     if not holds(f"{commit}^{{commit}}"):
-        return f"There is no commit {commit} in {ROOT}."
+        return f"There is no commit {commit} in {CHECKOUT}."
     for path in (problem, JOB):
         if not holds(f"{commit}:{path}"):
             return f"The commit holds no {path}. Merge main into it if that has one."
@@ -105,7 +106,7 @@ def push(commit, asked, branch):
 
 
 def forget(branch):
-    subprocess.run(["git", "-C", str(ROOT), "push", "--quiet", "origin", "--delete", branch], capture_output=True)
+    subprocess.run(["git", "-C", str(CHECKOUT), "push", "--quiet", "origin", "--delete", branch], capture_output=True)
 
 
 def begun(branch):
@@ -265,7 +266,7 @@ def played(folder, numbers):
     with tempfile.TemporaryDirectory() as work:
         said, handed = Path(work, "said"), Path(work, "handed")
         handed.write_text(json.dumps(numbers))
-        program = [GUARD / "draws", folder / "guard.run", "/dev/null"] if numbers is None else [GUARD / "play_open", folder, handed]
+        program = [CHECKOUT / GUARD / "draws", folder / "guard.run", "/dev/null"] if numbers is None else [CHECKOUT / GUARD / "play_open", folder, handed]
         with said.open("w") as out:
             game = subprocess.Popen([*program, *map(str, DRAWS)], stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         try:
@@ -273,7 +274,7 @@ def played(folder, numbers):
         except BaseException:
             os.killpg(game.pid, signal.SIGKILL)
             raise
-        judged = subprocess.run([GUARD / "judged", said], capture_output=True, text=True)
+        judged = subprocess.run([CHECKOUT / GUARD / "judged", said], capture_output=True, text=True)
         lines = said.read_text().splitlines()
     if code or judged.returncode:
         raise RuntimeError("The guard could not play {}: {}".format(folder, "\n".join([judged.stderr.strip(), *lines[-20:]])))
@@ -378,8 +379,10 @@ def main():
     parser.add_argument("--store", required=True, type=lambda word: Path(word).expanduser().resolve(), help="the folder that keeps the engines")
     parser.add_argument(PUBLISH, action="store_true", help="build an engine whose numbers can't be left out, with its log in public")
     parser.add_argument(ONLY_HERE, action="store_true", help="take an engine that the store holds, and refuse any other instead of asking the runners. Nothing is pushed")
-    parser.add_argument("--base", default="HEAD", help="the commit whose packages may not be changed, HEAD of this checkout if not given")
+    parser.add_argument("--base", default="HEAD", help="the commit whose packages may not be changed, HEAD of the checkout if not given")
     options, asked = parser.parse_args(), json.load(sys.stdin)
+    global CHECKOUT
+    CHECKOUT = Path(asked.get("checkout", ROOT)).resolve()
     commit, problem, log = asked["commit"], asked["problem"], asked["log"].strip() + "\n"
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(PROBLEMS + r"[a-z0-9_-]+", problem):
         raise SystemExit(f"`commit` has to be 40 hex digits and `problem` a path like {PROBLEMS}conversing")
