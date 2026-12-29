@@ -122,13 +122,13 @@ The run configuration gives every number by its full name:
 * **The answer** has `menus`, each with a `log` for `on_runners.py`, how many engines it holds and which parts. Numbers that a part leaves open start at the first value that the library lists.
 * **What limits a menu is how many parts it holds,** not how many engines or numbers. So offer a few parts at many places rather than many at one. If there are too many, the answer has several menus, which together hold every combination.
 * **What each place is for** is under `decided`, and what each part does under `described`, both in the words of the part concerned.
-* **What fits but can't be finished** is under `left_out`, with the reason.
+* **What fits but isn't in the menu** is under `left_out`, with the reason: it can't be finished, or its page doesn't say all that an agent has to know. If you name such a part in the list, it is offered all the same.
 * **EVOLVE is only asked here.** It has to know the question `place`, which the EVOLVE pinned here doesn't yet, so name another one. The log is proved by the pinned one.
 * **A kind of part without a chooser** gets one from [`chooser`](../tools/chooser), which reads the trait that declares the kind. It comes in a commit of its own, so go on with the `commit` of the answer.
 
 [`searchable`](../tools/searchable) says of every place in an engine what a search can put there, whether a menu can hold it, and why not where it can't.
 
-**[`described`](../tools/described) says what the parts do** that a search can offer, and what is decided at their places: for all of them, or for the packages named. Each part says it itself, in [its package's README.md](../../library/engine/README.md#say-what-it-does), and the numbers that the library lists first are added.
+**[`described`](../tools/described) says what the parts do** that a search can offer, and what is decided at their places: for all of them, or for the packages named. Each part says it itself, in [its package's README.md](../../library/engine/README.md#say-what-it-does), and the numbers that the library lists first are added. Parts whose page is missing or leaves something open are under `undescribed`, and a search doesn't offer them by itself.
 
 `on_runners.py` builds a menu like any engine. From then on it finds an engine in it: ask for the engine as always, and the answer is the menu's worker with the numbers that pick its parts. `parts` says by name what stands at each place.
 

@@ -4,9 +4,9 @@ Both stand in the README.md of the part's package, except for a chooser, which `
 The one that begins with `PART.PARAMETER` says what the part asks at this place, and what the rule there is given.
 Each scheduler needs a description, and each part of a kind that the library has a chooser for, also one without a program, since EVOLVE lists it too.
 A place has one if its part says it. After the words of a part come the numbers that the library lists first for it, read from its package.
-Out: one JSON object with the descriptions, by PACKAGE.PART and by PACKAGE.PART.PARAMETER, also of parts that need none and have one.
-An exit of 1 names those that are missing or too long, that call the arguments of a part otherwise than its package, or that leave a number unexplained.
-Parts whose pages still do that are listed in `unexplained`, beside this file. That list only gets shorter: a part that explains all its numbers has to leave it.
+Out: one JSON object with the descriptions, by PACKAGE.PART and by PACKAGE.PART.PARAMETER, also of parts that need none and have one, and under `undescribed` the parts that aren't fully described.
+A part isn't if its text is missing or too long, calls the arguments otherwise than the package, or leaves a number unexplained. No search offers it by itself, and the reasons go to the standard error.
+For packages named, an exit of 1 refuses that, so a branch answers for its own parts and for nobody else's. Parts listed in `unexplained`, beside this file, are let through. That list only gets shorter: a part that explains all its numbers has to leave it.
 Whether a text is true, nothing here can tell.
 """
 import json
@@ -85,23 +85,45 @@ def offered(library):
     return {package: [part for part, gives in made + notions[package] if gives in kinds] for package, made in parts.items()}
 
 
-def main():
-    library = Library()
+def places_of(part, library):
+    """What the page of a part says of its arguments, by PACKAGE.PART.PARAMETER"""
+    signature = library.signature(part)
+    return {place: words for name in (signature.names if signature else ()) for place in [f"{part}.{name}"] if (words := description(place))}
+
+
+def lacks(part, needs, library):
+    """What is missing on the page of a part, in words for whoever writes it. A part that needs no description may do without a page"""
+    package, _, name = part.partition(".")
+    words = description(part)
+    if not words:
+        return [f"{part} has no description: library/engine/{package}/README.md needs a paragraph that begins with `{name}` and says what it does, which numbers matter, when it helps and what it costs"] if needs else []
+    told = {part: words} | places_of(part, library)
+    return [f"the description of {each} has {len(said)} characters, and {LONGEST} are the most" for each, said in told.items() if len(said) > LONGEST] + unclear(part, library)
+
+
+def parts_in(names, library):
+    """The parts of these packages, or of all, each with whether it needs a description"""
     needed, made = offered(library), parts_of(library)
-    asked = {part: part in needed[package] for package in sys.argv[1:] or made if package in made for part in [*needed[package], *(part for part, _ in made[package])]}
-    said = {part: words for part, needs in asked.items() if (words := description(part)) or needs}
-    places = {place: words for part in asked if library.signature(part) for name in library.signature(part).names for place in [f"{part}.{name}"] if (words := description(place))}
-    print(json.dumps({part: started(part, library) for part, words in said.items() if words} | places, indent=1, ensure_ascii=False))
-    wrong = [f"{part} has no description: library/engine/{part.partition('.')[0]}/README.md needs a paragraph that begins with `{part.partition('.')[2]}` and says what it does, which numbers matter, when it helps and what it costs"
-             for part, words in said.items() if not words]
-    wrong += [f"the description of {part} has {len(words)} characters, and {LONGEST} are the most" for part, words in (said | places).items() if words and len(words) > LONGEST]
+    return {part: part in needed[package] for package in names or made if package in made for part in [*needed[package], *(part for part, _ in made[package])]}
+
+
+def undescribed(library, names=()):
+    """The parts that no search should offer by itself, since an agent couldn't tell what they or their numbers do, each with what is missing"""
+    return {part: missing for part, needs in parts_in(names, library).items() if (missing := lacks(part, needs, library))}
+
+
+def main():
+    library, names = Library(), sys.argv[1:]
+    parts, missing = parts_in(names, library), undescribed(library, names)
+    said = {part: words for part in parts if (words := started(part, library))} | {place: words for part in parts for place, words in places_of(part, library).items()}
+    print(json.dumps(said | dict(undescribed=list(missing)), indent=1, ensure_ascii=False))
     known = OPEN.read_text().split()
-    lacks = {part: unclear(part, library) for part in asked}
-    wrong += [lack for part, found in lacks.items() if part not in known for lack in found]
-    wrong += [f"{part} explains all its numbers now: take it off {OPEN.relative_to(ROOT)}, which only gets shorter" for part in known
-              if not lacks.get(part) and (part in asked or not sys.argv[1:])]
+    wrong = [lack for part, found in missing.items() if part not in known for lack in found]
+    wrong += [f"{part} explains all its numbers now, or is gone: take it off {OPEN.relative_to(ROOT)}, which only gets shorter" for part in known
+              if part not in missing and (not names or part.partition(".")[0] in names)]
     if wrong:
-        raise SystemExit("\n".join(wrong) + "\nRead what a number decides off the code: whether a text is true, nothing here can tell")
+        print("\n".join(wrong) + "\nRead what a number decides off the code: whether a text is true, nothing here can tell", file=sys.stderr)
+        sys.exit(bool(names))
 
 
 if __name__ == "__main__":
