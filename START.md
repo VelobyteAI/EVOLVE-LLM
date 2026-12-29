@@ -52,7 +52,7 @@ To restart without refusing anybody, start the new server as soon as the old one
 ./serve "$WORK/other" configs/YOURS.toml "$OLD"
 ```
 
-`$OLD` is the process of the `serve` that runs now, under the same address and port. The new one looks at its worker and configuration first. Then it takes the clients who connect from now on, tells the old one to stop, and starts when that one has finished its replies. Until then clients wait and nobody is refused. If the new worker doesn't start, the old one is gone all the same.
+`$OLD` is the process of the `serve` that runs now, under the same address and port. The new one looks at its worker and configuration first. Then it takes the clients who connect from now on, tells the old one to stop, and starts when that one has finished its replies. Until then clients wait and nobody is refused, unless more than `queue` wait: then whoever has waited longest gets a 503 with a `Retry-After` of `back_s` seconds. If the new worker doesn't start, the old one is gone all the same.
 
 The server listens on this machine only. [To let others reach it](PROXY.md), put a proxy in front and, if that is on another machine, set `address` in [the configuration](README.md#configuration).
 
