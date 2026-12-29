@@ -1,6 +1,6 @@
 # Pieces by time and memory, by averages
 
-`roofline_guarded` lets `adviser` say who goes and `feed` how much of each prompt, and cuts prompts further to keep calls within a time. The oldest question is never cut. After each call its budget moves toward the tokens that fit into `dec_ms`, or into `pf_ms` if the call had more than `pf_cut`; `a_up` and `a_dn` say how slowly. It keeps memory free if the callable reports what is left. Without reports it cuts nothing.
+`roofline_guarded` lets `adviser` say who goes and `feed` how much of each prompt, and cuts prompts further to keep calls within a time. The oldest question is never cut. After a call its budget moves toward the tokens that fit into `dec_ms`, or into `pf_ms` if the call had more than `pf_cut`; `a_up` and `a_dn` say how slowly. It spares memory if the callable reports how much is free. Without reports it cuts nothing.
 
 ## Its numbers
 
