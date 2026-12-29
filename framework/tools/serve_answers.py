@@ -129,7 +129,7 @@ def lost_nobody(place, ends):
         failing.send_signal(signal.SIGTERM)
     started, said = place.ready(failing)
     how = "is ended during its start" if ends else "doesn't start"
-    holds(f"a server that {how} says so", not started, said)
+    holds(f"a server that {how} says so, and that clients wait", not started and "listening " in said, said)
     waiting += place.asking(found)
     holds("its socket still listens", listening(door))
     again = place.start("two", door)
@@ -152,7 +152,7 @@ def refused(place):
                                   ("that isn't one for TCP", place.door(kind=socket.SOCK_DGRAM), {}, "isn't a TCP socket"),
                                   ("that comes with another", place.door(), dict(FDS="2"), "gives 2 sockets")):
         started, said = place.ready(place.start("one", door, **told))
-        holds(f"a socket {what} is refused", not started and why in said, said)
+        holds(f"a socket {what} is refused before it listens", not started and why in said and "listening " not in said, said)
         door.close()
     door = place.door(port=0)
     other = place.start("one", door, PID="1")
