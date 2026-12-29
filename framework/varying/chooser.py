@@ -16,6 +16,9 @@ pub ruleset default_tactic = (with_elements, append-nil, append_assoc)
 """
 
 
+CHOOSERS = "picked_"
+
+
 class NoChooser(Exception):
     pass
 
@@ -94,7 +97,7 @@ class Chooser:
         self.kind, self.given = Interface(package, name), [each.split(".") for each in given]
         if bool(self.kind.given) != (len(given) == 1):
             raise NoChooser(f"{write(sort)} is not a whole kind of part")
-        self.name = "_".join(["picked", name.lower(), *(each.lower() for _, each in self.given)])
+        self.name = CHOOSERS + "_".join([name.lower(), *(each.lower() for _, each in self.given)])
         self.facts = sorted(facts_about(sort, library))
         if not self.facts:
             raise NoChooser(f"no package defines a property of {write(sort)}")

@@ -1,6 +1,6 @@
 # A waiting room in front of a back
 
-`waiting back order ahead every ground` stands around any back. It lets only some of the questions in and keeps the rest. A rule, `order`, says who goes in next. The back needs no change, and a rule can't break a proof.
+`waiting back order ahead every ground` stands around any back and lets in as many questions as the trusted ports have sequences, plus `ahead`. `order` says who goes in next, or that a place stays free. Once `every` have passed the oldest, the oldest goes in; 0 is strict order of arrival. A higher `ahead` gives the back more to choose from and `order` less say. Whoever is in stays in.
 
 ## What it keeps
 

@@ -4,6 +4,10 @@ It's for a card whose memory is one pool, when many texts should run at once and
 
 It's the first back that meets the [statement for shared memory](../shared_memory/README.md), and shows that it can be met.
 
+`pooled` lets as many questions run as fit in the shared memory with their texts so far, in order of arrival. Many run at once, but when the texts grow too long together, the younger ones stop, may lose what was computed and wait for older ones. It is `pooled_by` with a part that lets everybody in.
+
+`pooled_by part` is `pooled` with a `part` that may hold questions back: the first that it gives 0 waits, with all behind it, and how high any other number is doesn't matter. The oldest always goes, and the others still have to fit now. A strict part such as `whole_replies` spares replies from standing still, but fewer run at once.
+
 * **Who runs:** the questions in order of arrival, as long as all their texts fit after the call and [a part](../letting_in/package.evolve) lets them in. The first that doesn't come in waits, and so do all behind it. The oldest is counted with all that it may still say, and is in every call, whatever the part says.
 * **Who gives way:** a question that has begun and no longer comes in waits like the others. Its text stays while there's room. If the room is needed, the text is given back and computed again later.
 * **What stays:** the texts of finished questions, while there's room. A later question goes on from one if its text begins with all of it, for example the next turn of a chat.
@@ -33,3 +37,7 @@ It starts from questions that all fit with their whole replies, and from new one
 * **A question read in pieces.** After its first piece it doesn't count as begun, though its text takes memory already. This back sends no pieces. In one that does, such a question may stop halfway with a number below 100, or if the order changes.
 
 Nobody loses a reply by this. It only waits longer.
+
+## Its places
+
+`pooled_by.part` may hold questions back: the first, counted by arrival, that it gives 0 waits, with all behind it, also replies that have begun; any other number lets it in. It is asked before each call about at most as many questions as there are sequences. The oldest goes anyway, the others must also fit in memory now. `cached` counts only a sequence whose whole text the question begins with; `left` is the limit.

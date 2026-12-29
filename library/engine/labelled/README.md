@@ -1,6 +1,6 @@
 # A back that keeps clients apart
 
-`labelled ground label adviser guesser count` is [`guessing`](../guessing) for clients with labels. It continues a question only from texts with the same `cache_salt`. It is the first back that meets [`Always_backs_apart`](../apart), and **it goes away when the one engine covers labels.** Read there first what labels promise and what they don't.
+`labelled ground label adviser guesser count` is `guessing` that continues a question only from texts with the same `cache_salt`; those without one share among themselves. `label` is the place of that setting in the menu, from 0. It needs a guesser that looks only at its own question, such as `last_match`. Lengths and load of others can still show. It is a stopgap until the one engine covers labels.
 
 `label` is the place of the setting in the menu, counted from 0.
 

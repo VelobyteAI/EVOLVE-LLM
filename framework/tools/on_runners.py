@@ -106,6 +106,13 @@ def fetched(run, folder):
         raise RuntimeError(f"The run ended with {state['conclusion']} and without an answer: {state['url']}")
 
 
+def same_but_for_pages(tree, other):
+    """Whether two folders differ in nothing but pages, on which no proof and no program rests. The workflows go by the same file"""
+    if tree == other:
+        return True
+    return bool(other) and holds(tree) and not git("diff-tree", "-r", "--name-only", tree, other, "--", (ROOT / "framework/pages").read_text().strip())
+
+
 def first_error(said, place):
     lines = [line for line in said.read_text(errors="replace").splitlines() if line.strip() and not line.startswith("proved")]
     begins = next((at for at, line in enumerate(lines) if re.search(r"error|refused|unproved|does not accept", line)), max(0, len(lines) - 20))
@@ -219,7 +226,7 @@ class Built:
             return False
         kept = json.loads(made_in.read_text())
         same = kept["problem"] == asked.problem and all(asked.rests_on[part] == tree for part, tree in kept["rests_on"].items())
-        if not same or any(asked.packages.get(name) != tree for name, tree in kept["packages"].items()):
+        if not same or not all(same_but_for_pages(tree, asked.packages.get(name)) for name, tree in kept["packages"].items()):
             return False
         return self.matched(asked) is not None
 

@@ -1,6 +1,6 @@
 # Computing a prompt on another port first
 
-`prefilling ground router back` sends a long prompt to a port of its own before the back gets the question, so that replies that are running aren't held up by it. It needs a `Keeper` around both and a store that both ports list. Without one, the prompt is computed twice.
+`prefilling ground router back` has another port read the prompts that `router` picks, one a call, before the back gets them, so that running replies aren't held up. `by_length` picks long ones; `round_robin` or a rule by load alone picks none. It needs an untrusted port that lists the first port's first store, or it does nothing, and a `Keeper` around it that saves the text there, or prompts are computed twice.
 
 The prefill port is the first untrusted port with a sequence that lists the first port's first store. By giving two ports a store of the same name, the operator promises that both run the same model with the same weights.
 
@@ -75,3 +75,7 @@ Around a back that guesses, the log has to spell out the steps between, and [`no
 The backs in these logs are examples written on 2026-12-23, not the one in [`welcoming-log`](../../../framework/first/welcoming-log), which changes. To use that one, put its back in place of `guessing` in every line that names it.
 
 All were assembled on 2026-12-23. None has run with a second port or a store.
+
+## Its places
+
+`prefilling.router` says for each new question, once, whether another port reads its prompt first: 0 is straight to the back, any other answer that port. Place 0 is always shown empty, with 0 sequences, however busy the back. Place 1 has 1 sequence, and `running`, `waiting` and `queued` for what is there. All else is 0, also `idle`, `cached` and `owed`, so taking turns or the least load sends all to the back.

@@ -1,8 +1,8 @@
 """searchable [--evolve EVOLVE] [--side front|back|all] [--beside N] LOG...   says of every place in an engine whether a search can vary it
 
-Out: one JSON object for each place, one in a line: `holds`, what stands there, `asks`, what is asked of it, and
+Out: one JSON object for each place, one in a line: `holds`, what stands there, `asks`, what is asked of it, `decided`, what the place is for, and
 for a part `listed`, how many others EVOLVE lists, `taken`, how many of them `put` takes once they are finished, `restated`, those that hold only if the log states anew what it
-says of the old part, `refused`, the others with the property that isn't proved of the engine then, `open`, those that can't be finished, and `menu`, the chooser for a menu or why there is none;
+says of the old part, `refused`, the others with the property that isn't proved of the engine then, `open`, those that can't be finished, `menu`, the chooser for a menu or why there is none, and `described`, what each part does;
 for a number `range`, `tried`, values in it with whether `put` takes them, and `restated` as above. `fixed` says why there is nothing to vary.
 """
 import argparse
@@ -14,6 +14,7 @@ import tempfile
 
 from .built_for import engine_of
 from .chooser import Chooser, NoChooser
+from .described import decided, descriptions
 from .evolve import ROOT, Evolve
 from .forms import is_number, part_of, put_at, read_forms, short_name, subterms, swap, write
 from .library import Library
@@ -84,7 +85,7 @@ class Asking:
 
     def of(self, site, path):
         place, term = self.session.place(site), at_path(self.engine.term, path)
-        told = dict(engine=self.engine.name, side=self.engine.side(path), site=site, place=self.engine.names.get(path, ""), holds=write(term)[:80], asks=[write(ask[1])[:120] for ask in place.asks])
+        told = dict(engine=self.engine.name, side=self.engine.side(path), site=site, place=self.engine.names.get(path, ""), holds=write(term)[:80], asks=[write(ask[1])[:120] for ask in place.asks], decided=decided(self.engine.term, path, self.library))
         if is_number(term):
             return told | self.number(site, path, term, place)
         if not part_of(term):
@@ -110,7 +111,7 @@ class Asking:
         members = {(write(member.term), write(field(member.form, "by"))): member for member in place.members() if not member.is_chooser and "chosen" not in member.form and not is_number(member.term)}
         if not members:
             return dict(listed=0, taken=0, fixed="nothing else in the library fits")
-        found = dict(listed=len(members), taken=0, restated=[], refused={}, open={}, menu=self.menu(path, place))
+        found = dict(listed=len(members), taken=0, restated=[], refused={}, open={}, menu=self.menu(path, place), described=descriptions({short_name(term): term for term in (place.term, *(member.term for member in members.values()))}))
         for name, term in self.finished(path, place, members.values()):
             if isinstance(term, NoMenu):
                 found["open"][name] = str(term)[:160]
