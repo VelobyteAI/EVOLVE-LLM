@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Checks how `serve` takes a socket that whoever starts it has opened, with a made-up worker: nobody who waits is lost if a server doesn't start."""
+"""Checks how `serve` takes a socket that whoever starts it has opened, and what it asks of an engine that has to keep clients apart, with a made-up worker."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -161,6 +162,40 @@ def refused(place):
     place.stop(other)
 
 
+def kept_apart(place):
+    config, promises = place.config.read_text(), place.folder / "one/promises.json"
+    worker = hashlib.sha256((place.folder / "one/offline.verdict").read_bytes()).hexdigest()
+    usual = place.start("one")
+    started, said = place.ready(usual)
+    holds("the usual value is said before ready", started and "texts_speed_up_others true\n" in said, said)
+    place.stop(usual)
+    place.config.write_text(config.replace("[clients]\n", "[clients]\ntexts_speed_up_others = false\n"))
+    for what, told in (("that promises nothing", None), ("that promises something else", dict(worker=worker, if_everybody_fits=dict(token_within_calls=2))),
+                       ("whose promise is another worker's", dict(worker="another", texts_stay_apart=True))):
+        promises.unlink(missing_ok=True)
+        if told:
+            promises.write_text(json.dumps(told))
+        started, said = place.ready(place.start("one"))
+        holds(f"an engine {what} doesn't start if texts must stay apart", not started and "doesn't promise to keep" in said and "listening " not in said, said)
+    promises.write_text(json.dumps(dict(worker=worker, texts_stay_apart=True)))
+    apart = place.start("one")
+    started, said = place.ready(apart)
+    holds("an engine that promises it starts, and the value is said", started and "texts_speed_up_others false\n" in said, said)
+    place.stop(apart)
+    promises.unlink()
+    place.config.write_text(config)
+
+
+def recorded(place):
+    keeps, has = "(ensure\n (converses_apart.Keeps_labels dialect result))", "(assume (serving.Sound dialect) (label_place.Has_label menu))"
+    problem = place.folder / "problem"
+    for what, text, wanted in (("that asks for it", f"(problem {has} {keeps})", "true"), ("that doesn't look whether clients can be told apart", f"(problem (assume) {keeps})", "false"),
+                               ("that only requires it", f"(problem {has} {keeps.replace('ensure', 'require')} (ensure (conversing.Always_converses result)))", "false")):
+        problem.write_text(text)
+        said = subprocess.run([ROOT / "framework/first/apart", problem], text=True, capture_output=True, check=True).stdout.strip()
+        holds(f"a problem {what} counts as {wanted}", said == wanted, said)
+
+
 def main():
     with tempfile.TemporaryDirectory() as folder:
         place = Place(Path(folder))
@@ -169,6 +204,8 @@ def main():
                 lost_nobody(place, ends)
             same_as_its_own(place)
             refused(place)
+            kept_apart(place)
+            recorded(place)
         finally:
             place.close()
 
