@@ -88,7 +88,8 @@ class Asking:
         if is_number(term):
             return told | self.number(site, path, term, place)
         if not part_of(term):
-            return told | dict(fixed="an input of the problem")
+            own = any(step[:2] == ("name", term) for step in self.engine.steps)
+            return told | dict(fixed="a name that the log gives, and no place in the engine lies in it" if own else "an input of the problem")
         if not place.asks:
             return told | dict(fixed="EVOLVE names nothing that is asked of it")
         return told | self.part(site, path, place)
