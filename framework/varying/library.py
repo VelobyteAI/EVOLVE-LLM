@@ -65,6 +65,16 @@ class Library:
         """What each part of a package takes, needs, is and gives"""
         return (entry[2:6] for entry in self.entries(package) if entry[0] == "impl")
 
+    def notions(self, package):
+        """The terms of a package that have no program, with the sort that each gives once it has all it takes"""
+        programs = {term if isinstance(term, str) else term[0] for _, _, term, _ in self.parts(package)}
+        for entry in self.entries(package):
+            if entry[0] == "mean" and entry[1] not in programs:
+                gives = entry[3]
+                while gives[0] == "fn":
+                    gives = gives[2]
+                yield entry[1], gives
+
     def signature(self, part):
         if part not in self.signatures:
             package, _, name = part.partition(".")

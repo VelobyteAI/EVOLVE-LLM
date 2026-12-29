@@ -23,6 +23,12 @@ class NoChooser(Exception):
     pass
 
 
+def chooses(package):
+    """What a chooser does. It is said here for all of them, since they are all made here and differ only in the kind of part"""
+    return (f"`{package} pick one other` is `one` where `pick` is 0 and `other` where it is 1. It asks only the one picked and changes nothing in its answers. "
+            "Both parts are in the program, and the number is all that differs, so one proved build can play either. An engine that needs just one of them does without this.")
+
+
 class Interface:
     """What a kind of part has to answer, read from the trait that declares it"""
 
