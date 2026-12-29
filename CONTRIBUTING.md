@@ -93,6 +93,8 @@ After the proof, EVOLVE looks for an engine that can't be built without the new 
 
 If that engine holds with the package and not without it, the comment names the case as its use, and the engine is built before the merge. Both files are needed, each at most 256 KiB. If a pull request brings several packages, one case counts for every package it needs. Any other extra file, also a `README.md` in the package, sends the pull request to a person.
 
+But an agent that searches knows a part only by its name and [what its README.md says of it](library/engine/README.md#say-what-it-does). If your part should be merged by itself, bring that page in a pull request of its own right after it.
+
 ### Let a search vary it
 
 Give every argument of a part a premise that names its values, even one that asks nothing of them, as `Guesses` does for guessers. Without it EVOLVE's search can't choose a value for that argument, and it finds no engine that needs the part.

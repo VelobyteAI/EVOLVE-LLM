@@ -58,7 +58,11 @@ Add a directory `NAME` with a `package.evolve`, an implementation and its proof.
 
 [`back`](back) and [`front`](front) are examples. A value to tune is an argument of the half with a premise of its own, with [a range and a few single values](../../CONTRIBUTING.md#let-a-search-vary-it). It is never an input of the problem.
 
-A package may hold `package.evolve`, `src/lib.rt`, and `.antt` files under `specs`, `proofs` or `lemmas`. EVOLVE leaves a contribution with any other file for a person to decide.
+### Say what it does
+
+An agent that searches for an engine sees the name of a part and what its README.md says of it. So a part that a search can offer has a paragraph there that begins with its name in backquotes, as in [`first_come`](first_come/README.md). In at most 420 characters it says what the part does, which numbers matter and which way, when it helps and what it costs. It comes from the code: a field can mean something else in another engine, such as the wait in `ranking` and in `rests_in_order`. `framework/tools/described NAME` shows it, or says that it's missing. `try` asks that of each package that a branch adds or edits.
+
+A package may hold `package.evolve`, `src/lib.rt`, and `.antt` files under `specs`, `proofs` or `lemmas`. EVOLVE leaves a contribution with any other file for a person to decide, a README.md too.
 
 An engine need not have halves. A package that states `serving.Always_serves` of a component of its own is a candidate too. A pair with letters of its own brings its own package in place of `packing` and `halves`.
 
