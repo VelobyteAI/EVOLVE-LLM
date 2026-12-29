@@ -67,6 +67,11 @@ class Library:
             return tuple(self.qualified(part, package) for part in sort)
         return f"{package}.{sort}" if sort[0].isupper() and sort not in ("Nat", "Prop") else sort
 
+    def without_openings(self, sort):
+        """The first part of this sort that takes nothing and needs nothing"""
+        return next((f"{package}.{term}" for package in packages() for head, _, *rest in self.entries(package) if head == "impl"
+                     for taken, premises, term, gives, *_ in [rest] if not taken and not premises and self.qualified(gives, package) == sort), None)
+
     def takes(self, term):
         signature = self.signature(part_of(term))
         return signature if signature and len(signature.names) == len(arguments(term)) else None

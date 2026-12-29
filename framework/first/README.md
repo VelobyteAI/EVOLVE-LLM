@@ -124,6 +124,8 @@ The run configuration gives every number by its full name:
 * **EVOLVE is only asked here.** It has to know the question `place`, which the EVOLVE pinned here doesn't yet, so name another one. The log is proved by the pinned one.
 * **A kind of part without a chooser** gets one from [`chooser`](../tools/chooser), which reads the trait that declares the kind. It comes in a commit of its own, so go on with the `commit` of the answer.
 
+[`searchable`](../tools/searchable) says of every place in an engine what a search can put there, whether a menu can hold it, and why not where it can't.
+
 `on_runners.py` builds a menu like any engine. From then on it finds an engine in it: ask for the engine as always, and the answer is the menu's worker with the numbers that pick its parts. `parts` says by name what stands at each place.
 
 **A number that can't have a range of its own stays as it is.** A condition may tie it to another number, or the library has no range line for it. `closed` in `numbers.json` names it with the reason, and a tie with the other number and the part. If EVOLVE lacks something else, the engine isn't opened, and it says of which part and numbers that isn't proved. One range line in the library opens it. Another value for it is another engine, with a build of its own.
