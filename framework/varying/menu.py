@@ -1,7 +1,7 @@
 """menu [--evolve EVOLVE] < ASKED   makes engines that hold several parts for a place and keep the ones that their numbers pick
 
 In: one JSON object with `commit`, `problem`, `log` and `places`, which names for each site, such as "(yield 1000000001)", the parts to offer there, or null for all that fit.
-Out: one JSON object with `commit`, `problem`, `described`, what each part does, `left_out`, the parts that could not be finished and why, and `menus`. Each menu has a `log`, how many `engines` it holds, and
+Out: one JSON object with `commit`, `problem`, `decided`, what each place is for, `described`, what each part does, `left_out`, the parts that could not be finished and why, and `menus`. Each menu has a `log`, how many `engines` it holds, and
 which parts at `places`. With the commit and the problem its log is ready for on_runners.py. Together the menus hold every combination. There are several if one would hold
 more parts than the prover takes. That goes by the parts, not by the engines, so a few parts at many places give the most engines for one build.
 An exit of 3 says why there is no such menu. EVOLVE is only asked here. What the log says is proved by the EVOLVE that builds it.
@@ -18,7 +18,7 @@ from math import prod
 from pathlib import Path
 
 from .chooser import SHELF, Chooser, NoChooser, put
-from .described import descriptions
+from .described import decided, descriptions
 from .evolve import ROOT
 from .forms import arguments, is_number, part_of, put_at, read_forms, short_name, subterms, swap, write
 from .library import Library
@@ -372,8 +372,10 @@ def menu(asked):
                 stands = session.ask(f"(ask standing {made['log']})")
                 if not headed(stands, "log"):
                     raise NoMenu(f"EVOLVE does not accept the menu with {made['places']}: {write(stands)[-500:]}")
+    engine, library = next(step for step in steps if step[0] == "bind")[2], Library()
+    asks = {f"(yield {site})": said for site in choices if (said := decided(engine, path_of(engine, site), library))}
     described = {name: said for choice in choices.values() for name, said in descriptions(choice.terms).items()}
-    return dict(commit=commit, problem=asked["problem"], menus=menus, described=described, left_out={f"(yield {site})": choice.left_out for site, choice in choices.items() if choice.left_out})
+    return dict(commit=commit, problem=asked["problem"], menus=menus, decided=asks, described=described, left_out={f"(yield {site})": choice.left_out for site, choice in choices.items() if choice.left_out})
 
 
 def main():

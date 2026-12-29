@@ -60,7 +60,12 @@ Add a directory `NAME` with a `package.evolve`, an implementation and its proof.
 
 ### Say what it does
 
-An agent that searches for an engine sees the name of a part and what its README.md says of it. So a part that a search can offer has a paragraph there that begins with its name in backquotes, as in [`first_come`](first_come/README.md). In at most 420 characters it says what the part does, which numbers matter and which way, when it helps and what it costs. It comes from the code: a field can mean something else in another engine, such as the wait in `ranking` and in `rests_in_order`. `framework/tools/described NAME` shows it, or says that it's missing. `try` asks that of each package that a branch adds or edits.
+An agent that searches for an engine sees the name of a part and what its README.md says of it. So a part that a search can offer has a paragraph there, in at most 420 characters, that begins with its name in backquotes, as in [`first_come`](first_come/README.md). There are two kinds, with two owners:
+
+* **The part says what it computes** from what it is given: which numbers matter and which way, how it differs from its nearest relative, what it costs. It says nothing about what an engine does with the answer, since that differs from engine to engine.
+* **An engine says what is decided at its places,** in a paragraph that begins with `PART.PARAMETER`, as in [`rests_in_order`](rests_in_order/README.md#its-places): when it asks, whom the answer is about, and what the given things mean there. A wait can start again at every place that is given or run from the arrival, and a time that nobody reports stays unknown.
+
+`framework/tools/described NAME` shows both, or says that the part's own is missing. `try` asks for that one in each package that a branch adds or edits.
 
 A package may hold `package.evolve`, `src/lib.rt`, and `.antt` files under `specs`, `proofs` or `lemmas`. EVOLVE leaves a contribution with any other file for a person to decide, a README.md too.
 

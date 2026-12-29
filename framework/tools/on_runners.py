@@ -107,10 +107,10 @@ def fetched(run, folder):
 
 
 def same_but_for_pages(tree, other):
-    """Whether two folders differ in nothing but pages, on which no proof and no program rests"""
+    """Whether two folders differ in nothing but pages, on which no proof and no program rests. The workflows go by the same file"""
     if tree == other:
         return True
-    return bool(other) and holds(tree) and not git("diff-tree", "-r", "--name-only", tree, other, "--", ":(exclude,glob)**/*.md")
+    return bool(other) and holds(tree) and not git("diff-tree", "-r", "--name-only", tree, other, "--", (ROOT / "framework/pages").read_text().strip())
 
 
 def first_error(said, place):
