@@ -2,7 +2,7 @@
 """on_runners.py --store DIR < ASKED   has GitHub's runners prove and build one engine, and lets the guard play it here
 
 In: one JSON object with `commit`, `problem` and `log`, and with `checkout` if another folder than this one holds the commit, such as an older version that is installed. Out: one JSON object with the worker, or with the stage that refused it and why.
-The runners and all they write are public. They get the engine with the library's own first numbers, and the real ones stay here: the worker they build takes any, and the guard plays it here with the real ones. An engine whose numbers can't be left out is refused as `numbers`, unless --publish-numbers says that they may be read by anybody.
+The runners and all they write are public. What reaches them is one commit on a public one: the new packages of the commit that is asked for, each of them whole, and the engine with the library's own first numbers. Nothing else of that commit leaves this machine, nor any commit behind it. The real numbers stay here: the worker they build takes any, and the guard plays it here with the real ones. An engine whose numbers can't be left out, or with a new package that lists numbers, is refused as `numbers`, unless --publish-numbers says that they may be read by anybody.
 `numbers` is what to hand to the worker at its start, and the same for one engine however it was asked for. If the engine was found in a menu of parts, some of them pick parts, and `parts` says which part stands at each place then. `proved` says for which numbers the promise is proved, with `closed` for those that stay as they are and why, and `guard.for` for which it was only played.
 With --only-here an engine that the store doesn't hold is refused as `here`, and nothing leaves this machine.
 An exit other than 0 says that this command failed, and nothing about the engine.
@@ -25,7 +25,7 @@ import tomllib
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "framework"))
-from varying.forms import is_number, read_forms, write
+from varying.forms import is_number, read_forms, subterms, write
 from varying.library import Library
 from varying.plain import HasNoPlain, Plain
 
@@ -38,11 +38,15 @@ PROBLEMS, LIBRARY = "contract/promises/", "library/engine/"
 RESTS_ON = ("contract", "library", "framework", "evolve")
 NOBODY = {f"GIT_{who}_{what}": said for who in ("AUTHOR", "COMMITTER") for what, said in (("NAME", "on_runners"), ("EMAIL", "on_runners@localhost"))} | {"TZ": "UTC"}
 PUBLISH, ONLY_HERE = "--publish-numbers", "--only-here"
-
-
-class NotHere(Exception):
-    pass
+PUBLIC = "main"
+STEPS = {"log", "bind", "state", "pick", "name", "derive", "rewrite"}
 LONGEST = 2000
+
+
+class Refused(Exception):
+    def __init__(self, stage, why):
+        super().__init__(why)
+        self.stage = stage
 
 
 def git(*words, **options):
@@ -60,32 +64,66 @@ def gh(*words):
     return subprocess.run(["gh", *words], cwd=CHECKOUT, capture_output=True, text=True)
 
 
-def plain_log(commit, log):
-    """The same engine with the first numbers of that commit's library. Of the commit, only what its packages say is read, and nothing is run"""
-    with tempfile.TemporaryDirectory() as folder:
-        for line in git("ls-tree", "-r", commit, LIBRARY).splitlines():
-            about, path = line.split("\t")
-            mode, _, held = about.split()
-            if re.fullmatch(LIBRARY + r"[a-z0-9_]+/package\.evolve", path) and mode == "100644":
-                Path(folder, path).parent.mkdir(parents=True)
-                Path(folder, path).write_text(git("cat-file", "blob", held))
-        steps = read_forms(log)[0][1:]
-        return write(Plain(steps, Library([Path(folder, LIBRARY)])).log()) + "\n"
+def packages_of(commit):
+    """The packages of a commit, each with the blob that says what it holds"""
+    found = {}
+    for line in git("ls-tree", "-r", commit, LIBRARY).splitlines():
+        about, path = line.split("\t")
+        mode, _, blob = about.split()
+        if mode == "100644" and (named := re.fullmatch(LIBRARY + r"([a-z0-9_]+)/package\.evolve", path)):
+            found[named[1]] = blob
+    return found
+
+
+def laid_out(commit, folder):
+    """The library of a commit, of which only what its packages say is read, and nothing is run"""
+    held = packages_of(commit)
+    said = subprocess.run(["git", "-C", str(CHECKOUT), "cat-file", "--batch"], input="\n".join(held.values()).encode(), capture_output=True, check=True).stdout
+    for package in held:
+        about, _, said = said.partition(b"\n")
+        size = int(about.split()[2])
+        Path(folder, package).mkdir()
+        Path(folder, package, "package.evolve").write_bytes(said[:size])
+        said = said[size + 1:]
+    return Library([Path(folder)])
+
+
+def words(form):
+    return {term for term in subterms(form) if isinstance(term, str)}
+
+
+def unknown(log, problem, library):
+    """The words of a log that are no number and that neither its form, its problem nor the library has"""
+    left = {word for word in words(log) if not is_number(word)} - STEPS - words(read_forms(problem))
+    for package in {word.partition(".")[0] for word in left if "." in word}:
+        left -= {f"{package}.{word}" for word in words(library.entries(package))}
+    for package in library.names() if left else ():
+        left -= words(library.entries(package))
+    return sorted(left)
 
 
 def refused(stage, why, seconds):
     return dict(refused=dict(stage=stage, why=why), seconds=seconds)
 
 
+def shared_by(base, commit):
+    """The last commit that both have behind them, which is the one that packages were added to"""
+    found = subprocess.run(["git", "-C", str(CHECKOUT), "merge-base", base, commit], capture_output=True, text=True)
+    return found.stdout.strip() or None
+
+
 def objection(commit, problem, log, base):
     if not holds(f"{commit}^{{commit}}"):
         return f"There is no commit {commit} in {CHECKOUT}."
+    if not (ground := shared_by(base, commit)):
+        return f"The commit has nothing in common with {base}."
     for path in (problem, JOB):
-        if not holds(f"{commit}:{path}"):
-            return f"The commit holds no {path}. Merge main into it if that has one."
-    here = set(git("ls-tree", "--name-only", base, LIBRARY).splitlines())
-    for path in git("diff", "--name-only", "--no-renames", f"{base}...{commit}", "--", *RESTS_ON, "evolve.host").splitlines():
-        if not path.startswith(LIBRARY) or "/".join(path.split("/")[:3]) in here:
+        if not holds(f"{ground}:{path}"):
+            return f"There is no {path} in {ground}, on which the commit rests. Merge {PUBLIC} into it if that has one."
+    here = set(git("ls-tree", "--name-only", ground, LIBRARY).splitlines())
+    new = {LIBRARY + package for package in packages_of(commit)} - here
+    for path in git("diff", "--name-only", "--no-renames", ground, commit, "--", *RESTS_ON, "evolve.host").splitlines():
+        if "/".join(path.split("/")[:3]) not in new:
             return f"The commit changes {path}, on which other engines rest. Write packages of your own beside those in {LIBRARY}."
     if log.count("(") != log.count(")"):
         return f"The brackets of the log don't match: {log.count('(')} open and {log.count(')')} close."
@@ -95,13 +133,32 @@ def objection(commit, problem, log, base):
     return None
 
 
-def push(commit, asked, branch):
+def is_public(commit):
+    """Whether origin's main has this commit behind it. Origin is asked, since a checkout may hold no history"""
+    with tempfile.TemporaryDirectory() as folder:
+        def there(*words):
+            return subprocess.run(["git", "-C", folder, *words], capture_output=True, text=True)
+        there("init", "--quiet", "--bare")
+        fetched = there("fetch", "--quiet", "--no-tags", "--filter=tree:0", git("remote", "get-url", "origin"), PUBLIC)
+        if fetched.returncode:
+            raise RuntimeError(f"Whether {commit} is public could not be found out: {fetched.stderr.strip()}")
+        behind = there("rev-list", "FETCH_HEAD").stdout.split()
+        return commit in behind
+
+
+def push(asked, files, branch):
+    """One commit on the public one: the new packages and what is asked, and nothing else of the commit that is asked for or of those behind it"""
+    if not is_public(asked.ground):
+        raise Refused("commit", f"{asked.ground}, on which the commit rests, is not on origin's {PUBLIC}, so it would be published with everything behind it. "
+                                f"If only your own packages were added since {PUBLIC}, use --base origin/{PUBLIC}.")
     with tempfile.TemporaryDirectory() as folder:
         index = dict(os.environ, GIT_INDEX_FILE=f"{folder}/index")
-        git("read-tree", commit, env=index)
-        for path, text in asked.items():
+        git("read-tree", asked.ground, env=index)
+        for package in asked.new:
+            git("read-tree", f"--prefix={LIBRARY}{package}/", f"{asked.commit}:{LIBRARY}{package}", env=index)
+        for path, text in files.items():
             git("update-index", "--add", "--cacheinfo", f"100644,{git('hash-object', '-w', '--stdin', input=text)},{path}", env=index)
-        pushed = git("commit-tree", git("write-tree", env=index), "-p", commit, "-m", "Asked of the runners, not to be merged", env=os.environ | NOBODY)
+        pushed = git("commit-tree", git("write-tree", env=index), "-p", asked.ground, "-m", "Asked of the runners, not to be merged", env=os.environ | NOBODY)
     git("push", "--quiet", "origin", f"{pushed}:refs/heads/{branch}")
 
 
@@ -170,8 +227,9 @@ def values(open_term, term, words, picks):
 class Asked:
     """An engine as it is asked for, with the numbers that stand in it"""
 
-    def __init__(self, commit, problem, log):
-        self.commit, self.problem, self.log = commit, problem, log
+    def __init__(self, commit, problem, log, ground):
+        self.commit, self.problem, self.log, self.ground = commit, problem, log, ground
+        self.new = sorted(packages_of(commit).keys() - packages_of(ground).keys())
         self.held = [git("rev-parse", f"{commit}:{part}") for part in RESTS_ON]
         self.rests_on = dict(zip(RESTS_ON, self.held))
         self.packages = {name: tree for _, _, tree, name in map(str.split, git("ls-tree", f"{commit}:{LIBRARY}").splitlines())}
@@ -179,8 +237,13 @@ class Asked:
         self.engine = next((step[2] for step in steps if step[0] == "bind"), None)
         self.whole = hashlib.sha256(json.dumps([self.held, self.problem, "whole", " ".join(log.split())]).encode()).hexdigest()[:24]
 
+    def with_first_numbers(self, library):
+        if listing := [package for package in self.new if library.first_listed(package, is_number)]:
+            raise HasNoPlain(f"the new packages {', '.join(listing)} list numbers, and a package of your own is published whole")
+        return Asked(self.commit, self.problem, write(Plain(read_forms(self.log)[0][1:], library).log()) + "\n", self.ground)
+
     def files(self, built_in):
-        return {"asked/problem": self.problem.removeprefix(PROBLEMS), "asked/log": self.log} | ({"asked/built_in": ""} if built_in else {})
+        return {"asked/problem": self.problem.removeprefix(PROBLEMS), "asked/log": write(read_forms(self.log)[0]) + "\n"} | ({"asked/built_in": ""} if built_in else {})
 
 
 class Built:
@@ -318,7 +381,7 @@ def made_by_runners(asked, built_in, store):
     run, branch = under_way.read_text().split() if under_way.exists() else (None, f"{WORKFLOW}/{asked.whole}-{int(time.time())}")
     try:
         if not run:
-            push(asked.commit, asked.files(built_in), branch)
+            push(asked, asked.files(built_in), branch)
             run = begun(branch)
             under_way.write_text(f"{run} {branch}")
         print(f"run {run}", file=sys.stderr, flush=True)
@@ -352,14 +415,14 @@ def built_once(asked, built_in, store):
         return made, made.told["seconds"]
 
 
-def built(asked, store, publish, only_here):
+def built(asked, library, store, publish, only_here):
     """The engine, from what is here, from the runners without its numbers, or with them if they may be published"""
     if place := next((place for place in [store / asked.whole, *(made.parent for made in sorted(store.glob("*/made_in.json")) if Built(made.parent).holds(asked))] if place.exists()), None):
         return Built(place), dict(prove=0, guard=0)
     if only_here:
-        raise NotHere(f"{store} holds no such engine, and with {ONLY_HERE} nobody is asked to build it.")
+        raise Refused("here", f"{store} holds no such engine, and with {ONLY_HERE} nobody is asked to build it.")
     try:
-        plain = Asked(asked.commit, asked.problem, plain_log(asked.commit, asked.log))
+        plain = asked.with_first_numbers(library)
     except HasNoPlain as why:
         if publish:
             return built_once(asked, False, store)
@@ -379,7 +442,7 @@ def main():
     parser.add_argument("--store", required=True, type=lambda word: Path(word).expanduser().resolve(), help="the folder that keeps the engines")
     parser.add_argument(PUBLISH, action="store_true", help="build an engine whose numbers can't be left out, with its log in public")
     parser.add_argument(ONLY_HERE, action="store_true", help="take an engine that the store holds, and refuse any other instead of asking the runners. Nothing is pushed")
-    parser.add_argument("--base", default="HEAD", help="the commit whose packages may not be changed, HEAD of the checkout if not given")
+    parser.add_argument("--base", default="HEAD", help=f"a commit whose packages may not be changed, HEAD of the checkout if not given. What it shares with the asked commit has to be on origin's {PUBLIC}")
     options, asked = parser.parse_args(), json.load(sys.stdin)
     global CHECKOUT
     CHECKOUT = Path(asked.get("checkout", ROOT)).resolve()
@@ -391,13 +454,17 @@ def main():
     if why:
         return print(json.dumps(refused("commit", why, {})))
     signal.signal(signal.SIGTERM, stopped)
-    asked = Asked(commit, problem, log)
-    try:
-        engine, spent = built(asked, options.store, options.publish_numbers, options.only_here)
-    except NotHere as why:
-        return print(json.dumps(refused("here", str(why), {})))
-    except HasNoPlain as why:
-        return print(json.dumps(refused("numbers", f"This engine was not built, since that would publish its numbers. Engines are built in public with the library's first numbers in place of yours, and here that can't be done: {why}. Your numbers were not published. If anybody may read them, add {PUBLISH} to the command that builds engines."[:LONGEST], {})))
+    with tempfile.TemporaryDirectory() as folder:
+        library = laid_out(commit, folder)
+        if strange := unknown(read_forms(log)[0], git("show", f"{commit}:{problem}"), library):
+            return print(json.dumps(refused("commit", f"The log has words that the library doesn't know: {', '.join(strange)}. A number is written in digits alone."[:LONGEST], {})))
+        asked = Asked(commit, problem, log, shared_by(options.base, commit))
+        try:
+            engine, spent = built(asked, library, options.store, options.publish_numbers, options.only_here)
+        except Refused as why:
+            return print(json.dumps(refused(why.stage, str(why), {})))
+        except HasNoPlain as why:
+            return print(json.dumps(refused("numbers", f"This engine was not built, since that would publish its numbers. Engines are built in public with the library's first numbers in place of yours, and here that can't be done: {why}. Your numbers were not published. If anybody may read them, add {PUBLISH} to the command that builds engines."[:LONGEST], {})))
     print(json.dumps(answered(engine, asked, spent)))
 
 
