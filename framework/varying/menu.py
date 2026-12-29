@@ -18,7 +18,7 @@ from math import prod
 from pathlib import Path
 
 from .chooser import SHELF, Chooser, NoChooser, put
-from .described import decided, descriptions
+from .described import decided, descriptions, undescribed
 from .evolve import ROOT
 from .forms import arguments, is_number, part_of, put_at, read_forms, short_name, subterms, swap, write
 from .library import Library
@@ -225,7 +225,7 @@ class Alone:
 class Choice:
     """The members that fit at one place, with all that they leave open filled. What stands there today comes first"""
 
-    def __init__(self, problem, steps, site, place, wanted, work):
+    def __init__(self, problem, steps, site, place, wanted, work, unclear):
         self.place, self.left_out = place, {}
         asked = [(ask[1], member) for ask in place.asks for member in members_of(ask) if member.is_chooser]
         self.atom, self.chooser = min(asked, key=lambda each: len(write(each[0])))
@@ -235,7 +235,9 @@ class Choice:
         self.terms = {short_name(place.term): place.term}
         with Alone(problem, steps, self.atom, self.chooser.parts[0], place.term, Path(work, site)) as alone:
             for name in wanted or offered:
-                if name not in self.terms:
+                if name not in self.terms and not wanted and (why := unclear.get(part_of(offered[name].term))):
+                    self.left_out[name] = f"an agent couldn't tell what it does; name it to offer it all the same. {why[0]}"
+                elif name not in self.terms:
                     try:
                         self.terms[name] = alone.finished(offered[name])
                     except NoMenu as why:
@@ -364,7 +366,8 @@ def menu(asked):
         if made := missing_choosers(next(step for step in steps if step[0] == "bind")[2], places, Library()):
             put(made, shelf)
             commit, places = committed(commit, made), seen()
-        choices = {site: Choice(entries, steps, site, places[site], members, work) for site, members in wanted.items()}
+        unclear = undescribed(Library())
+        choices = {site: Choice(entries, steps, site, places[site], members, work, unclear) for site, members in wanted.items()}
         menus = [dict(log=with_choices(steps, {site: choices[site].joined(terms) for site, terms in shares.items()}), engines=prod(map(len, shares.values())),
                       places={f"(yield {site})": list(terms) for site, terms in shares.items()}) for shares in split(choices)]
         with Session(problem) as session:
