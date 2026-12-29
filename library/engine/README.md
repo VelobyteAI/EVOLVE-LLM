@@ -67,7 +67,7 @@ An agent that searches for an engine sees the name of a part and what its README
 
 A part with more numbers than fit into its paragraph describes each in one of its own, `PART.NUMBER`, as in [`ema_quad_mind`](ema_quad_mind/README.md#its-numbers): in which unit it is, what a higher value does, and when it does nothing. A search shows it beside the number. Read it off the code, not off the name.
 
-`framework/tools/described NAME` shows both, or says that the part's own is missing. After the part's own words it adds the numbers that the library lists first for it, so the page needn't repeat them. `try` asks for a description of every part that a search can offer. The choosers `picked_...` need no page: they all do the same, and `described` says it for them.
+`framework/tools/described NAME` shows both, or says what is missing: the part's own, a number that it doesn't explain, or a name that isn't the package's. Leave out arguments such as `room` that aren't chosen. Whether a text is true, only a reader can tell. After the part's own words it adds the numbers that the library lists first for it, so the page needn't repeat them. `try` asks for a description of every part that a search can offer. The choosers `picked_...` need no page: they all do the same, and `described` says it for them.
 
 A package may hold `package.evolve`, `src/lib.rt`, and `.antt` files under `specs`, `proofs` or `lemmas`. EVOLVE leaves a contribution with any other file for a person to decide, a README.md too.
 

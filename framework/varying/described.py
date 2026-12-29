@@ -5,7 +5,8 @@ The one that begins with `PART.PARAMETER` says what the part asks at this place,
 Each scheduler needs a description, and each part of a kind that the library has a chooser for, also one without a program, since EVOLVE lists it too.
 A place has one if its part says it. After the words of a part come the numbers that the library lists first for it, read from its package.
 Out: one JSON object with the descriptions, by PACKAGE.PART and by PACKAGE.PART.PARAMETER, also of parts that need none and have one.
-An exit of 1 names those that are missing or too long.
+An exit of 1 names those that are missing or too long, that call the arguments of a part otherwise than its package, or that leave a number unexplained.
+Whether a text is true, nothing here can tell.
 """
 import json
 import re
@@ -29,6 +30,19 @@ def description(word):
         return None
     found = re.search(rf"^`{re.escape(name)}[ `][^\n]*(?:\n[^\n]+)*", page.read_text(), re.M)
     return found and " ".join(found.group().split())
+
+
+def unclear(part, library):
+    """What an agent can't tell from the page of a part, though it sees the names that the package gives"""
+    words, signature = description(part), library.signature(part)
+    if not words or not signature:
+        return []
+    head, body = re.match(r"`([^`]*)`(.*)", words).groups()
+    listed, told = head.split()[1:], " ".join(re.findall(r"`([^`]*)`", body))
+    numbers = [name for name, sort in zip(signature.names, signature.sorts) if sort == "Nat"]
+    silent = [name for name in numbers if not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", told) and not description(f"{part}.{name}")]
+    return ([f"the page of {part} calls its arguments {' '.join(listed)}, and its package {' '.join(signature.names)}"] if listed != [name for name in signature.names if name in listed] else []) + \
+        [f"the page of {part} doesn't say what `{name}` decides: name it in the text, or give it a paragraph that begins with `{part.partition('.')[2]}.{name}`" for name in silent]
 
 
 def descriptions(terms):
@@ -77,8 +91,9 @@ def main():
     wrong = [f"{part} has no description: library/engine/{part.partition('.')[0]}/README.md needs a paragraph that begins with `{part.partition('.')[2]}` and says what it does, which numbers matter, when it helps and what it costs"
              for part, words in said.items() if not words]
     wrong += [f"the description of {part} has {len(words)} characters, and {LONGEST} are the most" for part, words in (said | places).items() if words and len(words) > LONGEST]
+    wrong += [lack for part, needs in asked.items() if needs for lack in unclear(part, library)]
     if wrong:
-        raise SystemExit("\n".join(wrong))
+        raise SystemExit("\n".join(wrong) + "\nRead what a number decides off the code: whether a text is true, nothing here can tell")
 
 
 if __name__ == "__main__":
