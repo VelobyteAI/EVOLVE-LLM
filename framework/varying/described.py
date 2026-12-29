@@ -1,15 +1,16 @@
 """described [PACKAGE...]   says what each part does that a search can offer, and what is decided at the places of a part, for these packages or for all
 
-Both stand in the README.md of the part's package. The paragraph that begins with `PART` says what the part computes from what it is given.
+Both stand in the README.md of the part's package, except for a chooser, which `chooser` describes. The paragraph that begins with `PART` says what the part computes from what it is given.
 The one that begins with `PART.PARAMETER` says what the part asks at this place, and what the rule there is given.
-Each scheduler needs a description, and each part of a kind that the library has a chooser for. A place has one if its part says it.
+Each scheduler needs a description, and each part of a kind that the library has a chooser for, also one without a program, since EVOLVE lists it too.
+A place has one if its part says it. After the words of a part come the numbers that the library lists first for it, read from its package.
 Out: one JSON object with the descriptions, by PACKAGE.PART and by PACKAGE.PART.PARAMETER. An exit of 1 names those that are missing or too long.
 """
 import json
 import re
 import sys
 
-from .chooser import CHOOSERS
+from .chooser import CHOOSERS, chooses
 from .forms import part_of
 from .library import Library, folder_of, packages
 
@@ -20,6 +21,8 @@ LONGEST = 420
 def description(word):
     """What the README.md of its package says of a part or of a place in one"""
     package, _, name = word.partition(".")
+    if package.startswith(CHOOSERS) and name == package:
+        return chooses(package)
     page = folder_of(package) and folder_of(package) / "README.md"
     if not page or not page.is_file():
         return None
@@ -42,12 +45,20 @@ def decided(term, path, library):
     return description(f"{part_of(around)}.{signature.names[path[-1] - 1]}") if signature else None
 
 
+def started(part, library):
+    """The description of a part, with the numbers that the library lists first for it"""
+    words = description(part)
+    first = library.usual_numbers(part) if words and library.signature(part) else {}
+    return f"{words} Listed first: {', '.join(f'`{name}` {number}' for name, number in first.items())}." if first else words
+
+
 def offered(library):
     """The parts that a search can offer, by package"""
     parts = {package: [(f"{package}.{term if isinstance(term, str) else term[0]}", library.qualified(gives, package))
                        for _, _, term, gives in library.parts(package)] for package in packages()}
     kinds = {SCHEDULER, *(gives for package, made in parts.items() if package.startswith(CHOOSERS) for _, gives in made)}
-    return {package: [part for part, gives in made if gives in kinds] for package, made in parts.items() if not package.startswith(CHOOSERS)}
+    notions = {package: [(f"{package}.{name}", library.qualified(gives, package)) for name, gives in library.notions(package)] for package in parts}
+    return {package: [part for part, gives in made + notions[package] if gives in kinds] for package, made in parts.items()}
 
 
 def main():
@@ -55,8 +66,8 @@ def main():
     parts = offered(library)
     asked = [part for package in sys.argv[1:] or parts for part in parts.get(package, ())]
     said = {part: description(part) for part in asked}
-    places = {place: words for part in asked for name in library.signature(part).names for place in [f"{part}.{name}"] if (words := description(place))}
-    print(json.dumps({word: words for word, words in (said | places).items() if words}, indent=1, ensure_ascii=False))
+    places = {place: words for part in asked if library.signature(part) for name in library.signature(part).names for place in [f"{part}.{name}"] if (words := description(place))}
+    print(json.dumps({part: started(part, library) for part, words in said.items() if words} | places, indent=1, ensure_ascii=False))
     wrong = [f"{part} has no description: library/engine/{part.partition('.')[0]}/README.md needs a paragraph that begins with `{part.partition('.')[2]}` and says what it does, which numbers matter, when it helps and what it costs"
              for part, words in said.items() if not words]
     wrong += [f"the description of {part} has {len(words)} characters, and {LONGEST} are the most" for part, words in (said | places).items() if words and len(words) > LONGEST]

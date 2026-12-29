@@ -127,7 +127,7 @@ The run configuration gives every number by its full name:
 
 [`searchable`](../tools/searchable) says of every place in an engine what a search can put there, whether a menu can hold it, and why not where it can't.
 
-**[`described`](../tools/described) says what the parts do** that a search can offer, and what is decided at their places: for all of them, or for the packages named. Each part says it itself, in [its package's README.md](../../library/engine/README.md#say-what-it-does).
+**[`described`](../tools/described) says what the parts do** that a search can offer, and what is decided at their places: for all of them, or for the packages named. Each part says it itself, in [its package's README.md](../../library/engine/README.md#say-what-it-does), and the numbers that the library lists first are added.
 
 `on_runners.py` builds a menu like any engine. From then on it finds an engine in it: ask for the engine as always, and the answer is the menu's worker with the numbers that pick its parts. `parts` says by name what stands at each place.
 
