@@ -128,7 +128,7 @@ pub NAME_is : (ground : Ground) → NAME ground ≡ TERM
 NAME_is ground = refl
 ```
 
-`TERM` is the row written out. If only one of the two changes later, the proof fails. [How to open such a name](framework/first/selections/README.md#vary-the-default).
+`TERM` is the row written out. If only one of the two changes later, the proof fails. One more line at the end of a log opens the name where it stands: `(rewrite (yield 1) NAME.NAME_is 0 forth)`. A log that is meant to be searched writes its parts out from the start.
 
 ## Authority
 

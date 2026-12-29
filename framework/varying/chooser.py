@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import re
 import sys
 
@@ -33,8 +34,6 @@ class Interface:
         self.methods = re.findall(r"^    fn (\w+)\((&(?:mut )?self)(?:, )?([^)]*)\)(?: -> ([^\n;]+))?", body, re.M)
         if ghosts != ["meaning"] or len(self.methods) != len(re.findall(r"^ *(?:#\[.*\] *)?fn ", body, re.M)):
             raise NoChooser(f"the trait {package}::{name} has a method or a ghost member of another form than a chooser can pass on")
-        if re.search(r"^        requires", body, re.M):
-            raise NoChooser(f"a method of {package}::{name} asks something of its caller")
         self.types = self.from_crates(text)
 
     def from_crates(self, text):
@@ -49,17 +48,48 @@ class Interface:
         return {(self.package if word in own else crates[word], word) for word in words}
 
 
+@dataclass(frozen=True, order=True)
+class Fact:
+    """A property that a package defines for parts of a sort. It may take more before the part, such as the memory that is shared"""
+    package: str
+    name: str
+    given: tuple = ()
+
+    @property
+    def names(self):
+        return [f"given{at}" for at in range(1, len(self.given) + 1)]
+
+    def of(self, term):
+        return f"({' '.join([f'{self.package}.{self.name}', *self.names, term])})"
+
+    def stated(self, term):
+        return " ".join([self.name, *self.names, term])
+
+
 def facts_about(sort, library):
-    """The properties that some package defines for parts of this sort"""
     for package in packages():
         for entry in library.entries(package):
-            if entry[0] == "mean" and entry[2] == () and library.qualified(entry[3], package) == ("fn", sort, "Prop"):
-                yield package, entry[1]
+            if entry[0] == "mean" and entry[2] == ():
+                given, says = [], library.qualified(entry[3], package)
+                while says[0] == "fn" and says[1] != sort and isinstance(says[1], str):
+                    given.append(says[1])
+                    says = says[2]
+                if says == ("fn", sort, "Prop"):
+                    yield Fact(package, entry[1], tuple(given))
+
+
+def home_of(sort):
+    """The module that has this sort in the specs: a struct lies with the types of its crate"""
+    package, name = sort.split(".")
+    declared = any(re.search(rf"^pub (?:struct|enum) {name}\b", path.read_text(), re.M) for path in (folder_of(package) / "src").rglob("*.rt"))
+    return package, "types" if declared else "specs", name
 
 
 class Chooser:
     def __init__(self, sort, library):
         kind, *given = (sort,) if isinstance(sort, str) else sort
+        if not all(isinstance(each, str) and "." in each for each in (kind, *given)):
+            raise NoChooser(f"{write(sort)} is no kind of part with a trait and a plain type")
         self.sort, (package, name) = sort, kind.split(".")
         self.kind, self.given = Interface(package, name), [each.split(".") for each in given]
         if bool(self.kind.given) != (len(given) == 1):
@@ -78,31 +108,37 @@ class Chooser:
 
     def package(self):
         sort = write(self.sort)
-        named = {"component", "picking", self.kind.package, *(package for package, _ in self.kind.types), *(package for package, _ in self.given), *(package for package, _ in self.facts)}
-        taken = f"((pick Nat) (one {sort}) (other {sort}))"
+        named = {"component", "picking", self.kind.package, *(package for package, _ in self.kind.types), *(package for package, _ in self.given), *(fact.package for fact in self.facts),
+                 *(each.split(".")[0] for fact in self.facts for each in fact.given if "." in each)}
+        parts = f"(pick Nat) (one {sort}) (other {sort})"
+        taken = f"({parts})"
         term = f"({self.name} pick one other)"
         lines = [f"(package {self.name}", f"  (use {' '.join(sorted(named))})", f"  (mean {self.name} () (fn Nat (fn {sort} (fn {sort} {sort}))))"]
-        lines += [f"  (know {self.holds(fact)} {taken} ((picking.Pick pick) ({package}.{fact} one) ({package}.{fact} other)) (({package}.{fact} {term})))" for package, fact in self.facts]
+        for fact in self.facts:
+            before = "".join(f"({name} {each}) " for name, each in zip(fact.names, fact.given))
+            lines.append(f"  (know {self.holds(fact)} ({before}{parts}) ((picking.Pick pick) {fact.of('one')} {fact.of('other')}) ({fact.of(term)}))")
         lines += [f"  (impl {self.name}_open {taken} ((picking.Pick pick)) {term} {sort} total))"]
         return "\n".join(lines) + "\n"
 
     def holds(self, fact):
-        return f"{self.name}_{fact.lower()}"
+        return f"{self.name}_{fact.name.lower()}"
 
     def specs(self):
         kind = self.meaning if not self.given else f"({self.meaning})"
-        uses = {(self.kind.package, "specs", self.kind.name)} | {(package, "specs", name) for package, name in (*self.given, *self.facts)}
+        uses = {(self.kind.package, "specs", self.kind.name), *((package, "specs", name) for package, name in self.given), *((fact.package, "specs", fact.name) for fact in self.facts),
+                *(home_of(each) for fact in self.facts for each in fact.given if each != "Nat")}
         crates = {}
-        for package, _, name in sorted(uses):
-            crates.setdefault(package, []).append(name)
-        lines = [f"from Rattle.{package}.specs use {', '.join(names)}" for package, names in crates.items()]
+        for package, module, name in sorted(uses):
+            crates.setdefault((package, module), []).append(name)
+        lines = [f"from Rattle.{package}.{module} use {', '.join(names)}" for (package, module), names in crates.items()]
         lines += ["pub from Rattle.picking.specs use Pick", "from Prim.Native.Nat use ℕ", "from native.Bool use eqb", "from std.Bool use Bool, cond, false, true", "from std.Logic use ◌⊎◌, inl, inr", "",
                   f"abbrev pub either_way : {{A B : Type 0}} → (A → {self.meaning}) → (B → {self.meaning}) → A ⊎ B → {self.meaning}",
                   "either_way one other (inl a) = one a", "either_way one other (inr b) = other b", "",
                   f"abbrev pub {self.name} : ℕ → {self.meaning} → {self.meaning} → {self.meaning}", f"{self.name} pick one other = cond (eqb pick 0) one other"]
-        for _, fact in self.facts:
-            lines += ["", f"pub {self.holds(fact)} : (pick : ℕ) (one other : {self.meaning}) → Pick pick → {fact} one → {fact} other → {fact} ({self.name} pick one other)",
-                      f"{self.holds(fact)} pick one other _ first second = go (eqb pick 0)", "  where", f"    go : (b : Bool) → {fact} (cond b one other)", "    go true = first", "    go false = second"]
+        for fact in self.facts:
+            before = "".join(f"({name} : {each.replace('Nat', 'ℕ').split('.')[-1]}) " for name, each in zip(fact.names, fact.given))
+            lines += ["", f"pub {self.holds(fact)} : {before}(pick : ℕ) (one other : {self.meaning}) → Pick pick → {fact.stated('one')} → {fact.stated('other')} → {fact.stated(f'({self.name} pick one other)')}",
+                      f"{' '.join([self.holds(fact), *fact.names])} pick one other _ first second = go (eqb pick 0)", "  where", f"    go : (b : Bool) → {fact.stated('(cond b one other)')}", "    go true = first", "    go false = second"]
         return "\n".join(lines) + "\n"
 
     def source(self):

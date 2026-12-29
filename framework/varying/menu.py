@@ -19,19 +19,23 @@ from pathlib import Path
 
 from .chooser import SHELF, Chooser, NoChooser, put
 from .evolve import ROOT
-from .forms import is_number, part_of, put_at, read_forms, short_name, subterms, swap, write
+from .forms import arguments, is_number, part_of, put_at, read_forms, short_name, subterms, swap, write
 from .library import Library
 
 PICK = "picking.Pick"
 HOLE = "_"
 LAST = "revoked"
-DEEP = 4
+DEEP = 8
 MOST_PARTS = 50
 MOST_MENUS = 32
 
 
 class NoMenu(Exception):
-    pass
+    """Why there is no menu, with the whole of what EVOLVE said if that is why"""
+
+    def __init__(self, words, said=()):
+        super().__init__(words)
+        self.said = said
 
 
 def headed(form, head):
@@ -73,7 +77,7 @@ class Session:
             heard.append(line)
         said = read_forms("".join(heard))[:-1]
         if wrong := next((each for each in said if each[0] in ("refused", "error", "not-put")), None):
-            raise NoMenu(f"EVOLVE refuses {form[:200]}: {write(wrong)[-300:]}")
+            raise NoMenu(f"EVOLVE refuses {form[:200]}: {write(wrong)[-300:]}", wrong)
         return said[-1]
 
     def place(self, site):
@@ -110,13 +114,18 @@ class Place:
         self.term, self.asks = said[2], headed(said, "asks")
 
     def members(self):
-        found = [Member(form) for ask in self.asks for form in headed(ask, "member")]
-        return [member for member in found if field(member.form, "fits") != ("no",)]
+        return [member for ask in self.asks for member in members_of(ask)]
 
     def number(self):
         listed = [member.term for member in self.members() if is_number(member.term)]
         free = [field(each, "needs") for ask in self.asks for each in headed(ask, "any") if each[1] == "Nat"]
         return listed[0] if listed else str(max(map(least, free), default=0))
+
+
+def members_of(ask):
+    """What fits by this ask. Where an entry leaves the place free, EVOLVE lists everything of the sort under `any`. For a number only the values say something"""
+    free = [form for each in headed(ask, "any") if each[1] != "Nat" for form in headed(each, "member")]
+    return [Member(form) for form in (*headed(ask, "member"), *free) if field(form, "fits") != ("no",)]
 
 
 def least(needs):
@@ -156,53 +165,80 @@ def tree(terms, join):
     return join(tree(terms[:half], join), tree(terms[half:], join))
 
 
-class Choice:
-    """The members that fit at one place, with all that they leave open filled. What stands there today comes first"""
+class Alone:
+    """A small problem that asks for one part alone, in which a member is finished quickly. What the engine's log states of anything but this part is stated here too"""
 
-    def __init__(self, problem, site, place, wanted, work):
-        self.place, self.left_out = place, {}
-        asked = [(ask[1], member) for ask in place.asks for member in map(Member, headed(ask, "member")) if member.is_chooser]
-        self.atom, self.chooser = min(asked, key=lambda each: len(write(each[0])))
-        offered = {short_name(member.term): member for member in place.members() if not member.is_chooser}
-        if unknown := sorted(set(wanted or ()) - offered.keys()):
-            raise NoMenu(f"{', '.join(unknown)} does not fit at (yield {site}). These do: {', '.join(sorted(offered))}")
-        self.terms = {short_name(place.term): place.term}
-        sort = self.chooser.parts[0]
-        alone = Path(work, site)
-        alone.write_text(write(("problem", *[entry for entry in problem if entry[0] in ("inputs", "assume")], ("params", ("part", sort)),
-                                ("require", fact(self.atom, "part")), ("yield", "part", sort), ("ensure", fact(self.atom, "result")), ("promise", "total"))))
-        with Session(alone) as session:
-            for name in wanted or offered:
-                if name not in self.terms:
-                    try:
-                        self.terms[name] = self.finished(session, offered[name])
-                    except NoMenu as why:
-                        self.left_out[name] = str(why)
+    def __init__(self, problem, steps, atom, sort, today, path):
+        self.atom, self.today = atom, today
+        self.inputs = {write(kind): name for name, kind in field(problem, "inputs")}
+        path.write_text(write(("problem", *[entry for entry in problem if entry[0] in ("inputs", "assume")], ("params", ("part", sort)),
+                               ("require", fact(atom, "part")), ("yield", "part", sort), ("ensure", fact(atom, "result")), ("promise", "total"))))
+        self.session = Session(path)
+        for step in steps:
+            if step[0] == "state" and today not in subterms(step):
+                self.known(step)
 
-    def finished(self, session, member):
-        """The member with all that it leaves open. A number takes the first value that the library lists, and a part of the same kind takes today's"""
-        session.ask("(mark before)")
+    def known(self, step):
+        """Not every statement holds here: one can rest on another that was left out"""
         try:
-            session.ask(f"(put (yield) {write(member.form)})")
+            self.session.ask(f"(do {write(step)})")
+        except NoMenu:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.session.__exit__()
+
+    def finished(self, member):
+        """The member with all that it leaves open. A number takes the first value that the library lists, and a part of the same kind takes today's"""
+        self.session.ask("(mark before)")
+        try:
+            self.session.ask(f"(put (yield) {write(member.form)})")
             for _ in range(DEEP):
-                left = session.still_open()
+                left = self.session.still_open()
                 if not left:
-                    return session.place("(yield)").term
+                    return self.session.place("(yield)").term
                 for site, sort in left:
-                    session.ask(f"(put {site} {self.within(session.place(site), sort)})")
+                    self.session.ask(f"(put {site} {self.within(self.session.place(site), sort)})")
             raise NoMenu(f"it opens parts more than {DEEP} deep")
         finally:
-            session.ask("(back before)")
+            self.session.ask("(back before)")
 
     def within(self, place, sort):
         if sort == "Nat":
             return place.number()
         if any(ask[1] == self.atom for ask in place.asks):
-            return write(self.place.term)
+            return write(self.today)
+        if write(sort) in self.inputs:
+            return self.inputs[write(sort)]
         fitting = [member for member in place.members() if not member.is_chooser]
-        if not fitting:
-            raise NoMenu(f"nothing fits the {write(sort)} in it")
-        return write(min(fitting, key=lambda member: (len(member.parts), len(member.opens))).form)
+        if fitting:
+            return write(min(fitting, key=lambda member: (sort in member.parts, len(member.parts), len(member.opens))).form)
+        if plain := Library().without_openings(sort):
+            return plain
+        raise NoMenu(f"it leaves a {write(sort)} open, and nothing in the library is one by itself")
+
+
+class Choice:
+    """The members that fit at one place, with all that they leave open filled. What stands there today comes first"""
+
+    def __init__(self, problem, steps, site, place, wanted, work):
+        self.place, self.left_out = place, {}
+        asked = [(ask[1], member) for ask in place.asks for member in members_of(ask) if member.is_chooser]
+        self.atom, self.chooser = min(asked, key=lambda each: len(write(each[0])))
+        offered = {short_name(member.term): member for member in place.members() if not member.is_chooser}
+        if unknown := sorted(set(wanted or ()) - offered.keys()):
+            raise NoMenu(f"{', '.join(unknown)} does not fit at (yield {site}). These do: {', '.join(sorted(offered))}")
+        self.terms = {short_name(place.term): place.term}
+        with Alone(problem, steps, self.atom, self.chooser.parts[0], place.term, Path(work, site)) as alone:
+            for name in wanted or offered:
+                if name not in self.terms:
+                    try:
+                        self.terms[name] = alone.finished(offered[name])
+                    except NoMenu as why:
+                        self.left_out[name] = str(why)
 
     def shares(self, count):
         """The members in this many groups of about the same size"""
@@ -268,26 +304,24 @@ def committed(commit, files):
         return git("commit-tree", git("write-tree", env=index).strip(), "-p", commit, "-m", "Add the choosers that a menu needs").strip()
 
 
-def kind_asked(place, library):
-    """The sort of what stands here, by the first property it is asked for"""
-    for ask in sorted(place.asks, key=lambda ask: len(write(ask[1]))):
-        head, *given = ask[1] if not isinstance(ask[1], str) else ("",)
-        if HOLE in given:
-            package, _, name = head.partition(".")
-            sort = next((entry[3] for entry in library.entries(package) if entry[0] == "mean" and entry[1] == name and entry[2] == ()), None)
-            for _ in range(given.index(HOLE)):
-                sort = sort and sort[2]
-            if sort:
-                return library.qualified(sort[1], package)
-    raise NoMenu(f"no property of its own is asked of {write(place.term)}")
+def sort_at(engine, path, library):
+    """The sort of what stands here, by the part that takes it"""
+    around = at_path(engine, path[:-1]) if path else ""
+    signature = library.signature(part_of(around)) if path and part_of(around) else None
+    if not signature:
+        raise NoMenu(f"no part of the library takes {write(at_path(engine, path))[:80]} here")
+    sort = signature.sorts[path[-1] - 1]
+    for name, given in zip(signature.names, arguments(around)):
+        sort = swap(sort, library.qualified(name, part_of(around).partition(".")[0]), given)
+    return sort
 
 
-def missing_choosers(places, library):
+def missing_choosers(engine, places, library):
     files = {}
-    for place in places:
+    for site, place in places.items():
         if not any(member.is_chooser for member in place.members()):
             try:
-                files |= Chooser(kind_asked(place, library), library).files()
+                files |= Chooser(sort_at(engine, path_of(engine, site), library), library).files()
             except NoChooser as why:
                 raise NoMenu(f"no chooser can be made for {write(place.term)}: {why}")
     return files
@@ -326,10 +360,10 @@ def menu(asked):
                 return {site: session.place(f"(yield {site})") for site in wanted}
 
         places = seen()
-        if made := missing_choosers(places.values(), Library()):
+        if made := missing_choosers(next(step for step in steps if step[0] == "bind")[2], places, Library()):
             put(made, shelf)
             commit, places = committed(commit, made), seen()
-        choices = {site: Choice(entries, site, places[site], members, work) for site, members in wanted.items()}
+        choices = {site: Choice(entries, steps, site, places[site], members, work) for site, members in wanted.items()}
         menus = [dict(log=with_choices(steps, {site: choices[site].joined(terms) for site, terms in shares.items()}), engines=prod(map(len, shares.values())),
                       places={f"(yield {site})": list(terms) for site, terms in shares.items()}) for shares in split(choices)]
         with Session(problem) as session:

@@ -30,14 +30,7 @@ To serve the engine, pass its folder to `serve`:
 
 ## Vary the default
 
-The default's log names its back by one word, `live_back`. A search finds nothing to vary in a name, so open it first. One more line in the log does that, and `state` prints the engine written out:
-
-```bash
-sed '$ s/)$/ (rewrite (yield 1) live_back.live_back_is 0 forth))/' framework/first/conversing-log > "$WORK/opened"
-framework/first/build ask -p "$PWD/contract/promises/conversing" -l "$WORK/opened" state
-```
-
-Then take the term that stands after `yield`, put a new name where something shall vary, such as `size` in `(fixed_chunk.fixed_chunk size)`, and ask what fits there:
+The default's log writes its engine out, part by part. Take the term behind `bind engine` in [`conversing-log`](../conversing-log), put a new name where something shall vary, such as `size` in `(fixed_chunk.fixed_chunk size)`, and ask what fits there:
 
 ```bash
 framework/first/build ask -p "$PWD/contract/promises/conversing" parts 5 '(engine TERM)'
@@ -45,7 +38,7 @@ framework/first/build ask -p "$PWD/contract/promises/conversing" parts 5 '(engin
 
 `values` are the numbers that a search tries. `candidates` in place of `parts` prints a log for each of them. You can also write any other number that meets the part's condition. With every place filled, `candidates` prints the log for that one engine, or none if a number isn't allowed.
 
-To exchange a whole part, [`instead`](../INSTEAD.md) is easier. It opens the name by itself.
+To exchange a whole part, [`instead`](../INSTEAD.md) is easier.
 
 ## Add one
 
