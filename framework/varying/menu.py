@@ -1,7 +1,7 @@
 """menu [--evolve EVOLVE] < ASKED   makes engines that hold several parts for a place and keep the ones that their numbers pick
 
 In: one JSON object with `commit`, `problem`, `log` and `places`, which names for each site, such as "(yield 1000000001)", the parts to offer there, or null for all that fit.
-Out: one JSON object with `commit`, `problem`, `decided`, what each place is for, `described`, what each part does, `left_out`, the parts that could not be finished and why, and `menus`. Each menu has a `log`, how many `engines` it holds, and
+Out: one JSON object with `commit`, `problem`, `decided`, what each place is for, `described`, what each part does, `left_out`, the parts that are not in a menu and why, `undescribed`, those that are only because they were named, though no page says all that an agent has to know, and `menus`. Each menu has a `log`, how many `engines` it holds, and
 which parts at `places`. With the commit and the problem its log is ready for on_runners.py. Together the menus hold every combination. There are several if one would hold
 more parts than the prover takes. That goes by the parts, not by the engines, so a few parts at many places give the most engines for one build.
 An exit of 3 says why there is no such menu. EVOLVE is only asked here. What the log says is proved by the EVOLVE that builds it.
@@ -233,6 +233,7 @@ class Choice:
         if unknown := sorted(set(wanted or ()) - offered.keys()):
             raise NoMenu(f"{', '.join(unknown)} does not fit at (yield {site}). These do: {', '.join(sorted(offered))}")
         self.terms = {short_name(place.term): place.term}
+        self.undescribed = [name for name in wanted or () if unclear.get(part_of(offered[name].term))]
         with Alone(problem, steps, self.atom, self.chooser.parts[0], place.term, Path(work, site)) as alone:
             for name in wanted or offered:
                 if name not in self.terms and not wanted and (why := unclear.get(part_of(offered[name].term))):
@@ -378,7 +379,8 @@ def menu(asked):
     engine, library = next(step for step in steps if step[0] == "bind")[2], Library()
     asks = {f"(yield {site})": said for site in choices if (said := decided(engine, path_of(engine, site), library))}
     described = {name: said for choice in choices.values() for name, said in descriptions(choice.terms).items()}
-    return dict(commit=commit, problem=asked["problem"], menus=menus, decided=asks, described=described, left_out={f"(yield {site})": choice.left_out for site, choice in choices.items() if choice.left_out})
+    return dict(commit=commit, problem=asked["problem"], menus=menus, decided=asks, described=described, left_out={f"(yield {site})": choice.left_out for site, choice in choices.items() if choice.left_out},
+                undescribed={f"(yield {site})": choice.undescribed for site, choice in choices.items() if choice.undescribed})
 
 
 def main():
