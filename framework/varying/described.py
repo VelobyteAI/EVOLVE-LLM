@@ -117,6 +117,8 @@ def main():
     parts, missing = parts_in(names, library), undescribed(library, names)
     said = {part: words for part in parts if (words := started(part, library))} | {place: words for part in parts for place, words in places_of(part, library).items()}
     print(json.dumps(said | dict(undescribed=list(missing)), indent=1, ensure_ascii=False))
+    if missing and not names:
+        print(f"{len(missing)} parts aren't fully described, so no search offers them by itself: {', '.join(missing)}", file=sys.stderr)
     known = OPEN.read_text().split()
     wrong = [lack for part, found in missing.items() if part not in known for lack in found]
     wrong += [f"{part} explains all its numbers now, or is gone: take it off {OPEN.relative_to(ROOT)}, which only gets shorter" for part in known
