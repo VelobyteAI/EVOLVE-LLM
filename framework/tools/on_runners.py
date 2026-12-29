@@ -4,7 +4,7 @@
 In: one JSON object with `commit`, `problem` and `log`, and with `checkout` if another folder than this one holds the commit, such as an older version that is installed. Out: one JSON object with the worker, or with the stage that refused it and why.
 The runners and all they write are public. What reaches them is one commit on a public one: the new packages of the commit that is asked for, each of them whole, and the engine with the library's own first numbers. Nothing else of that commit leaves this machine, nor any commit behind it. The real numbers stay here: the worker they build takes any, and the guard plays it here with the real ones. An engine whose numbers can't be left out, or with a new package that lists numbers, is refused as `numbers`, unless --publish-numbers says that they may be read by anybody.
 `numbers` is what to hand to the worker at its start, and the same for one engine however it was asked for. If the engine was found in a menu of parts, some of them pick parts, and `parts` says which part stands at each place then. `proved` says for which numbers the promise is proved, with `closed` for those that stay as they are and why, and `guard.for` for which it was only played.
-With --only-here an engine that the store doesn't hold is refused as `here`, and nothing leaves this machine.
+With --only-here an engine that the store doesn't hold is refused as `here`, and nothing leaves this machine. Without it, a line on standard error says what is pushed and where, before it is.
 An exit other than 0 says that this command failed, and nothing about the engine.
 """
 import argparse
@@ -146,6 +146,14 @@ def is_public(commit):
         return commit in behind
 
 
+def announced(asked):
+    """What whoever has an engine built must know before anything is pushed"""
+    numbers = "with the numbers in its log" if asked.numbers_shown else "with the library's first numbers in place of yours"
+    packages = f" and every file of your packages {', '.join(asked.new)}" if asked.new else ""
+    return (f"This engine is not in the store, so it is pushed to {git('remote', 'get-url', '--push', 'origin')} for its runners to build. "
+            f"Whoever can see that repository can read its parts {numbers}{packages}, also after the branch is gone. With {ONLY_HERE} nothing is pushed.")
+
+
 def push(asked, files, branch):
     """One commit on the public one: the new packages and what is asked, and nothing else of the commit that is asked for or of those behind it"""
     if not is_public(asked.ground):
@@ -153,6 +161,7 @@ def push(asked, files, branch):
                                 f"If only your own packages were added since {PUBLIC}, use --base origin/{PUBLIC}.")
     with tempfile.TemporaryDirectory() as folder:
         index = dict(os.environ, GIT_INDEX_FILE=f"{folder}/index")
+        print(announced(asked), file=sys.stderr, flush=True)
         git("read-tree", asked.ground, env=index)
         for package in asked.new:
             git("read-tree", f"--prefix={LIBRARY}{package}/", f"{asked.commit}:{LIBRARY}{package}", env=index)
@@ -227,8 +236,8 @@ def values(open_term, term, words, picks):
 class Asked:
     """An engine as it is asked for, with the numbers that stand in it"""
 
-    def __init__(self, commit, problem, log, ground):
-        self.commit, self.problem, self.log, self.ground = commit, problem, log, ground
+    def __init__(self, commit, problem, log, ground, numbers_shown=True):
+        self.commit, self.problem, self.log, self.ground, self.numbers_shown = commit, problem, log, ground, numbers_shown
         self.new = sorted(packages_of(commit).keys() - packages_of(ground).keys())
         self.held = [git("rev-parse", f"{commit}:{part}") for part in RESTS_ON]
         self.rests_on = dict(zip(RESTS_ON, self.held))
@@ -240,7 +249,7 @@ class Asked:
     def with_first_numbers(self, library):
         if listing := [package for package in self.new if library.first_listed(package, is_number)]:
             raise HasNoPlain(f"the new packages {', '.join(listing)} list numbers, and a package of your own is published whole")
-        return Asked(self.commit, self.problem, write(Plain(read_forms(self.log)[0][1:], library).log()) + "\n", self.ground)
+        return Asked(self.commit, self.problem, write(Plain(read_forms(self.log)[0][1:], library).log()) + "\n", self.ground, False)
 
     def files(self, built_in):
         return {"asked/problem": self.problem.removeprefix(PROBLEMS), "asked/log": write(read_forms(self.log)[0]) + "\n"} | ({"asked/built_in": ""} if built_in else {})
