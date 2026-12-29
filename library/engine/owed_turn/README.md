@@ -2,20 +2,18 @@
 
 `owed_turn asks usual owed` is made of two orders. `usual` gives `asks` answers, then `owed` all of them until the first new question in line looks different in length, stored tokens or allowed reply, which is taken for gone in. A smaller `asks` ends long waits sooner. If its stored tokens change while it waits, `owed` loses its turn early; if the next in line looks the same, it keeps it for that one too.
 
-For example, `(owed_turn.owed_turn 16 shortest_prefill.shortest_prefill first_come.first_come)` lets short prompts go first, but a long one that is first in line isn't passed over for ever.
-
-## The price
-
-**Short questions wait noticeably longer for their first token, also on an ordinary day without overload.** So take it if you fear one long wait more than many that are a little longer. It isn't meant as a default.
-
-A smaller number ends long waits sooner and costs the short questions more. With 16 the long waits became much shorter on a made-up model and by reckoning. [`now_and_then`](../now_and_then) costs next to nothing on an ordinary day, but it is a much weaker limit: it can keep missing the moment when a sequence comes free.
+For example, with `(owed_turn.owed_turn 16 shortest_prefill.shortest_prefill first_come.first_come)` short prompts go first. But once the same new question has been first in line for 16 answers, the questions go as they came until it has gone in.
 
 ## How it knows that the first in line has gone in
 
-An order doesn't see whose question it is. This one looks at the first question that has no token yet: how long it is, how much of it is stored, and how many tokens it may write. If one of the three changes, it takes the question for gone. That can be wrong in two ways:
+An order doesn't see whose question it is. This one looks at the first question that has no token yet, and only at its three numbers. That can be wrong in two ways:
 
-* **Too early:** its client left, or other questions changed how much of it is stored, as with prompts that begin alike. Then the question may wait for up to `asks` more asks. If that keeps happening, the limit is weaker than its number says.
-* **Too late:** the next in line looks just the same. Then `owed` keeps the turn for that one too. With `first_come` nobody is stuck by this: questions go in as they came, and the short ones lose their advantage for so long. With another order as `owed`, check that it lets the first in line go.
+* **Too early:** other questions changed how much of it is stored, as with prompts that begin alike. Then the question may wait for up to `asks` more answers. If that keeps happening, the limit is weaker than its number says.
+* **Too late:** the next in line looks just the same. Then `owed` keeps the turn for that one too.
+
+**Take an `owed` that lets the first in line go,** such as `first_come`. Another one keeps the turn for as long as that question stays there.
+
+**It fits [`rests_in_order`](../rests_in_order#its-places) badly.** It knows a new question by `given`, and there that is 0 for replies too. So a reply that stands first in the list is taken for the first in line, and as its length changes with every answer, `owed` loses its turn or doesn't get it.
 
 ## What is proved
 
@@ -25,6 +23,4 @@ An order doesn't see whose question it is. This one looks at the first question 
 
 ## What it doesn't promise
 
-**That a question is passed at most so many times.** A sequence still has to come free, and that depends on how long the replies are. And [`running_ahead`](../running_ahead#who-keeps-a-sequence) lets a question that goes on from a finished one go before older new ones, whatever the order says.
-
-It was tried on a made-up model, not on a card.
+**That a question is passed at most so many times.** `owed` only gives an order. Where whoever has a place keeps it, as in [`running_ahead`](../running_ahead#who-keeps-a-sequence), one still has to come free, and that depends on how long the replies are.

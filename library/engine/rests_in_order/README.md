@@ -22,7 +22,7 @@
 
 `rests_in_order.share` is the percentage of `tokens` that counts when unused texts are given up for new questions: room is made only for as many as could start reading within it. Higher gives up more texts at once, lower keeps them longer. With 0 nothing is given up for new questions except for the oldest; others come in only where there is room already. It has nothing to do with `share` of `ranking`. Up to 100.
 
-`rests_in_order.loads` is how many tokens a call may take from the store without counting them in `tokens`, as far as the engine thinks they are there. Higher lets more returning chats go in a call. If the store has lost the text, or the piece ends more than `longest` before it does, they are read and the call gets longer than `tokens` says. 0 counts stored text like text to be read. Without a store it does nothing.
+`rests_in_order.loads` is how many tokens a call may take from the store without counting them in `tokens`, if the engine thinks they are there. Higher lets more returning chats go in a call. It also trusts a beginning shared with a stored text that goes on differently. If the store lost the text, or over `longest` of its end would go unused, they are read and the call exceeds `tokens`. With 0 or no store all counts.
 
 `rests_in_order.every` helps the oldest new question against `order`: after `every` less one calls that let in new questions, only the oldest new one may come next, beside the oldest of all. Lower helps it more often. 0 turns this off. 1 turns off `order` and `limit` too: all come by arrival. It counts calls that let somebody in, not all calls.
 
@@ -52,7 +52,7 @@
 
 `rests_in_order.whole` is the least number of stored tokens that must be saved before a piece of a prompt is made longer for them. Higher leaves more pieces as `first` and `tokens` cut them, lower stretches them for small gains too. It works only on prompts that are cut: with `texts` 0, `reach` 0 or no store it does nothing. At least 1.
 
-`rests_in_order.far` is the most stored tokens that one piece of a prompt may be stretched over, if the engine thinks the store holds them. A text is loaded only by a piece that reaches all but `longest` of it; one that `far` ends sooner is read. Set it above the longest chat; if the store lost the text, all is read in one call. It bounds a piece, not the call. With `texts` 0, `reach` 0 or no store it does nothing.
+`rests_in_order.far` is over how many stored tokens a piece may be stretched beyond what its sequence holds, if the store seems to have them. It only lengthens: a piece that `loads` lets reach further stays so. A text is loaded only by a piece that reaches all but `longest` of it, so set it above the longest chat; if the store lost it, all is read in one call. With `texts` 0, `reach` 0 or no store it does nothing.
 
 `rests_in_order.more` is the most new tokens that a piece stretched over stored text may read behind it; it isn't more than the piece had anyway. If the rest of the prompt fits, it goes to its end. Higher saves calls, lower keeps the call short, 0 stops where the stored text ends. Only stretched pieces go by it: with `texts` 0, `reach` 0 or no store it does nothing.
 

@@ -2,14 +2,11 @@
 
 `now_and_then every often rare` is made of two orders: of every `every` answers, `rare` gives one and `often` the rest; with 0 or 1 it is always `rare`. Both see every question all the time. A smaller `every` gives more weight to `rare`. It goes by the number of answers alone, not by who waits, so it doesn't promise a question that only `rare` favours an end to its wait; `owed_turn` keeps the turn longer.
 
-For example, `(now_and_then.now_and_then 7 shortest_prefill.shortest_prefill first_come.first_come)` lets short prompts go first, and now and then the question that came first. So a long prompt isn't only let in when all older replies are done.
-
-**It's the cheap one of two.** On an ordinary day the short questions hardly wait longer for it. But it only helps a long one now and then. [`owed_turn`](../owed_turn) also holds where this one misses, and there the short ones pay noticeably.
+For example, with `(now_and_then.now_and_then 7 shortest_prefill.shortest_prefill first_come.first_come)` short prompts go first, and in every seventh answer the question that came first.
 
 ## Choosing the number
 
-* **A smaller number** helps long prompts more, and short ones wait longer. With 0 or 1, `rare` answers every ask.
-* **Take an odd one.** On a made-up model, an engine with one call at a time gave a long question no turn with 8 and with 16, and did with 7 and 9.
+**Take an odd one for [`rests_in_order`](../rests_in_order).** It asks its order twice at each arrival and each answer. With an even number `rare` gives only ever the second of the two, and after an answer no call starts by that one if the other call is still out.
 
 ## What is proved
 
@@ -19,6 +16,4 @@ For example, `(now_and_then.now_and_then 7 shortest_prefill.shortest_prefill fir
 
 ## What it doesn't promise
 
-**An end to long waits.** It is a share of the asks. A question gets in only if a sequence is free in just the ask that `rare` answers. If many more questions keep coming than the engine can take, it is a weak limit, and a long prompt may still wait for a long time. `owed_turn` keeps the turn until the first in line has gone in.
-
-It was tried on a made-up model, not on a card.
+**That a question gets in when `rare` favours it.** Where whoever has a place keeps it, as in [`running_ahead`](../running_ahead#who-keeps-a-sequence) and `rests_in_order`, a place has to be free in just that answer. If none is, `rare` has its next word only `every` answers later. [`owed_turn`](../owed_turn) leaves the word to its second order until the first in line has gone in.
