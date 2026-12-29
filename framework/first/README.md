@@ -111,7 +111,20 @@ The run configuration gives every number by its full name:
 
 **Parts can be chosen at the start too.** A place that holds a chooser, such as [`picked_adviser`](../../library/engine/picked_adviser), has two parts, and a number, 0 or 1, says which one is kept. The other part isn't kept in memory. The proof holds for every choice, so one build serves them all. `choices` in `numbers.json` lists by name what each place can be, which numbers pick it, and which numbers and places are its own. Another part means another start, and no build.
 
-**[`menu`](../tools/menu) makes such an engine.** It takes a commit, a problem, a log and places in the engine, and asks EVOLVE what fits there. It joins those parts to a tree, states what is known of each branch, and gives back the log. What EVOLVE lists but can't be finished is named with the reason. A kind of part that has no chooser yet gets one from [`chooser`](../tools/chooser), which reads the trait that declares the kind. [`on_runners.py`](../tools/on_runners.py) builds a menu like any engine, and finds an engine in a finished menu from then on.
+**[`menu`](../tools/menu) makes such engines.** `framework/tools/menu --evolve EVOLVE < ASKED` takes one JSON object: `commit`, `problem` and `log` as [`on_runners.py`](../tools/on_runners.py) takes them, and `places`.
+
+```json
+{"places": {"(yield 1000000001)": null, "(yield 100000000000000010001)": ["shortest_prefill", "first_come"]}}
+```
+
+* **A place** is a site of EVOLVE. `null` offers every part that EVOLVE lists there, and a list only those.
+* **The answer** has `menus`, each with a `log` for `on_runners.py`, how many engines it holds and which parts. Numbers that a part leaves open start at the first value that the library lists.
+* **What limits a menu is how many parts it holds,** not how many engines or numbers. So offer a few parts at many places rather than many at one. If there are too many, the answer has several menus, which together hold every combination.
+* **What fits but can't be finished** is under `left_out`, with the reason.
+* **EVOLVE is only asked here.** It has to know the question `place`, which the EVOLVE pinned here doesn't yet, so name another one. The log is proved by the pinned one.
+* **A kind of part without a chooser** gets one from [`chooser`](../tools/chooser), which reads the trait that declares the kind. It comes in a commit of its own, so go on with the `commit` of the answer.
+
+`on_runners.py` builds a menu like any engine. From then on it finds an engine in it: ask for the engine as always, and the answer is the menu's worker with the numbers that pick its parts. `parts` says by name what stands at each place.
 
 **A number that can't have a range of its own stays as it is.** A condition may tie it to another number, or the library has no range line for it. `closed` in `numbers.json` names it with the reason, and a tie with the other number and the part. If EVOLVE lacks something else, the engine isn't opened, and it says of which part and numbers that isn't proved. One range line in the library opens it. Another value for it is another engine, with a build of its own.
 

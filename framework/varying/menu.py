@@ -1,7 +1,9 @@
-"""menu [--evolve EVOLVE] < ASKED   makes one engine that holds several parts for a place and keeps the ones that its numbers pick
+"""menu [--evolve EVOLVE] < ASKED   makes engines that hold several parts for a place and keep the ones that their numbers pick
 
 In: one JSON object with `commit`, `problem`, `log` and `places`, which names for each site, such as "(yield 1000000001)", the parts to offer there, or null for all that fit.
-Out: one JSON object with `commit`, `problem` and `log`, ready for on_runners.py, with `engines`, how many it holds, and `places`, what each can be and what was left out and why.
+Out: one JSON object with `commit`, `problem`, `left_out`, the parts that could not be finished and why, and `menus`. Each menu has a `log`, how many `engines` it holds, and
+which parts at `places`. With the commit and the problem its log is ready for on_runners.py. Together the menus hold every combination. There are several if one would hold
+more parts than the prover takes. That goes by the parts, not by the engines, so a few parts at many places give the most engines for one build.
 An exit of 3 says why there is no such menu. EVOLVE is only asked here. What the log says is proved by the EVOLVE that builds it.
 """
 import argparse
@@ -11,18 +13,21 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from itertools import product
 from math import prod
 from pathlib import Path
 
 from .chooser import SHELF, Chooser, NoChooser, put
 from .evolve import ROOT
-from .forms import is_number, put_at, read_forms, short_name, subterms, swap, write
+from .forms import is_number, part_of, put_at, read_forms, short_name, subterms, swap, write
 from .library import Library
 
 PICK = "picking.Pick"
 HOLE = "_"
 LAST = "revoked"
 DEEP = 4
+MOST_PARTS = 50
+MOST_MENUS = 32
 
 
 class NoMenu(Exception):
@@ -152,10 +157,10 @@ def tree(terms, join):
 
 
 class Choice:
-    """The members that fit at one place, joined into one part that keeps the member a number picks. What stands there today is picked by zeros"""
+    """The members that fit at one place, with all that they leave open filled. What stands there today comes first"""
 
     def __init__(self, problem, site, place, wanted, work):
-        self.place, self.steps, self.left_out = place, [], {}
+        self.place, self.left_out = place, {}
         asked = [(ask[1], member) for ask in place.asks for member in map(Member, headed(ask, "member")) if member.is_chooser]
         self.atom, self.chooser = min(asked, key=lambda each: len(write(each[0])))
         offered = {short_name(member.term): member for member in place.members() if not member.is_chooser}
@@ -173,7 +178,6 @@ class Choice:
                         self.terms[name] = self.finished(session, offered[name])
                     except NoMenu as why:
                         self.left_out[name] = str(why)
-        self.whole = tree(list(self.terms.values()), self.join)
 
     def finished(self, session, member):
         """The member with all that it leaves open. A number takes the first value that the library lists, and a part of the same kind takes today's"""
@@ -200,10 +204,43 @@ class Choice:
             raise NoMenu(f"nothing fits the {write(sort)} in it")
         return write(min(fitting, key=lambda member: (len(member.parts), len(member.opens))).form)
 
-    def join(self, one, other):
-        term = (self.chooser.term[0], "0", one, other)
-        self.steps.append(("state", fact(self.atom, term)))
-        return term
+    def shares(self, count):
+        """The members in this many groups of about the same size"""
+        names = list(self.terms)
+        cuts = [at * len(names) // count for at in range(count + 1)]
+        return [{name: self.terms[name] for name in names[low:high]} for low, high in zip(cuts, cuts[1:])]
+
+    def joined(self, terms):
+        """These members as one part that keeps the one that its numbers pick, the first by zeros, and what has to be stated of its branches"""
+        steps = []
+
+        def join(one, other):
+            term = (self.chooser.term[0], "0", one, other)
+            steps.append(("state", fact(self.atom, term)))
+            return term
+
+        return tree(list(terms.values()), join), steps
+
+
+def parts_in(terms):
+    return sum(isinstance(part, str) and bool(part_of(part)) for part in subterms(tuple(terms.values())))
+
+
+def split(choices):
+    """How the places share out their members, so that no menu holds more parts than the prover takes, in as few menus as possible"""
+    counts = {site: 1 for site in choices}
+
+    def size(site, count):
+        return max(map(parts_in, choices[site].shares(count)))
+
+    while sum(size(site, count) for site, count in counts.items()) > MOST_PARTS:
+        open_ = [site for site, count in counts.items() if count < len(choices[site].terms)]
+        if not open_ or prod(counts.values()) >= MOST_MENUS:
+            offered = ", ".join(f"{len(choice.terms)} at (yield {site})" for site, choice in choices.items())
+            raise NoMenu(f"every combination of these parts would take more than {MOST_MENUS} menus of {MOST_PARTS} parts: {offered}. Name the parts to offer, or fewer places")
+        best = max(open_, key=lambda site: (size(site, counts[site]) - size(site, counts[site] + 1)) * counts[site])
+        counts[best] += 1
+    return [dict(zip(choices, shares)) for shares in product(*(choices[site].shares(count) for site, count in counts.items()))]
 
 
 def git(*words, text=True, **options):
@@ -260,13 +297,13 @@ def with_choices(steps, choices):
     """The log with each choice in its place, and with what is known of its parts stated before the first step that needs it"""
     steps = list(steps)
     engine = next(step for step in steps if step[0] == "bind")[2]
-    for site, choice in choices.items():
+    for site, (whole, known) in choices.items():
         path = path_of(engine, site)
-        changed = put_at(engine, path, choice.whole)
+        changed = put_at(engine, path, whole)
         around = [(at_path(engine, path[:deep]), at_path(changed, path[:deep])) for deep in range(len(path))]
         found = [within(step, around) for step in steps]
         first = next(at for at, (old, new) in enumerate(zip(steps, found)) if old != new)
-        steps, engine = [*found[:first], *choice.steps, *found[first:]], changed
+        steps, engine = [*found[:first], *known, *found[first:]], changed
     return "(log\n" + "".join(f"  {write(step)}\n" for step in steps) + ")"
 
 
@@ -293,13 +330,14 @@ def menu(asked):
             put(made, shelf)
             commit, places = committed(commit, made), seen()
         choices = {site: Choice(entries, site, places[site], members, work) for site, members in wanted.items()}
-        log = with_choices(steps, choices)
+        menus = [dict(log=with_choices(steps, {site: choices[site].joined(terms) for site, terms in shares.items()}), engines=prod(map(len, shares.values())),
+                      places={f"(yield {site})": list(terms) for site, terms in shares.items()}) for shares in split(choices)]
         with Session(problem) as session:
-            stands = session.ask(f"(ask standing {log})")
-        if not headed(stands, "log"):
-            raise NoMenu(f"EVOLVE does not accept the menu: {write(stands)[-500:]}")
-    return dict(commit=commit, problem=asked["problem"], log=log, engines=prod(len(choice.terms) for choice in choices.values()),
-                places={f"(yield {site})": dict(members=list(choice.terms), left_out=choice.left_out) for site, choice in choices.items()})
+            for made in menus:
+                stands = session.ask(f"(ask standing {made['log']})")
+                if not headed(stands, "log"):
+                    raise NoMenu(f"EVOLVE does not accept the menu with {made['places']}: {write(stands)[-500:]}")
+    return dict(commit=commit, problem=asked["problem"], menus=menus, left_out={f"(yield {site})": choice.left_out for site, choice in choices.items() if choice.left_out})
 
 
 def main():
