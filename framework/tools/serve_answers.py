@@ -15,7 +15,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 LENT = 'exec 3<&"$0"; export LISTEN_FDS="${FDS:-1}" LISTEN_PID="${PID:-$$}"; exec "$@"'
-CLIENTS, LIMIT_S = 20, 30
+CLIENTS, LIMIT_S, SPEAKS_AFTER_S = 20, 30, 0.3
 WORKER = """#!/usr/bin/env python3
 import json, os, select, socket, sys, time
 from pathlib import Path
@@ -30,16 +30,20 @@ Path("seen").write_text(json.dumps([kept, sorted(name for name in os.environ if 
 control.send(b"\\1")
 control.recv(2)
 door.setblocking(False)
-while control not in (now := select.select([control, door], [], [])[0]):
+silent = []
+while control not in (now := select.select([control, door, *silent], [], [])[0]):
+    for client in [each for each in now if each is not door]:
+        silent.remove(client)
+        client.recv(65536)
+        client.sendall(b"HTTP/1.1 200 OK\\r\\nContent-Length: %d\\r\\n\\r\\n%s" % (len(how), how.encode()))
+        client.close()
     try:
-        client, _ = door.accept()
+        silent.append(door.accept()[0])
     except BlockingIOError:
-        continue
-    client.settimeout(10)
-    client.recv(65536)
-    client.sendall(b"HTTP/1.1 200 OK\\r\\nContent-Length: %d\\r\\n\\r\\n%s" % (len(how), how.encode()))
-    client.close()
+        pass
 door.shutdown(socket.SHUT_RDWR)
+for client in silent:
+    client.close()
 """
 
 
@@ -142,6 +146,25 @@ def lost_nobody(place, ends):
     place.stop(again)
 
 
+def heard_late(place):
+    old = place.start("one")
+    holds("a server that will leave starts", *place.ready(old))
+    late = socket.create_connection(("127.0.0.1", place.port), timeout=LIMIT_S)
+    door = place.door()
+    following = place.start("two", door, old.pid)
+    while not (line := following.stdout.readline()).startswith("listening "):
+        holds("the next server says that it listens", bool(line))
+    time.sleep(SPEAKS_AFTER_S)
+    late.sendall(b"GET / HTTP/1.1\r\n\r\n")
+    said = late.recv(65536)
+    late.close()
+    holds("a client that had connected before the change and speaks just after it is answered", said.endswith(b"one"), said)
+    holds("and the next server starts", *place.ready(following))
+    holds("and answers", place.ask() == "two")
+    door.close()
+    place.stop(following)
+
+
 def same_as_its_own(place):
     own, lent = place.seen("one"), place.seen("two")
     holds("a lent socket is set up like its own", own[0] == lent[0], (own, lent))
@@ -202,6 +225,7 @@ def main():
         try:
             for ends in (False, True):
                 lost_nobody(place, ends)
+            heard_late(place)
             same_as_its_own(place)
             refused(place)
             kept_apart(place)
