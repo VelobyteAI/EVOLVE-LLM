@@ -52,7 +52,9 @@ To restart without refusing anybody, start the new server as soon as the old one
 ./serve "$WORK/other" configs/YOURS.toml "$OLD"
 ```
 
-`$OLD` is the process of the `serve` that runs now, under the same address and port. The new one looks at its worker and configuration first. Then it takes the clients who connect from now on, tells the old one to stop, and starts when that one has finished its replies. Until then clients wait and nobody is refused, unless more than `queue` wait: then whoever has waited longest gets a 503 whose `Retry-After` is `back_ms`. If the new worker doesn't start, the old one is gone all the same.
+`$OLD` is the process of the `serve` that runs now, under the same address and port. The new one looks at its worker and configuration first. Then it takes the clients who connect from now on, tells the old one to stop, and starts when that one has finished its replies. Until then clients wait and nobody is refused, unless more than `queue` wait: then whoever has waited longest gets a 503 whose `Retry-After` is `back_ms`. If the new worker doesn't start, the old one is gone all the same, and whoever waits is cut off. To keep them, open the socket yourself, as follows.
+
+Whoever starts servers from a program can open the socket and lend it, by the convention of `LISTEN_FDS`: the socket is descriptor 3, `LISTEN_FDS` is 1 and `LISTEN_PID` is the process of `serve`. Bind it to the `address` and `port` of the configuration, and do nothing else with it: `serve` sets it up like its own. To follow another server, set `SO_REUSEPORT` before you bind it, and name `$OLD` as above. Keep the socket open until `ready`. If the new server ends before that, start any other on the same socket, such as the old one again without `$OLD`: whoever waited still waits there and is answered. Open a new socket for each change, since a server that stops ends its socket for everybody who holds it.
 
 The server listens on this machine only. [To let others reach it](PROXY.md), put a proxy in front and, if that is on another machine, set `address` in [the configuration](README.md#configuration).
 

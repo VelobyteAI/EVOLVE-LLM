@@ -23,6 +23,7 @@ READY, READY_AND_EVERYBODY_FITS = b"\1", b"\3"
 SO_ATTACH_REUSEPORT_CBPF, ALWAYS, NEWEST = 51, 0x06, 1
 TCP_INFO_BYTES, QUEUED_AT = 104, 24
 PIDFD_SEND_SIGNAL, PIDFD_OPEN = 424, 434
+FIRST_GIVEN = 3
 HELD_AT_MOST = Path("/proc/sys/net/core/somaxconn")
 LOOKS_EVERY_MS, HEARS_FOR_S, HEARD_AT_ONCE = 10, 5, 65536
 
@@ -112,12 +113,35 @@ def queued(listener):
     return struct.unpack_from("I", listener.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, TCP_INFO_BYTES), QUEUED_AT)[0]
 
 
-def opened(clients, before):
+def given(clients):
+    told = {name: os.environ.pop(name, None) for name in ("LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES")}
+    if told["LISTEN_PID"] != str(os.getpid()) or told["LISTEN_FDS"] in (None, "0"):
+        return None
+    if told["LISTEN_FDS"] != "1":
+        refuse(f"LISTEN_FDS gives {told['LISTEN_FDS']} sockets, and this server listens on one")
+    wanted = clients["address"], clients["port"]
+    try:
+        listener = socket.socket(fileno=FIRST_GIVEN)
+    except OSError as why:
+        refuse(f"LISTEN_FDS promises a socket as descriptor {FIRST_GIVEN}, and there is none: {why.strerror}")
+    if (listener.family, listener.type, listener.proto) != (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP):
+        refuse("the socket that LISTEN_FDS gives isn't a TCP socket for IPv4")
+    if listener.getsockname() != (socket.gethostbyname(wanted[0]), wanted[1]):
+        refuse("the socket that LISTEN_FDS gives is bound to {}:{}, and [clients] says {}:{}".format(*listener.getsockname(), *wanted))
+    listener.set_inheritable(False)
+    return listener
+
+
+def bound(clients, before):
     listener = socket.socket()
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     if before:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     listener.bind((clients["address"], clients["port"]))
+    return listener
+
+
+def opened(clients, listener):
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
     for option, value in {socket.TCP_NODELAY: 1, socket.TCP_KEEPIDLE: clients["silent_ms"] // 1000, socket.TCP_USER_TIMEOUT: clients["unread_ms"]}.items():
@@ -206,6 +230,7 @@ def main(image, config, before=None):
     if clients["back_ms"] % 1000:
         refuse("back_ms has to be whole seconds, since Retry-After counts these: a multiple of 1000")
     address, port = clients["address"], clients["port"]
+    door = given(clients)
     image = Path(image).resolve()
     whole(image)
     fits(image)
@@ -213,7 +238,7 @@ def main(image, config, before=None):
     numbers = handed_over(image, run["numbers"])
     limits += tuple(numbers.values())
     before = None if before is None else kernel(PIDFD_OPEN, int(before), 0)
-    listener = opened(clients, before is not None)
+    listener = opened(clients, door or bound(clients, before is not None))
     listener.setblocking(False)
     crowd = Crowd(listener, clients)
     if before is not None:
@@ -230,6 +255,8 @@ def main(image, config, before=None):
         for i, fd in enumerate(high):
             os.dup2(fd, 3 + i)
 
+    for stop in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(stop, signal.default_int_handler)
     worker = subprocess.Popen([image / "offline.verdict"], cwd=image, close_fds=False, restore_signals=False,
                               env={**os.environ, "LONGEST_STEP_MS": str(maximums["longest_step_ms"])},
                               preexec_fn=descriptors)
@@ -237,6 +264,12 @@ def main(image, config, before=None):
     control.close()
     try:
         said = host.recv(2)
+    except KeyboardInterrupt:
+        worker.kill()
+        worker.wait()
+        print("ended before the worker had started", file=sys.stderr)
+        raise SystemExit(1)
+    try:
         if said not in (READY, READY_AND_EVERYBODY_FITS):
             code = worker.wait() or 1
             print(f"the worker did not start, exit {code} (framework/first/README.md says why, for the worker built there)", file=sys.stderr)
@@ -246,10 +279,10 @@ def main(image, config, before=None):
             print("numbers " + json.dumps(numbers), flush=True)
         promised(image, said == READY_AND_EVERYBODY_FITS, maximums)
         print(f"ready http://{address}:{port}/v1/chat/completions", flush=True)
-        for stop in (signal.SIGINT, signal.SIGTERM):
-            signal.signal(stop, signal.default_int_handler)
         host.recv(2)
     except KeyboardInterrupt:
+        for stop in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(stop, signal.SIG_IGN)
         while queued(listener) and worker.poll() is None:
             time.sleep(0.001)
         host.shutdown(socket.SHUT_WR)
