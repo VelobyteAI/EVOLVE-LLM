@@ -65,7 +65,7 @@ An agent that searches for an engine sees the name of a part and what its README
 * **The part says what it computes** from what it is given: which numbers matter and which way, how it differs from its nearest relative, what it costs. It says nothing about what an engine does with the answer, since that differs from engine to engine.
 * **An engine says what is decided at its places,** in a paragraph that begins with `PART.PARAMETER`, as in [`rests_in_order`](rests_in_order/README.md#its-places): when it asks, whom the answer is about, and what the given things mean there. A wait can start again at every place that is given or run from the arrival, and a time that nobody reports stays unknown.
 
-`framework/tools/described NAME` shows both, or says that the part's own is missing. `try` asks for that one in each package that a branch adds or edits.
+`framework/tools/described NAME` shows both, or says that the part's own is missing. After the part's own words it adds the numbers that the library lists first for it, so the page needn't repeat them. `try` asks for a description of every part that a search can offer. The choosers `picked_...` need no page: they all do the same, and `described` says it for them.
 
 A package may hold `package.evolve`, `src/lib.rt`, and `.antt` files under `specs`, `proofs` or `lemmas`. EVOLVE leaves a contribution with any other file for a person to decide, a README.md too.
 
