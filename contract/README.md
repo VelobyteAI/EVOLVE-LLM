@@ -42,6 +42,21 @@ How many steps are allowed isn't a setting. It follows: `standing_still_ms` divi
 
 A step is timed from the moment the callable has work until its answer is here, or from the answer before if there was work already. So a callable that is started again in the middle counts as one long step, as it is for the clients.
 
+## What clients may learn of each other
+
+An engine keeps the texts it has computed, and a request that begins like one of them is answered sooner. **So whoever sends a text can tell by the time it takes whether somebody has sent that beginning before.** `texts_speed_up_others` under `[clients]` says whether that may happen between different clients.
+
+| Value | What it means for a client | What it costs |
+| --- | --- | --- |
+| `true`, unless you say otherwise | Another client's text can make your answer faster, and yours another's. Whoever guesses your text can find out that it was sent. The replies are the same either way. | Nothing in speed |
+| `false` | Only an engine starts that promises to keep the texts of different clients apart: [`Keeps_labels`](../library/engine/converses_apart). | A beginning that many clients share, such as the same instructions, is computed anew for each of them. |
+
+* **No engine promises that yet,** so with `false` none starts, and `serve` says why. The build writes the promise down beside the worker if [the problem](promises) asks for it. An engine built for such a problem starts with `false`.
+* **A client is whoever sends the same `cache_salt`** with its requests, not a connection: a proxy joins many clients in one connection, and one client can open several. Whoever runs a proxy for others can set the field there. It counts only with a callable that [lists it](../framework/vendor/CALLABLE.md) and an engine that keeps the promise. What happens then to requests without the field isn't settled.
+* **`false` won't hide everything.** The load of others still makes everybody wait, and [their lengths can show](../library/engine/apart/README.md). What a callable shares by itself isn't covered either.
+
+`serve` prints the value before the line `ready`.
+
 ## The device
 
 What the device computes isn't part of this contract. We call [a step](../framework/vendor/CALLABLE.md): texts go in, chosen tokens come out, whatever the accelerator is. Making only correct calls is our part, and [proved of every back](../library/engine/contract/README.md). That the answers are the model's is the callable's part, and trusted.
