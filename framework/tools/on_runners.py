@@ -2,7 +2,7 @@
 """on_runners.py --store DIR < ASKED   has GitHub's runners prove and build one engine, and lets the guard play it here
 
 In: one JSON object with `commit`, `problem` and `log`. Out: one JSON object with the worker, or with the stage that refused it and why.
-`numbers` is what to hand to the worker at its start. If the engine was found in a menu of parts, some of them pick parts, and `parts` says which part stands at each place then. `proved` says for which numbers the promise is proved, with `closed` for those that stay as they are and why, and `guard.for` for which it was only played.
+`numbers` is what to hand to the worker at its start, and the same for one engine however it was asked for. If the engine was found in a menu of parts, some of them pick parts, and `parts` says which part stands at each place then. `proved` says for which numbers the promise is proved, with `closed` for those that stay as they are and why, and `guard.for` for which it was only played.
 An exit other than 0 says that this command failed, and nothing about the engine.
 """
 import argparse
@@ -169,7 +169,7 @@ class Built:
         self.folder, self.told = folder, json.loads((folder / "told.json").read_text())
         self.open = self.told["open"]
         self.about = json.loads((folder / "numbers.json").read_text()) if self.open else {}
-        self.ranges = self.about.get("ranges")
+        self.ranges, self.places = self.about.get("ranges"), self.about.get("choices", {})
 
     def matched(self, asked):
         if not self.open:
@@ -177,7 +177,7 @@ class Built:
         parts = {entry[0]: entry[1:] for entry in read_forms((self.folder / "problem").read_text())[0][1:]}
         term = next(entry[2] for entry in parts["ensure"] if entry[:2] == ("same", "result"))
         names = dict(zip((name for name, sort in parts["inputs"] if sort == "Nat"), self.about["numbers"], strict=True))
-        chosen = {name for parts in self.about.get("choices", {}).values() for part in parts.values() for name in part["picks"]}
+        chosen = {name for parts in self.places.values() for part in parts.values() for name in part["picks"]}
         found = values(term, asked.engine, names, {word for word, name in names.items() if name in chosen})
         return found and self.today() | {names[word]: value for word, value in found.items()}
 
@@ -185,15 +185,25 @@ class Built:
         return tomllib.loads((self.folder / "opened/today.toml").read_text())["numbers"]
 
     def numbers_of(self, asked):
-        return self.matched(asked) or (self.today() if self.open else None)
+        """A number that only parts use which aren't picked has today's value, so that one engine has one set of numbers"""
+        found = self.matched(asked)
+        if not found:
+            return self.today() if self.open else None
+        unused = {name for place, parts in self.places.items() for picked in [self.picked(place, found)]
+                  for part in parts.values() for name in self.own(part) - self.own(parts[picked])}
+        return {name: today if name in unused else found[name] for name, today in self.today().items()}
+
+    def own(self, part):
+        return {*part["numbers"], *part["picks"]}
+
+    def picked(self, place, numbers):
+        return next(name for name, part in self.places[place].items() if all(numbers[pick] == value for pick, value in part["picks"].items()))
 
     def parts_of(self, numbers):
         """The part that these numbers pick at each place where there is a choice. A place within a part that isn't picked has none"""
-        places = self.about.get("choices", {})
-        picked = {place: next((name, part) for name, part in parts.items() if all(numbers[pick] == value for pick, value in part["picks"].items()))
-                  for place, parts in places.items()}
-        idle = {inner for place, parts in places.items() for name, part in parts.items() if name != picked[place][0] for inner in part["places"]}
-        return {place: name for place, (name, _) in picked.items() if place not in idle}
+        picked = {place: self.picked(place, numbers) for place in self.places}
+        idle = {inner for place, parts in self.places.items() for name, part in parts.items() if name != picked[place] for inner in part["places"]}
+        return {place: name for place, name in picked.items() if place not in idle}
 
     def remember(self, asked):
         """What this engine was made from, so that an engine of another commit can be found in it as long as none of that has changed"""
