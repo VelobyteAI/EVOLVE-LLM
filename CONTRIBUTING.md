@@ -68,9 +68,9 @@ jq -n --arg commit "$(git rev-parse HEAD)" --rawfile log framework/first/convers
 | `numbers` | What to write under `[numbers]` in the configuration. `null` if they are built in. |
 | `proved` | The promise, and in `ranges` the numbers it's **proved** for: every one from the first to the last. `built_in` says why an engine's numbers couldn't be left open. The proof then holds for the numbers in the log and no others. |
 | `guard` | What the guard saw when it **played** the numbers in `for`, in the draws in `draws`. It says nothing about other numbers. |
-| `refused` | Instead of a worker: the `stage`, which is `commit`, `numbers`, `prove`, `build` or `guard`, and `why` |
+| `refused` | Instead of a worker: the `stage`, which is `commit`, `here`, `numbers`, `prove`, `build` or `guard`, and `why` |
 
-**Your numbers stay on your machine.** The runners get the engine with the [first numbers that the library lists](framework/varying/plain.py), and the worker they build takes any in range. The guard plays it here with yours. Some engines can't be built that way: if a number has to be built in, or the log writes one where the library has no name for it. The command then refuses with the stage `numbers`. With `--publish-numbers` it builds them all the same, and anybody can read the log.
+**Your numbers stay on your machine.** The runners get the engine with the [first numbers that the library lists](framework/varying/plain.py), and the worker they build takes any in range. The guard plays it here with yours. Some engines can't be built that way: if a number has to be built in, or the log writes one where the library has no name for it. The command then refuses with the stage `numbers`. With `--publish-numbers` it builds them all the same, and anybody can read the log. With `--only-here` it pushes nothing at all: it takes an engine that the store holds and refuses any other with the stage `here`.
 
 **The same engine with other numbers isn't built again.** If they are in range, the worker in the store takes them and the guard plays them. In range isn't enough: with `shared_budget.tokens` at 0 the promise is proved, but replies stand still and the guard stops it.
 
