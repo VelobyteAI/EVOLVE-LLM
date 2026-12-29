@@ -62,4 +62,3 @@ class Plain:
         if isinstance(term, str):
             return firsts.get(term, term)
         return tuple(self.filled(part, firsts) for part in term)
-
