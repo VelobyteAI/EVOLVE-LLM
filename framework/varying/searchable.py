@@ -16,16 +16,12 @@ from .built_for import engine_of
 from .chooser import Chooser, NoChooser
 from .evolve import ROOT, Evolve
 from .forms import is_number, part_of, put_at, read_forms, short_name, subterms, write
-from .handed import LARGEST_NUMBER
 from .library import Library
-from .menu import HOLE, Alone, NoMenu, Session, at_path, field, headed, least, path_of, sort_at, within
+from .menu import Alone, NoMenu, Session, at_path, field, headed, path_of, sort_at, within
+from .opened import NoRange, Ranges
 from .selection import Selection
 
 JOINED = "joint.together"
-
-
-def most(needs):
-    return min((int(high) - (relation == "lt") for relation, low, high in needs if low == HOLE and is_number(high)), default=LARGEST_NUMBER)
 
 
 def reason(why):
@@ -55,6 +51,7 @@ class Asking:
 
     def __init__(self, engine, work):
         self.engine, self.library, self.work = engine, Library(), work
+        self.ranges = Ranges(self.library)
         self.entries = read_forms(engine.problem.read_text())[0][1:]
         self.session = Session(engine.problem, engine.text)
 
@@ -97,11 +94,13 @@ class Asking:
         return told | self.part(site, path, place)
 
     def number(self, site, path, term, place):
-        ranges = [(least(needs), most(needs)) for ask in place.asks for each in headed(ask, "any") if each[1] == "Nat" for needs in [field(each, "needs")]]
+        around, name = at_path(self.engine.term, path[:-1]), self.engine.names.get(path, "")
         listed = sorted({int(member.term) for member in place.members() if is_number(member.term)})
-        if not ranges:
-            return dict(listed=listed, fixed="" if len(listed) > 1 else "the library lists no other value and no range")
-        low, high = max(ranges, key=lambda each: each[1] - each[0])
+        try:
+            range_, _ = self.ranges.of(name, part_of(around), self.library.signature(part_of(around)).names[path[-1] - 1])
+        except NoRange as why:
+            return dict(listed=listed, fixed=str(why))
+        low, high = range_.least, range_.most
         inner = next((value for value in range(low, high + 1) if value not in (*listed, int(term), low)), high)
         tried = {str(value): self.tried(site, str(value)) or "taken" for value in dict.fromkeys((low, inner, high))}
         return dict(range=[low, high], tried=tried, restated=[value for value, said in tried.items() if said != "taken" and self.lacks(path, value) is None])

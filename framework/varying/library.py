@@ -51,15 +51,17 @@ class Library:
             return f"{package}.{term}" if term in own else term
         return tuple(self.in_full(part, package, own) for part in term)
 
+    def parts(self, package):
+        """What each part of a package takes, needs, is and gives"""
+        return (entry[2:6] for entry in self.entries(package) if entry[0] == "impl")
+
     def signature(self, part):
         if part not in self.signatures:
             package, _, name = part.partition(".")
             self.signatures[part] = next(
                 (Signature([word for word, *_ in taken], [self.qualified(sort, package) for _, sort in taken],
                            premises, self.qualified(gives, package))
-                 for head, _, *rest in self.entries(package) if head == "impl"
-                 for taken, premises, term, gives, *_ in [rest]
-                 if (term if isinstance(term, str) else term[0]) == name), None)
+                 for taken, premises, term, gives in self.parts(package) if (term if isinstance(term, str) else term[0]) == name), None)
         return self.signatures[part]
 
     def qualified(self, sort, package):
@@ -69,8 +71,8 @@ class Library:
 
     def without_openings(self, sort):
         """The first part of this sort that takes nothing and needs nothing"""
-        return next((f"{package}.{term}" for package in packages() for head, _, *rest in self.entries(package) if head == "impl"
-                     for taken, premises, term, gives, *_ in [rest] if not taken and not premises and self.qualified(gives, package) == sort), None)
+        return next((f"{package}.{term}" for package in packages() for taken, premises, term, gives in self.parts(package)
+                     if not taken and not premises and self.qualified(gives, package) == sort), None)
 
     def takes(self, term):
         signature = self.signature(part_of(term))
