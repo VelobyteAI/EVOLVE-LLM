@@ -18,7 +18,7 @@ from .evolve import ROOT, Evolve
 from .forms import is_number, part_of, put_at, read_forms, short_name, subterms, write
 from .handed import LARGEST_NUMBER
 from .library import Library
-from .menu import HOLE, Alone, Member, NoMenu, Session, at_path, field, headed, least, path_of, sort_at, within
+from .menu import HOLE, Alone, NoMenu, Session, at_path, field, headed, least, path_of, sort_at, within
 from .selection import Selection
 
 JOINED = "joint.together"
@@ -137,7 +137,7 @@ class Asking:
                     yield short_name(member.term), why
 
     def menu(self, path, place):
-        found = [short_name(Member(form).term) for ask in place.asks for form in headed(ask, "member") if Member(form).is_chooser]
+        found = [short_name(member.term) for member in place.members() if member.is_chooser]
         if found:
             return found[0]
         try:

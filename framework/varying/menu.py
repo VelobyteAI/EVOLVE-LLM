@@ -114,13 +114,18 @@ class Place:
         self.term, self.asks = said[2], headed(said, "asks")
 
     def members(self):
-        found = [Member(form) for ask in self.asks for form in headed(ask, "member")]
-        return [member for member in found if field(member.form, "fits") != ("no",)]
+        return [member for ask in self.asks for member in members_of(ask)]
 
     def number(self):
         listed = [member.term for member in self.members() if is_number(member.term)]
         free = [field(each, "needs") for ask in self.asks for each in headed(ask, "any") if each[1] == "Nat"]
         return listed[0] if listed else str(max(map(least, free), default=0))
+
+
+def members_of(ask):
+    """What fits by this ask. Where an entry leaves the place free, EVOLVE lists everything of the sort under `any`. For a number only the values say something"""
+    free = [form for each in headed(ask, "any") if each[1] != "Nat" for form in headed(each, "member")]
+    return [Member(form) for form in (*headed(ask, "member"), *free) if field(form, "fits") != ("no",)]
 
 
 def least(needs):
@@ -211,7 +216,7 @@ class Choice:
 
     def __init__(self, problem, site, place, wanted, work):
         self.place, self.left_out = place, {}
-        asked = [(ask[1], member) for ask in place.asks for member in map(Member, headed(ask, "member")) if member.is_chooser]
+        asked = [(ask[1], member) for ask in place.asks for member in members_of(ask) if member.is_chooser]
         self.atom, self.chooser = min(asked, key=lambda each: len(write(each[0])))
         offered = {short_name(member.term): member for member in place.members() if not member.is_chooser}
         if unknown := sorted(set(wanted or ()) - offered.keys()):
