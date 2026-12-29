@@ -4,7 +4,8 @@ Both stand in the README.md of the part's package, except for a chooser, which `
 The one that begins with `PART.PARAMETER` says what the part asks at this place, and what the rule there is given.
 Each scheduler needs a description, and each part of a kind that the library has a chooser for, also one without a program, since EVOLVE lists it too.
 A place has one if its part says it. After the words of a part come the numbers that the library lists first for it, read from its package.
-Out: one JSON object with the descriptions, by PACKAGE.PART and by PACKAGE.PART.PARAMETER. An exit of 1 names those that are missing or too long.
+Out: one JSON object with the descriptions, by PACKAGE.PART and by PACKAGE.PART.PARAMETER, also of parts that need none and have one.
+An exit of 1 names those that are missing or too long.
 """
 import json
 import re
@@ -52,10 +53,15 @@ def started(part, library):
     return f"{words} Listed first: {', '.join(f'`{name}` {number}' for name, number in first.items())}." if first else words
 
 
+def parts_of(library):
+    """All parts by package, each with its sort"""
+    return {package: [(f"{package}.{term if isinstance(term, str) else term[0]}", library.qualified(gives, package)) for _, _, term, gives in library.parts(package)]
+            for package in packages()}
+
+
 def offered(library):
-    """The parts that a search can offer, by package"""
-    parts = {package: [(f"{package}.{term if isinstance(term, str) else term[0]}", library.qualified(gives, package))
-                       for _, _, term, gives in library.parts(package)] for package in packages()}
+    """The parts that need a description, by package"""
+    parts = parts_of(library)
     kinds = {SCHEDULER, *(gives for package, made in parts.items() if package.startswith(CHOOSERS) for _, gives in made)}
     notions = {package: [(f"{package}.{name}", library.qualified(gives, package)) for name, gives in library.notions(package)] for package in parts}
     return {package: [part for part, gives in made + notions[package] if gives in kinds] for package, made in parts.items()}
@@ -63,9 +69,9 @@ def offered(library):
 
 def main():
     library = Library()
-    parts = offered(library)
-    asked = [part for package in sys.argv[1:] or parts for part in parts.get(package, ())]
-    said = {part: description(part) for part in asked}
+    needed, made = offered(library), parts_of(library)
+    asked = {part: part in needed[package] for package in sys.argv[1:] or made if package in made for part in [*needed[package], *(part for part, _ in made[package])]}
+    said = {part: words for part, needs in asked.items() if (words := description(part)) or needs}
     places = {place: words for part in asked if library.signature(part) for name in library.signature(part).names for place in [f"{part}.{name}"] if (words := description(place))}
     print(json.dumps({part: started(part, library) for part, words in said.items() if words} | places, indent=1, ensure_ascii=False))
     wrong = [f"{part} has no description: library/engine/{part.partition('.')[0]}/README.md needs a paragraph that begins with `{part.partition('.')[2]}` and says what it does, which numbers matter, when it helps and what it costs"

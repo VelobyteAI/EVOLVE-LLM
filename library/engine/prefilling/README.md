@@ -2,6 +2,8 @@
 
 `prefilling ground router back` has another port read the prompts that `router` picks, one a call, before the back gets them, so that running replies aren't held up. `by_length` picks long ones; `round_robin` or a rule by load alone picks none. It needs an untrusted port that lists the first port's first store, or it does nothing, and a `Keeper` around it that saves the text there, or prompts are computed twice.
 
+`lacking ground` is `ground` without the port on which `prefilling` computes prompts, and all of `ground` if there is none. It decides nothing. Give it to the back inside `prefilling`, which must not use that port itself; anywhere else it only hides a port.
+
 The prefill port is the first untrusted port with a sequence that lists the first port's first store. By giving two ports a store of the same name, the operator promises that both run the same model with the same weights.
 
 ## Which Router
