@@ -34,6 +34,7 @@ def load(path):
     family = json.loads((models / "families" / (size["family"] + ".json")).read_bytes()) if size else said
     if "vocab_size" not in family:
         raise ValueError(f"models/{model['model']}.json has an older form: remove it and derive it again")
+    family["inputs"] = {**family["inputs"], **said.get("inputs", {})}
     data = (assets / "config.json").read_bytes()
     name = named(model, size, hashlib.sha256(data).hexdigest())
     files = {}
