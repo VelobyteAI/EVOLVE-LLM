@@ -2,6 +2,7 @@
 """on_runners.py --store DIR < ASKED   has GitHub's runners prove and build one engine, and lets the guard play it here
 
 In: one JSON object with `commit`, `problem` and `log`. Out: one JSON object with the worker, or with the stage that refused it and why.
+The runners and all they write are public. They get the engine with the library's own first numbers, and the real ones stay here: the worker they build takes any, and the guard plays it here with the real ones. An engine whose numbers can't be left out is refused as `numbers`, unless --publish-numbers says that they may be read by anybody.
 `numbers` is what to hand to the worker at its start, and the same for one engine however it was asked for. If the engine was found in a menu of parts, some of them pick parts, and `parts` says which part stands at each place then. `proved` says for which numbers the promise is proved, with `closed` for those that stay as they are and why, and `guard.for` for which it was only played.
 An exit other than 0 says that this command failed, and nothing about the engine.
 """
@@ -23,7 +24,9 @@ import tomllib
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "framework"))
-from varying.forms import is_number, read_forms, subterms, write
+from varying.forms import is_number, read_forms, write
+from varying.library import Library
+from varying.plain import HasNoPlain, Plain
 
 GUARD = ROOT / "framework/first/guard"
 DRAWS = 1, 2, 3
@@ -31,6 +34,8 @@ WORKFLOW = "asked"
 JOB = f".github/workflows/{WORKFLOW}.yml"
 PROBLEMS, LIBRARY = "contract/promises/", "library/engine/"
 RESTS_ON = ("contract", "library", "framework", "evolve")
+NOBODY = {f"GIT_{who}_{what}": said for who in ("AUTHOR", "COMMITTER") for what, said in (("NAME", "on_runners"), ("EMAIL", "on_runners@localhost"))} | {"TZ": "UTC"}
+PUBLISH = "--publish-numbers"
 LONGEST = 2000
 
 
@@ -47,6 +52,19 @@ def holds(name):
 
 def gh(*words):
     return subprocess.run(["gh", *words], cwd=ROOT, capture_output=True, text=True)
+
+
+def plain_log(commit, log):
+    """The same engine with the first numbers of that commit's library. Of the commit, only what its packages say is read, and nothing is run"""
+    with tempfile.TemporaryDirectory() as folder:
+        for line in git("ls-tree", "-r", commit, LIBRARY).splitlines():
+            about, path = line.split("\t")
+            mode, _, held = about.split()
+            if re.fullmatch(LIBRARY + r"[a-z0-9_]+/package\.evolve", path) and mode == "100644":
+                Path(folder, path).parent.mkdir(parents=True)
+                Path(folder, path).write_text(git("cat-file", "blob", held))
+        steps = read_forms(log)[0][1:]
+        return write(Plain(steps, Library([Path(folder, LIBRARY)])).log()) + "\n"
 
 
 def refused(stage, why, seconds):
@@ -77,7 +95,7 @@ def push(commit, asked, branch):
         git("read-tree", commit, env=index)
         for path, text in asked.items():
             git("update-index", "--add", "--cacheinfo", f"100644,{git('hash-object', '-w', '--stdin', input=text)},{path}", env=index)
-        pushed = git("commit-tree", git("write-tree", env=index), "-p", commit, "-m", "Asked of the runners, not to be merged")
+        pushed = git("commit-tree", git("write-tree", env=index), "-p", commit, "-m", "Asked of the runners, not to be merged", env=os.environ | NOBODY)
     git("push", "--quiet", "origin", f"{pushed}:refs/heads/{branch}")
 
 
@@ -125,12 +143,6 @@ def stopped(*_):
     raise SystemExit(143)
 
 
-def masked(step):
-    if step[0] == "bind":
-        return "(bind {} {})".format(step[1], re.sub(r"(?<=[ (])\d+(?=[ )])", "#", write(step[2])))
-    return write(step)
-
-
 def values(open_term, term, words, picks):
     """The numbers of `term` by the words that stand in their places in `open_term`, or None if the two differ in anything else.
     A part of `open_term` that a word of `picks` chooses among others may stand in `term` alone"""
@@ -150,7 +162,7 @@ def values(open_term, term, words, picks):
 
 
 class Asked:
-    """An engine as it is asked for: its shape, which one worker can serve with any numbers, and the numbers that stand in it"""
+    """An engine as it is asked for, with the numbers that stand in it"""
 
     def __init__(self, commit, problem, log):
         self.commit, self.problem, self.log = commit, problem, log
@@ -159,11 +171,7 @@ class Asked:
         self.packages = {name: tree for _, _, tree, name in map(str.split, git("ls-tree", f"{commit}:{LIBRARY}").splitlines())}
         steps = read_forms(log)[0][1:]
         self.engine = next((step[2] for step in steps if step[0] == "bind"), None)
-        kept = [step for step in steps if step[0] != "state" or not any(map(is_number, subterms(step)))]
-        self.whole, self.shape = self.key("whole", " ".join(log.split())), self.key("shape", *map(masked, kept))
-
-    def key(self, *words):
-        return hashlib.sha256(json.dumps([self.held, self.problem, *words]).encode()).hexdigest()[:24]
+        self.whole = hashlib.sha256(json.dumps([self.held, self.problem, "whole", " ".join(log.split())]).encode()).hexdigest()[:24]
 
     def files(self, built_in):
         return {"asked/problem": self.problem.removeprefix(PROBLEMS), "asked/log": self.log} | ({"asked/built_in": ""} if built_in else {})
@@ -231,8 +239,13 @@ class Built:
         return self.matched(asked) is not None
 
     def proved(self, problem):
+        return dict(promise=problem, ranges=self.ranges, closed=self.about.get("closed", {}), built_in=None if self.open else self.why_closed())
+
+    def why_closed(self):
+        if self.open:
+            return "; ".join(f"{name} stays as it is: {why}" for name, why in self.about.get("closed", {}).items()) or "The worker that was built is another engine"
         why = self.folder / "not_open"
-        return dict(promise=problem, ranges=self.ranges, closed=self.about.get("closed", {}), built_in=None if self.open else first_error(why, self.folder) if why.exists() else "Another engine of this shape could not be opened.")
+        return first_error(why, self.folder) if why.exists() else "Another engine of this shape could not be opened."
 
     def refusal(self):
         if self.told["stage"] != "made":
@@ -279,7 +292,8 @@ def judgement(built, numbers):
 
 def answered(built, asked, spent):
     if refusal := built.refusal():
-        return refused(*refusal, spent)
+        stage, why = refusal
+        return refused(stage, why if built.folder.name == asked.whole else f"With the library's first numbers in place of its own, this engine is refused.\n{why}"[:LONGEST], spent)
     numbers, proved = built.numbers_of(asked), built.proved(asked.problem)
     if built.open and (wrong := outside(numbers, built.ranges)):
         return refused("prove", "\n".join(wrong), spent)
@@ -322,28 +336,40 @@ def made_by_runners(asked, built_in, store):
         shutil.rmtree(made, ignore_errors=True)
 
 
-def built(asked, store):
-    whole, never_opens = store / asked.whole, store / f"{asked.shape}.built_in"
+def built_once(asked, built_in, store):
+    whole = store / asked.whole
+    with (store / f"{asked.whole}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if whole.exists():
+            return Built(whole), dict(prove=0, guard=0)
+        made = Built(made_by_runners(asked, built_in, store))
+        return made, made.told["seconds"]
 
-    def there():
-        return whole if whole.exists() else next((made.parent for made in sorted(store.glob("*/made_in.json")) if Built(made.parent).holds(asked)), None)
 
-    while not (place := there()):
-        built_in = never_opens.exists()
-        with (store / f"{asked.whole if built_in else asked.shape}.lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if there() or never_opens.exists() != built_in:
-                continue
-            made = Built(made_by_runners(asked, built_in, store))
-            if made.told["stage"] == "made" and not made.open:
-                never_opens.touch()
-            return made, made.told["seconds"]
-    return Built(place), dict(prove=0, guard=0)
+def built(asked, store, publish):
+    """The engine, from what is here, from the runners without its numbers, or with them if they may be published"""
+    if place := next((place for place in [store / asked.whole, *(made.parent for made in sorted(store.glob("*/made_in.json")) if Built(made.parent).holds(asked))] if place.exists()), None):
+        return Built(place), dict(prove=0, guard=0)
+    try:
+        plain = Asked(asked.commit, asked.problem, plain_log(asked.commit, asked.log))
+    except HasNoPlain as why:
+        if publish:
+            return built_once(asked, False, store)
+        raise
+    made, spent = built_once(plain, False, store)
+    if made.told["stage"] == "made" and (plain.engine == asked.engine or made.matched(asked) is not None):
+        return made, spent
+    if publish:
+        return built_once(asked, made.told["stage"] == "made" and not made.open, store)
+    if made.told["stage"] == "made":
+        raise HasNoPlain(made.why_closed())
+    return made, spent
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--store", required=True, type=lambda word: Path(word).expanduser().resolve(), help="the folder that keeps the engines")
+    parser.add_argument(PUBLISH, action="store_true", help="build an engine whose numbers can't be left out, with its log in public")
     parser.add_argument("--base", default="HEAD", help="the commit whose packages may not be changed, HEAD of this checkout if not given")
     options, asked = parser.parse_args(), json.load(sys.stdin)
     commit, problem, log = asked["commit"], asked["problem"], asked["log"].strip() + "\n"
@@ -355,7 +381,10 @@ def main():
         return print(json.dumps(refused("commit", why, {})))
     signal.signal(signal.SIGTERM, stopped)
     asked = Asked(commit, problem, log)
-    engine, spent = built(asked, options.store)
+    try:
+        engine, spent = built(asked, options.store, options.publish_numbers)
+    except HasNoPlain as why:
+        return print(json.dumps(refused("numbers", f"This engine can't be built without publishing its numbers, so it was not built, and they were not published. If anybody may read them, use {PUBLISH}. {why}"[:LONGEST], {})))
     print(json.dumps(answered(engine, asked, spent)))
 
 
