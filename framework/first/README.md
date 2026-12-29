@@ -22,7 +22,7 @@ clients ── connect ── the selected engine ── connect ── calling 
 | [`worker`](worker) | What every worker does, in `start.rt` and `Start.antt`: loading the files, opening the callable, saying what is wrong. Beside it, what the worker for most problems promises, and its `main`. |
 | [`workers`](workers) | For a problem that takes more than the others, its own half of the worker, laid over `worker` by `prove`. `prove` takes the one with the problem's name. To use another problem's, write its name into a file `worker` in the problem's folder in `admits`. If that one doesn't exist, `prove` stops and names the file. |
 | [`opened`](opened) | [Workers with open numbers](#numbers-handed-over-at-the-start): what they promise and their own half of the worker, which `prove` lays over `worker` |
-| [`guard`](guard) | A problem that takes any back and [plays it against a made-up model](../../library/engine/guard_play), to show replies that stand still and prompts that are read again and again. `log` binds [`live_back`](../../library/engine/live_back/specs/Lib.antt), the back of `conversing-log` and `spreading-log`. `welcoming` binds the back of `welcoming-log`, and `flagged` holds two that have to be flagged. A back that shares memory is played by itself with [a memory of its own](../../library/engine/guard_pool/specs/Lib.antt) that holds two and a half texts of full length, and it warns if a message needs more. `try` proves and plays them all, `play LOG` plays the back of any log, `build_open` and `play_open` do it for a worker that takes its numbers at the start, and `beside LOG LOG` says at which call two of them part and what each sends there. |
+| [`guard`](guard) | A problem that takes any back and [plays it against a made-up model](../../library/engine/guard_play), to show replies that stand still and prompts that are read again and again. `log` binds [`live_back`](../../library/engine/live_back/specs/Lib.antt), which is the back of `conversing-log` and `spreading-log` under one name. `welcoming` binds the back of `welcoming-log`, and `flagged` holds two that have to be flagged. A back that shares memory is played by itself with [a memory of its own](../../library/engine/guard_pool/specs/Lib.antt) that holds two and a half texts of full length, and it warns if a message needs more. `try` proves and plays them all, `play LOG` plays the back of any log, `build_open` and `play_open` do it for a worker that takes its numbers at the start, and `beside LOG LOG` says at which call two of them part and what each sends there. |
 | [`profile`](profile) | Reading the facts of a model from `model.bin`: its tokenizer's sizes, its template, its name and its end tokens. [`profile.py`](../tools/profile.py) writes that file: lists of words of four bytes, each after its length. The last entry of the first one is the number of the form that `model.bin` and `tokens.bin` have, and a worker refuses any other than its own. Raise `FORM` in both [the reader](profile/src/lib.rt) and `profile.py` whenever a list is added or a value in either file gets another meaning. |
 
 ## What is proved
@@ -105,7 +105,7 @@ The run configuration gives every number by its full name:
 
 **What is promised:** what the problem's own crate in [`admits`](admits) says, unchanged, and one more: the engine that explains the worker's log is the one of the selection, with the numbers that the worker read in the places of its own ([`Runs`](opened/worker/specs/Lib.antt)).
 
-**Which problems can be opened:** those that take `dialect`, `ground`, `book` and `menu`, and `memory` if their texts share one, leave one engine open and nothing else, and have a folder in `admits`. A new problem of this kind needs nothing else. The problem of a log is the one it is named after, or the one named in the file `problem` beside it, or the one its folder is named after. If nothing names one, it is refused with the name of the missing file. `FOR` says another one. If a log can't be opened, or EVOLVE doesn't accept it for its problem, `opened.py` says why. Only numbers that the log writes out are opened, and those of `live_back`. In `spreading-log` that's the one of the rule that shares the requests out.
+**Which problems can be opened:** those that take `dialect`, `ground`, `book` and `menu`, and `memory` if their texts share one, leave one engine open and nothing else, and have a folder in `admits`. A new problem of this kind needs nothing else. The problem of a log is the one it is named after, or the one named in the file `problem` beside it, or the one its folder is named after. If nothing names one, it is refused with the name of the missing file. `FOR` says another one. If a log can't be opened, or EVOLVE doesn't accept it for its problem, `opened.py` says why. Only numbers that the log writes out are opened, and those of a name that [`logs`](../tools/logs) can write out. In `spreading-log` that's the one of the rule that shares the requests out.
 
 **The guard for open numbers doesn't take `spreading`.** [`build_open`](guard/build_open) refuses it. The usual [guard](guard) plays its log, with the numbers built in.
 
@@ -269,21 +269,15 @@ So watch the process of the worker, start it again on exit 8, and give clients a
 Asked for a whole engine for several callables, `candidates` finds nothing: the search reaches its limit first. So write the engine out and leave one place open, or two. Here it's the rule that shares out the requests:
 
 ```bash
-problem=$PWD/contract/promises/spreading
-term=$(tr -s '\n ' ' ' < framework/first/spreading-log | sed -E 's/.*\(bind engine (.*)\)\) ?$/\1/')
-framework/first/build ask -p "$problem" candidates 3 "(engine ${term/(least_loaded.least_loaded 4)/router})"
-```
-
-It prints logs within seconds, 64 at most. `--budget 200` before `candidates` allows more. Most of them differ only in the numbers of one rule, so to see every rule once, ask [`instead`](INSTEAD.md) for `least_loaded`. **Stay at depth 3:** deeper, the search finds nothing and takes minutes.
-
-This works because [`spread_live`](../../library/engine/spread_live) says that `live_back` may run on each callable. For a back of your own the log has to say so, since the search doesn't prove it by itself. [`spread_ahead`](selections/spread_ahead/log) does that for another one: `name` gives the back a name, and the `state` steps show what each callable's back needs. Take all steps but the last as the log to start from:
-
-```bash
-log=framework/first/selections/spread_ahead/log
+problem=$PWD/contract/promises/spreading log=framework/first/spreading-log
 term=$(tr -s '\n ' ' ' < "$log" | sed -E 's/.*\(bind engine (.*)\)\) ?$/\1/')
 tr -s '\n ' ' ' < "$log" | sed 's/ (bind engine .*/)/' > steps
 framework/first/build ask -p "$problem" -l steps candidates 3 "(engine ${term/(least_loaded.least_loaded 4)/router})"
 ```
+
+It prints logs within seconds, 64 at most. `--budget 200` before `candidates` allows more. Most of them differ only in the numbers of one rule, so to see every rule once, ask [`instead`](INSTEAD.md) for `least_loaded`. **Stay at depth 3:** deeper, the search finds nothing and takes minutes.
+
+This works because the log says that its back may run on each callable: `name` gives the back a name, and the `state` steps show what each callable's back needs. For a back of your own the log has to say so too, since the search doesn't prove it by itself. [`spread_ahead`](selections/spread_ahead/log) does that for another one. All steps but the last are the log to start from.
 
 If a log is refused as unproved, `lacking` with the fact from the refusal says what is missing.
 
