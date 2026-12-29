@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
+import ctypes
 import hashlib
 import json
 import os
+import select
 import signal
 import socket
+import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -14,6 +18,8 @@ import settings
 
 LARGEST_NUMBER = 2**32 - 1
 READY, READY_AND_EVERYBODY_FITS = b"\1", b"\3"
+SO_ATTACH_REUSEPORT_CBPF, ALWAYS, NEWEST = 51, 0x06, 1
+TCP_INFO_BYTES, QUEUED_AT = 104, 24
 
 
 def refuse(why):
@@ -89,7 +95,32 @@ def promised(image, everybody_fits, maximums):
         print(f"{calls} steps of longest_step_ms take longer than standing_still_ms allows", file=sys.stderr)
 
 
-def main(image, config):
+def queued(listener):
+    return struct.unpack_from("I", listener.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, TCP_INFO_BYTES), QUEUED_AT)[0]
+
+
+def opened(clients, before):
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if before:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    listener.bind((clients["address"], clients["port"]))
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    for option, value in {socket.TCP_NODELAY: 1, socket.TCP_KEEPIDLE: clients["silent_ms"] // 1000, socket.TCP_USER_TIMEOUT: clients["unread_ms"]}.items():
+        listener.setsockopt(socket.IPPROTO_TCP, option, value)
+    listener.listen(clients["queue"])
+    return listener
+
+
+def follow(before, listener):
+    choice = ctypes.create_string_buffer(struct.pack("HBBI", ALWAYS, 0, 0, NEWEST))
+    listener.setsockopt(socket.SOL_SOCKET, SO_ATTACH_REUSEPORT_CBPF, struct.pack("HP", 1, ctypes.addressof(choice)))
+    signal.pidfd_send_signal(before, signal.SIGINT)
+    select.select([before], [], [])
+
+
+def main(image, config, before=None):
     try:
         run = settings.load(config)
     except ValueError as why:
@@ -104,13 +135,13 @@ def main(image, config):
     limits = tuple(run["requests"][name] for name in ("context", "max_tokens", "default_tokens", "capacity", "request_bytes", "always_greedy"))
     numbers = handed_over(image, run["numbers"])
     limits += tuple(numbers.values())
+    before = None if before is None else os.pidfd_open(int(before))
+    listener = opened(clients, before is not None)
+    if before is not None:
+        follow(before, listener)
     told, teller = os.pipe()
     os.write(teller, b"".join(n.to_bytes(4, "little") for n in limits))
     os.close(teller)
-    listener = socket.create_server((address, port), backlog=clients["queue"])
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-    for option, value in {socket.TCP_NODELAY: 1, socket.TCP_KEEPIDLE: clients["silent_ms"] // 1000, socket.TCP_USER_TIMEOUT: clients["unread_ms"]}.items():
-        listener.setsockopt(socket.IPPROTO_TCP, option, value)
     listener.setblocking(False)
     host, control = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
 
@@ -125,7 +156,6 @@ def main(image, config):
                               env={**os.environ, "LONGEST_STEP_MS": str(maximums["longest_step_ms"])},
                               preexec_fn=descriptors)
     control.close()
-    listener.close()
     try:
         said = host.recv(2)
         if said not in (READY, READY_AND_EVERYBODY_FITS):
@@ -141,6 +171,8 @@ def main(image, config):
             signal.signal(stop, signal.default_int_handler)
         host.recv(2)
     except KeyboardInterrupt:
+        while queued(listener) and worker.poll() is None:
+            time.sleep(0.001)
         host.shutdown(socket.SHUT_WR)
         print("draining", flush=True)
         host.recv(2)
@@ -148,6 +180,6 @@ def main(image, config):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: serve BUILD CONFIG")
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit("usage: serve BUILD CONFIG [AFTER]")
     raise SystemExit(main(*sys.argv[1:]))

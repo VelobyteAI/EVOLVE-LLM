@@ -46,7 +46,13 @@ GitHub can do it as well. Push a branch called `build/NAME` with [the engine](fr
 
 It prints `ready` and its address. The first start can take several minutes, because vLLM compiles parts of itself, and `serve` says nothing of its own until then. Interrupt it to stop. It finishes the replies under way first. Once a minute has passed in which no request was being worked on and nothing was sent, it lets go of whoever is still there: clients with half a request, or who do not take their reply. From then on it refuses new clients at once, so that they can go elsewhere.
 
-To restart without refusing anybody, start the new server as soon as the old one is told to stop. It can take the same port while the old one finishes. Clients who connect then wait until its model is loaded. Both models have to fit on the card meanwhile. Where they do not, start the new one after the old one has ended, and clients are refused in between.
+To restart without refusing anybody, start the new server as soon as the old one is told to stop. It can take the same port while the old one finishes. Clients who connect then wait until its model is loaded. Both models have to fit on the card meanwhile. Where they do not, let the new one follow the old one:
+
+```bash
+./serve "$WORK/other" configs/YOURS.toml "$OLD"
+```
+
+`$OLD` is the process of the `serve` that runs now, under the same address and port. The new one looks at its worker and configuration first. Then it takes the clients who connect from now on, tells the old one to stop, and starts when that one has finished its replies. Until then clients wait and nobody is refused. If the new worker doesn't start, the old one is gone all the same.
 
 The server listens on this machine only. [To let others reach it](PROXY.md), put a proxy in front and, if that is on another machine, set `address` in [the configuration](README.md#configuration).
 
