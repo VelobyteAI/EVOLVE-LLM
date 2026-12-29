@@ -1,7 +1,22 @@
+import os
 from dataclasses import dataclass
+from pathlib import Path
 
 from .evolve import ROOT
 from .forms import arguments, is_number, part_of, read_forms, subterms
+
+
+def shelves():
+    """Where packages lie: here, and where EVOLVE_LIBRARY names more of them, as EVOLVE itself takes it"""
+    return [ROOT / "library/engine", *(Path(more) for more in os.environ.get("EVOLVE_LIBRARY", "").split(":") if more)]
+
+
+def folder_of(package):
+    return next((shelf / package for shelf in shelves() if (shelf / package / "package.evolve").is_file()), None)
+
+
+def packages():
+    return sorted({path.parent.name for shelf in shelves() for path in shelf.glob("*/package.evolve")})
 
 
 @dataclass
@@ -18,13 +33,12 @@ class Library:
 
     def entries(self, package):
         if package not in self.packages:
-            path = ROOT / "library/engine" / package / "package.evolve"
-            self.packages[package] = read_forms(path.read_text())[0][2:] if path.is_file() else ()
+            folder = folder_of(package)
+            self.packages[package] = read_forms((folder / "package.evolve").read_text())[0][2:] if folder else ()
         return self.packages[package]
 
     def rules(self):
-        for path in sorted((ROOT / "library/engine").glob("*/package.evolve")):
-            package = path.parent.name
+        for package in packages():
             own = {entry[1] for entry in self.entries(package) if entry[0] == "mean"}
             for entry in self.entries(package):
                 if entry[0] == "know":

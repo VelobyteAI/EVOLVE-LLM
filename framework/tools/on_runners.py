@@ -2,7 +2,7 @@
 """on_runners.py --store DIR < ASKED   has GitHub's runners prove and build one engine, and lets the guard play it here
 
 In: one JSON object with `commit`, `problem` and `log`. Out: one JSON object with the worker, or with the stage that refused it and why.
-`numbers` is what to hand to the worker at its start. `proved` says for which numbers the promise is proved, and `guard.for` for which it was only played.
+`numbers` is what to hand to the worker at its start. If the engine was found in a menu of parts, some of them pick parts, and `parts` says which part stands at each place then. `proved` says for which numbers the promise is proved, with `closed` for those that stay as they are and why, and `guard.for` for which it was only played.
 An exit other than 0 says that this command failed, and nothing about the engine.
 """
 import argparse
@@ -124,14 +124,22 @@ def masked(step):
     return write(step)
 
 
-def values(open_term, term, words):
-    """The numbers of `term` by the words that stand in their places in `open_term`, or None if the two differ in anything else"""
+def values(open_term, term, words, picks):
+    """The numbers of `term` by the words that stand in their places in `open_term`, or None if the two differ in anything else.
+    A part of `open_term` that a word of `picks` chooses among others may stand in `term` alone"""
     if open_term in words:
         return {open_term: int(term)} if is_number(term) else None
-    if isinstance(open_term, str) or isinstance(term, str) or len(open_term) != len(term):
+    if isinstance(open_term, str):
         return {} if open_term == term else None
-    found = [values(*pair, words) for pair in zip(open_term, term)]
-    return None if None in found else {word: value for one in found for word, value in one.items()}
+    if not isinstance(term, str) and len(open_term) == len(term):
+        found = [values(*pair, words, picks) for pair in zip(open_term, term)]
+        if None not in found:
+            return {word: value for one in found for word, value in one.items()}
+    pick = next((word for word in open_term[1:] if word in picks), None)
+    for value, part in enumerate(part for part in open_term[1:] if pick and part != pick):
+        if (found := values(part, term, words, picks)) is not None:
+            return found | {pick: value}
+    return None
 
 
 class Asked:
@@ -140,6 +148,8 @@ class Asked:
     def __init__(self, commit, problem, log):
         self.commit, self.problem, self.log = commit, problem, log
         self.held = [git("rev-parse", f"{commit}:{part}") for part in RESTS_ON]
+        self.rests_on = dict(zip(RESTS_ON, self.held))
+        self.packages = {name: tree for _, _, tree, name in map(str.split, git("ls-tree", f"{commit}:{LIBRARY}").splitlines())}
         steps = read_forms(log)[0][1:]
         self.engine = next((step[2] for step in steps if step[0] == "bind"), None)
         kept = [step for step in steps if step[0] != "state" or not any(map(is_number, subterms(step)))]
@@ -158,23 +168,54 @@ class Built:
     def __init__(self, folder):
         self.folder, self.told = folder, json.loads((folder / "told.json").read_text())
         self.open = self.told["open"]
-        self.ranges = json.loads((folder / "numbers.json").read_text())["ranges"] if self.open else None
+        self.about = json.loads((folder / "numbers.json").read_text()) if self.open else {}
+        self.ranges = self.about.get("ranges")
 
     def matched(self, asked):
         if not self.open:
             return None
         parts = {entry[0]: entry[1:] for entry in read_forms((self.folder / "problem").read_text())[0][1:]}
         term = next(entry[2] for entry in parts["ensure"] if entry[:2] == ("same", "result"))
-        words = [name for name, sort in parts["inputs"] if sort == "Nat"]
-        found = values(term, asked.engine, words)
-        return found and {name: found[word] for name, word in zip(json.loads((self.folder / "numbers.json").read_text())["numbers"], words, strict=True)}
+        names = dict(zip((name for name, sort in parts["inputs"] if sort == "Nat"), self.about["numbers"], strict=True))
+        chosen = {name for parts in self.about.get("choices", {}).values() for part in parts.values() for name in part["picks"]}
+        found = values(term, asked.engine, names, {word for word, name in names.items() if name in chosen})
+        return found and self.today() | {names[word]: value for word, value in found.items()}
+
+    def today(self):
+        return tomllib.loads((self.folder / "opened/today.toml").read_text())["numbers"]
 
     def numbers_of(self, asked):
-        return self.matched(asked) or (tomllib.loads((self.folder / "opened/today.toml").read_text())["numbers"] if self.open else None)
+        return self.matched(asked) or (self.today() if self.open else None)
+
+    def parts_of(self, numbers):
+        """The part that these numbers pick at each place where there is a choice. A place within a part that isn't picked has none"""
+        places = self.about.get("choices", {})
+        picked = {place: next((name, part) for name, part in parts.items() if all(numbers[pick] == value for pick, value in part["picks"].items()))
+                  for place, parts in places.items()}
+        idle = {inner for place, parts in places.items() for name, part in parts.items() if name != picked[place][0] for inner in part["places"]}
+        return {place: name for place, (name, _) in picked.items() if place not in idle}
+
+    def remember(self, asked):
+        """What this engine was made from, so that an engine of another commit can be found in it as long as none of that has changed"""
+        used = [line.split()[1] for line in (self.folder / "opened/order").read_text().splitlines()]
+        kept = dict(problem=asked.problem, rests_on={part: asked.rests_on[part] for part in RESTS_ON if part != "library"},
+                    packages={name: asked.packages[name] for name in used if name in asked.packages})
+        (self.folder / "made_in.json").write_text(json.dumps(kept) + "\n")
+
+    def holds(self, asked):
+        """Whether this is the engine that was asked for, with other numbers or with other parts picked"""
+        made_in = self.folder / "made_in.json"
+        if not made_in.exists():
+            return False
+        kept = json.loads(made_in.read_text())
+        same = kept["problem"] == asked.problem and all(asked.rests_on[part] == tree for part, tree in kept["rests_on"].items())
+        if not same or any(asked.packages.get(name) != tree for name, tree in kept["packages"].items()):
+            return False
+        return self.matched(asked) is not None
 
     def proved(self, problem):
         why = self.folder / "not_open"
-        return dict(promise=problem, ranges=self.ranges, built_in=None if self.open else first_error(why, self.folder) if why.exists() else "Another engine of this shape could not be opened.")
+        return dict(promise=problem, ranges=self.ranges, closed=self.about.get("closed", {}), built_in=None if self.open else first_error(why, self.folder) if why.exists() else "Another engine of this shape could not be opened.")
 
     def refusal(self):
         if self.told["stage"] != "made":
@@ -231,7 +272,7 @@ def answered(built, asked, spent):
     if judged["guard"] != "clean":
         return dict(refused("guard", judged["guard"][:LONGEST], spent), proved=proved, guard=seen)
     guard = dict(verdict="clean", **seen, remarks=judged["remarks"], figures=judged["figures"])
-    return dict(worker=str(built.folder), numbers=numbers, proved=proved, guard=guard, seconds=spent)
+    return dict(worker=str(built.folder), parts=built.parts_of(numbers), numbers=numbers, proved=proved, guard=guard, seconds=spent)
 
 
 def made_by_runners(asked, built_in, store):
@@ -249,9 +290,11 @@ def made_by_runners(asked, built_in, store):
             if (made / program).exists():
                 (made / program).chmod(0o755)
         made.chmod(0o755)
-        place = store / (asked.shape if Built(made).matched(asked) else asked.whole)
-        made.rename(place)
-        return place
+        engine = Built(made)
+        if engine.open:
+            engine.remember(asked)
+        made.rename(store / asked.whole)
+        return store / asked.whole
     except (SystemExit, KeyboardInterrupt):
         if run:
             gh("run", "cancel", run)
@@ -263,10 +306,10 @@ def made_by_runners(asked, built_in, store):
 
 
 def built(asked, store):
-    places, never_opens = [store / asked.whole, store / asked.shape], store / f"{asked.shape}.built_in"
+    whole, never_opens = store / asked.whole, store / f"{asked.shape}.built_in"
 
     def there():
-        return next((place for place in places if place.exists()), None)
+        return whole if whole.exists() else next((made.parent for made in sorted(store.glob("*/made_in.json")) if Built(made.parent).holds(asked)), None)
 
     while not (place := there()):
         built_in = never_opens.exists()

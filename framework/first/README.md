@@ -109,17 +109,26 @@ The run configuration gives every number by its full name:
 
 **The guard for open numbers doesn't take `spreading`.** [`build_open`](guard/build_open) refuses it. The usual [guard](guard) plays its log, with the numbers built in.
 
-**Parts can be chosen at the start too.** A place that holds one of the `either_` packages has two parts, and a number, 0 or 1, says which one is kept: [`either_score`](../../library/engine/either_score) for orders, worths and pieces of prompts, [`either_gather`](../../library/engine/either_gather), [`either_count`](../../library/engine/either_count) and [`either_adviser`](../../library/engine/either_adviser). The other part isn't kept in memory. The proof holds for every choice, so one build serves them all. `choices` in `numbers.json` lists by name what each place can be, which numbers pick it, and which numbers and places are its own. In a log for more than two parts:
+**Parts can be chosen at the start too.** A place that holds a chooser, such as [`picked_adviser`](../../library/engine/picked_adviser), has two parts, and a number, 0 or 1, says which one is kept. The other part isn't kept in memory. The proof holds for every choice, so one build serves them all. `choices` in `numbers.json` lists by name what each place can be, which numbers pick it, and which numbers and places are its own. Another part means another start, and no build.
 
-- Nest the choices as a tree with halves of equal size, not as a chain. EVOLVE lets at most 6 statements rest on each other, so a chain of 8 parts is refused and a tree of 24 is not.
-- State each inner choice before the engine, from the inside out: `(state (scoring.Orders (either_score.either_order 0 A B)))`. For the back as a whole, state `contract.Always_backs_within`.
-- A part can take part if each condition on its numbers has a range line of its own in the library, a `know` such as `any_X` in `any_numbers`. A line without an upper bound counts up to 4294967295.
+**[`menu`](../tools/menu) makes such engines.** `framework/tools/menu --evolve EVOLVE < ASKED` takes one JSON object: `commit`, `problem` and `log` as [`on_runners.py`](../tools/on_runners.py) takes them, and `places`.
 
-**A number that has to stay as it is** gets named in a file `closed` beside the log or the back, one name in each line. Take it when a condition ties two numbers together, or when another value would make it a different engine.
+```json
+{"places": {"(yield 1000000001)": null, "(yield 100000000000000010001)": ["shortest_prefill", "first_come"]}}
+```
+
+* **A place** is a site of EVOLVE. `null` offers every part that EVOLVE lists there, and a list only those.
+* **The answer** has `menus`, each with a `log` for `on_runners.py`, how many engines it holds and which parts. Numbers that a part leaves open start at the first value that the library lists.
+* **What limits a menu is how many parts it holds,** not how many engines or numbers. So offer a few parts at many places rather than many at one. If there are too many, the answer has several menus, which together hold every combination.
+* **What fits but can't be finished** is under `left_out`, with the reason.
+* **EVOLVE is only asked here.** It has to know the question `place`, which the EVOLVE pinned here doesn't yet, so name another one. The log is proved by the pinned one.
+* **A kind of part without a chooser** gets one from [`chooser`](../tools/chooser), which reads the trait that declares the kind. It comes in a commit of its own, so go on with the `commit` of the answer.
+
+`on_runners.py` builds a menu like any engine. From then on it finds an engine in it: ask for the engine as always, and the answer is the menu's worker with the numbers that pick its parts. `parts` says by name what stands at each place.
+
+**A number that can't have a range of its own stays as it is.** A condition may tie it to another number, or the library has no range line for it. `closed` in `numbers.json` names it with the reason, and a tie with the other number and the part. If EVOLVE lacks something else, the engine isn't opened, and it says of which part and numbers that isn't proved. One range line in the library opens it. Another value for it is another engine, with a build of its own.
 
 **What is made from the selection,** by [`opened.py`](../varying/opened.py), lies in `opened` beside the worker, with a copy of the selection as `made_from`: the problem with the numbers as inputs, their ranges with the check and its words, and the reading of the start frame. Nothing is believed because it is made. The promise stands in the part written by hand. The ranges come from the library's statements, such as `any_gain`, and EVOLVE proves the engine for them, so one that is too wide fails. The log also states what each inner part is before the engine is bound, as far as EVOLVE proves it, because EVOLVE lets at most 6 statements rest on each other. If an engine is refused for that reason alone, [`build`](build) says so, for a log written by hand as well. And a crate of its own, `same`, has to be proved before a worker is linked. It says that the opened engine with the selection's numbers is the selected engine, and that with 1, 2, 3 and so on it is the selected one with its numbers replaced by these one after the other. So no two numbers can change places, not even two with the same value.
-
-A number whose part names a condition without a range in the library is refused by name: one statement there mends it.
 
 **In range means proved, not useful.** The promise says that every reply is right and comes to its end, as long as the callable answers its calls and doesn't fail the same text for ever. It doesn't say when. **Don't serve with `shared_budget.tokens` at 0 or 1**: whoever is first in line takes it all, and a new prompt gets nothing until its turn comes. In the guard's play replies then stood still, and some weren't finished when it was over; played on, they all came to their end. With a budget of a few tokens nothing stood still, but the same requests took several times as many calls. With `self_suffix.min_order` above `max_order` the engine never guesses, so the replies are the same and take far more calls. `fixed_chunk.tokens` at 0 leaves long prompts uncut. So play a choice of numbers in [`guard`](guard) before you serve with it: it flags a budget of 0 or 1 and orders the wrong way round.
 
