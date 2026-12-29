@@ -24,7 +24,9 @@ import tomllib
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "framework"))
-from varying.forms import is_number, read_forms
+from varying.forms import is_number, read_forms, write
+from varying.library import Library
+from varying.plain import HasNoPlain, Plain
 
 GUARD = ROOT / "framework/first/guard"
 DRAWS = 1, 2, 3
@@ -52,22 +54,17 @@ def gh(*words):
     return subprocess.run(["gh", *words], cwd=ROOT, capture_output=True, text=True)
 
 
-class NotPlain(Exception):
-    pass
-
-
 def plain_log(commit, log):
-    """The same engine with the first numbers of that commit's library"""
+    """The same engine with the first numbers of that commit's library. Of the commit, only what its packages say is read, and nothing is run"""
     with tempfile.TemporaryDirectory() as folder:
-        packed = subprocess.run(["git", "-C", str(ROOT), "archive", commit, "contract", "library", "framework", "serve"], capture_output=True, check=True)
-        subprocess.run(["tar", "-x", "-C", folder], input=packed.stdout, check=True)
-        shutil.copytree(ROOT / "framework/varying", Path(folder, "framework/varying"), dirs_exist_ok=True)
-        done = subprocess.run([sys.executable, "-B", "-m", "varying.plain"], input=log, capture_output=True, text=True, cwd=folder, env=os.environ | {"PYTHONPATH": f"{folder}/framework"})
-    if done.returncode == 3:
-        raise NotPlain(done.stderr.strip())
-    if done.returncode:
-        raise RuntimeError(f"The engine could not be written with the library's first numbers: {done.stderr.strip()}")
-    return done.stdout
+        for line in git("ls-tree", "-r", commit, LIBRARY).splitlines():
+            about, path = line.split("\t")
+            mode, _, held = about.split()
+            if re.fullmatch(LIBRARY + r"[a-z0-9_]+/package\.evolve", path) and mode == "100644":
+                Path(folder, path).parent.mkdir(parents=True)
+                Path(folder, path).write_text(git("cat-file", "blob", held))
+        steps = read_forms(log)[0][1:]
+        return write(Plain(steps, Library([Path(folder, LIBRARY)])).log()) + "\n"
 
 
 def refused(stage, why, seconds):
@@ -355,7 +352,7 @@ def built(asked, store, publish):
         return Built(place), dict(prove=0, guard=0)
     try:
         plain = Asked(asked.commit, asked.problem, plain_log(asked.commit, asked.log))
-    except NotPlain as why:
+    except HasNoPlain as why:
         if publish:
             return built_once(asked, False, store)
         raise
@@ -365,7 +362,7 @@ def built(asked, store, publish):
     if publish:
         return built_once(asked, made.told["stage"] == "made" and not made.open, store)
     if made.told["stage"] == "made":
-        raise NotPlain(made.why_closed())
+        raise HasNoPlain(made.why_closed())
     return made, spent
 
 
@@ -386,7 +383,7 @@ def main():
     asked = Asked(commit, problem, log)
     try:
         engine, spent = built(asked, options.store, options.publish_numbers)
-    except NotPlain as why:
+    except HasNoPlain as why:
         return print(json.dumps(refused("numbers", f"This engine can't be built without publishing its numbers, so it was not built, and they were not published. If anybody may read them, use {PUBLISH}. {why}"[:LONGEST], {})))
     print(json.dumps(answered(engine, asked, spent)))
 

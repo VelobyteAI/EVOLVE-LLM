@@ -28,17 +28,27 @@ class Signature:
 
 
 class Library:
-    def __init__(self):
-        self.packages, self.signatures = {}, {}
+    """The packages of these folders, or of all that lie here"""
+
+    def __init__(self, folders=None):
+        self.folders, self.packages, self.signatures = folders, {}, {}
+
+    def names(self):
+        return packages() if self.folders is None else sorted({path.parent.name for folder in self.folders for path in folder.glob("*/package.evolve")})
+
+    def folder(self, package):
+        if self.folders is None:
+            return folder_of(package)
+        return next((folder / package for folder in self.folders if (folder / package / "package.evolve").is_file()), None)
 
     def entries(self, package):
         if package not in self.packages:
-            folder = folder_of(package)
+            folder = self.folder(package)
             self.packages[package] = read_forms((folder / "package.evolve").read_text())[0][2:] if folder else ()
         return self.packages[package]
 
     def rules(self):
-        for package in packages():
+        for package in self.names():
             own = {entry[1] for entry in self.entries(package) if entry[0] == "mean"}
             for entry in self.entries(package):
                 if entry[0] == "know":
@@ -71,7 +81,7 @@ class Library:
 
     def without_openings(self, sort):
         """The first part of this sort that takes nothing and needs nothing"""
-        return next((f"{package}.{term}" for package in packages() for taken, premises, term, gives in self.parts(package)
+        return next((f"{package}.{term}" for package in self.names() for taken, premises, term, gives in self.parts(package)
                      if not taken and not premises and self.qualified(gives, package) == sort), None)
 
     def takes(self, term):

@@ -50,10 +50,10 @@ def whole(name, package):
 
 
 def rules(library):
-    for path in sorted((ROOT / "library/engine").glob("*/package.evolve")):
-        for entry in library.entries(path.parent.name):
+    for package in library.names():
+        for entry in library.entries(package):
             if entry[0] == "know":
-                yield path.parent.name, [name for name, _ in entry[2]], entry[2], entry[3], entry[4]
+                yield package, [name for name, _ in entry[2]], entry[2], entry[3], entry[4]
 
 
 @dataclass

@@ -1,13 +1,10 @@
-"""The same engine with the library's own first numbers, for whoever may know its parts and not its numbers. LOG on the input, the other log on the output"""
-import sys
-
-from .forms import is_number, part_of, put_at, read_forms, swap, write
-from .library import Library
+"""The same engine with the library's own first numbers, for whoever may know its parts and not its numbers"""
+from .forms import is_number, part_of, put_at, swap
 from .opened import NoRange, Ranges, both
 from .selection import Selection
 
 
-class HasNoPlain(SystemExit):
+class HasNoPlain(Exception):
     pass
 
 
@@ -15,7 +12,7 @@ def numbers(term):
     """The numbers in a term. What follows `yield` is no number, but the way to a part"""
     if isinstance(term, str):
         return [term] if is_number(term) else []
-    return [] if term[:1] == ("yield",) else [found for part in term for found in numbers(part)]
+    return [] if len(term) == 2 and term[0] == "yield" and set(term[1]) <= {"0", "1"} else [found for part in term for found in numbers(part)]
 
 
 class Plain:
@@ -47,7 +44,7 @@ class Plain:
         return found
 
     def log(self):
-        words = [f"number_{at}" for at in range(len(self.holes))]
+        words = [f"#{at}" for at in range(len(self.holes))]
         open_bind, firsts = self.with_each(words), dict(zip(words, map(self.first, self.holes)))
         if left := numbers(open_bind):
             raise HasNoPlain(f"some of its numbers have no name in the library: {len(left)} of them")
@@ -66,15 +63,3 @@ class Plain:
             return firsts.get(term, term)
         return tuple(self.filled(part, firsts) for part in term)
 
-
-def main():
-    form, = read_forms(sys.stdin.read())
-    print(write(Plain(form[1:], Library()).log()))
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except HasNoPlain as why:
-        print(why, file=sys.stderr)
-        sys.exit(3)
