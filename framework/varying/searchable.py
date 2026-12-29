@@ -128,7 +128,7 @@ class Asking:
         except NoMenu as why:
             yield from ((short_name(member.term), member.term if not member.opens else why) for member in members)
             return
-        with Alone(self.entries, atom, sort, place.term, Path(self.work, f"alone-{id(self)}")) as alone:
+        with Alone(self.entries, self.engine.steps, atom, sort, place.term, Path(self.work, f"alone-{id(self)}")) as alone:
             for member in members:
                 try:
                     yield short_name(member.term), alone.finished(member)

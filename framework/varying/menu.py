@@ -166,14 +166,24 @@ def tree(terms, join):
 
 
 class Alone:
-    """A small problem that asks for one part alone, in which a member is finished quickly"""
+    """A small problem that asks for one part alone, in which a member is finished quickly. What the engine's log states of anything but this part is stated here too"""
 
-    def __init__(self, problem, atom, sort, today, path):
+    def __init__(self, problem, steps, atom, sort, today, path):
         self.atom, self.today = atom, today
         self.inputs = {write(kind): name for name, kind in field(problem, "inputs")}
         path.write_text(write(("problem", *[entry for entry in problem if entry[0] in ("inputs", "assume")], ("params", ("part", sort)),
                                ("require", fact(atom, "part")), ("yield", "part", sort), ("ensure", fact(atom, "result")), ("promise", "total"))))
         self.session = Session(path)
+        for step in steps:
+            if step[0] == "state" and today not in subterms(step):
+                self.known(step)
+
+    def known(self, step):
+        """Not every statement holds here: one can rest on another that was left out"""
+        try:
+            self.session.ask(f"(do {write(step)})")
+        except NoMenu:
+            pass
 
     def __enter__(self):
         return self
@@ -214,7 +224,7 @@ class Alone:
 class Choice:
     """The members that fit at one place, with all that they leave open filled. What stands there today comes first"""
 
-    def __init__(self, problem, site, place, wanted, work):
+    def __init__(self, problem, steps, site, place, wanted, work):
         self.place, self.left_out = place, {}
         asked = [(ask[1], member) for ask in place.asks for member in members_of(ask) if member.is_chooser]
         self.atom, self.chooser = min(asked, key=lambda each: len(write(each[0])))
@@ -222,7 +232,7 @@ class Choice:
         if unknown := sorted(set(wanted or ()) - offered.keys()):
             raise NoMenu(f"{', '.join(unknown)} does not fit at (yield {site}). These do: {', '.join(sorted(offered))}")
         self.terms = {short_name(place.term): place.term}
-        with Alone(problem, self.atom, self.chooser.parts[0], place.term, Path(work, site)) as alone:
+        with Alone(problem, steps, self.atom, self.chooser.parts[0], place.term, Path(work, site)) as alone:
             for name in wanted or offered:
                 if name not in self.terms:
                     try:
@@ -353,7 +363,7 @@ def menu(asked):
         if made := missing_choosers(next(step for step in steps if step[0] == "bind")[2], places, Library()):
             put(made, shelf)
             commit, places = committed(commit, made), seen()
-        choices = {site: Choice(entries, site, places[site], members, work) for site, members in wanted.items()}
+        choices = {site: Choice(entries, steps, site, places[site], members, work) for site, members in wanted.items()}
         menus = [dict(log=with_choices(steps, {site: choices[site].joined(terms) for site, terms in shares.items()}), engines=prod(map(len, shares.values())),
                       places={f"(yield {site})": list(terms) for site, terms in shares.items()}) for shares in split(choices)]
         with Session(problem) as session:
