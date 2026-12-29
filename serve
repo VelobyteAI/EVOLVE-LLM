@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -21,6 +23,8 @@ READY, READY_AND_EVERYBODY_FITS = b"\1", b"\3"
 SO_ATTACH_REUSEPORT_CBPF, ALWAYS, NEWEST = 51, 0x06, 1
 TCP_INFO_BYTES, QUEUED_AT = 104, 24
 PIDFD_SEND_SIGNAL, PIDFD_OPEN = 424, 434
+HELD_AT_MOST = Path("/proc/sys/net/core/somaxconn")
+LOOKS_EVERY_MS, HEARS_FOR_S, HEARD_AT_ONCE = 10, 5, 65536
 
 
 def refuse(why):
@@ -118,15 +122,76 @@ def opened(clients, before):
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
     for option, value in {socket.TCP_NODELAY: 1, socket.TCP_KEEPIDLE: clients["silent_ms"] // 1000, socket.TCP_USER_TIMEOUT: clients["unread_ms"]}.items():
         listener.setsockopt(socket.IPPROTO_TCP, option, value)
-    listener.listen(clients["queue"])
+    held = int(HELD_AT_MOST.read_text())
+    if clients["queue"] >= held:
+        print(f"this system holds at most {held} waiting connections (net.core.somaxconn), so nobody is told that the queue of {clients['queue']} is full", file=sys.stderr)
+    listener.listen(held)
     return listener
 
 
-def follow(before, listener):
+def turned_away(back_s):
+    why = json.dumps({"error": {"message": f"Too many requests are waiting. Come back in {back_s} seconds.", "type": "server_error", "code": "queue_full"}}).encode()
+    return (f"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {len(why)}\r\n"
+            f"Retry-After: {back_s}\r\nConnection: close\r\n\r\n").encode() + why
+
+
+class Crowd:
+    """Tells whoever has waited longest to come back, once more than `queue` wait. A client that is still sending hears it all the same."""
+
+    def __init__(self, listener, clients):
+        self.listener, self.queue, self.said = listener, clients["queue"], turned_away(clients["back_s"])
+        self.leaving, self.hears = {}, select.poll()
+
+    def look(self):
+        while queued(self.listener) > self.queue:
+            try:
+                client, _ = self.listener.accept()
+            except OSError as why:
+                if why.errno == errno.EINVAL:
+                    raise
+                break
+            self.tell(client)
+        for number, _ in self.hears.poll(LOOKS_EVERY_MS):
+            client, _ = self.leaving[number]
+            try:
+                heard = client.recv(HEARD_AT_ONCE)
+            except OSError:
+                heard = b""
+            if not heard:
+                self.let_go(number)
+        for number in [number for number, (_, until) in self.leaving.items() if until < time.monotonic()]:
+            self.let_go(number)
+
+    def tell(self, client):
+        client.setblocking(False)
+        try:
+            client.send(self.said)
+            client.shutdown(socket.SHUT_WR)
+        except OSError:
+            client.close()
+            return
+        self.leaving[client.fileno()] = client, time.monotonic() + HEARS_FOR_S
+        self.hears.register(client, select.POLLIN)
+
+    def let_go(self, number):
+        client, _ = self.leaving.pop(number)
+        self.hears.unregister(number)
+        client.close()
+
+    def watch(self):
+        try:
+            while True:
+                self.look()
+        except OSError:
+            pass
+
+
+def follow(before, listener, crowd):
     choice = ctypes.create_string_buffer(struct.pack("HBBI", ALWAYS, 0, 0, NEWEST))
     listener.setsockopt(socket.SOL_SOCKET, SO_ATTACH_REUSEPORT_CBPF, struct.pack("HP", 1, ctypes.addressof(choice)))
     kernel(PIDFD_SEND_SIGNAL, before, signal.SIGINT, 0, 0)
-    select.select([before], [], [])
+    while not select.select([before], [], [], 0)[0]:
+        crowd.look()
 
 
 def main(image, config, before=None):
@@ -146,12 +211,13 @@ def main(image, config, before=None):
     limits += tuple(numbers.values())
     before = None if before is None else kernel(PIDFD_OPEN, int(before), 0)
     listener = opened(clients, before is not None)
+    listener.setblocking(False)
+    crowd = Crowd(listener, clients)
     if before is not None:
-        follow(before, listener)
+        follow(before, listener, crowd)
     told, teller = os.pipe()
     os.write(teller, b"".join(n.to_bytes(4, "little") for n in limits))
     os.close(teller)
-    listener.setblocking(False)
     host, control = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
 
     def descriptors():
@@ -164,6 +230,7 @@ def main(image, config, before=None):
     worker = subprocess.Popen([image / "offline.verdict"], cwd=image, close_fds=False, restore_signals=False,
                               env={**os.environ, "LONGEST_STEP_MS": str(maximums["longest_step_ms"])},
                               preexec_fn=descriptors)
+    threading.Thread(target=crowd.watch, daemon=True).start()
     control.close()
     try:
         said = host.recv(2)
