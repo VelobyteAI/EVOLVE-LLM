@@ -13,3 +13,5 @@
 `order_first_corpus.gp` is the percentage of right guesses below which a question needs `hi` agreeing tokens instead of `cl`. A higher value is stricter; with 0 no record is too poor.
 
 `order_first_corpus.md` is how many texts are kept, the one longest without a guess given up first. The open questions are among them, so ended ones stay only while `md` exceeds the open questions. A higher value finds more and makes each guess take longer.
+
+`order_first_corpus.win` is how many tokens at the end of each text are searched, and how many of a kept text are kept. A higher value finds more and makes each guess take longer.
