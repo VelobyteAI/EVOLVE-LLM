@@ -48,6 +48,8 @@ It prints `ready` and its address. The first start can take several minutes, bec
 
 To restart without refusing anybody, start the new server as soon as the old one is told to stop. It can take the same port while the old one finishes. Clients who connect then wait until its model is loaded. Both models have to fit on the card meanwhile. Where they do not, start the new one after the old one has ended, and clients are refused in between.
 
+Who starts one server after the other can also hold the port open. `serve BUILD CONFIG DESCRIPTOR` takes a bound TCP socket that it inherits as this descriptor, and leaves `address` and `port` in the configuration aside. A server that stops ends its socket for everybody who holds it, so open a socket of its own for each, with `SO_REUSEPORT`, before the old one is told to stop.
+
 The server listens on this machine only. [To let others reach it](PROXY.md), put a proxy in front and, if that is on another machine, set `address` in [the configuration](README.md#configuration).
 
 A client who makes no room for the rest of its reply for 10 minutes is cut (`unread_ms`). Someone who does take their reply steadily is cut as well if they take less than about 1,000 bytes a second while a megabyte or more waits for them: the system sees that there is room again only after a large piece has been read. There is no time limit for a client who has not finished asking.
