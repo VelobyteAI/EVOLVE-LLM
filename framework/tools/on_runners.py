@@ -397,7 +397,7 @@ def main():
     except NotHere as why:
         return print(json.dumps(refused("here", str(why), {})))
     except HasNoPlain as why:
-        return print(json.dumps(refused("numbers", f"This engine can't be built without publishing its numbers, so it was not built, and they were not published. If anybody may read them, use {PUBLISH}. {why}"[:LONGEST], {})))
+        return print(json.dumps(refused("numbers", f"This engine was not built, since that would publish its numbers. Engines are built in public with the library's first numbers in place of yours, and here that can't be done: {why}. Your numbers were not published. If anybody may read them, add {PUBLISH} to the command that builds engines."[:LONGEST], {})))
     print(json.dumps(answered(engine, asked, spent)))
 
 
