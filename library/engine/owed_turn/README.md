@@ -1,6 +1,6 @@
 # A turn for the first in line
 
-`owed_turn asks usual owed` is made of two orders. `usual` answers for `asks` asks, then `owed` until the first new question in line looks different in length, stored tokens or allowed reply, which is taken for gone in. In `ranking` an ask is a call. As `order` of `rests_in_order` there are two at each arrival and answer, and a reply between two calls can pass for the first in line, so `owed` may lose its turn early.
+`owed_turn asks usual owed` is made of two orders. `usual` gives `asks` answers, then `owed` all of them until the first new question in line looks different in length, stored tokens or allowed reply, which is taken for gone in. A smaller `asks` ends long waits sooner. If its stored tokens change while it waits, `owed` loses its turn early; if the next in line looks the same, it keeps it for that one too.
 
 For example, `(owed_turn.owed_turn 16 shortest_prefill.shortest_prefill first_come.first_come)` lets short prompts go first, but a long one that is first in line isn't passed over for ever.
 

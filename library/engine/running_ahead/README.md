@@ -143,3 +143,19 @@ It is proved that every question ends in one of two ways: with its answer, or wi
 * **Both at once:** guesses for a question that also goes ahead.
 
 It has served a real model through vLLM, with the same replies as the default engine, at `float32`.
+
+## Its places
+
+`running_ahead.adviser` is asked before each call about all open questions that could go, also those without a place. The oldest and whoever has a sequence, or goes on from the whole text in a free one, go anyway. It decides which other new ones go and in which free sequence. A reply still in a call that it refuses misses one call. A budget in it counts prompts whole, as they are cut later.
+
+`running_ahead.first` says how many tokens of the prompt at the head of a call are read, nearly always the oldest question's; 0 is the whole. It is asked once a call about this one alone, and not if the head is a reply under way. `fresh` is what no sequence holds. Times and room are never reported, so a rule that learns stays at its start. A piece that gets no further goes whole. `reach` 0 turns it off.
+
+`running_ahead.feed` says before each call how many tokens each question may read. It counts only for prompts behind the first: fewer than `fresh` is a piece, 0 waits for a later call. Whoever lacks one token goes anyway, and the first goes by `first`. `goes` is false for those the adviser refuses. Times and room are never reported, so a rule that learns stays at its start. `reach` 0 turns it off.
+
+`running_ahead.gather` says whether the next call starts beside the one that is out; no means it waits until that one lands. It is asked at arrivals and answers, but not when no call is out, so it can't stop the engine. `ahead` are the replies of that call that can go on, `out` its entries, `waiting` all who wait, also without a place. If the callable takes no names for tokens to come, it isn't asked.
+
+`running_ahead.guesser` gives the guesses for each call and is asked about all open questions in line, also those without a place and replies whose last answer is still out. A guess for one of these isn't sent; it only keeps the reply out of this call, so one that always guesses stops replies from going ahead. `count` bounds each guess. Guesses that the callable reports aren't told to it.
+
+`running_ahead.count` says before each call, and before the guesser is asked, how many tokens each question may guess; 0 is none. `running` is the length of the list: all who wait, also without a place, and replies still in a call, but not those being checked. `fresh` is what must be read, a whole prompt or 1 for a reply; `left` goes by the limit; `tried` and `right` are the question's own guesses and start at 0.
+
+`running_ahead.reach` is how many tokens a question may take over from a sequence that is still being computed. Pieces need that, as each goes on from the last. 4294967295 is no bound. 0 takes over none and turns pieces off: prompts go whole, `first` and `feed` aren't asked, and only sequences at rest are copied from. If the call it started from fails, the question is asked once more.

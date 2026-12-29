@@ -1,3 +1,3 @@
 # A fixed number of guesses, divided by the questions
 
-`batch_scaled_count max_guesses fresh_cut` divides `max_guesses` evenly by the number of questions that run or wait, and doesn't look at how good the guesses are. With more questions than `max_guesses` nobody guesses, nor does a question with more than `fresh_cut` tokens to compute. In `running_ahead` it does the same as `shared_count` with `guesses` and `budget` both at `max_guesses`.
+`batch_scaled_count max_guesses fresh_cut` allows each question `max_guesses` divided by the number of questions in the list, rounded down, and at most one less than it may still write. Hit rates don't matter. With more questions than `max_guesses` nobody guesses, nor does one with more than `fresh_cut` tokens to compute. `shared_count` divides in the same way and has a cap for each question besides.

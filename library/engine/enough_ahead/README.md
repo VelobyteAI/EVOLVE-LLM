@@ -1,6 +1,6 @@
 # Start beside a call only if enough go on
 
-`enough_ahead share` starts the next call beside the one that is out if at least `share`% of its entries go on in it; 0 always does. A higher `share` waits more often until the last call lands, so split groups join again and calls get fuller, but replies that could go on pause. Entries with a guess don't go on. It doesn't look at who waits. It is a `gather` for `running_ahead` and `rests_in_order`.
+`enough_ahead share` starts the next call beside the one that is out if at least `share`% of its entries go on in it; 0 always does, even if none goes on. A higher `share` starts less often and waits for the last call to land, so that more can go together. It doesn't look at who waits, nor at how large the call is; `gather_ahead` adds the first, `band_ahead` both.
 
 It says yes if at least `share` percent of the entries that are out would go on in the next call.
 

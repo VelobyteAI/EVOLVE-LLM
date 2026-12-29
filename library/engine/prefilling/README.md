@@ -75,3 +75,7 @@ Around a back that guesses, the log has to spell out the steps between, and [`no
 The backs in these logs are examples written on 2026-12-23, not the one in [`welcoming-log`](../../../framework/first/welcoming-log), which changes. To use that one, put its back in place of `guessing` in every line that names it.
 
 All were assembled on 2026-12-23. None has run with a second port or a store.
+
+## Its places
+
+`prefilling.router` says for each new question, once, whether another port reads its prompt first: 0 is straight to the back, any other answer that port. Place 0 is always shown empty, with 0 sequences, however busy the back. Place 1 has 1 sequence, and `running`, `waiting` and `queued` for what is there. All else is 0, also `idle`, `cached` and `owed`, so taking turns or the least load sends all to the back.

@@ -2,7 +2,7 @@
 
 A guess makes a call longer. On many cards that costs almost nothing up to a certain size of the call, and noticeably more above it. A fixed cap for each question can't use that: it's too small when one question guesses and too large when all do.
 
-`evenly_cut total least guesser` keeps the guesses of one call at or below `total` tokens: if they are more, all are cut to one length, and what short ones leave goes to the longer. If that length would be below `least`, the first in the list get at least `least` and the last none. In `running_ahead` and `rests_in_order` replies still in a call get a part too, though their guess isn't sent, so less goes out.
+`evenly_cut total least guesser` keeps the guesses of one call at or below `total` tokens: if they are more, all are cut to one length, and what short ones leave goes to the longer. If that length would be below `least`, the first in the list get at least `least` and the last none. Raising `least` means fewer but longer guesses. It looks at no hit rates; `budget_trim` serves the first in full instead.
 
 ## The rule
 

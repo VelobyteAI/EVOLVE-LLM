@@ -1,6 +1,6 @@
 # A drafter on a second port
 
-`drafted ground adviser count piece drafter` is `guessing` with guesses from `drafter`, a whole back on another port. The first port checks them, so a bad or lost drafter changes no reply. `piece` is how many tokens it is asked for at a time: fewer are lost after a wrong guess, but it is asked more often. It never guesses unless another port is untrusted, has a sequence and doesn't list the first port's first store.
+`drafted ground adviser count piece drafter` is `guessing` with guesses from `drafter`, a whole back on another port. The first port checks them, so a bad or lost drafter changes no reply. `piece` is how many tokens it is asked for at a time: a lower one loses fewer after a wrong guess, but asks more. It never guesses unless another port is untrusted, has a sequence and doesn't list the first port's first store.
 
 ## When it guesses at all
 

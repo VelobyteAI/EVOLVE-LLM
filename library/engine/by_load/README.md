@@ -1,3 +1,3 @@
 # One of two feeds, by load
 
-`by_load much calls short usual whole` uses `whole` if no reply runs, if `much` unread tokens wait, or after `calls` calls in a row with `usual` while something waited; else `usual`. Up to `short` unread count as a reply; `much` 0 is always `usual`. Prompts without a place count, so a queue brings `whole`. As `first`, the only way in `rests_in_order`, it sees one request and so nearly always uses `whole`.
+`by_load much calls short usual whole` is made of two feeds. It takes `whole` if nobody has just `short` tokens or fewer to read, as a reply has, if the others have `much` or more unread together, or after `calls` answers in a row by `usual` with something unread; else `usual`. Raising `much` or `calls` keeps to `usual` longer; `much` 0 always does. A report between two calls starts the count of `calls` again.

@@ -18,7 +18,7 @@ A score sees how many tokens of a question are stored, and that may be all of th
 
 `budget` bounds the tokens that a call has to compute. A question joins only if all its tokens that aren't stored yet still fit. Only the oldest question goes in whatever its length.
 
-So a prompt with more new tokens than the budget never goes beside another question. It waits until it is the oldest, and long prompts with different beginnings are answered one after another, however many sequences are free. Prompts that begin alike don't show this, because most of their tokens are stored.
+So a prompt with more new tokens than the budget never goes beside another question. It waits until it is the oldest, which it becomes, since [nothing gets ahead of it in the list](../coalesce_skip/specs/Counting.antt) when a call lands (`flight_ahead_le`), and long prompts with different beginnings are answered one after another, however many sequences are free. Prompts that begin alike don't show this, because most of their tokens are stored.
 
 * **`budget_max` with `cut_guessing`** if many clients send long prompts. It cuts them, so the size of the pieces bounds the call and not the budget, and running replies go on beside them.
 * **`budget_max`** with whole prompts, as in `guessing` and `advised`, only for few clients. Nobody waits for the budget, but nothing bounds a call either: while one runs, new prompts gather, and the next call takes them all. Running replies stand still that long, and the call may be more than the device can hold.
@@ -47,3 +47,9 @@ The replies are the same either way.
 An order sees how often a question was passed over. `ranked` and [`ranking`](../ranking) set that count back to 0 as soon as they name a sequence for the question. In [`running_ahead`](../running_ahead#who-keeps-a-sequence) the engine has the last word, and it may not give that sequence, because it belongs to a reply that is in a call. Then the question goes on waiting, and its count starts again.
 
 This hits the question that is first in line, so an order that lets waiting count can let it wait for much longer than its number says. That holds for `stall_guard_order` and `min_deadline_order`, among others. [`owed_turn`](../owed_turn) and [`now_and_then`](../now_and_then) don't use the count.
+
+## Its places
+
+`ranked.order` puts the open questions of a call in line, lowest first; they join while they fit `budget` and a sequence is left. The oldest goes whatever the score. It is asked once a call, also about running replies, and one that isn't let in can lose its sequence. `waited` is 0 again as soon as the question goes; `given` counts the reply's tokens; `cached` may be the whole length, so 0 can be left to compute.
+
+`ranked.worth` says which sequence a question takes if none holds just the start of its text: empty ones first, then the lowest. It is asked once a call about all sequences, also those of replies that don't go in it. `idle` and `age` count calls. `uses` counts each call that changed the text, so also each step of a reply, and starts again at 1 with a new text, not at 0. `wanted` is the most any open question shares.

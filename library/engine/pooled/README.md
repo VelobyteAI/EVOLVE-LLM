@@ -37,3 +37,7 @@ It starts from questions that all fit with their whole replies, and from new one
 * **A question read in pieces.** After its first piece it doesn't count as begun, though its text takes memory already. This back sends no pieces. In one that does, such a question may stop halfway with a number below 100, or if the order changes.
 
 Nobody loses a reply by this. It only waits longer.
+
+## Its places
+
+`pooled_by.part` may hold questions back: the first, counted by arrival, that it gives 0 waits, with all behind it, also replies that have begun; any other number lets it in. It is asked before each call about at most as many questions as there are sequences. The oldest goes anyway, the others must also fit in memory now. `cached` counts only a sequence whose whole text the question begins with; `left` is the limit.
