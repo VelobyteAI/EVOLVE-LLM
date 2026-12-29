@@ -1,3 +1,3 @@
 # Good enough matches go by what follows
 
-`tight_cont_corpus low_order high_order trust_order search_order gate_tried gate_pct stretch min_cont self_bias max_docs window` ranks other texts' matches of `trust_order` tokens by what follows, up to `min_cont`, then by length, and guesses all it may. If under `gate_pct` percent of `gate_tried` or more guesses were right, a match needs `high_order` tokens, not `low_order`. Own matches keep a lead of `self_bias`.
+`tight_cont_corpus lo hi tr so gt gp st mc sb md win` ranks other texts' matches of `tr` tokens by what follows, up to `mc`, then by length, and guesses all it may. If under `gp` percent of `gt` or more guesses were right, a match needs `hi` tokens, not `lo`. Own matches keep a lead of `sb`.
