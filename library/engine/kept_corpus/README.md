@@ -1,6 +1,6 @@
 # Guesses from what others have asked and been told
 
-`kept_corpus rows width least longest stretch tries` looks for the last tokens of a question in its own text and in the texts of other questions, and guesses what followed there. The texts stay after their question has ended, until their room is needed.
+`kept_corpus rows width least longest stretch tries` copies what followed the longest match of `least` to `longest` tokens in the own text or others', also ended ones; the newest wins a tie. It guesses at most `stretch` tokens for each that agreed. It keeps the last `width` tokens of `rows` texts; with fewer rows than questions that guess at once they push each other out. More `tries` searches more places.
 
 ## What reply times may tell
 

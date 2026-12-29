@@ -1,6 +1,6 @@
 # Guesses that pay, with a try that lasts
 
-`second_chance gain trial often tries guesser` is [`worthwhile`](../worthwhile) with one more argument. `worthwhile` stops the guesses of a question that don't pay, and after `often` calls it lets all questions guess once more. Here that try lasts for `tries` calls in a row. `gain`, `trial` and `often` mean what they mean there.
+`second_chance gain trial often tries guesser` is `worthwhile` with a longer try: a guess goes out if its length times the question's hit rate exceeds `gain` percent of a token, or before `trial` tokens were tried. After `often` calls all questions may guess for `tries` calls in a row. `tries` 1 is `worthwhile`; take 2 in `running_ahead`, where a try of one call is lost. Long tries cost more if texts never repeat.
 
 ## What to choose
 

@@ -1,6 +1,6 @@
 # A back that keeps two calls going, guesses, and cuts long prompts
 
-`running_ahead` sends the next call while the last one is still being computed, as [`overlapped`](../overlapped) does. In addition, a question may send guesses for its next tokens, and the model checks them all in one call.
+`running_ahead` sends the next call while the last is still being computed. A reply with a guess sits out a call until it is checked, so a check has to bring over two tokens. Prompts go in pieces by `first` and `feed`, which learn no times here. The oldest question always goes, and who has a place keeps it. It takes an adviser, `first`, `feed`, `gather`, a guesser, a count and `reach`, and shares no memory.
 
 A question does one or the other at each step. A question without a guess goes ahead: it takes part in the next call by naming the token still to come. A question with a guess waits for the check, because the text it goes on from isn't known before. The others in the call go ahead meanwhile.
 
@@ -86,6 +86,14 @@ The number `reach` says how many tokens a new question may take over from a sequ
 ## Another way to choose
 
 `running_ahead` is one case of `ahead_by ground thinker`. The back keeps the calls, lands what comes and tells the clients. The thinker is asked before each call who goes, where, with which guess and how far a prompt is read. `by_parts` is the thinker made of the seven parts above, and `running_ahead` is `ahead_by` with it.
+
+`ahead_by ground thinker` keeps up to two calls going, lands them and answers the clients. Its `thinker` says who goes, with which guesses, how far a prompt is read, and whether a second call starts. But the oldest question always goes, and whoever has a sequence keeps it. `running_ahead` is this with `by_parts`; take it for another thinker. It ignores what the thinker says about shared memory; `sharing_by` heeds it.
+
+`sharing_by ground thinker` is `ahead_by` for a port whose sequences share one memory: a call takes only what fits in the `memory` that the thinker tells, and texts are given back when room is needed, to be computed again if their question goes on. So more sequences can be open than would fit at full length. `by_parts` tells of no shared memory, so with it alone nothing is shared and the proof doesn't apply.
+
+`counted_within most count` cuts every number that `count` gives to at most `most`; 0 turns guessing off. `count` doesn't learn of it, so what is cut off goes to no other question. An engine with shared memory needs such a limit to know how much room a question takes, and `any_parts_guess_within` proves it for `by_parts`.
+
+`by_parts adviser first feed gather guesser count reach` is the thinker that `running_ahead` uses, for `ahead_by`. The `adviser` orders new questions, `first` and `feed` size the pieces of prompts, `gather` says whether a second call starts, and `guesser` and `count` make the guesses. `reach` 0 takes nothing from running sequences and makes `first` and `feed` useless; `hearing_parts` also hears reported guesses.
 
 `ahead_by_does` holds for ANY `Thinker`: every client gets its reply to the end, whatever the thinker wants. It doesn't say that the reply comes without long waits. A thinker can still hold a reply back for many calls, so play a new one in [the guard](../guard_play) as well. So a new way to choose needs no proof about calls, only a program that does what its meaning says. What the back takes from a thinker and what it doesn't:
 

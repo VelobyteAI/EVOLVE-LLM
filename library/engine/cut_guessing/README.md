@@ -1,6 +1,6 @@
 # A back that guesses and cuts long prompts
 
-`cut_guessing` sends one call at a time. Replies may send guesses for their next tokens with it, and a long prompt goes in pieces, one in each call, so that the replies already running get their next token in between.
+`cut_guessing adviser first feed guesser count` sends one call at a time. A long prompt goes in pieces, one a call, so running replies get tokens in between: `first` sizes them for the question that stands first, 0 for whole, `feed` for the others, 0 for not now. `guesser` and `count` add guesses to replies. Nobody keeps a sequence between calls, so a half-read prompt can be read again; `running_ahead` prevents that.
 
 Take it for a callable that doesn't take names for tokens to come (`later`). For one that does, [`running_ahead`](../running_ahead) guesses and cuts as well, and also sends the next call while the last one is still being computed.
 

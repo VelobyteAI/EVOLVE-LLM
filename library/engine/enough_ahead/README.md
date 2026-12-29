@@ -1,6 +1,6 @@
 # Start beside a call only if enough go on
 
-`enough_ahead` says whether the next call starts while the last one is still being computed. It is a rule for the argument `gather` of [`running_ahead`](../running_ahead).
+`enough_ahead share` starts the next call beside the one that is out if at least `share`% of its entries go on in it; 0 always does. A higher `share` waits more often until the last call lands, so split groups join again and calls get fuller, but replies that could go on pause. Entries with a guess don't go on. It doesn't look at who waits. It is a `gather` for `running_ahead` and `rests_in_order`.
 
 It says yes if at least `share` percent of the entries that are out would go on in the next call.
 

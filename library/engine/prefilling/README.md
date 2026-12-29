@@ -1,6 +1,6 @@
 # Computing a prompt on another port first
 
-`prefilling ground router back` sends a long prompt to a port of its own before the back gets the question, so that replies that are running aren't held up by it. It needs a `Keeper` around both and a store that both ports list. Without one, the prompt is computed twice.
+`prefilling ground router back` has another port read the prompts that `router` picks, one a call, before the back gets them, so that running replies aren't held up. `by_length` picks long ones; `round_robin` or a rule by load alone picks none. It needs an untrusted port that lists the first port's first store, or it does nothing, and a `Keeper` around it that saves the text there, or prompts are computed twice.
 
 The prefill port is the first untrusted port with a sequence that lists the first port's first store. By giving two ports a store of the same name, the operator promises that both run the same model with the same weights.
 

@@ -1,6 +1,6 @@
 # Replies near their end first
 
-`stall_guard_order` puts first a reply that may write at most `finish_cut` more tokens. After that count waiting, the stored share and how little is left to compute. A question that has waited long enough goes before such a reply too.
+`stall_guard_order finish age` puts first whoever may write at most `finish` more tokens: replies near their end, but also new questions with a small limit. Then count `age` per call waited, the stored share and the tokens to compute, where all prompts over 4096 are equal. Only a wait of about 1048576 / `age` calls outdoes `finish`. As `order` of `rests_in_order` it sorts new questions only, so no reply gains.
 
 The lowest number goes first. [`specs`](specs/Lib.antt) proves on [examples](../goes_first) that this order puts first a short prompt before a long one, one that has waited before one that just came, one with stored text before one without, a reply that has begun before a long new prompt, and a reply near its end before one that is far from it.
 

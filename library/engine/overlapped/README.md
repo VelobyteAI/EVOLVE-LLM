@@ -1,6 +1,6 @@
 # A back that keeps two calls going
 
-`overlapped` sends the next call while the last one is still being computed, so the model doesn't wait for the engine between two steps. A reply that goes on names the token still to come instead of waiting for it. New questions join the same calls, so this also works while others wait. An adviser says which questions go into a call.
+`overlapped ground adviser` sends the next call while the last is still out: a reply names the token still to come. If the callable takes no such names, calls go one by one. New questions join, so unlike `async_ahead` it also overlaps while others wait. The oldest goes first, and the `adviser` picks the others. Prompts go whole and hold up replies, and nothing is guessed; `running_ahead` cuts and guesses.
 
 ## What it needs
 

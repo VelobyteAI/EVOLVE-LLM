@@ -1,6 +1,6 @@
 # A back that ranks its questions
 
-`ranked` always takes the oldest question into a call. It fills the other places by a score of the questions, and gives up stored texts by a score of the sequences.
+`ranked order worth budget share` always takes the oldest question into a call and adds others by `order`, lowest first, while the tokens to read fit in `budget`; a longer prompt waits until it is the oldest. With fewer than `share` tokens stored, a question sits out if one in the call begins with the same `share`; 0 turns that off. The text that `worth` puts lowest is given up. Prompts go whole, one call at a time.
 
 ## An empty sequence comes first
 

@@ -1,6 +1,6 @@
 # Replies that have begun go first
 
-`begun_first order` puts replies that have begun before new questions, around any order of questions, such as [`shortest_prefill`](../shortest_prefill).
+`begun_first order` puts replies that have written at least one token before new questions and leaves the new ones to `order`. A prompt read in pieces doesn't count as begun. It is for `ranking` in engines that don't keep a sequence for its question, where a new one could otherwise take a reply's. As `order` of `rests_in_order` it changes nothing, since replies keep their places there anyway.
 
 ## Why
 

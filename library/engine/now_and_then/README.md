@@ -1,6 +1,6 @@
 # Two orders in one
 
-`now_and_then every often rare` orders waiting questions for [`ranking`](../ranking) or [`ranked`](../ranked). It is made of two other orders: of every `every` asks, `rare` answers one and `often` the rest. The engine asks once for each call it starts.
+`now_and_then every often rare` is made of two orders: of every `every` asks, `rare` answers one and `often` the rest; with 0 or 1 it is always `rare`. In `ranking` an ask is a call that starts. As `order` of `rests_in_order` it is asked twice at each arrival and each answer, whether a call starts or not. So take an odd number, or `rare` always gets the same one of the two.
 
 For example, `(now_and_then.now_and_then 7 shortest_prefill.shortest_prefill first_come.first_come)` lets short prompts go first, and now and then the question that came first. So a long prompt isn't only let in when all older replies are done.
 

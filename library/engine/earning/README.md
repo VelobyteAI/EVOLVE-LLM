@@ -2,6 +2,10 @@
 
 A guess that's right saves a call. A guess that's wrong still makes the call longer, for every question in it. With a few sequences that costs almost nothing, with a full batch it can cost more than it brings. `earning` and `earning_all` stand around any guesser and decide for the whole call: all guesses go out, or none.
 
+`earning` lets all guesses of a call out, or none. They always go if the questions with a guess feed at most `free` tokens, guesses included, or none has tried before; prompts don't count. Above that the tokens expected to be right must exceed `share` percent of the questions with a guess that have tried. After `often` silent calls it tries once more. Raising `share` means fewer guesses, `often` longer silences.
+
+`earning_all` is `earning` with a higher bar: `share` percent is taken of all questions in the list that may guess, also those without a guess or without a place in the call, so a few good guesses among many aren't enough. It fits an engine where any guess holds up the whole call. It doesn't fit `running_ahead` or `rests_in_order`: there the one try after `often` silent calls is mostly lost.
+
 ## The rule
 
 * If the questions with a guess feed at most `free` tokens together, the guesses go out.

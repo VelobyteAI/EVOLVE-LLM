@@ -1,6 +1,6 @@
 # A question guesses only where it pays
 
-`worthwhile gain trial often guesser` stands around any guesser and decides for each question by itself whether its guess goes out. [`earning`](../earning) decides for the whole call instead.
+`worthwhile gain trial often guesser` lets a question's guess out if its length times the question's own share of right guesses exceeds `gain` percent of a token, or before `trial` tokens were tried. `gain` 100 suits overlapping calls. After `often` calls all may guess for one call; in `running_ahead` and `rests_in_order` that try is lost, so take `second_chance`. `earning` decides for a whole call.
 
 A guess goes out if its length times the question's own part of right guesses so far is more than `gain` percent of a token.
 
