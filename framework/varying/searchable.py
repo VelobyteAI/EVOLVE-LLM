@@ -15,7 +15,7 @@ import tempfile
 from .built_for import engine_of
 from .chooser import Chooser, NoChooser
 from .evolve import ROOT, Evolve
-from .forms import is_number, part_of, put_at, read_forms, short_name, subterms, write
+from .forms import is_number, part_of, put_at, read_forms, short_name, subterms, swap, write
 from .library import Library
 from .menu import Alone, NoMenu, Session, at_path, field, headed, path_of, sort_at, within
 from .opened import NoRange, Ranges
@@ -133,7 +133,17 @@ class Asking:
                 try:
                     yield short_name(member.term), alone.finished(member)
                 except NoMenu as why:
-                    yield short_name(member.term), why
+                    yield short_name(member.term), self.filled(member, sort, place.term) or why
+
+    def filled(self, member, sort, today):
+        """The member with inputs of the problem, and today's part where it takes one of its own kind. None if it leaves anything else open"""
+        inputs = {write(kind): name for name, kind in field(self.entries, "inputs")} | {write(sort): today}
+        term = member.term
+        for name, kind in member.opens:
+            if write(kind) not in inputs:
+                return None
+            term = swap(term, name, inputs[write(kind)])
+        return term
 
     def menu(self, path, place):
         found = [short_name(member.term) for member in place.members() if member.is_chooser]
