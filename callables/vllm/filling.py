@@ -11,7 +11,7 @@ LATE, FAILED = object(), object()
 class Reply:
     def __init__(self, whose, first, waited=0):
         self.whose, self.first, self.waited = whose, first, waited
-        self.matcher, self.tokens, self.job, self.late = None, [], None, None
+        self.matcher, self.tokens, self.job, self.late, self.free = None, [], None, None, False
 
     def follow(self, tokens):
         same = len(commonprefix([self.tokens, tokens]))
@@ -28,10 +28,10 @@ class Reply:
 class Job:
     def __init__(self, reply, schema, make, texts, bits):
         self.reply, self.schema, self.make, self.texts, self.bits = reply, schema, make, texts, bits
-        self.begun = self.done = self.tried = False
+        self.begun = self.done = self.tried = self.trusted = self.put_off = self.free = self.bound = False
         self.slowest = self.took = self.error = None
 
-    def run(self):
+    def run(self, free):
         reply, start = self.reply, time.thread_time()
         try:
             if reply.matcher is None:
@@ -43,6 +43,11 @@ class Job:
                 binds = reply.follow(text)
                 between = time.thread_time()
                 if binds:
+                    self.free = not self.trusted and free(reply.matcher)
+                    if not (self.trusted or self.tried or self.free):
+                        self.put_off = True
+                        break
+                    self.bound = self.bound or not self.free
                     reply.matcher.fill_next_token_bitmask(self.bits, place)
                     self.slowest = max(self.slowest or 0, time.thread_time() - between, (between - begun) / max(1, len(reply.tokens) - known))
         except Exception as error:
@@ -52,8 +57,8 @@ class Job:
 
 
 class Fillings:
-    def __init__(self, blank, seconds):
-        self.blank, self.seconds = blank, seconds
+    def __init__(self, blank, seconds, free):
+        self.blank, self.seconds, self.free = blank, seconds, free
         self.replies, self.known, self.awaited = {}, {}, set()
         self.passed, self.trials, self.running, self.trying = {}, {}, {}, False
         self.lock = Lock()
@@ -66,7 +71,7 @@ class Fillings:
             held, free = {job.schema for job in self.running}, len(self.running) < HELPERS
             jobs = [self.ask(*row) for row in rows]
             left = {job for job in jobs if not job.done}
-            self.awaited = {job for job in left if free and job.schema not in held and self.quick(job.schema)}
+            self.awaited = {job for job in left if free and job.schema not in held and self.ready(job)}
             alone = not others and left == set(jobs)
             if alone and not self.awaited:
                 self.awaited = left
@@ -89,15 +94,19 @@ class Fillings:
             self.drop(reply.job)
             reply = None
         if reply and reply.job and reply.job.texts != texts:
-            self.drop(reply.job)
-            reply = None if reply.job.begun and not reply.job.done else reply
+            job = reply.job
+            self.drop(job)
+            reply = None if job.begun and not job.done else reply
         if reply is None:
             reply = self.replies[sequence] = Reply(whose, first)
         reply.first, reply.waited, reply.late, reply.asked = first, waited, None, now
         if reply.job is None or reply.job.texts != texts:
             reply.job = Job(reply, schema, make, texts, self.blank(len(texts)))
-            (self.passed if self.quick(schema) else self.trials.setdefault(schema, {}))[reply.job] = None
+            self.line(reply.job)
         return reply.job
+
+    def line(self, job):
+        (self.passed if self.ready(job) else self.trials.setdefault(job.schema, {}))[job] = None
 
     def told(self, sequence, job):
         reply = job.reply
@@ -117,6 +126,7 @@ class Fillings:
 
     def drop(self, job):
         if job:
+            job.reply.job = None
             self.passed.pop(job, None)
             jobs = self.trials.get(job.schema, {})
             jobs.pop(job, None)
@@ -126,7 +136,7 @@ class Fillings:
         while (job := self.pick()) and job not in self.awaited and time.monotonic() - job.reply.asked > GONE:
             job.reply.job = None
         if job:
-            job.begun, job.tried = True, not self.quick(job.schema)
+            job.begun, job.trusted, job.tried = True, self.quick(job.schema), not self.ready(job)
             self.trying = self.trying or job.tried
             self.running[job] = time.monotonic()
         return job
@@ -150,16 +160,20 @@ class Fillings:
             with self.lock:
                 while (job := self.take()) is None:
                     self.work.wait()
-            job.run()
+            job.run(self.free)
             with self.lock:
                 self.end(job)
 
     def end(self, job):
-        job.done = True
         del self.running[job]
+        job.done, job.reply.free = not job.put_off, job.free
+        if job.put_off:
+            job.begun = job.put_off = False
+            if job.reply.job is job:
+                self.line(job)
         if job.tried:
             self.trying = False
-        if job.slowest is not None:
+        if job.done and job.slowest is not None and (job.bound or job.slowest > CALL):
             self.mark(job.schema, job.slowest > SLOW, job.took)
         if job in self.awaited:
             self.awaited.discard(job)
@@ -168,6 +182,9 @@ class Fillings:
     def quick(self, schema):
         owed, last = self.known.get(schema, (AGAIN, 0))
         return not owed and last <= CALL
+
+    def ready(self, job):
+        return self.quick(job.schema) or job.reply.free and job.schema not in self.known
 
     def mark(self, schema, slow, last):
         owed, _ = self.known.get(schema, (0, 0))

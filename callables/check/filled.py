@@ -9,7 +9,7 @@ sys.path.insert(0, f"{dirname(abspath(__file__))}/../vllm")
 import filling
 from filling import FAILED, LATE, Fillings
 
-QUICK, LONG, breaks = 0.5, 20, [8, 8]
+QUICK, LONG, BOUND, breaks = 0.5, 20, 7, [8, 8]
 held, running, busy, guard = {}, {}, {}, threading.Lock()
 together = []
 
@@ -57,7 +57,7 @@ def pool(seconds=60):
     busy.clear()
     running = {}
     together.clear()
-    return Fillings(lambda count: [None] * count, seconds)
+    return Fillings(lambda count: [None] * count, seconds, lambda matcher: matcher.schema.startswith("free") and matcher.tokens[-1:] != [BOUND])
 
 
 def row(sequence, schema, *texts, whose=None):
@@ -314,6 +314,43 @@ held["blocks"].set()
 until(made, *asked)
 Matcher.fill_next_token_bitmask = quick
 assert order == ["blocks", "young", "middling", "marked"], f"the schemas on trial come in a wrong order: {order}"
+
+for lead in (0, 1, 2 * filling.AGAIN):
+    made = pool()
+    passes(made, "a")
+    names = [f"free{n}" for n in range(filling.HELPERS)]
+    for n in range(1, lead + 1):
+        until(made, *(row(at, name, [1] * n) for at, name in enumerate(names)))
+    assert not set(names) & set(made.known), "a rule's free text counts towards its trial"
+    asked = [row(at, name, [1] * lead + [BOUND]) for at, name in enumerate(names)]
+    for name in names:
+        held[name] = threading.Event()
+    assert set(ask(made, *asked, others=True)) == {LATE}
+    soon(lambda: any(running.get(name) for name in names))
+    for n in range(10):
+        assert set(ask(made, *asked, others=True)) == {LATE}
+        assert right(row(9, "a", [n]), until(made, row(9, "a", [n]))[0])
+    assert sum(running.get(name, 0) for name in names) == 1, "rules on trial take more than one helper once their free text ends"
+    for name in names:
+        held[name].set()
+    assert all(right(one, got) for one, got in zip(asked, until(made, *asked))) and max(together) <= 2, "a mask that was put off is a wrong one"
+    assert all(map(made.quick, names)), "a rule stays on trial after its real part was quick"
+
+made = pool()
+until(made, row(1, "free", [1]))
+held["young"] = threading.Event()
+ask(made, row(2, "young", [1]))
+soon(lambda: running.get("young"))
+assert right(row(1, "free", [1, 2]), until(made, row(1, "free", [1, 2]))[0]), "free text waits for a rule on trial"
+held["young"].set()
+until(made, row(2, "young", [1]))
+busy["free"] = 2 * filling.CALL
+until(made, row(1, "free", [1, 2, 3]))
+assert not made.ready(made.replies[1].job), "free text whose fillings are not quick is trusted"
+made.known["free"], busy["free"] = (filling.AGAIN, 0), 0
+for n in range(2 * filling.AGAIN):
+    until(made, row(1, "free", [1] * (n + 5)))
+assert made.known["free"][0] == filling.AGAIN, "free text pays for a filling that was slow"
 
 made, said = pool(seconds=0.3), io.StringIO()
 gate = held["b"] = threading.Event()
