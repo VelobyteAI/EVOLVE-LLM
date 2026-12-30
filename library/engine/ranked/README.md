@@ -6,6 +6,10 @@
 
 A new question takes an empty sequence if there is one, whatever the score of the sequences says. That costs nobody a stored text. The score only decides between sequences that hold one.
 
+## An empty sequence comes first
+
+A new question takes an empty sequence if there is one, whatever the score of the sequences says. That costs nobody a stored text. The score only decides between sequences that hold one.
+
 ## What a running question looks like to a score
 
 A running question has one token that is not computed yet. So `shortest_prefill` ranks it ahead of any new question that has more to compute. A new question whose text is already stored lacks one token too, and may then take the running one's place. [`begun_first`](../begun_first) around the order puts the running one first. As long as the running questions fill every place, a new one waits until one of them ends. `take_turns` ranks by how many calls a question has waited, so a new one comes in soon, and a running one gives up its sequence for it and is computed again.
